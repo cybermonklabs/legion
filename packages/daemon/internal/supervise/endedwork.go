@@ -16,12 +16,12 @@ import (
 // turn was cut off and whether that turn was the pending task's, what background work the
 // process's own activity report named, whether the daemon held a report of that process that
 // speaks of its last turn at all, and whether the record has been told. The next process is told
-// it in a prompt: the sentence RelaunchSentence composes from it, in front of the task the claim
+// it in a message: the sentence RelaunchSentence composes from it, in front of the task the claim
 // holds or as a delivery of the daemon's own when it holds none (Delivery.message,
-// queueRelaunch), and marked told at the confirmation of the prompt that carried it
+// queueRelaunch), and marked told at the agent's take of the message that carried it
 // (confirmCarrying). This is the record that sentence is built from, written where the machine
 // lets the process go (letGo, recordEnd) and persisted on the claim's row (store's ended_work),
-// since that prompt can be a relaunch, a wake and a daemon restart away.
+// since that message can be a relaunch, a wake and a daemon restart away.
 //
 // A let-go that ended nothing worth telling — no turn running, no task taken back, no background
 // work reported, and a report of the process's last turn or no turn run in it (recordEnd) —
@@ -35,7 +35,7 @@ import (
 //   - An end from outside the pod (FromOutside, markFromOutside) and a displacement (Displaced,
 //     markDisplaced, but not over an end already decided): each leaves a record of its launch's
 //     end typed as its judgement, so every later report of the launch reads that judgement
-//     (leaveRecord). The record is told already, by no delivery, so no prompt carries it and the
+//     (leaveRecord). The record is told already, by no delivery, so no message carries it and the
 //     next process is told nothing of that end; but where an earlier launch's record still tells,
 //     that record becomes this launch's, typed as this end's, and keeps its own words, which the
 //     next process is told.
@@ -120,7 +120,7 @@ type EndedWork struct {
 	Displaced bool `json:"displaced,omitempty"`
 	// Outlived is whether a verdict that found the process running ended the death judgement this
 	// record carried (reportedProcess clears Died and sets this): the process ran on, so the end
-	// this record is of never came, and the verdict marks it told by no delivery, so no prompt,
+	// this record is of never came, and the verdict marks it told by no delivery, so no message,
 	// relaunch or catch-up tells it. The verdict leaves the record no fact of that death either:
 	// it drops the turn and the task's turn the death named and the background work and report it
 	// read (Turn, TaskTurn, Background, Kinds, Reported), so the record is as none to what a later
@@ -145,15 +145,15 @@ type EndedWork struct {
 	// (Earlier), it puts SentAgain on that record, and restores that end's marks to its task only
 	// where the take-back saved them (TookBackEarlierTask), so the sent-again sentence follows
 	// that end's words where that end still tells. The mark names the task's id, which the task
-	// keeps wherever a prompt of it comes to nothing and it goes back to waiting (takeBackPending)
-	// and wherever a send rewrites it for the news it carries (rewritePending), so a provider
-	// error's retry, the send after a busy answer and the send of the task as the record reads now
-	// carry the sentence too. A later death keeps it, since that death can be false as well: the
-	// record that death writes carries it (recordEnd), the judgement that types a record leaves it
-	// (retype), and a read that ends that death keeps it where the death took nothing back
-	// (reportedProcess). It ends with the process (letGo), with a turn that runs the task's prompt
-	// to its result, which writes the clear (promptResulted), and with the task (retirePending): a
-	// newer task that takes the place of one on the provider error's ladder, for one. It is stored
+	// keeps wherever a provider error or no answer of a model takes it back to waiting
+	// (takeBackPending) and wherever a send rewrites it for the news it carries (rewritePending),
+	// so a provider error's retry and the send of the task as the record reads now carry the
+	// sentence too. A later death keeps it, since that death can be false as well: the record that
+	// death writes carries it (recordEnd), the judgement that types a record leaves it (retype),
+	// and a read that ends that death keeps it where the death took nothing back
+	// (reportedProcess). It ends with the process (letGo) and with the task (retirePending): the
+	// retirement a clean end of the turn that took the task makes, and a newer task that takes the
+	// place of one on the provider error's ladder, for two. It is stored
 	// in the claim's JSON with the rest of the record, and an earlier daemon reading the row
 	// passes over the key, so a rollback loses the sentence alone.
 	SentAgain string `json:"sentAgain,omitempty"`
@@ -172,11 +172,9 @@ type EndedWork struct {
 	// running verdict, so after a rollback the death's record is told, in the false death's words.
 	TookBack string `json:"tookBack,omitempty"`
 	// TookBackEarlierTask says the delivery named by TookBack was already marked as
-	// interrupted by Earlier, and the daemon that took it back had taken no clean result of the
-	// prompt the take-back replaced (interrupted, Machine.ranTask): a turn that ran that prompt to
-	// its result was not interrupted. ranTask is memory only, so after a restart between that
-	// result and the take-back the flag is set, and the task sent again tells that end again with
-	// its interruption. TaskTurn alone does not
+	// interrupted by Earlier, and no turn of it had ended clean before that take-back
+	// (interrupted, Delivery.Ran): a turn that ended clean was not interrupted. TaskTurn alone does
+	// not
 	// identify the delivery: a newer task can replace the interrupted task while the earlier
 	// record stands. A running read uses this flag to restore the earlier marks only on the same
 	// task. It is stored in the claim's JSON; an earlier daemon ignores it.
@@ -188,17 +186,18 @@ type EndedWork struct {
 	TookBackEarlierOutOfMemory bool `json:"tookBackEarlierOutOfMemory,omitempty"`
 	// Earlier is the record of an earlier launch's end that the record of a death died judged
 	// joined or replaced (recordEnd), kept whole and typed beside it, its told state included:
-	// one no turn had yet confirmed a prompt carrying (Tells), which the death's record joins
+	// one no take had yet confirmed a message carrying (Tells), which the death's record joins
 	// (joined) and which is what is told meanwhile, or one told already, which the death's
 	// record replaces. A false death erases nothing, so a verdict that finds the process running
 	// puts that record back as it stood, in place of the death's (reportedProcess). The death's
-	// take-back stores it untold where the confirmation that take-back clears told it and the
-	// daemon has taken no clean result of that prompt (interrupted). Put back untold, it is told
-	// at the next prompt in its own words, a death's plain sentence among them
+	// take-back stores it untold where the confirmation that take-back clears told it and no turn
+	// of the task ended clean before it (interrupted, Delivery.Ran). Put back untold, it is told
+	// at the next message in its own words, a death's plain sentence among them
 	// (dispatch://INFRA-1117 R9), and nothing of the false death: a task the take-back sent again
 	// goes behind it (Delivery.message). Put back told, it keeps the id of the confirmation that
-	// told it, so where the take-back was refused, that prompt's result that takes the task back,
-	// a provider error or one that ran no turn, takes the telling back too (untellBy), and the
+	// told it, so where the take-back was refused, the end of the turn that took the task on a
+	// provider error or with no answer of a model takes the telling back too (taskErrored,
+	// untellBy), and the
 	// retry tells it again in its own sentence, as with no false death; a task sent again tells
 	// nothing of it. Only a record of the claim's launch is read for it, so the record kept here
 	// keeps no Earlier of its own, and a claim handed out of the machine holds a copy of it (clone,
@@ -214,16 +213,15 @@ type EndedWork struct {
 	// (recordEnd).
 	Generation uint64 `json:"generation"`
 	// Turn is whether a turn was running when the process was let go: the claim was working for
-	// one, which is a turn the stream showed begin, one an earlier daemon's process was in, or
-	// one the agent's busy answer said it was in (recordBusyTurn). A claim working for nothing
-	// that runs is in no turn (endState): one whose compaction has no turn under it (compactStart
-	// puts the claim in working in no turn), and one whose held suspension runs at the end of its
-	// turn or its compaction (suspendHeldAtEnd). TaskTurn is whether the pending task's turn was
-	// cut off: the decision that let the process go took the task back from it (interrupted,
-	// Machine.cutTurnOf), whatever the claim's state, or a turn was running and had confirmed the
-	// task. So TaskTurn can stand without Turn: a turn that ended while its prompt's result was
-	// still to come leaves the claim idle with the task confirmed, and a death, a displacement, a
-	// repoint, a stale-plugin relaunch or a paced wake's turn takes that task back, to be sent
+	// one, which is a turn this daemon saw or one the record still shows open. A claim
+	// working for nothing that runs is in no turn (endState): one whose compaction has no turn
+	// under it (compactStart puts the claim in working in no turn), and one whose held suspension
+	// runs at the end of its turn or its compaction (suspendHeldAtEnd). TaskTurn is whether the
+	// pending task's turn was cut off: the decision that let the process go took the task back
+	// from it (interrupted, Machine.cutTurnOf), whatever the claim's state, or a turn was running
+	// and the agent had taken the task in it. So TaskTurn can stand without Turn: a turn that ended
+	// under an update round's replacement leaves the claim idle with the task confirmed
+	// (podReplacementHolds), and the displacement that follows takes that task back, to be sent
 	// again as interrupted (Delivery.message). A confirmed task no decision takes back is in no
 	// turn cut off: that of the held stop at a turn's end, which settle retires, and that of an
 	// idle claim whose let-go takes nothing back (suspendNow).
@@ -260,8 +258,8 @@ type EndedWork struct {
 	ToldBy string `json:"toldBy,omitempty"`
 }
 
-// Tells is whether the next prompt to this claim's agent must still carry the record: a let-go
-// recorded something and no turn has confirmed a prompt that carried it.
+// Tells is whether the next message to this claim's agent must still carry the record: a let-go
+// recorded something and no take has confirmed a message that carried it.
 func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
 
 // joined is newer recorded over e, an earlier record nobody has been told yet: the newer moment,
@@ -345,7 +343,7 @@ type ActivityReport struct {
 // that something outside the pod made (runtime.PodEndNotOurs, endedFromOutside), which the daemon
 // did not make and so never tells as a replacement.
 //
-// The cause is read into an agent's prompt as it stands (RelaunchSentence), so every word of it
+// The cause is read into an agent's task as it stands (RelaunchSentence), so every word of it
 // that is not the daemon's own — the runtime's account of a death, the failure sentence that can
 // carry a provider's or a launcher's text — is quoted as a Go string (strconv.Quote), as
 // abandonedTask quotes the provider's reason: the quotes bound it, and a newline or a quote inside
@@ -512,14 +510,11 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // compaction or that end gives the claim back in, ready or idle. A turn Oh My Pi started under
 // the compaction (compacting.inTurn) is a turn as any other.
 //
-// A record written here is new words, so a prompt that carried the sentence of the record it
-// replaces carried none of this one: the mark of such a prompt goes (Machine.carried), and only a
-// prompt sent from here on tells this record when its turn begins (confirmCarrying).
+// A record written here is new words, so a message that carried the sentence of the record it
+// replaces carried none of this one: the mark of such a message goes (Machine.carried), and only a
+// message sent from here on tells this record when the agent takes it (confirmCarrying).
 //
-// Before anything else it takes back a telling the let-go cannot vouch for, that of a confirmation
-// a turn took while the send of its prompt was in flight or a prompt of the task still waited on
-// its result (untellInFlight, where that rule is), so the record that telling had marked told is
-// untold again and the record written here joins it. The record it writes keeps the mark of a
+// The record it writes keeps the mark of a
 // task sent again to the process after a read found it running (EndedWork.SentAgain): the end it
 // records can be a false death too, after whose read that task goes again behind the same
 // sentence, and letGo, which calls this first, ends the mark with the process.
@@ -550,7 +545,6 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // (EndedWork.Earlier), so a verdict that finds the process running puts it back as it stood
 // (reportedProcess): a false death erases nothing.
 func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) bool {
-	m.untellInFlight()
 	if m.claim.Locator == nil {
 		return false
 	}
@@ -568,12 +562,13 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	ended := EndedWork{Cause: cause, Death: death, FromOutside: fromOutside, Displaced: displaced, Died: died,
 		Generation: m.claim.Generation, Turn: state == StateWorking}
 	// The pending task's turn was cut off where this let-go's own decision takes the task back
-	// (interrupted, cutTurnOf), whatever the claim's state: a turn that ended before its prompt's
-	// result came leaves the claim idle with the task confirmed, and a take-back from there sends
-	// it again as interrupted, behind this record's sentence (Delivery.message). Where a turn was
-	// running, a task it confirmed was in it. A confirmed task no decision takes back is in no
-	// turn cut off: the turn whose end runs a held suspension (suspendHeldAtEnd), whose task
-	// settle retires instead, and an idle claim's let-go that takes nothing back (suspendNow).
+	// (interrupted, cutTurnOf), whatever the claim's state: a turn that ended under an update
+	// round's replacement leaves the claim idle with the task confirmed (podReplacementHolds), and
+	// a take-back from there sends it again as interrupted, behind this record's sentence
+	// (Delivery.message). Where a turn was running, a task the agent took was in it. A confirmed
+	// task no decision takes back is in no turn cut off: the turn whose end runs a held suspension
+	// (suspendHeldAtEnd), whose task settle retires instead, and an idle claim's let-go that takes
+	// nothing back (suspendNow).
 	if p := m.claim.Pending; p != nil {
 		taken := m.cutTurnOf != "" && p.ID == m.cutTurnOf
 		ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())
@@ -610,8 +605,8 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		// The death can be false, and a false death erases nothing: the earlier launch's record
 		// it joins or replaces is kept whole, told or not, for the verdict that finds the process
 		// running to put back as it stood (reportedProcess), or untold where the death's take-back
-		// clears the confirmation that told it with no clean result of that prompt taken since the
-		// daemon started (interrupted). So a prompt after that verdict that tells the earlier end
+		// clears the confirmation that told it with no clean end of the task's turn before it
+		// (interrupted, Delivery.Ran). So a message after that verdict that tells the earlier end
 		// tells it in its own sentence, with its cause and its background work, and with the
 		// out-of-memory note its death kind gives where the task carries that end's out-of-memory
 		// mark (relaunchSentence, outOfMemoryNote), and none tells the false death. That record is

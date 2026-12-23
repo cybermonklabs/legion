@@ -61,6 +61,7 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		h.m.deps.PluginContract = PodUpdateContract
 
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
@@ -87,13 +88,14 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 // The turn the relaunch waited for ends as any turn does, and its own finished task retires
 // before the relaunch rather than being taken back and sent again: the worker did that task, and
 // a relaunch that re-delivered it would have the resumed agent do it twice. The relaunch itself
-// prompts the stale process nothing — it is being replaced in the same decision.
+// publishes the stale process nothing — it is being replaced in the same decision.
 func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	sent := h.wantPrompts(1)
 	h.m.deps.PluginContract = PodUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
@@ -132,18 +134,19 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 	h.wantCalls("Resume", 0)
 }
 
-// A held relaunch that decides nothing at the turn's end still sends the task that waited behind
-// it. refreshPlugin decides the relaunch again as the claim stands then, and by then a
-// registration may have recorded this daemon's own contract — the case holdStaleRelaunch's own
-// rule allows — so nothing is relaunched and nothing is launching. The queued task must go then:
-// the turn's end is what sends it, no relaunch is coming to send it instead, and a claim left
-// holding a task nobody sends waits for an event nothing posts.
-func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testing.T) {
+// A held relaunch that decides nothing at the turn's end leaves the task delivered while that turn
+// ran where the turn left it: published, with the bound for its take armed. refreshPlugin decides
+// the relaunch again as the claim stands then, and by then a registration may have recorded this
+// daemon's own contract — the case holdStaleRelaunch's own rule allows — so nothing is relaunched
+// and nothing is launching. No turn holds a task back, so the task was published as it was
+// delivered, and a claim left holding a publication nothing bounds waits for an event nothing
+// posts.
+func TestAStalePluginRelaunchThatDecidesNothingLeavesThePublishedTaskBound(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateIdle)
-	// A turn of the agent's own — an Envoy notice, a person's steer — with the next task queued
-	// behind it: what holds that task back here is the turn, not a round.
+	// A turn of the agent's own — an Envoy notice, a person's steer — during which the next task
+	// is delivered.
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
 	h.m.deps.PluginContract = PodUpdateContract
@@ -151,8 +154,12 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
 	}
-	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
 	sent := len(h.prompts())
+	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
+	published := h.wantPrompts(sent + 1)[sent]
+	if published.Message != "review the pull request" {
+		t.Errorf("the task published during the turn = %q, want the one delivered", published.Message)
+	}
 	// The claim's process registers again, at this daemon's own contract, while its turn runs, so
 	// the relaunch the turn's end re-decides has nothing left to do.
 	h.must(RequestRegister{
@@ -164,9 +171,12 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 
 	h.wantState(StateIdle)
 	h.wantCalls("Resume", 0)
-	released := h.wantPrompts(sent + 1)[sent]
-	if released.Message != "review the pull request" {
-		t.Errorf("the task sent after the turn = %q, want the one that waited behind the relaunch", released.Message)
+	h.wantPrompts(sent + 1)
+	if p := h.pending(); p.ID != published.DeliveryID || !p.ConfirmedAt.IsZero() {
+		t.Errorf("the claim holds %+v, want %s still published and untaken", p, published.DeliveryID)
+	}
+	if _, armed := h.m.timers[TimerTurn]; !armed {
+		t.Error("the published task waits for its take on nothing after the turn's end, want the bound armed")
 	}
 }
 

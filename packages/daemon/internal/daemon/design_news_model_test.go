@@ -162,37 +162,6 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Logf("%d runs of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
 }
 
-// A reviewer's turn of its confirmed task ends in a provider error whose give-back the claim store
-// refuses, and the daemon restarts before the ladder sends the task again: the booted machine reads
-// the task the store still holds, confirmed with no result of its prompt, so its confirmation is in
-// doubt, and the agent holds no prompt. Only the bound of that doubt sends the task again
-// (supervise's TimerRestoredResult, armed at the hello a Timeouts.RPC ahead), which a running
-// daemon's clock fires by itself, so quiesce fires it too. The default seeds' 40 steps make no
-// restart, so the test makes this state of these steps, each one the model enables where it comes
-// (direct).
-func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(t *testing.T) {
-	t.Parallel()
-	m := newNewsModel(t, 0)
-	m.direct("approve-changed", "reconcile", "starts", "turn-start", "fail-writes", "provider-error", "restart")
-	rev := m.reviewer
-	pending := rev.machine.Claim().Pending
-	if pending == nil {
-		m.fail("after the restart the reviewer's claim holds no task, want the one its turn confirmed")
-	}
-	if pending.ConfirmedAt.IsZero() || pending.Ran {
-		m.fail("after the restart the reviewer's claim holds task %s confirmed at %v, ran %t; want it confirmed with no result of it",
-			pending.ID, pending.ConfirmedAt, pending.Ran)
-	}
-	if ladder := m.clock.armedLadder(); rev.turn != "" || rev.next != "" || ladder {
-		m.fail("after the restart the reviewer's agent holds %q in a turn and %q not started, and a ladder wait is armed: %t; want nothing but the bound to send the task",
-			rev.turn, rev.next, ladder)
-	}
-	if live := m.clock.liveOfKind(supervise.TimerRestoredResult); live != 1 {
-		m.fail("after the restart %d timers of kind %s are live, want the one the hello armed", live, supervise.TimerRestoredResult)
-	}
-	m.quiesce()
-}
-
 // newsModelCISeed is the seed the model test runs where no variable names one. Its 40 steps reach
 // eighteen of the twenty kinds of step — all but the provider error's ladder and the restart — the
 // two hand-overs, a re-entry, a re-admission and the root architect's narrowed task among them, and
@@ -495,13 +464,13 @@ type newsModelAgent struct {
 	row   *newsModelRow
 	role  claim.Role
 	token claim.Token
-	// machine and conn are the claim and the connection its prompts reach, nil until a start
+	// machine and conn are the claim and the connection its stream reads, nil until a start
 	// creates the claim.
 	machine *supervise.Machine
 	conn    *fake.Conn
-	// seen is how many of conn's prompts the model has read, next the prompt the agent holds and
-	// has not started a turn on, turn the prompt whose turn runs, and messages how many role
-	// messages its topic had carried when the model last looked.
+	// seen is how many of the tasks published to its role the model has read (newsModel.published),
+	// next the task the agent holds and has not taken, turn the task whose turn runs, and messages
+	// how many role messages its topic had carried when the model last looked.
 	seen     int
 	next     string
 	turn     string
@@ -846,7 +815,7 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 	// GitHub already holds each issue's branch, so the row that creates one finishes.
 	r.runner.githubAPI = newBranchGitHub(t, r.rt, branchExists).url
 	m.reviewer.machine, m.reviewer.conn, _ = r.reviewerBetweenTurns(pathChild)
-	m.reviewer.seen = len(m.reviewer.conn.Prompts())
+	m.reviewer.seen = len(m.published(m.reviewer))
 	m.claims.drain()
 	child.record("").base, root.record("").base = 4, 4
 	reviewer := child.record(claim.Agent(claim.RoleReviewer))
@@ -1025,17 +994,30 @@ func (m *newsModel) observe() {
 	}
 }
 
-// observeAgent reads each prompt a was given since the model last looked: what its text names, the
-// run it was sent in, the record it told, the one a's agent reads now (newsModelAgent.reads), and
-// the opening it said opened, which is the one standing on that record at its send. The news the
-// delivery records for the prompt it sent is held to that text (invariant 1).
+// published is each task the daemon published to a's role that the listener stored for its holder,
+// in order: a repeat of a key the holder holds stores nothing, so the session holds the first
+// message of that key alone, and a refused publish reaches nobody.
+func (m *newsModel) published(a *newsModelAgent) []rigTask {
+	var stored []rigTask
+	for _, task := range tasksOf(m.r.sup).to(a.token) {
+		if task.EventID != "" {
+			stored = append(stored, task)
+		}
+	}
+	return stored
+}
+
+// observeAgent reads each task a was published since the model last looked: what its text names,
+// the run it was sent in, the record it told, the one a's agent reads now (newsModelAgent.reads),
+// and the opening it said opened, which is the one standing on that record at its send. The news
+// the delivery records for the task it published is held to that text (invariant 1).
 func (m *newsModel) observeAgent(a *newsModelAgent) {
 	m.t.Helper()
 	if a.conn == nil {
 		return
 	}
 	row, rec := a.row, a.reads()
-	prompts := a.conn.Prompts()
+	prompts := m.published(a)
 	gen, treeGen := m.gens(row)
 	for _, prompt := range prompts[a.seen:] {
 		told := &newsModelPrompt{text: prompt.Message, run: row.run, gen: gen, treeGen: treeGen, record: rec.agent, opening: newsModelNoOpening}
@@ -1052,7 +1034,7 @@ func (m *newsModel) observeAgent(a *newsModelAgent) {
 		if p := a.machine.Claim().Pending; p != nil && p.ID == prompt.DeliveryID {
 			told.entry = p.Entry
 			if why := m.namesExactly(row, told, p.News); why != "" {
-				m.fail("invariant 1: the news the %s's delivery %s records is not the news the prompt it was sent carried: %s", a.name, p.ID, why)
+				m.fail("invariant 1: the news the %s's delivery %s records is not the news the task it published carried: %s", a.name, p.ID, why)
 			}
 		}
 	}
@@ -1134,10 +1116,10 @@ func newsModelSameLinks(a, b []newsModelLink) bool {
 }
 
 // quiesce ends the run: no write is refused, every row runs, the machines' waits that a running
-// daemon's clock ends by itself end (the provider error's ladder, and the bound of a confirmation a
-// restart left in doubt), and each agent of the child takes every prompt it is given to its result,
-// until nothing is left to send. The reviewer has then taken the approved version and owes no
-// opening, and the model says it was told that much.
+// daemon's clock ends by itself end (the provider error's ladder), and each agent of the child
+// takes every task it is published and works it to its turn's end, until nothing is left to send.
+// The reviewer has then taken the approved version and owes no opening, and the model says it was
+// told that much.
 func (m *newsModel) quiesce() {
 	m.t.Helper()
 	rev := m.reviewer
@@ -1156,9 +1138,6 @@ func (m *newsModel) quiesce() {
 		} else {
 			if m.clock.armedLadder() {
 				m.do("ladder")
-			}
-			if m.clock.fireKind(supervise.TimerRestoredResult) > 0 {
-				m.wait()
 			}
 			// The shim's hello, as the sweep's observation in production: a decision of the
 			// machine's, at whose head it makes every write it owes after a failed write

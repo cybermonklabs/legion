@@ -671,6 +671,11 @@ with_tools_test(
         "//packages/claude-envoy:tree",
         "//packages/daemon/cmd/legion",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        # The real Envoy listener and natsd its panes take their tasks from (paneEnvoy), and the
+        # command that gives that natsd the buckets the listener copies.
+        "//packages/envoy/cmd/listener:listener_test_plain",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
+        "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
@@ -682,7 +687,10 @@ with_tools_test(
         "GO_TEST_RUN_FROM_BAZEL": "1",
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
         "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+        "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
     },
     services = [
         "nats_jetstream",

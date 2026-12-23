@@ -49,7 +49,6 @@ type workingCopyRig struct {
 	sup      *supervisor
 	rt       *fake.Runtime
 	runner   *outbox
-	conn     *fake.Conn
 	token    claim.Token
 	runtime  string
 	stateDir string
@@ -89,9 +88,8 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 	sup.deps.WorkingCopy = w.workingCopy
 	sup.deps.Specs = recordSpecs{read: w.recordedIssue}
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	return &workingCopyRig{t: t, ctx: ctx, pool: pool, records: records, workflow: w, sup: sup, rt: rt, conn: conn,
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	return &workingCopyRig{t: t, ctx: ctx, pool: pool, records: records, workflow: w, sup: sup, rt: rt,
 		token: token, runtime: runtimeName, stateDir: stateDir,
 		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 			tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
@@ -216,21 +214,37 @@ func (r *workingCopyRig) corrects() {
 	correctRecord(r.t, r.pool, r.records, workingCopyIssue, "zeta/tools", "release/v9", time.Now())
 }
 
-// prompt is the nth prompt the implementer was sent, failing unless it was sent exactly n.
-func (r *workingCopyRig) prompt(n int) string {
+// published is the text of the nth task published to the implementer's claim, failing unless it
+// was published exactly n.
+func (r *workingCopyRig) published(n int) string {
 	r.t.Helper()
-	prompts := r.conn.Prompts()
-	if len(prompts) != n {
-		r.t.Fatalf("the implementer was prompted %+v, want %d prompts", prompts, n)
+	sent := tasksOf(r.sup).to(r.token)
+	if len(sent) != n {
+		r.t.Fatalf("the implementer's claim was published %+v, want %d tasks", sent, n)
 	}
-	return prompts[n-1].Message
+	return sent[n-1].Message
 }
 
-// wantSent fails unless sent, a prompt of the implementer's task, and the task the claim holds
+// wantNewCopy fails unless the second publish of the implementer's task, the relaunched send, is a
+// copy of its own: the same delivery under a key of its own, the delivery id and a mark of the new
+// text, unlike the first publish's. The relaunch resumes the session the first publish stored a
+// message for, and the listener answers a repeat of that key from that message, which names the
+// workspace the process left.
+func (r *workingCopyRig) wantNewCopy() {
+	r.t.Helper()
+	sent := tasksOf(r.sup).to(r.token)
+	if len(sent) != 2 || sent[1].DeliveryID != sent[0].DeliveryID ||
+		!strings.HasPrefix(sent[1].DedupeKey, sent[1].DeliveryID+".") || sent[1].DedupeKey == sent[0].DedupeKey {
+		r.t.Fatalf("the implementer's claim was published %+v, want two publishes of one delivery, the relaunched one under a key of its own: the delivery id, a dot and a mark of its text",
+			sent)
+	}
+}
+
+// wantSent fails unless sent, a publish of the implementer's task, and the task the claim holds
 // after it name the workspace of works in their working copy line and never the workspace of
 // other, with the owner's line inside the owner's text as the owner wrote it. The held task opens
-// with that line, then a line break and its continue line, and the prompt holds the same: notes
-// can stand before the task in a prompt, so the prompt is read for that text anywhere. A send that
+// with that line, then a line break and its continue line, and the publish holds the same: notes
+// can stand before the task in a publish, so the publish is read for that text anywhere. A send that
 // left part of the composed directory after the line would hold text between the line and its
 // line break, and fails here.
 func (r *workingCopyRig) wantSent(sent, works, other string) {
@@ -245,7 +259,7 @@ func (r *workingCopyRig) wantSent(sent, works, other string) {
 		r.t.Fatalf("the task the claim holds after its send does not open with %q, its working copy line on a line of its own and then its continue line:\n%s", opening, held.Task)
 	}
 	for _, read := range []struct{ what, text string }{
-		{"the prompt", sent},
+		{"the published task", sent},
 		{"the task the claim holds after it", held.Task},
 	} {
 		if strings.Contains(read.text, wrong) || !strings.Contains(read.text, opening) {
@@ -285,10 +299,11 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 		r.corrects()
 
 		r.run(start)
-		r.wantSent(r.prompt(1), left, moved)
+		r.wantSent(r.published(1), left, moved)
 
 		r.relaunch()
-		r.wantSent(r.prompt(2), moved, left)
+		r.wantNewCopy()
+		r.wantSent(r.published(2), moved, left)
 	})
 
 	t.Run("kubernetes: a process of the pod built from the old repository is sent that pod's workspace until it is relaunched in a new pod", func(t *testing.T) {
@@ -298,12 +313,13 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 		r.corrects()
 
 		r.run(r.start(moved))
-		r.wantSent(r.prompt(1), left, moved)
+		r.wantSent(r.published(1), left, moved)
 
 		// The pod the update round builds in the old one's stead is built from the record.
 		r.rt.ScriptPodRepository(r.token, moved)
 		r.relaunch()
-		r.wantSent(r.prompt(2), moved, left)
+		r.wantNewCopy()
+		r.wantSent(r.published(2), moved, left)
 	})
 
 	t.Run("kubernetes: a role launched into the live pod after the correction is sent that pod's workspace", func(t *testing.T) {
@@ -316,7 +332,7 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 		}
 
 		r.run(r.start(moved))
-		r.wantSent(r.prompt(1), left, moved)
+		r.wantSent(r.published(1), left, moved)
 	})
 
 	t.Run("a claim that records no working repository is sent the line as composed", func(t *testing.T) {

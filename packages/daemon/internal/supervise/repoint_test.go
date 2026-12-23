@@ -226,6 +226,7 @@ func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	sent := h.wantPrompts(1)[0].DeliveryID
 
 	h.observe(runtime.StaleAddress)
@@ -300,6 +301,7 @@ func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	stale := h.locator()
 
 	h.must(profileStale(h))

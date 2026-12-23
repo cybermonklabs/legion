@@ -365,10 +365,12 @@ func (r *sessionsRun) answers() (sessionsOutcome, string) {
 		"%s approved both", stale.key, current.key, versionNewsPerson)
 	for _, member := range []*sessionsMember{stale, current} {
 		news := ""
+		// The daemon publishes the news task to the reviewer's role, so the session reads it as
+		// an Envoy card.
 		if !r.until(r.deadline, func() bool {
-			for _, prompt := range r.transcript(member, claim.RoleReviewer).user {
-				if strings.Contains(prompt, "The approved design of") {
-					news = prompt
+			for _, card := range r.transcript(member, claim.RoleReviewer).envoy {
+				if strings.Contains(card, "The approved design of") {
+					news = card
 					return true
 				}
 			}

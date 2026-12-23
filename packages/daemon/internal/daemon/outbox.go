@@ -3500,12 +3500,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if lingers && !stopped && held.ProjectReleased() {
 		// A released architect may still own its role without a live session. Only a
 		// boot start, such as for an open retrospective, can make it hear this notice.
-		until, starts, err := r.bootStartComing(ctx, held)
+		starts, err := r.bootStartComing(ctx, held)
 		if err != nil {
 			return err
 		}
 		if starts {
-			return fmt.Errorf("%w: %w", errNoticeWaits, bootStartWait("a notice of "+row.Issue, held, until))
+			return fmt.Errorf("%w: %w", errNoticeWaits, bootStartWait("a notice of "+row.Issue, held))
 		}
 		stopped = true
 	}
@@ -4221,10 +4221,9 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 // published without the machine's step: no claim's round is read and no claim is marked asked. A
 // publish that reached a session tells the release so (releaseAskHook.reached), which counts the
 // role as asked only then, and only before its bound. A topic no live session holds is a wait
-// until the release's bound, and the row is published again on its backoff: a role that said
-// ready takes its topic only at its session's first turn or at the first-turn bound
-// (supervise.SaidReady), and the release holds every delivery that would start that turn, so such
-// an ask ended at once would leave the pod's work to be deleted with no session asked to push it.
+// until the release's bound, and the row is published again on its backoff. A session claims its
+// Envoy role after it reports ready, and that claim may not have reached the listener yet.
+// The release keeps trying so it does not delete a pod before a session was asked to push its work.
 // At or after the bound such a row finishes with its own line, and the release, whose pod's line
 // keeps at the bound only the roles the ask reached and those that answered (passBound), leaves a
 // pod whose line keeps none (takePod). A message the listener refuses for itself

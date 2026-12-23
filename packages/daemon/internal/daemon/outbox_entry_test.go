@@ -549,12 +549,12 @@ func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *t
 // so the claim holds that entry as its given one (supervise.Claim.GivenEntry) with no delivery
 // pending and no outbox row of the retry recorded against it. The start says it resends that
 // entry (record.SuperviseRequest.ResendEntry), and the task reaches the worker; without the
-// mark the claim would be relaunched with no prompt.
+// mark the claim would be relaunched with no task.
 func TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newOneStartRig(t)
-	// The worker's own connection, as the integration cases register one: a prompt reaches no
+	// The worker's own connection, as the integration cases register one: a task reaches no
 	// claim without it, and this case is about the task reaching the worker.
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, fake.NewConn())
 	rows := entryStartRows(t, rig.pool, rig.issue.Key)
@@ -579,16 +579,12 @@ func TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	testwait.Eventually(t, "entry 1's task to be acknowledged", func() bool {
+	testwait.Eventually(t, "entry 1's task to be published", func() bool {
 		p := machine.Claim().Pending
 		return p != nil && !p.DeliveredAt.IsZero()
 	})
 	worked := machine.Claim().Pending.ID
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: rig.token, DeliveryID: worked},
-		supervise.StreamPromptResult{Claim: rig.token, DeliveryID: worked, AgentInvoked: true},
-		supervise.StreamTurnEnd{Claim: rig.token},
-	} {
+	for _, ev := range tookAndWorked(rig.token, generation, tasksOf(rig.sup).eventOf(worked)) {
 		if err := machine.Handle(ctx, ev); err != nil {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
@@ -716,7 +712,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		}
 	}
 
-	// The tester takes entry 1's task and begins its turn on it.
+	// The tester takes entry 1's task, begins its turn on it, and the model answers in it.
 	run("the tester's start row of entry 1", testerStart(1))
 	machine, found := rig.sup.Machine(tester)
 	if !found {
@@ -734,13 +730,19 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	testwait.Eventually(t, "entry 1's task to be acknowledged", func() bool {
+	testwait.Eventually(t, "entry 1's task to be published", func() bool {
 		p := machine.Claim().Pending
 		return p != nil && !p.DeliveredAt.IsZero()
 	})
 	worked := machine.Claim().Pending.ID
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester, DeliveryID: worked}); err != nil {
-		t.Fatalf("start the turn of entry 1's task: %v", err)
+	for _, ev := range []supervise.Event{
+		supervise.StreamCardTaken{Claim: tester, EventID: tasksOf(rig.sup).eventOf(worked)},
+		supervise.StreamTurnStart{Claim: tester},
+		workedAnswered(tester, generation),
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("take entry 1's task and start its turn: handle %T: %v", ev, err)
+		}
 	}
 
 	// The phase is handed out again while that turn runs: entry 2, with the phase's resume task,
@@ -842,12 +844,17 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != 2 || got.Pending.Task != entry.Task || got.GivenEntry != 2 {
 		t.Fatalf("the claim after the sweep's start row = %+v, want it queued entry 2's task and given entry 2", got)
 	}
-	testwait.Eventually(t, "entry 2's task to be acknowledged", func() bool {
+	testwait.Eventually(t, "entry 2's task to be published", func() bool {
 		p := machine.Claim().Pending
 		return p != nil && !p.DeliveredAt.IsZero()
 	})
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester, DeliveryID: machine.Claim().Pending.ID}); err != nil {
-		t.Fatalf("start the turn of entry 2's task: %v", err)
+	for _, ev := range []supervise.Event{
+		supervise.StreamCardTaken{Claim: tester, EventID: tasksOf(rig.sup).eventOf(machine.Claim().Pending.ID)},
+		supervise.StreamTurnStart{Claim: tester},
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("take entry 2's task and start its turn: handle %T: %v", ev, err)
+		}
 	}
 	// Entry 2's task is work of its own, so the turn that works it completes with a report of its
 	// own, which is what the refusal told the worker to do.

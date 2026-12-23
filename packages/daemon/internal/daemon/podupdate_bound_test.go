@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -1306,44 +1305,51 @@ func TestPodUpdateAsksAClaimOnceItsAgentIsReady(t *testing.T) {
 	}
 }
 
+// deliveredInATurn is a task delivered to role's worker and taken there: published to its claim,
+// marked read, and taken from its card, which opens the task's turn.
 func (r *podUpdateRig) deliveredInATurn(role claim.Role, id, task string) {
 	r.t.Helper()
-	token, conn := r.tokens[role], r.workers[role]
-	before := len(conn.Prompts())
+	token := r.tokens[role]
+	before := len(r.published(role))
 	r.handle(role, supervise.RequestDeliver{Claim: token, ID: id, Task: task})
-	testwait.Eventually(r.t, "the "+string(role)+"'s task to reach its connection", func() bool { return len(conn.Prompts()) == before+1 })
-	r.awaitClaim(role, "the task to be acknowledged", func(c supervise.Claim) bool {
+	testwait.Eventually(r.t, "the "+string(role)+"'s task to be published", func() bool { return len(r.published(role)) == before+1 })
+	r.awaitClaim(role, "the task to be marked read", func(c supervise.Claim) bool {
 		return c.Pending != nil && c.Pending.ID == id && !c.Pending.DeliveredAt.IsZero()
 	})
-	r.handle(role, supervise.StreamTurnStart{Claim: token})
+	r.takesTask(role)
 	if c := r.claimOf(role); c.State != supervise.StateWorking || c.Pending == nil || c.Pending.ID != id || c.Pending.ConfirmedAt.IsZero() {
 		r.t.Fatalf("the %s is %s holding %+v, want it in a turn of %s", role, c.State, c.Pending, id)
 	}
 }
 
 // Shutdown frames precede runtime displacement; the preparation must already protect the task.
-func (r *podUpdateRig) dyingTurnEnds(role claim.Role, id string) {
+// Oh My Pi's shutdown aborts the run, so its last answer stops on the abort before the turn's end.
+func (r *podUpdateRig) dyingTurnEnds(role claim.Role) {
 	r.t.Helper()
 	token := r.tokens[role]
+	aborted := workedAnswered(token, r.claimOf(role).Generation)
+	aborted.StopReason = "aborted"
+	r.handle(role, aborted)
 	r.handle(role, supervise.StreamTurnEnd{Claim: token})
-	r.handle(role, supervise.StreamPromptResult{Claim: token, DeliveryID: id, AgentInvoked: true, Status: "aborted"})
 }
 
-func (r *podUpdateRig) wantHeld(role claim.Role, id string, dying *fake.Conn) {
+// wantHeld is role's task id held confirmed for the relaunch after its dying turn ended, published
+// once, to the dying process.
+func (r *podUpdateRig) wantHeld(role claim.Role, id string) {
 	r.t.Helper()
 	if p := r.claimOf(role).Pending; p == nil || p.ID != id || p.ConfirmedAt.IsZero() {
 		r.t.Fatalf("the %s holds %+v after its dying turn ended, want %s held confirmed for the relaunch", role, p, id)
 	}
-	if sent := dying.Prompts(); len(sent) != 1 {
-		r.t.Fatalf("the %s's dying process was sent %+v, want the one prompt of its task", role, sent)
+	if sent := r.published(role); len(sent) != 1 {
+		r.t.Fatalf("the %s's claim was published %+v, want the one publish of its task", role, sent)
 	}
 }
 
 func (r *podUpdateRig) wantRelaunchedWith(role claim.Role, task string) {
 	r.t.Helper()
+	before := len(r.published(role))
 	r.displacedInto(role, podUpdateReplacementPod)
-	relaunched := r.workers[role]
-	testwait.Eventually(r.t, "the relaunched "+string(role)+" to be sent its task", func() bool { return len(relaunched.Prompts()) > 0 })
+	testwait.Eventually(r.t, "the relaunched "+string(role)+" to be published its task", func() bool { return len(r.published(role)) > before })
 	file := "/sessions/" + string(role) + ".jsonl"
 	resumed := false
 	for _, call := range r.rt.CallsOf("Resume") {
@@ -1355,8 +1361,8 @@ func (r *podUpdateRig) wantRelaunchedWith(role claim.Role, task string) {
 	if pending := r.claimOf(role).Pending; pending == nil || !pending.Interrupted {
 		r.t.Fatalf("the relaunched %s holds %+v, want its interrupted task", role, pending)
 	}
-	if sent := relaunched.Prompts(); len(sent) != 1 || !strings.HasSuffix(sent[0].Message, "\n\n"+task) {
-		r.t.Fatalf("the relaunched %s was sent %+v, want its task %q once", role, sent, task)
+	if sent := r.published(role)[before:]; len(sent) != 1 || !strings.HasSuffix(sent[0].Message, "\n\n"+task) {
+		r.t.Fatalf("the relaunched %s was published %+v, want its task %q once", role, sent, task)
 	}
 }
 
@@ -1367,7 +1373,6 @@ func TestPodUpdateBoundKeepsTheTaskOfTheTurnItCutsOffForTheRelaunch(t *testing.T
 	const task = "push work 2 and verify"
 	worker := claim.RoleImplementer
 	rig := newPodUpdateRig(t, readyWorker(worker))
-	dying := rig.workers[worker]
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(worker, podUpdateRound)
@@ -1375,10 +1380,10 @@ func TestPodUpdateBoundKeepsTheTaskOfTheTurnItCutsOffForTheRelaunch(t *testing.T
 
 	rig.clockAt(podUpdateBound)
 	rig.awaitReplacement(1, "at the bound, over the implementer's turn")
-	rig.dyingTurnEnds(worker, "outbox:42")
+	rig.dyingTurnEnds(worker)
 	rig.awaitClaim(worker, "its round to end with the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 
-	rig.wantHeld(worker, "outbox:42", dying)
+	rig.wantHeld(worker, "outbox:42")
 	rig.wantRelaunchedWith(worker, task)
 }
 
@@ -1392,10 +1397,9 @@ func TestPodUpdateHoldOfAFailedReplacementFollowsWhatItsActTook(t *testing.T) {
 	t.Parallel()
 	const task = "push work 2 and verify"
 	worker := claim.RoleImplementer
-	failedOver := func(t *testing.T, fail func(*podUpdateRig)) (*podUpdateRig, *fake.Conn) {
+	failedOver := func(t *testing.T, fail func(*podUpdateRig)) *podUpdateRig {
 		t.Helper()
 		rig := newPodUpdateRig(t, readyWorker(worker))
-		conn := rig.workers[worker]
 		rig.drifts(podUpdateDrift)
 		rig.tick()
 		rig.awaitRound(worker, podUpdateRound)
@@ -1403,16 +1407,16 @@ func TestPodUpdateHoldOfAFailedReplacementFollowsWhatItsActTook(t *testing.T) {
 		fail(rig)
 		rig.clockAt(podUpdateBound)
 		rig.awaitReplacement(1, "for the one call, which failed")
-		return rig, conn
+		return rig
 	}
 
 	t.Run("the suspension never landed", func(t *testing.T) {
 		t.Parallel()
-		rig, conn := failedOver(t, func(rig *podUpdateRig) { rig.rt.FailReplacePod(errors.New("the api server refused the suspension")) })
+		rig := failedOver(t, func(rig *podUpdateRig) { rig.rt.FailReplacePod(errors.New("the api server refused the suspension")) })
 		token := rig.tokens[worker]
+		rig.handle(worker, workedAnswered(token, rig.claimOf(worker).Generation))
 		rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
-		rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "completed"})
-		rig.wantHeld(worker, "outbox:42", conn)
+		rig.wantHeld(worker, "outbox:42")
 
 		rig.rt.FailReplacePod(nil)
 		if _, err := rig.s.finishReplacements(rig.ctx, rig.snapshot()); err != nil {
@@ -1420,23 +1424,23 @@ func TestPodUpdateHoldOfAFailedReplacementFollowsWhatItsActTook(t *testing.T) {
 		}
 		rig.awaitClaim(worker, "the released hold to retire the task of the turn that ended under it", func(c supervise.Claim) bool { return c.Pending == nil })
 		rig.settleAll()
-		if sent := conn.Prompts(); len(sent) != 1 {
-			t.Fatalf("the implementer was sent %+v, want its task once: the turn that ended ran it", sent)
+		if sent := rig.published(worker); len(sent) != 1 {
+			t.Fatalf("the implementer's claim was published %+v, want its task once: the turn that ended ran it", sent)
 		}
 	})
 
 	t.Run("the suspension landed", func(t *testing.T) {
 		t.Parallel()
-		rig, dying := failedOver(t, func(rig *podUpdateRig) {
+		rig := failedOver(t, func(rig *podUpdateRig) {
 			rig.rt.FailReplacePodAfterItsSuspension(fmt.Errorf("wait for the pod of the suspended sandbox to go: %w", context.DeadlineExceeded))
 		})
-		rig.dyingTurnEnds(worker, "outbox:42")
+		rig.dyingTurnEnds(worker)
 		if _, err := rig.s.finishReplacements(rig.ctx, rig.snapshot()); err != nil {
 			t.Fatalf("read the act of the replacement whose suspension landed: %v", err)
 		}
 		rig.awaitClaim(worker, "its round to end as the replacement whose suspension landed", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 
-		rig.wantHeld(worker, "outbox:42", dying)
+		rig.wantHeld(worker, "outbox:42")
 		rig.wantRelaunchedWith(worker, task)
 	})
 }
@@ -1453,12 +1457,10 @@ func TestPodUpdateBoundHoldsEveryMemberOfThePodOrNone(t *testing.T) {
 		claim.RoleImplementer: {"outbox:42", "implement work 2"},
 		claim.RoleTester:      {"outbox:43", "test work 2"},
 	}
-	dying := map[claim.Role]*fake.Conn{}
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	for role, task := range tasks {
 		rig.awaitRound(role, podUpdateRound)
-		dying[role] = rig.workers[role]
 		rig.deliveredInATurn(role, task[0], task[1])
 	}
 
@@ -1474,12 +1476,12 @@ func TestPodUpdateBoundHoldsEveryMemberOfThePodOrNone(t *testing.T) {
 	}
 
 	rig.awaitReplacement(1, "once the tester's machine has decided")
-	for role, task := range tasks {
-		rig.dyingTurnEnds(role, task[0])
+	for role := range tasks {
+		rig.dyingTurnEnds(role)
 	}
 	rig.settleAll()
 	for role, task := range tasks {
-		rig.wantHeld(role, task[0], dying[role])
+		rig.wantHeld(role, task[0])
 		rig.wantRelaunchedWith(role, task[1])
 	}
 }

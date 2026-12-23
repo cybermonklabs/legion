@@ -40,8 +40,9 @@
 // childAdoptionGitHub, which knows each repository's default branch and takes each issue branch
 // the workflow creates. No agent runs: every claim is launched by the package's fake runtime
 // (subArchitectRuntime, which refuses the relaunches the failure step names), and the driver plays
-// each claim a step needs over the daemon's own worker stream and HTTP routes
-// (subArchitectSession), as a pane's shim and its agent do. The daemon's clock is hourClock and no
+// each claim a step needs over the daemon's own worker stream and HTTP routes, taking each task the
+// daemon publishes to the claim's role from the listener stand-in (subArchitectSession), as a
+// pane's shim and its agent do. The daemon's clock is hourClock and no
 // timer fires on its own, so a claim the driver does not play stays launching rather than failing
 // on its boot deadline. The tree's root, its design gate, its slot and its architect's unfinished
 // launch are seeded through the store, as every daemon test seeds its fixture. Every child is
@@ -397,7 +398,7 @@ func (r *subArchitectLive) failureStep() {
 	t := r.t
 	c := r.child
 	planner := r.register(c, claim.RolePlanner, "ses_c_planner", 0)
-	task := planner.awaitPrompt(1)
+	task := planner.awaitTask(1)
 	r.note("registered and readied %s's planner as session %s; it took its task: %q", c, planner.session, firstLine(task.Message))
 
 	architect := r.token(c, claim.RoleArchitect)
@@ -456,7 +457,7 @@ func (r *subArchitectLive) failureStep() {
 	r.note("read back: no launch of %s since its failure, and it is still failed", architect)
 
 	planner = r.register(c, claim.RolePlanner, "ses_c_planner_fresh", mark)
-	task = planner.awaitPrompt(1)
+	task = planner.awaitTask(1)
 	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
 	// A pass straddling the synthetic hour would count it as work and defer the next owed
 	// admission pass for two hours. The daemon's fact gate, held exclusive, covers its pass-report hook.
@@ -866,9 +867,10 @@ func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, 
 
 // register brings the launched claim of role on issue to ready, as its pane's shim and its agent
 // do: it waits for a launch of it after the fake runtime's first since calls, dials the worker
-// stream with that launch's boot token, registers session with its session file and reports it
-// ready. The connection is then answered as Oh My Pi answers it (serve). A relaunch registers
-// the session the claim recorded, as an agent resuming it does.
+// stream with that launch's boot token, registers session with its session file, takes the claim's
+// role for the tasks the daemon publishes there (listen) and reports it ready. The connection is
+// then answered as Oh My Pi answers it (serve). A relaunch registers the session the claim
+// recorded, as an agent resuming it does.
 func (r *subArchitectLive) register(issue string, role claim.Role, session string, since int) *subArchitectSession {
 	t := r.t
 	t.Helper()
@@ -892,6 +894,7 @@ func (r *subArchitectLive) register(issue string, role claim.Role, session strin
 	}
 	c.secret = registered.Secret
 	c.sh.serve(c.serve)
+	c.listen()
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
@@ -902,8 +905,8 @@ func (r *subArchitectLive) register(issue string, role claim.Role, session strin
 
 // subArchitectSession is one claim's agent as the driver plays it: the session its registration
 // named on the launch it registered from, the capability secret that registration returned, which
-// buys its grants, and the worker stream connection its shim holds, with every prompt the daemon
-// sent over it.
+// buys its grants, the worker stream connection its shim holds, and every task it took from its
+// claim's role (take).
 type subArchitectSession struct {
 	r       *subArchitectLive
 	token   claim.Token
@@ -912,18 +915,18 @@ type subArchitectSession struct {
 	launch  uint64
 	secret  string
 	sh      *shim
-	// writing serialises the frames serve and a step write; mu guards what serve records.
+	// writing serialises the frames serve, the listener and a step write; mu guards what serve and
+	// the listener record.
 	writing sync.Mutex
 	mu      sync.Mutex
 	turn    bool
-	prompts []shimwire.Prompt
+	tasks   []rigTask
 }
 
 // serve reads every frame the daemon sends the shim until the connection closes or the test ends
 // it (shim.serve): it answers the protocol negotiation and the state probe (idle, or streaming
-// while a turn runs), and takes each prompt — answering it and starting the turn, as Oh My Pi
-// does — for a step to read. A write that fails ends it too: the connection closed under the
-// process the runtime reported gone.
+// while a turn runs). A task reaches the session over Envoy, not over this stream (listen). A
+// write that fails ends it too: the connection closed under the process the runtime reported gone.
 func (c *subArchitectSession) serve() {
 	// The reader dialShim read the hello_ack through, which may already hold the frames after it.
 	reader := c.sh.lines
@@ -949,19 +952,48 @@ func (c *subArchitectSession) serve() {
 			if !c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data}) {
 				return
 			}
-		case shimwire.Prompt:
-			if !c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true}) {
-				return
-			}
-			c.mu.Lock()
-			c.turn = true
-			c.prompts = append(c.prompts, f)
-			c.mu.Unlock()
-			if !c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID}) {
+		}
+	}
+}
+
+// listen makes the session the holder of its claim's role for the tasks the daemon publishes there
+// (noticeListener.takeTasks), as its plugin claims the role once the session registers, and takes
+// each task the listener stores for it as it arrives (take), until a later session of the claim
+// takes the role, which closes the queue, a write fails, or the test ends. It runs among the
+// goroutines that answer the daemon on the session's connection (shim.serve), so the test's end
+// waits for it.
+func (c *subArchitectSession) listen() {
+	queue := c.r.notices.takeTasks(c.token, c.session)
+	c.sh.serve(func() {
+		for {
+			select {
+			case task, held := <-queue:
+				if !held || !c.take(task) {
+					return
+				}
+			case <-c.sh.stopping:
 				return
 			}
 		}
+	})
+}
+
+// take is the agent taking task as Oh My Pi takes a card Envoy hands a session in no turn, which
+// every task finds, since the daemon publishes none while the claim is in a turn: the card, which
+// is the take the daemon reads (stream.CardTaken), the start of the run that reads it, and its
+// model's answer (workedAnswer). It keeps the task for a step to read (awaitTask) once the card is
+// written, and says whether the connection took every frame.
+func (c *subArchitectSession) take(task rigTask) bool {
+	c.mu.Lock()
+	c.turn = true
+	c.mu.Unlock()
+	if !c.send(envoyCard(task.EventID)) {
+		return false
 	}
+	c.mu.Lock()
+	c.tasks = append(c.tasks, task)
+	c.mu.Unlock()
+	return c.send(shimwire.AgentStart{}) && c.send(workedAnswer())
 }
 
 // end is the agent's process ending: its shim's connection closes with it, which frees the claim's
@@ -977,20 +1009,20 @@ func (c *subArchitectSession) send(frame shimwire.Frame) bool {
 	return c.sh.writer.WriteFrame(frame) == nil
 }
 
-// awaitPrompt waits for the daemon's n-th prompt over this connection, and answers it.
-func (c *subArchitectSession) awaitPrompt(n int) shimwire.Prompt {
+// awaitTask waits for the n-th task this session took (take), and answers it.
+func (c *subArchitectSession) awaitTask(n int) rigTask {
 	c.r.t.Helper()
-	var prompt shimwire.Prompt
-	testwait.Eventually(c.r.t, fmt.Sprintf("prompt %d of %s", n, c.token), func() bool {
+	var task rigTask
+	testwait.Eventually(c.r.t, fmt.Sprintf("task %d of %s", n, c.token), func() bool {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if len(c.prompts) < n {
+		if len(c.tasks) < n {
 			return false
 		}
-		prompt = c.prompts[n-1]
+		task = c.tasks[n-1]
 		return true
 	})
-	return prompt
+	return task
 }
 
 // grant is a capability grant minted for this session now, as its `legion` tool mints one per

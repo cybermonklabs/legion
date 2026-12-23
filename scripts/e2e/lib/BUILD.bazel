@@ -4,6 +4,20 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 bun_test(
+    name = "bun_test_copy_checkout",
+    size = "small",
+    srcs = ["copy-checkout.test.ts"],
+    bun_args = ["scripts/e2e/lib/copy-checkout.test.ts"],
+    data = [
+        "copy-checkout.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tools = ["git"],
+)
+
+bun_test(
     name = "bun_test_worker_tar",
     size = "small",
     srcs = ["worker-tar.test.ts"],
@@ -142,6 +156,11 @@ filegroup(
         "transcript.sh",
         "//packages/envoy/scripts:reads_scripts_e2e_lib",
     ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["copy-checkout.sh"],
     visibility = ["//scripts:__pkg__"],
 )
 

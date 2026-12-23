@@ -140,7 +140,6 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       LEGION_BOOT_TOKEN_FILE: tokenFile,
       LEGION_DAEMON_URL: daemon.url.origin,
       LEGION_CLAUDE_INBOX: inboxPath,
-      LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000",
       ...NO_TRANSPILER_CACHE,
     },
     stderr: "pipe",
@@ -204,19 +203,9 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
         },
       },
     ])
-    expect(roles).toEqual([])
-    const turn = await client.callTool(
-      {
-        name: PHASE_HOOK_TOOL_NAME,
-        arguments: { event: "UserPromptSubmit", prompt: "Start implementing" },
-      },
-      undefined,
-      { timeout: untilTheGuard() },
-    )
-    expect(turn.content).toEqual([{ type: "text", text: "{}" }])
     await waitFor(
       async () => roles.length > 0,
-      "the pane to claim its role at its first turn",
+      "the pane to claim its role after ready without another prompt",
       () => stderr,
     )
     const instance = instances[0]

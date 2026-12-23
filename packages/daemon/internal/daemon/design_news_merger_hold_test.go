@@ -326,11 +326,11 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 				r.queueReconcile(0)
 			}
 
-			machine, conn := connectWorker(t, r.ctx, r.sup, reconcileRoot, claim.RoleMerger)
+			machine, _ := connectWorker(t, r.ctx, r.sup, reconcileRoot, claim.RoleMerger)
 			sent := deliveredTask(t, machine)
-			prompts := conn.Prompts()
+			prompts := tasksOf(r.sup).to(machine.Claim().Token)
 			if len(prompts) != 1 || prompts[0].DeliveryID != sent.ID {
-				t.Fatalf("the merger's prompts = %+v, want its task, once", prompts)
+				t.Fatalf("the merger's publishes = %+v, want its task, once", prompts)
 			}
 			message := prompts[0].Message
 			if !strings.HasPrefix(message, own+"\n\n") {

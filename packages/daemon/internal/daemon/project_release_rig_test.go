@@ -39,7 +39,7 @@ func (r *idleWakeRig) startRelease(bound string) api.ProjectReleaseResponse {
 // first. The release asks a read pod a role of which has sent no report since its last turn
 // (projectReleaser.asks and background, where claim.ReadSessionWork
 // answers claim.WorkUnreported), as it asks a pod with unpushed work. The rig's role process
-// reports at a turn's end and 250 ms and a second after it (idleRigRoleProcess.prompted), so a
+// reports at a turn's end and 250 ms and a second after it (idleRigRoleProcess.takeTask), so a
 // release started right after a turn, or while a daemon slow under the race detector has yet to
 // stamp the turn's start, can ask a pod its test means to be asked nothing, and leave it when the
 // bound gives its roles no time to answer.
@@ -880,13 +880,9 @@ func TestProjectReleaseLeavesAPodWhoseAskLandedAtTheBound(t *testing.T) {
 // (publishReleaseAsk).
 const releaseAskWaitsLine = "outbox update ask of the running project release waits: no live session holds the role yet"
 
-// A role that said ready holds its Envoy topic only from its session's
-// first turn, and the release holds every delivery that would start that turn, so the release's
-// ask can find no session on the topic. The ask waits for one until the bound: once the session
-// takes its topic the ask reaches it, once, the role answers, and the pod is deleted after that
-// answer, before the bound, its line naming its role asked and answered. The plan that withholds
-// the topic is the seed's, set before the daemon's boot starts the role process, which reads it
-// as it starts.
+// The fixture makes a role report ready without taking its Envoy topic. The release's ask
+// waits for a holder until the bound. Once the session takes its topic the ask reaches it once,
+// the role answers, and the pod is deleted before the bound.
 func TestProjectReleaseAsksARoleWhoseSessionTakesItsTopicLate(t *testing.T) {
 	t.Parallel()
 	plan := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true, WithholdRole: true}

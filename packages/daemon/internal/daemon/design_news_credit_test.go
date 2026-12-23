@@ -225,10 +225,10 @@ func TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain(t *testing.T)
 	if got := r.run(startOf(pathRoot, claim.RoleTester, false)); len(got) != 1 {
 		t.Fatalf("the tester's start rows = %d, want the one the implementer's completion wrote", len(got))
 	}
-	tester, conn := r.connect(pathRoot, claim.RoleTester)
+	tester, _ := r.connect(pathRoot, claim.RoleTester)
 	task := r.delivered(tester)
-	if sent := conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != task.ID || !strings.Contains(sent[0].Message, "version 5, since version 4") {
-		t.Fatalf("the tester's prompts = %+v, want its phase task, telling version 5 since version 4: the case's premise", sent)
+	if sent := r.sent(tester); len(sent) != 1 || sent[0].DeliveryID != task.ID || !strings.Contains(sent[0].Message, "version 5, since version 4") {
+		t.Fatalf("the tester's publishes = %+v, want its phase task, telling version 5 since version 4: the case's premise", sent)
 	}
 	r.wantTold("after the tester's task was sent, before its turn took it", pathRoot, record.AudienceHolder, 4, false)
 	r.startTurn(tester)

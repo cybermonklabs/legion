@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -35,13 +34,8 @@ import (
 type outsideStood string
 
 const (
-	stoodInTaskTurn outsideStood = "in a turn of its confirmed task"
-	// stoodInEntryTurn is a turn of a confirmed task of a workflow entry whose prompt still waits
-	// on its result: the confirmation is in doubt (confirmationInDoubt), so the take-back gives
-	// the handshake's confirmation back and writes the claim with the delivery (interrupted), and
-	// the record of the end goes into the store with that write.
-	stoodInEntryTurn    outsideStood = "in a turn of its confirmed task of a workflow entry"
-	stoodOwingTask      outsideStood = "ready holding its task sent and not confirmed"
+	stoodInTaskTurn     outsideStood = "in a turn of its confirmed task"
+	stoodOwingTask      outsideStood = "ready holding its task published and not taken"
 	stoodInMessageTurn  outsideStood = "in a message's turn"
 	stoodHoldingNothing outsideStood = "holding nothing"
 )
@@ -107,7 +101,7 @@ type outsideCell struct {
 	outside        bool
 }
 
-// cannotHappen is the rule of the table that says the cell cannot happen, the first of the five
+// cannotHappen is the rule of the table that says the cell cannot happen, the first of the six
 // that takes it, and "" for a cell that can.
 func (c outsideCell) cannotHappen() string {
 	switch {
@@ -128,6 +122,11 @@ func (c outsideCell) cannotHappen() string {
 		// I5: with nothing confirmed the take-back writes nothing, so the decision is in memory
 		// beside the record before any write, and every write that lands stores both.
 		return "I5"
+	case c.recordStored && c.takeBack == takeBackTaken && !c.decisionStored:
+		// I6: the take-back writes the delivery alone, since the agent's take of the task stands
+		// for the handshake (interrupted), so the record reaches the store only in the decision's
+		// own write, with the decision.
+		return "I6"
 	}
 	return ""
 }
@@ -155,11 +154,8 @@ func (c outsideCell) order(n int) outsideOrder {
 	o := outsideOrder{name: fmt.Sprintf("row %d: %s", n, c), stood: stoodInTaskTurn,
 		recordStored: c.recordStored, takeBack: c.takeBack, decisionStored: c.decisionStored,
 		restart: c.restart, told: endFromOutside}
-	switch {
-	case c.takeBack == takeBackNone:
+	if c.takeBack == takeBackNone {
 		o.stood, o.told = stoodOwingTask, ""
-	case c.recordStored && c.takeBack == takeBackTaken && !c.decisionStored:
-		o.stood = stoodInEntryTurn
 	}
 	report := atReportOutside
 	if !c.outside {
@@ -185,13 +181,16 @@ func (c outsideCell) order(n int) outsideOrder {
 	return o
 }
 
-// possibleOrders is the table's 48 rows, in its order and under its numbers: the product of the
-// six dimensions, 160 cells, less the 112 that its five rules say cannot happen. It fails the
-// test unless each rule takes the number of cells the table counts for it.
+// possibleOrders is the table's rows that can happen, in its order and under its numbers: the
+// product of the six dimensions, 160 cells, less the 112 that the table's five rules say cannot
+// happen, less the four more that I6 rules out. The table numbers the 48 cells its five rules
+// leave, so I6 takes four numbered rows, 13 to 16, and every other row keeps the number the table
+// gives it. It fails the test unless each rule takes the number of cells counted for it.
 func possibleOrders(t *testing.T) []outsideOrder {
 	t.Helper()
 	var orders []outsideOrder
 	ruled := map[string]int{}
+	numbered := 0
 	takeBacks := []takeBackWrite{takeBackNone, takeBackTaken, takeBackRefused, takeBackUnknownLanded, takeBackUnknownLost}
 	for _, recordStored := range []bool{true, false} {
 		for _, takeBack := range takeBacks {
@@ -200,21 +199,27 @@ func possibleOrders(t *testing.T) []outsideOrder {
 					for _, replayFirst := range []bool{false, true} {
 						for _, outside := range []bool{true, false} {
 							c := outsideCell{recordStored, takeBack, decisionStored, restart, replayFirst, outside}
-							if rule := c.cannotHappen(); rule != "" {
+							rule := c.cannotHappen()
+							if rule != "" && rule != "I6" {
 								ruled[rule]++
 								continue
 							}
-							orders = append(orders, c.order(len(orders)+1))
+							numbered++
+							if rule != "" {
+								ruled[rule]++
+								continue
+							}
+							orders = append(orders, c.order(numbered))
 						}
 					}
 				}
 			}
 		}
 	}
-	want := map[string]int{"I1": 40, "I2": 24, "I3": 24, "I4": 20, "I5": 4}
-	if !maps.Equal(ruled, want) || len(orders) != 48 {
-		t.Fatalf("the product leaves %d cells, its rules taking %v; want the table's 48, the rules taking %v",
-			len(orders), ruled, want)
+	want := map[string]int{"I1": 40, "I2": 24, "I3": 24, "I4": 20, "I5": 4, "I6": 4}
+	if !maps.Equal(ruled, want) || numbered != 48 || len(orders) != 44 {
+		t.Fatalf("the product leaves %d numbered cells and %d that can happen, its rules taking %v; want the table's 48 and 44 of them, the rules taking %v",
+			numbered, len(orders), ruled, want)
 	}
 	return orders
 }
@@ -402,24 +407,14 @@ func (s *unknownOutcomeStore) MarkDeliveryRan(ctx context.Context, token claim.T
 	return errOutcomeUnknown
 }
 
-// claimRefusedStore refuses the claim's own write (PutClaim), as a store that refuses the
-// decision's write does, and takes the claim written with the delivery in one transaction
-// (PutClaimAndDelivery), which memStore makes through its own PutClaim. The take-back of a
-// confirmation in doubt writes the claim so (interrupted), so the record of the end lands with
-// it while the decision does not.
-type claimRefusedStore struct{ *memStore }
-
-func (claimRefusedStore) PutClaim(context.Context, Claim) error { return errStoreRefused }
-
 // Every possible order of an end from outside the pod met again, one subtest for each row of the
 // table of orders (dispatch://INFRA-1117/artifact/infra-1117-every-order-of-an-outside-end-md):
-// the 48 cells of the product of its six dimensions that can happen, named by the table's row
+// the 44 cells of the product of its six dimensions that can happen, named by the table's row
 // number and the six values, and the rows beside the product it lists. Each row stands the claim
 // and makes D1's store answer the end's writes as the row says, with a real write wherever the
 // record is stored and the decision is not: an Uncertain report's (judge) after a take-back that
-// failed, or the take-back's own claim write where the confirmation it takes back is in doubt
-// (interrupted). It holds D1's store to the row before the next event, and then runs the row's
-// events, at D1 or across a restart.
+// failed. It holds D1's store to the row before the next event, and then runs the row's events,
+// at D1 or across a restart.
 //
 // An end the daemon read as from outside the pod is continued charged nothing however each later
 // report of the process is read, on one daemon and after a restart wherever the record of that
@@ -468,8 +463,8 @@ func (claimRefusedStore) PutClaim(context.Context, Claim) error { return errStor
 // died judged its process (deathUnjudged).
 //
 // The negative controls: judge routing on decidedFromOutside in place of the record, so a report
-// read neither way over a record with no decision goes to died (rows 16, 18, 20, 22, 24, 26, 28,
-// 38, 42 and 46 charge a death); endedFromOutside deciding again at every report, so D2's
+// read neither way over a record with no decision goes to died (rows 18, 20, 22, 24, 26, 28, 38,
+// 42 and 46 charge a death); endedFromOutside deciding again at every report, so D2's
 // report over a decision D1 stored for a claim in a turn moves the end of the turn (rows 9 and
 // 10, and the rows beside the product of a message's turn, of the relaunch refused at both
 // daemons and of the earlier daemon's cause with the report first); WakeQueue reading
@@ -624,19 +619,7 @@ func (o outsideOrder) stand(h *harness) string {
 	case stoodInTaskTurn:
 		h.reach(StateWorking)
 		if p := h.pending(); p.Task != owedTask || p.ConfirmedAt.IsZero() {
-			h.t.Fatalf("pending %+v, want the task %q confirmed by the turn the end cuts off", p, owedTask)
-		}
-		return owedTask
-	case stoodInEntryTurn:
-		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: h.token, Task: owedTask, ID: "outbox:40", Row: 40,
-			Phase: phase.Implementing, Generation: 7, Entry: 1})
-		h.must(StreamTurnStart{Claim: h.token})
-		p, handshake := h.pending(), h.claim().Handshake
-		if p.Task != owedTask || p.ConfirmedAt.IsZero() || !slices.Contains(h.outstanding(), p.ID) ||
-			!handshake.ConfirmedAt.Equal(p.ConfirmedAt) {
-			h.t.Fatalf("pending %+v with prompts %v outstanding and the handshake %+v, want the entry's task confirmed by the turn the end cuts off and its prompt waiting on its result",
-				p, h.outstanding(), handshake)
+			h.t.Fatalf("pending %+v, want the task %q taken by the turn the end cuts off", p, owedTask)
 		}
 		return owedTask
 	case stoodOwingTask:
@@ -665,11 +648,7 @@ func (o outsideOrder) breakD1(h *harness) {
 	case takeBackUnknownLanded, takeBackUnknownLost:
 		h.m.deps.Store = &unknownOutcomeStore{memStore: h.store, landed: o.takeBack == takeBackUnknownLanded}
 	}
-	switch {
-	case o.decisionStored || o.takeBack.failed() || o.displacedFirst:
-	case o.recordStored:
-		h.m.deps.Store = claimRefusedStore{h.store}
-	default:
+	if !o.decisionStored && !o.takeBack.failed() && !o.displacedFirst {
 		h.store.fail("PutClaim", errStoreRefused)
 	}
 	if o.refused {

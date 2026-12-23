@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -111,20 +110,12 @@ func deploymentPlanOf(steps ...string) string {
 	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\n" + deploymentTaskText + "\n:::\n"
 }
 
-// takeTask waits for the daemon's next task of c's claim, starts the turn that works it with its
-// model answering first, as stepClaimant.take does, and answers the task's text.
+// takeTask waits for the next task Envoy delivers to the claim's session. It sends the card's
+// message_end, the run start and the model's answer on the worker stream, then returns the task
+// text once the daemon records the take.
 func takeTask(c *stepClaimant) string {
 	c.r.t.Helper()
-	var prompt shimwire.Prompt
-	select {
-	case prompt = <-c.prompts:
-	case <-time.After(stepRecordsWait):
-		c.r.t.Fatalf("%s was prompted with no task within %s", c.token, stepRecordsWait)
-	}
-	c.answer()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	c.waitState(supervise.StateWorking)
-	return prompt.Message
+	return c.take().Message
 }
 
 // deploymentStepWant is one record of a task's read: its kind, its place, its attempt (1 where it
@@ -400,7 +391,7 @@ func (r *earlierReleaseRig) resume(role claim.Role, kept earlierReleaseSession) 
 	address := r.built.address
 	r.built.mu.Unlock()
 	c := &stepClaimant{r: r.stepRecordsRig, token: token, issue: r.key, tree: r.key, role: role, session: kept.id, model: stepRecordsModel,
-		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialShim(t, address, launch.BootToken), d: r.d, tasks: make(chan rigTask, 8)}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: kept.id, OmpSessionFile: kept.file, AgentID: kept.id, PluginContract: api.DaemonAPIVersion(),
 	}, false)
@@ -412,6 +403,7 @@ func (r *earlierReleaseRig) resume(role claim.Role, kept earlierReleaseSession) 
 		t.Fatalf("decode the registration of %s: %v", token, err)
 	}
 	c.secret = registered.Secret
+	c.listen()
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{

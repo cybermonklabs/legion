@@ -549,23 +549,23 @@ func deadProcessWindows() []deadProcessWindow {
 	}
 }
 
-// owedAndSent is the task the claim owes and how many prompts its connection has been sent, read
-// before a request whose read can give the claim back, so wantGivenBack reads the one prompt
-// that give-back sends.
+// owedAndSent is the task the claim owes and how many tasks have been published to its role, read
+// before a request whose read can give the claim back, so wantGivenBack reads the one publish
+// that give-back makes.
 func owedAndSent(t *testing.T, h *harness, token claim.Token) (string, int) {
 	t.Helper()
 	pending := h.stored(token).Pending
 	if pending == nil {
 		t.Fatalf("%s holds no task, want the task it owes on the ladder", token)
 	}
-	return pending.ID, len(claimConn(t, h, token).Prompts())
+	return pending.ID, len(h.tasks.to(token))
 }
 
 // wantGivenBack holds the claim to what a read that found its process alive leaves of a window
 // that kept the end of the compaction its false death dropped (deadProcessWindow.keptEnd): the
 // claim given back with that end, stored idle, the state the compaction took it from
-// (idleOnTheLadder), on the session it had, and its connection sent the task it owes, owed, once
-// after the sent prompts it had before the request (supervise's returnDroppedCompaction).
+// (idleOnTheLadder), on the session it had, and the task it owes, owed, published to its role once
+// after the sent publishes it had before the request (supervise's returnDroppedCompaction).
 func wantGivenBack(t *testing.T, h *harness, token claim.Token, owed string, sent int) {
 	t.Helper()
 	settled(h, token)
@@ -573,21 +573,9 @@ func wantGivenBack(t *testing.T, h *harness, token claim.Token, owed string, sen
 		t.Errorf("the claim the read gave back is %s recording session %q, want it idle, as the compaction found it, on the session it had",
 			after.State, after.Session)
 	}
-	if prompts := claimConn(t, h, token).Prompts()[sent:]; len(prompts) != 1 || prompts[0].DeliveryID != owed {
-		t.Errorf("the connection was sent %#v by the request, want one prompt of the task the claim owes, %s", prompts, owed)
+	if published := h.tasks.to(token)[sent:]; len(published) != 1 || published[0].DeliveryID != owed {
+		t.Errorf("the daemon published %#v by the request, want one publish of the task the claim owes, %s", published, owed)
 	}
-}
-
-// claimConn is the connection the harness holds registered for token, which the machine sends
-// the claim's prompts over (fake.Conns).
-func claimConn(t *testing.T, h *harness, token claim.Token) *fake.Conn {
-	t.Helper()
-	registered, ok := h.conns.Conn(token)
-	conn, isFake := registered.(*fake.Conn)
-	if !ok || !isFake {
-		t.Fatalf("%s has connection %#v registered, want the fake connection the window registered", token, registered)
-	}
-	return conn
 }
 
 // processVerdict is one answer the runtime gives about the claim's process when a door reads

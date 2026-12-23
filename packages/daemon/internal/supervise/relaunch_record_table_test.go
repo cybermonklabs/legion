@@ -7,19 +7,18 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // olderCause is the cause of the record every row of the relaunch record's table starts its claim
 // with: a let-go before the row's own, already told, in words no let-go writes (the cause
-// constants and functions of endedwork.go). A prompt that names it names an older let-go's cause.
+// constants and functions of endedwork.go). A message that names it names an older let-go's cause.
 const olderCause = "an older let-go's cause"
 
 // olderToldClaim is the queued claim each row starts from, as the spawn route leaves one, holding
 // the told record of an older let-go of a turn and its task: newHarnessOf seeds a claim's record
-// as relaunch_test.go's cases of a forgotten session do. Told, it stands in front of no prompt
-// (EndedWork.Tells), so a prompt that names its cause, or that says no cause was recorded, is a
+// as relaunch_test.go's cases of a forgotten session do. Told, it stands in front of no message
+// (EndedWork.Tells), so a message that names its cause, or that says no cause was recorded, is a
 // task re-sent under a record that is not its own let-go's (Delivery.message, interruptedTask).
 func olderToldClaim() Claim {
 	c := queuedClaim()
@@ -76,25 +75,12 @@ func claimInNoTurn(t *testing.T, kinds ...string) *letGoCell {
 	return &letGoCell{h: h}
 }
 
-// claimInATurn is a claim working in the turn of its task, which that turn's start confirmed
-// (reach, beginTurn), its process reporting after the turn began.
+// claimInATurn is a claim working in the turn of its task, which the take of the task's card in
+// that turn confirmed (reach, takeTask), its process reporting after the turn began.
 func claimInATurn(t *testing.T, kinds ...string) *letGoCell {
 	t.Helper()
 	h := newHarnessOf(t, olderToldClaim())
 	h.reach(StateWorking)
-	h.advance(time.Second)
-	h.reportActivity(kinds...)
-	return &letGoCell{h: h}
-}
-
-// claimIdleWithItsResultToCome is idleWithItsResultToCome over the seeded claim: idle holding its
-// task confirmed, since the agent's turn on it ended before Oh My Pi said which turn that prompt's
-// was (turnEndsWithItsResultToCome), its process reporting after that turn began.
-func claimIdleWithItsResultToCome(t *testing.T, kinds ...string) *letGoCell {
-	t.Helper()
-	h := newHarnessOf(t, olderToldClaim())
-	h.reach(StateIdle)
-	h.turnEndsWithItsResultToCome(h.taskTheAgentTook())
 	h.advance(time.Second)
 	h.reportActivity(kinds...)
 	return &letGoCell{h: h}
@@ -137,22 +123,19 @@ type letGoKind struct {
 	died  bool
 }
 
-// retiresAfterPromptFailures is the prompt-failure retirement as
-// TestARelaunchRecordsAPromptRetirement drives it: the claim is handed a task where it holds
-// none, and three bounds for the prompt's turn run out (TimerTurn, promptFailed) with the sweep
-// finding the process alive between them, which sends the task taken back again (observe,
-// sendPending). The third charge retires the process (chargePrompt).
+// retiresAfterPromptFailures is the prompt-failure retirement: the claim is published a task where
+// it holds none, and three bounds for the take of its card run out (TimerTurn, noTake), each
+// charging a missed turn and publishing the task again. The third charge retires the process
+// (chargePrompt).
 func retiresAfterPromptFailures(c *letGoCell) {
 	h := c.h
 	h.t.Helper()
 	if h.claim().Pending == nil {
-		h.must(RequestDeliver{Claim: h.token, Task: "the task its prompts carry"})
+		h.must(RequestDeliver{Claim: h.token, Task: "the task its publications carry"})
 	}
-	for range 2 {
+	for range 3 {
 		h.advance(testRPC)
-		h.observe(runtime.Alive)
 	}
-	h.advance(testRPC)
 }
 
 // dies is the claim's process found gone (judge, died).
@@ -168,10 +151,8 @@ func repoints(c *letGoCell) {
 }
 
 // relaunchesOntoTheCurrentPlugin is the stale-plugin lane's post over a claim whose process speaks
-// an older contract than the daemon's (refreshPlugin), as
-// TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome drives it: the harness's
-// register() walk records h.deps's contract, so the relaunched process comes up on the contract
-// this daemon now speaks.
+// an older contract than the daemon's (refreshPlugin): the harness's register() walk records
+// h.deps's contract, so the relaunched process comes up on the contract this daemon now speaks.
 func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.deps.PluginContract, c.h.m.deps.PluginContract = 25, 25
@@ -298,7 +279,7 @@ type recorded struct {
 type firstPrompt int
 
 const (
-	// sentNothing is no prompt at all: the claim holds no task and no record that tells.
+	// sentNothing is no message at all: the claim holds no task and no record that tells.
 	sentNothing firstPrompt = iota
 	// sentRecordAlone is the daemon's own delivery of the record to a claim holding no task
 	// (queueRelaunch), whose text is the record's sentence (RelaunchSentence).
@@ -314,7 +295,7 @@ const (
 // relaunchRecordRow is one cell of the table: a let-go kind landing on a claim in one state. A
 // row whose kind does not let the process go in that state names the state the claim keeps
 // instead. Every other row names what its let-go records, what the next process is sent first,
-// and the statement that prompt makes of the turn (saysNoTurn, saysTurnCut, saysTaskTurn).
+// and the statement that message makes of the turn (saysNoTurn, saysTurnCut, saysTaskTurn).
 type relaunchRecordRow struct {
 	kind   letGoKind
 	state  claimState
@@ -378,12 +359,12 @@ func (row relaunchRecordRow) run(t *testing.T) {
 	}
 }
 
-// wantFirstPrompt is the first of the prompts the next process was sent (sent), as the row says:
+// wantFirstPrompt is the first of the messages the next process was sent (sent), as the row says:
 // none at all, the daemon's own delivery of the record, or the task the claim holds, taken back
 // from the turn or not; and the sentence it reads: because the row's own cause, the row's
 // statement of the turn and no other, and the subagent the state's report named, or no
 // background work where the report named none.
-func (row relaunchRecordRow) wantFirstPrompt(h *harness, sent []fake.Prompt) {
+func (row relaunchRecordRow) wantFirstPrompt(h *harness, sent []handedTask) {
 	t := h.t
 	t.Helper()
 	if row.sent == sentNothing {
@@ -435,15 +416,15 @@ func (h *harness) wantOnlyTheOlderRecord() {
 	}
 }
 
-// wantNoTaskSentInterruptedWithoutItsRecord is the rule the table holds, on every row's prompts
+// wantNoTaskSentInterruptedWithoutItsRecord is the rule the table holds, on every row's messages
 // from its let-go on (sent). A task sent as interrupted goes behind the record of the let-go that
 // took it back: the claim's record is that let-go's own — its cause, and its launch (letGo) —
-// and the prompt says that the task's turn was interrupted and why. A row whose kind let no
+// and the message says that the task's turn was interrupted and why. A row whose kind let no
 // process go, or whose let-go recorded nothing, has no cause, and a task it sends as interrupted
-// is that fault. And no prompt names the older let-go's cause (olderCause), nor says that the
+// is that fault. And no message names the older let-go's cause (olderCause), nor says that the
 // daemon recorded none, which is what a task taken back with no record of its own let-go is told
 // (interruptedTask).
-func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo uint64, sent []fake.Prompt) {
+func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo uint64, sent []handedTask) {
 	h.t.Helper()
 	held := h.claim()
 	for _, prompt := range sent {
@@ -466,41 +447,31 @@ func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo 
 // reads first: that cause, that statement of the turn, and that work. Every claim starts with an
 // older let-go's record already told (olderToldClaim), and the rule holds on every row
 // (wantNoTaskSentInterruptedWithoutItsRecord): no task is sent as interrupted without the record
-// of the let-go that took it back, and no prompt names the older cause or says none was recorded.
-// The idle claim whose task's result is still to come is driven twice, its report naming a
-// subagent and saying that nothing runs, since only the second leaves the take-back the whole of
-// what the let-go records (recordEnd).
+// of the let-go that took it back, and no message names the older cause or says none was recorded.
 //
 // The cells where the kind does not let the process go, each of which asserts that the claim
 // keeps its process and state and that nothing is recorded:
 //
-//   - A retirement after prompt failures, in a turn, idle with its task's result to come, and in
-//     a compaction with or without a turn: no prompt goes out to fail. sendPending hands a prompt
-//     only to a ready or idle claim holding an unconfirmed task, a turn's confirmation disarms the
-//     bound on a prompt's turn (confirmCarrying, TimerTurn), and a task handed to a working claim
-//     waits for it (deliverLater), so promptFailed and chargePrompt are never reached.
+//   - A retirement after prompt failures, in a turn, and in a compaction with or without a turn:
+//     no bound for a take runs out to charge. A take disarms the bound (confirmCarrying,
+//     TimerTurn), the bound decides nothing in working (noTake's row), and nothing is published to
+//     a claim being compacted (sendPending), so noTake and chargePrompt are never reached.
 //   - A stale-plugin relaunch in a turn, and in a compaction with or without a turn: the claim is
 //     working, so the relaunch waits for that end (refreshPlugin's holdStaleRelaunch, run by
 //     afterTurn).
-//   - A stall backstop in no turn and idle with its task's result to come: the table ignores the
-//     backstop outside StateWorking (fillTable's onStallBackstop rows).
+//   - A stall backstop in no turn: the table ignores the backstop outside StateWorking
+//     (fillTable's onStallBackstop rows).
 //
-// Two let-gos record nothing, both over the idle claim whose task's result is still to come and
-// whose report says nothing runs: the operator's stop and the operator's suspension, each of which
-// takes nothing back (stop, suspendNow) and so cuts off no turn, no task's turn and no reported
-// work (recordEnd's early return), while settle retires the task. In every other state the stop
-// records under its own cause (endStopped) and settle retires any task a turn confirmed, and the
-// retry that follows lets nothing go (revive's noEnd), so the retried process, holding no task,
-// is sent the stop's record alone: of a turn cut off, the turn it was in and never the task's.
+// The stop records under its own cause (endStopped) in every state, and settle retires any task a
+// take confirmed, and the retry that follows lets nothing go (revive's noEnd), so the retried
+// process, holding no task, is sent the stop's record alone: of a turn cut off, the turn it was in
+// and never the task's.
 func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 	t.Parallel()
 	subagent := []string{"subagent"}
 	var (
-		noTurn            = claimState{name: "no turn", kinds: subagent, setup: claimInNoTurn}
-		inATurn           = claimState{name: "in a turn", kinds: subagent, setup: claimInATurn}
-		resultToCome      = claimState{name: "idle with its task's result to come", kinds: subagent, setup: claimIdleWithItsResultToCome}
-		resultToComeQuiet = claimState{name: "idle with its task's result to come, its report saying nothing runs",
-			setup: claimIdleWithItsResultToCome}
+		noTurn              = claimState{name: "no turn", kinds: subagent, setup: claimInNoTurn}
+		inATurn             = claimState{name: "in a turn", kinds: subagent, setup: claimInATurn}
 		compaction          = claimState{name: "in a compaction with no turn", kinds: subagent, setup: claimInACompaction}
 		turnUnderCompaction = claimState{name: "in a compaction with a turn", kinds: subagent, setup: claimInATurnUnderACompaction}
 	)
@@ -543,51 +514,37 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 	for _, row := range []relaunchRecordRow{
 		{kind: retirement, state: noTurn, record: recorded{cause: endRetired}, sent: sentTask, says: saysNoTurn},
 		{kind: retirement, state: inATurn, keeps: StateWorking},
-		{kind: retirement, state: resultToCome, keeps: StateIdle},
-		{kind: retirement, state: resultToComeQuiet, keeps: StateIdle},
 		{kind: retirement, state: compaction, keeps: StateWorking},
 		{kind: retirement, state: turnUnderCompaction, keeps: StateWorking},
 
 		{kind: deathBetweenTurns, state: noTurn, record: recorded{cause: died}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: deathInATurn, state: inATurn, record: recorded{cause: died, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: deathBetweenTurns, state: resultToCome, record: recorded{cause: died, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: deathBetweenTurns, state: resultToComeQuiet, record: recorded{cause: died, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: deathBetweenTurns, state: compaction, record: recorded{cause: died}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: deathInATurn, state: turnUnderCompaction, record: recorded{cause: died, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
 		{kind: repoint, state: noTurn, record: recorded{cause: endRepointed}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: repoint, state: inATurn, record: recorded{cause: endRepointed, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: repoint, state: resultToCome, record: recorded{cause: endRepointed, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: repoint, state: resultToComeQuiet, record: recorded{cause: endRepointed, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: repoint, state: compaction, record: recorded{cause: endRepointed}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: repoint, state: turnUnderCompaction, record: recorded{cause: endRepointed, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
 		{kind: stalePlugin, state: noTurn, record: recorded{cause: endStalePlugin}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: stalePlugin, state: inATurn, keeps: StateWorking},
-		{kind: stalePlugin, state: resultToCome, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: stalePlugin, state: resultToComeQuiet, record: recorded{cause: endStalePlugin, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: stalePlugin, state: compaction, keeps: StateWorking},
 		{kind: stalePlugin, state: turnUnderCompaction, keeps: StateWorking},
 
 		{kind: operatorsRetry, state: noTurn, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: operatorsRetry, state: inATurn, record: recorded{cause: endStopped, turn: true, taskTurn: true}, sent: sentRecordAlone, says: saysTurnCut},
-		{kind: operatorsRetry, state: resultToCome, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: operatorsRetry, state: resultToComeQuiet, sent: sentNothing},
 		{kind: operatorsRetry, state: compaction, record: recorded{cause: endStopped}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: operatorsRetry, state: turnUnderCompaction, record: recorded{cause: endStopped, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
 		{kind: stallBackstop, state: noTurn, keeps: StateIdle},
 		{kind: stallBackstop, state: inATurn, record: recorded{cause: stalledTurn, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: stallBackstop, state: resultToCome, keeps: StateIdle},
-		{kind: stallBackstop, state: resultToComeQuiet, keeps: StateIdle},
 		{kind: stallBackstop, state: compaction, record: recorded{cause: stalledClaim}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: stallBackstop, state: turnUnderCompaction, record: recorded{cause: stalledTurn, turn: true}, sent: sentRecordAlone, says: saysTurnCut},
 
 		{kind: suspensionAtOnce, state: noTurn, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: suspensionAtTurnEnd, state: inATurn, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: suspensionAtDeadline, state: inATurn, record: recorded{cause: suspended, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
-		{kind: suspensionAtOnce, state: resultToCome, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
-		{kind: suspensionAtOnce, state: resultToComeQuiet, sent: sentNothing},
 		{kind: suspensionAtCompactionEnd, state: compaction, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: suspensionAtDeadline, state: compaction, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: suspensionAtTurnEndAfterCompaction, state: turnUnderCompaction, record: recorded{cause: suspended}, sent: sentRecordAlone, says: saysNoTurn},

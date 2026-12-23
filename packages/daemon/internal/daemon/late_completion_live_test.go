@@ -56,8 +56,11 @@
 // review that moves reviewing on is the reviewer's own: its turn calls the `legion` tool's
 // submit_review, and the daemon posts it as the review App at the head its record holds, on the
 // stand-in's reviews route (githubReviews), and records it as the reviewer's. The two Apps' tokens
-// are workflowTokenRecorder's placeholders, and Envoy's listener is the package's noticeListener,
-// with each pane registering at a listener of its own (newPaneListener).
+// are workflowTokenRecorder's placeholders. The daemon's own notices go to the package's
+// noticeListener; each pane registers with a real listener built from this checkout and takes each
+// task the daemon publishes to its role there as an Envoy card, whose take it writes on the worker
+// stream (paneEnvoy, live_agent_proof_test.go; the two-tree run's front serves its tmux panes
+// too, sharedPaneEnvoy).
 package daemon
 
 import (
@@ -398,7 +401,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
-	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
+	r.rt.daemonURL = r.cfg.DaemonURL
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.overlays = func(token claim.Token) []string {
 		if pane := r.panes[token]; pane != nil && pane.harness == runtime.BackendClaude {
@@ -416,6 +419,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		}
 	}
 	if inputs == nil {
+		// The two-tree run's daemon tells its tmux panes its own envoy_url (bootTwoTree).
+		r.usePaneEnvoy()
 		r.initWorkspace(work)
 	} else {
 		r.initTwoTreeWorkspace(work)
@@ -423,8 +428,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	r.serveGitHub()
 
-	// Each pane's first turn is armed before the boot, since the task that starts it is sent the
-	// moment the pane reports ready. The implementer's is held until step 1 releases it; the
+	// Each pane's first turn is armed before the boot, since the task that starts it is published
+	// the moment the pane reports ready. The implementer's is held until step 1 releases it; the
 	// tester's until step 3 does; the reviewer's turn holds its approval until step 5 releases it,
 	// and then its completion until step 5 has seen that approval move the issue to accepting.
 	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.",

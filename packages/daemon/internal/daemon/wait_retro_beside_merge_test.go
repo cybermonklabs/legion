@@ -82,9 +82,9 @@ func TestAParallelRetroWaitsOnItsOwnRun(t *testing.T) {
 		var told []string
 		if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
 			select {
-			case prompt := <-w.agent.prompts:
-				told = append(told, prompt.Message)
-				return strings.Contains(prompt.Message, want)
+			case task := <-w.agent.tasks:
+				told = append(told, task.Message)
+				return strings.Contains(task.Message, want)
 			default:
 				return false
 			}
@@ -129,9 +129,9 @@ func TestAParallelRetroWaitsOnItsOwnRun(t *testing.T) {
 		}
 		for {
 			select {
-			case prompt := <-w.agent.prompts:
-				if strings.Contains(prompt.Message, "The time of your wait") {
-					t.Fatalf("the retro's agent was told %q after its retro reported, want no wait time", prompt.Message)
+			case task := <-w.agent.tasks:
+				if strings.Contains(task.Message, "The time of your wait") {
+					t.Fatalf("the retro's agent was told %q after its retro reported, want no wait time", task.Message)
 				}
 				continue
 			default:

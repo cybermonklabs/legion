@@ -163,9 +163,11 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 		QueuedAt:    at(1),
 		DeliveredAt: at(2),
 		Interrupted: true,
-		// The prompt that set the mark, since re-queued under delivery-1: a restart judges a late
-		// refusal against it.
-		MarkedBy: "delivery-0",
+		// The event id of the message the task's publish stored, by which a restart matches the
+		// card the shim's backlog replays, and the task this one takes the place of, which its
+		// text names.
+		EventID:  "0123456789abcdef0123456789abcdef",
+		Replaces: "delivery-0",
 	}
 
 	if err := store.PutClaim(ctx, want); err != nil {
@@ -309,11 +311,11 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 			got, failing.SendFailures, failing.LastSendFailureAt)
 	}
 
-	// The send that reached a turn clears all three (supervise's confirmCarrying), through the
+	// The take of the published task clears all three (supervise's confirmCarrying), through the
 	// same upsert: a delivery read back still counting failures an earlier turn got past would name
 	// a stall that is over.
 	confirmed := failing
-	confirmed.DeliveredAt, confirmed.MarkedBy, confirmed.ConfirmedAt = at(6), failing.ID, at(7)
+	confirmed.DeliveredAt, confirmed.EventID, confirmed.ConfirmedAt = at(6), "0123456789abcdef0123456789abcdef", at(7)
 	confirmed.SendFailures, confirmed.LastSendFailureAt, confirmed.LastSendError = 0, time.Time{}, ""
 	if err := store.PutDelivery(ctx, c.Token, confirmed); err != nil {
 		t.Fatalf("put the confirmed delivery: %v", err)
@@ -539,46 +541,74 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 	}
 }
 
-// A delivery's row keeps what its last write knew of the shim's record of its id
-// (supervise.Delivery.ShimRecord): the news every prompt of the id carried, unknown news, and none,
-// each as written. A row an older daemon wrote another delivery over without naming the column
-// holds a record of the earlier delivery's id, which reads as none.
-func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
+// A delivery's row keeps the event id of the message its task's publish stored
+// (supervise.Delivery.EventID), the task it takes the place of (supervise.Delivery.Replaces) and
+// the key a take that was undone gave it (supervise.Delivery.PublishKey), and whether it goes
+// again after a repeat (supervise.Delivery.Again), each as written. The earlier card, the key its
+// copy went under (supervise.Delivery.EarlierPublishKey) and its news must also survive,
+// separately from the new card, its key and its news. Each value differs from the other columns',
+// so a column read back under another's name fails. A row the release before
+// 20261221162418_delivery_envoy_event wrote, with the read mark's request and the shim's record
+// that release kept, reads back naming none: a task no publish of this release has stored.
+func TestADeliveryKeepsTheEventIDOfItsPublicationAndTheTaskItReplaces(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedStore(t)
-	c := tmuxClaim("legion-LEGION-213-reviewer")
-	if err := store.PutClaim(ctx, c); err != nil {
-		t.Fatalf("put claim: %v", err)
-	}
-	d := supervise.Delivery{ID: "outbox:43", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(1), Prompted: true}
-	for _, record := range []supervise.ShimRecord{
-		{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true},
-		{Generation: 3},
-		{},
-	} {
-		d.ShimRecord = record
-		if err := store.PutDelivery(ctx, c.Token, d); err != nil {
-			t.Fatalf("put the delivery recording %+v: %v", record, err)
+	t.Run("as written", func(t *testing.T) {
+		t.Parallel()
+		store := migratedStore(t)
+		c := tmuxClaim("legion-LEGION-213-reviewer")
+		if err := store.PutClaim(ctx, c); err != nil {
+			t.Fatalf("put claim: %v", err)
 		}
-		if read := onlyClaim(t, store).Pending; read == nil || read.ID != d.ID || !reflect.DeepEqual(read.ShimRecord, record) {
-			t.Fatalf("delivery read back = %+v, want %s recording %+v", read, d.ID, record)
+		const current = `{"task": "Latest."}`
+		d := supervise.Delivery{ID: "outbox:43", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(1), Prompted: true, Carried: []byte(current)}
+		for _, written := range []struct {
+			eventID, replaces, key          string
+			again                           bool
+			generation                      uint64
+			hash, earlier, earlierKey, news string
+		}{
+			{"0123456789abcdef0123456789abcdef", "outbox:42", "outbox:43.00112233445566778899aabbccddeeff", true, 7, "a1b2c3d4e5f60718", "99887766554433221100ffeeddccbbaa",
+				"outbox:43.8899aabbccddeeff0011223344556677", `{"task": "Earlier."}`},
+			{"fedcba9876543210fedcba9876543210", "", "", false, 3, "0f1e2d3c4b5a6978", "", "", ""},
+			{"", "", "outbox:43.ffeeddccbbaa99887766554433221100", false, 0, "", "", "", ""},
+			{"", "", "", false, 0, "", "", "", ""},
+		} {
+			d.EventID, d.Replaces, d.PublishKey, d.Again = written.eventID, written.replaces, written.key, written.again
+			d.PublishedGeneration = written.generation
+			d.PublishedHash, d.EarlierEventID, d.EarlierPublishKey = written.hash, written.earlier, written.earlierKey
+			d.EarlierCarried = []byte(written.news)
+			if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+				t.Fatalf("put the delivery with the event id %q replacing %q under %q: %v", written.eventID, written.replaces, written.key, err)
+			}
+			if read := onlyClaim(t, store).Pending; read == nil || read.ID != d.ID || read.EventID != written.eventID ||
+				read.Replaces != written.replaces || read.PublishKey != written.key || read.Again != written.again ||
+				read.PublishedGeneration != written.generation || read.PublishedHash != written.hash || read.EarlierEventID != written.earlier ||
+				read.EarlierPublishKey != written.earlierKey || string(read.EarlierCarried) != written.news || string(read.Carried) != current {
+				t.Fatalf("delivery read back = %+v, want %s with event id %q, replacing %q under %q, again %t, earlier event %q under %q with news %q, and current news %q",
+					read, d.ID, written.eventID, written.replaces, written.key, written.again, written.earlier, written.earlierKey, written.news, current)
+			}
 		}
-	}
-
-	d.ShimRecord = supervise.ShimRecord{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true}
-	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
-		t.Fatalf("put the delivery: %v", err)
-	}
-	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update pending_task_deliveries set delivery_id = 'outbox:44' where claim_token = $1`, string(c.Token))
-		return err
-	}); err != nil {
-		t.Fatalf("write another delivery over the row as an older daemon does: %v", err)
-	}
-	if read := onlyClaim(t, store).Pending; read == nil || read.ID != "outbox:44" || !reflect.DeepEqual(read.ShimRecord, supervise.ShimRecord{}) {
-		t.Fatalf("delivery read back = %+v, want outbox:44 recording no shim record", read)
-	}
+	})
+	t.Run("a row the release before wrote", func(t *testing.T) {
+		t.Parallel()
+		store := emptyStore(t)
+		migrateThrough(t, store, deliveryEnvoyEventVersion-1)
+		const token = "legion-legion-legion-213-reviewer"
+		execAll(t, store, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ('`+token+`', 'legion', 'LEGION-213', 'LEGION-213', 'reviewer', 1, 'ses_r', '/session.jsonl', 'working', 0, 0, 0, 0)`,
+			`insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at, delivered_at, marked_by, prompted, shim_record)
+			values ('`+token+`', 'outbox:43', 'Review it.', 'reviewing', 1, now(), now(), 'outbox:43', true,
+			'{"delivery":"outbox:43","generation":1,"known":true}')`)
+		if _, err := store.Migrate(ctx); err != nil {
+			t.Fatalf("migrate the store the release before wrote: %v", err)
+		}
+		if read := onlyClaim(t, store).Pending; read == nil || read.ID != "outbox:43" || read.EventID != "" || read.Replaces != "" || read.PublishKey != "" || read.Again || read.PublishedGeneration != 0 ||
+			read.PublishedHash != "" || read.EarlierEventID != "" || read.EarlierPublishKey != "" || read.EarlierCarried != nil {
+			t.Fatalf("delivery read back = %+v, want outbox:43 with no event id, no key of its own and replacing nothing", read)
+		}
+	})
 }
 
 // The ladder a provider error puts a task on outlives the daemon that armed it: the count says

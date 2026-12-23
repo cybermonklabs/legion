@@ -1381,8 +1381,9 @@ func taskStepsHold(read stepRecordsRead, task string, want []stepWant) error {
 }
 
 // stepClaimant is one role's claim as its pane reaches the daemon: the shim connected with the
-// launch's boot token, the session registered and ready, and a reader that answers what the daemon
-// asks of the shim and hands each prompt to the walk, starting its turn as Oh My Pi does — but the
+// launch's boot token, the session registered and ready and holding its claim's role on the rig's
+// listener, a reader that answers what the daemon asks of the shim, and a listener that hands each
+// task Envoy hands the session to the walk, which takes it with the card Oh My Pi writes — but the
 // architect's, whose pane works each of its tasks in a turn of its own (workAlone).
 type stepClaimant struct {
 	r     *stepRecordsRig
@@ -1395,16 +1396,20 @@ type stepClaimant struct {
 	session   string
 	secret    string
 	bootToken string
-	prompts   chan shimwire.Prompt
-	mu        sync.Mutex
+	// tasks is each task the walk has still to take, in the order Envoy handed them (listen).
+	tasks chan rigTask
+	mu    sync.Mutex
 	// model is the model the agent's answers name, as Oh My Pi's message_end names it: the model
 	// its launch's spec named (runtime.SpawnSpec.Model: the model a role of the issue's plan
 	// names), and stepRecordsModel for a launch that named none,
 	// until its test gives the agent another.
 	model string
-	// sh is the shim's connection to the daemon now running, which a restart replaces.
+	// sh is the shim's connection to the daemon now running, which a restart replaces, and d that
+	// daemon. mu guards both.
 	sh *shim
-	// open is the id of each prompt whose turn has started and not ended.
+	d  *daemon
+	// open is the event id of each task whose card the walk handed the session and whose turn has
+	// not ended.
 	open []string
 	// inTurn is whether the session is in a turn the walk began on it (send's agent_start, until
 	// its agent_end): a task the daemon sends meanwhile joins that turn (workAlone).
@@ -1459,8 +1464,8 @@ type stepClaimant struct {
 	// a new delivery, so a later start of the first one's turn is stale (tasksRig, whose walk holds
 	// one agent's prompt while it works another's step).
 	turnsAtArrival atomic.Bool
-	// begun is, by prompt id, each prompt whose turn the pane began as it arrived, with the count of
-	// facts that its agent took the prompt's delivery the daemon had applied before (awaitTurn).
+	// begun is, by event id, each task whose turn the pane began as it arrived, with the count of
+	// facts that its agent took the task's delivery the daemon had applied before (awaitTurn).
 	// mu guards it.
 	begun map[string]int
 	// exited is whether the pane's process has exited (exit) with no launch's pane come up since
@@ -1494,8 +1499,9 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 		model = stepRecordsModel
 	}
 	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: r.newSession(string(role)), model: model,
-		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), d: r.d, tasks: make(chan rigTask, 8)}
 	c.secret = c.register(launch.BootToken)
+	c.listen()
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(launch.Generation)
@@ -1516,7 +1522,7 @@ func (c *stepClaimant) reconnect() {
 		c.r.t.Fatal(c.refusedHello(err))
 	}
 	c.mu.Lock()
-	c.sh = sh
+	c.sh, c.d = sh, c.r.d
 	c.mu.Unlock()
 	d := c.r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1531,7 +1537,8 @@ func (c *stepClaimant) reconnect() {
 func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	t := c.r.t
 	t.Helper()
-	if launch.ResumeSessionFile != sessionFile(c.session) {
+	spawned := launch.ResumeSessionFile != sessionFile(c.session)
+	if spawned {
 		c.session = c.r.newSession(string(c.role))
 	}
 	c.r.built.mu.Lock()
@@ -1541,9 +1548,12 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	sh := dialCountingShim(t, address, launch.BootToken)
 	secret := c.register(launch.BootToken)
 	c.mu.Lock()
-	c.sh, c.bootToken, c.secret, c.open, c.inTurn = sh, launch.BootToken, secret, nil, false
+	c.sh, c.d, c.bootToken, c.secret, c.open, c.inTurn = sh, c.r.d, launch.BootToken, secret, nil, false
 	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
 	c.mu.Unlock()
+	if spawned {
+		c.listen()
+	}
 	c.exited.Store(false)
 	d := c.r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1575,11 +1585,10 @@ func (c *stepClaimant) refusedHello(last error) string {
 }
 
 // serve reads every frame the daemon d sends sh until the connection closes or the test ends it
-// (shim.serve): it answers the protocol negotiation and the state probe, and acknowledges each
-// prompt and hands it to the walk, whose take starts its turn. An answer that fails to write
-// fails the test, unless the test had begun stopping d by then: the pane's connection outlives
-// the daemon, as a tmux pane does, so a restart's stop closes it under whatever answer is on
-// its way, which is no fault of the daemon's.
+// (shim.serve): it answers the protocol negotiation and the state probe. An answer that fails to
+// write fails the test, unless the test had begun stopping d by then: the pane's connection
+// outlives the daemon, as a tmux pane does, so a restart's stop closes it under whatever answer
+// is on its way, which is no fault of the daemon's.
 //
 // It also answers each read of the totals, unless holdReads, and starts the socket hold
 // holdTheSocket armed. A write that fails on a connection the test closed itself fails nothing
@@ -1633,59 +1642,95 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			if !c.holdReads.Load() {
 				reply(c.readTotals(f.ID))
 			}
-		case shimwire.Prompt:
-			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			if c.workAlone(sh, d, reply, f) {
-				continue
-			}
-			c.mu.Lock()
-			c.open = append(c.open, f.ID)
-			begin := c.turnsAtArrival.Load() && !c.inTurn && f.DeliveryID != ""
-			if begin {
-				if c.begun == nil {
-					c.begun = map[string]int{}
-				}
-				c.begun[f.ID], _ = c.r.confirmations.read(c.token, f.DeliveryID)
-				c.inTurn = true
-			}
-			c.mu.Unlock()
-			if begin {
-				go c.beginAtArrival(f)
-			}
-			select {
-			case c.prompts <- f:
-			case <-sh.stopping:
-				return
-			}
 		}
 	}
 }
 
-// workAlone is the architect's pane taking prompt to work in a turn of its own that ends, as Oh My
-// Pi runs a task the daemon sends a session in no turn (turnAlone). It answers false and does
-// nothing for every other role, whose task the walk takes (take) and whose turn the walk ends
-// (finish), for a prompt that arrives while a turn the walk began on the architect's session
-// is open (inTurn), which joins that turn as the pane would run it, and, where the pane walks steps
+// listen makes the claimant's session the holder of its claim's role for the tasks the daemon
+// publishes there (noticeListener.takeTasks), as its plugin claims the role, and hands each task
+// Envoy stores for it to the pane (arrived), in order, until the session holds the role no more or
+// the test ends.
+func (c *stepClaimant) listen() {
+	queue := c.r.notices.takeTasks(c.token, c.session)
+	done := c.r.t.Context().Done()
+	go func() {
+		for {
+			select {
+			case task, held := <-queue:
+				if !held || !c.arrived(task) {
+					return
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+}
+
+// arrived is the pane given task's card: the architect's pane works it in a turn of its own
+// (workAlone), and every other task waits for the walk to take it (take), whose take writes its
+// card and starts its turn, or begins its turn at once where the pane begins turns as tasks
+// arrive (turnsAtArrival). It answers false once the test ends.
+func (c *stepClaimant) arrived(task rigTask) bool {
+	c.mu.Lock()
+	sh, d := c.sh, c.d
+	c.mu.Unlock()
+	reply := func(frame shimwire.Frame) {
+		if err := sh.writer.WriteFrame(frame); err != nil && !d.stopped.Load() && c.cut.Load() != sh {
+			c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
+		}
+	}
+	if c.workAlone(sh, d, reply, task) {
+		return true
+	}
+	c.mu.Lock()
+	c.open = append(c.open, task.EventID)
+	begin := c.turnsAtArrival.Load() && !c.inTurn
+	if begin {
+		if c.begun == nil {
+			c.begun = map[string]int{}
+		}
+		c.begun[task.EventID], _ = c.r.confirmations.read(c.token, task.DeliveryID)
+		c.inTurn = true
+	}
+	c.mu.Unlock()
+	if begin {
+		go c.beginAtArrival(task)
+	}
+	select {
+	case c.tasks <- task:
+		return true
+	case <-c.r.t.Context().Done():
+		return false
+	}
+}
+
+// workAlone is the architect's pane taking task to work in a turn of its own that ends, as Oh My
+// Pi runs a card Envoy hands a session in no turn (turnAlone). It answers false and does nothing
+// for every other role, whose task the walk takes (take) and whose turn the walk ends (finish),
+// for a task that arrives while a turn the walk began on the architect's session is open
+// (inTurn), which joins that turn as the pane would run it, and, where the pane walks steps
 // (walksSteps), for a task that tells a step of a task of a plan (taskStepOf), which the walk takes
 // as it takes a role's.
 //
 // The walk takes no other task of the architect's: its steps are turns the walk begins itself (ownTurn).
-// These automatic architect turns run and settle their reports without the walk taking their
-// tasks, and, as every turn and send of a claim, hold no task of another claim of the issue.
-// The model answers nothing in these turns, so a record of the architect's step names the model of
-// the walk's own turn.
+// The architect's send in flight holds adoption of the issue's shared working copy
+// (supervise's IssueInTurn), but its live turn does not. These automatic architect turns still
+// run and settle their reports, without the walk taking their tasks. The model's one answer in
+// these turns counts no call and names the architect's own model (closingAnswer), so a record of
+// the architect's step names the model of the walk's own turn.
 //
 // The turn runs on a goroutine of its own, which sh's end waits for (shim.serving): its report
 // waits on the daemon (settle), which serve must go on answering meanwhile. Each such turn waits
-// for the one before it, as Oh My Pi runs a task sent while it streams once the turn
+// for the one before it, as Oh My Pi runs a card handed while it streams once the turn
 // under way ends, and the walk's own turn waits for them all (send). The check of inTurn and the
 // claim of the turn are one hold of c.mu, which send takes around the walk's agent_start and
 // agent_end, so the walk's turn never begins or ends inside one of these.
-func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
+func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), task rigTask) bool {
 	if c.role != claim.RoleArchitect {
 		return false
 	}
-	if _, step := taskStepOf(prompt); step && c.walksSteps.Load() {
+	if _, step := taskStepOf(task); step && c.walksSteps.Load() {
 		return false
 	}
 	c.mu.Lock()
@@ -1693,31 +1738,34 @@ func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 	if c.inTurn {
 		return false
 	}
-	c.alone = append(c.alone, prompt.DeliveryID)
+	c.alone = append(c.alone, task.DeliveryID)
 	c.aloneTurns.queue(sh, &c.mu, func(beforeEnd func()) {
-		c.turnAlone(sh, d, reply, prompt, beforeEnd)
+		c.turnAlone(sh, d, reply, task, beforeEnd)
 	})
 	return true
 }
 
-// turnAlone is the turn workAlone runs for prompt, which sh carried from d: its agent_start naming
-// the prompt's delivery, the turn's report once d has dated that start (settle), its agent_end and
-// the prompt's result, each through reply. d dates a turn's start before it logs the start
-// (supervise's startTurn), so the report waits for a start line of c's claim that the rig's log
-// gains from the agent_start on: a report read before the turn's start says nothing of the turn
+// turnAlone is the turn workAlone runs for task, which Envoy handed the session sh connects to d:
+// the task's card, which opens its turn, its agent_start and the model's answer to the card
+// (closingAnswer), as take writes them, so the turn works the task it took (supervise's
+// turnLeftTaskUnworked); then the turn's report once d has dated that start (settle), and its
+// agent_end, each through reply. d dates a turn's start before it logs the start (supervise's
+// startTurn), so the report waits for a start line of c's claim that the rig's log gains from the
+// card on: a report read before the turn's start says nothing of the turn
 // (claim.ReadSessionWork). The wait gives up once the test cuts it short (cutShort), and the turn
-// then ends with writes that fail nothing. beforeEnd stops counting the turn as streaming
-// before agent_end, so a probe d sends after reading that frame does not count the ended turn.
-func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt, beforeEnd func()) {
+// then ends with writes that fail nothing. beforeEnd stops counting the turn as streaming before
+// agent_end, so a probe d sends after reading that frame does not count the ended turn.
+func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), task rigTask, beforeEnd func()) {
 	mark := c.r.logs.Len()
-	reply(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	reply(envoyCard(task.EventID))
+	reply(shimwire.AgentStart{})
+	reply(c.closingAnswer())
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return c.startLoggedSince(mark) || c.cutShort(sh, d) }) {
-		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its agent_start", c.token, prompt.DeliveryID, stepRecordsWait)
+		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its card", c.token, task.DeliveryID, stepRecordsWait)
 	}
 	c.reportActivity(d, sh, claim.BackgroundWork{})
 	beforeEnd()
 	reply(shimwire.AgentEnd{})
-	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
 // startLoggedSince says whether the rig's log holds, after mark, a start of a turn of c's claim
@@ -1798,13 +1846,24 @@ func (c *stepClaimant) awaitAlone(n int) {
 	}
 }
 
-// send writes one frame to the daemon that runs now. An agent_start first waits out every turn
-// the architect's pane works on its own (workAlone), then begins the walk's turn on the session
-// before it is written, and an agent_end ends it once it is (inTurn), so no turn of the
-// architect's pane lands between the two. An agent_start marks the rig's log there (startMark).
-func (c *stepClaimant) send(frame shimwire.Frame) {
-	_, starts := frame.(shimwire.AgentStart)
-	_, ends := frame.(shimwire.AgentEnd)
+// send writes one frame to the daemon that runs now (sendAll).
+func (c *stepClaimant) send(frame shimwire.Frame) { c.sendAll(frame) }
+
+// sendAll writes frames to the daemon that runs now, in order. Where they hold an agent_start, it
+// first waits out every turn the architect's pane works on its own (workAlone), then begins the
+// walk's turn on the session before the frames are written, and an agent_end among them ends it
+// once they are (inTurn), so no turn of the architect's pane lands between the two: a card written
+// ahead of an agent_start goes with it. An agent_start marks the rig's log there (startMark).
+func (c *stepClaimant) sendAll(frames ...shimwire.Frame) {
+	var starts, ends bool
+	for _, frame := range frames {
+		switch frame.(type) {
+		case shimwire.AgentStart:
+			starts = true
+		case shimwire.AgentEnd:
+			ends = true
+		}
+	}
 	c.mu.Lock()
 	for last := c.aloneTurns.open(); starts && last != nil; last = c.aloneTurns.open() {
 		c.mu.Unlock()
@@ -1826,8 +1885,10 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	c.inTurn = c.inTurn || starts
 	sh := c.sh
 	c.mu.Unlock()
-	if err := sh.writer.WriteFrame(frame); err != nil {
-		c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
+	for _, frame := range frames {
+		if err := sh.writer.WriteFrame(frame); err != nil {
+			c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
+		}
 	}
 	if ends {
 		c.mu.Lock()
@@ -1836,85 +1897,97 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// take waits for the daemon's next task of this claim and starts the turn that works it, its
-// model answering first (answer, startTurn): the claim's machine reads a connection's frames in
-// order, so once the turn's start shows the claim working, the answer before it has been read too.
-// It answers the prompt that carried the task, which a walk reads where it holds what the claim
-// was told.
-func (c *stepClaimant) take() shimwire.Prompt {
+// take waits for the daemon's next task of this claim and starts the turn that works it, its model
+// answering in the run the card starts (startAnsweredTurn). It answers the task, which a walk reads
+// where it holds what the claim was told.
+func (c *stepClaimant) take() rigTask {
 	c.r.t.Helper()
-	prompt := c.receive()
-	c.answer()
-	c.startTurn(prompt)
-	return prompt
+	task := c.receive()
+	c.startAnsweredTurn(task)
+	return task
 }
 
 // takeQuietly is take with no answer of the model, so the turn starts and nothing is counted.
-func (c *stepClaimant) takeQuietly() shimwire.Prompt {
+func (c *stepClaimant) takeQuietly() rigTask {
 	c.r.t.Helper()
-	prompt := c.receive()
-	c.startTurn(prompt)
-	return prompt
+	task := c.receive()
+	c.startTurn(task)
+	return task
 }
 
-// startTurn starts the turn that works prompt's delivery. It returns once the daemon holds the
-// claim working and has applied the fact that the agent took that delivery (awaitTurn).
-func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
+// startTurn writes task's card, which is the agent's take of it, and the agent_start of the run
+// that reads it. It returns once the daemon holds the claim working and has applied the fact that
+// the agent took that delivery (awaitTurn).
+func (c *stepClaimant) startTurn(task rigTask) {
 	c.r.t.Helper()
-	before, _ := c.r.confirmations.read(c.token, prompt.DeliveryID)
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	c.awaitTurn(prompt, before)
+	before, _ := c.r.confirmations.read(c.token, task.DeliveryID)
+	c.sendAll(envoyCard(task.EventID), shimwire.AgentStart{})
+	c.awaitTurn(task, before)
+}
+
+// startAnsweredTurn is startTurn with the model answering in the run the card starts, counted as
+// answer counts it. The answer follows the card, as Oh My Pi's model answers the card it read: an
+// answer read before the take is no answer to the task, and a turn whose take no answer followed
+// left the task unworked (supervise's turnLeftTaskUnworked).
+func (c *stepClaimant) startAnsweredTurn(task rigTask) {
+	c.r.t.Helper()
+	before, _ := c.r.confirmations.read(c.token, task.DeliveryID)
+	provider, model, answer := c.answerFrame()
+	c.count(provider, model)
+	c.sendAll(envoyCard(task.EventID), shimwire.AgentStart{}, answer)
+	c.awaitTurn(task, before)
 }
 
 // awaitTurn returns once the daemon holds the claim working and has applied more facts that the
-// agent took prompt's delivery than before, the count read before the turn's start. The claim
-// shows working before that fact applies, on a goroutine of its own
-// (workflowRuntime.taskConfirmed). The fact first reads the calls of its issue's agents. So a read
-// a test holds after take is the read of a later fact, never of this one.
-func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
+// agent took task's delivery than before, the count read before the take. The claim shows
+// working before that fact applies, on a goroutine of its own (workflowRuntime.taskConfirmed).
+// The fact first reads the calls of its issue's agents. So a read a test holds after take is the
+// read of a later fact, never of this one.
+func (c *stepClaimant) awaitTurn(task rigTask, before int) {
 	c.r.t.Helper()
 	c.waitState(supervise.StateWorking)
 	var applied int
 	var err error
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
-		applied, err = c.r.confirmations.read(c.token, prompt.DeliveryID)
+		applied, err = c.r.confirmations.read(c.token, task.DeliveryID)
 		return applied > before
 	}) {
-		c.r.t.Fatalf("the daemon applied no fact that %s took delivery %s within %s of the turn's start", c.token, prompt.DeliveryID, stepRecordsWait)
+		c.r.t.Fatalf("the daemon applied no fact that %s took delivery %s within %s of its card", c.token, task.DeliveryID, stepRecordsWait)
 	}
 	if err != nil {
-		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
+		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, task.DeliveryID, err)
 	}
 }
 
-// beginAtArrival begins the turn of prompt, which arrived while the pane was in no turn
-// (turnsAtArrival, whose hold of inTurn serve took): the agent's model answers and the turn starts
-// on the prompt's delivery, as take does, on a goroutine of its own, since serve goes on reading
-// the daemon's frames meanwhile.
-func (c *stepClaimant) beginAtArrival(prompt shimwire.Prompt) {
-	c.answer()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+// beginAtArrival begins the turn of task, which arrived while the pane was in no turn
+// (turnsAtArrival, whose hold of inTurn arrived took): its card, the run that reads it and the
+// model's answer in that run, as take writes them, on a goroutine of its own, since the listener
+// goes on handing tasks meanwhile.
+func (c *stepClaimant) beginAtArrival(task rigTask) {
+	provider, model, answer := c.answerFrame()
+	c.count(provider, model)
+	c.sendAll(envoyCard(task.EventID), shimwire.AgentStart{}, answer)
 }
 
-// begunAt says whether the pane began prompt's turn as it arrived (beginAtArrival), with the count
-// of facts that its agent took the prompt's delivery the daemon had applied before (awaitTurn).
-func (c *stepClaimant) begunAt(prompt shimwire.Prompt) (int, bool) {
+// begunAt says whether the pane began task's turn as it arrived (beginAtArrival), with the count
+// of facts that its agent took the task's delivery the daemon had applied before (awaitTurn).
+func (c *stepClaimant) begunAt(task rigTask) (int, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	before, begun := c.begun[prompt.ID]
+	before, begun := c.begun[task.EventID]
 	return before, begun
 }
 
-// receive waits for the daemon's next task of this claim, the prompt the pane has acknowledged
-// and holds until a turn works it.
-func (c *stepClaimant) receive() shimwire.Prompt {
+// receive waits for the daemon's next task of this claim, the card Envoy handed the session that
+// the walk has not taken yet.
+func (c *stepClaimant) receive() rigTask {
 	c.r.t.Helper()
 	select {
-	case prompt := <-c.prompts:
-		return prompt
+	case task := <-c.tasks:
+		return task
 	case <-time.After(stepRecordsWait):
-		c.r.t.Fatalf("%s was prompted with no task within %s", c.token, stepRecordsWait)
-		return shimwire.Prompt{}
+		c.r.t.Fatalf("%s was published no task within %s", c.token, stepRecordsWait)
+		return rigTask{}
 	}
 }
 
@@ -1922,13 +1995,13 @@ func (c *stepClaimant) receive() shimwire.Prompt {
 // have launched again since c's pane came up: a latest launch whose boot token is not the one c's
 // pane holds is met in its new pane first (relaunched, the caller's rule for what that launch must
 // be), so the task that launch carries reaches the walk.
-func (c *stepClaimant) receiveWithin(bound time.Duration, relaunched func(*stepClaimant)) (shimwire.Prompt, bool) {
+func (c *stepClaimant) receiveWithin(bound time.Duration, relaunched func(*stepClaimant)) (rigTask, bool) {
 	t := c.r.t
 	t.Helper()
-	var prompt shimwire.Prompt
+	var task rigTask
 	told := testwait.Holds(bound, 50*time.Millisecond, func() bool {
 		select {
-		case prompt = <-c.prompts:
+		case task = <-c.tasks:
 			return true
 		default:
 		}
@@ -1937,10 +2010,10 @@ func (c *stepClaimant) receiveWithin(bound time.Duration, relaunched func(*stepC
 		}
 		return false
 	})
-	return prompt, told
+	return task, told
 }
 
-// endTurnUnseen ends every turn a prompt started with no daemon of this release there to read it,
+// endTurnUnseen ends every turn a task started with no daemon of this release there to read it,
 // as the earlier release runs the agent after a rollback: the pane holds no open turn when its
 // shim next connects, so the daemon's state probe finds it idle.
 func (c *stepClaimant) endTurnUnseen() {
@@ -2018,23 +2091,42 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 // message.model alone, which the daemon records as it is (superviseEvent).
 // It counts the call first, as the shim counts each frame before the daemon reads it.
 func (c *stepClaimant) answer() {
-	t := c.r.t
-	t.Helper()
+	c.r.t.Helper()
+	provider, model, frame := c.answerFrame()
+	c.count(provider, model)
+	c.send(frame)
+}
+
+// answerFrame is the message_end of c.model's answer (answer), with the provider and model it
+// names.
+func (c *stepClaimant) answerFrame() (string, string, shimwire.Raw) {
 	provider, model, named := strings.Cut(c.model, "/")
 	if !named {
 		provider, model = "", c.model
 	}
-	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "provider": provider, "model": model}})
+	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{
+		"role": "assistant", "provider": provider, "model": model, "stopReason": "stop"}})
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
-	c.count(provider, model)
-	c.send(shimwire.Raw{Type: "message_end", JSON: frame})
+	return provider, model, shimwire.Raw{Type: "message_end", JSON: frame}
 }
 
-// endTurn ends every turn a prompt started, as Oh My Pi ends one: the turn's report (settle), sent
-// while the turn is still open, so a get_state meanwhile still reads it streaming, then the
-// agent_end and the result of each prompt.
+// closingAnswer is the answer of c.model a run that worked a task writes last, before its
+// agent_end: a turn that took a task and ends with no answer after the take left the task unread,
+// as a run Oh My Pi ends before its first request does, and the daemon keeps the task (supervise's
+// turnLeftTaskUnworked). It counts no call: the walk counts the calls its own answers make
+// (answer), which name the same model, so a turn's counted calls and the model its step records
+// stay what the walk chose.
+func (c *stepClaimant) closingAnswer() shimwire.Raw {
+	c.r.t.Helper()
+	_, _, frame := c.answerFrame()
+	return frame
+}
+
+// endTurn ends the turn every taken task's card opened, as Oh My Pi ends one: the turn's report
+// (settle), sent while the turn is still open, so a get_state meanwhile still reads it streaming,
+// then the model's last answer and the agent_end of its last run.
 func (c *stepClaimant) endTurn() {
 	c.mu.Lock()
 	open, sh := len(c.open) > 0, c.sh
@@ -2044,13 +2136,9 @@ func (c *stepClaimant) endTurn() {
 	}
 	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
 	c.mu.Lock()
-	ended := c.open
 	c.open = nil
 	c.mu.Unlock()
-	c.send(shimwire.AgentEnd{})
-	for _, id := range ended {
-		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "completed"})
-	}
+	c.sendAll(c.closingAnswer(), shimwire.AgentEnd{})
 }
 
 // grant is a capability grant minted for this session now, as its `legion` tool mints one per

@@ -1,15 +1,11 @@
 package supervise
 
 import (
-	"context"
 	"log/slog"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -54,15 +50,15 @@ func wantTurnLine(t *testing.T, h *harness, line string, generation uint64, deli
 }
 
 // A turn's start and its end are the pair an operator counts against each other to read what the
-// daemon did between them, so each of the three paths that put a claim in working writes the
-// start, under the one message, and the turn's end writes the close. The line goes before the
-// write that records the turn, never after it: the decision these lines exist for is a turn start
-// whose claim write failed, and a line written after the write would leave exactly that decision
-// silent.
+// daemon did between them, so each path that puts a claim in working writes the start, under the
+// one message, and the turn's end writes the close. The line goes before the write that records
+// the turn, never after it: the decision these lines exist for is a turn start whose claim write
+// failed, and a line written after the write would leave exactly that decision silent.
 func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 	t.Parallel()
-	// The first path: an agent_start this daemon read in a ready claim, which is the task's own
-	// turn, so the line names the delivery. Its end closes the pair under the same task.
+	// The first path: an agent_start this daemon read in a ready claim. A start takes no task, so
+	// its line names none; the agent's take of the task's card in that run names the task, and the
+	// turn's end closes the pair under it (takeTask, endTurn).
 	t.Run("a turn of the task's own in a ready claim", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -72,14 +68,15 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		h.must(StreamTurnStart{Claim: testToken})
 
 		h.wantState(StateWorking)
-		wantTurnLine(t, h, startedLine, h.generation(), delivery)
+		wantTurnLine(t, h, startedLine, h.generation(), "")
 
+		h.take()
 		h.must(StreamTurnEnd{Claim: testToken})
 
 		wantTurnLine(t, h, endedLine, h.generation(), delivery)
 	})
 
-	// A turn the daemon prompted nothing for — an Envoy notice, a person's steer — is no task's,
+	// A turn that takes no card of a task — an Envoy notice's, a person's steer — is no task's,
 	// and the line names none rather than naming an empty one.
 	t.Run("a turn that is no task's names no delivery", func(t *testing.T) {
 		h := newHarness(t)
@@ -91,49 +88,27 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		wantTurnLine(t, h, startedLine, h.generation(), "")
 	})
 
-	// The second path: a restored claim asks the agent whether it is in a turn, and the agent
-	// answers that it is. That turn is the delivery an earlier daemon sent, so the claim moves to
-	// working with no agent_start of this daemon's own ever read, and the line is the only record
-	// of a turn that started before this process existed.
-	t.Run("a restored claim whose agent answers that it is streaming", func(t *testing.T) {
-		restored := fixture(StateReady)
-		h := newHarnessOf(t, restored)
-		if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
-			t.Fatalf("seed the restored delivery: %v", err)
-		}
-		h.conns.Register(testToken, h.conn)
-		h.conn.SetStreaming(true)
-		h.start(restored)
+	// The second path: the agent takes the card of the task published to a ready claim before a
+	// run of its starts, as Oh My Pi does with a card folded in between runs. The take opens the
+	// task's turn (takeTask), so its line names the delivery. The agent_start of the run that reads
+	// the card is a run of that turn: it writes no second start line, and the turn's end names the
+	// task the take confirmed.
+	t.Run("a take of the task's card in a ready claim", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
+		delivery := h.pending().ID
 
-		h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
+		h.take()
 
 		h.wantState(StateWorking)
-		wantTurnLine(t, h, startedLine, restored.Generation, restored.Pending.ID)
-	})
+		wantTurnLine(t, h, startedLine, h.generation(), delivery)
 
-	// The third path: the restored claim's task is dropped for its phase, and the same ask finds
-	// the agent in a turn of its own. Nothing is pending, so the turn is no task's and the line
-	// names no delivery; without it the claim's move to working would be the one such move the
-	// log never recorded.
-	t.Run("a claim whose task was dropped and whose agent is in a turn of its own", func(t *testing.T) {
-		restored := fixture(StateReady)
-		restored.Pending.Phase = phase.Implementing
-		h := newHarnessOf(t, restored)
-		if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
-			t.Fatalf("seed the restored delivery: %v", err)
-		}
-		h.conns.Register(testToken, h.conn)
-		h.conn.SetStreaming(true)
-		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
-		h.start(restored)
+		h.must(StreamTurnStart{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 
-		h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
-
-		h.wantState(StateWorking)
-		if p := h.claim().Pending; p != nil {
-			t.Fatalf("pending = %+v, want the finished phase's task dropped", p)
-		}
-		wantTurnLine(t, h, startedLine, restored.Generation, "")
+		wantTurnLine(t, h, startedLine, h.generation(), delivery)
+		wantTurnLine(t, h, endedLine, h.generation(), delivery)
 	})
 
 	// A turn start whose claim write the database did not take writes its line all the same, with
@@ -187,7 +162,7 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		waitForCompacting(t, h)
 
 		h.must(StreamTurnStart{Claim: testToken})
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 
 		release()
 		if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
@@ -250,7 +225,7 @@ func TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog(t *testing.T) 
 		}
 	}
 
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantState(StateIdle)
 	if starts, ends := h.records.of(startedLine), h.records.of(endedLine); len(starts) != 2 || len(ends) != 2 {
 		t.Fatalf("the log holds %d starts and %d ends once the second run ended, want them paired, 2 and 2", len(starts), len(ends))
@@ -285,52 +260,6 @@ func TestARestoredTurnsFirstStartWritesNoTurnLine(t *testing.T) {
 // turnLines is how many turn start lines and turn end lines the log holds.
 func turnLines(h *harness) (int, int) {
 	return len(h.records.of(startedLine)), len(h.records.of(endedLine))
-}
-
-// The wait for the task's turn runs out while Oh My Pi prepares that turn, the sweep sends the
-// task again, and the shim answers the second send from its record: it replays the start of the
-// turn it saw begin, naming the task's delivery id (shimwire's Dedupe). The agent ran one run, so
-// the log holds one start line, and one end line once that run ends, naming the task.
-func TestAReplayedStartOfTheRunningTurnWritesNoTurnLines(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	shim := &shimmedConn{Conn: fake.NewConn()}
-	h.conns.Register(testToken, shim)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-	h.advance(testRPC)
-	shim.agent(shimwire.AgentStart{})
-	h.observe(runtime.Alive)
-
-	h.must(StreamTurnStart{Claim: testToken})
-	replays := 0
-	for _, frame := range shim.takeReplayed() {
-		start, ok := frame.(shimwire.AgentStart)
-		if !ok {
-			continue
-		}
-		if start.DeliveryID == "" {
-			t.Fatal("the shim replayed a start that names no delivery: the test would prove nothing")
-		}
-		replays++
-		h.must(StreamTurnStart{Claim: testToken, DeliveryID: start.DeliveryID})
-	}
-	if replays != 1 {
-		t.Fatalf("the shim replayed %d starts, want 1: the test would prove nothing", replays)
-	}
-	h.wantState(StateWorking)
-	if s, e := turnLines(h); s != 1 || e != 0 {
-		t.Errorf("one run and the shim's replay of its start wrote %d start lines and %d end lines, want 1 and 0", s, e)
-	}
-
-	h.must(StreamTurnEnd{Claim: testToken})
-	if s, e := turnLines(h); s != 1 || e != 1 {
-		t.Errorf("after the run's own end the log holds %d start lines and %d end lines, want 1 and 1", s, e)
-	}
-	ends := h.records.of(endedLine)
-	if _, named := ends[len(ends)-1].attr("delivery"); !named {
-		t.Error("the end line of the task's own run names no delivery")
-	}
 }
 
 // Under a compaction, Oh My Pi begins a second run with no agent_end for the first. The log closes

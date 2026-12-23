@@ -48,13 +48,14 @@ func backstopReports(t *testing.T) (*harness, *[]StallBackstopStop) {
 	return h, stops
 }
 
-// workingOnATask walks the claim to a turn of a delivered task and reports the id of the prompt
-// that turn is running, which is the task the claim is serving.
+// workingOnATask walks the claim to a turn that took a delivered task and reports the id of that
+// task, which is the task the claim is serving.
 func (h *harness) workingOnATask(task string) string {
 	h.t.Helper()
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: task})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.wantState(StateWorking)
 	return h.wantPrompts(1)[0].DeliveryID
 }
@@ -210,6 +211,7 @@ func TestTheBackstopChargesNothingAfterTheWorkersOwnTwoExits(t *testing.T) {
 		}
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 	}
 	before := h.budgets()
 	last := h.clock.Now()

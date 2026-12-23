@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -655,8 +656,23 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		r.awaitRound("the resume's wait")
 		r.wantToldNothing("the round opened over the resume's wait")
 		r.replacedAtTheBound("the resume's wait")
-		r.wantCheckerStarted("the resume's wait")
+		started := r.wantCheckerStarted("the resume's wait")
 		r.wantNoChargedLaunch()
+
+		// The checker takes the task queued during its wait from Envoy after registering in the new pod.
+		token := r.checker()
+		sh := r.dialShim(lastLaunch(t, r.rt.Runtime, token).BootToken)
+		r.awaitState(token, supervise.StateShimConnected, "the checker's shim said hello")
+		const session = "ses-checker"
+		r.handle(token, supervise.RequestRegister{Claim: token, Generation: started.Generation, Session: session,
+			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()})
+		r.envoy.takeTasks(token, session)
+		r.handle(token, supervise.RequestReady{Claim: token, Generation: started.Generation, Session: session})
+		task := r.startTurn(sh, token, lacksRoleTask)
+		r.await("the checker to take the published task in a turn", func() bool {
+			c := r.claim(token)
+			return c.State == supervise.StateWorking && c.Pending != nil && c.Pending.ID == task.DeliveryID && !c.Pending.ConfirmedAt.IsZero()
+		})
 	})
 	t.Run("a retry", func(t *testing.T) {
 		t.Parallel()

@@ -11,7 +11,8 @@
 // what the three share is the live-proof
 // base that sits beside them (live_agent_proof_test.go): liveAgentProof's reads of a claim and
 // of the daemon's own log, the recording log handler, the model stand-in, the overlay writers,
-// the run's own database and the two plugins packed from this checkout. The local runtime that
+// the run's own database, the two plugins packed from this checkout, and the real Envoy listener
+// the panes take each task from as a card (paneEnvoy). The local runtime that
 // starts a pane where there is no tmux is localruntime_live_test.go's. What it proves is the
 // other half of R3, so it is a script of its own rather than more steps of that one: the two
 // runs would otherwise share a wall clock, and this one starts four panes and waits out a
@@ -47,7 +48,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -225,7 +225,8 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	r.overlays = r.writeOverlays(work)
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
-	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
+	r.rt.daemonURL = r.cfg.DaemonURL
+	r.usePaneEnvoy()
 	r.rt.overlays = func(token claim.Token) []string { return r.overlays[token] }
 
 	r.seed()
@@ -524,7 +525,7 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		entry.Method, len(entry.Summary), firstLine(entry.Summary))
 
 	again := r.awaitLogFrom("the owed task's next turn", from, ladderDelays[0]+time.Minute, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
+		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token)
 	})
 	if !again.at.After(ended.at) {
 		t.Fatalf("the owed task ran a turn at %s, before the compaction ended at %s", again.at, ended.at)
@@ -543,10 +544,17 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		t.Fatalf("the turn after the compaction counts providerErrorRun %v, want 1: the compaction put the run back to zero",
 			again.Attrs["providerErrorRun"])
 	}
-	// Once: the daemon's own record of every turn this task's prompt ran. The stand-in's request
-	// count is the host's behaviour — a turn carries side requests of Oh My Pi's own, and a later
-	// release can carry others — where the send is the daemon's act and the daemon writes it down.
-	if turns := r.erroredTurns(token); len(turns) != 2 {
+	// Once: the daemon's own record of every turn that took this task and ended on the provider's
+	// error. The stand-in's request count is the host's behaviour — a turn carries side requests of
+	// Oh My Pi's own, and a later release can carry others — where the daemon writes down each turn
+	// the worker stream showed take the task. That record comes over the worker stream and the
+	// report over the plugin's post, in either order, so it is waited for.
+	var turns []loggedRecord
+	r.await("the daemon's record of the owed task's turn after the compaction", time.Minute, func() bool {
+		turns = r.erroredTurns(token)
+		return len(turns) >= 2
+	})
+	if len(turns) != 2 {
 		t.Fatalf("the daemon ran %d turns of the owed task, want 2: the first send and the compaction's own", len(turns))
 	}
 	r.note("the owed task went again %s after the turn that armed the ladder's %s rung and %s after the compaction ended, "+
@@ -1182,7 +1190,7 @@ func (r *claimCompactionLive) awaitStartTaskAnswered(token claim.Token) {
 
 // erroredTurn gives the claim one task its stand-in answers 529, waits for the daemon to read the
 // turn's provider error, and holds that the claim's run of such turns is now run (0 asks for
-// none). It answers the task's marker and the record the daemon wrote.
+// none). It answers the task's marker and the record the daemon wrote of the turn's report.
 func (r *claimCompactionLive) erroredTurn(token claim.Token, run int) (string, *loggedRecord) {
 	r.t.Helper()
 	marker := "REFUSED-" + randomSuffix(r.t)
@@ -1192,19 +1200,22 @@ func (r *claimCompactionLive) erroredTurn(token claim.Token, run int) (string, *
 	return marker, r.awaitErroredTurnFrom(token, run, from, 4*time.Minute)
 }
 
-// erroredTurns is every turn of the claim the daemon has read a provider error from, oldest
-// first: the daemon's own count of the times it put this claim's task in front of its agent and
-// the provider refused, which is what "the task was sent once" is a statement about.
+// erroredTurns is every turn of the claim that took its task and ended in a provider error, oldest
+// first: the daemon's own count of the times its agent took the claim's task and the provider
+// refused the turn, which is what "the task was sent once" is a statement about.
 func (r *claimCompactionLive) erroredTurns(token claim.Token) []loggedRecord {
 	return r.logs(func(record loggedRecord) bool {
 		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
 	})
 }
 
+// awaitErroredTurnFrom waits for the report of a turn of the claim that ended in a provider error,
+// written from the mark from on, and holds that it names the 529 the stand-in answers and, where
+// run is more than 0, that the claim's run of such turns is run.
 func (r *claimCompactionLive) awaitErroredTurnFrom(token claim.Token, run, from int, within time.Duration) *loggedRecord {
 	r.t.Helper()
 	errored := r.awaitLogFrom("a turn of "+string(token)+" to end in a provider error", from, within, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
+		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token)
 	})
 	if errored.Attrs["httpStatus"] != float64(529) {
 		r.t.Fatalf("%s's turn ended with httpStatus %v, want the 529 its stand-in answers", token, errored.Attrs["httpStatus"])
@@ -1655,8 +1666,8 @@ func (r *claimCompactionLive) writeOverlays(work string) map[claim.Token][]strin
 type turnAnswer int
 
 const (
-	// turnAnswers streams one short assistant message and ends the turn.
-	turnAnswers turnAnswer = iota
+	// turnReplies streams one short assistant message and ends the turn.
+	turnReplies turnAnswer = iota
 	// turnErrors answers 529 with a `retry-after` over Oh My Pi's own cap for a retry delay, so
 	// the host declines the retry and the status reaches the daemon untouched: one send is one
 	// request, and the turn ends in a provider error the ladder waits out.
@@ -1762,12 +1773,12 @@ func (s *paneStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		streamAnthropicText(w, s.name, "HELD-TURN-OVER")
-	case turnAnswers:
+	case turnReplies:
 		streamAnthropicText(w, s.name, "ANSWERED")
 	}
 }
 
-func (s *paneStandin) answerTurn() { s.setTurn(turnAnswers, nil) }
+func (s *paneStandin) answerTurn() { s.setTurn(turnReplies, nil) }
 func (s *paneStandin) errorTurn()  { s.setTurn(turnErrors, nil) }
 func (s *paneStandin) failTurn()   { s.setTurn(turnFails, nil) }
 func (s *paneStandin) holdTurn()   { s.setTurn(turnHolds, make(chan struct{})) }
@@ -1782,7 +1793,7 @@ func (s *paneStandin) setTurn(turn turnAnswer, release chan struct{}) {
 func (s *paneStandin) releaseTurn() {
 	s.mu.Lock()
 	release := s.release
-	s.turn, s.release = turnAnswers, nil
+	s.turn, s.release = turnReplies, nil
 	s.mu.Unlock()
 	if release != nil {
 		close(release)
@@ -1816,65 +1827,9 @@ func (s *paneStandin) turnsHolding(marker string) int {
 	defer s.mu.Unlock()
 	held := 0
 	for _, body := range s.turnBodies {
-		if strings.Contains(body, marker) {
+		if requestCarriesPrompt(body, marker) {
 			held++
 		}
 	}
 	return held
-}
-
-// isSideQuestion is whether a Messages request is the plugin's own side question rather than a
-// turn of the task: its newest message, past the host's own date/cwd reminders
-// (isDateCwdReminder), carries the `<btw>` tag, which is how the plugins' own pane harness tells
-// the two apart (packages/pi-shared/test/omp-harness.ts, `isSelfCheck`). Such a question rides
-// beside the task's turns, so a proof that counts how often a task was put in front of the agent
-// counts turns and not requests.
-func isSideQuestion(body string) bool {
-	var request struct {
-		Messages []json.RawMessage `json:"messages"`
-	}
-	if json.Unmarshal([]byte(body), &request) != nil {
-		return false
-	}
-	for i := len(request.Messages) - 1; i >= 0; i-- {
-		var message struct {
-			Content json.RawMessage `json:"content"`
-		}
-		if json.Unmarshal(request.Messages[i], &message) == nil && isDateCwdReminder(message.Content) {
-			continue
-		}
-		return strings.Contains(string(request.Messages[i]), "<btw>")
-	}
-	return false
-}
-
-// dateCwdReminder is Oh My Pi's date/cwd reminder when it sends it as a message of its own: the
-// whole text of the message is the reminder. The host sends it so, after a request's newest
-// message, when the local date or the working directory has changed since the session's previous
-// request and that request holds no new user turn to prefix it to, as on a run that crosses
-// midnight; ownMessages in packages/pi-shared/test/omp-harness.ts says where that was measured.
-var dateCwdReminder = regexp.MustCompile(`^<system-reminder>\nToday: [^\n]*\n</system-reminder>$`)
-
-// isDateCwdReminder is whether a message's content is one of the host's own date/cwd reminders:
-// all of it is text, and that text is the reminder and nothing else.
-func isDateCwdReminder(content json.RawMessage) bool {
-	var plain string
-	if json.Unmarshal(content, &plain) == nil {
-		return dateCwdReminder.MatchString(plain)
-	}
-	var blocks []struct {
-		Type string  `json:"type"`
-		Text *string `json:"text"`
-	}
-	if json.Unmarshal(content, &blocks) != nil || len(blocks) == 0 {
-		return false
-	}
-	var text strings.Builder
-	for _, block := range blocks {
-		if block.Type != "text" || block.Text == nil {
-			return false
-		}
-		text.WriteString(*block.Text)
-	}
-	return dateCwdReminder.MatchString(text.String())
 }

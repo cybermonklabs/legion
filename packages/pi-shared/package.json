@@ -101,10 +101,6 @@
       "types": "./src/legion-claim-core.ts",
       "bun": "./src/legion-claim-core.ts"
     },
-    "./claim-first-turn-bound": {
-      "types": "./src/claim-first-turn-bound.ts",
-      "bun": "./src/claim-first-turn-bound.ts"
-    },
     "./role-claim-retry-delay": {
       "types": "./src/role-claim-retry-delay.ts",
       "bun": "./src/role-claim-retry-delay.ts"

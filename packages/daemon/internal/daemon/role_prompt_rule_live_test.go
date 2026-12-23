@@ -30,7 +30,9 @@
 // Each pane is a real `omp --mode rpc` under the real `legion worker-shim`, started by
 // localruntime_live_test.go, since a Legion pod on a worker image from before
 // dispatch://INFRA-3257 carries no tmux, with this checkout's `@sjawhar/pi-envoy` and
-// `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own. What stands in is the model
+// `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own, which takes each task the daemon
+// publishes to its role as an Envoy card from a real listener (paneEnvoy,
+// live_agent_proof_test.go). What stands in is the model
 // endpoint, the daemon's GitHub, which holds no role file of the issues' repository, and the
 // project listing of the daemon's Dispatch board, which names no default repository: each pane
 // talks to one HTTP stand-in of the driver's own (newPaneStandin, claim_compaction_live_test.go),
@@ -280,7 +282,8 @@ func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 	r.github = serveRoleFileGitHub(t, r.seededRoles())
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
-	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
+	r.rt.daemonURL = r.cfg.DaemonURL
+	r.usePaneEnvoy()
 	r.rt.overlays = func(token claim.Token) []string { return r.overlays[token] }
 
 	r.seed()

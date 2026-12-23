@@ -100,8 +100,7 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("open the return's run and entry: %v", err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
@@ -114,8 +113,8 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	}
 	// A send the ready made would run on the machine's send goroutine: wait for it.
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if pending, prompts := machine.Claim().Pending, conn.Prompts(); pending != nil || len(prompts) != 0 {
-		t.Fatalf("once the worker came up: pending %+v, prompts %+v; want neither: the stopped phase's task was retired", pending, prompts)
+	if pending, sent := machine.Claim().Pending, tasksOf(sup).to(token); pending != nil || len(sent) != 0 {
+		t.Fatalf("once the worker came up: pending %+v, published %+v; want neither: the stopped phase's task was retired", pending, sent)
 	}
 
 	// The return's own start, on an entry of its own, is what reaches the worker.
@@ -124,10 +123,10 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	}, time.Now())); err != nil {
 		t.Fatalf("run the return's start: %v", err)
 	}
-	testwait.Eventually(t, "the return's task to reach the worker", func() bool { return len(conn.Prompts()) > 0 })
-	for _, prompt := range conn.Prompts() {
-		if !strings.Contains(prompt.Message, "merge forward") || strings.Contains(prompt.Message, "a review asked for changes") {
-			t.Fatalf("prompts = %+v, want the return's task alone", conn.Prompts())
+	testwait.Eventually(t, "the return's task to be published to the worker", func() bool { return len(tasksOf(sup).to(token)) > 0 })
+	for _, sent := range tasksOf(sup).to(token) {
+		if !strings.Contains(sent.Message, "merge forward") || strings.Contains(sent.Message, "a review asked for changes") {
+			t.Fatalf("published = %+v, want the return's task alone", tasksOf(sup).to(token))
 		}
 	}
 }

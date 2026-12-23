@@ -1343,19 +1343,14 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 }
 
 // The other half of that race, for the turn the gate cannot see: a process parked over by a
-// launch can take a turn on a task of its own account — a send already in flight when the wake
-// parked, a question a restart armed, or, as here, a reconnecting shim replaying the start of a
-// turn it already saw, which is the one start that names its delivery (turnStarted) — and a task
-// confirmed by that turn is one settle retires as served the moment the launch writes the claim
-// launching, though the turn was cut off by the launch itself (retirePending). So the launch's
-// turn takes such a turn back before it lets the process go, exactly as replaceProcess does
-// before the relaunch it makes (interrupted): the task goes back unconfirmed under its id, marked
-// interrupted, and the resumed agent is told to carry on from where the turn stopped.
-//
-// A prompt acknowledged before the park is not one of those turns any more: the park disarms the
-// wait for it with the rest of the dead-or-replaced process's timers (waitOnMachine), so a bare
-// start in that window is attributed to no delivery and nothing is confirmed for the launch to
-// take back.
+// launch can still take the card of a task published to it before the park — the park disarms
+// the bound for that take with the rest of the process's timers (waitOnMachine), but the card
+// stands on the role's subject — and a task confirmed by that take is one settle retires as served
+// the moment the launch writes the claim launching, though the turn was cut off by the launch
+// itself (retirePending). So the launch's turn takes such a turn back before it lets the process
+// go, exactly as replaceProcess does before the relaunch it makes (interrupted): the task goes
+// back unconfirmed under its id, marked interrupted, and the resumed agent is told to carry on
+// from where the turn stopped.
 //
 // The negative control is that take-back reverted (wakeNow's interrupted): the task is then gone
 // from the claim at its turn, which this test reads where it asks for the pending task.
@@ -1369,13 +1364,14 @@ func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.
 	sent := h.pending().ID
 
 	h.observe(runtime.StaleAddress)
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 
 	if got := h.claim(); got.State != StateWorking {
 		t.Fatalf("the claim whose process took the task is %s, want %s while its launch waits", got.State, StateWorking)
 	}
 	if p := h.pending(); p.ConfirmedAt.IsZero() {
-		t.Fatalf("the task is %+v, want it confirmed by the turn the replaced process started", p)
+		t.Fatalf("the task is %+v, want it confirmed by the replaced process's take of its card", p)
 	}
 
 	h.advance(wakeInterval + wakePart)
@@ -1395,19 +1391,15 @@ func TestATurnTheReplacedProcessConfirmedIsTakenBackAtTheLaunchsTurn(t *testing.
 }
 
 // A take-back the store refuses at that turn leaves the claim exactly as it stood, task
-// included. The claim here is idle holding a task its turn confirmed, which is the window Oh My
-// Pi's result has not closed yet: while the daemon waits for that result, no turn that ends is
-// known to be this prompt's, so settle retires nothing (resultPending, turnOver). The launch's
-// turn takes that confirmed task back (interrupted) and the store refuses the write, so the
-// task is still confirmed under the id the store holds — and the wait for the result is still
-// the claim's, because interrupted ends it with the write rather than before it. A claim left
-// confirmed with no wait outstanding is one the next settlement retires as served, and that
-// settlement runs with the very decision the write failed in (Handle, settle): the task would
-// go while its worker was still on it, on the process this turn did not replace.
+// included. The claim here is in the turn that took its task, as above, and the launch's turn
+// takes that task back (interrupted); the store refuses the write, so the task stays confirmed
+// under the id the store holds, and the process the turn did not replace keeps working it.
+// Memory takes a take-back only once the store has (takeBackInterrupted): one taken in memory
+// alone would leave the claim holding the task unconfirmed while the store holds it confirmed.
 //
-// The negative control is that ordering reverted (interrupted's emptying of Machine.outstanding,
-// moved above the write): the settlement that follows the turn then retires the task, which this
-// test reads where it asks the claim for it.
+// The negative control is that ordering reverted (takeBackInterrupted's `*p = next` moved above
+// its write): the task is then unconfirmed in memory after the refusal, which this test reads
+// where it asks the claim for it.
 func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 	t.Parallel()
 	const task = "implement the plan"
@@ -1416,17 +1408,17 @@ func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: task, ID: "outbox:7", Row: 7, Generation: 7})
 	sent := h.pending().ID
 
-	// The launch parks over the process the agent is on, and that process takes a turn on the
-	// task it was already handed: the turn starts inside the wait and ends inside it, with Oh
-	// My Pi's result for the prompt still to come.
+	// The launch parks over the process the agent is on, and that process takes the card of the
+	// task it was already published: the turn starts inside the wait and still runs at the
+	// launch's turn.
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 
-	h.wantState(StateIdle)
+	h.wantState(StateWorking)
 	if p := h.pending(); p.ID != sent || p.ConfirmedAt.IsZero() {
-		t.Fatalf("the task after the turn ended is %+v, want %s still confirmed: the prompt's result decides whose turn that was", p, sent)
+		t.Fatalf("the task in the turn is %+v, want %s confirmed by its take", p, sent)
 	}
 
 	h.store.fail("PutDelivery", errBoom)
@@ -1442,80 +1434,6 @@ func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 	}
 	if run := h.claim().ServingRun(); run != 7 {
 		t.Fatalf("the claim serves run %d, want the task's 7", run)
-	}
-}
-
-// A relaunch that same refused take-back abandons leaves no mark. A stale-plugin relaunch marks
-// nothing where it is decided: the launch it raises writes PluginRelaunchFor as it starts the
-// process that replaces the stale one (markPluginRelaunch, launchNow), so the mark waits in the
-// wake while the pacing holds that launch. The turn that cannot take the confirmed turn back
-// starts nothing — the process the claim records is kept, the wake is spent and nothing is left
-// to run that launch — so no mark is written at all. A mark there would make the next
-// registration of that very process the second stale one in a row and charge it toward failed
-// for a relaunch that never ran (staleRegistration); with none, that registration is the first
-// this claim has had relaunched, so it is relaunched for free.
-//
-// The negative control is the mark committed at the top of runWake, before its take-back
-// (`m.holdPluginRelaunch(waiting.pluginMark); m.commitPluginRelaunch()` ahead of checkLaunch):
-// the claim then names this daemon's contract for a relaunch whose take-back the store refused,
-// and the re-registration takes the charged path, which this test reads at the mark and at the
-// budgets.
-func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-
-	// The agent acknowledges a task, the sweep finds the claim's plugin stale and raises the
-	// relaunch, and that launch waits its turn over the process the agent is on. The turn of the
-	// task starts and ends inside the wait, with Oh My Pi's result still to come, so the launch's
-	// turn finds a confirmed task to take back. The daemon's contract moves between the task and
-	// the sweep, as it does in life: a task handed to a claim already stale is held rather than
-	// sent, since every `legion` call of that process is refused (sendPending's
-	// staleRefusesClaim).
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "outbox:7", Row: 7, Generation: 7})
-	sent := h.pending().ID
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-
-	if got := h.claim(); got.State != StateIdle || got.PluginRelaunchFor != 0 {
-		t.Fatalf("the claim whose stale-plugin relaunch waits is %s marked for %d, want %s marked for 0: its launch has not run",
-			got.State, got.PluginRelaunchFor, StateIdle)
-	}
-
-	h.store.fail("PutDelivery", errBoom)
-	h.advance(waiting.At.Sub(h.clock.Now()))
-	h.store.fail("PutDelivery", nil)
-
-	h.wantStarts(h.token, 1)
-	if got := h.claim(); got.PluginRelaunchFor != 0 {
-		t.Errorf("the claim is marked for %d after the take-back its store refused, want 0: the launch that mark names never ran",
-			got.PluginRelaunchFor)
-	}
-
-	// The agent of the process that was never replaced registers again, on the contract it is
-	// still running: the first stale registration this claim has had relaunched, so it is
-	// relaunched for free and refused as every stale registration is.
-	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
-
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
-		t.Fatalf("the re-registration after the refused take-back = %v, want the stale-plugin refusal naming 24 and 25", err)
-	}
-	h.wantBudgets(Budgets{})
-
-	// That relaunch waits its turn like the first, and marks the claim where it runs.
-	again := h.wantWaitingWake(WakeLaunch)
-	h.advance(again.At.Sub(h.clock.Now()))
-
-	h.wantStarts(h.token, 2)
-	h.wantBudgets(Budgets{})
-	if got := h.claim(); got.PluginRelaunchFor != 25 {
-		t.Errorf("the claim after the relaunch that registration raised is marked for %d, want 25", got.PluginRelaunchFor)
 	}
 }
 
@@ -2239,31 +2157,31 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 	h.wantStarts(h.token, 2)
 }
 
-// The third timer the same refusal hands back: the bound a prompt the agent acknowledged waits
-// for its turn on (acked). The park takes it with the rest of the process's timers (waitOnMachine)
-// because the turn would be cut off by the launch anyway, and a refusal at that turn keeps both
-// the process and the prompt — so without the bound armed again (watchAgain) an agent that
-// acknowledged a task and started no turn on it would leave that task pending for ever, where
-// an unpaced daemon's refusal leaves it charged and waiting (noTurn, promptFailed).
+// The third timer the same refusal hands back: the bound a published task waits for its take on
+// (taskPublished). The park takes it with the rest of the process's timers (waitOnMachine)
+// because the launch would replace the process that holds the card anyway, and a refusal at that
+// turn keeps both the process and the publication — so without the bound armed again
+// (watchAgain) an agent that never takes the card would leave that task pending for ever, where
+// an unpaced daemon's refusal leaves it charged and published again (noTake).
 //
 // The negative control is the arming reverted (runWake's watchAgain): nothing then bounds the
-// acknowledged prompt, so nothing is charged past the wait, which this test reads at the budgets.
-func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testing.T) {
+// publication, so nothing is charged past the wait, which this test reads at the budgets.
+func TestALaunchRefusedAtItsTurnBindsTheTakeItsPublishedTaskAwaits(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	store := &unansweredCheckLaunchStore{memStore: h.store}
 	h.m.deps.Store = store
 
-	// The task is sent and the agent acknowledges it, which is what arms the bound; the sweep
-	// then finds the claim's plugin stale and relaunches it, and that launch waits its turn
-	// over the process the agent is on. The contract moves between the two, as it does in life:
-	// a task handed to a claim already stale is held rather than sent, so no prompt of it would
-	// be acknowledged and no bound armed (sendPending's staleRefusesClaim).
+	// The task is published, which is what arms the bound; the sweep then finds the claim's
+	// plugin stale and relaunches it, and that launch waits its turn over the process the agent
+	// is on. The contract moves between the two, as it does in life: a task handed to a claim
+	// already stale is held rather than published, so no bound would be armed (sendPending's
+	// staleRefusesClaim).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-	acked := h.wantPrompts(1)[0].DeliveryID
+	published := h.wantPrompts(1)[0].DeliveryID
 	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
-		t.Fatal("the acknowledged prompt waits for its turn on nothing, want the bound armed")
+		t.Fatal("the published task waits for its take on nothing, want the bound armed")
 	}
 	h.m.deps.PluginContract = 25
 	h.m.deps.PluginRelaunchable = true
@@ -2280,15 +2198,15 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	h.wantState(StateReady)
 	h.wantStarts(h.token, 1)
 	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
-		t.Fatal("the acknowledged prompt the refusal kept waits for its turn on nothing, want the bound armed again")
+		t.Fatal("the publication the refusal kept waits for its take on nothing, want the bound armed again")
 	}
 
-	// No turn starts within it, so the task goes back to waiting and the prompt is charged.
+	// No card of it is taken within the bound, so it is charged as a missed turn.
 	h.advance(testRPC)
 
 	h.wantBudgets(Budgets{PromptFailures: 1})
-	if p := h.pending(); p.ID != acked || p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want %s back under its id with its read mark, past the bound of its prompt", p, acked)
+	if p := h.pending(); p.ID != published || p.DeliveredAt.IsZero() {
+		t.Fatalf("the task is %+v, want %s kept under its id with its read mark, past the bound of its take", p, published)
 	}
 }
 
@@ -2877,7 +2795,7 @@ func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *tes
 	h.reach(StateWorking)
 	replaced := h.locator()
 
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 	// The session reports at the turn's end that nothing of its own runs, as Oh My Pi's does, so
 	// the replacement below ends no work and the operator's task goes as it was given (recordEnd).
 	h.reportActivity()
@@ -2910,7 +2828,7 @@ func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *tes
 	}
 	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
 
-	// Only the owed task was ever prompted; the operator's goes at the ready of the process this
+	// Only the owed task was ever published; the operator's goes at the ready of the process this
 	// launch started.
 	h.wantPrompts(1)
 	h.relaunched()
@@ -3212,7 +3130,7 @@ func TestAStalePluginRelaunchAHeldSuspensionEndsMarksNothing(t *testing.T) {
 		t.Fatalf("the suspend of a claim in a turn = %v, want the hold", err)
 	}
 	h.rt.FailSuspend(errBoom)
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err == nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err == nil {
 		t.Fatal("the turn's end ran the held suspension; this test needs a stop the runtime refuses")
 	}
 	if h.m.held == nil {

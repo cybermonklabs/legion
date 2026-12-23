@@ -246,9 +246,15 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 		t.Fatalf("the boot's starts of the architect = %+v, want one, resumed by rule: no stopped task leaves the architect to its restart", starts)
 	}
 
+	const body = "CI settled at the head"
 	topic := notify.RoleTopicPrefix + string(architect.Token)
 	rig.publisher.setAbsent(topic)
-	rig.enqueue(t, record.RoleMessage{Role: string(architect.Token), Body: "CI settled at the head"})
+	rig.enqueue(t, record.RoleMessage{Role: string(architect.Token), Body: body})
+	rows := roleMessageRows(t, rig.pool, issue.Key)
+	if len(rows) != 1 {
+		t.Fatalf("queued role messages = %d, want one", len(rows))
+	}
+	key := publishKey(t, rig.pool, rows[0].ID)
 	rig.sup.deps.Conns.(*fake.Conns).Register(architect.Token, fake.NewConn())
 	rig.waits(t, "while the boot's start brings the architect back")
 	if got := machine.Claim(); got.State != supervise.StateLaunching {
@@ -256,10 +262,12 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 	}
 	rig.register(t, machine, architect)
 	rig.ready(t, machine, architect)
-	rig.publisher.setAbsent()
+	rig.waits(t, "while the ready architect has no holder")
+	rig.holdRole(architect.Token, architect.Session)
 	rig.run(t)
-	if attempts, delivered := rig.publisher.snapshot(); attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic {
-		t.Fatalf("once the architect is back: %d publish attempts delivered %+v, want the one publish to %s", attempts, delivered, topic)
+	want := outboxPublish{topic: topic, message: body, payload: body, key: key, holder: architect.Session}
+	if attempts, delivered := rig.publisher.snapshot(); attempts != 1 || len(delivered) != 1 || delivered[0] != want {
+		t.Fatalf("once the architect holds its role: %d publish attempts delivered %+v, want one publish of %+v", attempts, delivered, want)
 	}
 	if left := outboxRows(t, rig.pool); left != 0 {
 		t.Fatalf("once the architect is back: outbox rows left = %d, want the row finished", left)

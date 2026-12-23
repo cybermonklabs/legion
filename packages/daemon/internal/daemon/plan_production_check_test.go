@@ -131,8 +131,7 @@ func (r *ownerStepsRig) lookOpens(c *stepClaimant) (time.Time, string) {
 	if lead := "Production check of " + r.key + ":"; !strings.HasPrefix(prompt.Message, lead) && !strings.Contains(prompt.Message, "\n\n"+lead) {
 		t.Fatalf("%s's tester was told %q, want the first look of the production check", r.key, prompt.Message)
 	}
-	c.answer()
-	c.startTurn(prompt)
+	c.startAnsweredTurn(prompt)
 	opened, err := checkOpenedAt(prompt.Message)
 	if err != nil {
 		t.Fatalf("the production check task %v: %s", err, prompt.Message)
@@ -333,8 +332,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 					t.Fatalf("%s: task does not name carried failure %d's text %q: %s", assertion, failure.ID, failure.Text, prompt.Message)
 				}
 				if take {
-					tester.answer()
-					tester.startTurn(prompt)
+					tester.startAnsweredTurn(prompt)
 				}
 				t.Logf("assertion %s: look %d delivered for failure %d at generation %d and retained merge %s",
 					assertion, look, failure.ID, generation, parent.Merge.SHA)

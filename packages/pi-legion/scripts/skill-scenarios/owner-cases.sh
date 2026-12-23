@@ -215,12 +215,12 @@ owner_cases_git() {
 #     issues alone (owner_cases_issues, texts/issues.json); it reads the replay's Dispatch with no
 #     token file;
 #   - the launch, through the label's composer (owner_cases_launch): the world request's claim and
-#     the owner's world answer's one notice, which the label's launch publishes on the owner's role
-#     topic and nothing else, the case's checkout as the workspace, its owner's texts the label's
-#     own (owner_cases_texts), the replay's gh, first on the pane's PATH, for an arm given the
-#     guidance (owner_cases_arm) SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as planGuidanceFile; a case
-#     of B3's roles are its checkout's role files, which the label's launch reads from the
-#     workspace;
+#     the owner's world answer's one notice, which the launch records without sending; the rig
+#     publishes it live to the owner's role topic (owner_cases_publish_notice). The workspace is
+#     the case's checkout, with the label's owner texts (owner_cases_texts) and, for a case of B3,
+#     `.legion/roles` files the label reads from the workspace. The replay's gh comes first on the
+#     pane's PATH. An arm given guidance passes SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as
+#     planGuidanceFile (owner_cases_arm);
 #   - task.txt, the record of the task as given: that publish as the owner receives it, its
 #     message, a blank line and the catch-up notice's payload (owner_cases_task);
 #   - the pane: base_env's, the launch's, the replay's Dispatch with DISPATCH_TOKEN=local and no
@@ -248,11 +248,10 @@ owner_cases_git() {
 # in_progress in the case's tree, as Legion holds an issue while a task stands at its parts, where
 # the record holds it or the owner's turn filed it; the owner's issue stands at the record's
 # generation, which `--generation <n> <owner>` names, as it does under the owner's own stand-in;
-# the launch is the sub-owner's
-# (owner_cases_launch), of its claim (texts/claim.json) and no notice, with the arm's guidance and
-# roles as the owner's; LEGION_ISSUE is that issue; the owner's texts are
-# already in the checkout; and its one turn is the label's own start of the sub-owner, the launch
-# answer's `task`. An answer with no task is a rig error, named by the answer's file and its
+# the launch (owner_cases_launch) takes its claim (texts/claim.json) and no notice, with the same
+# guidance and role files as the owner's. LEGION_ISSUE is the sub-owner's issue and the checkout
+# already holds the owner's texts. The rig sends the launch answer's `task` as one RPC prompt,
+# not an Envoy notice. An answer with no task is a rig error that names the answer file and its
 # fields. It is asked no question.
 # The owner's question turn (SKILL_SCENARIOS_REPLAY_QUESTION, the run's questions.txt,
 # cmd_owner_cases_session) is the owner's session again, from its run's question/: the stand-in
@@ -452,12 +451,10 @@ owner_cases_task() {
 # NATS URL; jq reads the request on its stdin, never from argv. A sub-owner's answer names the
 # agent its claim is of (SubOwnerLaunchAnswer `agent`), which it writes to $R/texts/agent, the
 # stand-in's --agent-file (owner_cases_session), and an answer that names none is a rig error, named
-# by the answer's file and its fields. A case of B3's roles reach the owner through its checkout's
-# role files, which the label's launch reads from the workspace, so no session adds them here.
-# owner_launch takes no sub-owner, so its lines from launch_request to the pane's
-# LEGION_CLAIM_FIRST_TURN_BOUND_MS copy owner_launch's body, the jq that adds it put into its
-# pipe and a sub-owner's read of its agent put after the label's launch, and a change to one body
-# is made in both.
+# by the answer's file and its fields. The launch reads B3's `.legion/roles` files from the
+# workspace; neither request carries role definitions.
+# Both launch functions save the request and append the pane's environment. This one also
+# passes the sub-owner's task and saves its agent.
 # RIG_TEXTS_SKIP_PUBLISH tells the label's launch to compose and record the owner's catch-up
 # without publishing it (rig_launch_test.go's rigSkipPublishVar), so the rig publishes it live once
 # the owner holds its role (owner_cases_session's rpc_notice_publish, owner_cases_publish_notice),
@@ -480,8 +477,6 @@ owner_cases_launch() {
       fail "the sub-owner's launch answer $R/texts/launch-answer.json names no agent (its fields: $(jq -r 'keys | join(", ")' "$R/texts/launch-answer.json"))"
   fi
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
-  [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
-    echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS" >>"$R/pane.env"
 }
 
 # owner_cases_publish_notice ANSWER REQUEST BOUND publishes the owner's catch-up on its role topic

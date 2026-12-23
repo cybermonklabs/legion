@@ -12,12 +12,14 @@
 // and the Dispatch this checkout builds, read with the real `dispatch` CLI. Each pane is the real
 // `legion worker-shim` around a real harness. Each implementer is the pinned Oh My Pi with this
 // checkout's two plugins. Each tester is the pinned Claude Code behind `legion claude-bridge` with
-// this checkout's claude-envoy build. Each architect is the test's own session on the worker
-// stream. Its grant gives each issue its plan and stops task a, and no check reads its record. Each
-// pane talks to a stand-in of the test's own, which waits three seconds before every answer. The
-// stand-in keeps a list of each response it served, the oracle the record's counts are held to. The
-// comparator then judges the records against the transcripts. The run also captures what a real
-// Claude Code session writes when the model that answers is not the one it asked for.
+// this checkout's claude-envoy build. Each pane takes its tasks as the cards of a real Envoy
+// listener built from this checkout, which the daemon publishes them through (usePaneEnvoy). Each
+// architect is the test's own session on the worker stream, which takes its tasks from the proof's
+// noticeListener. Its grant gives each issue its plan and stops task a, and no check reads its
+// record. Each pane talks to a stand-in of the test's own, which waits three seconds before every
+// answer. The stand-in keeps a list of each response it served, the oracle the record's counts are
+// held to. The comparator then judges the records against the transcripts. The run also captures
+// what a real Claude Code session writes when the model that answers is not the one it asked for.
 package daemon
 
 // What the chain reads outside its own package, which no import of this file carries. Each is a
@@ -72,9 +74,9 @@ import (
 // ---- the model stand-in of one driven pane, and the responses it served --------------------------
 
 // stepModelsAnswerDelay is what every stand-in of the chain waits before each answer, the same for
-// every request, as a model's own latency. A step's start read is made before its prompt reaches
+// every request, as a model's own latency. A step's start read is made before its task reaches
 // the pane. So this puts the read more than the comparator's two seconds from the first response of
-// the turn that prompt starts. The pane's response before the read is kept away from it by the
+// the turn that task starts. The pane's response before the read is kept away from it by the
 // completion that makes the read, which waits for the pane to go quiet (awaitQuiet).
 const stepModelsAnswerDelay = 3 * time.Second
 
@@ -1209,10 +1211,13 @@ func claudeStandinEnvironment(url string) []string {
 // Oh My Pi this run built and was given, and the Claude Code launch the daemon's boot resolves too.
 // It takes each Oh My Pi claim's overlays, each Claude claim's own endpoint, and the architects,
 // which the driver stands in for. Each issue's panes work in the issue's workspace the tmux runtime
-// gives them, the one directory the legion tool completes a step from.
+// gives them, the one directory the legion tool completes a step from. The panes take their tasks
+// as the cards of a real Envoy listener, which the daemon publishes them through (usePaneEnvoy);
+// the architects the driver plays take theirs from the proof's noticeListener (meetArchitect).
 func (r *stepModelsLive) startRuntime() {
 	r.rt = newLocalRuntime(r.t, r.cfg.StateDir, r.legion, r.omp, r.home, r.profile)
-	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(r.t), r.cfg.NatsURLs
+	r.rt.daemonURL = r.cfg.DaemonURL
+	r.usePaneEnvoy()
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.claude = tmux.ClaudeLaunch{Binary: r.claude, PluginDir: r.pluginDir, Bun: r.bun}
 	r.rt.overlays = func(token claim.Token) []string {
@@ -1419,18 +1424,22 @@ func (r *stepModelsLive) overrides() overrides {
 // carries. It is registered over the daemon's own route as a pane's plugin registers. The driver
 // mints its grants with the registration's secret. Its grants give the issue its plan and stop task
 // a. The daemon mints that secret at the registration (api's claims.go) and keeps only its hash. So
-// no file a pane holds can mint one. It works each task the daemon sends it in a turn of its own
-// that ends at once. stepClaimant's workAlone does the same for the walks' architects. The daemon
-// reads a turn of an architect's task that nothing ended as the issue's working copy in use. The
-// issue's next phase would wait on it. No check reads its record.
+// no file a pane holds can mint one. It takes each task the daemon publishes to its role from the
+// proof's noticeListener (noticeListener.takeTasks) and works it in a turn of its own that ends at
+// once. stepClaimant's workAlone does the same for the walks' architects. The daemon reads a turn
+// of an architect's task that nothing ended as the issue's working copy in use. The issue's next
+// phase would wait on it. No check reads its record.
 type stepModelsArchitect struct {
 	session, secret string
 	sh              *shim
+	// writing orders the frames of the reader and of the turns on tasks.
+	writing sync.Mutex
 }
 
 // meetArchitect waits for the daemon's launch of issue's architect, which the boot makes for the
-// seeded unfinished launch. It registers it as the driver's own session, ready. Its connection is
-// the test's own, so it lasts until the run ends.
+// seeded unfinished launch. It makes the session the holder of the architect's role for tasks,
+// then registers it as the driver's own session, ready. Its connection is the test's own, so it
+// lasts until the run ends.
 func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchitect {
 	t := r.top
 	t.Helper()
@@ -1450,6 +1459,7 @@ func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchit
 		t.Fatal(err)
 	}
 	writeProofFile(t, sessionFile, "")
+	tasks := r.notices.takeTasks(issue.architect, a.session)
 	a.sh = dialShim(t, r.rt.stream, spec.BootToken)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: spec.BootToken, SessionID: a.session, OmpSessionFile: sessionFile, AgentID: a.session, PluginContract: api.DaemonAPIVersion(),
@@ -1463,6 +1473,7 @@ func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchit
 	}
 	a.secret = registered.Secret
 	a.sh.serve(a.serve)
+	a.work(tasks)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: issue.architect, SessionID: a.session, Secret: a.secret, Generation: spec.Generation,
 	}, false); status != http.StatusNoContent {
@@ -1472,10 +1483,16 @@ func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchit
 	return a
 }
 
-// serve answers every frame the daemon sends the architect's connection until it closes. Those are
-// the protocol's negotiation, the state probe, and each task, worked in a turn that ends at once.
+// send writes one frame to the daemon; the reader and the turns on tasks both write.
+func (a *stepModelsArchitect) send(frame shimwire.Frame) {
+	a.writing.Lock()
+	defer a.writing.Unlock()
+	_ = a.sh.writer.WriteFrame(frame)
+}
+
+// serve answers every frame the daemon sends the architect's connection until it closes: the
+// protocol's negotiation and the state probe.
 func (a *stepModelsArchitect) serve() {
-	reply := func(frame shimwire.Frame) { _ = a.sh.writer.WriteFrame(frame) }
 	for {
 		line, err := a.sh.lines.ReadBytes('\n')
 		if err != nil {
@@ -1487,18 +1504,38 @@ func (a *stepModelsArchitect) serve() {
 		}
 		switch f := frame.(type) {
 		case shimwire.NegotiateProtocol:
-			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			streaming := false
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		case shimwire.Prompt:
-			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			reply(shimwire.AgentStart{DeliveryID: f.DeliveryID})
-			reply(shimwire.AgentEnd{})
-			reply(shimwire.PromptResult{ID: f.ID, AgentInvoked: true})
+			a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 		}
 	}
+}
+
+// work takes each task Envoy hands the architect's session (tasks) and works it in a turn that
+// ends at once, until the run ends: the task's card, which opens the turn, the run's start, the
+// model's answer, without which the daemon keeps the task as one no model read, and the run's end,
+// the last of the turn, which settles it.
+func (a *stepModelsArchitect) work(tasks <-chan rigTask) {
+	a.sh.serving.Add(1)
+	go func() {
+		defer a.sh.serving.Done()
+		for {
+			select {
+			case task, held := <-tasks:
+				if !held {
+					return
+				}
+				a.send(envoyCard(task.EventID))
+				a.send(shimwire.AgentStart{})
+				a.send(workedAnswer())
+				a.send(shimwire.AgentEnd{})
+			case <-a.sh.stopping:
+				return
+			}
+		}
+	}()
 }
 
 // architectGrant is a grant minted now for issue's architect, as its `legion` tool mints one per

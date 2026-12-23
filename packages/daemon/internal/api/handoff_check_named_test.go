@@ -244,10 +244,9 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 			case "look then step":
 				c.worksLook(t, 2, checkOpenedAt)
 				look()
-				for _, event := range []supervise.Event{supervise.StreamTurnEnd{Claim: c.token}, supervise.StreamTurnStart{Claim: c.token}} {
-					if err := m.Handle(t.Context(), event); err != nil {
-						t.Fatal(err)
-					}
+				finishesTurn(t, m, c.token)
+				if err := m.Handle(t.Context(), supervise.StreamTurnStart{Claim: c.token}); err != nil {
+					t.Fatal(err)
 				}
 				step()
 				for _, fact := range facts.recorded() {
@@ -265,19 +264,15 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 				}
 				look()
 			case "unconfirmed look":
-				// No turn confirmed the look's task: the look id, not the turn, names the look.
-				if err := m.Handle(t.Context(), supervise.StreamTurnEnd{Claim: c.token}); err != nil {
-					t.Fatal(err)
-				}
+				// No card of the look's task was taken: the look id, not the turn, names the look.
+				finishesTurn(t, m, c.token)
 				id := "outbox:look:2"
 				if err := m.Handle(t.Context(), supervise.RequestDeliver{Claim: c.token, ID: id, Task: "check production", Generation: 1, CheckLook: supervise.CheckLook{Look: 2, OpenedAt: checkOpenedAt}, LookID: checkLookID}); err != nil {
 					t.Fatal(err)
 				}
-				if err := m.Handle(t.Context(), supervise.PromptAcked{Claim: c.token, Generation: m.Claim().Generation, DeliveryID: id}); err != nil {
-					t.Fatal(err)
-				}
+				publishedTask(t, m, id)
 				if served := m.Claim().ServingCheck(); served.Look != 0 {
-					t.Fatalf("the claim serves look %+v, want none: no turn confirmed the look's task", served)
+					t.Fatalf("the claim serves look %+v, want none: the agent took no card of the look's task", served)
 				}
 				look()
 			}

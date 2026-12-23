@@ -36,7 +36,7 @@ func TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot(t *testin
 			worker := claim.RoleImplementer
 			token := rig.tokens[worker]
 			delivery := rig.claimOf(worker).Pending.ID
-			rig.handle(worker, supervise.StreamTurnStart{Claim: token})
+			rig.takesTask(worker)
 			held := rig.awaitClaim(worker, "the turn to take the task", func(c supervise.Claim) bool {
 				return c.Pending != nil && !c.Pending.ConfirmedAt.IsZero()
 			})
@@ -49,13 +49,12 @@ func TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot(t *testin
 					t.Fatalf("the release's line holds the ask %+v, want it answered", ask)
 				}
 			}
-			rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
-			rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
+			rig.endTurn(worker, delivery)
 			rig.awaitClaim(worker, "the turn's end to retire the task", func(c supervise.Claim) bool {
 				return c.Pending == nil && c.State != supervise.StateWorking
 			})
 			if certified := rig.claimOf(worker).CompletedPhase.Session != ""; certified == answered {
-				t.Fatalf("the turn's completed result certified a completion: %v (%+v), want %v: the release took the answer: %v",
+				t.Fatalf("the turn certified a completion: %v (%+v), want %v: the release took the answer: %v",
 					certified, rig.claimOf(worker).CompletedPhase, !answered, answered)
 			}
 

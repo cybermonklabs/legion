@@ -19,32 +19,6 @@ import (
 // reason RefusedWriteLine is: the claim-write-refused notice names both lines whole.
 const RereadLine = "supervise: the claim was read again from the store after a refused write"
 
-// AwaitsResultLine is the line of a pending task whose confirmation rests on no result of its
-// prompt, at Info: logged at each build of the machine from the store that finds the stored
-// delivery confirmed with no successful result recorded (Delivery.Ran), a daemon start's
-// (NewMachine) and the read after a refused claim write (reread), at each confirmation the
-// question a restart leaves makes on the agent's word alone (confirmByQuestion), and at each turn
-// taken for a prompt whose frame was written and never answered (turnByUnansweredPrompt, and an
-// unanswered send that keeps the confirmation a turn took while it was out, refused). It names the
-// delivery and the event that left the confirmation in doubt (event: "refused claim write",
-// "daemon restart", "restart question" or "unanswered prompt"); the claim is the machine logger's
-// own attribute. Such a task waits for its own result, and goes out again when none comes within
-// the bound (ResentInDoubtLine). It is exported for the reason RereadLine is: a production check
-// reads it whole, and counts it to tell a rebuild that found no doubt from a doubt its result
-// ended.
-const AwaitsResultLine = "supervise: the task's confirmation rests on no result of its prompt; it waits for that result, and the task goes out again if none comes"
-
-// ResentInDoubtLine is the line of the decision to send a task in doubt again (AwaitsResultLine),
-// at Info, once for each take-back the bound decides: no result of the task's prompt came within
-// the bound after the turn's end, so the task is taken back to go out again rather than retired as
-// served. It names the delivery in doubt (delivery), which keeps its id across the take-back, and
-// the event that left it in doubt (event); the claim is the machine logger's own attribute. It
-// records the decision, not the send: the send that follows keeps its own rules (a pause holds
-// it), and a refused write of the take-back builds the machine again with the doubt, so the line
-// can come a second time for the same delivery. It is exported for the reason RereadLine is: a
-// production check reads it whole.
-const ResentInDoubtLine = "supervise: no result came for a task whose confirmation was in doubt; it is taken back and goes out again"
-
 // rereadFailedLine is the line of a read after a refused claim write that failed or answered no
 // row, at Warn, at each try (reread): the claim decides nothing until a read lands, and the read
 // is tried again at the probe interval. A read the daemon's stop cut short is logged under
@@ -294,17 +268,13 @@ func (m *Machine) rereadWait() error {
 // leaves nothing held either: what the refused decision held, given back through each one's own
 // owner. That is every timer (disarmAll, which gives up a paced wake's place through the wake's
 // placeTimer), the wake, a relaunch left waiting, the held suspension, a stale-plugin relaunch's
-// mark and the plugin intent, the send in flight and the prompts outstanding (forgetSend,
-// forgetOutstanding), and what the refused decision was to do outside the machine once its record
-// was written (Machine.awaitingRecord): the refused write acts on nothing. The outcomes of that
-// send and of those prompts are then fenced as a daemon start fences them (fenceOutcome): an
-// outcome of another generation or of another delivery than the rebuilt claim's pending one is
-// stale, as are one of that delivery after its result was recorded (Delivery.Ran) and a refusal
-// of a send that wrote no prompt because an answer reached it first (errSendAnswered). An outcome
-// whose send pointer differs from the machine's latest send is stale too (fence=send), even after
-// that send's outcome. Any other outcome of that delivery at its generation with no result
-// recorded is taken and settles the confirmation the rebuild leaves in doubt (restoredDoubt):
-// an acknowledgement adds a prompt whose result is awaited, and a refusal takes it back.
+// mark and the plugin intent, the send in flight (forgetSend), and what the refused decision was
+// to do outside the machine once its record was written (Machine.awaitingRecord): the refused
+// write acts on nothing. The outcome of that send is then fenced as a daemon start fences it
+// (fenceOutcome): an outcome of another generation or of another delivery than the rebuilt
+// claim's pending one is stale, and so is one whose send pointer differs from the machine's latest
+// send (fence=send), even after that send's outcome. Any other outcome of that delivery at its
+// generation is taken.
 //
 // The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
 // of and the record of a logged join stay in their fields: unlock gives them back against the claim
@@ -316,15 +286,13 @@ func (m *Machine) giveBackHeld() {
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint, m.pluginRelaunch = nil, nil, nil
 	m.forgetSend()
-	m.forgetOutstanding()
 	m.awaitingRecord = afterRecord{}
 }
 
 // rebuild is the second half of the rebuild: the machine built again over row, the claim and its
 // pending delivery as the store holds them, through the build NewMachine builds every machine
 // through (build), so it holds what a daemon start builds over that row but for what it keeps of
-// memory and the event a confirmation it finds in doubt is named by ("refused claim write", where a
-// daemon start names "daemon restart": Machine.restoredDoubt, AwaitsResultLine). Every field of
+// memory. Every field of
 // Machine is built or kept, and
 // TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt holds the kept list beside this one.
 //
@@ -339,11 +307,11 @@ func (m *Machine) giveBackHeld() {
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
-//   - lastSend: a later send still fences an older attempt after its own acknowledgement.
+//   - lastSend: a later send still fences an older attempt's outcome after its own outcome.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.
 //   - registrationEvents: the Taken callbacks of a registration still running report to it.
 //   - startMu, cancelStart, startStopped: a start's cancel belongs to the decision that holds mu.
-//   - turnOutcomeDecided, sendAsked: a test's hooks.
+//   - turnOutcomeDecided: a test's hook.
 //   - launchWritten: the channel of the decision HandleStart runs, set and cleared by that
 //     decision's handle, so it belongs to the decision and not to the claim.
 //   - answering: the early answer of the decision HandleAnswering runs, set and cleared by that
@@ -351,7 +319,6 @@ func (m *Machine) giveBackHeld() {
 //   - turnOutcomeFailed: HandleTurnOutcome reads it, and clears it, after the rebuild.
 //   - storeFaultTold: the hour bound of a session store's notice, which a rebuild must not tell
 //     again.
-//   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.
 //   - answer, steppedAt, openCalls: what this daemon observed of the agent; the stall backstop's
 //     fence reads steppedAt.
 //   - podPark, refreshCredit, queueTold, parkedWake: kept to the end of the decision, and settled
@@ -362,8 +329,6 @@ func (m *Machine) giveBackHeld() {
 //     decided, which the row read again does not hold; that relaunch's decision clears it.
 //   - launchProfiles: a launch this machine started may still send its final totals, whose row
 //     names the profile it ran.
-//   - sends: Machine.sends, which the row does not hold; a confirmation or refusal after the
-//     rebuild still reads it (recordPromptConfirmed, recordPromptRefused).
 //   - committing: the answer of the launch of the generation it names and the phase entry of the
 //     task it was read for (roleCommits), which the launch's spec gave or a read of it made. The
 //     row records that launch's process where it names that generation, and that process's task of
@@ -377,12 +342,10 @@ func (m *Machine) giveBackHeld() {
 // disarms every timer, and only a decision in the window that leaves a write owed arms it
 // (armWindowEnd).
 //
-// Built, among the rest, is the doubt of a confirmation the row holds with no result of its
-// prompt recorded (Machine.restoredDoubt): the send and the prompts outstanding that a refused
-// decision held go (giveBackHeld), and so does what memory knew of a result taken (ranTask), so the
-// rebuilt machine reads the row as a daemon start does. Its bound is no part of a rebuilt machine
-// either: the end of the rebuilding decision arms it, with the window's end its earliest due, and
-// the rebuild's connection standing (armRestoredResult).
+// Built, among the rest, is what the machine knew of the pending task's publication and take
+// (published, lapsed, cards, runStopReason, runEnded, belowEnvoyContract): the rebuilt machine reads
+// the row's delivery as a daemon start does, whose event id (Delivery.EventID) says whether a
+// publication of it stands.
 //
 // Kept in part:
 //
@@ -426,7 +389,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
-	m.build(row, doubtEventRefusedWrite)
+	m.build(row)
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {

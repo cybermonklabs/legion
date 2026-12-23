@@ -13,14 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldTaskTurnBound is the rig's wait for the turn of an acknowledged prompt
-// (supervise.Timeouts.RPC): the five seconds of production, and a wait none of the rig's other
-// timers is armed for — boot, probe and stop are a second each (newOutboxSupervisor) — so firing
-// it fires the turn's wait and nothing else.
+// heldTaskTurnBound is the rig's bound for the take of a published task (supervise.Timeouts.RPC,
+// TimerTurn): the five seconds of production, and a wait none of the rig's other timers is armed
+// for — boot, probe and stop are a second each (newOutboxSupervisor) — so firing it fires the
+// take's bound and nothing else.
 const heldTaskTurnBound = 5 * time.Second
 
 // heldTaskClock gives the rig's machines clock, whose timers run only when the test fires them,
-// and heldTaskTurnBound for the wait on an acknowledged prompt's turn.
+// and heldTaskTurnBound for the bound on a published task's take.
 func heldTaskClock(clock *heldClock) heldTaskOption {
 	return func(r *heldTaskRig) {
 		r.sup.deps.Clock = clock
@@ -29,19 +29,17 @@ func heldTaskClock(clock *heldClock) heldTaskOption {
 }
 
 // A root architect's start task names a decision a person made while nobody in the root's tree
-// could hear it, and the turn that serves the task starts late: Oh My Pi acknowledges the prompt,
-// spends longer than the five-second wait on its pre-turn work, so the daemon takes the task back
-// under its id (supervise's noTurn), and the next send of it is answered busy, because Oh My Pi
-// is preparing that very turn. When the turn starts it is the first prompt's, still outstanding
-// (supervise.Machine.outstanding), so it confirms the task, and the write that records the
-// confirmation tells the decision the task's delivery holds (store's tellKeptDecisions): its row
-// goes. The prompt's result settles the task, and nothing names the decision again — neither the
-// turn's end, nor the catch-up of the architect's next launch, nor the next start sent to it.
+// could hear it, and the agent takes the task late: Oh My Pi spends longer than the five-second
+// bound for the take on its pre-turn work, so the daemon publishes the task again under its key
+// (supervise's noTake), which the listener answers as a repeat of the message it holds. The card
+// the agent then takes names the event id the first publish stored, which the task still holds,
+// so the take confirms the task, and the write that records the confirmation tells the decision
+// the task's delivery holds (store's tellKeptDecisions): its row goes. The turn's clean end
+// settles the task, and nothing names the decision again — neither the turn's end, nor the
+// catch-up of the architect's next launch, nor the next start sent to it.
 //
-// Before, the late start confirmed nothing, the row stayed held by the delivery, and the task was
-// sent again at the turn's end, naming the decision once more: dispatch://INFRA-3135 measured the
-// same `decided` notice four times from 05:52Z, and again in a catch-up at 05:55:02Z
-// (dispatch://INFRA-3276, spec version 26).
+// Were the late take to confirm nothing, the row would stay held by the delivery and the task
+// would go again, naming the decision each time and leaving it for a later catch-up too.
 func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	t.Parallel()
 	clock := &heldClock{}
@@ -51,62 +49,55 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	r.runRow(r.enqueueStart())
 	machine, _ := r.sup.Machine(r.token)
 
-	prompts := r.conn.Prompts()
-	if len(prompts) != 1 || !strings.Contains(prompts[0].Message, ref) {
-		t.Fatalf("the architect was prompted %#v, want the start's task naming %s", prompts, ref)
+	tasks := tasksOf(r.sup).to(r.token)
+	if len(tasks) != 1 || !strings.Contains(tasks[0].Message, ref) {
+		t.Fatalf("the architect was published %#v, want the start's task naming %s", tasks, ref)
 	}
-	first := prompts[0].DeliveryID
-	acknowledged := r.pending()
-	if acknowledged == nil || acknowledged.ID != first || acknowledged.DeliveredAt.IsZero() || !acknowledged.ConfirmedAt.IsZero() {
-		t.Fatalf("the architect holds %#v, want the task acknowledged as %s and not yet confirmed", acknowledged, first)
+	first, card := tasks[0].DeliveryID, tasks[0].EventID
+	published := r.pending()
+	if published == nil || published.ID != first || published.DeliveredAt.IsZero() || !published.ConfirmedAt.IsZero() {
+		t.Fatalf("the architect holds %#v, want the task published as %s and not yet taken", published, first)
 	}
-	if named := r.named(*acknowledged); len(named.Decisions) != 1 || named.Decisions[0].Ref != ref {
+	if named := r.named(*published); len(named.Decisions) != 1 || named.Decisions[0].Ref != ref {
 		t.Fatalf("the delivery names %#v, want %s", named.Decisions, ref)
 	}
 	r.wantHeldBy(ref, first)
 
-	// Oh My Pi's pre-turn work outlasts the wait for the turn: the task goes back to waiting under
-	// its id, and the first prompt stays outstanding.
+	// Oh My Pi's pre-turn work outlasts the bound for the take: the task is published again under
+	// its id, which the listener answers as a repeat of the message the agent holds.
 	if fired := clock.fire(heldTaskTurnBound); fired != 1 {
-		t.Fatalf("firing the wait for the turn ran %d timers, want 1", fired)
+		t.Fatalf("firing the bound for the take ran %d timers, want 1", fired)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	taken := r.pending()
-	if taken == nil || taken.ID != first || !taken.ConfirmedAt.IsZero() {
-		t.Fatalf("the architect holds %#v after the wait ran out, want the task back under its id %s, unconfirmed", taken, first)
+	untaken := r.pending()
+	if untaken == nil || untaken.ID != first || !untaken.ConfirmedAt.IsZero() {
+		t.Fatalf("the architect holds %#v after the bound ran out, want the task under its id %s, not taken", untaken, first)
 	}
-	r.wantHeldBy(ref, taken.ID)
-
-	// The sweep sends the task again, and Oh My Pi, preparing the first prompt's turn, answers busy.
-	r.conn.FailPrompt(keptBusy)
-	if err := machine.Handle(r.ctx, aliveObservation(machine)); err != nil {
-		t.Fatalf("post the sweep's observation: %v", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	r.conn.FailPrompt(nil)
-	prompts = r.conn.Prompts()
-	if len(prompts) != 2 || prompts[1].DeliveryID != first || !strings.Contains(prompts[1].Message, ref) {
-		t.Fatalf("the architect was prompted %#v, want the task sent once more under its id %s", prompts, first)
+	r.wantHeldBy(ref, untaken.ID)
+	tasks = tasksOf(r.sup).to(r.token)
+	if len(tasks) != 2 || tasks[1].DeliveryID != first || tasks[1].EventID != "" || !strings.Contains(tasks[1].Message, ref) {
+		t.Fatalf("the architect was published %#v, want the task published once more under its id %s as a repeat", tasks, first)
 	}
 
-	// The first prompt's turn starts, late.
-	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: r.token}); err != nil {
-		t.Fatalf("start the late turn: %v", err)
+	// The agent takes the first publish's card, late.
+	if err := machine.Handle(r.ctx, supervise.StreamCardTaken{Claim: r.token, EventID: card}); err != nil {
+		t.Fatalf("take the late card: %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if confirmed := r.pending(); confirmed == nil || confirmed.ConfirmedAt.IsZero() {
-		t.Fatalf("the architect holds %#v in the late turn, want its task confirmed by the turn of its outstanding prompt %s",
-			confirmed, first)
+		t.Fatalf("the architect holds %#v after the late take, want its task confirmed by the card of its first publish %s",
+			confirmed, card)
 	}
 	if kept := keptDecisions(t, r.pool, r.records, heldTaskRoot); len(kept) != 0 {
-		t.Fatalf("%s keeps %s after the late turn confirmed the task, want %s told by the confirmation's write and its row gone",
+		t.Fatalf("%s keeps %s after the late take confirmed the task, want %s told by the confirmation's write and its row gone",
 			heldTaskRoot, keptRefs(kept), ref)
 	}
 
-	// The turn ends, and the first prompt's result settles the task.
+	// The turn runs, the model answers, and the turn's clean end settles the task.
 	for _, ev := range []supervise.Event{
+		supervise.StreamTurnStart{Claim: r.token},
+		workedAnswered(r.token, machine.Claim().Generation),
 		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: first, AgentInvoked: true},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			t.Fatalf("handle %T: %v", ev, err)
@@ -114,26 +105,26 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 	if pending := r.pending(); pending != nil {
-		t.Fatalf("the architect still holds %#v, want the task settled by its prompt's result", pending)
+		t.Fatalf("the architect still holds %#v, want the task settled by its turn's end", pending)
 	}
 	if stored := r.storedDelivery(); stored != nil {
 		t.Fatalf("the store still holds %#v, want the settled task gone", stored)
 	}
-	if prompts := r.conn.Prompts(); len(prompts) != 2 {
-		t.Fatalf("the architect was prompted %d times, want the two sends before the turn and none after it: %#v", len(prompts), prompts)
+	if tasks := tasksOf(r.sup).to(r.token); len(tasks) != 2 {
+		t.Fatalf("the architect was published %d tasks, want the two publishes before the take and none after it: %#v", len(tasks), tasks)
 	}
 
 	// The next start sent to the claim names what was decided since, and not what was told. Its
-	// turn takes it in time and its result settles it, so the claim holds nothing again.
+	// card is taken in time and its turn's end settles it, so the claim holds nothing again.
 	later := "dispatch://" + heldTaskRoot + "/ask/ask-after-the-turn"
 	keepDecision(t, r.pool, r.records, heldTaskRoot, later, time.Date(2026, 10, 24, 10, 0, 0, 0, time.UTC))
 	r.readmit()
 	r.runRow(r.enqueueStart())
-	prompts = r.conn.Prompts()
-	if len(prompts) != 3 || !strings.Contains(prompts[2].Message, later) || strings.Contains(prompts[2].Message, ref) {
-		t.Fatalf("the architect was prompted %#v, want the next start's task naming %s and not %s", prompts, later, ref)
+	tasks = tasksOf(r.sup).to(r.token)
+	if len(tasks) != 3 || !strings.Contains(tasks[2].Message, later) || strings.Contains(tasks[2].Message, ref) {
+		t.Fatalf("the architect was published %#v, want the next start's task naming %s and not %s", tasks, later, ref)
 	}
-	r.turnOn(machine, prompts[2].DeliveryID)
+	r.turnOn(machine, tasks[2].DeliveryID)
 	if kept := keptDecisions(t, r.pool, r.records, heldTaskRoot); len(kept) != 0 {
 		t.Fatalf("%s keeps %s after the next start's turn, want nothing", heldTaskRoot, keptRefs(kept))
 	}
@@ -156,24 +147,20 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	if naming := namingRef(catchUpsNaming(t, r.pool, heldTaskRoot, 0, ref)); naming != 0 {
 		t.Fatalf("%d catch-ups of %s name %s, want none: the late turn told it", naming, heldTaskRoot, ref)
 	}
-	// Nothing sent to the claim since the late turn — the next start's task, and whatever the
-	// relaunch sent — names it either.
-	for _, prompt := range r.conn.Prompts()[2:] {
-		if strings.Contains(prompt.Message, ref) {
-			t.Fatalf("the prompt %q names %s, which the late turn told", prompt.Message, ref)
+	// Nothing published to the claim since the late take — the next start's task, and whatever
+	// the relaunch published — names it either.
+	for _, task := range tasksOf(r.sup).to(r.token)[2:] {
+		if strings.Contains(task.Message, ref) {
+			t.Fatalf("the task %q names %s, which the late take told", task.Message, ref)
 		}
 	}
 }
 
-// turnOn is the architect's turn on the task it was sent as delivery: the turn starts, ends, and
-// Oh My Pi reports that prompt's result behind its end, which settles the task.
+// turnOn is the architect's take and turn on the task published as delivery: the card it takes,
+// the run, the model's answer and the turn's end, which settles the task (tookAndWorked).
 func (r *heldTaskRig) turnOn(machine *supervise.Machine, delivery string) {
 	r.t.Helper()
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: r.token},
-		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: delivery, AgentInvoked: true},
-	} {
+	for _, ev := range tookAndWorked(r.token, machine.Claim().Generation, tasksOf(r.sup).eventOf(delivery)) {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T: %v", ev, err)
 		}

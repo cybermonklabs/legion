@@ -10,9 +10,10 @@
 // to a role no session holds, as the real listener does; what the listener stand-in took on each
 // role topic of an issue since a step's baseline; the notices the issue's architect took since
 // then; the merge-forward messages the daemon logged; the wait for the outbox to have published
-// every message of an issue; the read of a role's connection that must stay silent; the pull
-// request's record of its conflict and its merge forward; and what GitHub answers of the base
-// branch for a head it answers conflicting. What one proof alone drives stays in its driver.
+// every message of an issue; the read of a role's connection and of its Envoy tasks that must
+// stay silent; the pull request's record of its conflict and its merge forward; and what GitHub
+// answers of the base branch for a head it answers conflicting. What one proof alone drives stays
+// in its driver.
 package daemon
 
 import (
@@ -91,11 +92,17 @@ func (r *conflictLive) bootLogged() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.logged))
 }
 
-// silent holds that the daemon sends this role's connection nothing at all for within: the RPC
-// carries no abort frame, and nothing else it could send would end that role's turn either.
+// silent holds that the daemon sends this role nothing at all for within: nothing on its
+// connection, since the RPC carries no abort frame and nothing else it could send would end that
+// role's turn either, and no task to its role over Envoy, which the stream does not carry and a
+// count of the role topic's notices (heardOn) does not count. As a frame sent before within waits
+// on the connection for the read, a task Envoy handed the session before within and the step never
+// took waits in its queue, and fails it too; a task published again under a key the session holds
+// reaches no queue, so the tasks the daemon published during within are counted as well.
 func (c *liveClaimant) silent(within time.Duration) {
 	t := c.p.t
 	t.Helper()
+	before := len(c.p.notices.sentTo(c.token))
 	if err := c.sh.conn.SetReadDeadline(time.Now().Add(within)); err != nil {
 		t.Fatalf("set the read deadline on the %s's connection: %v", c.role, err)
 	}
@@ -103,11 +110,20 @@ func (c *liveClaimant) silent(within time.Duration) {
 	var timeout net.Error
 	switch {
 	case errors.As(err, &timeout) && timeout.Timeout():
-		return
 	case err != nil:
 		t.Fatalf("read the %s's connection: %v", c.role, err)
 	default:
 		t.Fatalf("the daemon sent the %s %q, want nothing at all", c.role, strings.TrimSpace(string(line)))
+	}
+	if sent := c.p.notices.sentTo(c.token); len(sent) != before {
+		t.Fatalf("the daemon published the %s %d tasks, the first %q, want none", c.role, len(sent)-before, firstLine(sent[before].Message))
+	}
+	select {
+	case task, held := <-c.tasks:
+		if held {
+			t.Fatalf("Envoy handed the %s the task %s (%q), which the step never took, want none", c.role, task.DeliveryID, firstLine(task.Message))
+		}
+	default:
 	}
 }
 

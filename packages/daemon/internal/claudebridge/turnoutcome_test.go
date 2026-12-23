@@ -53,7 +53,7 @@ func TestATurnReportCutByItsBoundNamesTheBound(t *testing.T) {
 	clock := reportClock{release: make(chan struct{})}
 	r := startRig(t, []string{"LEGION_DAEMON_URL=" + daemon.URL, "LEGION_BOOT_TOKEN_FILE=" + tokenFile, "LEGION_GENERATION=4"},
 		clock, "-p", "--resume", sessionID)
-	r.prompt("p1", "say hello")
+	r.task("t1", "say hello")
 	r.untilTurnEnds()
 	testwait.Receive(t, "the daemon to take the turn's report", taken)
 	close(clock.release)
@@ -127,41 +127,35 @@ func (r *reportingRig) reported() claim.TurnOutcomeRequest {
 	}
 }
 
-// untilTurnEnds reads the bridge's frames up to and including the turn's end, and the
-// `prompt_result` behind it. A turn the daemon's prompt started ends with two frames, not one:
-// `agent_end`, which names no prompt, because a turn Claude Code started by itself when a
-// background task finished ends with one just like it, and then the `prompt_result` that says
-// whose turn it was. Every turn of these cases is a prompt's, so leaving the second frame unread
-// would hand it to the next read of the stream.
+// untilTurnEnds reads the bridge's frames up to and including the turn's end.
 func (r *rig) untilTurnEnds() {
 	r.t.Helper()
 	for r.next()["type"] != "agent_end" {
 	}
-	r.expect("prompt_result", nil)
 }
 
 // The bridge reports every turn it ends, clean and refused alike, with its own sequence counted
 // from 1 within the launch generation and the launch's boot token as its name: the daemon's count
 // of refused turns is made of these reports and of nothing else. A step Claude Code ended with an
 // error is the turn's refusal, carrying what it said and the status Claude Code named in
-// api_error_status. Both turns ran the daemon's prompt, so neither report is marked unprompted:
-// their prompt results judge them.
+// api_error_status. No turn of the bridge's ran a prompt of the daemon's, so each report is marked
+// unprompted: the daemon judges each from its report.
 func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
-	r.prompt("p1", "say hello")
+	r.task("t1", "say hello")
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
 
 	clean := r.reported()
 	want := claim.TurnOutcomeRequest{
-		BootToken: testBootToken, Generation: 4, Sequence: 1, Outcome: claim.TurnClean,
+		BootToken: testBootToken, Generation: 4, Sequence: 1, Outcome: claim.TurnClean, Unprompted: true,
 	}
 	if clean != want {
 		t.Fatalf("the clean turn was reported %+v, want %+v", clean, want)
 	}
 
-	r.prompt("p2", "api-error-529 the provider refused")
+	r.task("t2", "api-error-529 the provider refused")
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
 
@@ -172,8 +166,8 @@ func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	if refused.Message == "" || refused.BootToken != testBootToken {
 		t.Fatalf("the refused turn was reported %+v, want the provider's message and the launch's boot token", refused)
 	}
-	if refused.HTTPStatus != 529 || refused.Unprompted {
-		t.Fatalf("the refused turn was reported %+v, want the 529 Claude Code named and no unprompted mark: the daemon's prompt ran it", refused)
+	if refused.HTTPStatus != 529 || !refused.Unprompted {
+		t.Fatalf("the refused turn was reported %+v, want the 529 Claude Code named and the unprompted mark", refused)
 	}
 }
 
@@ -194,7 +188,7 @@ func TestAPlainRigReportsNoTurnToTheDaemonTheTestProcessNames(t *testing.T) {
 	t.Setenv("LEGION_BOOT_TOKEN_FILE", tokenFile)
 	t.Setenv("LEGION_GENERATION", "4")
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "say hello")
+	r.task("t1", "say hello")
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
 	// The bridge logs this line only when it makes no reporter.
@@ -209,7 +203,7 @@ func TestAPlainRigReportsNoTurnToTheDaemonTheTestProcessNames(t *testing.T) {
 func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 
-	r.prompt("p1", "maxturns worked to the cap")
+	r.task("t1", "maxturns worked to the cap")
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
 
@@ -222,7 +216,7 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 	// The order is the test's to fix, not a race to be hoped for: the delivery goes in first, the
 	// bridge's own log says it is queued, and only then is the refusal let go.
 	inbox := r.dialInbox()
-	r.prompt("p2", "fail-when go")
+	r.task("t2", "fail-when go")
 	r.expect("agent_start", nil)
 	inbox.deliver("ev1", "say the CI is green")
 	r.logged("Envoy delivery ev1 waits for the next step")
@@ -238,13 +232,13 @@ func TestOnlyTheStepsTheProviderRefusedAreReportedRefused(t *testing.T) {
 // refused with nothing queued behind it ends its turn, and that turn is reported refused. A
 // delivery that arrives after it starts a turn of its own rather than continuing the one that
 // ended, and the step that runs there is a turn of its own, reported clean — which is what clears
-// the refused run the daemon counts (bridge.go's result). That turn ran no prompt of the daemon's,
-// so its report is marked unprompted, which is what has the daemon judge it from the report.
+// the refused run the daemon counts (bridge.go's result). Neither turn ran a prompt of the
+// daemon's, so both reports are marked unprompted, which is what has the daemon judge them.
 func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *testing.T) {
 	r := newReportingRig(t, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
 
-	r.prompt("p1", "fail-when now")
+	r.task("t1", "fail-when now")
 	r.expect("agent_start", nil)
 	r.release("now")
 	r.untilTurnEnds()
@@ -263,8 +257,8 @@ func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *test
 	if clean.Outcome != claim.TurnClean || clean.Sequence != 2 || clean.Message != "" {
 		t.Fatalf("the delivery's turn was reported %+v, want the run's second turn clean: it is a turn of its own, and it clears the refusal", clean)
 	}
-	if !clean.Unprompted || refused.Unprompted {
-		t.Fatalf("the prompt's turn was reported %+v and the delivery's %+v, want only the delivery's marked unprompted", refused, clean)
+	if !clean.Unprompted || !refused.Unprompted {
+		t.Fatalf("the refused turn was reported %+v and the delivery's %+v, want both marked unprompted", refused, clean)
 	}
 	if answer := inbox.answer(); !answer.OK || answer.ID != "ev1" {
 		t.Fatalf("the inbox answered %+v, want ev1 taken", answer)
@@ -276,7 +270,7 @@ func TestARefusalWithNothingQueuedEndsItsTurnAndTheNextDeliveryIsANewOne(t *test
 func TestABridgeWithNoDaemonReportsNothingAndStillBridges(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 
-	r.prompt("p1", "say hello")
+	r.task("t1", "say hello")
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
 	r.quiet()

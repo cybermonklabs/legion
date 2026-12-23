@@ -5,13 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -19,29 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// roleTakenMargin is how long past config.ClaimFirstTurnBound a session that stands ready is given
-// to hold its role: the plugin arms the bound once the daemon has answered its ready, and its
-// claim of the name then has to reach the Envoy listener.
-const roleTakenMargin = 15 * time.Second
-
-// releaseStoppedClaims holds claims this process's boot found stopped by a project release whose
-// sessions do not hold their roles yet. The boot starts such a claim again through an outbox start
-// (workflow's startReleaseStopped), which the wake pacing lets out in its turn (workflow's booted).
-// A started claim then reads as any claim coming up does. This set distinguishes it from a claim
-// no release stopped, so a delivery waits for its session to hold its role (comingBack). Before
-// that start, bootStartComing decides whether the boot starts the claim at all.
-//
-// Every boot builds the set again from the store (readReleaseStoppedClaims), so a claim an earlier
-// boot started is in it after a restart for as long as its session has not held its role. A claim
-// leaves the set once its session holds its role: it reports working
-// (workflowRuntime.claimDurableState), or it has stood ready or idle for
-// config.ClaimFirstTurnBound and roleTakenMargin (comingBack). It leaves it too once it fails,
-// retires, or is suspended by any source but the project release. A nil set holds no claim: an
-// outbox or a runtime a test built by hand reads every claim as one no release stopped.
+// releaseStoppedClaims holds claims the boot found stopped by a project release. For claims
+// the boot brings back, notices wait until Envoy names the claim's own session as the live holder.
+// A claim leaves the set when that holder is observed or when the claim fails, retires or is
+// suspended by another source. A nil set holds no claims.
 type releaseStoppedClaims struct {
-	mu          sync.Mutex
-	tokens      map[claim.Token]struct{}
-	deliveryNow func(claim.Token) time.Time
+	mu     sync.Mutex
+	tokens map[claim.Token]struct{}
 }
 
 // readReleaseStoppedClaims builds the set at the boot from claims, the boot's read of the store,
@@ -62,78 +45,70 @@ func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project stri
 				"release", release.ID, "error", err)
 		}
 		for _, line := range view.Result.Claims {
-			stopSet[line.Token] = true
+			// The result also lists intended stops that did not happen. An unknown outcome
+			// must keep the gate: a later boot can find such a claim already started.
+			if line.Ended == "" || line.Ended == api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) {
+				stopSet[line.Token] = true
+			}
 		}
 	}
-	return newReleaseStoppedClaims(claims, stopSet, release.EndedAt), nil
+	return newReleaseStoppedClaims(claims, stopSet), nil
 }
 
-// newReleaseStoppedClaims is the set over claims, the boot's read of the store. A claim is in it
-// when:
-//
-//   - it is stored suspended by a project release (supervise.Claim.ProjectReleased), whose start
-//     is still to run;
-//   - or it is in stopSet, the claims the newest release stopped (api.ReleasedClaim), and reads
-//     started with no turn begun since that release ended at endedAt (Claim.LastTurnStart): a
-//     claim an earlier boot started after the release, whose session this boot finds still coming
-//     up or standing ready (supervise.StartedWithoutTurn).
-func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]bool, endedAt time.Time) *releaseStoppedClaims {
+// Rebuild the set even for a claim an earlier boot already started: neither a ready nor a turn
+// records whether the session took the role before the daemon restarted.
+func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]bool) *releaseStoppedClaims {
 	stopped := &releaseStoppedClaims{tokens: map[claim.Token]struct{}{}}
 	for _, c := range claims {
-		if c.ProjectReleased() || stopSet[c.Token] && supervise.StartedWithoutTurn(c.State) && !c.LastTurnStart.After(endedAt) {
+		if c.ProjectReleased() || stopSet[c.Token] && (supervise.IsStarting(c.State) || supervise.SaidReady(c.State)) {
 			stopped.tokens[c.Token] = struct{}{}
 		}
 	}
 	return stopped
 }
 
-// comingBack is whether a delivery for held's claim waits for its session to hold its role: the
-// claim is in the set and started, and its session does not hold the role yet. One coming up
-// waits with no moment named (until is zero). One that stands ready or idle waits until
-// config.ClaimFirstTurnBound and roleTakenMargin after its ready (Claim.LastReady), read on now:
-// its session takes the role at its first turn, which the claim reports as working, or at that
-// bound (supervise.SaidReady), so from that moment the claim leaves the set and waits no longer. A
-// claim still stored suspended by the project release has had no start yet: it keeps its place and
-// waits on no reading of this set (bootStartComing reads it). Any other claim — working, failed,
-// retired, or suspended by another source — leaves the set, so a later start of it is a start
-// like any other.
-//
-// A claim whose process ended while it stood ready, before any reading of the set found that ready
-// past the bound, keeps its place, and a delivery for it waits for its next ready: neither the set
-// nor the claim's record says how long that ready stood. now is read only for a claim that stands
-// ready or idle.
-func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, now func() time.Time) (until time.Time, waits bool) {
+// contains releases the set's lock before any caller reads the listener. The boot fills the
+// set once; later calls only remove claims.
+func (s *releaseStoppedClaims) contains(token claim.Token) bool {
 	if s == nil {
-		return time.Time{}, false
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, stopped := s.tokens[held.Token]; !stopped || held.ProjectReleased() {
-		return time.Time{}, false
-	}
-	switch held.State {
-	case supervise.StateReady, supervise.StateIdle:
-		until := held.LastReady.Add(config.ClaimFirstTurnBound + roleTakenMargin)
-		var at time.Time
-		if s.deliveryNow != nil {
-			at = s.deliveryNow(held.Token)
-		} else {
-			at = now()
-		}
-		if at.Before(until) {
-			return until, true
-		}
-	default:
-		if supervise.StartedWithoutTurn(held.State) {
-			return time.Time{}, true
-		}
-	}
-	delete(s.tokens, held.Token)
-	return time.Time{}, false
+	_, stopped := s.tokens[token]
+	return stopped
 }
 
-// settled takes token's claim out of the set: its session holds its role, or the claim failed,
-// and either way no delivery waits for the boot's start of it any longer.
+// releaseComingBack waits for a release-stopped claim that has started, without making a new
+// start. A ready or running agent does not prove ownership: its claim of the Envoy role may
+// still be in flight. A claim still stopped by the release is handled by bootStartComing.
+func (r *outbox) releaseComingBack(ctx context.Context, held supervise.ClaimView) (bool, error) {
+	if held.ProjectReleased() || !r.releaseStopped.contains(held.Token) {
+		return false, nil
+	}
+	if supervise.IsStarting(held.State) {
+		return true, nil
+	}
+	if supervise.SaidReady(held.State) {
+		if held.Session == "" {
+			return true, nil
+		}
+		if r.notices == nil {
+			return false, fmt.Errorf("read the release-stopped role %s: no Envoy publisher", held.Token)
+		}
+		holder, state, err := r.notices.RoleHolder(ctx, string(held.Token))
+		if err != nil {
+			return false, fmt.Errorf("read the Envoy holder of release-stopped role %s: %w", held.Token, err)
+		}
+		if holder != held.Session || state != notify.StateLive {
+			return true, nil
+		}
+	}
+	r.releaseStopped.settled(held.Token)
+	return false, nil
+}
+
+// settled removes a claim whose release start no longer holds deliveries.
 func (s *releaseStoppedClaims) settled(token claim.Token) {
 	if s == nil {
 		return
@@ -162,19 +137,19 @@ func (s *releaseStoppedClaims) settled(token claim.Token) {
 // but the release suspended, does not wait either and is delivered as a claim no release stopped
 // is, so no row waits for a start that does not come.
 func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, detail string) error {
-	until, waits, err := r.bootStartComing(ctx, held)
+	waits, err := r.bootStartComing(ctx, held)
 	if err != nil || !waits {
 		return err
 	}
 	if err := r.launchParked(held, detail); err != nil {
 		return err
 	}
-	return bootStartWait(detail, held, until)
+	return bootStartWait(detail, held)
 }
 
 // bootStartComing is whether a delivery for held's claim waits for the start the daemon's boot
-// gives a claim the project release stopped (awaitsBootStart, claimWake.bootStart), and until, the
-// moment a claim that stands ready holds its role by, zero for none. Two claims wait:
+// gives a claim the project release stopped (awaitsBootStart, claimWake.bootStart). Two claims
+// wait:
 //
 //   - one that still reads stopped by the release (supervise.Claim.ProjectReleased), where the
 //     boot starts it: its issue stands in the workflow under a tree that runs (inRunningTree) and
@@ -183,32 +158,29 @@ func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, 
 //     claim of a tree that waits in the line or lingers is left to the promotion or the
 //     re-admission that starts it, and no delivery waits on that, nor on a stopped task's restart;
 //   - one a boot found stopped by the release, from its start until its session holds its role
-//     (releaseStoppedClaims.comingBack): while the wake pacing holds that start, when the row
-//     runs again at the start's turn or parkedWakeBound on, whichever comes first, as every
-//     delivery for a parked launch does (launchParked); while it comes up; and while it stands
-//     ready or idle inside the first-turn bound, when the row runs again at the bound's end
-//     (wait.Until).
-func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) (until time.Time, waits bool, err error) {
-	if until, waits := r.releaseStopped.comingBack(held, r.now); waits {
-		return until, true, nil
+//     (releaseComingBack): while wake pacing parks the launch (launchParked), while it comes up,
+//     and while the listener names no matching live holder. After the park, the row retries on
+//     its own backoff.
+func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) (bool, error) {
+	if waits, err := r.releaseComingBack(ctx, held); waits || err != nil {
+		return waits, err
 	}
 	if !held.ProjectReleased() {
-		return time.Time{}, false, nil
+		return false, nil
 	}
 	issue, err := r.issue(ctx, held.Issue)
 	if err != nil {
-		return time.Time{}, false, err
+		return false, err
 	}
 	if !record.InWorkflow(issue) {
-		waits, err = r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
-		return time.Time{}, waits, err
+		return r.bootStartsOutOfWorkflow(ctx, issue, held.Token, held.Role)
 	}
 	runs, err := r.inRunningTree(ctx, issue)
 	if err != nil || !runs {
-		return time.Time{}, false, err
+		return false, err
 	}
 	left, err := r.leftToTaskRestart(ctx, issue, held.Role)
-	return time.Time{}, err == nil && !left, err
+	return err == nil && !left, err
 }
 
 // inRunningTree checks whether issue is in the workflow and its tree runs, as the boot requires
@@ -271,15 +243,8 @@ func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue
 	return starts, nil
 }
 
-// bootStartWait is the wait of a delivery, which detail names, for held's claim to hold its role
-// again after the start the daemon's boot gives a claim the project release stopped
-// (bootStartComing). A claim that stands ready names until, the moment its session holds the role
-// by, and the row runs again then; a zero until leaves the row to its backoff.
-func bootStartWait(detail string, held supervise.ClaimView, until time.Time) error {
-	text := fmt.Sprintf("%s waits for %s's %s to hold its role again after the start the daemon's boot gives a claim the project release stopped",
+// bootStartWait leaves the row pending on its normal retry backoff.
+func bootStartWait(detail string, held supervise.ClaimView) error {
+	return wait.Errorf("%s waits for %s's %s to hold its role again after the start the daemon's boot gives a claim the project release stopped",
 		detail, held.Issue, held.Role)
-	if until.IsZero() {
-		return wait.New(text)
-	}
-	return wait.Until(until, text+", which its session takes by "+until.UTC().Format(time.RFC3339))
 }

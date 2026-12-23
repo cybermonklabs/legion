@@ -269,9 +269,8 @@ type workflowRuntime struct {
 	// unowned ticks decide no pod (idlePass) and the wakes fire nothing (wakePass). Nil, in a test
 	// that builds the runtime by hand, holds nothing.
 	releaseMark *projectRelease
-	// releaseStopped is the claims a boot found stopped by a project release whose sessions do not
-	// hold their roles yet, the set attach also gives the outbox: a claim's turn or failure takes
-	// it out (claimDurableState). Nil, in a test that builds the runtime by hand, holds no claim.
+	// releaseStopped is shared with the outbox: it checks the Envoy holder, and claimDurableState
+	// clears a failed claim. A nil set holds no claims.
 	releaseStopped *releaseStoppedClaims
 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the

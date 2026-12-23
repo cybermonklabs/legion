@@ -15,7 +15,6 @@ package supervise
 import (
 	"errors"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -269,10 +268,10 @@ func TestEndsFromOutsideFarPastTheLimitNeverFailAnIdleClaim(t *testing.T) {
 
 // relaunchRecordRuns is what a claim relaunched holding nothing is given at its ready and
 // does with it, for a kind whose relaunch is given the daemon's own relaunch record (record): the
-// record's turn runs to completion — its start confirms the record, its end completes it, and the
-// prompt's result behind that end retires it — so the claim holds nothing again, and the next
-// turn a message starts is a message's. A kind given no record, the controller, holds nothing at
-// all, though what its last let-go ended is still to tell.
+// record's turn runs to completion — the card of its message takes the record, and the turn's end
+// completes and retires it — so the claim holds nothing again, and the next turn a message starts
+// is a message's. A kind given no record, the controller, holds nothing at all, though what its
+// last let-go ended is still to tell.
 func (h *harness) relaunchRecordRuns(record bool) {
 	h.t.Helper()
 	h.wantState(StateReady)
@@ -287,15 +286,15 @@ func (h *harness) relaunchRecordRuns(record bool) {
 	if p == nil || !p.Relaunch() {
 		h.t.Fatalf("the relaunched claim holds %+v, want the relaunch's record alone", p)
 	}
-	// The agent takes the record's prompt at once, as it takes any prompt sent at its ready.
+	// The agent takes the record's card at once, as it takes any card published at its ready.
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	if c := h.claim().Pending; c == nil || c.ID != p.ID || c.ConfirmedAt.IsZero() {
-		h.t.Fatalf("the turn's start left %+v pending, want the record %s confirmed: the turn is the record's", c, p.ID)
+		h.t.Fatalf("the card left %+v pending, want the record %s taken: the turn is the record's", c, p.ID)
 	}
 	h.advance(time.Minute)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: p.ID, AgentInvoked: true})
 	if c := h.claim().Pending; c != nil {
 		h.t.Fatalf("the record's turn ended with %+v pending, want the record retired", c)
 	}
@@ -650,25 +649,24 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 	}
 }
 
-// A gone process cannot start a turn, so a gone verdict disarms the wait for an outstanding
-// prompt's turn (judge, TimerTurn), and a parked relaunch over a gone process whose turn the
-// lifecycle recheck refuses does not arm it again (watchAgain, Machine.processGone). Without that
-// disarm a claim holding a task sent and not confirmed whose relaunch the recheck refuses keeps
-// its process and the armed timer, and moving the clock past the RPC wait charges a prompt failure
-// for a process that no longer exists — for an end from outside the pod, a displacement and a
-// death alike (a death is already its own charge). Nothing arms it after the verdict either:
-// the acknowledgement of a send in flight when the report came (acked), the held send of a
-// compaction the verdict dropped whose wait then runs out (keepHeldPrompt), and the end of a
-// compaction taken over the gone process, its connection still registered (compactEnded). Nor
-// is the task sent to the gone process: the end of that compaction sends nothing (sendPending,
-// Machine.processGone), and the task waits for the relaunch, which sends it once.
+// A gone process takes no card, so a gone verdict disarms the bound for a published task's take
+// (judge, TimerTurn), and a parked relaunch over a gone process whose turn the lifecycle recheck
+// refuses does not arm it again (watchAgain, Machine.processGone). Without that disarm a claim
+// holding a task published and not taken whose relaunch the recheck refuses keeps its process and
+// the armed timer, and moving the clock past the RPC wait charges a missed take for a process that
+// no longer exists — for an end from outside the pod, a displacement and a death alike (a death is
+// already its own charge). Nothing arms it after the verdict either: the answer of a publish in
+// flight when the report came (taskPublished), and the end of a compaction taken over the gone
+// process, its connection still registered (compactEnded). Nor is the task published again to
+// the gone process: the end of that compaction publishes nothing (sendPending,
+// Machine.processGone), and the task waits for the relaunch, which publishes it once.
 //
 // The negative controls: judge leaving TimerTurn armed on a gone verdict fails the "refused at the
-// report" subtests (a prompt failure is charged once the wait runs out), watchAgain arming
-// TimerTurn over a gone process fails the "refused at the parked relaunch's turn" subtests,
-// acked, keepHeldPrompt or compactEnded arming it over a gone process fails the subtests of the
-// late acknowledgement, the held send and the compaction, and sendPending sending over a gone
-// process fails the subtests of the relaunch after the compaction, the task prompted twice.
+// report" subtests (a missed take is charged once the wait runs out), watchAgain arming TimerTurn
+// over a gone process fails the "refused at the parked relaunch's turn" subtests, taskPublished
+// or compactEnded arming it over a gone process fails the subtests of the late answer and the
+// compaction, and sendPending publishing over a gone process fails the subtests of the relaunch
+// after the compaction, the task published twice.
 func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnEndFromOutside(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -686,9 +684,9 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			h := newHarness(t)
 			h.reach(StateReady)
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-			acked := h.wantPrompts(1)[0].DeliveryID
+			published := h.wantPrompts(1)[0].DeliveryID
 			if !h.armed(TimerTurn) {
-				t.Fatal("the acknowledged prompt waits for its turn on nothing, want TimerTurn armed")
+				t.Fatal("the published task waits for its take on nothing, want TimerTurn armed")
 			}
 			ended := h.locator()
 			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -706,8 +704,8 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			if stored := h.store.load(h.token).Budgets; stored != tc.wantDirect {
 				t.Fatalf("stored budgets = %+v, want %+v: no prompt failure for a gone process", stored, tc.wantDirect)
 			}
-			if p := h.pending(); p.ID != acked {
-				t.Fatalf("pending = %+v, want %s kept: no turn timer should have fired", p, acked)
+			if p := h.pending(); p.ID != published {
+				t.Fatalf("pending = %+v, want %s kept: no bound for its take should have fired", p, published)
 			}
 			store.failing = false
 			h.must(RuntimeObservation{Observation: obs})
@@ -721,9 +719,9 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			h := pacedHarness(t, wakeRate)
 			h.reach(StateReady)
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-			acked := h.wantPrompts(1)[0].DeliveryID
+			published := h.wantPrompts(1)[0].DeliveryID
 			if !h.armed(TimerTurn) {
-				t.Fatal("the acknowledged prompt waits for its turn on nothing, want TimerTurn armed")
+				t.Fatal("the published task waits for its take on nothing, want TimerTurn armed")
 			}
 			queueAhead(h, 1)
 			ended := h.locator()
@@ -742,18 +740,18 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			h.advance(2 * testRPC)
 			h.wantBudgets(tc.wantParked)
 			if stored := h.store.load(h.token).Budgets.PromptFailures; stored != 0 {
-				t.Fatalf("stored prompt failures = %d, want 0: no prompt failure for a gone process", stored)
+				t.Fatalf("stored prompt failures = %d, want 0: no missed take charged for a gone process", stored)
 			}
-			if p := h.pending(); p.ID != acked {
-				t.Fatalf("pending = %+v, want %s kept: no turn timer should have fired", p, acked)
+			if p := h.pending(); p.ID != published {
+				t.Fatalf("pending = %+v, want %s kept: no bound for its take should have fired", p, published)
 			}
 		})
 		obs := func(h *harness) RuntimeObservation {
 			return RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone,
 				At: h.clock.Now(), EndReading: tc.reading, Displaced: tc.displaced}}
 		}
-		// wantNoTurnBound fails unless the wait for a turn stays disarmed past the RPC wait twice
-		// over and nothing but the end itself is charged, in the claim and in the store.
+		// wantNoTurnBound fails unless the bound for the take stays disarmed past the RPC wait
+		// twice over and nothing but the end itself is charged, in the claim and in the store.
 		wantNoTurnBound := func(t *testing.T, h *harness, after string) {
 			t.Helper()
 			if h.armed(TimerTurn) {
@@ -762,50 +760,34 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			h.advance(2 * testRPC)
 			h.wantBudgets(tc.wantDirect)
 			if stored := h.store.load(h.token).Budgets; stored != tc.wantDirect {
-				t.Fatalf("stored budgets = %+v, want %+v: no prompt failure for a gone process", stored, tc.wantDirect)
+				t.Fatalf("stored budgets = %+v, want %+v: no missed take charged for a gone process", stored, tc.wantDirect)
 			}
 		}
-		t.Run(tc.name+"/refused at the report, then the send's late acknowledgement", func(t *testing.T) {
+		t.Run(tc.name+"/refused at the report, then the publish's late answer", func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateReady)
-			gated := newGatedConn()
-			h.conns.Register(testToken, gated)
+			gate := h.tasks.holdPublishes()
 			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7}); err != nil {
 				t.Fatal(err)
 			}
-			sent := waitFor(t, "the send", gated.entered)
+			sent := waitFor(t, "the publish", gate.entered)
 			h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-			// The send waits at the connection's door, so the report is not waited on behind it.
+			// The publish waits at the listener's door, so the report is not waited on behind it.
 			if err := h.m.Handle(h.ctx, obs(h)); err == nil {
 				t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
 			}
-			gated.release <- struct{}{}
+			gate.release <- struct{}{}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			if !slices.Contains(h.outstanding(), sent) {
-				t.Fatalf("prompts %v are outstanding, want the acknowledged %s among them", h.outstanding(), sent)
+			if p, event := h.pending(), h.tasks.eventOf(sent); p.ID != sent || event == "" || p.EventID != event {
+				t.Fatalf("pending = %+v, want %s keeping the event id %q its late publish stored", p, sent, event)
 			}
-			wantNoTurnBound(t, h, "the acknowledgement after the gone verdict")
-		})
-		t.Run(tc.name+"/refused at the report under a compaction, then the held send runs out", func(t *testing.T) {
-			h := newHarness(t)
-			gated, sent, release, compacted := takeCompactionWithSendInFlight(t, h, unansweredPrompt)
-			h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-			if err := h.m.Handle(h.ctx, obs(h)); err == nil {
-				t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
-			}
-			sendRunsOutUnderTheHandoff(t, h, gated, sent)
-			release()
-			if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-				t.Fatalf("the compaction whose process was lost answered %v, want ErrCompactProcessGone", err)
-			}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			wantNoTurnBound(t, h, "the held send's wait running out after the gone verdict")
+			wantNoTurnBound(t, h, "the publish's answer after the gone verdict")
 		})
 		t.Run(tc.name+"/refused at the report, then a compaction", func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateReady)
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-			acked := h.wantPrompts(1)[0].DeliveryID
+			published := h.wantPrompts(1)[0].DeliveryID
 			h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 			if err := h.handle(obs(h)); err == nil {
 				t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
@@ -815,8 +797,8 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			wantNoTurnBound(t, h, "the compaction's end after the gone verdict")
-			if p := h.pending(); p.ID != acked {
-				t.Fatalf("pending = %+v, want %s kept: no turn timer should have fired", p, acked)
+			if p := h.pending(); p.ID != published {
+				t.Fatalf("pending = %+v, want %s kept: no bound for its take should have fired", p, published)
 			}
 		})
 		t.Run(tc.name+"/refused at the report, then a compaction, then the relaunch", func(t *testing.T) {
@@ -833,14 +815,14 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 				t.Fatalf("compact: %v", err)
 			}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			if prompts := h.prompts(); len(prompts) != 1 {
-				t.Fatalf("the claim was prompted %+v by the compaction's end, want nothing sent to the gone process", prompts)
+			if published := h.prompts(); len(published) != 1 {
+				t.Fatalf("the claim was published %+v by the compaction's end, want nothing published to the gone process", published)
 			}
 			store.failing = false
 			h.must(obs(h))
 			h.relaunched()
 			if told := h.wantPrompts(2)[1].Message; !strings.HasSuffix(told, "implement the plan") {
-				t.Fatalf("the relaunched process was sent %q, want the task", told)
+				t.Fatalf("the relaunched process was published %q, want the task", told)
 			}
 		})
 	}

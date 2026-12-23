@@ -195,10 +195,11 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 		t.Fatalf("the listener held back none of the %d released dispatch messages on its first delivery: each was refused a slot by its cap, so no case checked the agent wait or the hold for the session's consumer", len(rig.issues)-1)
 	}
 
-	// Two scheduled checks share one role. Their named looks come due together and compete for
-	// that role's one turn (checkerWaitCompetingLooks). Every other check's named look, and then
-	// every check's last look at its bound, is delivered after its own timer, and the shared role's
-	// two last looks one at a time.
+	// Two scheduled checks share one role. The second's named look comes due while the role's turn
+	// on the first's runs, and its task is published into that turn in the first's place
+	// (checkerWaitCompetingLooks). Every other check's named look, and then every check's last
+	// look at its bound, is delivered after its own timer, and the shared role's two last looks one
+	// at a time.
 	issue := rig.issues[1]
 	extra := checkerWaitOpen(t, rig, issue, 3)
 	wake := clock.Now().Add(time.Hour).Truncate(time.Microsecond)
@@ -863,16 +864,17 @@ func checkerWaitClaim(t *testing.T, r *idleWakeRig, issue idleRigIssue) supervis
 	return c
 }
 
-// checkerWaitCompetingLooks brings the named looks of two checks of issue due together while the
-// role holds the turn it takes on the first look it is sent. The other look waits as the claim's
-// stored, queued task, neither prompted nor delivered, while the claim serves the look in that
-// turn. Wire prompts are recorded before the serial handler can acknowledge them, with the
-// delivery whose turn was running at the read, so an unacknowledged send cannot hide in the queue.
-// A message in the held turn reaches the saved session and changes neither the queued task, nor
-// the look the claim serves, nor the turn. Once the held turn ends, each look's fresh, nonempty
-// id reaches the role in exactly one prompt after the ones it held before. Both deliveries' own
-// turns must start and end, and the stored claim must retire the queued task before this answers
-// the two checks, in the order given, with their new looks open.
+// checkerWaitCompetingLooks brings the named look of first due, which the role takes in a turn the
+// test holds, and then the named look of second, of the same issue, while that turn runs. The
+// second look's task takes the place of the taken one (supervise's queue): it is published into
+// that turn at once, naming the delivery it replaces in its payload (Delivery.Replaces), and the
+// claim holds it unconfirmed while it serves the first look in that turn. Each task is recorded as
+// the session's consumer relays it, with the delivery whose turn was running then. A message in
+// the held turn reaches the saved session and changes neither the pending task, nor the look the
+// claim serves, nor the turn. Once the held turn ends, the agent takes the other look's task, and
+// each look's fresh, nonempty id has reached the role in exactly one task after the ones it held
+// before. Both deliveries' own turns must start and end, and the stored claim must retire the
+// second task before this answers the two checks, in the order given, with their new looks open.
 func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue, first, second record.ProductionCheck) (record.ProductionCheck, record.ProductionCheck) {
 	t.Helper()
 	before := r.agents.role(issue.key, string(issue.role))
@@ -880,80 +882,110 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 	wireBaseline := len(before.WirePrompts)
 	turnBaseline := len(before.Turns)
 	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, HoldTurn: true, ExitsAsReleasedInProduction: true})
-	checkerWaitDue(t, r, first, "check_wake")
-	checkerWaitDue(t, r, second, "check_wake")
 	var a, b record.ProductionCheck
-	idleRigEventually(t, "both competing named looks of "+issue.key+" open under fresh distinct ids", func() bool {
-		checkerWaitEffectsDue(t, r, issue.key)
-		a = readCheckOpenedAt(t, r.pool, r.records, first)
-		b = readCheckOpenedAt(t, r.pool, r.records, second)
-		return a.LookOpen && b.LookOpen && a.Looks == first.Looks+1 && b.Looks == second.Looks+1 &&
-			a.CurrentLookID() != "" && b.CurrentLookID() != "" && a.CurrentLookID() != first.CurrentLookID() &&
-			b.CurrentLookID() != second.CurrentLookID() && a.CurrentLookID() != b.CurrentLookID()
-	})
-	var held supervise.Claim
-	var active, queued record.ProductionCheck
-	idleRigEventually(t, "one look's turn held on "+issue.key+" and the competing look durably queued", func() bool {
-		checkerWaitEffectsDue(t, r, issue.key)
-		held = checkerWaitClaim(t, r, issue)
-		if held.State != supervise.StateWorking || held.Pending == nil || !held.Pending.ConfirmedAt.IsZero() {
-			return false
-		}
-		serving := held.ServingCheck()
-		active, queued = a, b
-		if serving.OpenedAt.Equal(b.OpenedAt) {
-			active, queued = b, a
-		}
-		return serving.OpenedAt.Equal(active.OpenedAt) && serving.Look == active.Looks &&
-			held.Pending.CheckLook.OpenedAt.Equal(queued.OpenedAt) && held.Pending.CheckLook.Look == queued.Looks &&
-			!held.Pending.Prompted && held.Pending.DeliveredAt.IsZero() && held.Pending.MarkedBy == ""
-	})
-	if prompts := r.agents.prompts(issue.key, string(issue.role))[baseline:]; idleRigCount(prompts, active.CurrentLookID()) != 1 ||
-		idleRigCount(prompts, queued.CurrentLookID()) != 0 {
-		t.Fatalf("while the turn of %s's look is held, its role was prompted %d times with that look and %d times with the queued one; want once and never",
-			issue.key, idleRigCount(prompts, active.CurrentLookID()), idleRigCount(prompts, queued.CurrentLookID()))
-	}
-	wirePrompts := func() []idleRigMessage {
-		prompts := r.agents.role(issue.key, string(issue.role)).WirePrompts[wireBaseline:]
-		for _, prompt := range prompts {
-			if !strings.Contains(prompt.Text, a.CurrentLookID()) && !strings.Contains(prompt.Text, b.CurrentLookID()) {
+	// wirePrompts is each task with a look of a or b the session's consumer relayed since the
+	// baseline, every one of them in the saved session.
+	wirePrompts := func(session string) []idleRigMessage {
+		var looks []idleRigMessage
+		for _, prompt := range r.agents.role(issue.key, string(issue.role)).WirePrompts[wireBaseline:] {
+			if !slices.ContainsFunc([]string{a.CurrentLookID(), b.CurrentLookID()}, func(look string) bool {
+				return look != "" && strings.Contains(prompt.Text, look)
+			}) {
 				continue
 			}
-			if prompt.DuringTurn != "" {
-				t.Fatalf("worker-stream prompt %s for delivery %s of %s arrived during the held turn of delivery %s, before its serial handler acknowledged it: %+v",
-					prompt.ID, prompt.Delivery, issue.key, prompt.DuringTurn, prompt)
+			if prompt.Session != session {
+				t.Fatalf("the task %s reached session %q, want saved session %q", prompt.ID, prompt.Session, session)
 			}
-			if prompt.Session != held.Session {
-				t.Fatalf("worker-stream prompt %s reached session %q, want saved session %q", prompt.ID, prompt.Session, held.Session)
+			looks = append(looks, prompt)
+		}
+		return looks
+	}
+	// deliveryOf is the delivery of the one relayed task that carries look, "" for none yet.
+	deliveryOf := func(prompts []idleRigMessage, look string) string {
+		for _, prompt := range prompts {
+			if strings.Contains(prompt.Text, look) {
+				return prompt.Delivery
 			}
 		}
-		return prompts
+		return ""
 	}
+
+	// The first look comes due, and the role takes its task in a turn the test holds.
+	checkerWaitDue(t, r, first, "check_wake")
+	var held supervise.Claim
+	idleRigEventually(t, "the first named look of "+issue.key+" open under a fresh id and taken in a held turn", func() bool {
+		checkerWaitEffectsDue(t, r, issue.key)
+		a = readCheckOpenedAt(t, r.pool, r.records, first)
+		if !a.LookOpen || a.Looks != first.Looks+1 || a.CurrentLookID() == "" || a.CurrentLookID() == first.CurrentLookID() {
+			return false
+		}
+		held = checkerWaitClaim(t, r, issue)
+		serving := held.ServingCheck()
+		return held.State == supervise.StateWorking && held.Pending != nil && !held.Pending.ConfirmedAt.IsZero() &&
+			held.Pending.CheckLook.OpenedAt.Equal(a.OpenedAt) && held.Pending.CheckLook.Look == a.Looks &&
+			serving.OpenedAt.Equal(a.OpenedAt) && serving.Look == a.Looks
+	})
+	activeDelivery := held.Pending.ID
+
+	// The second look comes due while that turn runs: its task takes the place of the taken one and
+	// is published into the turn.
+	checkerWaitDue(t, r, second, "check_wake")
+	idleRigEventually(t, "the second named look of "+issue.key+" open under a fresh distinct id and published into the held turn", func() bool {
+		checkerWaitEffectsDue(t, r, issue.key)
+		b = readCheckOpenedAt(t, r.pool, r.records, second)
+		if !b.LookOpen || b.Looks != second.Looks+1 || b.CurrentLookID() == "" || b.CurrentLookID() == second.CurrentLookID() ||
+			b.CurrentLookID() == a.CurrentLookID() {
+			return false
+		}
+		held = checkerWaitClaim(t, r, issue)
+		serving := held.ServingCheck()
+		return held.State == supervise.StateWorking && held.Pending != nil && held.Pending.ConfirmedAt.IsZero() &&
+			held.Pending.CheckLook.OpenedAt.Equal(b.OpenedAt) && held.Pending.CheckLook.Look == b.Looks &&
+			held.Pending.Replaces == activeDelivery && held.Pending.EventID != "" && !held.Pending.DeliveredAt.IsZero() &&
+			serving.OpenedAt.Equal(a.OpenedAt) && serving.Look == a.Looks &&
+			deliveryOf(wirePrompts(held.Session), b.CurrentLookID()) == held.Pending.ID
+	})
+	active, queued := a, b
+	checkRelayed := func(when string) {
+		t.Helper()
+		wire := wirePrompts(held.Session)
+		if idleRigCount(wire, active.CurrentLookID()) != 1 || idleRigCount(wire, queued.CurrentLookID()) != 1 {
+			t.Fatalf("%s, %s's session was relayed %d tasks with the held turn's look and %d with the other; want each once: %+v",
+				when, issue.key, idleRigCount(wire, active.CurrentLookID()), idleRigCount(wire, queued.CurrentLookID()), wire)
+		}
+		for _, prompt := range wire {
+			switch {
+			case strings.Contains(prompt.Text, active.CurrentLookID()) && (prompt.DuringTurn != "" || prompt.Replaces != ""):
+				t.Fatalf("the held turn's own task %s was relayed during turn %q, replacing %q; want it relayed in no turn, replacing nothing: %+v",
+					prompt.Delivery, prompt.DuringTurn, prompt.Replaces, prompt)
+			case strings.Contains(prompt.Text, queued.CurrentLookID()) && (prompt.DuringTurn != activeDelivery || prompt.Replaces != activeDelivery):
+				t.Fatalf("the other look's task %s was relayed during turn %q, replacing %q; want both the held turn's delivery %s: %+v",
+					prompt.Delivery, prompt.DuringTurn, prompt.Replaces, activeDelivery, prompt)
+			}
+		}
+	}
+	checkRelayed("while the turn of the first look is held")
 	message := issue.name + "/competing-looks/held-turn"
 	checkerWaitSend(t, r, nil, issue, "role", message)
 	checkerWaitReceipt(t, r, issue, message, held.Session)
 	after := checkerWaitClaim(t, r, issue)
 	if served, serving := after.ServingCheck(), held.ServingCheck(); after.State != supervise.StateWorking ||
-		!reflect.DeepEqual(after.Pending, held.Pending) || after.Pending.Prompted ||
+		!reflect.DeepEqual(after.Pending, held.Pending) ||
 		served.Look != serving.Look || !served.OpenedAt.Equal(serving.OpenedAt) || !after.LastTurnStart.Equal(held.LastTurnStart) {
 		t.Fatalf("a message in the held turn of %s changed the competing looks' ownership or the turn: %+v -> %+v", issue.key, held, after)
 	}
-	if prompts := wirePrompts(); idleRigCount(prompts, active.CurrentLookID()) != 1 ||
-		idleRigCount(prompts, queued.CurrentLookID()) != 0 {
-		t.Fatalf("while the turn of %s's look is held, its worker stream received %d prompts with that look and %d with the queued one; want once and never: %+v",
-			issue.key, idleRigCount(prompts, active.CurrentLookID()), idleRigCount(prompts, queued.CurrentLookID()), prompts)
-	}
+	checkRelayed("after a message in the held turn")
 	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true})
 	idleRigEventually(t, "both fresh look payloads reaching "+issue.key+"'s saved session exactly once and both turns retiring", func() bool {
-		wire := wirePrompts()
+		wire := wirePrompts(held.Session)
 		role := r.agents.role(issue.key, string(issue.role))
 		prompts := role.Prompts[baseline:]
 		if idleRigCount(wire, a.CurrentLookID()) != 1 || idleRigCount(wire, b.CurrentLookID()) != 1 ||
 			idleRigCount(prompts, a.CurrentLookID()) != 1 || idleRigCount(prompts, b.CurrentLookID()) != 1 {
 			return false
 		}
-		// Prompt counts plus Idle can describe the first turn's end before the queued turn
-		// starts. Match both actual turns to the delivery ids on these two confirmed prompts.
+		// Task counts plus Idle can describe the first turn's end before the queued turn
+		// starts. Match both actual turns to the delivery ids on these two taken tasks.
 		deliveries := make(map[string]bool, 2)
 		for _, check := range []record.ProductionCheck{a, b} {
 			for _, prompt := range prompts {

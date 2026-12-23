@@ -1,23 +1,17 @@
 package supervise
 
-import (
-	"context"
-	"errors"
-
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-)
+import "github.com/sjawhar/legion/daemon/internal/runtime"
 
 // The closed set of events that may charge a claim's budget is runtime.Outcome, declared below
 // both the stream that mints its members and this package, which decides on them. No member is
 // derived from the words of a sentence here. Whether an outcome charges a budget is Charges's
 // alone: each charge function asks it (chargePrompt, chargeDeath, chargeLaunch, and
 // relaunchAfterFailure, which counts through chargeLaunch), and each site that can charge names
-// its outcome and decides nothing. Two rules name an outcome from more than the event the site
-// saw: the agent's busy answer, from the daemon's own record or the agent's get_state, never from
-// its words (agentRefusalOutcome); and the end of a process that never registered as the session
-// its claim records with no file, from which process that was (endOutcome). An outcome is never
-// stored: what ended a failed claim is a FailureCause, a different type whose doc says how the
-// two differ, and failureCause is the one place a cause is derived from an outcome.
+// its outcome and decides nothing. One rule names an outcome from more than the event the site
+// saw: the end of a process that never registered as the session its claim records with no file,
+// from which process that was (endOutcome). An outcome is never stored: what ended a failed claim
+// is a FailureCause, a different type whose doc says how the two differ, and failureCause is the
+// one place a cause is derived from an outcome.
 // The provider classifier reads the refusal code separately to identify a policy hold
 // (classifyProviderError). That does not change the turn's outcome or its budget charge.
 
@@ -30,11 +24,9 @@ import (
 // TestChargesDecidesEveryOutcome holds each row, and TestAnOutcomeThePolicyDoesNotKnowIsCharged
 // the default.
 //
-// What charges nothing is an event that says nothing against the agent: an agent in a turn of its
-// own is working, not refusing the work; a prompt that never reached the agent (the transport, or
-// the prompt the daemon's store could not record on the worker lane) was no answer of the agent's;
-// and a provider error is the provider's, which a claim counts in a run of its own
-// (Claim.ProviderErrorRun) rather than in
+// What charges nothing is an event that says nothing against the agent: a send whose task never
+// reached the agent says nothing against it; a provider error is the provider's, which a claim
+// counts in a run of its own (Claim.ProviderErrorRun) rather than in
 // a budget that would fail every claim at once in an outage. The end of a process that never
 // registered as the session its claim records with no file says nothing against the agent either
 // where that process is one an earlier release started (runtime.OutcomeEarlierReleaseProcessEnded)
@@ -49,17 +41,9 @@ import (
 // (chargeDeath).
 func Charges(o runtime.Outcome) bool {
 	switch o {
-	case runtime.OutcomeAgentBusy:
-		return false
-	case runtime.OutcomePromptRefused:
-		return true
-	case runtime.OutcomeWorkerEventUnavailable:
-		return false
-	case runtime.OutcomeTransportLost:
+	case runtime.OutcomeTransportLost, runtime.OutcomeWorkerEventUnavailable:
 		return false
 	case runtime.OutcomeNoTurnStarted:
-		return true
-	case runtime.OutcomeNoTurnRun:
 		return true
 	case runtime.OutcomeProviderError:
 		return false
@@ -103,90 +87,4 @@ func failureCause(o runtime.Outcome) FailureCause {
 		return CauseProviderError
 	}
 	return CauseUnrecorded
-}
-
-// sendOutcome is the outcome of a send that failed (refused): the member the error carries, where
-// the package that read the far side's answer minted one (runtime.RefusalOutcome: internal/stream's
-// refusal of a prompt); else the runtime's own sentinel for the daemon's store of the prompt on the
-// worker lane; else, for an error that is no answer about the prompt at all — the transport, or a
-// refusal of the negotiation ahead of it, which mints nothing — the transport. A prompt refusal
-// that carries no member is OutcomeUnrecognised: nothing here reads the refusal's words, and
-// whether the agent was busy is the next rule's (agentRefusalOutcome).
-func sendOutcome(err error) runtime.Outcome {
-	if minted := runtime.RefusalOutcome(err); minted != runtime.OutcomeUnrecognised {
-		return minted
-	}
-	switch {
-	case errors.Is(err, runtime.ErrPromptRefused):
-		return runtime.OutcomeUnrecognised
-	case errors.Is(err, runtime.ErrWorkerEventUnavailable):
-		return runtime.OutcomeWorkerEventUnavailable
-	}
-	return runtime.OutcomeTransportLost
-}
-
-// agentAnswered reports whether o is the agent's own answer to a prompt of the task, refusing it
-// (busy, refused with a code, or refused with none), rather than a send that failed on the
-// daemon's or the shim's side. agentRefusalOutcome keeps a send's outcome (sendOutcome) in this
-// set or out of it, so the refusal reads either one alike (refused).
-func agentAnswered(o runtime.Outcome) bool {
-	switch o {
-	case runtime.OutcomeAgentBusy, runtime.OutcomePromptRefused, runtime.OutcomeUnrecognised:
-		return true
-	}
-	return false
-}
-
-// agentRefusalOutcome is the outcome of the agent's answer to a prompt of the task that ran no
-// turn, where o is what the stream minted from the answer's frame. It is the one rule for the
-// three places the agent gives that answer — the send refused outright (refused), the
-// acknowledged prompt refused (lateRefused), and its result saying it ran no turn
-// (promptResulted) — and each charges the outcome it returns through the one policy (Charges).
-// The same answers naming a prompt whose wait for its turn already ran out read it too
-// (waitedOutAnswer, from lateRefused's refusedElsewhere and from promptResulted): they charge
-// nothing, and a busy outcome records the turn there as it does on the pending prompt. So does an
-// unawaited refusal of the pending delivery that answers an earlier send (answersAnEarlierSend, in
-// refusedElsewhere) while the wait for its turn is armed, whose busy outcome is kept for that
-// wait's end, which then charges nothing (answeredBusy, noTurn); a refusal of the held send is the
-// agent's refusal of the task's prompt (lateRefused) instead.
-//
-// The answer is the agent's refusal when o is a refusal with no code (OutcomeUnrecognised), one
-// with a code other than the busy one (OutcomePromptRefused), or a result that ran no turn
-// (OutcomeNoTurnRun). Such a refusal is the agent's busy answer (OutcomeAgentBusy) when the agent is
-// in a turn, whatever its code says, and two facts tell the daemon so beside the code. The first is
-// its own record: the claim is working, in a turn the stream saw start or a busy answer recorded.
-// The second, asked only where the record does not hold the claim working, is the agent's own
-// state (get_state's isStreaming): the pinned Oh My Pi says it is streaming from a prompt's
-// admission through its turn. That is one ask per refusal, and refusals are rare. A turn running is
-// the collision: the agent is working, not refusing to work, and charging it would spend the
-// budget of the turn doing the work. Neither fact is the agent's words, and the code is read by
-// the stream alone, which mints OutcomeAgentBusy from code session_busy; so a busy outcome comes
-// back as it is, unasked, and so does every outcome that is no answer of the agent's (a lost
-// transport, a prompt the daemon's store could not record on the worker lane). A refusal that
-// neither fact nor its code makes busy comes back as the stream minted it, and is charged.
-//
-// The facts are what keep a pod on the earlier worker image from being charged for being busy:
-// its Oh My Pi gives its busy refusal no code, and a pod moves onto this image only at its update
-// round, never when the daemon moves. The record is read first because it costs nothing, and
-// because the ask can time out, where charging a working agent is the worse mistake; an ask that
-// fails or times out says the agent is not streaming (streaming). So an agent of the earlier
-// image that refuses busy with no code, while the daemon's record does not hold the claim working,
-// and that does not answer get_state within the RPC bound, is still charged as unrecognised (as a
-// prompt that ran no turn, for a result) until its pod's update round; so is one whose turn ended
-// between its refusal and the ask.
-func (m *Machine) agentRefusalOutcome(ctx context.Context, o runtime.Outcome) runtime.Outcome {
-	switch o {
-	case runtime.OutcomeUnrecognised, runtime.OutcomePromptRefused, runtime.OutcomeNoTurnRun:
-	default:
-		return o
-	}
-	if m.claim.State == StateWorking {
-		return runtime.OutcomeAgentBusy
-	}
-	if conn, connected := m.deps.Conns.Conn(m.claim.Token); connected {
-		if streaming, _ := m.streaming(ctx, conn); streaming {
-			return runtime.OutcomeAgentBusy
-		}
-	}
-	return o
 }

@@ -103,6 +103,7 @@ func (r *recordFirst) reachEnrolled(state ClaimState) {
 		case StateWorking:
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 		case StateIdle:
 			h.must(StreamTurnEnd{Claim: h.token})
 		}
@@ -310,7 +311,7 @@ func daemonDecisions() []daemonDecision {
 			name: "the suspension of a live process: a held suspension at its turn's end", claim: queuedClaim,
 			before: heldOverATurn,
 			record: writesState(StateSuspended),
-			decide: func(r *recordFirst) error { return r.handleQuiet(StreamTurnEnd{Claim: r.token}) },
+			decide: func(r *recordFirst) error { return r.handle(StreamTurnEnd{Claim: r.token}) },
 			to:     StateSuspended, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
 			// The turn's end is recorded all the same, and the hold stays for its retry.
 			runtimeRefused: StateIdle,
@@ -548,6 +549,7 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	h.ready()
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 	h.reportActivity()

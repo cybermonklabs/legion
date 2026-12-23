@@ -27,12 +27,15 @@ func wakeTask(row int64, generation uint64) RequestDeliver {
 		Task: "Your pod was released and has come back: a message was published to your role.", Generation: generation}
 }
 
-// takeTurn is the agent working the task it was sent, delivery: the turn its prompt starts and
-// that turn's end, behind which the prompt's own result arrives (handle), after which the claim
-// holds no delivery.
+// takeTurn is the agent working the task it was published, delivery: the take of its card, then
+// the end of the turn that read it, after which the claim holds no delivery.
 func takeTurn(h *harness, delivery string) {
 	h.t.Helper()
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: delivery})
+	if p := h.pending(); p.ID != delivery {
+		h.t.Fatalf("the claim holds %+v, want %s to take", p, delivery)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.must(StreamTurnEnd{Claim: h.token})
 	if p := h.claim().Pending; p != nil {
 		h.t.Fatalf("the claim holds %+v after the turn of %s, want that task retired", p, delivery)
@@ -40,7 +43,7 @@ func takeTurn(h *harness, delivery string) {
 }
 
 // holding is one way a claim comes to hold a task it has not confirmed, with no send of it in
-// flight and no prompt of it waiting on a result.
+// flight and no publication of it standing on its holder's subject.
 type holding struct {
 	name string
 	hold func(h *harness, task RequestDeliver)
@@ -53,16 +56,15 @@ var holdings = []holding{
 		h.launch()
 		h.must(task)
 	}},
-	// The defect's own shape (dispatch://INFRA-2614): the task was sent and acknowledged, no turn
-	// took it, and the daemon's suspension of the lingering tree let the process go, and with it
-	// the wait for that prompt's result (letGo).
-	{"sent and acknowledged, then suspended before any turn", func(h *harness, task RequestDeliver) {
+	// The defect's own shape: the task was published, no card of it was taken, and the daemon's
+	// suspension of the lingering tree let the process go, and with it the publication (letGo,
+	// Machine.lapsed).
+	{"published, then suspended before any take", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.reach(StateReady)
 		h.must(task)
-		if p := h.pending(); !p.Prompted || p.DeliveredAt.IsZero() || len(h.outstanding()) != 1 {
-			h.t.Fatalf("the task after its send = %+v with prompts %v awaiting a result, want it sent and acknowledged",
-				p, h.outstanding())
+		if p := h.pending(); !p.Prompted || p.DeliveredAt.IsZero() || p.EventID == "" || !pendingPublicationStands(h) {
+			h.t.Fatalf("the task after its send = %+v (publication standing %t), want it published and standing", p, pendingPublicationStands(h))
 		}
 		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
 		h.wantState(StateSuspended)
@@ -83,19 +85,29 @@ func bringUp(h *harness) {
 // the agent's hands: the shape the rule is about.
 func heldUnconfirmed(h *harness, task RequestDeliver) {
 	h.t.Helper()
-	if p := h.pending(); p.ID != task.ID || !p.ConfirmedAt.IsZero() || len(h.outstanding()) != 0 {
-		h.t.Fatalf("the claim holds %+v with prompts %v awaiting a result, want %s unconfirmed with none",
-			p, h.outstanding(), task.ID)
+	if p := h.pending(); p.ID != task.ID || !p.ConfirmedAt.IsZero() || pendingPublicationStands(h) {
+		h.t.Fatalf("the claim holds %+v (publication standing %t), want %s unconfirmed with no publication standing",
+			p, pendingPublicationStands(h), task.ID)
 	}
+}
+
+// pendingPublicationStands is whether the claim's pending task has a publication standing on its
+// holder's subject (Machine.publicationStands), read under the machine's lock, since a send's
+// goroutine may be handling its answer.
+func pendingPublicationStands(h *harness) bool {
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
+	p := h.m.claim.Pending
+	return p != nil && h.m.publicationStands(p)
 }
 
 // A tree's root architect holding a task of an earlier run, or of an earlier entry of the same
 // run, that no turn confirmed and that nothing of is in the agent's hands has it superseded by a
 // task of a newer entry: the newer task is pending in its place, written with its entry and that
-// entry's handshake as any delivery is, the older one is retired, and the first prompt the agent
-// is sent once it comes up is the newer task. Refusing it instead, as the claim did before
-// dispatch://INFRA-2614, sent a re-admitted architect the generation-1 task that told it the tree
-// was open at generation 1 and that no message was coming, while the tree's children ran.
+// entry's handshake as any delivery is, the older one is retired, and the first task the agent
+// is published once it comes up is the newer task. Refusing it instead sent a re-admitted
+// architect the generation-1 task that told it the tree was open at generation 1 and that no
+// message was coming, while the tree's children ran.
 func TestANewerEntrysTaskSupersedesARootArchitectsUnconfirmedTask(t *testing.T) {
 	t.Parallel()
 	for _, held := range holdings {
@@ -142,25 +154,26 @@ func TestANewerEntrysTaskSupersedesARootArchitectsUnconfirmedTask(t *testing.T) 
 
 				prompts := h.prompts()[sent:]
 				if len(prompts) != 1 || prompts[0].DeliveryID != c.newer.ID || prompts[0].Message != c.newer.Task {
-					t.Fatalf("prompts once the agent came up = %+v, want the newer entry's task alone", prompts)
+					t.Fatalf("published once the agent came up = %+v, want the newer entry's task alone", prompts)
 				}
 			})
 		}
 	}
 }
 
-// A prompt of the pending task that Oh My Pi acknowledged and has not answered is a task in the
-// agent's hands: that prompt's turn is the session's next, and a newer task put in its place would
-// be confirmed by it and retired unsent at its end. So the newer entry's task is refused, as any
-// task behind an untaken one is, and the row that carries it is retried.
-func TestARootArchitectsTaskAPromptOfWhichAwaitsItsResultIsNotSuperseded(t *testing.T) {
+// A published task whose card the agent has not taken is a task in the agent's hands: its
+// publication stands on the holder's subject, and the agent may take its card at any step. A
+// newer task put in its place would leave the agent working a task the claim no longer holds. So
+// the newer entry's task is refused, as any task behind an untaken one is, and the row that
+// carries it is retried.
+func TestARootArchitectsTaskWhosePublicationStandsIsNotSuperseded(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
 	h.reach(StateReady)
 	old, newer := startTask(rootToken, 3, 1, 1), startTask(rootToken, 15, 2, 2)
 	h.must(old)
-	if waits := h.outstanding(); !slices.Equal(waits, []string{old.ID}) {
-		t.Fatalf("prompts awaiting a result = %v, want the one prompt of %s", waits, old.ID)
+	if p := h.pending(); p.ID != old.ID || p.EventID == "" || !pendingPublicationStands(h) {
+		t.Fatalf("the claim holds %+v (publication standing %t), want the publication of %s standing", p, pendingPublicationStands(h), old.ID)
 	}
 	sent := len(h.prompts())
 
@@ -189,7 +202,8 @@ func TestARootArchitectsTaskAPromptOfWhichAwaitsItsResultIsNotSuperseded(t *test
 // which hands the architect no newer entry's work, and a root architect's request of a newer entry
 // behind a wake's task, which carries no entry (the workflow's wakeRow): it is the sentence that
 // says why the pod came back, which no entry's task says, so no entry's task takes its place
-// (Delivery.SupersededBy). In each the older task is the one the agent is sent once it comes up.
+// (Delivery.SupersededBy). In each the older task is the one the agent is published once it comes
+// up.
 func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T) {
 	t.Parallel()
 	for _, held := range holdings {
@@ -224,7 +238,7 @@ func TestAnUnconfirmedTaskTheRuleDoesNotReachStillRefusesANewerOne(t *testing.T)
 
 				prompts := h.prompts()[sent:]
 				if len(prompts) == 0 || prompts[0].DeliveryID != c.old.ID {
-					t.Fatalf("prompts once the agent came up = %+v, want the older task first", prompts)
+					t.Fatalf("published once the agent came up = %+v, want the older task first", prompts)
 				}
 			})
 		}
@@ -253,18 +267,18 @@ func unheardRootTask(t *testing.T, task RequestDeliver) *harness {
 }
 
 // A start of the root's next run releases a task held while the root had no architect to hear it
-// (StartedBy), except one the start's own task supersedes: sent there, the held task would be the
-// architect's first prompt and the start's own task would wait behind its turn. The start's
-// delivery then retires the held task unsent and queues its own, which is the first prompt. A
+// (StartedBy), except one the start's own task supersedes: published there, the held task would
+// be the architect's first task and the start's own task would wait behind its turn. The start's
+// delivery then retires the held task unsent and queues its own, which is the first published. A
 // start that carries no task, and one whose task is of no entry, supersede nothing, so the held
-// task is sent at the start as before.
+// task is published at the start as before.
 func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 	t.Parallel()
 	held, newer, noEntry := startTask(rootToken, 3, 1, 1), startTask(rootToken, 15, 2, 2), startTask(rootToken, 15, 2, 0)
 	for _, c := range []struct {
 		name string
 		task *RequestDeliver
-		// first is the delivery the start's own work leaves the agent prompted with.
+		// first is the delivery the start's own work leaves the agent published.
 		first string
 	}{
 		{"a start of a newer entry", &newer, newer.ID},
@@ -287,7 +301,7 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 
 			prompts := h.prompts()
 			if len(prompts) != 1 || prompts[0].DeliveryID != c.first {
-				t.Fatalf("prompts after the start = %+v, want %s alone", prompts, c.first)
+				t.Fatalf("published after the start = %+v, want %s alone", prompts, c.first)
 			}
 			if c.first == newer.ID {
 				if log := h.store.deliveryLog(); !slices.Contains(log, "retire "+held.ID) {
@@ -303,8 +317,8 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 
 // An entry's task refused behind a root architect's wake task (the table above) is not lost: its
 // row is retried, and once the turn that takes the wake's task has ended, the entry's task is
-// delivered and is the next prompt after the wake's. Retired in the wake's place instead, the
-// wake's sentence was never taken by a turn.
+// delivered and is the next task published after the wake's. Retired in the wake's place instead,
+// the wake's sentence was never taken by a turn.
 func TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds(t *testing.T) {
 	t.Parallel()
 	for _, held := range holdings {
@@ -319,7 +333,7 @@ func TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds(t *testin
 			bringUp(h)
 			if prompts := h.prompts()[sent:]; len(prompts) != 1 || prompts[0].DeliveryID != wake.ID ||
 				!strings.Contains(prompts[0].Message, wake.Task) {
-				t.Fatalf("prompts once the agent came up = %+v, want the wake's task alone", prompts)
+				t.Fatalf("published once the agent came up = %+v, want the wake's task alone", prompts)
 			}
 
 			takeTurn(h, wake.ID)
@@ -327,17 +341,17 @@ func TestAnEntrysTaskRefusedBehindAWakesTaskIsSentOnceTheWakesTurnEnds(t *testin
 
 			prompts := h.prompts()[sent:]
 			if len(prompts) != 2 || prompts[1].DeliveryID != entry.ID || prompts[1].Message != entry.Task {
-				t.Fatalf("prompts once the wake's turn ended and the entry's row was retried = %+v, want the entry's task after the wake's", prompts)
+				t.Fatalf("published once the wake's turn ended and the entry's row was retried = %+v, want the entry's task after the wake's", prompts)
 			}
 		})
 	}
 }
 
-// A start run against a tree root architect's claim sends the task the claim held while its root
-// had no architect to hear it (StartedBy), and a held wake's task is one no start's own task
-// supersedes, whatever entry and run that task carries: the wake's task is the first prompt, the
-// start's own task is refused behind it and its row retried, and it is delivered once the wake's
-// turn is over.
+// A start run against a tree root architect's claim publishes the task the claim held while its
+// root had no architect to hear it (StartedBy), and a held wake's task is one no start's own task
+// supersedes, whatever entry and run that task carries: the wake's task is the first published,
+// the start's own task is refused behind it and its row retried, and it is delivered once the
+// wake's turn is over.
 func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
 	t.Parallel()
 	wake := wakeTask(3, 2)
@@ -355,7 +369,7 @@ func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
 			}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if prompts := h.prompts(); len(prompts) != 1 || prompts[0].DeliveryID != wake.ID {
-				t.Fatalf("prompts after the start = %+v, want the held wake's task alone", prompts)
+				t.Fatalf("published after the start = %+v, want the held wake's task alone", prompts)
 			}
 			if lines := h.logs.lines("the start's own task supersedes the held task"); len(lines) != 0 {
 				t.Fatalf("logged %v, want no held task passed over for a wake's", lines)
@@ -368,7 +382,7 @@ func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
 			h.must(c.task)
 			prompts := h.prompts()
 			if len(prompts) != 2 || prompts[1].DeliveryID != c.task.ID {
-				t.Fatalf("prompts once the wake's turn ended and the start's row was retried = %+v, want the start's task after the wake's", prompts)
+				t.Fatalf("published once the wake's turn ended and the start's row was retried = %+v, want the start's task after the wake's", prompts)
 			}
 		})
 	}

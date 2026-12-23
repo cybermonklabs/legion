@@ -182,6 +182,35 @@ func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.
 	}
 }
 
+// The event ID in a task's publish answer is the one the holder's card names, including when
+// the stream already held a copy under the dedupe key.
+func TestHTTPPublisherPublishStoredAnswersTheEventIDAndRepeatOfTheStoredMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		stored Stored
+	}{
+		{"a first publish", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","holder":"ses_fresh","holder_state":"live"}`,
+			Stored{Holder: "ses_fresh", EventID: "evt-1"}},
+		{"a repeat", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","holder":"ses_fresh","holder_state":"live","duplicate":true}`,
+			Stored{Holder: "ses_fresh", EventID: "evt-1", Duplicate: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			stored, err := New(server.URL, "").PublishStored(context.Background(), "notifications.role.legion-demo-tester", "implement the plan", map[string]string{"delivery_id": "row-1"}, "row-1")
+			if err != nil || stored != tc.stored {
+				t.Fatalf("publish answered by %q = %+v, %v; want %+v and no error", tc.body, stored, err, tc.stored)
+			}
+		})
+	}
+}
+
 func TestHTTPPublisherRefusalNamesTheListenerError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The listener writes the JetStream publish error as {"error": ...} with 500
@@ -255,6 +284,7 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 	}{
 		{"a live holder took it", http.StatusOK,
 			`{"event_id":"evt-1","topic":"notifications.role.legion-demo-implementer","holder":"ses_a","holder_state":"live"}`, false, false, false, false},
+		{"a 200 whose body is not the listener's JSON", http.StatusOK, `stored`, false, false, false, false},
 		{"kept for a holder that lapsed", http.StatusAccepted,
 			`{"event_id":"evt-2","topic":"notifications.role.legion-demo-implementer","holder":"ses_a","holder_state":"gone","kept":true,"kept_reason":"holder_lapsed","kept_until":1900000000000,"last_seen":1}`, true, false, false, false},
 		{"kept for a role nobody claims", http.StatusAccepted,
@@ -296,9 +326,10 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 				t.Fatalf("kept publish kept = %t with %v, want %t", kept, err, tc.kept)
 			}
 			// Only a message stored for a session names it: a kept one waits for the role's next
-			// holder, whoever its answer says held the role before.
+			// holder, whoever its answer says held the role before, and a 200 whose body the
+			// publisher cannot read names nobody.
 			wantHolder := ""
-			if tc.status == http.StatusOK {
+			if tc.status == http.StatusOK && json.Valid([]byte(tc.body)) {
 				wantHolder = "ses_a"
 			}
 			if holder != wantHolder {

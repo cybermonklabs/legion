@@ -611,19 +611,20 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	testwait.Eventually(t, "the start's task to be acknowledged", func() bool {
+	testwait.Eventually(t, "the start's task to be published", func() bool {
 		p := machine.Claim().Pending
 		return p != nil && !p.DeliveredAt.IsZero()
 	})
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("start the task's turn: %v", err)
+	for _, ev := range tookAndWorked(token, launch, tasksOf(sup).eventOf(machine.Claim().Pending.ID)) {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("take and work the start's task: handle %T: %v", ev, err)
+		}
 	}
-	endTurn(ctx, t, machine, token)
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if pending := machine.Claim().Pending; pending != nil {
 		t.Fatalf("the delivery after its turn ended = %#v, want it retired", pending)
 	}
-	prompts := len(conn.Prompts())
+	published := len(tasksOf(sup).to(token))
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("retry the start row: %v", err)
 	}
@@ -631,8 +632,8 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 	if pending := machine.Claim().Pending; pending != nil {
 		t.Fatalf("the retried start queued %#v again after the architect's turn on it ended; want each decision told once", pending)
 	}
-	if got := len(conn.Prompts()) - prompts; got != 0 {
-		t.Fatalf("the retried start prompted the architect %d more times, want none", got)
+	if got := len(tasksOf(sup).to(token)) - published; got != 0 {
+		t.Fatalf("the retried start published %d more tasks to the architect, want none", got)
 	}
 	if left := keptDecisions(t, pool, records, issue.Key); len(left) != 0 {
 		t.Fatalf("kept after the retried start = %#v, want the told decision forgotten", left)

@@ -142,7 +142,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	}
 }
 
-// The second entry's task is delivered to the claim and the worker has not acknowledged it: it
+// The second entry's task is published to the claim's role and the worker has not taken it: it
 // still serves the entry its last confirmed task carried, and reports that entry's completion in
 // a turn of its own. The workflow core refuses it as of the entry behind, and records nothing
 // under its key.
@@ -154,12 +154,16 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 	takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
 
 	// The phase is entered again: the row is raised to entry 2 and that entry's task is queued on
-	// the claim, where it waits unread while a turn of the worker's own runs.
+	// the claim, where it waits untaken while the worker goes on in a turn of its own.
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
 	queueTask(t, h, tester.token, "outbox:78", "test the fixed head of LEGION-208", 2, 1)
 	machine, ok := h.supervisor.Machine(tester.token)
 	if !ok {
 		t.Fatal("no machine for the tester")
+	}
+	publishedTask(t, machine, "outbox:78")
+	if err := machine.Handle(t.Context(), supervise.StreamTurnStart{Claim: tester.token}); err != nil {
+		t.Fatalf("start the tester's own turn: %v", err)
 	}
 	c := machine.Claim()
 	if p := c.Pending; p == nil || !p.ConfirmedAt.IsZero() || p.Entry != 2 {
@@ -526,10 +530,9 @@ func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing
 	assertIssuePhase(t, h, phase.Reviewing)
 
 	// The second testing entry's task reaches the claim, queued for the phase the completion has
-	// just taken the issue out of. The claim is given a connection first, since a delivery the
-	// daemon has nothing to send over waits for the shim's hello and is never put to the question
-	// at all (supervise's sendPending); the harness registers none of its own.
-	conn := connected(h, tester.token)
+	// just taken the issue out of. The claim holds a connection (deliverPhaseTask), since a
+	// delivery the daemon has nothing to send over waits for the shim's hello and is never put to
+	// the question at all (supervise's sendPending).
 	deliverPhaseTask(t, h, tester.token, "outbox:78", "test LEGION-208 again", phase.Testing, 2, 1)
 	settled(h, tester.token)
 	machine, ok := h.supervisor.Machine(tester.token)
@@ -539,10 +542,11 @@ func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing
 	if p := machine.Claim().Pending; p != nil {
 		t.Fatalf("the tester holds %+v, want entry 2's task dropped: the issue has left the phase it was queued for", p)
 	}
-	for _, prompt := range conn.Prompts() {
-		if prompt.DeliveryID == "outbox:78" {
-			t.Fatalf("entry 2's task was sent as %+v, want it dropped rather than worked a second time", prompt)
-		}
+	if published := h.tasks.of("outbox:78"); len(published) != 0 {
+		t.Fatalf("entry 2's task was published as %+v, want it dropped rather than worked a second time", published)
+	}
+	if published := h.tasks.of("outbox:77"); len(published) == 0 {
+		t.Fatal("entry 1's task was never published: the publishes this test reads are not the claim's")
 	}
 }
 
@@ -764,7 +768,7 @@ func takeStart(t *testing.T, h *harness, token claim.Token, issue string, role c
 }
 
 // takeTask ends whatever turn the claim is in, which retires the task it held, and gives it task
-// of entry in a turn of its own: a worker taking the next phase's work.
+// of entry, which the agent takes in a turn of its own: a worker taking the next phase's work.
 func takeTask(t *testing.T, h *harness, token claim.Token, id, task string, entry int64, generation uint64) {
 	t.Helper()
 	queueTask(t, h, token, id, task, entry, generation)
@@ -772,15 +776,14 @@ func takeTask(t *testing.T, h *harness, token claim.Token, id, task string, entr
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: token, DeliveryID: id}); err != nil {
-		t.Fatalf("start the turn of %s: %v", token, err)
-	}
+	startsTaskTurn(t, machine, token, id)
 }
 
-// queueTask is takeTask's delivery without the turn that confirms it: the task waits on the claim
-// unacknowledged, as one the outbox sent and the worker has not read, so the claim goes on serving
-// the entry its last confirmed task carried (supervise.Claim.ServingEntry). It is deliverPhaseTask
-// for a delivery of no phase, which is what every task these tests queue by hand carries.
+// queueTask is takeTask's delivery without the turn that takes it: the task is published to the
+// claim's role and waits there untaken, as one the outbox sent and the worker has not taken, so the
+// claim goes on serving the entry its last taken task carried (supervise.Claim.ServingEntry). It is
+// deliverPhaseTask for a delivery of no phase, which is what every task these tests queue by hand
+// carries.
 func queueTask(t *testing.T, h *harness, token claim.Token, id, task string, entry int64, generation uint64) {
 	t.Helper()
 	deliverPhaseTask(t, h, token, id, task, "", entry, generation)
@@ -839,7 +842,8 @@ func wireStepStands(h *harness) {
 
 // deliverPhaseTask is the delivery both helpers make, with the phase a start of a phase carries:
 // naming it is what puts the task to the question a workflow task is sent under (wireStepStands).
-// The tasks queueTask hands out name none and are never put to it.
+// The tasks queueTask hands out name none and are never put to it. The claim is given a connection
+// first (hasConnection), since a task is put to that question, and published, at its delivery.
 func deliverPhaseTask(t *testing.T, h *harness, token claim.Token, id, task string, p phase.Phase, entry int64, generation uint64) {
 	t.Helper()
 	ctx := context.Background()
@@ -848,10 +852,9 @@ func deliverPhaseTask(t *testing.T, h *harness, token claim.Token, id, task stri
 		t.Fatalf("no machine for %s", token)
 	}
 	if machine.Claim().State == supervise.StateWorking {
-		if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
-			t.Fatalf("end the turn of %s: %v", token, err)
-		}
+		finishesTurn(t, machine, token)
 	}
+	hasConnection(h, token)
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: task, ID: id,
 		Phase: p, Generation: generation, Entry: entry}); err != nil {
 		t.Fatalf("deliver %s to %s: %v", id, token, err)

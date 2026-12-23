@@ -324,11 +324,9 @@ func (m *Machine) persistSuspension(ctx context.Context) error {
 
 // leaveRoundForRelease takes a claim the project release stopped out of its update round, in the
 // write that stores it suspended, as a retirement does (retire): the release deletes the pod the
-// round was opened over and replaces none, and the claim's next start, at the daemon's next boot,
-// is in a new pod no round names. The ask an older daemon queued as a task and no turn confirmed
-// goes with the round
-// (dropsUpdateTask), in that same write; a task a turn confirmed stays, for the boot's start to
-// send again. A suspended claim is asked nothing after the drop (answerAskFirstAfterDrop).
+// round covered rather than replacing it. The next start runs in a new pod. An older daemon
+// may have queued the round's ask as a task; if no turn confirmed it, that ask goes with the
+// round in the same write (dropsUpdateTask). A pending phase task stays for the next boot.
 func (m *Machine) leaveRoundForRelease(ctx context.Context) error {
 	drops := m.dropsUpdateTask()
 	m.log.Info("supervise: the project release stops the claim and takes it out of its update round",

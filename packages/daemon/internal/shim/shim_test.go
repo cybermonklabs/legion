@@ -55,8 +55,7 @@ const (
 // TestMain runs this binary as the fake OMP where fakeOMPEnv is set, and runs the tests otherwise.
 // Only TestMain makes the fake of a copy a test starts: in a build of these tests without it, such
 // a copy runs the tests, each of which starts copies that run them again. fakeOMPCopy refuses to
-// start a copy in such a process (fakeOMPCopyRefusal), and
-// TestACopyStartedAsTheFakeOMPRunsAsTheFake fails in such a build by name.
+// start a copy in such a process (fakeOMPCopyRefusal).
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
@@ -97,20 +96,11 @@ func fakeOMPCopyRefusal() error {
 	return nil
 }
 
-// The prompt messages the fake OMP ends with a prompt_result: no turn at all, a turn that ran to
-// completion, and a turn that ended in a provider error.
-const (
-	fakePromptNoTurn   = "fake: no turn"
-	fakePromptTurnRuns = "fake: the turn runs"
-	fakePromptTurnErrs = "fake: the turn errs"
-)
-
-// fakeOMP answers a prompt with OMP's own sequence — the ack, then the turn — records every line
-// it reads, and reports on its stdout what the tests need to see from inside the child: that it
-// started, that a SIGTERM reached it, and a burst of frames on SIGUSR1. A prompt's message picks
-// its turn: "hold" leaves the turn running, and fakePromptNoTurn, fakePromptTurnRuns and
-// fakePromptTurnErrs end the prompt with the prompt_result each names. With FAKE_OMP_SCRIPT it
-// also runs a script of frames once it is ready (runScript).
+// fakeOMP answers the RPC frames the shim forwards to it as Oh My Pi does — a get_state — records
+// every line it reads, and reports on its stdout what the tests need to see from inside the child:
+// that it started, that a SIGTERM reached it, and a burst of frames on SIGUSR1. A fake_end_turn
+// line ends a turn. With FAKE_OMP_SCRIPT it also runs a script of frames once it is ready
+// (runScript).
 func fakeOMP() int {
 	var mu sync.Mutex
 	// emit writes its lines under one lock, so no other frame lands inside a chunk sequence, as
@@ -203,26 +193,8 @@ func fakeOMP() int {
 		var frame struct{ Type, ID, Message string }
 		_ = json.Unmarshal(line, &frame)
 		switch frame.Type {
-		case "prompt":
-			emit(fmt.Sprintf(`{"type":"response","id":%q,"command":"prompt","success":true}`, frame.ID))
-			if frame.Message == fakePromptNoTurn {
-				emit(fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":false,"status":"error","error":{"message":"no model","retryable":false}}`, frame.ID))
-				break
-			}
-			emit(`{"type":"agent_start"}`)
-			switch frame.Message {
-			case "hold":
-			case fakePromptTurnRuns:
-				emit(`{"type":"agent_end"}`, fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":true,"status":"completed"}`, frame.ID))
-			case fakePromptTurnErrs:
-				emit(`{"type":"agent_end"}`, fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":true,"status":"error","error":{"message":"overloaded","httpStatus":529,"retryable":true}}`, frame.ID))
-			default:
-				emit(`{"type":"agent_end"}`)
-			}
 		case "fake_end_turn":
 			emit(`{"type":"agent_end"}`)
-		case "fake_end_turn_chunked":
-			emit(chunkedAgentEnd()...)
 		case "fake_go":
 			holds.wentOn()
 		case "get_state":
@@ -331,7 +303,6 @@ func (h *fakeHolds) await(done func() bool) {
 //	set-model <provider> <id>                    the bridge's legion_set_model frame
 //	end-chunked <provider> <model> <bytes>       one message_end of that size, as a whole rpc_chunk sequence
 //	end-chunked-half <provider> <model> <bytes>  the first half of that sequence
-//	agent-end-chunked-half                       the first half of chunkedAgentEnd's sequence
 //	end-chunked-rest                             the rest of the sequence a half began
 //	await-get-state                              hold the next get_state unanswered
 //	answer-held <provider>/<id> | none           answer the oldest get_state held, naming that model or none
@@ -373,10 +344,6 @@ func runScript(actions []string, holds *fakeHolds, emit func(...string)) error {
 				emit(chunks...)
 				break
 			}
-			emit(chunks[:len(chunks)/2]...)
-			rest = chunks[len(chunks)/2:]
-		case f[0] == "agent-end-chunked-half" && len(f) == 1:
-			chunks := chunkedAgentEnd()
 			emit(chunks[:len(chunks)/2]...)
 			rest = chunks[len(chunks)/2:]
 		case f[0] == "end-chunked-rest" && len(f) == 1:
@@ -480,13 +447,6 @@ func stateAnswer(id, model string, size int) []string {
 		return []string{string(line)}
 	}
 	return chunkLines(line)
-}
-
-// chunkedAgentEnd is an agent_end of over 2 MiB, as the rpc_chunk lines that carry it. An agent_end
-// carries the whole transcript, so Oh My Pi chunks a long one. Its 9 chunks are about 3 MB of
-// lines, and its first 4 are more than a pipe holds.
-func chunkedAgentEnd() []string {
-	return chunkLines([]byte(`{"type":"agent_end","messages":[{"pad":"` + strings.Repeat("x", 2<<20) + `"}]}`))
 }
 
 var fakeChunkIDs atomic.Int64
@@ -1065,7 +1025,7 @@ func TestOMPIsSpawnedOnlyAfterTheHelloAck(t *testing.T) {
 
 	p := daemon.accept(t)
 	p.expectHello(t)
-	p.send(t, shimwire.Prompt{ID: "early", DeliveryID: "d0", Message: "not yet"})
+	p.send(t, shimwire.GetState{ID: "early"})
 	sh.log.await(t, "ignoring a frame received before hello_ack", 1)
 	if child.started() || sh.log.count("[worker-shim] spawned ") != 0 {
 		t.Fatalf("OMP was spawned before the daemon acked the hello; log:\n%s", sh.log)
@@ -1077,8 +1037,8 @@ func TestOMPIsSpawnedOnlyAfterTheHelloAck(t *testing.T) {
 	if raw := p.next(t).(shimwire.Response); raw.ID != "probe" {
 		t.Fatalf("the probe was answered as %#v", raw)
 	}
-	if got := frameTypes(child.received(t)); !reflect.DeepEqual(got, []string{shimwire.TypeGetState}) {
-		t.Fatalf("OMP read %v; the pre-ack prompt must never reach it", got)
+	if got := child.received(t); len(got) != 1 || got[0] != (shimwire.GetState{ID: "probe"}) {
+		t.Fatalf("OMP read %#v; the pre-ack get_state must never reach it", got)
 	}
 }
 
@@ -1288,9 +1248,7 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 		t.Fatalf("the warm-up was started with %v, want once with %q", got, workspace)
 	}
 
-	p.send(t, shimwire.Prompt{ID: "p1", DeliveryID: "d1", Message: "go"})
-	p.expect(t, shimwire.Response{ID: "p1", Command: "prompt", Success: true})
-	p.expect(t, shimwire.AgentStart{})
+	p.sendLine(t, `{"type":"fake_end_turn"}`)
 	p.expect(t, shimwire.AgentEnd{})
 	_ = p.conn.Close()
 	sh.log.await(t, "reconnecting", 1)
@@ -1718,118 +1676,6 @@ func TestThePinnedJJCarriesTheChunkedPackPatch(t *testing.T) {
 	}
 	if !strings.Contains(stderr, head) || !strings.Contains(stderr, "not found") {
 		t.Fatalf("under JJ_PACK_MAPPED_LIMIT=not-a-number, jj --ignore-working-copy file list -r @- ended %v and printed %q, on stderr %q; want the commit %s not found, which is how the patched gix-pack's refusal of the value reaches the user (gix-odb takes the pack as absent), where an unpatched jj lists %s", err, stdout, stderr, head, file)
-	}
-}
-
-// The delivery dedupe end to end: the daemon retrying a prompt with the same deliveryId reaches
-// OMP once, and every repeat is answered by the shim with the replay rules of internal/shimwire
-// — the ack, a start carrying the deliveryId once the turn began, and its end once it is over.
-func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := newOMP(t)
-	run(t, config(t, path, child), newClock())
-	p := daemon.accept(t)
-	p.open(t)
-	ack := func(id string) shimwire.Response {
-		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
-	}
-
-	p.send(t, shimwire.Prompt{ID: "r1", DeliveryID: "d1", Message: "hold"})
-	p.expect(t, ack("r1"))
-	p.expect(t, shimwire.AgentStart{})
-
-	// Mid-turn: the ack and the start, which the daemon can fence on by its deliveryId.
-	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: "hold"})
-	p.expect(t, ack("r2"))
-	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
-
-	p.sendLine(t, `{"type":"fake_end_turn"}`)
-	p.expect(t, shimwire.AgentEnd{})
-
-	// After the turn: the end is replayed too, or the daemon would wait for one already sent.
-	p.send(t, shimwire.Prompt{ID: "r3", DeliveryID: "d1", Message: "hold"})
-	p.expect(t, ack("r3"))
-	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
-	p.expect(t, shimwire.AgentEnd{})
-
-	// A new delivery is OMP's again.
-	p.send(t, shimwire.Prompt{ID: "r4", DeliveryID: "d2", Message: "the next task"})
-	p.expect(t, ack("r4"))
-	p.expect(t, shimwire.AgentStart{})
-	p.expect(t, shimwire.AgentEnd{})
-
-	var prompts []string
-	for _, frame := range child.received(t) {
-		if prompt, ok := frame.(shimwire.Prompt); ok {
-			prompts = append(prompts, prompt.ID)
-		}
-	}
-	if !reflect.DeepEqual(prompts, []string{"r1", "r4"}) {
-		t.Fatalf("OMP was prompted with %v, want [r1 r4]: d1 once, d2 once", prompts)
-	}
-}
-
-// The daemon sends a task under one delivery id for as long as the task waits. So the shim
-// forgets a delivery once OMP's result says its prompt ran no turn, or that its turn ended in an
-// error: the daemon's next send of that id must reach OMP as a real prompt. A delivery whose turn
-// ran to its result stays, and a send of it again is answered from the record, the turn's start,
-// end and result replayed, so a daemon that missed that turn learns how it ended.
-func TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain(t *testing.T) {
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := newOMP(t)
-	run(t, config(t, path, child), newClock())
-	p := daemon.accept(t)
-	p.open(t)
-	ack := func(id string) shimwire.Response {
-		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
-	}
-	noTurn := func(id string) shimwire.PromptResult {
-		return shimwire.PromptResult{ID: id, Status: "error", Error: &shimwire.PromptError{Message: "no model"}}
-	}
-	erred := func(id string) shimwire.PromptResult {
-		return shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "error",
-			Error: &shimwire.PromptError{Message: "overloaded", HTTPStatus: 529, Retryable: true}}
-	}
-
-	p.send(t, shimwire.Prompt{ID: "r1", DeliveryID: "d1", Message: fakePromptNoTurn})
-	p.expect(t, ack("r1"))
-	p.expect(t, noTurn("r1"))
-	// The next prompt goes behind the resend at once, so a resend the shim answers from its
-	// record shows as the next prompt's answer where the resend's own result should be.
-	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: fakePromptNoTurn})
-	p.send(t, shimwire.Prompt{ID: "r3", DeliveryID: "d2", Message: fakePromptTurnErrs})
-	p.expect(t, ack("r2"))
-	p.expect(t, noTurn("r2"))
-
-	p.expect(t, ack("r3"))
-	p.expect(t, shimwire.AgentStart{})
-	p.expect(t, shimwire.AgentEnd{})
-	p.expect(t, erred("r3"))
-	p.send(t, shimwire.Prompt{ID: "r4", DeliveryID: "d2", Message: fakePromptTurnRuns})
-	p.expect(t, ack("r4"))
-	p.expect(t, shimwire.AgentStart{})
-	p.expect(t, shimwire.AgentEnd{})
-	p.expect(t, shimwire.PromptResult{ID: "r4", AgentInvoked: true, Status: "completed"})
-
-	p.send(t, shimwire.Prompt{ID: "r5", DeliveryID: "d2", Message: fakePromptTurnRuns})
-	p.send(t, shimwire.Prompt{ID: "r6", DeliveryID: "d3", Message: fakePromptNoTurn})
-	p.expect(t, ack("r5"))
-	p.expect(t, shimwire.AgentStart{DeliveryID: "d2"})
-	p.expect(t, shimwire.AgentEnd{})
-	p.expect(t, shimwire.PromptResult{ID: "r5", AgentInvoked: true, Status: "completed"})
-	p.expect(t, ack("r6"))
-	p.expect(t, noTurn("r6"))
-
-	var prompts []string
-	for _, frame := range child.received(t) {
-		if prompt, ok := frame.(shimwire.Prompt); ok {
-			prompts = append(prompts, prompt.ID)
-		}
-	}
-	if !reflect.DeepEqual(prompts, []string{"r1", "r2", "r3", "r4", "r6"}) {
-		t.Fatalf("OMP was prompted with %v, want [r1 r2 r3 r4 r6]: d1 again after its result ran no turn, d2 again after its turn erred, and not after its turn ran", prompts)
 	}
 }
 

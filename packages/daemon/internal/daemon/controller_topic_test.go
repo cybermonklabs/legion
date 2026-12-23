@@ -338,6 +338,18 @@ func runOutDispatch(t *testing.T, project string) string {
 // tried to send to a role nobody holds. It is off by default, and such a publish is then taken as
 // one delivered to nobody: the rigs that leave it off do not mark the holder of every session they
 // register, so the refusal would hold back messages they wait for.
+//
+// A task the daemon publishes to a claim's role (taskOf) is the listener's role send to the
+// session a test made the role's holder for tasks (takeTasks): it is stored under an event id of
+// its own, answered with that holder and event id (notify.Stored), and handed to the holder's
+// queue, as Envoy hands the holder's session the card; a repeat of a key the holder holds stores
+// nothing and is handed nowhere (taskLedger). A task to a role no test made a holder of is
+// refused 404 unclaimed, which the daemon reads as notify.ErrNoHolder and charges nothing. Tasks
+// are recorded apart from the notices (sentTo), so a count of a role topic's notices counts none.
+//
+// tasksOnly, which newTaskListener sets, is a listener that takes tasks alone: every other
+// request is closed with no answer, as an address with nothing behind it answers none, for a rig
+// whose daemon otherwise has no listener.
 type noticeListener struct {
 	mu      sync.Mutex
 	refuse  map[string]int
@@ -348,6 +360,17 @@ type noticeListener struct {
 	refuseUnheld bool
 	accepted     []listenerPublish
 	refused      []listenerPublish
+	takers       map[claim.Token]taskTaker
+	blockTasks   map[claim.Token]bool
+	tasks        taskLedger
+	tasksOnly    bool
+}
+
+// taskTaker is the session that holds a claim's role for its tasks, and the queue each task
+// stored for it goes to (noticeListener.takeTasks).
+type taskTaker struct {
+	session string
+	queue   chan rigTask
 }
 
 type listenerPublish struct {
@@ -358,7 +381,64 @@ type listenerPublish struct {
 }
 
 func newNoticeListener() *noticeListener {
-	return &noticeListener{refuse: map[string]int{}, holders: map[string]string{}, refuseOnly: map[string]string{}}
+	return &noticeListener{refuse: map[string]int{}, holders: map[string]string{}, refuseOnly: map[string]string{},
+		takers: map[claim.Token]taskTaker{}}
+}
+
+// newTaskListener is a listener that takes the tasks the daemon publishes to a role and answers
+// nothing else (noticeListener.tasksOnly).
+func newTaskListener() *noticeListener {
+	l := newNoticeListener()
+	l.tasksOnly = true
+	return l
+}
+
+// takeTasks makes session the holder of token's role for the tasks the daemon publishes there,
+// and answers the queue each task stored for it from now on goes to, in order. A holder taken
+// again, as a relaunch's new session takes the role, closes the queue the one before it read.
+func (l *noticeListener) takeTasks(token claim.Token, session string) <-chan rigTask {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if before, held := l.takers[token]; held {
+		close(before.queue)
+	}
+	queue := make(chan rigTask, 256)
+	l.takers[token] = taskTaker{session: session, queue: queue}
+	return queue
+}
+
+// blockTaskStores makes a role unreachable for task publication without stopping its session.
+func (l *noticeListener) blockTaskStores(block bool, tokens ...claim.Token) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.blockTasks == nil && block {
+		l.blockTasks = make(map[claim.Token]bool, len(tokens))
+	}
+	for _, token := range tokens {
+		if block {
+			l.blockTasks[token] = true
+		} else {
+			delete(l.blockTasks, token)
+		}
+	}
+}
+
+// sentTo is every task the daemon published to token's role, refused or not, in order.
+func (l *noticeListener) sentTo(token claim.Token) []rigTask { return l.tasks.to(token) }
+
+// eventOf is the event id of the newest message stored for delivery, "" where none is.
+func (l *noticeListener) eventOf(delivery string) string { return l.tasks.eventOf(delivery) }
+
+// closeUnanswered closes the request's connection with no answer, as an address with nothing
+// behind it answers none.
+func closeUnanswered(w http.ResponseWriter) {
+	if hijacker, ok := w.(http.Hijacker); ok {
+		if conn, _, err := hijacker.Hijack(); err == nil {
+			_ = conn.Close()
+			return
+		}
+	}
+	w.WriteHeader(http.StatusServiceUnavailable)
 }
 
 // holds makes session the live holder the listener names for role.
@@ -379,6 +459,11 @@ func (l *noticeListener) refuseUnheldRoles() {
 func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	isPublish := r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish"
+	if l.tasksOnly && !isPublish {
+		closeUnanswered(w)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
 		holder, held := l.holders[role]
@@ -390,7 +475,7 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"last_seen": time.Now().UnixMilli(), "capabilities": []string{}})
 		return
 	}
-	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+	if !isPublish {
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
 		return
@@ -404,6 +489,14 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	published := request.listenerPublish
+	if task, ok := taskOf(published.Topic, published.Message, []byte(published.Payload), published.DedupeKey); ok {
+		l.takeTask(w, task)
+		return
+	}
+	if l.tasksOnly {
+		closeUnanswered(w)
+		return
+	}
 	if l.refuse[published.Topic] > 0 && l.refuseOnly[published.Topic] == published.Message {
 		l.refuse[published.Topic]--
 		l.refused = append(l.refused, published)
@@ -424,6 +517,27 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]string{})
+}
+
+// takeTask answers a task the daemon published, as the listener answers a role send: stored for
+// the role's holder and handed to its queue, or refused where no test made the role a holder.
+// The caller holds mu.
+func (l *noticeListener) takeTask(w http.ResponseWriter, task rigTask) {
+	taker, held := l.takers[task.Claim]
+	if !held || l.blockTasks[task.Claim] {
+		l.tasks.refuse(task)
+		writeUnclaimed(w, "no holder for role "+string(task.Claim))
+		return
+	}
+	stored, event, repeat := l.tasks.store(task, taker.session)
+	if !repeat {
+		select {
+		case taker.queue <- stored:
+		default:
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"holder": taker.session, "holder_state": notify.StateLive,
+		"event_id": event, "duplicate": repeat})
 }
 
 // writeUnclaimed is the listener's 404 for a role no live session holds, as its role lookup and

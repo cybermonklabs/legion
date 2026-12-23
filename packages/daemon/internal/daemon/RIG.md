@@ -18,7 +18,7 @@ Each file's header says what it holds.
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
 | Envoy | by default, the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built; the role retry proof and the first-message proofs instead run the checkout's listener, which creates none of the buckets it copies, so the rig first gives its server those buckets through Envoy's `fixturebuckets`, as a user of its own that no process under test is handed. Both use production's configured session age (`rigSessionAge`) and the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
-| The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged, but for the one `agent_end` line a proof arms it to drop (`dropTurnEnd`, below), and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
+| The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
 | The model | the driver's scripted stand-in (`paneStandin`), or the model gateway the run names, whichever the run took (`rigModelFor`) | `r.choice`, `r.model`, `r.standin` |
 | Dispatch | the stand-in the other live proofs use, which the daemon reads; where a proof asks, also a real scratch Dispatch that publishes its events on the rig's NATS as Dispatch's user, which every pane is told | `r.board`, `rigOptions.dispatch`, `r.scratch` |
@@ -284,7 +284,6 @@ A seam of the daemon's boot goes on `rigOptions`, as an optional field that leav
 | A claim of a second role on a seeded issue, admitted mid-launch with its prompt written as `seed` admits its own worker's: `r.admitLaunching(issue, role)`, which `seed` calls too | `message_refused_live_test.go` |
 | The front's record of every publish and the real listener's answer to it: a pass-through `http.RoundTripper` (`rigPublishes`) the proof sets as `r.front.proxy.Transport` before `boot`, since no request reaches the front before the boot | `message_refused_live_test.go` |
 | The daemon's log with each record's level: a JSON handler beside the rig's recording log (`slog.NewMultiHandler` over `r.daemon.inner`), which the proof sets as `r.daemon` before `boot` | `message_refused_live_test.go` |
-| The relay's drop of the next plain `agent_end` line one claim's shims send the daemon, armed once per run, and its record of each later plain `agent_end` line of that claim it carried; an `agent_end` sent as an `rpc_chunk` sequence passes through, neither dropped nor recorded: `r.relay.dropTurnEnd(t, token)`, whose channel receives when it dropped the line and the connection that sent it, and `r.relay.endsCarried(token)` | `missed_turn_end_live_test.go`, the driver of `scripts/e2e/missed-turn-end.sh` |
 
 ## The controls
 
@@ -346,11 +345,11 @@ The receiver trace must contain each distinct role-topic, direct-session and Dis
 Every resumed launch must name the retained session file in its actual `--resume` argument.
 The release trace must show stopped launcher processes and absence of both pod and Sandbox.
 The check's saved identity and schedule must remain unchanged by every message.
-Two checks of one role come due together while that role holds the turn of the first look it is sent: the other look waits as the claim's stored task, neither prompted nor delivered, and a message in that turn changes neither look's ownership.
-The role process records worker-stream prompt arrivals independently of its serial turn handler, before it acknowledges them, along with the delivery whose turn was running at each read.
-The queued look must have no wire arrival before the held turn ends and no arrival marked with another running turn, even if its send has not yet been acknowledged or persisted.
-Once the held turn ends, each look's fresh id reaches the role in exactly one prompt after the ones it held before, and both confirmed turns must finish and retire their tasks before the competing-look stage returns.
-Every other named look, and each last look at its bound, must reach the role in one prompt counted from a baseline taken before its timer was brought due, under a nonempty id of its own.
+The second look's task is published into the first look's held turn and names the first delivery in `replaces`.
+It stays unconfirmed until the role takes it, and a message in the held turn changes neither look's ownership.
+The rig records each Envoy relay arrival and the delivery whose turn was running at that arrival.
+Both turns finish and both task rows retire.
+Every other named look, and each last look at its bound, must reach the role in one Envoy task, counted from before its timer was brought due, under a nonempty id of its own.
 The schedule stage advances the workflow and supervision clocks, while the outbox still reads wall time.
 It brings each named timer and newly queued immediate effect due through `next_at`, leaving timer payloads, saved check times, retry backoffs and live leases unchanged.
 A message must leave the issue's phase, status, generation and exact linger deadline as they were stored before it.

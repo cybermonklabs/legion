@@ -1,0 +1,29 @@
+--- a/packages/daemon/internal/api/handoff.go
++++ b/packages/daemon/internal/api/handoff.go
+@@ -1228,16 +1228,16 @@
+ 			grant.Issue, check.Role, grant.Role))
+ 		return
+ 	}
+-	if req.LookID == "" || !namesCurrentLook(*check, req.LookID) {
+-		status, code, gives := http.StatusConflict, "CHECK_LOOK_NOT_OPEN", "gives a look id that is not the id of the current look"
+-		if req.LookID == "" {
+-			status, code, gives = http.StatusBadRequest, "CHECK_LOOK_ID_REQUIRED", "gives no lookId"
+-		}
+-		s.writeFailure(w, r, status, code, fmt.Sprintf(
+-			"This report on %s's production check %s. The current look of the check is look %d. %s Nothing was recorded. Send the report again with the look id from the task of look %d.",
+-			grant.Issue, gives, check.Looks, intake.LookIDRule, check.Looks))
+-		return
+-	}
++	var served supervise.CheckLook
++	if machine, ok := s.supervisor.Machine(grant.Claim); ok {
++		served = machine.Claim().ServingCheck()
++	}
++	if served.Look == 0 || !served.OpenedAt.Equal(check.OpenedAt) {
++		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", fmt.Sprintf(
++			"This claim works no look of %s's production check. Nothing was recorded.", grant.Issue))
++		return
++	}
++	check.Looks = served.Look
+ 	if req.Verdict != "pass" && req.Verdict != "pending" && req.Verdict != "fail" {
+ 		s.writeFailure(w, r, http.StatusBadRequest, "CHECK_VERDICT_REQUIRED", "a production check report names a verdict of pass, pending or fail")
+ 		return

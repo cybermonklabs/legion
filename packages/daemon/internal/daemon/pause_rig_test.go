@@ -235,6 +235,13 @@ func (r *pauseRuntime) suspendedOf(token claim.Token) int {
 // gone. Every other publish is taken, each recorded with the topic and the moment on the test
 // clock. A test says when a role's session holds its topic (hold). The registry read and the clean
 // session stop are answered as a listener with no record of the session answers them.
+//
+// A task the daemon publishes to a claim's role (taskOf) goes to the session a test made the
+// role's holder for tasks (takeTasks): it is stored under an event id of its own, answered with
+// that holder and event id, and handed to the role's queue (queueOf), as Envoy hands the holder's
+// session the card; a repeat of a key stores nothing and is handed nowhere. A task to a role no
+// session took is refused as a role no session holds is. Tasks are recorded apart from the
+// notices publishedTo reads.
 type pauseEnvoy struct {
 	clock      *waveClock
 	url        string
@@ -242,6 +249,8 @@ type pauseEnvoy struct {
 	held       map[string]bool
 	goneTopics map[string]bool
 	sent       []pauseEnvoyPublish
+	takers     map[claim.Token]taskTaker
+	tasks      taskLedger
 }
 
 // pauseEnvoyPublish is one publish the listener took.
@@ -252,7 +261,7 @@ type pauseEnvoyPublish struct {
 
 func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
 	t.Helper()
-	e := &pauseEnvoy{clock: clock, held: map[string]bool{}, goneTopics: map[string]bool{}}
+	e := &pauseEnvoy{clock: clock, held: map[string]bool{}, goneTopics: map[string]bool{}, takers: map[claim.Token]taskTaker{}}
 	server := httptest.NewServer(http.HandlerFunc(e.serve))
 	t.Cleanup(server.Close)
 	e.url = server.URL
@@ -264,8 +273,10 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
 		var body struct {
-			Topic   string `json:"topic"`
-			Message string `json:"message"`
+			Topic     string `json:"topic"`
+			Message   string `json:"message"`
+			Payload   string `json:"payload"`
+			DedupeKey string `json:"dedupe_key"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -274,7 +285,24 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if strings.HasPrefix(body.Topic, notify.RoleTopicPrefix) && !e.held[body.Topic] {
+		task, isTask := taskOf(body.Topic, body.Message, []byte(body.Payload), body.DedupeKey)
+		taker, taken := e.takers[task.Claim]
+		if isTask && taken {
+			stored, event, repeat := e.tasks.store(task, taker.session)
+			if !repeat {
+				select {
+				case taker.queue <- stored:
+				default:
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"holder": taker.session, "holder_state": notify.StateLive,
+				"event_id": event, "duplicate": repeat})
+			return
+		}
+		if isTask || (strings.HasPrefix(body.Topic, notify.RoleTopicPrefix) && !e.held[body.Topic]) {
+			if isTask {
+				e.tasks.refuse(task)
+			}
 			state := notify.StateUnresponsive
 			if e.goneTopics[body.Topic] {
 				state = "gone"
@@ -310,6 +338,33 @@ func (e *pauseEnvoy) gone(token claim.Token) {
 	defer e.mu.Unlock()
 	e.goneTopics[notify.RoleTopicPrefix+string(token)] = true
 }
+
+// takeTasks makes session the holder of token's role for the tasks the daemon publishes there, as
+// the role's process claims its role once it is up, and the holder of its topic (hold). A holder
+// taken again, as a relaunch's new session takes the role, closes the queue the one before it read.
+func (e *pauseEnvoy) takeTasks(token claim.Token, session string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if before, taken := e.takers[token]; taken {
+		close(before.queue)
+	}
+	e.takers[token] = taskTaker{session: session, queue: make(chan rigTask, 256)}
+	e.held[notify.RoleTopicPrefix+string(token)] = true
+}
+
+// queueOf is the queue each task stored for token's holder goes to (takeTasks).
+func (e *pauseEnvoy) queueOf(token claim.Token) <-chan rigTask {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	taker, taken := e.takers[token]
+	if !taken {
+		return nil
+	}
+	return taker.queue
+}
+
+// tasksTo is every task the daemon published to token's role, refused or not, in order.
+func (e *pauseEnvoy) tasksTo(token claim.Token) []rigTask { return e.tasks.to(token) }
 
 // publishedTo is every publish the listener took to token's role topic.
 func (e *pauseEnvoy) publishedTo(token claim.Token) []pauseEnvoyPublish {
@@ -845,37 +900,44 @@ func (r *pauseDaemonRig) controllerUp() *shim {
 	if err := json.Unmarshal(body, &registration); err != nil {
 		r.t.Fatalf("decode the controller's registration %s: %v", body, err)
 	}
+	r.envoy.takeTasks(token, "ses_controller")
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: "ses_controller", Secret: registration.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
 		r.t.Fatalf("the controller's ready = %d; body %s", status, body)
 	}
-	r.takeTurn(sh, ControllerStartMessage)
+	r.takeTurn(sh, token, ControllerStartMessage)
 	r.awaitState(token, supervise.StateIdle, "the controller's start turn has ended")
 	return sh
 }
 
-// takeTurn is the agent behind sh taking the next prompt, which must be want, in a turn that runs
-// and ends, as Oh My Pi answers one: the prompt acknowledged, the turn's start and end, and the
-// prompt's result.
-func (r *pauseDaemonRig) takeTurn(sh *shim, want string) {
+// takeTurn is the agent behind sh taking the next task of token's role, which must end with want,
+// in a turn that runs and ends, as Oh My Pi works one: the card, the turn's start, the model's
+// answer and the run's end, the last of the turn.
+func (r *pauseDaemonRig) takeTurn(sh *shim, token claim.Token, want string) rigTask {
 	r.t.Helper()
-	prompt := r.startTurn(sh, want)
+	task := r.startTurn(sh, token, want)
+	sh.send(workedAnswer())
 	sh.send(shimwire.AgentEnd{})
-	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+	return task
 }
 
-// startTurn is the agent behind sh taking the next prompt, which must end with want, and starting
-// its turn on it. It answers the prompt.
-func (r *pauseDaemonRig) startTurn(sh *shim, want string) shimwire.Prompt {
+// startTurn is the agent behind sh taking the next task Envoy hands token's session
+// (pauseEnvoy.takeTasks), which must end with want, and starting its turn on it: the card that
+// takes it and the run's start. It answers the task.
+func (r *pauseDaemonRig) startTurn(sh *shim, token claim.Token, want string) rigTask {
 	r.t.Helper()
-	prompt := sh.prompt()
-	if !strings.HasSuffix(prompt.Message, want) {
-		r.t.Fatalf("the agent was prompted %q, want a prompt ending %q", prompt.Message, want)
+	queue := r.envoy.queueOf(token)
+	if queue == nil {
+		r.t.Fatalf("no session of %s took its role's tasks", token)
 	}
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+	task := sh.task(queue)
+	if !strings.HasSuffix(task.Message, want) {
+		r.t.Fatalf("the agent was published %q, want a task ending %q", task.Message, want)
+	}
+	sh.send(envoyCard(task.EventID))
 	sh.send(shimwire.AgentStart{})
-	return prompt
+	return task
 }
 
 // deliver is the operator's `legion claims deliver` of task to token, through the operator's

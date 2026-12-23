@@ -81,9 +81,8 @@ const releaseAskUnwritten = "the ask to its running roles could not be written"
 const releaseAskAtBound = "the ask to its running roles was written only at the bound, which left them no time to answer"
 
 // releaseAskUnreached is why a pod is left when the release's ask was written to the pod's
-// running roles before the bound and reached no session of any of them by it: a role that said
-// ready holds its Envoy topic only from its session's first turn or the first-turn bound
-// (supervise.SaidReady), so nobody was asked to push the pod's work (wait, takePod).
+// running roles before the bound but reached no session by then. Nobody was asked to push the
+// pod's work (wait, takePod).
 const releaseAskUnreached = "the ask reached no session of its running roles by the bound"
 
 const releaseNoRoleAtLastRead = "no role process other than the reviewer's ran at the last read"
@@ -281,11 +280,10 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 	return r
 }
 
-// projectReleaseTiming controls the release and delivery clocks in fixtures.
+// projectReleaseTiming controls the release clock in fixtures.
 // The zero value preserves the daemon's wall clock.
 type projectReleaseTiming struct {
-	boundClock  clock.Clock
-	deliveryNow func(claim.Token) time.Time
+	boundClock clock.Clock
 }
 
 // wallBound preserves the duration left on the release clock when handing a

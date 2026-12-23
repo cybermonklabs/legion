@@ -20,7 +20,7 @@ import (
 // An implementer that declared a wait and whose process then ends is down while its wait's time
 // passes. The wait's timer (wait_due) runs in the outbox once the time has passed, the start it
 // queues relaunches the claim in its own session, and once the agent is up again its first
-// prompt is its next check: the task that says its wait's time came, which the supervisor's send
+// task is its next check: the task that says its wait's time came, which the supervisor's send
 // guards let through (WaitHolds, WaitTaskCurrent), wired as the daemon wires them.
 func TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck(t *testing.T) {
 	t.Parallel()
@@ -47,7 +47,7 @@ func TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck(t *testing
 	declared := r.clock.Now().UTC()
 	r.apply("wait-declared:ci", intake.WaitDeclared{Run: run.Ref, Claim: token, Session: session, ID: "ci-wait",
 		WaitingOn: "CI on the head", At: declared, WakeAt: declared.Add(time.Hour), TakenEntry: run.Entry.Entry})
-	sent := len(r.conns[token].Prompts())
+	sent := len(tasksOf(r.sup).to(token))
 
 	machine := r.machine(token)
 	if err := machine.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
@@ -60,12 +60,12 @@ func TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck(t *testing
 	r.bringUp(token, session)
 	r.settle()
 
-	prompts := r.conns[token].Prompts()[sent:]
-	if len(prompts) == 0 {
+	tasks := tasksOf(r.sup).to(token)[sent:]
+	if len(tasks) == 0 {
 		t.Fatalf("the relaunched implementer was sent nothing; it holds %#v", r.machine(token).Claim().Pending)
 	}
-	if first := prompts[0]; !strings.Contains(first.Message, "The time of your wait ci-wait came.") {
-		t.Fatalf("the relaunched implementer's first prompt is %s: %q, want its wait's next check", first.DeliveryID, first.Message)
+	if first := tasks[0]; !strings.Contains(first.Message, "The time of your wait ci-wait came.") {
+		t.Fatalf("the relaunched implementer's first task is %s: %q, want its wait's next check", first.DeliveryID, first.Message)
 	}
 	if got := r.machine(token).Claim(); got.Session != session || got.Role != claim.RoleImplementer {
 		t.Fatalf("the relaunched claim records session %q, role %s; want %s, the session it waited in", got.Session, got.Role, session)

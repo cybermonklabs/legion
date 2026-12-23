@@ -2,10 +2,19 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
+load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
 
 # The live proofs of scripts/e2e, each entry script a test on declared inputs (proofs.bzl).
 live_proofs()
+
+# Part two needs a model gateway and a prompt baseline from git history.
+daemon_proof_test(
+    "approved-version-news.sh",
+    args = ["--part", "one"],
+    data = ["//scripts/e2e/lib:copy-checkout.sh"],
+    envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+    tools = ["git", "tmux"],
+)
 
 # gazelle:exclude nats-census
 # gazelle:exclude red-at-base
@@ -243,12 +252,20 @@ exports_files(
         "e2e/controls/**/*.patch",
         "e2e/testdata/**/*.patch",
     ]) + [
+        "e2e/approved-version-news.sh",
+        "e2e/busy-relaunch-delivery.sh",
         "e2e/composed-workflows.sh",
         "e2e/issue-create-clients.sh",
         "e2e/issue-create-receiver.sh",
+        "e2e/mid-turn-task.sh",
+        "e2e/production-check-look-id.sh",
     ],
     visibility = [
+        "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/daemon/internal/store:__pkg__",
+        "//packages/daemon/internal/supervise:__pkg__",
+        "//packages/daemon/internal/workflow:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",

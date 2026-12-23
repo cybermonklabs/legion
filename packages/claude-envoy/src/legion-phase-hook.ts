@@ -90,7 +90,6 @@ export interface PhaseHookDeps {
   readonly stateFile: string
   readonly claim: () => ClaimCapability | undefined
   readonly booted: Promise<void>
-  readonly firstTurnStarted: () => void
   readonly sessionStateDirectory: () => string
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
@@ -477,7 +476,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       if (!parsed.success) return { error: PHASE_HOOK_REFUSAL }
       const event = parsed.data
       if (event.event === "UserPromptSubmit") {
-        deps.firstTurnStarted()
         try {
           clearUpdateAnswered(deps.sessionStateDirectory())
         } catch (error) {

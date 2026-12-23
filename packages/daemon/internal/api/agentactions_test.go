@@ -10,7 +10,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // agentActionRoutes is four of the controller's six agent actions, each by its route and the
@@ -178,6 +181,70 @@ func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
 	startEnded(h, token)
 	if resume := h.runtime.CallsOf("Resume"); len(resume) != 1 {
 		t.Fatalf("the resume made %d resumes of the session, want 1", len(resume))
+	}
+}
+
+func TestTheControllersResumeOfATesterDeliversItsOwedPhaseTask(t *testing.T) {
+	t.Parallel()
+	h := freshSessionHarness(t, &phaseRestarter{})
+	implementer := readyImplementer(t, h)
+	sibling, _ := h.supervisor.Machine(implementer)
+	if err := sibling.Handle(h.ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
+		t.Fatal(err)
+	}
+
+	const issue, session, text = "LEGION-209", "ses_tester", "Run the owed testing phase."
+	token, _ := h.launchIn("LEGION-208", issue, claim.RoleTester)
+	h.ready(token, session, 1)
+	m, _ := h.supervisor.Machine(token)
+	// With no worker stream, the old launch cannot publish. The new launch will say hello.
+	if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, Task: text, Phase: phase.Testing, Generation: 1, Entry: 1}); err != nil {
+		t.Fatal(err)
+	}
+	owed := h.stored(token).Pending
+	if owed == nil || owed.Phase != phase.Testing || !owed.ConfirmedAt.IsZero() || len(h.tasks.to(token)) != 0 {
+		t.Fatalf("setup: tester must hold an unpublished testing task, got %+v", owed)
+	}
+	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", issue, claim.RoleTester),
+		http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
+	if p := h.stored(token).Pending; p == nil || p.ID != owed.ID || !p.QueuedAt.Equal(owed.QueuedAt) {
+		t.Fatalf("suspension lost or changed the owed task %+v: now %+v", owed, p)
+	}
+	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/resume", issue, claim.RoleTester),
+		http.StatusAccepted, AgentActionResponse{State: "launching"})
+	resumed := startEnded(h, token)
+	if resumed.Generation <= 1 || resumed.Session != session {
+		t.Fatalf("resume did not start a new launch of the same session: generation=%d session=%q", resumed.Generation, resumed.Session)
+	}
+	h.conns.Register(token, fake.NewConn())
+	if err := m.Handle(h.ctx, supervise.StreamHello{Claim: token, Generation: resumed.Generation}); err != nil {
+		t.Fatal(err)
+	}
+	h.ready(token, session, resumed.Generation)
+
+	var sent []taskPublish
+	testwait.Eventually(t, "the resumed tester's owed task to be stored", func() bool {
+		sent = h.tasks.to(token)
+		return len(sent) != 0
+	})
+	if len(sent) != 1 || sent[0].DeliveryID != owed.ID || sent[0].Holder != session || sent[0].EventID == "" || !strings.Contains(sent[0].Message, text) {
+		t.Fatalf("resumed tester publication = %+v, want only %s for %s", sent, owed.ID, session)
+	}
+	if sibling.Claim().State != supervise.StateWorking {
+		t.Fatal("the implementer's turn ended before the resumed tester was sent its task")
+	}
+	for _, event := range []supervise.Event{
+		supervise.StreamTurnStart{Claim: token},
+		supervise.StreamCardTaken{Claim: token, EventID: sent[0].EventID},
+		supervise.StreamAnswered{Claim: token, Generation: resumed.Generation, StopReason: "stop"},
+		supervise.StreamTurnEnd{Claim: token},
+	} {
+		if err := m.Handle(h.ctx, event); err != nil {
+			t.Fatalf("handle %T: %v", event, err)
+		}
+	}
+	if got := h.stored(token); got.Pending != nil || got.Session != session || got.State != supervise.StateIdle {
+		t.Fatalf("the resumed tester's terminal run did not settle %s: state=%s session=%q pending=%+v", owed.ID, got.State, got.Session, got.Pending)
 	}
 }
 

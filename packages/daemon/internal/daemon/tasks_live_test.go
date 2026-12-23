@@ -55,7 +55,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -1030,17 +1029,17 @@ func (l *liveTasksRun) attachOn() {
 	}
 }
 
-// nextPromptOn is the rig's nextPrompt (tasksRig.nextPrompt) over the agents of the walk's issue
-// alone (attachOn, promptOn): a prompt held back first (queue), then the issue's agents in token
+// nextTaskOn is the rig's nextPrompt (tasksRig.nextPrompt) over the agents of the walk's issue
+// alone (attachOn, taskOn): a task held back first (queue), then the issue's agents in token
 // order. A run walks its issues one after another on one daemon, and an agent of an issue walked
 // before may still be given something once that walk ended, which no walk of another issue takes;
 // the rig's own reads every agent it plays, of one issue in its own tests.
-func (l *liveTasksRun) nextPromptOn(what string) (*stepClaimant, shimwire.Prompt) {
+func (l *liveTasksRun) nextTaskOn(what string) (*stepClaimant, rigTask) {
 	l.t.Helper()
 	var got takenPrompt
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		var ok bool
-		got, ok = l.promptOn()
+		got, ok = l.taskOn()
 		return ok
 	}) {
 		l.tasksNow("when no agent had been given " + what)
@@ -1049,10 +1048,11 @@ func (l *liveTasksRun) nextPromptOn(what string) (*stepClaimant, shimwire.Prompt
 	return got.agent, got.prompt
 }
 
-// promptOn is one look for a prompt of the walk's issue: a prompt held back first (queue), then,
-// once every launch of the issue is met (attachOn), the first prompt an agent of the issue holds,
-// in token order, kept among the prompts the walk saw. ok is false where none is there now.
-func (l *liveTasksRun) promptOn() (takenPrompt, bool) {
+// taskOn is one look for a task of the walk's issue: a task held back first (queue), then, once
+// every launch of the issue is met (attachOn), the first task Envoy handed the session of an agent
+// of the issue that the walk has not taken (stepClaimant.tasks), in token order, kept among the
+// tasks the walk saw. ok is false where none is there now.
+func (l *liveTasksRun) taskOn() (takenPrompt, bool) {
 	l.t.Helper()
 	if len(l.queue) > 0 {
 		next := l.queue[0]
@@ -1070,10 +1070,10 @@ func (l *liveTasksRun) promptOn() (takenPrompt, bool) {
 	slices.Sort(tokens)
 	for _, token := range tokens {
 		select {
-		case prompt := <-l.claims[token].prompts:
-			got := takenPrompt{agent: l.claims[token], prompt: prompt}
-			first, _, _ := strings.Cut(prompt.Message, "\n")
-			step, _ := taskStepOf(prompt)
+		case task := <-l.claims[token].tasks:
+			got := takenPrompt{agent: l.claims[token], prompt: task}
+			first, _, _ := strings.Cut(task.Message, "\n")
+			step, _ := taskStepOf(task)
 			l.prompts = append(l.prompts, fmt.Sprintf("%s: task %s, %s step %d (%s)", got.agent.token, step.task, step.phase, step.place, first))
 			l.observe()
 			return got, true
@@ -1084,22 +1084,22 @@ func (l *liveTasksRun) promptOn() (takenPrompt, bool) {
 }
 
 // takeStartsOf is the rig's takeStarts of tasks over the agents of the walk's issue alone
-// (nextPromptOn): the first steps of tasks, each given to its own agent, taken (take), every other
-// prompt given meanwhile held back (queue), and the state of every task once all are taken kept
-// (together). It counts each agent as an agent of a step of the walk's issue (played). A prompt
+// (nextTaskOn): the first steps of tasks, each given to its own agent, taken (take), every other
+// task given meanwhile held back (queue), and the state of every task once all are taken kept
+// (together). It counts each agent as an agent of a step of the walk's issue (played). A task
 // an agent of another issue of the run holds stays with that agent, for the walk of its issue.
 func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 	l.t.Helper()
 	taken := map[string]takenPrompt{}
 	var held []takenPrompt
 	for len(taken) < len(tasks) {
-		c, prompt := l.nextPromptOn("the first steps of tasks " + strings.Join(tasks, ", "))
-		step, ok := taskStepOf(prompt)
+		c, given := l.nextTaskOn("the first steps of tasks " + strings.Join(tasks, ", "))
+		step, ok := taskStepOf(given)
 		if _, dup := taken[step.task]; !ok || step.place != 1 || !slices.Contains(tasks, step.task) || dup {
-			held = append(held, takenPrompt{agent: c, prompt: prompt})
+			held = append(held, takenPrompt{agent: c, prompt: given})
 			continue
 		}
-		taken[step.task] = takenPrompt{agent: c, prompt: prompt}
+		taken[step.task] = takenPrompt{agent: c, prompt: given}
 	}
 	l.queue = append(held, l.queue...)
 	for _, task := range tasks {
@@ -1112,19 +1112,19 @@ func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 }
 
 // nextStepOn is the rig's nextStep (tasksRig.nextStep) over the agents of the walk's issue alone
-// (nextPromptOn): the next prompt that tells a step of a task, passing over each that tells none
+// (nextTaskOn): the next task that tells a step of a task, passing over each that tells none
 // (passOver), taken (take), with its agent, which it counts as an agent of a step of the issue
 // (played).
 func (l *liveTasksRun) nextStepOn(what string) (*stepClaimant, taskStep) {
 	l.t.Helper()
 	for {
-		c, prompt := l.nextPromptOn(what)
-		step, ok := taskStepOf(prompt)
+		c, given := l.nextTaskOn(what)
+		step, ok := taskStepOf(given)
 		if !ok {
-			l.passOver(c, prompt)
+			l.passOver(c, given)
 			continue
 		}
-		l.take(c, prompt, step)
+		l.take(c, given, step)
 		l.played[l.key][c.token] = true
 		return c, step
 	}
@@ -1166,7 +1166,7 @@ var drainKinds = []string{string(record.OutboxKindSupervise), string(record.Outb
 // drainUntil works each step the daemon gives an agent of the walk's issue, in the order given, as
 // walkUntil works it, until it is given a step stop holds of, which it takes and answers unworked,
 // with true; or until the daemon has no more work for the issue to give, with false: no agent of
-// the issue was given a prompt, and the daemon held no work of the issue on its way to an agent
+// the issue was given a task, and the daemon held no work of the issue on its way to an agent
 // (queuedWork), for liveSettle together. Each named start a check asserts is judged once the drain
 // has ended so, never at the end of a wait for it. A daemon that still holds such work once
 // stepRecordsWait has passed fails the check naming it.
@@ -1184,7 +1184,7 @@ func (l *liveTasksRun) drainUntilOr(what string, stop func(taskStep) bool, held 
 	deadline := time.Now().Add(stepRecordsWait)
 	var quiet time.Time
 	for !l.done {
-		if got, ok := l.promptOn(); ok {
+		if got, ok := l.taskOn(); ok {
 			quiet = time.Time{}
 			step, isStep := taskStepOf(got.prompt)
 			if !isStep {
@@ -1206,7 +1206,7 @@ func (l *liveTasksRun) drainUntilOr(what string, stop func(taskStep) bool, held 
 		case quiet.IsZero():
 			quiet = time.Now()
 		case time.Since(quiet) >= liveSettle:
-			l.note("the daemon had no more work for %s while the walk waited for %s: no agent of the issue was given a prompt, and no start, join, launch or delivery of it was on its way, for %s",
+			l.note("the daemon had no more work for %s while the walk waited for %s: no agent of the issue was given a task, and no start, join, launch or delivery of it was on its way, for %s",
 				l.key, what, liveSettle)
 			return nil, taskStep{}, false
 		}

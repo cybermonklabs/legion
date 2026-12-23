@@ -185,7 +185,7 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 		name string
 		// took is whether the tester's turn confirms the news-only task that tells it version 5;
 		// handsOff whether that turn completes the tester's phase before it ends, and takenBack
-		// whether it then ends in a provider error rather than its result.
+		// whether its last run's last answer then stops on the provider's failure.
 		took, handsOff, takenBack bool
 	}{
 		{name: "the tester took version 5", took: true},
@@ -236,15 +236,16 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 			}
 			switch {
 			case tc.takenBack:
+				// The turn's last answer stops on the provider's failure, and the turn ends on it.
+				if err := tester.Handle(r.ctx, supervise.StreamAnswered{Claim: testerToken, Model: workedProvider + "/" + workedModel,
+					StopReason: "error", Generation: tester.Claim().Generation}); err != nil {
+					t.Fatalf("report the provider error of the tester's turn: %v", err)
+				}
 				if err := tester.Handle(r.ctx, supervise.StreamTurnEnd{Claim: testerToken}); err != nil {
 					t.Fatalf("end the tester's turn: %v", err)
 				}
-				if err := tester.Handle(r.ctx, supervise.StreamPromptResult{Claim: testerToken, DeliveryID: news.ID, AgentInvoked: true,
-					Error: "overloaded_error", HTTPStatus: 529}); err != nil {
-					t.Fatalf("report the provider error of the tester's turn: %v", err)
-				}
-				if owed := tester.Claim().Pending; owed == nil || !owed.ConfirmedAt.IsZero() {
-					t.Fatalf("the tester holds %+v after the provider error, want its news task with the confirmation taken back", owed)
+				if owed := tester.Claim().Pending; owed == nil || owed.ID != news.ID || !owed.ConfirmedAt.IsZero() {
+					t.Fatalf("the tester holds %+v after the provider error, want its news task %s with the confirmation taken back", owed, news.ID)
 				}
 			case tc.handsOff:
 				endTurn(r.ctx, t, tester, testerToken)

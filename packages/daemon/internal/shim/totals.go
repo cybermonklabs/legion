@@ -34,7 +34,7 @@ import (
 
 const (
 	// ownPrefix starts the id of each get_state the shim sends the harness itself. The harness's
-	// answer to it is the shim's own: it goes neither to the daemon nor to the dedupe.
+	// answer to it is the shim's own: it does not go to the daemon.
 	ownPrefix = "legion-shim-"
 	// maxWaitingReads is how many reads of the totals may wait for the harness at one time.
 	maxWaitingReads = 16

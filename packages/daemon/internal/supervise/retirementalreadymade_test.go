@@ -153,13 +153,9 @@ func TestAnOwedPauseDoesNotEraseACommittedRetirement(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
 		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
 	h.must(StreamTurnStart{Claim: h.token})
-	delivery := h.promptInTurn()
-	if delivery == "" {
-		t.Fatal("the assignment prompt is not outstanding")
-	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.take()
 	h.store.fail("RetireDelivery", errBoom)
-	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
 		t.Fatalf("the first retirement returned %v, want a lost answer", err)
 	}
 	h.store.fail("RetireDelivery", nil)
@@ -238,8 +234,8 @@ func TestAnOwedPauseDoesNotEraseOtherStoredCompletion(t *testing.T) {
 // That decision is the only one lost. The refusal says exactly what the row is missing — the
 // delivery memory holds — so that delivery is marked unsaved, and the settle that follows writes
 // it over the row the other write left and retires it there. Here that happens inside the decision
-// that met the refusal, because a prompt's result settles twice: once in its own row, which is
-// where the refusal is met, and once at the end of Handle, which is where the mark is read. The
+// that met the refusal, because a turn's end settles twice: once in its own row (turnEnded), which
+// is where the refusal is met, and once at the end of Handle, which is where the mark is read. The
 // claim then takes every event after it, which is what the count below holds.
 //
 // The negative control is the mark taken back out (retirePending): nothing then writes that row,
@@ -326,7 +322,7 @@ func TestARetirementUnderAnotherIdLeavesTheClaimDeciding(t *testing.T) {
 	want := []ClaimState{StateWorking, StateIdle, StateWorking}
 	applied := 0
 	for i, ev := range later {
-		if err := h.handleQuiet(ev); err != nil {
+		if err := h.handle(ev); err != nil {
 			t.Errorf("the claim refused %T after the one decision the refusal cost: %v", ev, err)
 			continue
 		}

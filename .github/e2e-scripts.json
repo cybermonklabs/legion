@@ -13,10 +13,7 @@
     "(empty where it takes none and keeps its work directory instead), and `timeout_minutes` the",
     "job's limit, measured from the script's header with headroom. A hosted row may carry",
     "`dispatch_only: true`: the nightly passes over it, and only a `workflow_dispatch` at a",
-    "branch runs it, on that branch's head, since what it proves is that head alone: it runs the",
-    "image of its checkout's own commit, which main's head may not have yet, or it holds the head's",
-    "answer to a frozen baseline commit's, which a later intended change of that answer would fail",
-    "(each row's why_hosted says which).",
+    "branch runs it on that branch's head. The row's why_hosted says why it needs a dispatch.",
     "Such a row may also carry `head_worker_image: true` when its proof reads the worker image of",
     "its checkout's own commit: e2e.yaml then has worker-image.yaml build that image before the",
     "proof starts."
@@ -459,18 +456,6 @@
       "dispatch_only": true
     },
     {
-      "script": "missed-turn-end.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": true,
-      "omp": true,
-      "evidence_variable": "MISSED_TURN_END_EVIDENCE_DIR",
-      "timeout_minutes": 35,
-      "why_hosted": "The driver starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs jj for the predecessor's real workspace.",
-      "jj": true,
-      "dispatch_only": true
-    },
-    {
       "script": "first-message-pod-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -482,6 +467,30 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "busy-relaunch-delivery.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "BUSY_RELAUNCH_DELIVERY_EVIDENCE_DIR",
+      "timeout_minutes": 35,
+      "why_hosted": "The local panes use the pinned Oh My Pi and a model stand-in; the daemon and this checkout's Envoy listener use local services and the runner's PostgreSQL. No model key or cluster is needed. Dispatch at the branch or control whose relaunch behavior is under test.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "mid-turn-task.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "MID_TURN_TASK_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "One pinned Oh My Pi pane talks to a loopback model stand-in. The driver builds the daemon, Envoy and scratch Dispatch on the runner with its PostgreSQL; it needs no secret or cluster. Dispatch at the branch or control under test to compare their publish and take evidence.",
+      "jj": true,
+      "dispatch_only": true
     },
     {
       "script": "round-read-full-checkout-kind.sh",
@@ -1055,6 +1064,10 @@
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
     },
     {
+      "script": "approved-version-news.sh",
+      "needs": "an on-demand Linux run with Go, Git, jj 0.38 or later, tar, awk, Python 3 and loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN). Run bash scripts/e2e/approved-version-news.sh --part one to test approval news without model credentials; the hosted selector cannot pass that argument. The default also runs part two, which needs the pinned Oh My Pi build and a model gateway credential."
+    },
+    {
       "script": "next-change-reasons.sh",
       "needs": "an isolated external Job, never an issue pod: NEXT_CHANGE_REASONS_EXTERNAL=1, loopback PostgreSQL 18 with pgvector and database creation rights, separate real NATS client and monitoring endpoints, Go, Bun with this checkout's node_modules, git, jj >= 0.38, compiled gh, tmux, python3, curl, psql and awk; a supplied normal daemon binary or a released-image container sharing an absolute fixture directory and loopback networking"
     },
@@ -1071,16 +1084,8 @@
       "needs": "a legion that reads the deployed daemon's state (legion state --json, with the arguments that name that daemon and present its operator bearer, which every state read needs: --config <the pod's legion.yaml>, or --port with --operator-token-file) and jq, run from the deploy for 24 hours"
     },
     {
-      "script": "approved-version-news.sh",
-      "needs": "the pinned Oh My Pi every pane of its part two runs (LEGION_OMP_PATH, an executable, which .github/actions/install-omp installs on a GitHub-hosted runner), the model gateway ANTHROPIC_BASE_URL names and a key for it: its key file (APPROVED_VERSION_NEWS_MODEL_KEY_FILE, by default /var/run/model-gateway-key/key), or, where that file holds no key, the pod's own Google identity token for the audience APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE names (the audience the cluster model gateway takes a pod's identity token for), which curl mints from the GKE metadata server in a pod the gateway takes it from, such as a Job of the cluster's builds namespace that carries the deployment's gateway label (<deployment domain>/model-gateway=true), a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, tar, awk, python3 and bun with this repository's node_modules, for part two's base arm and for part one's negative control (`--control`) the parent of the pinned `news_change` commit in HEAD's history (or, for the control alone, the commit `--base-commit` names), which a shallow CI checkout may not carry, with no fallback if that history is missing; the driver holds each launched prompt to open with its own arm's role text, not to production prompt words, and observed base outcomes determine whether the control bites; and the wall clock of both parts: part one about two minutes, and the twelve runs of real sessions that part two's driver plans for a full run, each bounded at eight minutes; APPROVED_VERSION_NEWS_STEP, APPROVED_VERSION_NEWS_ARM and APPROVED_VERSION_NEWS_RUNS pick a partial run, a measurement whose last line reads MEASURED, never PASS"
-    },
-    {
       "script": "burstable-kind.sh",
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
-    },
-    {
-      "script": "busy-relaunch-delivery.sh",
-      "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable, which .github/actions/install-omp installs on a GitHub-hosted runner), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and, for its negative control, a commit of this repository's own history to take the base tree from with `git archive` (`--base-commit`), which a shallow CI checkout carries none of"
     },
     {
       "script": "check-states.sh",

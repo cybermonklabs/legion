@@ -471,14 +471,6 @@ const schemas: Record<string, z.ZodType> = {
       z.number().int().nonnegative()
     ),
   }),
-  // Nor this one: how long a session's claim boot waits for its first turn before it takes its
-  // role's Envoy name itself, written from the daemon's copy of it
-  // (`internal/config/claimbound.go`, ClaimFirstTurnBound), which counts when a claim the project
-  // release stopped holds its role again, so that `packages/pi-shared/src/legion-claim-core.test.ts`
-  // can hold the plugin's own DEFAULT_CLAIM_FIRST_TURN_BOUND_MS — the one source — to it.
-  "claim-first-turn-bound.json": z.strictObject({
-    claimFirstTurnBoundMs: z.number().int().nonnegative(),
-  }),
   // Nor this one: the table of answers a plugin parses (`internal/api/answers.go`), one row per
   // response schema. `routes` are the routes that answer it, empty for the refusal body, which
   // a client parses on every answer that is not a success. `since` is the contract the answer

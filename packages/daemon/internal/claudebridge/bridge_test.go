@@ -142,7 +142,7 @@ func fakeClaudeCopyRefusal() error {
 //   - "models <model>…": an assistant message of text for each model named, each naming its own
 //     model, as Claude Code names the model that wrote each message;
 //   - "held <name>": the re-emission only once the test releases name (rig.release);
-//   - "wait <name>": an assistant message "done" only once the test releases name;
+//   - "wait <name> [model]": an assistant message "done" only once the test releases name;
 //   - "die": exits, never re-emitting it;
 //   - "fail <text>": an assistant message of text, then an error_during_execution result, as a
 //     turn a tool failed in ends, which is no provider failure;
@@ -549,7 +549,7 @@ func fakeClaude() int {
 			// Claude Code's own end of a turn it ran out of turns in. This line is written here
 			// rather than taken from a recording: no result of the Claude Code 2.1.310 refusal
 			// measurement carries this subtype. It names the one terminal_reason that was measured,
-			// which would put an error in the prompt_result were the subtype not excluded by name
+			// which would report the turn refused were the subtype not excluded by name
 			// (bridge.go's providerFailed).
 			emit(map[string]any{"type": "result", "subtype": "error_max_turns", "is_error": true,
 				"terminal_reason": "api_error", "errors": []string{"Reached max turns (30)"}})
@@ -571,8 +571,11 @@ func fakeClaude() int {
 			providerFailed(529)
 			continue
 		case strings.HasPrefix(body, "wait "):
-			released(strings.TrimPrefix(body, "wait "))
-			assistant(text("done"))
+			gate, model, _ := strings.Cut(strings.TrimPrefix(body, "wait "), " ")
+			released(gate)
+			emit(map[string]any{"type": "assistant", "message": map[string]any{
+				"role": "assistant", "model": model, "content": []map[string]any{text("done")},
+			}})
 		default:
 			assistant(text("done"))
 		}
@@ -754,6 +757,8 @@ type rig struct {
 	gate    string
 	done    chan int
 	stopped context.CancelFunc
+	// tasks is the inbox connection the rig's tasks are delivered on (task), dialled at the first.
+	tasks *inboxClient
 }
 
 // newRig runs one bridge over the fake Claude Code, with the environment a pane gives it, less the
@@ -803,6 +808,7 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 		log: logged, done: make(chan int, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.stopped = cancel
+	testDone := t.Context().Done()
 	go func() {
 		scanner := bufio.NewScanner(outR)
 		scanner.Buffer(nil, 1<<20)
@@ -812,7 +818,11 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 				t.Errorf("the bridge wrote a line that is not JSON: %q", scanner.Text())
 				continue
 			}
-			r.frames <- frame
+			// The bridge still needs to flush its output when a test fails with frames unread.
+			select {
+			case r.frames <- frame:
+			case <-testDone:
+			}
 		}
 	}()
 	go func() {
@@ -880,22 +890,33 @@ func (r *rig) nextWithSummaries() map[string]any {
 	}
 }
 
-// next is nextWithSummaries without the pane summaries: the cases that read next are about turns.
+// next is nextWithSummaries without the pane summaries and without the card a taken delivery is
+// written as (cardFrame): the cases that read next are about turns, and where a card lands in
+// them is TestATakenDeliveryIsItsCardInsideTheTurnThatTookIt's to read.
 func (r *rig) next() map[string]any {
 	r.t.Helper()
 	for {
-		if frame := r.nextWithSummaries(); frame["type"] != "tool_execution_start" {
+		if frame := r.nextWithSummaries(); frame["type"] != "tool_execution_start" && !cardFrame(frame) {
 			return frame
 		}
 	}
 }
 
 // answerFrame is whether frame is the message_end the bridge writes for each answer of a model,
-// naming that model; the message_end of a failed turn names none.
+// naming that model. The end of a step that failed or was stopped carries a stopReason, and is no
+// answer, whether or not it names the model that last answered.
 func answerFrame(frame map[string]any) bool {
 	message, _ := frame["message"].(map[string]any)
 	_, named := message["model"]
-	return frame["type"] == "message_end" && named
+	_, ended := message["stopReason"]
+	return frame["type"] == "message_end" && named && !ended
+}
+
+// cardFrame is whether frame is the message_end the bridge writes for a delivery Claude Code took
+// (takenCard): a custom envoy-message naming the delivery's event id.
+func cardFrame(frame map[string]any) bool {
+	message, _ := frame["message"].(map[string]any)
+	return frame["type"] == "message_end" && message["role"] == "custom" && message["customType"] == "envoy-message"
 }
 
 // namesAModel is whether frame only names a model, which says nothing about a turn. It is the name
@@ -920,14 +941,14 @@ func (r *rig) expect(typ string, want map[string]any) map[string]any {
 }
 
 // quiet holds that the bridge writes no frame within a short while, but a frame that only names a
-// model (namesAModel).
+// model (namesAModel) or a taken delivery's card (cardFrame).
 func (r *rig) quiet() {
 	r.t.Helper()
 	deadline := time.After(300 * time.Millisecond)
 	for {
 		select {
 		case frame := <-r.frames:
-			if !namesAModel(frame) {
+			if !namesAModel(frame) && !cardFrame(frame) {
 				r.t.Fatalf("got %v, want no frame", frame)
 			}
 		case <-deadline:
@@ -1049,26 +1070,35 @@ func (c *inboxClient) noAnswer() {
 	}
 }
 
-func (r *rig) prompt(id, message string) {
+// task hands the bridge a task as the daemon does, an Envoy delivery over the inbox, on the rig's
+// own inbox connection (rig.tasks), whose answers a case reads where it asks about them.
+func (r *rig) task(id, message string) {
 	r.t.Helper()
-	r.send(shimwire.Prompt{ID: id, DeliveryID: "d-" + id, Message: message})
-	r.expect("response", map[string]any{"id": id, "command": "prompt", "success": true})
+	if r.tasks == nil {
+		r.tasks = r.dialInbox()
+	}
+	r.tasks.deliver(id, message)
 }
 
 func (r *rig) state(id string) bool {
 	r.t.Helper()
+	return r.stateData(id)["isStreaming"].(bool)
+}
+
+func (r *rig) stateData(id string) map[string]any {
+	r.t.Helper()
 	r.send(shimwire.GetState{ID: id})
 	frame := r.expect("response", map[string]any{"id": id, "command": "get_state", "success": true})
-	return frame["data"].(map[string]any)["isStreaming"].(bool)
+	return frame["data"].(map[string]any)
 }
 
 const sessionID = "11111111-2222-4333-8444-555555555555"
 
-func TestAFreshSessionIsSeededBeforeTheDaemonsFirstPrompt(t *testing.T) {
+func TestAFreshSessionIsSeededBeforeTheFirstTask(t *testing.T) {
 	r := newRig(t, "-p", "--session-id", sessionID)
 	r.send(shimwire.NegotiateProtocol{ID: "n1", ProtocolVersion: 2})
 	r.expect("response", map[string]any{"id": "n1", "command": "negotiate_protocol", "success": true})
-	r.prompt("p1", "say hello WAITING")
+	r.task("t1", "say hello WAITING")
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	lines := strings.Split(r.recorded(), "\n")
@@ -1079,7 +1109,7 @@ func TestAFreshSessionIsSeededBeforeTheDaemonsFirstPrompt(t *testing.T) {
 		}
 	}
 	if len(inputs) < 2 || !strings.Contains(inputs[0], `"text":"/rename Legion implementer · ACME-7"`) || !strings.Contains(inputs[1], "say hello") {
-		t.Fatalf("Claude Code read %q, want the seed and then the prompt", inputs)
+		t.Fatalf("Claude Code read %q, want the seed and then the task", inputs)
 	}
 	if path := inboxPathOf(t, r); !strings.HasSuffix(path, "/inbox.sock") {
 		t.Errorf("Claude Code was told the inbox %q", path)
@@ -1088,7 +1118,7 @@ func TestAFreshSessionIsSeededBeforeTheDaemonsFirstPrompt(t *testing.T) {
 
 func TestAResumedSessionIsNotSeeded(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "say WAITING for CI")
+	r.task("t1", "say WAITING for CI")
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	if strings.Contains(r.recorded(), "/rename") {
@@ -1098,10 +1128,11 @@ func TestAResumedSessionIsNotSeeded(t *testing.T) {
 
 func TestATurnIsOneUserMessageWhenTheHandoffSucceeds(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
+	r.logged("initialize control response: success")
 	if r.state("g1") {
 		t.Fatal("isStreaming before any turn")
 	}
-	r.prompt("p1", "handoff ok")
+	r.task("t1", "handoff ok")
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	if strings.Count(r.recorded(), `"type":"user"`) != 1 {
@@ -1109,28 +1140,19 @@ func TestATurnIsOneUserMessageWhenTheHandoffSucceeds(t *testing.T) {
 	}
 }
 
-// A prompt during a turn is acknowledged and then refused busy: the bridge's words (busyWords) and
-// beside them the busy code (shimwire.CodeSessionBusy), which the daemon's stream mints as the
-// agent being in a turn of its own (outcome_test.go), so the daemon takes the task back uncharged
-// and sends it again at the turn's end. The gate holds the turn's own result back, so the turn is
-// still running when the second prompt arrives.
-func TestAPromptDuringATurnIsRefusedBusy(t *testing.T) {
+// The result gate keeps the turn open so this checks streaming during a turn apart from the
+// startup hold (TestGetStateSeparatesInitializeHoldFromStreaming).
+func TestGetStateSaysStreamingDuringATurn(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundDuringPrompt)
+	r.task("t1", backgroundDuringPrompt)
 	r.expect("agent_start", nil)
 	if !r.state("g1") {
 		t.Error("isStreaming during the turn is false")
 	}
-	r.prompt("p2", "say again")
-	refusal := r.expect("response", map[string]any{"id": "p2", "command": "prompt", "success": false})
-	if refusal["error"] != busyWords || refusal["code"] != shimwire.CodeSessionBusy {
-		t.Errorf("the refusal %q with code %v is not the bridge's busy refusal %q with code %q", refusal["error"],
-			refusal["code"], busyWords, shimwire.CodeSessionBusy)
-	}
 	r.open()
 	r.expect("agent_end", nil)
-	if strings.Contains(r.recorded(), "say again") {
-		t.Errorf("Claude Code read the refused prompt: %s", r.recorded())
+	if r.state("g2") {
+		t.Error("isStreaming after the turn's end is true")
 	}
 }
 
@@ -1138,7 +1160,7 @@ func TestAPromptDuringATurnIsRefusedBusy(t *testing.T) {
 // assistant message_end with stopReason "error" and the failure as its errorMessage.
 func TestAFailedStepIsOhMyPisFailedMessage(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "fail WAITING on the provider")
+	r.task("t1", "fail WAITING on the provider")
 	r.expect("agent_start", nil)
 	frame := r.expect("message_end", nil)
 	message, _ := frame["message"].(map[string]any)
@@ -1152,67 +1174,11 @@ func TestAFailedStepIsOhMyPisFailedMessage(t *testing.T) {
 	r.expect("agent_end", nil)
 }
 
-// The prompt_result of a turn the provider failed carries the failure, as Oh My Pi's does
-// (shimwire.PromptError). The daemon classifies that error, sends the retained task to the same
-// session again if it can clear, and fails the claim if it cannot. A turn Claude Code's own
-// limit ended, or one a tool failed in, is work the agent did, not a provider-error turn, so its
-// prompt_result carries no error. The message is Claude Code's own words, and the status is
-// there only when Claude Code named one.
-func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		script string
-		// errored is whether the frame carries an error object, and status the status in it.
-		errored bool
-		status  any
-	}{
-		{name: "a provider failure with a status", script: "api-error-529 WAITING on the provider",
-			errored: true, status: float64(529)},
-		{name: "a content filter's refusal, which names none", script: "refusal WAITING on the provider",
-			errored: true, status: nil},
-		{name: "a turn a tool failed in", script: "fail WAITING on the provider"},
-		{name: "a turn Claude Code's own limit ended", script: "max-turns"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newRig(t, "-p", "--resume", sessionID)
-			r.prompt("p1", tc.script)
-			r.expect("agent_start", nil)
-			r.expect("message_end", nil)
-			r.expect("agent_end", nil)
-			frame := r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
-			if frame["status"] != "error" {
-				t.Fatalf("the failed turn's status is %v, want error", frame["status"])
-			}
-			failure, _ := frame["error"].(map[string]any)
-			if !tc.errored {
-				if failure != nil {
-					t.Fatalf("the turn's prompt_result carries %v, want no error object: the daemon retires the task on it", failure)
-				}
-				return
-			}
-			if failure == nil {
-				t.Fatalf("the failed turn's prompt_result is %v, want an error object", frame)
-			}
-			if got, _ := failure["message"].(string); !strings.Contains(got, "API Error: 529 overloaded") {
-				t.Errorf("the error's message %q is not Claude Code's own words", got)
-			}
-			// False for every failure of the bridge's: it knows nothing that says one can clear,
-			// and the daemon decides from the status alone (supervise's classifyProviderError).
-			if failure["retryable"] != false {
-				t.Errorf("retryable = %v, want false", failure["retryable"])
-			}
-			if failure["httpStatus"] != tc.status {
-				t.Errorf("httpStatus = %v, want %v", failure["httpStatus"], tc.status)
-			}
-		})
-	}
-}
-
 // An Envoy delivery during a turn is the turn's next user message; one between turns starts a turn.
 // Either way the inbox answers it once Claude Code has taken it, and refuses a malformed one.
 func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "wait r1")
+	r.task("t1", "wait r1")
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "say WAITING on the CI")
@@ -1222,9 +1188,6 @@ func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
 		t.Fatalf("the inbox answered %+v", answer)
 	}
 	r.expect("agent_end", nil)
-	// The prompt's turn is over and the bridge says so: the frame that names the prompt, which an
-	// agent_end never does (shimwire.PromptResult).
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true, "status": "completed"})
 	if recorded := r.recorded(); !strings.Contains(recorded, `"text":"say WAITING on the CI"`) {
 		t.Fatalf("the delivery was not a user message: %s", recorded)
 	}
@@ -1265,7 +1228,7 @@ func TestTheInboxAnswersOnceClaudeCodeTakesTheDelivery(t *testing.T) {
 // next steps in the order they came, and each is answered as Claude Code takes it, not before.
 func TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "wait r1")
+	r.task("t1", "wait r1")
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "wait d1")
@@ -1284,7 +1247,6 @@ func TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken(t *testing.T) {
 	}
 	r.release("d2")
 	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 	r.quiet()
 }
 
@@ -1292,7 +1254,7 @@ func TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken(t *testing.T) {
 // read and exited without taking, and the one the bridge still held for the step after it.
 func TestADeliveryClaudeCodeNeverTakesIsAnsweredWithAnError(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "wait r1")
+	r.task("t1", "wait r1")
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "die")
@@ -1307,12 +1269,12 @@ func TestADeliveryClaudeCodeNeverTakesIsAnsweredWithAnError(t *testing.T) {
 	}
 }
 
-// The bridge's own user messages come back re-emitted too, and answer no delivery: the echo of the
-// daemon's prompt leaves a delivery queued with the very same text unanswered until Claude Code
-// takes that delivery in its turn.
-func TestAPromptsEchoAnswersNoDelivery(t *testing.T) {
+// The bridge's own user messages come back re-emitted too, and each echo answers its own delivery
+// alone: the echo of the task that runs leaves a delivery queued with the very same text
+// unanswered until Claude Code takes that delivery in its turn.
+func TestAnEchoAnswersOnlyItsOwnDelivery(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "held same")
+	r.task("t1", "held same")
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "held same")
@@ -1327,7 +1289,7 @@ func TestAPromptsEchoAnswersNoDelivery(t *testing.T) {
 }
 
 // backgroundTurn and backgroundDuringPrompt are the two recorded streams these cases drive the
-// bridge with (replay). In backgroundTurn one prompt starts a background Bash command and ends its
+// bridge with (replay). In backgroundTurn one task starts a background Bash command and ends its
 // turn; the task finishes between turns, and lines 13-15 — task_updated, task_notification and
 // background_tasks_changed, each naming the task and its run — are followed by the system/init of
 // the turn Claude Code starts by itself, its assistant lines and its own result. In
@@ -1340,27 +1302,30 @@ const (
 
 // A background task that finishes between turns wakes Claude Code into a turn of its own, which
 // the daemon is told of as a turn: agent_start when the init of that turn arrives, agent_end when
-// its result does, and in between only what Claude Code's own lines carry. The prompt's turn ends
-// on its own result first, so the daemon sees two turns, not one long one — and only the first
-// carries a prompt_result behind it, which is the whole of how the daemon tells them apart.
+// its result does, and in between only what Claude Code's own lines carry. The task's turn ends
+// on its own result first, so the daemon sees two turns, not one long one; only the first holds the
+// card of the delivery it took (TestATakenDeliveryIsItsCardInsideTheTurnThatTookIt).
 func TestATurnClaudeCodeStartsByItselfIsATurnOfTheDaemons(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundTurn)
+	r.task("t1", backgroundTurn)
 	r.open()
 	var types []string
 	for ends := 0; ends < 2; {
 		frame := r.nextWithSummaries()
+		if cardFrame(frame) {
+			continue
+		}
 		typ, _ := frame["type"].(string)
 		types = append(types, typ)
 		if typ == "agent_end" {
 			ends++
 		}
 	}
-	// The prompt's turn carries one tool call, the background Bash command, which the bridge shows
+	// The task's turn carries one tool call, the background Bash command, which the bridge shows
 	// on the pane; the turn Claude Code started by itself calls no tool, so the bridge writes
 	// nothing of its own between that turn's start and its end but the names of the model that
 	// answered in it, which TestTheBridgeNamesClaudesModel reads.
-	want := []string{"agent_start", "tool_execution_start", "agent_end", "prompt_result", "agent_start", "agent_end"}
+	want := []string{"agent_start", "tool_execution_start", "agent_end", "agent_start", "agent_end"}
 	if !slices.Equal(types, want) {
 		t.Fatalf("the daemon saw %q, want %q", types, want)
 	}
@@ -1373,21 +1338,24 @@ func TestATurnClaudeCodeStartsByItselfIsATurnOfTheDaemons(t *testing.T) {
 // in one turn are named in their order, neither as the model of the recording nor as the one before.
 // A message no model wrote — Claude Code's `<synthetic>` answer to a provider's 429 — names no model.
 func TestTheBridgeNamesClaudesModel(t *testing.T) {
-	framesUntilResult := func(r *rig) []map[string]any {
+	framesUntilEnd := func(r *rig) []map[string]any {
 		var frames []map[string]any
 		for {
 			frame := r.nextRaw()
+			if cardFrame(frame) {
+				continue
+			}
 			frames = append(frames, frame)
-			if frame["type"] == "prompt_result" {
+			if frame["type"] == "agent_end" {
 				return frames
 			}
 		}
 	}
 
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundTurn)
+	r.task("t1", backgroundTurn)
 	answers := 0
-	for _, frame := range framesUntilResult(r) {
+	for _, frame := range framesUntilEnd(r) {
 		if frame["type"] != "message_end" {
 			continue
 		}
@@ -1402,9 +1370,9 @@ func TestTheBridgeNamesClaudesModel(t *testing.T) {
 	}
 
 	changed := newRig(t, "-p", "--resume", sessionID)
-	changed.prompt("p1", "models claude-first-1 claude-second-2")
+	changed.task("t1", "models claude-first-1 claude-second-2")
 	var named []any
-	for _, frame := range framesUntilResult(changed) {
+	for _, frame := range framesUntilEnd(changed) {
 		if answerFrame(frame) {
 			message, _ := frame["message"].(map[string]any)
 			named = append(named, message["model"])
@@ -1417,9 +1385,9 @@ func TestTheBridgeNamesClaudesModel(t *testing.T) {
 	// A subagent answers on a model of its own, and its messages are no answer of the worker's: a
 	// turn whose main model calls one names the main model alone.
 	parent := newRig(t, "-p", "--resume", sessionID)
-	parent.prompt("p1", "subagent claude-sonnet-5 claude-haiku-4-5")
+	parent.task("t1", "subagent claude-sonnet-5 claude-haiku-4-5")
 	named = nil
-	for _, frame := range framesUntilResult(parent) {
+	for _, frame := range framesUntilEnd(parent) {
 		if answerFrame(frame) {
 			message, _ := frame["message"].(map[string]any)
 			named = append(named, message["model"])
@@ -1430,21 +1398,61 @@ func TestTheBridgeNamesClaudesModel(t *testing.T) {
 	}
 
 	failed := newRig(t, "-p", "--resume", sessionID)
-	failed.prompt("p1", "replay api-error-429.jsonl")
+	failed.task("t1", "replay api-error-429.jsonl")
 	failed.open()
-	for _, frame := range framesUntilResult(failed) {
-		message, _ := frame["message"].(map[string]any)
-		if frame["type"] == "message_end" && message["model"] != nil {
-			t.Fatalf("the turn no model answered wrote %v, want no message_end naming a model", frame)
+	var ends []map[string]any
+	for _, frame := range framesUntilEnd(failed) {
+		if frame["type"] == "message_end" {
+			message, _ := frame["message"].(map[string]any)
+			ends = append(ends, message)
 		}
 	}
+	if len(ends) != 1 || ends[0]["stopReason"] != "error" ||
+		ends[0]["provider"] != "anthropic" || ends[0]["model"] != "claude-sonnet-4-5" {
+		t.Fatalf("the first refusal wrote ends %v, want only the error naming anthropic's claude-sonnet-4-5 from init", ends)
+	}
+}
+
+// The end the bridge writes for a step of the turn's own that failed names the model that last
+// answered the worker's conversation, kept from an earlier turn where the failed one had no answer
+// of its own: it is how the daemon reads that the provider failed the task's turn. Another turn's
+// failure, here a background task's, names none, even after an answer: that failure is the other
+// turn's, which its own report carries.
+func TestAnOwnFailureNamesTheLastAnswersModelAndAnotherTurnsNone(t *testing.T) {
+	r := newRig(t, "-p", "--resume", sessionID)
+	r.task("t1", "models claude-own-1")
+	r.expect("agent_start", nil)
+	r.expect("agent_end", nil)
+
+	r.task("t2", "fail the step")
+	r.expect("agent_start", nil)
+	own := r.expect("message_end", nil)
+	message, _ := own["message"].(map[string]any)
+	if message["stopReason"] != "error" || message["provider"] != "anthropic" || message["model"] != "claude-own-1" {
+		t.Fatalf("the own failure's end = %v, want stopReason error naming anthropic's claude-own-1", own)
+	}
+	r.expect("agent_end", nil)
+
+	r.task("t3", "background-first failure runs completed")
+	r.expect("agent_start", nil)
+	r.release("background")
+	foreign := r.expect("message_end", nil)
+	message, _ = foreign["message"].(map[string]any)
+	if message["stopReason"] != "error" {
+		t.Fatalf("the background failure's end = %v, want stopReason error", foreign)
+	}
+	if _, named := message["model"]; named {
+		t.Fatalf("the background failure's end %v names a model, want none", foreign)
+	}
+	r.release("own")
+	r.expect("agent_end", nil)
 }
 
 // The three lines a background task writes when it finishes during a turn end no turn: the daemon
 // sees one agent_start, and the agent_end only once the turn's own result arrives.
 func TestABackgroundTaskFinishingDuringATurnDoesNotEndIt(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundDuringPrompt)
+	r.task("t1", backgroundDuringPrompt)
 	r.expect("agent_start", nil)
 	// The turn's two tool calls, the background command and the foreground one; the task's three
 	// lines come between the second call and the turn's result, which the gate holds back.
@@ -1457,35 +1465,7 @@ func TestABackgroundTaskFinishingDuringATurnDoesNotEndIt(t *testing.T) {
 	r.quiet()
 	r.open()
 	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 	r.quiet()
-}
-
-// A prompt that arrives during a turn Claude Code started by itself is refused as one during any
-// turn is, and the daemon sends it again at that turn's end; the turn itself is untouched, and
-// Claude Code never reads the refused task.
-func TestAPromptDuringAClaudeStartedTurnIsRefusedBusy(t *testing.T) {
-	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundTurn)
-	r.expect("agent_start", nil)
-	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
-	r.expect("agent_start", nil)
-	if !r.state("g1") {
-		t.Error("isStreaming during the turn Claude Code started is false")
-	}
-	r.prompt("p2", "say again")
-	refusal := r.expect("response", map[string]any{"id": "p2", "command": "prompt", "success": false})
-	if refusal["error"] != busyWords || refusal["code"] != shimwire.CodeSessionBusy {
-		t.Errorf("the refusal %q with code %v is not the bridge's busy refusal %q with code %q", refusal["error"],
-			refusal["code"], busyWords, shimwire.CodeSessionBusy)
-	}
-	r.open()
-	r.expect("agent_end", nil)
-	r.quiet()
-	if strings.Contains(r.recorded(), "say again") {
-		t.Errorf("Claude Code read the refused prompt: %s", r.recorded())
-	}
 }
 
 // An Envoy delivery that arrives during a turn Claude Code started by itself is queued as it is
@@ -1493,10 +1473,9 @@ func TestAPromptDuringAClaudeStartedTurnIsRefusedBusy(t *testing.T) {
 // the bridge starts as soon as that one ends, answered once Claude Code takes it there.
 func TestAnEnvoyDeliveryDuringAClaudeStartedTurnFollowsIt(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundTurn)
+	r.task("t1", backgroundTurn)
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev9", "say the CI is green")
@@ -1518,6 +1497,80 @@ func TestAnEnvoyDeliveryDuringAClaudeStartedTurnFollowsIt(t *testing.T) {
 	}
 }
 
+// turnFrames is the frames the bridge writes from here to the next agent_end, that end
+// included, as their types, a taken delivery's card (cardFrame) as "card <event id>", leaving out
+// what says nothing of the turn: a model's name (namesAModel) and a pane summary.
+func (r *rig) turnFrames() []string {
+	r.t.Helper()
+	var frames []string
+	for {
+		frame := r.nextWithSummaries()
+		switch {
+		case frame["type"] == "tool_execution_start":
+			continue
+		case cardFrame(frame):
+			message, _ := frame["message"].(map[string]any)
+			details, _ := message["details"].(map[string]any)
+			frames = append(frames, fmt.Sprintf("card %v", details["event_id"]))
+		default:
+			frames = append(frames, fmt.Sprint(frame["type"]))
+		}
+		if frame["type"] == "agent_end" {
+			return frames
+		}
+	}
+}
+
+// Each delivery Claude Code takes is written to the shim as Oh My Pi writes an Envoy card its
+// session took, naming the delivery's event id (claude-envoy writes the Envoy message's event id
+// as the inbox id), in the turn that took it: one that starts a turn after that turn's start, one
+// queued in a turn as that turn's next step before its end, and one that arrives in a turn
+// Claude Code started by itself, whose last step has passed, inside the next turn, which the
+// bridge starts for it. So the daemon places each take in the turn that reads the task.
+func TestATakenDeliveryIsItsCardInsideTheTurnThatTookIt(t *testing.T) {
+	t.Run("a delivery that starts a turn", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		inbox := r.dialInbox()
+		inbox.deliver("0123456789abcdef0123456789abcdef", "say WAITING on the CI")
+		if got, want := r.turnFrames(), []string{"agent_start", "card 0123456789abcdef0123456789abcdef", "agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames = %q, want %q", got, want)
+		}
+		if answer := inbox.answer(); !answer.OK {
+			t.Fatalf("the inbox answered %+v, want the delivery taken", answer)
+		}
+	})
+	t.Run("deliveries queued as a turn's next steps", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		inbox := r.dialInbox()
+		inbox.deliver("first", "wait r1")
+		r.expect("agent_start", nil)
+		inbox.deliver("second", "say WAITING still")
+		r.logged("Envoy delivery second waits for the next step")
+		r.release("r1")
+		if got, want := r.turnFrames(), []string{"card first", "card second", "agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames = %q, want %q", got, want)
+		}
+	})
+	t.Run("a delivery after the last step of a turn Claude Code started", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		r.task("t1", backgroundTurn)
+		r.expect("agent_start", nil)
+		r.expect("agent_end", nil)
+		r.expect("agent_start", nil)
+		inbox := r.dialInbox()
+		inbox.deliver("later", "say the CI is green")
+		r.logged("Envoy delivery later waits for the next step")
+		r.quiet()
+		r.open()
+		if got, want := r.turnFrames(), []string{"agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames of the turn Claude Code started = %q, want its end alone: the delivery is no step of it", got)
+		}
+		if got, want := r.turnFrames(), []string{"agent_start", "card later", "agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames of the next turn = %q, want %q", got, want)
+		}
+	})
+}
+
 // commandBlock and the three streams beside it are the four the command cases drive the bridge
 // with (replay), all four trimmed from one recorded run of the pinned Claude Code: a mod of the
 // plugin's called `$.command.run({command:"context"})` nine seconds into a print-mode turn that
@@ -1537,16 +1590,14 @@ const (
 	commandBlockUnfinished = "replay command-block-unfinished.jsonl"
 )
 
-// A command's block between turns is no turn of anyone's: the daemon is told of no agent_start,
-// no agent_end and no prompt_result for it. The command's `init` is not a turn Claude Code
-// started by itself, and its `result` ends nothing, so the prompt's turn is the one turn the
-// daemon sees.
+// A command's block between turns is no turn of anyone's: the daemon is told of no agent_start
+// and no agent_end for it. The command's `init` is not a turn Claude Code started by itself, and
+// its `result` ends nothing, so the task's turn is the one turn the daemon sees.
 func TestACommandsBlockBetweenTurnsIsNoTurn(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", commandBlock)
+	r.task("t1", commandBlock)
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 	// The block's `started`, its `init`, the command's output and its `result`; the `completed`
 	// row is the stream's last line, which the gate holds back.
 	r.quiet()
@@ -1560,10 +1611,10 @@ func TestACommandsBlockBetweenTurnsIsNoTurn(t *testing.T) {
 // A command's block inside a turn ends no step of that turn: the delivery that waits for the next
 // step is neither sent during the block nor answered errNotTaken by the command's result, and the
 // turn's own result, which comes after the block, ends the step as it always did — the delivery
-// is sent then, taken, and the turn ends with its prompt_result behind it.
+// is sent then, taken, and the turn ends.
 func TestACommandsBlockInsideATurnEndsNoStep(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", commandBlockInTurn)
+	r.task("t1", commandBlockInTurn)
 	r.expect("agent_start", nil)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "say the CI is green")
@@ -1576,7 +1627,6 @@ func TestACommandsBlockInsideATurnEndsNoStep(t *testing.T) {
 		t.Fatalf("the inbox answered %+v, want the delivery taken by the step the turn's own result started", answer)
 	}
 	r.expect("agent_end", nil)
-	r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 	r.quiet()
 	// The block did arrive: the result the bridge passed over is the command's own.
 	r.logged("ignoring the success result of the command Claude Code is running")
@@ -1594,75 +1644,51 @@ func TestATornCommandBlockLeavesALaterTurnWorking(t *testing.T) {
 	} {
 		t.Run(torn.name, func(t *testing.T) {
 			r := newRig(t, "-p", "--resume", sessionID)
-			r.prompt("p1", torn.stream)
+			r.task("t1", torn.stream)
 			r.expect("agent_start", nil)
 			r.expect("agent_end", nil)
-			r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
 			r.open()
 			r.quiet()
-			r.prompt("p2", "say the torn block cost nothing")
+			r.task("t2", "say the torn block cost nothing")
 			r.expect("agent_start", nil)
 			r.expect("agent_end", nil)
-			r.expect("prompt_result", map[string]any{"id": "p2", "agentInvoked": true})
 		})
 	}
 }
 
 // A command still running when the bridge writes its next user message — its `started` read, its
-// `completed` not — ends no step of the bridge's. An Envoy delivery or the daemon's prompt
-// can start a turn inside the open block. The command's own result must not end that turn:
-// a delivery answered errNotTaken is sent to the agent a second time, and a prompt_result
-// written before its turn has run leaves the real turn to be read as one Claude Code started
-// by itself.
+// `completed` not — ends no step of the bridge's. An Envoy delivery can start a turn inside the
+// open block. The command's own result must not end that turn: a delivery answered errNotTaken is
+// sent to the agent a second time.
 //
 // The fake writes the command's result before it reads the user message waiting on its stdin,
 // which is one of the two orders Claude Code can write them in; the bridge's rule — spend the one
 // result each `started` owes, close no block whose `completed` has not come — holds in either,
 // since no line of the stream says when Claude Code took its stdin.
 func TestACommandStillRunningEndsNoStepTheBridgeStarted(t *testing.T) {
-	t.Run("an Envoy delivery arrives inside the block", func(t *testing.T) {
-		r := newRig(t, "-p", "--resume", sessionID)
-		r.prompt("p1", commandBlockUnfinished)
-		r.expect("agent_start", nil)
-		r.expect("agent_end", nil)
-		r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
-		// The block is open: its `started` row and its own `init` are read, and its own `result`
-		// is the stream's last line, which the gate holds back.
-		r.logged("ignoring the init of the command Claude Code is running")
-		inbox := r.dialInbox()
-		inbox.deliver("ev1", "held h1")
-		r.expect("agent_start", nil)
-		inbox.noAnswer()
-		// The command's own result. Claude Code reads the delivery behind it, and answers it only
-		// once the test releases h1, so no frame of the delivery's turn stands in the way here.
-		r.open()
-		inbox.noAnswer()
-		r.quiet()
-		r.logged("ignoring the success result of the command Claude Code is running")
-		r.release("h1")
-		if answer := inbox.answer(); answer != (InboxAnswer{ID: "ev1", OK: true}) {
-			t.Fatalf("the inbox answered %+v, want the delivery taken by the turn begun inside the block", answer)
-		}
-		r.expect("agent_end", nil)
-		r.quiet()
-	})
-	t.Run("the daemon's prompt arrives inside the block", func(t *testing.T) {
-		r := newRig(t, "-p", "--resume", sessionID)
-		r.prompt("p1", commandBlockUnfinished)
-		r.expect("agent_start", nil)
-		r.expect("agent_end", nil)
-		r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
-		r.logged("ignoring the init of the command Claude Code is running")
-		r.prompt("p2", "held h2")
-		r.expect("agent_start", nil)
-		r.open()
-		// p2's turn has not run, so neither its agent_end nor its prompt_result may come yet.
-		r.quiet()
-		r.logged("ignoring the success result of the command Claude Code is running")
-		r.release("h2")
-		r.expect("agent_end", nil)
-		r.expect("prompt_result", map[string]any{"id": "p2", "agentInvoked": true})
-	})
+	r := newRig(t, "-p", "--resume", sessionID)
+	r.task("t1", commandBlockUnfinished)
+	r.expect("agent_start", nil)
+	r.expect("agent_end", nil)
+	// The block is open: its `started` row and its own `init` are read, and its own `result`
+	// is the stream's last line, which the gate holds back.
+	r.logged("ignoring the init of the command Claude Code is running")
+	inbox := r.dialInbox()
+	inbox.deliver("ev1", "held h1")
+	r.expect("agent_start", nil)
+	inbox.noAnswer()
+	// The command's own result. Claude Code reads the delivery behind it, and answers it only
+	// once the test releases h1, so no frame of the delivery's turn stands in the way here.
+	r.open()
+	inbox.noAnswer()
+	r.quiet()
+	r.logged("ignoring the success result of the command Claude Code is running")
+	r.release("h1")
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "ev1", OK: true}) {
+		t.Fatalf("the inbox answered %+v, want the delivery taken by the turn begun inside the block", answer)
+	}
+	r.expect("agent_end", nil)
+	r.quiet()
 }
 
 // A delivery that carries a person's pictures reaches Claude Code as the blocks claude-envoy
@@ -1701,7 +1727,7 @@ func TestADeliveryWithPicturesIsSentAsItsBlocks(t *testing.T) {
 func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--resume", sessionID)
-	r.prompt("p1", "say WAITING for CI")
+	r.task("t1", "say WAITING for CI")
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	path := inboxPathOf(t, r)
@@ -1874,15 +1900,27 @@ func inboxPathOf(t *testing.T, r *rig) string {
 	return ""
 }
 
+// Every request the bridge does not answer itself is refused by name and with no code. A prompt is
+// one: a task reaches Claude Code as an inbox delivery, so a prompt frame starts no turn and reaches
+// Claude Code not at all.
 func TestUnknownRequestsAreRefusedByName(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.send(shimwire.Raw{Type: "steer", JSON: []byte(`{"type":"steer","id":"s1","message":"x"}`)})
-	frame := r.expect("response", map[string]any{"id": "s1", "command": "steer", "success": false})
-	if !strings.Contains(frame["error"].(string), "does not support steer") {
-		t.Errorf("the refusal is %q", frame["error"])
+	for _, request := range []struct{ command, line string }{
+		{"steer", `{"type":"steer","id":"s1","message":"x"}`},
+		{"prompt", `{"type":"prompt","id":"s1","deliveryId":"d1","message":"say WAITING"}`},
+	} {
+		r.send(shimwire.Raw{Type: request.command, JSON: []byte(request.line)})
+		frame := r.expect("response", map[string]any{"id": "s1", "command": request.command, "success": false})
+		if !strings.Contains(frame["error"].(string), "does not support "+request.command) {
+			t.Errorf("the refusal of %s is %q", request.command, frame["error"])
+		}
+		if code, coded := frame["code"]; coded {
+			t.Errorf("the refusal of %s, a command the bridge does not support, carries code %v, want none", request.command, code)
+		}
 	}
-	if code, coded := frame["code"]; coded {
-		t.Errorf("the refusal of a command the bridge does not support carries code %v, want none: it is no busy answer", code)
+	r.quiet()
+	if strings.Contains(r.recorded(), "say WAITING") {
+		t.Errorf("Claude Code read the refused prompt: %s", r.recorded())
 	}
 }
 
@@ -1894,7 +1932,7 @@ func TestUnknownRequestsAreRefusedByName(t *testing.T) {
 // still fails the row by name.
 func TestTheShimClosingInputEndsClaudeCode(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "-p", "--resume", sessionID)
-	r.prompt("p1", "say WAITING")
+	r.task("t1", "say WAITING")
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	_ = r.daemon.Close()

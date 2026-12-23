@@ -28,9 +28,8 @@ const (
 	Tick = "tick"
 )
 
-// The outcomes of a prompt_result whose send was written and left unanswered: timeout from
-// runtime.ErrPromptUnanswered, closed from runtime.ErrPromptWritten. Both read unknown until a
-// prompt_confirmed or a refusal names the send.
+// Timeout leaves an Envoy publication's delivery unknown until its card is taken.
+// Closed remains a recognised outcome in recorded worker events.
 const (
 	Timeout = "timeout"
 	Closed  = "closed"
@@ -43,10 +42,9 @@ const (
 	StartResume = "resume"
 )
 
-// Event is one event of the worker lane: the fields its kind carries, the rest empty. A prompt's
-// four kinds name its delivery and its send (runtime.Send), and a reader pairs them by the send:
-// one delivery can be sent more than once. It is written by MarshalJSON, in each kind's shape;
-// the tags are what a reader decodes it by.
+// Event is one event of the worker lane: the fields its kind carries, the rest empty.
+// A task's prompt intent and confirming card take name the same delivery and send,
+// with one send per Envoy session and publication key. MarshalJSON writes each kind's fields.
 type Event struct {
 	Kind       string `json:"kind"`
 	Issue      string `json:"issue"`

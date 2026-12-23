@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// sendsWhole fails unless the process's next prompt, after do, is want whole.
+// sendsWhole fails unless the process's next message, after do, is want whole.
 func sendsWhole(t *testing.T, h *harness, want string, do ...Event) {
 	t.Helper()
 	sent := len(h.prompts())
@@ -29,12 +29,13 @@ func sendsWhole(t *testing.T, h *harness, want string, do ...Event) {
 // dropOutlivedRelaunch; dispatch://INFRA-1117/comment/80daf46d-7ffd-4020-b51f-63fedd02182e): the
 // wake is dropped, its place in the pacing or the gate's own stop of the claim is given up, and
 // the process is watched again (watchAgain), so the daemon replaces no live process and nothing
-// tells the death. Where the death took the task back, the task goes to the process again behind
-// the one sentence of a task sent again, no relaunch starts once the turn the dropped place
-// would have taken has passed, or once the pause has ended, and a turn that runs the task to its
-// result ends its sends, so the next task is its text alone: on the daemon that judged the death,
-// after a restart whose boot's replay parked the relaunch again, and over a relaunch the pause's
-// gate held. Those rows check the whole text of each prompt the process gets after the report. A
+// tells the death. Where the death took the task back, the working claim is published the task
+// again at the report, behind the one sentence of a task sent again, or once the pause has ended
+// where the pause holds every task back; no relaunch starts once the turn the dropped place would
+// have taken has passed, or once the pause has ended, and the turn that takes the task's card and
+// ends settles it, so the next task is its text alone: on the daemon that judged the death, after
+// a restart whose boot's replay parked the relaunch again, and over a relaunch the pause's gate
+// held. Those rows check the whole text of each message the process gets after the report. A
 // process still coming up gets back the registration deadline the park took from it. Where the
 // death put an earlier launch's untold record aside, TestAFalseDeathErasesNoEarlierEndStillUntold's
 // rows whose relaunch waits hold that the report puts that record back, untold, in its own words.
@@ -126,13 +127,20 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 			}
 			place := parked(t, h)
 			starts, due := h.starts(h.token), place.Estimate()
+			sent := len(h.prompts())
 			running(t, h, place, 0)
 			sentAgain(t, h)
+			if got := h.wantPrompts(sent + 1)[sent].Message; got != sentAgainTask+task {
+				t.Fatalf("the report published to the running process\n%q\nwant\n%q", got, sentAgainTask+task)
+			}
 			h.advance(due.Sub(h.clock.Now()) + wakeInterval)
 			h.wantStarts(h.token, starts)
 			h.wantState(StateWorking)
-			sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
-			sendsWhole(t, h, next, StreamTurnStart{Claim: h.token}, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
+			h.must(StreamTurnEnd{Claim: h.token})
+			h.wantPrompts(sent + 1)
+			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
+			sendsWhole(t, h, next, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 		})
 	}
 	t.Run("the death's take-back landed; the pause's gate holds the relaunch, and the pause ends", func(t *testing.T) {
@@ -146,20 +154,27 @@ func TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath
 		if !gated || !h.armed(TimerPause) {
 			t.Fatal("the death's relaunch is not held by the pause's gate with the gate's stop posted, want both")
 		}
-		starts := h.starts(h.token)
+		starts, sent := h.starts(h.token), len(h.prompts())
 		report(t, h, 0)
 		if h.armed(TimerPause) {
 			t.Fatal("the gate's stop of the claim is still posted, want it given up with the dropped relaunch")
 		}
 		sentAgain(t, h)
+		h.wantPrompts(sent)
 		flag.set(0)
 		h.must(ResumePause{Claim: h.token, Pause: 7})
 		h.advance(testProbe)
 		h.wantStarts(h.token, starts)
 		h.wantState(StateWorking)
 		stops.wantStops(t)
-		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
-		sendsWhole(t, h, next, StreamTurnStart{Claim: h.token}, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
+		if got := h.wantPrompts(sent + 1)[sent].Message; got != sentAgainTask+task {
+			t.Fatalf("the pause's end published to the running process\n%q\nwant\n%q", got, sentAgainTask+task)
+		}
+		h.must(StreamTurnEnd{Claim: h.token})
+		h.wantPrompts(sent + 1)
+		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
+		sendsWhole(t, h, next, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 	})
 	t.Run("a process still coming up, which keeps its count until its own ready", func(t *testing.T) {
 		h := pacedHarness(t, wakeRate)
@@ -353,32 +368,28 @@ func TestAPausesOwnStopEndsTheLiveClaimWhoseGateHeldRelaunchARunningReportDroppe
 }
 
 // A task a false death took back goes to the process a read found running behind the one
-// sentence of a task sent again (EndedWork.SentAgain), and it keeps that sentence until a turn
-// runs it to its result, the process is let go or the task retires
+// sentence of a task sent again (EndedWork.SentAgain), and it keeps that sentence until it
+// retires at the end of the turn that took it, the process is let go or a newer task replaces it
 // (dispatch://INFRA-1117/comment/71ee0bb6-4a7e-4e7c-839e-43bf45039938). The mark names the task's
 // id, which the task keeps: a provider error that ends the turn of the task sent again takes the
-// task back (takeBackPending), so the ladder's send carries the sentence, then the provider's,
-// and a send that rewrites the task for news of the approved design the record no longer reads as
-// it did (currentNews, rewritePending) keeps it too, so the rewritten task carries the sentence. A
-// second false death before the task's turn keeps the mark: in the turn the process was in, on the
-// record that death writes (recordEnd); in no turn, cutting off nothing, on the record of the
-// first death it types (retype), the agent then answering the task's prompt busy, which takes the
-// task back; and through the read that ends it, which took nothing back (reportedProcess). Each
-// row checks the whole text of each prompt the process gets after the first read, and that the
-// result of the turn that runs the task ends the mark, in the claim and in the store, while the
-// task is still the claim's until that turn ends, so a restart between the two reads no mark back;
-// and the next task is its text alone. A newer task that takes the place of the task sent again
-// while the provider error's ladder holds it retires that task with no result to end the mark, and
-// the retirement ends it.
+// task back (taskErrored), so the ladder's send carries the sentence, then the provider's, and a
+// send that rewrites the task for news of the approved design the record no longer reads as it
+// did (currentNews, rewritePending) keeps it too, so the rewritten task carries the sentence. A
+// second false death before the task is taken keeps the mark: in the turn the process was in, on
+// the record that death writes (recordEnd); in no turn, cutting off nothing, on the record of the
+// first death it types (retype), the message published after the first read still standing; and
+// through the read that ends it, which took nothing back (reportedProcess). Each row checks the
+// whole text of each message the process gets after the first read, and that the end of the turn
+// that takes the task retires it and ends the mark, in the claim and in the store, so the next
+// task is its text alone. A newer task that takes the place of the task sent again while the
+// provider error's ladder holds it retires that task, and the retirement ends the mark.
 //
 // The negative controls: recordEnd writing its record without the mark fails the row in the turn,
 // and recordEnd clearing the mark, as it did, fails both rows of a second false death; retype
 // clearing the mark fails the row in no turn; reportedProcess naming only a task its own death
-// took back fails both rows of a second false death; promptResulted leaving the mark at the turn's
-// result fails every row that runs the task to its result, and promptResulted clearing it without
-// writing it fails, at the store, each of those rows whose result ends no run of provider errors,
-// which writes the claim anyway; and retirePending leaving the mark fails the newer task's row.
-func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T) {
+// took back fails both rows of a second false death; and retirePending leaving the mark fails every
+// row at its next task.
+func TestATaskSentAgainKeepsItsSentenceUntilItRetires(t *testing.T) {
 	t.Parallel()
 	const task, next = "implement the plan", "the next task"
 	// diesAgain is a second death of the process, read neither way, whose relaunch the lifecycle
@@ -409,17 +420,11 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 	}
 	itsOwn := func(p Delivery) string { return p.ID }
 	none := func(Delivery) string { return "" }
-	// ran is the result and then the end of the turn of the task sent again, a restart between
-	// the two where restart is, and fails unless the result ended the mark in the claim and in the
-	// store, the task still held, and the next task goes as its text alone.
-	ran := func(t *testing.T, h *harness, restart bool) {
+	// ran is the end of the turn that took the task sent again, and fails unless that end, which
+	// retires the task, ended the mark in the claim and in the store, and the next task goes as
+	// its text alone.
+	ran := func(t *testing.T, h *harness) {
 		t.Helper()
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: true})
-		named(t, h, "the result of the turn that ran it", none)
-		if restart {
-			h.restart()
-			named(t, h, "a restart after that result", none)
-		}
 		sendsWhole(t, h, next, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
 		named(t, h, "the next task", none)
 	}
@@ -431,26 +436,19 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		readRunning(t, h)
 		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		h.must(StreamTurnStart{Claim: h.token})
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+		h.take()
+		h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
 		named(t, h, "the provider error's take-back", itsOwn)
 		return h
 	}
-	for _, restart := range []bool{false, true} {
-		name := "a provider error ends the turn of the task sent again"
-		if restart {
-			name += "; a restart between the next turn's result and its end"
+	t.Run("a provider error ends the turn of the task sent again", func(t *testing.T) {
+		h := errored(t)
+		provider := providerErrorTask(classifyProviderError(0, "").cause) + "\n\n"
+		if got, want := h.climbs(len(h.prompts()), promptRetryFirst), sentAgainTask+provider+task; got != want {
+			t.Fatalf("the ladder sent the running process\n%q\nwant\n%q", got, want)
 		}
-		t.Run(name, func(t *testing.T) {
-			h := errored(t)
-			const provider = "Your previous turn on this task stopped because of a provider error (HTTP 529). Your work did not cause it. " +
-				"The daemon sends you the task again. Read what that turn already did in your workspace and on the issue's branch. " +
-				"Then continue the task.\n\n"
-			if got, want := h.climbs(len(h.prompts()), promptRetryFirst), sentAgainTask+provider+task; got != want {
-				t.Fatalf("the ladder sent the running process\n%q\nwant\n%q", got, want)
-			}
-			ran(t, h, restart)
-		})
-	}
+		ran(t, h)
+	})
 	t.Run("a newer task takes the place of the task sent again on the provider error's ladder", func(t *testing.T) {
 		h := errored(t)
 		sendsWhole(t, h, next, RequestDeliver{Claim: h.token, Task: next})
@@ -465,6 +463,7 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		h.reach(StateReady)
 		h.must(newsStart("outbox:41", 41))
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		// The death takes the task back from its turn, and the lifecycle recheck refuses its
 		// relaunch at its turn, so the claim stands over the process the read then finds running.
 		store := &unansweredCheckLaunchStore{memStore: h.store}
@@ -485,7 +484,8 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		}
 		named(t, h, "the rewrite", itsOwn)
 		h.must(StreamTurnStart{Claim: h.token})
-		ran(t, h, false)
+		h.take()
+		ran(t, h)
 	})
 	t.Run("a second false death in the turn the process was in", func(t *testing.T) {
 		h, ended := workingOverTheProcessItsRefusedRelaunchKept(t)
@@ -494,21 +494,27 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 		readRunning(t, h)
 		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
 		h.must(StreamTurnStart{Claim: h.token})
-		ran(t, h, false)
+		h.take()
+		ran(t, h)
 	})
 	t.Run("a second false death in no turn, which cuts off nothing", func(t *testing.T) {
 		h, ended := idleAfterARunningRead(t)
+		if standing := h.prompts()[len(h.prompts())-1]; standing.Message != sentAgainTask+task {
+			t.Fatalf("after the first read the running process was sent\n%q\nwant\n%q", standing.Message, sentAgainTask+task)
+		}
 		diesAgain(t, h, ended)
 		if e := h.claim().EndedWork; !e.Died || e.Tells() || e.ToldBy != "" || e.Turn || e.TaskTurn {
 			t.Fatalf("the second death left the record %+v, want the first death's record typed as this death's, cutting off nothing and told by no delivery", e)
 		}
+		sent := len(h.prompts())
 		readRunning(t, h)
-		// The agent answers the prompt of the task sent again busy, in a turn of its own, whose
-		// end sends the task again.
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: false, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-		sendsWhole(t, h, sentAgainTask+task, StreamTurnEnd{Claim: h.token})
+		named(t, h, "the second read", itsOwn)
+		// The second death took nothing back and let no process go, so the message published
+		// after the first read still stands, and the agent takes its card.
+		h.wantPrompts(sent)
 		h.must(StreamTurnStart{Claim: h.token})
-		ran(t, h, false)
+		h.take()
+		ran(t, h)
 	})
 }
 
@@ -778,12 +784,6 @@ func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.
 // in for its ready (dropOutlivedRelaunch). The launch failure a task's write stored while that
 // relaunch waited stays counted, with died pending, in the claim and in the store, until the next
 // ready clears both, and nothing starts.
-//
-// It pins behaviour that dispatch://INFRA-1117 left as it found it, so it has no negative control
-// of that change. A regression would have to change relaunchRecordedDeath's first case, which
-// returns over a claim whose running verdict cleared Claim.DeathCharged, or write the count where
-// no wake is dropped: a budget write in reportedProcess, ReadProcess or relaunchRecordedDeath,
-// which TestOutcomeSourceHoldsThePolicyAtItsSites refuses unless budgetResets lists it.
 func TestARunningVerdictBeforeTheBootsReplayGivesNothingBack(t *testing.T) {
 	t.Parallel()
 	// counts fails unless the claim and the store each count one launch failure and no death,

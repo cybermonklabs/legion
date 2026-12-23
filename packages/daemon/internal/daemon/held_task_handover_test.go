@@ -54,8 +54,8 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 	if pending == nil || !strings.Contains(pending.Task, onTheRoot) || !strings.Contains(pending.Task, onTheChild) {
 		t.Fatalf("the architect's held task = %#v, want the start's task naming %s and %s", pending, onTheRoot, onTheChild)
 	}
-	if prompts := rig.conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the lingering root's architect was prompted %#v, want the task held while nobody hears it", prompts)
+	if tasks := tasksOf(rig.sup).to(rig.token); len(tasks) != 0 {
+		t.Fatalf("the lingering root's architect was published %#v, want the task held while nobody hears it", tasks)
 	}
 	held := keptDecisions(t, rig.pool, rig.records, heldTaskRoot)
 	if len(held) != 2 {
@@ -76,33 +76,33 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 
 	rig.readmit()
 	rig.runRow(rig.enqueueStart())
-	prompts := rig.conn.Prompts()
-	if len(prompts) != 1 {
-		t.Fatalf("the architect was prompted %d times, want the held task sent once once its root ran again: %#v", len(prompts), prompts)
+	tasks := tasksOf(rig.sup).to(rig.token)
+	if len(tasks) != 1 {
+		t.Fatalf("the architect was published %d tasks, want the held task sent once once its root ran again: %#v", len(tasks), tasks)
 	}
-	if !strings.Contains(prompts[0].Message, onTheRoot) {
-		t.Fatalf("the prompt %q does not name %s, the decision still owed to this root", prompts[0].Message, onTheRoot)
+	if !strings.Contains(tasks[0].Message, onTheRoot) {
+		t.Fatalf("the task %q does not name %s, the decision still owed to this root", tasks[0].Message, onTheRoot)
 	}
-	if strings.Contains(prompts[0].Message, onTheChild) {
-		t.Fatalf("the prompt %q names %s, which the hand-over gave to %s's own architect", prompts[0].Message, onTheChild, heldTaskChild)
+	if strings.Contains(tasks[0].Message, onTheChild) {
+		t.Fatalf("the task %q names %s, which the hand-over gave to %s's own architect", tasks[0].Message, onTheChild, heldTaskChild)
 	}
 	// What was sent is what the store holds, so a restart sends no more than this one did.
 	sent := rig.storedDelivery()
-	if sent == nil || sent.Task != prompts[0].Message {
-		t.Fatalf("the stored task = %#v, want the text the prompt carried", sent)
+	if sent == nil || sent.Task != tasks[0].Message {
+		t.Fatalf("the stored task = %#v, want the text the publish carried", sent)
 	}
 	if named := rig.named(*sent); len(named.Decisions) != 1 || named.Decisions[0].Ref != onTheRoot {
 		t.Fatalf("the stored task names %#v, want %s alone", named.Decisions, onTheRoot)
 	}
 	restored := rig.restoredPending()
-	if restored == nil || restored.Task != prompts[0].Message {
+	if restored == nil || restored.Task != tasks[0].Message {
 		t.Fatalf("the task a restart restores = %#v, want the one this send carried", restored)
 	}
 }
 
 // A held task the hand-over leaves naming nothing is retired rather than sent: everything it
 // carried is owed to the child's architect now, the start row that queued it is recorded on the
-// claim (supervise.Claim.DeliveredRows) so no retry gives it again, and a prompt would tell this
+// claim (supervise.Claim.DeliveredRows) so no retry gives it again, and a publish would tell this
 // architect a decision of a tree it no longer holds.
 func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) {
 	t.Parallel()
@@ -122,8 +122,8 @@ func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) 
 
 	rig.readmit()
 	rig.runRow(rig.enqueueStart())
-	if prompts := rig.conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the architect was prompted %#v, want a task that names nothing of its own tree retired rather than sent", prompts)
+	if tasks := tasksOf(rig.sup).to(rig.token); len(tasks) != 0 {
+		t.Fatalf("the architect was published %#v, want a task that names nothing of its own tree retired rather than sent", tasks)
 	}
 	if pending := rig.pending(); pending != nil {
 		t.Fatalf("the claim still holds %#v, want the held task retired", pending)
@@ -375,7 +375,7 @@ func (r *heldTaskRig) launchArchitect() {
 	}
 	r.bootArchitect(machine, "the architect")
 	if got := machine.Claim().State; !supervise.SaidReady(got) {
-		r.t.Fatalf("the architect after its ready = %s, want a claim that can be prompted", got)
+		r.t.Fatalf("the architect after its ready = %s, want a claim that can be published a task", got)
 	}
 }
 
@@ -558,6 +558,7 @@ func (r *heldTaskRig) restoredPending() *supervise.Delivery {
 	}
 	sup, _ := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
 	sup.deps = r.sup.deps
+	tasksOf(sup).heldThrough(sup)
 	if _, err := sup.restore(r.ctx, stored); err != nil {
 		r.t.Fatalf("restore the stored claims: %v", err)
 	}

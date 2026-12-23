@@ -452,6 +452,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RefreshGate:         refreshGate,
 		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
 		PluginContract:      api.DaemonAPIVersion(),
+		EnvoyTaskContract:   api.DaemonAPIEnvoyTaskDelivery(),
+		Tasks:               taskPublisher(cfg.EnvoyURL, p.listener),
 		PluginRelaunchable:  p.pluginRelaunchable,
 		NoPluginInstall:     noPluginInstall(cfg),
 		ProjectReleaseHolds: p.release.held,
@@ -470,9 +472,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.releaseStopped = releaseStopped
-	if releaseStopped != nil {
-		releaseStopped.deliveryNow = p.releaseTiming.deliveryNow
-	}
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.planRole = planRole

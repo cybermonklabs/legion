@@ -52,29 +52,25 @@ func opensWith(sent, line string) bool { return strings.HasPrefix(sent, line) }
 // copy at the issue's branch, at every send and on every claim of the issue: the daemon moves no
 // working copy, and it cannot tell which of the generation's tasks a role's copy has seen, so each
 // carries the command, and a copy already at the branch is not moved again
-// (workspace.StartAtBranch). The implementer's task carries it, so does the tester's task of the
-// same generation after the implementer's turn ran, and so does a send of the implementer's task
-// again after a busy answer. A task that names no start, and a task of no phase, open with no such
-// line: the daemon adds none for them.
+// The implementer's first publish and retry both carry the command, as does the tester's task
+// of the same generation. A task with no start or no phase gets no command.
 func TestEveryTaskOfANextChangesGenerationOpensWithItsStartLine(t *testing.T) {
 	implementer, tester := twoClaimsOfOneIssue(t)
 
-	implementer.conn.SetStreaming(true)
-	implementer.conn.FailPrompt(busyRefusal())
+	failPublishes(implementer, errBoom)
 	implementer.must(nextChangeTask())
-	implementer.conn.FailPrompt(nil)
-	implementer.conn.SetStreaming(false)
-	implementer.mustQuiet(StreamTurnEnd{Claim: testToken})
+	implementer.tasks.answerWith(nil)
+	implementer.observe(runtime.Alive)
 	sends := implementer.wantPrompts(2)
-	implementer.must(StreamTurnStart{Claim: testToken})
-	implementer.must(StreamPromptResult{Claim: testToken, DeliveryID: sends[1].DeliveryID, AgentInvoked: true, Status: "completed"})
+	implementer.take()
+	implementer.must(StreamTurnEnd{Claim: testToken})
 
 	tester.must(RequestDeliver{Claim: testerToken, Task: "test the next change", Phase: phase.Testing, Generation: 6, StartAt: nextChangeAt})
 
 	for name, sent := range map[string]string{
-		"the implementer's first send":                     sends[0].Message,
-		"the implementer's send again after a busy answer": sends[1].Message,
-		"the tester's, after the implementer's turn ran":   tester.wantPrompts(1)[0].Message,
+		"the implementer's first publish": sends[0].Message,
+		"the implementer's retry":         sends[1].Message,
+		"the tester's task":               tester.wantPrompts(1)[0].Message,
 	} {
 		if !opensWith(sent, startLine) || strings.Count(sent, "legion working-copy") != 1 {
 			t.Fatalf("%s task of the next change was sent %q, want it to open with %q and name no other command", name, sent, startLine)
@@ -118,10 +114,7 @@ func TestANextChangesTaskAsksTheRuntimeForNothing(t *testing.T) {
 	}
 }
 
-// restoredStartTask is a daemon restarted over a ready claim that holds a task of a next change
-// whose prompt no agent acknowledged (Delivery.DeliveredAt zero). The restart arms its question
-// over the task (askFirst), as over every unconfirmed task it restores. The agent is in a turn of
-// its own, an Envoy message's, so it answers a prompt busy.
+// restoredStartTask has a next change's task no listener has stored for the ready agent yet.
 func restoredStartTask(t *testing.T) *harness {
 	t.Helper()
 	restored := queuedClaim()
@@ -132,6 +125,7 @@ func restoredStartTask(t *testing.T) *harness {
 	restored.Pending = &Delivery{ID: "outbox:47", Task: "implement the next change", Phase: phase.Implementing, Generation: 6,
 		QueuedAt: epoch, StartAt: nextChangeAt}
 	h := newBareHarness(t)
+	restored.PluginContract = h.deps.PluginContract
 	if err := h.store.PutClaim(h.ctx, restored); err != nil {
 		t.Fatal(err)
 	}
@@ -139,53 +133,28 @@ func restoredStartTask(t *testing.T) *harness {
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
 	h.conns.Register(testToken, h.conn)
-	h.conn.SetStreaming(true)
-	h.conn.FailPrompt(busyRefusal())
 	h.start(restored)
 	return h
 }
 
-// After a restart, a next change's task whose prompt no agent acknowledged is never confirmed by a
-// turn the agent started by itself: the agent never read it, and its confirmation would retire a
-// task whose start of the working copy nobody ran (unsentStart). So the question the restart left
-// (askFirst) never takes the agent's turn for the task's, at either place it could: the send the
-// ready makes, and a turn's start seen before anything was sent. The task stays unconfirmed, and
-// its send at the end of the agent's own turn, with the start line, is what its own turn confirms.
-func TestARestartNeverConfirmsANextChangesTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		first Event
-	}{
-		{name: "the ready's send finds the agent in a turn of its own", first: RequestReady{Claim: testToken, Generation: 3, Session: session}},
-		{name: "a turn of the agent's own starts before anything is sent", first: StreamTurnStart{Claim: testToken}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := restoredStartTask(t)
-
-			h.must(tc.first)
-
-			if stored, ok := h.store.delivery(testToken); !ok || !stored.ConfirmedAt.IsZero() {
-				t.Fatalf("stored delivery after %s = %+v (held %t), want outbox:47 unconfirmed: no prompt of it was acknowledged", tc.name, stored, ok)
-			}
-			h.wantState(StateWorking)
-
-			h.conn.FailPrompt(nil)
-			h.conn.SetStreaming(false)
-			h.mustQuiet(StreamTurnEnd{Claim: testToken})
-
-			prompts := h.prompts()
-			if len(prompts) == 0 {
-				t.Fatal("the end of the agent's own turn sent nothing, want the task")
-			}
-			sent := prompts[len(prompts)-1]
-			if sent.DeliveryID != h.pending().ID || sent.Message != startLine+"implement the next change" {
-				t.Fatalf("the send at the end of the agent's own turn = %+v, want the task behind its start line under its pending id", sent)
-			}
-			h.must(StreamTurnStart{Claim: testToken})
-			if stored, ok := h.store.delivery(testToken); !ok || stored.ConfirmedAt.IsZero() {
-				t.Fatalf("stored delivery after the turn its send started = %+v (held %t), want it confirmed", stored, ok)
-			}
-		})
+// An unrelated turn after a restart cannot confirm the start task, even with its publication
+// standing. The role receives the command but does not take the task until its card arrives.
+func TestARestartTakesTheNextChangesTaskOnlyByItsCard(t *testing.T) {
+	h := restoredStartTask(t)
+	h.must(StreamTurnStart{Claim: testToken})
+	h.observe(runtime.Alive)
+	sent := h.wantPrompts(1)[0]
+	if sent.DeliveryID != "outbox:47" || sent.Message != startLine+"implement the next change" {
+		t.Fatalf("published %+v, want the original task prefixed by its command", sent)
+	}
+	h.must(StreamTurnEnd{Claim: testToken})
+	if stored, ok := h.store.delivery(testToken); !ok || !stored.ConfirmedAt.IsZero() {
+		t.Fatalf("after an unrelated turn the stored task is %+v (held %t), want it untaken", stored, ok)
+	}
+	h.wantPrompts(1)
+	h.take()
+	if stored, ok := h.store.delivery(testToken); !ok || stored.ConfirmedAt.IsZero() {
+		t.Fatalf("after its card the stored task is %+v (held %t), want it taken", stored, ok)
 	}
 }
 

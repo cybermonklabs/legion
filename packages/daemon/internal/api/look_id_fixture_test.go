@@ -129,8 +129,8 @@ func (p projectedLookState) Claim(ctx context.Context, tx pgx.Tx, token claim.To
 // newLookIDFixture builds a fixture with an open production check carrying hiddenLookID and a
 // pending look task whose Delivery.LookID and Delivery.Task both hold hiddenLookID.
 // When sent is false, the claim is launching with the task queued and unsent (DeliveredAt zero).
-// When sent is true, the claim has registered, connected and readied so the task has been sent
-// onto its fake connection (DeliveredAt non-zero, still pending until a turn ends).
+// When sent is true, the claim has registered, connected and readied so the task has been
+// published to its role (DeliveredAt non-zero, still pending until a turn that takes it ends).
 func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	t.Helper()
 	h := newHarness(t)
@@ -234,9 +234,8 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		return f
 	}
 
-	// Register, connect and ready so the pending look task is sent over the fake connection.
-	conn := fake.NewConn()
-	h.conns.Register(token, conn)
+	// Register, connect and ready so the pending look task is published to the tester's role.
+	h.conns.Register(token, fake.NewConn())
 	if err := machine.Handle(ctx, supervise.StreamHello{Claim: token, Generation: machine.Claim().Generation}); err != nil {
 		t.Fatalf("hello %s: %v", token, err)
 	}
@@ -261,8 +260,8 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	if c.Pending == nil || c.Pending.DeliveredAt.IsZero() || c.Pending.LookID != hiddenLookID {
 		t.Fatalf("sent fixture pending = %+v, want sent delivery carrying %q", c.Pending, hiddenLookID)
 	}
-	if len(conn.Prompts()) == 0 {
-		t.Fatalf("sent fixture sent no prompt over the connection")
+	if published := h.tasks.of("outbox:look-1"); len(published) == 0 || published[0].EventID == "" {
+		t.Fatalf("sent fixture published %+v, want the look task stored for the tester's role", published)
 	}
 	return f
 }

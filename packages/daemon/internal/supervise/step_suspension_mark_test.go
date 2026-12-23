@@ -159,167 +159,104 @@ func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 	})
 }
 
-// A running claim that records no agent takes the start's agent as that session's once the agent has
-// acknowledged the prompt of its task (acked), not before the prompt runs: a prompt the agent
-// refuses records nothing, so the agent is never recorded for a task that reached no
-// session. The control, an acknowledged prompt, records it. The fault: the agent was recorded before
-// the prompt went out, so a refused send left it recorded for a task the session never saw.
-func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
+// A running claim that records no agent takes the start's agent as that session's once the task
+// reached the session: the listener stored its publish for the claim's own session
+// (taskPublished), not before the adoption and the publish run. A publish that fails records
+// nothing, so the agent is never recorded for a task that reached no session. The control, a
+// stored publish, records it, and so does a take the agent wrote before the publish's answer
+// reached the machine, in each place that answer can find it: in the turn that took it, after
+// that turn's end, and after a turn that ended on the provider's failure. The fault: the agent was
+// recorded before the publish went out, so a failed send left it recorded for a task the session
+// never saw.
+func TestTheAgentIsRecordedOnlyOnceTheTaskReachedItsSession(t *testing.T) {
 	t.Parallel()
 	task := RequestDeliver{Claim: testToken, ID: "outbox:30", Task: "carry the work on", Phase: phase.Implementing,
 		Generation: 1, Agent: keyAgentB}
-
-	t.Run("a refused prompt records no agent", func(t *testing.T) {
+	readyHarness := func(t *testing.T) *harness {
+		t.Helper()
 		h := newBareHarness(t)
 		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
 		h.reach(StateReady)
-		h.conn.FailPrompt(errors.New("the agent refused the prompt"))
-		_ = h.handle(task)
-		h.wantPrompts(1)
-		if got := h.claim(); got.SessionAgent != "" {
-			t.Fatalf("after a refused prompt the claim records agent %q, want none", got.SessionAgent)
-		}
-		if stored := h.store.load(h.token); stored.SessionAgent != "" {
-			t.Fatalf("the store holds agent %q after a refused prompt, want none", stored.SessionAgent)
-		}
-	})
-
-	t.Run("control: an acknowledged prompt records the agent", func(t *testing.T) {
-		h := newBareHarness(t)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-			t.Fatal(err)
-		}
-		h.start(queuedClaim())
-		h.reach(StateReady)
-		h.must(task)
-		h.wantPrompts(1)
+		return h
+	}
+	wantAgent := func(t *testing.T, h *harness, after string) {
+		t.Helper()
 		if got := h.claim(); got.SessionAgent != keyAgentB {
-			t.Fatalf("after the acknowledged prompt the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
+			t.Fatalf("after %s the claim records agent %q, want %q", after, got.SessionAgent, keyAgentB)
 		}
 		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
-			t.Fatalf("the store holds agent %q after the acknowledged prompt, want %q", stored.SessionAgent, keyAgentB)
+			t.Fatalf("the store holds agent %q after %s, want %q", stored.SessionAgent, after, keyAgentB)
 		}
-	})
-
-	t.Run("an acknowledgement after its turn started records the agent", func(t *testing.T) {
-		h := newBareHarness(t)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-			t.Fatal(err)
-		}
-		h.start(queuedClaim())
-		h.reach(StateReady)
-		gated := newGatedConn()
-		h.conns.Register(testToken, gated)
+	}
+	// takenInFlight delivers the task with its publish held at the listener's door, lets the agent
+	// write the card of the message it stores while the publish is in flight, runs between, and then
+	// lets the publish answer.
+	takenInFlight := func(t *testing.T, h *harness, between ...Event) {
+		t.Helper()
+		gate := h.tasks.holdPublishes()
+		h.tasks.storeNextAs("event-30")
 		if err := h.m.Handle(h.ctx, task); err != nil {
 			t.Fatalf("deliver the task: %v", err)
 		}
-		waitFor(t, "the send", gated.entered)
-		// The task's turn starts while the send is still in flight, so it confirms the task before
-		// the acknowledgement reaches the machine (ackedInTurn, the turn-first order).
-		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
-			t.Fatalf("start the task's turn: %v", err)
-		}
-		if p := h.pending(); p.ConfirmedAt.IsZero() {
-			t.Fatalf("the task after the turn started with the send in flight = %+v, want it confirmed", p)
-		}
-		gated.release <- struct{}{}
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		if got := h.claim(); got.SessionAgent != keyAgentB {
-			t.Fatalf("after the turn-first acknowledgement the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
-		}
-		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
-			t.Fatalf("the store holds agent %q after the turn-first acknowledgement, want %q", stored.SessionAgent, keyAgentB)
-		}
-	})
-
-	t.Run("an acknowledgement after its turn ended records the agent", func(t *testing.T) {
-		h := newBareHarness(t)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-			t.Fatal(err)
-		}
-		h.start(queuedClaim())
-		h.reach(StateReady)
-		gated := newGatedConn()
-		h.conns.Register(testToken, gated)
-		if err := h.m.Handle(h.ctx, task); err != nil {
-			t.Fatalf("deliver the task: %v", err)
-		}
-		waitFor(t, "the send", gated.entered)
-		// The task's turn starts and ends before the acknowledgement reaches the machine; settle keeps
-		// the task pending with its confirmation while the send is in flight (acked's confirmed branch).
-		for _, ev := range []Event{StreamTurnStart{Claim: testToken}, StreamTurnEnd{Claim: testToken}} {
+		waitFor(t, "the publish", gate.entered)
+		for _, ev := range append([]Event{StreamTurnStart{Claim: testToken}, StreamCardTaken{Claim: testToken, EventID: "event-30"}}, between...) {
 			if err := h.m.Handle(h.ctx, ev); err != nil {
 				t.Fatalf("handle %T: %v", ev, err)
 			}
 		}
-		gated.release <- struct{}{}
+		gate.release <- struct{}{}
 		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		if got := h.claim(); got.SessionAgent != keyAgentB {
-			t.Fatalf("after the acknowledgement that followed its turn the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
+	}
+
+	t.Run("a failed publish records no agent", func(t *testing.T) {
+		h := readyHarness(t)
+		h.tasks.answerWith(func(taskPublish) (string, error) { return "", errors.New("the listener refused the publish") })
+		_ = h.handle(task)
+		h.wantPrompts(1)
+		if got := h.claim(); got.SessionAgent != "" {
+			t.Fatalf("after a failed publish the claim records agent %q, want none", got.SessionAgent)
 		}
-		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
-			t.Fatalf("the store holds agent %q, want %q", stored.SessionAgent, keyAgentB)
+		if stored := h.store.load(h.token); stored.SessionAgent != "" {
+			t.Fatalf("the store holds agent %q after a failed publish, want none", stored.SessionAgent)
 		}
 	})
 
-	t.Run("a prompt result before the acknowledgement records the agent", func(t *testing.T) {
-		h := newBareHarness(t)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-			t.Fatal(err)
-		}
-		h.start(queuedClaim())
-		h.reach(StateReady)
-		gated := newGatedConn()
-		h.conns.Register(testToken, gated)
-		if err := h.m.Handle(h.ctx, task); err != nil {
-			t.Fatalf("deliver the task: %v", err)
-		}
-		sent := waitFor(t, "the send", gated.entered)
-		// The prompt's result reaches the machine before the acknowledgement, which fenceOutcome then
-		// drops; promptResulted records the agent instead.
-		if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true}); err != nil {
-			t.Fatalf("the prompt result: %v", err)
-		}
-		if got := h.claim(); got.SessionAgent != keyAgentB {
-			t.Fatalf("after the prompt result the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
-		}
-		gated.release <- struct{}{}
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
-			t.Fatalf("the store holds agent %q after the prompt result, want %q", stored.SessionAgent, keyAgentB)
-		}
+	t.Run("control: a stored publish records the agent", func(t *testing.T) {
+		h := readyHarness(t)
+		h.must(task)
+		h.wantPrompts(1)
+		wantAgent(t, h, "the stored publish")
 	})
 
-	t.Run("a prompt result with a provider error records the agent", func(t *testing.T) {
-		h := newBareHarness(t)
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-			t.Fatal(err)
+	t.Run("a take before the publish's answer records the agent", func(t *testing.T) {
+		h := readyHarness(t)
+		takenInFlight(t, h)
+		if p := h.pending(); p.ConfirmedAt.IsZero() {
+			t.Fatalf("the task after the publish's answer named the card already taken = %+v, want it taken", p)
 		}
-		h.start(queuedClaim())
-		h.reach(StateReady)
-		gated := newGatedConn()
-		h.conns.Register(testToken, gated)
-		if err := h.m.Handle(h.ctx, task); err != nil {
-			t.Fatalf("deliver the task: %v", err)
+		wantAgent(t, h, "the take that came before the publish's answer")
+	})
+
+	t.Run("a take whose turn ended before the publish's answer records the agent", func(t *testing.T) {
+		h := readyHarness(t)
+		takenInFlight(t, h,
+			StreamAnswered{Claim: testToken, Model: "anthropic/claude", StopReason: "stop", Generation: h.generation()},
+			StreamTurnEnd{Claim: testToken})
+		wantAgent(t, h, "the take whose turn ended before the publish's answer")
+	})
+
+	t.Run("a take whose turn ended in a provider error before the publish's answer records the agent", func(t *testing.T) {
+		h := readyHarness(t)
+		takenInFlight(t, h,
+			StreamAnswered{Claim: testToken, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()},
+			StreamTurnEnd{Claim: testToken})
+		if p := h.pending(); p.ID != task.ID || !p.ConfirmedAt.IsZero() {
+			t.Fatalf("the task after the provider error = %+v, want %s kept, its take given back", p, task.ID)
 		}
-		sent := waitFor(t, "the send", gated.entered)
-		// The result reaches the machine before the acknowledgement and ends in a provider error that
-		// keeps the task owed; promptResulted records the agent before that error return, since the turn
-		// ran in the session.
-		if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529}); err != nil {
-			t.Fatalf("the prompt result with a provider error: %v", err)
-		}
-		if got := h.claim(); got.SessionAgent != keyAgentB {
-			t.Fatalf("after the provider-error result the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
-		}
-		gated.release <- struct{}{}
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
-			t.Fatalf("the store holds agent %q after the provider-error result, want %q", stored.SessionAgent, keyAgentB)
-		}
+		wantAgent(t, h, "the take whose turn ended in a provider error")
 	})
 }
 

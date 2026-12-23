@@ -443,6 +443,15 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			// Make the held role message due before boot, so it reaches the
 			// production gate before the worker holds its role again.
 			r.stopDaemon()
+			// Stopping the worker leaves its Envoy role claim live for a while.
+			// Free that claim so the resumed session can prove the message waits for ownership.
+			session := rd.before[r.token(m.clean)].session
+			if session == "" {
+				t.Fatal("the clean pod's implementer had no session before release")
+			}
+			if status, body := r.listener.freeClaims(session); status != http.StatusNoContent {
+				t.Fatalf("free the clean pod's implementer role before boot = %d %s, want 204", status, body)
+			}
 			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
 				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
 			}

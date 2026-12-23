@@ -93,13 +93,9 @@ func TestALateRetirementDoesNotRestoreCompletionAfterBackgroundLoss(t *testing.T
 	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
 		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
 	h.must(StreamTurnStart{Claim: h.token})
-	delivery := h.promptInTurn()
-	if delivery == "" {
-		t.Fatal("the phase assignment has no outstanding prompt")
-	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.take()
 	h.store.fail("RetireDelivery", errBoom)
-	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
 		t.Fatalf("the retirement returned %v, want the lost reply", err)
 	}
 	h.m.mu.Lock()

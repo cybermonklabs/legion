@@ -285,30 +285,27 @@ func TestAPauseHoldOverAWorkingClaimSurvivesAStartAndStopsItAtTheTurnsEnd(t *tes
 	}
 }
 
-// A pause's hold over a claim whose turn ends before its prompt's result waits for that result
-// rather than stopping the claim at the turn's end (stopWaitsForResult): a provider's refusal of
-// the prompt takes the task back for another prompt (providerErrored), and the stop that follows
-// keeps it and owes the role a launch for it, while the ladder that would send it again sends
-// nothing. Stopped at the turn's end, the claim retired the task as a finished turn's, and the
-// refusal arriving behind it was fenced out: the role lost the task the provider refused (check k1
-// of dispatch://INFRA-3759, role D).
-func TestAPauseHoldWaitsForTheTurnsResultAndKeepsATaskAProviderRefused(t *testing.T) {
+// A pause's hold over a claim whose turn took its task and ended on the provider's failure stops
+// the claim at the turn's end and keeps the task: the error takes it back for its next attempt
+// (taskErrored), and the stop that follows keeps it and owes the role a launch for it, while the
+// ladder that would publish it again publishes nothing. A stop that retired the task as a finished
+// turn's would lose the role the task the provider refused.
+func TestAPauseHoldAtATurnThatEndsInAProviderErrorKeepsItsTask(t *testing.T) {
 	t.Parallel()
 	h, flag, stops := pauseHarness(t, queuedClaim())
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText})
 	h.must(StreamTurnStart{Claim: h.token})
-	task := h.pending().ID
+	h.take()
 	flag.set(7)
 	if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("the pause's stop of a claim in a turn = %v, want it held", err)
 	}
-
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 	stops.wantStops(t)
 	h.wantCalls("Suspend", 0)
 
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
+	h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateSuspended)
 	h.wantCalls("Suspend", 1)
@@ -323,82 +320,33 @@ func TestAPauseHoldWaitsForTheTurnsResultAndKeepsATaskAProviderRefused(t *testin
 	h.wantPrompts(1)
 }
 
-// A pause's hold over a claim whose turn ends before the answer to its prompt's send waits for
-// that answer as it waits for the result of an acknowledged prompt (stopWaitsForResult,
-// resultPending's send window). The send's outcome reaches the machine on the send's own
-// goroutine and the turn's frames on the stream's queue, so the turn's end can be decided first.
-// Stopped at that end, the claim retired the task as a finished turn's, and the acknowledgement
-// and the result behind it were fenced out: a provider's refusal of the task was lost with them,
-// as in the row above. The provider's refusal as the result then runs the stop, in either order
-// with the acknowledgement. A send then lost or refused brings no result and runs no stop: the
-// claim stays idle under the hold with the task kept, unconfirmed, and nothing is sent, until the
-// pause's stop asked again stops it with a launch owed for the task (suspend). That keeps a task
-// main retired at the turn's end.
-func TestAPauseHoldWaitsForTheAnswerOfASendWhoseTurnAlreadyEnded(t *testing.T) {
+// A pause's hold over a claim whose turn ends while the publish of its task is in flight stops the
+// claim at that end and keeps the task, untaken, with a launch owed for it: the turn took no card
+// of the task, so it finished none of it. The publish's answer reaches the machine on the send's
+// own goroutine and the turn's frames on the stream's queue, so the end can be decided first. The
+// answer that comes after it, lost, stored for another session or stored for the claim's own,
+// changes nothing of the stopped claim, and nothing publishes the task again while the pause holds
+// the claim.
+func TestAPauseHoldStopsAClaimAtTheEndOfATurnWhileItsTasksPublishIsInFlight(t *testing.T) {
 	t.Parallel()
-	const providerError = "overloaded_error"
-	// stopAskedAgain has the send's outcome, which the gate releases, bring no result, and then the
-	// pause's stop asked again reach the claim the hold has kept idle with its task.
-	stopAskedAgain := func(t *testing.T, h *harness, gated *gatedConn, task string) {
-		t.Helper()
-		gated.release <- struct{}{}
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		h.wantState(StateIdle)
-		h.wantCalls("Suspend", 0)
-		if pause, held := h.heldPause(); !held || pause != 7 {
-			t.Fatalf("after the send's outcome the claim holds pause %d (held %v), want pause 7's hold kept", pause, held)
-		}
-		if p := h.pending(); p.ID != task || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("after the send's outcome the claim holds %+v, want %s kept, unconfirmed: its prompt ran no turn the daemon knows of", p, task)
-		}
-		select {
-		case again := <-gated.entered:
-			t.Fatalf("the task was sent again as %s while the pause's hold stands", again)
-		default:
-		}
-		if err := h.m.Handle(h.ctx, pauseStop(h.token, 7)); err != nil {
-			t.Fatalf("the pause's stop asked again of the idle claim: %v", err)
-		}
-	}
 	for _, tc := range []struct {
 		name string
-		// answer ends the send and the prompt's work, after the turn's end and while the hold stands.
-		answer func(t *testing.T, h *harness, gated *gatedConn, task string)
+		// answer is the listener's answer to the publish, given once the turn has ended.
+		answer func(taskPublish) (string, error)
 	}{
-		{name: "acknowledged, then the provider's refusal as the result", answer: func(t *testing.T, h *harness, gated *gatedConn, task string) {
-			gated.release <- struct{}{}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			h.wantState(StateIdle)
-			h.wantCalls("Suspend", 0)
-			if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true, Error: providerError, HTTPStatus: 529}); err != nil {
-				t.Fatalf("the prompt's result: %v", err)
-			}
-		}},
-		{name: "the provider's refusal as the result, then the acknowledgement", answer: func(t *testing.T, h *harness, gated *gatedConn, task string) {
-			if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true, Error: providerError, HTTPStatus: 529}); err != nil {
-				t.Fatalf("the prompt's result: %v", err)
-			}
-			gated.release <- struct{}{}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		}},
-		{name: "the send lost, then the pause's stop asked again", answer: func(t *testing.T, h *harness, gated *gatedConn, task string) {
-			gated.FailPrompt(errBoom)
-			stopAskedAgain(t, h, gated, task)
-		}},
-		{name: "the send refused, then the pause's stop asked again", answer: func(t *testing.T, h *harness, gated *gatedConn, task string) {
-			gated.RefusePrompt("the model provider refused the request")
-			stopAskedAgain(t, h, gated, task)
-		}},
+		{name: "the publish lost", answer: func(taskPublish) (string, error) { return "", errBoom }},
+		{name: "the publish stored for another session", answer: func(taskPublish) (string, error) { return "other-session", nil }},
+		{name: "the publish stored for the claim's session", answer: func(taskPublish) (string, error) { return session, nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, flag, stops := pauseHarness(t, queuedClaim())
 			h.reach(StateReady)
-			gated := newGatedConn()
-			h.conns.Register(h.token, gated)
+			gate := h.tasks.holdPublishes()
+			h.tasks.answerWith(tc.answer)
 			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: providerErrorTaskText}); err != nil {
 				t.Fatal(err)
 			}
-			task := testwait.Receive(t, "the send", gated.entered)
+			task := testwait.Receive(t, "the publish", gate.entered)
 			if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
 				t.Fatal(err)
 			}
@@ -410,19 +358,27 @@ func TestAPauseHoldWaitsForTheAnswerOfASendWhoseTurnAlreadyEnded(t *testing.T) {
 			if err := h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}); err != nil {
 				t.Fatalf("the turn's end: %v", err)
 			}
-			stops.wantStops(t)
-			h.wantCalls("Suspend", 0)
-			if p := h.pending(); p.ID != task || p.ConfirmedAt.IsZero() {
-				t.Fatalf("the claim holds %+v after the turn's end, want the task its turn confirmed, kept for the send's answer", p)
+			wantStopped := func(after string) {
+				t.Helper()
+				h.wantState(StateSuspended)
+				h.wantCalls("Suspend", 1)
+				stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
+				if p := h.pending(); p.ID != task || !p.ConfirmedAt.IsZero() {
+					t.Fatalf("after %s the claim holds %+v, want %s kept, untaken", after, p, task)
+				}
 			}
+			wantStopped("the turn's end")
 
-			tc.answer(t, h, gated, task)
-
-			h.wantState(StateSuspended)
-			h.wantCalls("Suspend", 1)
-			stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
-			if stored, held := h.store.delivery(h.token); !held || stored.Task != providerErrorTaskText || !stored.ConfirmedAt.IsZero() {
-				t.Fatalf("the stored task is %+v (held %v), want the task back unconfirmed", stored, held)
+			gate.release <- struct{}{}
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+			wantStopped("the publish's answer")
+			select {
+			case again := <-gate.entered:
+				t.Fatalf("the task was published again as %s while the pause holds the claim", again)
+			default:
+			}
+			if stored, held := h.store.delivery(h.token); !held || stored.ID != task || !stored.ConfirmedAt.IsZero() {
+				t.Fatalf("the stored task is %+v (held %v), want %s kept, untaken", stored, held, task)
 			}
 		})
 	}
@@ -554,9 +510,8 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 // second takeover of holdSuspension, which sets the hold's word to the taker's) and where the
 // pause's gate builds the stop itself (pauseStopDue). Each row restarts the machine before any
 // suspension is sent or held, as that test's rows do (restartCountingHolds), so the clean stop asks the
-// store first. The restart leaves the working claim's task confirmed with no result recorded, in
-// doubt (restoredDoubtStands), so the pause's held stop waits past the turn's end for the prompt's
-// result (stopWaitsForResult), which the restarted machine's harness does not send for it.
+// store first. The restart leaves the working claim's task taken, so the turn's end finishes it and
+// runs the pause's held stop.
 func TestBootBudgetASuspensionSentWithSessionNotHeldLeavesAPausesStopAskingTheHoldAndStopping(t *testing.T) {
 	t.Parallel()
 	// sessionStopsPaused is pauseHarness whose Envoy clean stops are recorded, as sessionStops
@@ -585,16 +540,7 @@ func TestBootBudgetASuspensionSentWithSessionNotHeldLeavesAPausesStopAskingTheHo
 			t.Fatalf("the held suspension names pause %d (held %v), want pause 7 to have taken the release over", pause, held)
 		}
 
-		task := h.pending().ID
-		h.mustQuiet(StreamTurnEnd{Claim: h.token})
-
-		h.wantState(StateIdle)
-		if n := asks(); n != 0 || len(*stopped) != 0 {
-			t.Fatalf("the turn's end asked the store a hold %d times and sent clean stops %v, want neither before the prompt's result", n, *stopped)
-		}
-		stops.wantStops(t)
-
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true})
+		h.must(StreamTurnEnd{Claim: h.token})
 
 		h.wantState(StateSuspended)
 		wantHoldAskedAndStop(t, asks(), *stopped)
@@ -1337,17 +1283,11 @@ func TestAFailedPauseStopIsWrittenAgainWithThePausesRecords(t *testing.T) {
 		}
 		stops.failNext(1, brokenConnection())
 
-		// The turn ends with its prompt's result still to come, so the pause's stop waits for that
-		// result (stopWaitsForResult), which says the turn finished its task: the stop runs there,
-		// and the retirement of the task after it, in the same decision (settle). The stop's
-		// transaction fails, and the retirement writes it first, with the task, before it retires
-		// the task.
-		if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
-			t.Fatalf("the turn's end, whose stop waits for its prompt's result: %v", err)
-		}
-		stops.wantStops(t)
-		if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true}); err == nil {
-			t.Fatal("the prompt's result whose stop failed returned no error")
+		// The turn's end finishes the task its turn took, so the pause's stop runs there, and the
+		// retirement of the task after it, in the same decision (settle). The stop's transaction
+		// fails, and the retirement writes it first, with the task, before it retires the task.
+		if err := h.handle(StreamTurnEnd{Claim: h.token}); err == nil {
+			t.Fatal("the turn's end whose stop failed returned no error")
 		}
 
 		calls := stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}}, stopCall{stop: PauseStop{Pause: 7}, landed: true})
@@ -1415,16 +1355,15 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText})
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		flag.set(7)
 		owe(h)
 		stops.failNext(100, brokenConnection())
-		task := h.pending().ID
 
-		_ = h.handleQuiet(StreamTurnEnd{Claim: h.token}) // its own claim write goes through the failing stop
-		if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true,
-			Error: "overloaded_error", HTTPStatus: 529}); err != nil {
-			t.Fatalf("the provider error = %v", err)
-		}
+		// The turn's last run ended on the provider's failure, so its end takes the task back and
+		// counts the attempt; the end's own claim write goes through the failing stop.
+		h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
+		_ = h.handle(StreamTurnEnd{Claim: h.token})
 
 		stored, held := h.store.delivery(h.token)
 		if !held || stored.ProviderErrorRetries != 1 || !stored.ConfirmedAt.IsZero() {
@@ -1446,13 +1385,13 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 	})
 }
 
-// The delivery a pause's stop writes records what the machine knows of the shim's record of its
-// id (Delivery.ShimRecord), as every other write of a delivery does: the stop's transaction
-// writes the claim's delivery (internal/daemon's stopTx), so a row left with no record would have
-// a daemon built from it credit a turn with news no prompt may have carried (restoredShimCopy).
-// The claim here holds a task whose prompt the shim acknowledged, and a stop the machine owes goes
-// out with the claim write that the turn's start makes.
-func TestAPauseStopsWriteOfTheDeliveryRecordsTheShimsRecordOfItsID(t *testing.T) {
+// The delivery a pause's stop writes records its publication, as every other write of a delivery
+// does: the event id of the message its publish stored (Delivery.EventID) and the news that
+// message carried (Delivery.Carried). The stop's transaction writes the claim's delivery
+// (internal/daemon's stopTx), so a row left without them would have a daemon built from it match
+// no card of the message the agent holds, and credit the task with no news. The claim here holds
+// a published task, and a stop the machine owes goes out with the write of the card's take.
+func TestAPauseStopsWriteOfTheDeliveryRecordsItsPublication(t *testing.T) {
 	t.Parallel()
 	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
 	h, flag, stops := pauseHarness(t, queuedClaim(), func(d *Deps) { d.DesignNews = answer.answer })
@@ -1460,27 +1399,25 @@ func TestAPauseStopsWriteOfTheDeliveryRecordsTheShimsRecordOfItsID(t *testing.T)
 	h.must(newsStart("outbox:41", 41))
 	h.wantPrompts(1)
 	task := h.pending().ID
+	event := h.tasks.eventOf(task)
 
 	flag.set(7)
 	h.m.mu.Lock()
 	h.m.owedWrite = &owedClaimWrite{stops: []PauseStop{{Pause: 7}}}
 	h.m.mu.Unlock()
-	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 
 	calls := stops.made()
 	if len(calls) != 1 || !calls[0].landed || calls[0].claim.Pending == nil {
 		t.Fatalf("the stop transaction was asked %+v, want one landed call carrying the delivery", stopsOf(calls))
 	}
-	want := ShimRecord{Generation: h.generation(), News: []byte(queuedNews), Known: true}
-	if got := calls[0].claim.Pending.ShimRecord; got.Generation != want.Generation || got.Known != want.Known ||
-		!bytes.Equal(got.News, want.News) {
-		t.Fatalf("the stop's delivery %s recorded %+v, want %+v", task, got, want)
+	if got := calls[0].claim.Pending; got.ID != task || event == "" || got.EventID != event || !bytes.Equal(got.Carried, []byte(queuedNews)) {
+		t.Fatalf("the stop's delivery is %+v, want %s keeping the event id %q of its message and the news it carried", got, task, event)
 	}
 	stored, ok := h.store.delivery(h.token)
-	if !ok || stored.ShimRecord.Generation != want.Generation || !stored.ShimRecord.Known ||
-		!bytes.Equal(stored.ShimRecord.News, want.News) {
-		t.Fatalf("the stored delivery after the stop = %+v (held %t), want it recording the shim's record of generation %d carrying the news",
-			stored, ok, want.Generation)
+	if !ok || stored.EventID != event || !bytes.Equal(stored.Carried, []byte(queuedNews)) {
+		t.Fatalf("the stored delivery after the stop = %+v (held %t), want it keeping the event id %q and the news its message carried",
+			stored, ok, event)
 	}
 }
 

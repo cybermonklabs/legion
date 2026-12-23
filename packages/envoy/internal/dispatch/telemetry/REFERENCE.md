@@ -3043,6 +3043,8 @@ Each issue's count of spec and plan versions (INFRA-979 R7), from `events.docume
 ### events.prompts
 
 Each prompt the daemon delivered to a worker of an issue, one row for each delivery that reached it (INFRA-979 R7, the daemon's prompts per issue and session). A send's facts are paired by its `send` id, in any order: a send that any refusal names (`prompt_refused`, or a `prompt_result` of outcome `refused`) or whose result is an error other than `timeout` or `closed` was not delivered; otherwise one with a `sent` result or a `prompt_confirmed` was; otherwise it reads unknown. A delivery was delivered when one of its sends was, to that send's session (the earliest such send's). A delivery that was not delivered, or reads unknown, has no row.
+For an Envoy task, one send names one copy for one session: repeated publish requests for that same copy use the same send ID.
+The daemon emits `prompt_confirmed` when the session takes the matching card, not when the listener stores the message.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -3054,7 +3056,7 @@ Each prompt the daemon delivered to a worker of an issue, one row for each deliv
 | `reason` | `String` | Why the daemon sent it: the reason of the delivery's first `prompt` (`<role> start`, `operator task`, a wake's reason, `wait due: <id>`, ...); empty where the store holds no `prompt` of it. |
 | `prompted_at` | `Nullable(DateTime64(3, 'UTC'))` | The daemon's first decision to send it (its first `prompt`); NULL where the store holds none. |
 | `delivered_at` | `DateTime64(3, 'UTC')` | When the daemon first learned a send of it reached the worker: a `sent` result or a `prompt_confirmed` of a delivered send. |
-| `outcome` | `String` | How it learned that: `sent` (a delivered send's result), else `confirmed` (only a worker's result named the send). |
+| `outcome` | `String` | How it learned that: `sent` (a delivered send's result), else `confirmed` (the worker confirmed the send). |
 | `sends` | `UInt64` | The delivery's sends, delivered or not: more than 1 where the daemon sent it again. |
 | `delivered_sends` | `UInt64` | Of those, the sends that read delivered. |
 

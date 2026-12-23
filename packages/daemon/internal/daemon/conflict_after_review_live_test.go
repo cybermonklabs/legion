@@ -1,8 +1,9 @@
 //go:build e2e
 
 // These proofs land an implementer's outstanding forward merge after the reviewer's approval,
-// in accepting and in retro. They drive the whole daemon through its HTTP routes, worker stream
-// and GitHub envelopes, using conflictLive's PostgreSQL, broker and external-service stand-ins.
+// in accepting and in retro. They drive the whole daemon through its HTTP routes, worker stream,
+// GitHub envelopes and the tasks it publishes over Envoy, which each role takes from its card on
+// the worker stream, using conflictLive's PostgreSQL, broker and external-service stand-ins.
 // Restoring a review request in mergeForwardLanded fails both proofs. No workflow transition is
 // called directly.
 package daemon
@@ -56,7 +57,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 	var reviewer *liveClaimant
 
 	signOff := func() {
-		r.arch.startTurn("")
+		r.arch.startTurn()
 		status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": r.arch.grant(), "issue": r.key}, false)
 		if status != http.StatusOK {
 			t.Fatalf("the architect's sign-off = %d %s, want 200", status, body)
@@ -70,7 +71,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 	r.step("step1-the-implementer-and-tester-finish-and-the-reviewer-starts", func() {
 		r.arch = r.claimant(claim.RoleArchitect, "ses_architect")
 		r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-		r.imp.startTurn("")
+		r.imp.startTurn()
 		if status, failure := r.imp.complete("implemented", afterReviewHead, "", r.imp.report("implement")); status != http.StatusOK {
 			t.Fatalf("implementer's completion = %d %+v, want 200", status, failure)
 		}

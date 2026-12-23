@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -136,6 +137,7 @@ go_library(
         "contract_20261221110851_experiment-owner-plan-selection.go",
         "contract_20261221143320_live-launches-complete.go",
         "contract_20261221154702_working-copy-command.go",
+        "contract_20261221155732_envoy-task-delivery.go",
         "contract_20261221195623_blocker-merge-ends-wait.go",
         "contract_20261222003224_retro-rating-optional.go",
         "contract_20261222014317_merge-report.go",
@@ -452,6 +454,7 @@ go_test(
         "status_write_lost_log_test.go",
         "stop_awaiting_test.go",
         "storable_text_test.go",
+        "task_publisher_test.go",
         "tree_runs_test.go",
         "turn_outcome_retired_test.go",
         "turn_outcome_test.go",
@@ -522,6 +525,7 @@ go_test(
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
+        "//packages/daemon/internal/notify",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
@@ -535,9 +539,7 @@ go_test(
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
-        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
-        "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testlog",
@@ -617,6 +619,16 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":api_test"],
+)
+
+# Job test-arm64: the control patch of production-check-look-id.sh that mutates this package,
+# applied to a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_production_check_look_id_route_ignores_look_id",
+    driver = "//scripts:e2e/production-check-look-id.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/production-check-look-id/route-ignores-look-id.patch",
 )
 
 # Standalone CLI fixtures need the registered entries in ID order. Derive the

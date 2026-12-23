@@ -24,6 +24,7 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 	restored := fixture(StateReady)
 	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
 	h := newHarnessOf(t, restored)
+	restored.PluginContract = h.deps.PluginContract
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
@@ -57,7 +58,8 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 		t.Fatalf("the stopped phase's task is still pending as %+v", p)
 	}
 
-	// The relaunched agent connects and says it is ready: nothing of the stopped phase is sent.
+	// The relaunched agent connects and says it is ready: nothing of the stopped phase is
+	// published.
 	h.conns.Register(testToken, h.conn)
 	h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
 	h.wantPrompts(0)
@@ -66,7 +68,7 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "carry the implementation on after the wait", ID: "outbox:9",
 		Phase: phase.Implementing, Generation: restored.Generation, Entry: 4})
 	if sent := h.wantPrompts(1)[0]; !strings.Contains(sent.Message, "carry the implementation on after the wait") {
-		t.Fatalf("prompt after the return = %+v, want the return's own task", sent)
+		t.Fatalf("published after the return = %+v, want the return's own task", sent)
 	}
 }
 
@@ -84,6 +86,7 @@ func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
 	restored := fixture(StateReady)
 	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
 	h := newHarnessOf(t, restored)
+	restored.PluginContract = h.deps.PluginContract
 	if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
@@ -118,18 +121,18 @@ func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
 	}
 }
 
-// The retirement of a stopped phase's task holds to the rules a busy answer, a late turn and a
-// relaunch's record keep (dispatch://INFRA-3276 R3 and R4), in each state those rules leave the
-// task in. A task whose prompt is still leaving waits for the send (ErrTaskSending) and goes once
-// it has settled. A task whose prompt Oh My Pi acknowledged and has not started a turn on goes
-// with that prompt's wait for its turn, so the return's own start is sent at once rather than held
-// behind the retired prompt, and the late turn of that prompt is no task's: Oh My Pi answers the
-// return's prompt busy, and the end of that turn sends the return's task again. A task a busy
-// answer held goes, and the turn that answer recorded runs on as no task's turn and sends nothing.
-// A task a death took back from its turn goes, and the record of that death, which the task would
-// have carried in front of itself, is sent alone, as at every drop of sendPending's; the return's
-// own start then reaches the worker with nothing in front of it.
-func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing.T) {
+// The retirement of a stopped phase's task holds to the rules a standing publication, a turn that
+// took the task and a relaunch's record keep, in each state those rules leave the task in. A task
+// whose publish is still leaving waits for the send (ErrTaskSending) and goes once it has settled.
+// A task published and not yet taken goes with the bound for its take, so the return's own start
+// is published at once rather than held behind the retired publication, and a card of the retired
+// task the agent takes later takes nothing: the return's task waits for its own card, and the end
+// of the turn that read the retired card publishes nothing again. A task a turn has taken goes,
+// and that turn runs on as no task's turn and its end publishes nothing. A task a death took back
+// from its turn goes, and the record of that death, which the task would have carried in front of
+// itself, is published alone, as at every drop of sendPending's; the return's own start then
+// reaches the worker with nothing in front of it.
+func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *testing.T) {
 	t.Parallel()
 	const run, stoppedEntry = 5, 3
 	stopped := RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "outbox:3",
@@ -153,19 +156,18 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 	t.Run("a task on its way waits for its send", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
-		gated := newGatedConn()
-		h.conns.Register(testToken, gated)
+		gate := h.tasks.holdPublishes()
 		if err := h.m.Handle(h.ctx, stopped); err != nil {
 			t.Fatal(err)
 		}
-		waitFor(t, "the send", gated.entered)
+		waitFor(t, "the publish", gate.entered)
 		if retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, run, stoppedEntry); retired || !errors.Is(err, ErrTaskSending) {
-			t.Fatalf("a retirement while the prompt is leaving = %t, %v; want ErrTaskSending", retired, err)
+			t.Fatalf("a retirement while the publish is leaving = %t, %v; want ErrTaskSending", retired, err)
 		}
 		if p := h.pending(); p.ID != stopped.ID {
-			t.Fatalf("pending while the prompt is leaving = %+v, want the stopped phase's task kept", p)
+			t.Fatalf("pending while the publish is leaving = %+v, want the stopped phase's task kept", p)
 		}
-		gated.release <- struct{}{}
+		gate.release <- struct{}{}
 		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 		retire(h)
@@ -173,17 +175,18 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 			t.Fatalf("the stopped phase's task is still pending as %+v", p)
 		}
 		if turnBound(h) {
-			t.Fatal("the wait for the retired prompt's turn is still armed")
+			t.Fatal("the bound for the retired task's take is still armed")
 		}
 	})
 
-	t.Run("an acknowledged prompt whose turn has not started", func(t *testing.T) {
+	t.Run("a published task no card has taken", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		h.must(stopped)
-		late := h.wantPrompts(1)[0].DeliveryID
+		h.wantPrompts(1)
+		retiredEvent := h.tasks.eventOf(stopped.ID)
 		if !turnBound(h) {
-			t.Fatal("the acknowledged prompt waits for its turn on nothing, want the bound armed")
+			t.Fatal("the published task waits for its take on nothing, want the bound armed")
 		}
 
 		retire(h)
@@ -191,54 +194,43 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 			t.Fatalf("the stopped phase's task is still pending as %+v", p)
 		}
 		if turnBound(h) {
-			t.Fatal("the wait for the retired prompt's turn is still armed, which holds every later send")
-		}
-		if outstanding := h.outstanding(); len(outstanding) != 0 {
-			t.Fatalf("prompts still waiting on a result after the retirement = %v, want none", outstanding)
+			t.Fatal("the bound for the retired task's take is still armed")
 		}
 
-		// Oh My Pi still holds the retired prompt, admitted, so it answers the next prompt busy.
-		h.conn.SetStreaming(true)
-		h.conn.FailPrompt(busyRefusal())
+		// The return's own start is published at once, behind nothing of the retired task.
 		h.must(returned)
-		h.wantPrompts(2)
-		h.wantState(StateWorking)
-		// The retired prompt's turn starts late, and it is not the return's.
+		if sent := h.wantPrompts(2)[1]; sent.Message != returned.Task || sent.DeliveryID != h.pending().ID {
+			t.Fatalf("published after the retirement = %+v, want the return's task under its pending id", sent)
+		}
+		// The agent takes the retired task's card in a turn: that card takes nothing.
 		h.must(StreamTurnStart{Claim: testToken})
+		h.must(StreamCardTaken{Claim: testToken, EventID: retiredEvent})
 		if p := h.pending(); p.Task != returned.Task || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("pending in the retired prompt's turn = %+v, want the return's task waiting unconfirmed", p)
+			t.Fatalf("pending after the retired task's card = %+v, want the return's task waiting untaken", p)
 		}
-		h.conn.FailPrompt(nil)
-		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
-		h.must(StreamPromptResult{Claim: testToken, DeliveryID: late, AgentInvoked: true})
-		if sent := h.wantPrompts(3)[2]; sent.Message != returned.Task || sent.DeliveryID != h.pending().ID {
-			t.Fatalf("sent after the retired prompt's turn = %+v, want the return's task under its pending id", sent)
-		}
+		h.must(StreamTurnEnd{Claim: testToken})
+		h.wantPrompts(2)
 		if p := h.pending(); p.Task != returned.Task || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("pending after the retired prompt's result = %+v, want the return's task waiting for its own turn", p)
+			t.Fatalf("pending after the retired card's turn = %+v, want the return's task waiting for its own card", p)
 		}
 	})
 
-	t.Run("a task a busy answer holds", func(t *testing.T) {
+	t.Run("a task a turn has taken", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
-		h.conn.SetStreaming(true)
-		h.conn.FailPrompt(busyRefusal())
 		h.must(stopped)
 		h.wantPrompts(1)
+		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		h.wantState(StateWorking)
 
 		retire(h)
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("the stopped phase's task is still pending as %+v", p)
 		}
-		// The claim keeps the turn the busy answer recorded; its start and its end send nothing.
+		// The claim keeps the turn that took the task; its end publishes nothing.
 		h.wantState(StateWorking)
-		h.must(StreamTurnStart{Claim: testToken})
-		h.conn.FailPrompt(nil)
-		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
 		h.wantPrompts(1)
 	})
@@ -248,12 +240,13 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		h.reach(StateReady)
 		h.must(stopped)
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		h.reportActivity("subagent")
 		h.observe(runtime.Gone)
 		if p := h.pending(); !p.Interrupted || p.Phase != phase.Implementing {
 			t.Fatalf("the relaunching claim holds %+v, want the stopped phase's task its death took back", p)
 		}
-		// The relaunched process says it is ready while no connection carries a prompt to it, so
+		// The relaunched process says it is ready while no connection carries a task to it, so
 		// the task its death took back is held, and the ready queues no delivery of the record.
 		h.wantState(StateLaunching)
 		h.connect()
@@ -278,16 +271,17 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheBusyLateAndRelaunchRules(t *testing
 		// The connection comes back: the agent reads the record's sentence alone.
 		h.connect()
 		if sent := h.wantPrompts(2)[1]; sent.DeliveryID != p.ID || sent.Message != RelaunchSentence(ended) {
-			t.Fatalf("the relaunched claim was sent %+v, want the record's sentence alone under %s", sent, p.ID)
+			t.Fatalf("the relaunched claim was published %+v, want the record's sentence alone under %s", sent, p.ID)
 		}
 		h.must(StreamTurnStart{Claim: testToken})
-		h.wantEndedTold(true, p.ID, "once the sentence's turn began")
+		h.take()
+		h.wantEndedTold(true, p.ID, "once the agent took the sentence's card")
 		h.must(StreamTurnEnd{Claim: testToken})
 
 		// The return's own start reaches the worker with nothing in front of it: the record is told.
 		h.must(returned)
 		if sent := h.wantPrompts(3)[2]; sent.Message != returned.Task {
-			t.Fatalf("prompt after the return = %+v, want the return's task alone", sent)
+			t.Fatalf("published after the return = %+v, want the return's task alone", sent)
 		}
 	})
 }

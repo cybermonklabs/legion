@@ -202,8 +202,7 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 			token := mustClaimToken(t, stepStartKey, stepStartLinter)
-			conn := fake.NewConn()
-			sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
 				// The workspace is provisioned after the outbox's read of the issue and before the
@@ -275,9 +274,9 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 			if after.Pending != nil {
 				pending = after.Pending.Task
 			}
-			sent := len(conn.Prompts())
+			sent := len(tasksOf(sup).to(token))
 			if execErr != nil || (spawned > 0) != tc.starts || (sent > 0) != tc.starts {
-				t.Fatalf("the linter's start, the task moved back %t: execute = %v; the runtime started %d processes, the claim stands %s holding %q, and %d prompts reached its agent; want no error and a process and its task %t",
+				t.Fatalf("the linter's start, the task moved back %t: execute = %v; the runtime started %d processes, the claim stands %s holding %q, and %d tasks were published to its role; want no error and a process and its task %t",
 					tc.moves, execErr, spawned, after.State, pending, sent, tc.starts)
 			}
 		})

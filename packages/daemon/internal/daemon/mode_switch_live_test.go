@@ -10,7 +10,8 @@
 //   - the second root's architect requests the person's approval of version 1 and registers the
 //     gate there, which hands the root to the person, and the root waits on them
 //     (awaiting_person); the person approves version 1, and the run keeps the resume task that
-//     stands for the notice, the first prompt the architect's transcript holds after the approval;
+//     stands for the notice, the first Envoy card the architect's transcript holds after the
+//     approval, since the daemon gives a task to its agent as a message to the claim's role;
 //   - the first root's architect releases its child once its gate is open, the daemon starts the
 //     child's first phase and its own architect, and the run keeps that architect's composed
 //     prompt, the file its launch names.
@@ -143,17 +144,17 @@ func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
 			w.fails("awaiting-person", "%s is in %s, not awaiting_person, 5m after its architect requested approval and registered its gate",
 				waiting.Key, w.d.state().Issues[waiting.Key].Phase)
 		}
-		before := len(w.session(tokens["waiting"]).read.user)
+		before := len(w.session(tokens["waiting"]).read.envoy)
 		w.person(http.MethodPost, "/api/v1/artifacts/"+waiting.Primary+"/versions/1/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-		w.note("%s waits on the person (awaiting_person); the person approved its spec at version 1, its architect's transcript holding %d prompts", waiting.Key, before)
-		var prompts []string
+		w.note("%s waits on the person (awaiting_person); the person approved its spec at version 1, its architect's transcript holding %d Envoy cards", waiting.Key, before)
+		var cards []string
 		if !testwait.Holds(5*time.Minute, 2*time.Second, func() bool {
-			prompts = w.session(tokens["waiting"]).read.user
-			return len(prompts) > before
+			cards = w.session(tokens["waiting"]).read.envoy
+			return len(cards) > before
 		}) {
-			w.fails("resume-task", "%s's architect was given no prompt within 5m of the approval (it holds %d)", waiting.Key, len(prompts))
+			w.fails("resume-task", "%s's architect took no Envoy card within 5m of the approval (its transcript holds %d)", waiting.Key, len(cards))
 		}
-		resume := prompts[before]
+		resume := cards[before]
 		writeProofFile(w.t, filepath.Join(w.evidence, "resume-task.txt"), resume)
 		report["resume_task"] = "resume-task.txt"
 		w.note("the resume task %s's architect receives (resume-task.txt):\n%s", waiting.Key, indentOutput(resume))

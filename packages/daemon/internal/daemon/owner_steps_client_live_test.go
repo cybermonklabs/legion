@@ -579,11 +579,11 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 			}
 		}
 		tester = l.worker(claim.RoleTester)
-		prompt := tester.take()
+		task := tester.take()
 		for _, want := range []string{report, fmt.Sprintf("implement version %d", record.Version),
 			string(claim.RoleImplementer), implementer.session, "Handoff commit: " + head} {
-			if !strings.Contains(prompt.Message, want) {
-				t.Fatalf("the task %s's tester was given is\n%s\nwant it to carry %q", issue, prompt.Message, want)
+			if !strings.Contains(task.Message, want) {
+				t.Fatalf("the task %s's tester was given is\n%s\nwant it to carry %q", issue, task.Message, want)
 			}
 		}
 		l.note("the %s tool's one handoff_complete carrying its report %s: the daemon wrote %s's implement record %s version %d under the implementer's session %s with that report byte for byte, `dispatch handoff-read` prints it to the person, and the tester's task carries it with its author, version and head %s",
@@ -677,8 +677,7 @@ const contractScript = "scripts/daemon-contract.sh"
 
 // olderClient builds the plugin of the release before: the commit releaseBefore names, taken with
 // `git archive` into a directory of the run's own and given node_modules of its own with
-// `bun install --frozen-lockfile --ignore-scripts`, as busy-relaunch-delivery.sh builds its base
-// tree.
+// `bun install --frozen-lockfile --ignore-scripts`.
 func (l *ownerStepsClientLive) olderClient() {
 	t := l.t
 	t.Helper()

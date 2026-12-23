@@ -37,8 +37,7 @@ func controllerLaunched(t *testing.T, rt *fake.Runtime, token claim.Token) runti
 }
 
 // registeredLaunch connects launch's shim to the daemon and registers its agent as session, as the
-// controller's pod does, and returns the shim the daemon prompts it on and the registration the
-// agent is answered with.
+// controller's pod does, and returns the shim and the registration the agent is answered with.
 func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.SpawnSpec, session string) (*shim, api.ControllerRegisterResponse) {
 	t.Helper()
 	sh := dialShimUntilAcked(t, record.address, launch.BootToken)
@@ -64,12 +63,13 @@ func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.Spa
 // the launch's boot token — the credential the daemon minted for that launch, never one fetched
 // over the operator's bearer — and is answered as the operator's controller is, then recorded as
 // the project's controller (the state's controllerLocator, its grants). Once it says it is ready
-// the daemon hands it the start message, so every launch runs the skill's start procedure. The
+// the daemon publishes it the start message, so every launch runs the skill's start procedure. The
 // operator's secret route refuses meanwhile: one controller runs per project.
 func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
+	tasks := taskListenerFor(t, &cfg)
 	rt := fake.NewRuntime()
 	var record built
 	d := startDaemon(t, cfg, fakeRuntime(rt, &record))
@@ -122,21 +122,22 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 		t.Fatalf("the controller's grant = %d; body %s", status, body)
 	}
 
+	queue := tasks.takeTasks(token, "ses_controller")
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: "ses_controller", Secret: registration.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("ready = %d; body %s", status, body)
 	}
-	prompt := sh.prompt()
-	if prompt.Message != ControllerStartMessage {
-		t.Fatalf("the controller was prompted %q, want the start message %q", prompt.Message, ControllerStartMessage)
+	task := sh.task(queue)
+	if task.Message != ControllerStartMessage {
+		t.Fatalf("the controller was published %q, want the start message %q", task.Message, ControllerStartMessage)
 	}
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+	sh.send(envoyCard(task.EventID))
 	sh.send(shimwire.AgentStart{})
+	sh.send(workedAnswer())
+	// The run's end, the last of the turn that took the start message: the delivery's life ends
+	// on it.
 	sh.send(shimwire.AgentEnd{})
-	// What Oh My Pi writes behind the agent_end of the turn its prompt ran, and the only frame
-	// that names that prompt: the delivery's life ends on it.
-	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 	testwait.Eventually(t, "the start turn to end", func() bool {
 		c := d.claim(token)
 		return c.State == string(supervise.StateIdle) && c.Pending == nil

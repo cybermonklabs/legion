@@ -1,19 +1,16 @@
 package daemon
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A start's task names a decision a person made while nobody in the root's tree could hear it, and
-// the root's architect takes it: its turn on that task starts, so the architect has been told. The
+// the root's architect takes it: it takes the task's card, so the architect has been told. The
 // write recording that confirmation is the one that tells the decision (store.tellKeptDecisions),
 // and it can fail while the turn goes on. The daemon then cannot record that it told, so the
 // decision must be named again rather than lost: the tree's rule is that a person's decision is
@@ -22,85 +19,66 @@ import (
 // never zero times, so a failed write cannot lose it.
 //
 // Here the server refuses the write (a trigger's SQLSTATE P0001), which the claim's machine sorts
-// as refused under fault.ClaimWrite: it reads the claim's row and builds itself again
-// over it, so the task stands unconfirmed and still holds the decision, and the claim's writes then
-// wait one probe interval. The prompt's result in that window retires the task in memory and owes
-// the retirement, and the claim's first decision after the window makes it (supervise's repair). A
-// retirement tells nothing and leaves what the task held KEPT (store.RetireDelivery), so the root's
-// next start names the decision again. Until that decision the task that holds the decision still
-// stands, unconfirmed, and a restart sends it again, so the decision is never lost in between
-// either. The machines' clock stands still, so the whole turn falls inside the window, and each row
-// moves it past the window's end before that decision.
-//
-// The rows differ in when the root's next generation comes. After the window, its first start names
-// the decision. Inside the window, the unconfirmed task still holds the decision, so a start
-// composed then names nothing (record's keptCounts); the generation's first start composed once the
-// repair retired that task, the first start nothing claims the decision for any more, names it. The
-// start composed inside the window is not run before the window ends: the claim's writes wait until
-// then, so its run would answer that wait rather than act.
+// as refused under fault.ClaimWrite: it reads the claim's row and builds itself again over it, so
+// the task stands unconfirmed with its publication standing and still holds the decision, and the
+// claim's writes then wait one probe interval. The card was read once, so no take of that
+// publication comes again: the bound for the take runs out, charged, and the task is published
+// again under its key, which the listener answers as a repeat of the message the agent holds; the
+// bound runs out once more, and the task goes under a key of its own built from the repeat's event
+// id, saying it is the same task again (supervise's noTake, Delivery.Again). That message, under
+// the same delivery id, is what tells the decision again, and its take's write tells it. While the
+// task holds the decision, a start of the root composed meanwhile names nothing (record's
+// keptCounts): the root's next start is not the path. The machines' clock stands still, so the
+// whole turn falls inside the window, and the test moves it past the window's end before the
+// claim's first decision after it.
 func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 	t.Parallel()
-	t.Run("readmitted after the window", func(t *testing.T) {
-		t.Parallel()
-		turn := toldInATurnWhoseConfirmationIsRefused(t)
-		r := turn.rig
-		turn.repairAfterTheWindow(t)
+	turn := toldInATurnWhoseConfirmationIsRefused(t)
+	r, machine := turn.rig, turn.machine
+	turn.repairAfterTheWindow(t)
 
-		// The root's next generation: its start task names what the root still keeps.
-		r.readmit()
-		var task string
-		err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			task, _, err = r.engine.ParkedDecisionTask(r.ctx, tx, r.root)
-			return err
-		})
-		if err != nil {
-			t.Fatalf("compose the next start's task: %v", err)
-		}
-		if !strings.Contains(task, turn.ref) {
-			t.Fatalf("the root's next start task %q does not name %s; the turn's confirmation write was refused, so nothing recorded "+
-				"that the architect was told, and the decision must be told again rather than lost (kept now: %s)",
-				task, turn.ref, keptRefs(keptDecisions(t, r.pool, r.records, heldTaskRoot)))
-		}
-	})
+	r.wantHeldBy(turn.ref, turn.sent)
+	if got := machine.Claim(); got.Pending == nil || got.Pending.ID != turn.sent || !got.Pending.ConfirmedAt.IsZero() ||
+		(got.State != supervise.StateReady && got.State != supervise.StateIdle) {
+		t.Fatalf("the architect after the window is %s holding %+v, want it out of a turn holding %s unconfirmed: the refused write took no take",
+			got.State, got.Pending, turn.sent)
+	}
 
-	t.Run("readmitted inside the window", func(t *testing.T) {
-		t.Parallel()
-		turn := toldInATurnWhoseConfirmationIsRefused(t)
-		r := turn.rig
+	// The bound for the take runs out: the task is published again under its key, a repeat.
+	if fired := turn.clock.fireKind(supervise.TimerTurn); fired != 1 {
+		t.Fatalf("firing the bound for the take ran %d timers, want 1", fired)
+	}
+	machine.Wait()
+	tasks := tasksOf(r.sup).to(r.token)
+	if len(tasks) != 2 || tasks[1].DeliveryID != turn.sent || tasks[1].DedupeKey != turn.sent || tasks[1].EventID != "" {
+		t.Fatalf("the architect was published %#v, want the task published again under its key %s, answered as a repeat", tasks, turn.sent)
+	}
+	r.wantHeldBy(turn.ref, turn.sent)
 
-		// The root's next generation comes at once, inside the window. The task the refused
-		// confirmation left unconfirmed still holds the decision, so the generation's first start
-		// names nothing.
-		r.readmit()
-		first := r.enqueueStart()
-		kept := keptDecisions(t, r.pool, r.records, heldTaskRoot)
-		if len(kept) != 1 || kept[0].Ref != turn.ref || kept[0].HeldBy.Delivery != turn.sent {
-			t.Fatalf("the root keeps %+v inside the window, want %s held by the unconfirmed task %s", kept, turn.ref, turn.sent)
-		}
-		if starts := startRequestsOf(t, r.pool, heldTaskRoot); len(starts) != 1 || strings.Contains(starts[0].Task, turn.ref) {
-			t.Fatalf("the starts queued inside the window = %+v, want one that does not name %s, which the unconfirmed task holds", starts, turn.ref)
-		}
+	// It runs out again after the repeat: the task goes under a key of its own, a message the
+	// agent is shown again, naming the decision under the same delivery id.
+	if fired := turn.clock.fireKind(supervise.TimerTurn); fired != 1 {
+		t.Fatalf("firing the bound for the take after the repeat ran %d timers, want 1", fired)
+	}
+	machine.Wait()
+	tasks = tasksOf(r.sup).to(r.token)
+	if len(tasks) != 3 {
+		t.Fatalf("the architect was published %#v, want a third publish once the bound after the repeat ran out", tasks)
+	}
+	again := tasks[2]
+	if again.DeliveryID != turn.sent || !strings.HasPrefix(again.DedupeKey, turn.sent+".") || again.EventID == "" ||
+		!strings.Contains(again.Message, turn.ref) {
+		t.Fatalf("the third publish is %#v, want delivery %s under a key of its own, stored, naming %s", again, turn.sent, turn.ref)
+	}
+	if p := machine.Claim().Pending; p == nil || p.ID != turn.sent || !p.Again || p.PublishKey != again.DedupeKey {
+		t.Fatalf("the architect holds %+v, want %s sent again under %s", p, turn.sent, again.DedupeKey)
+	}
 
-		// The repair retires the unconfirmed task, so nothing claims the decision any more, and the
-		// generation's next start names it.
-		turn.repairAfterTheWindow(t)
-		second := r.enqueueStart()
-		starts := startRequestsOf(t, r.pool, heldTaskRoot)
-		if len(starts) != 2 || !strings.Contains(starts[1].Task, turn.ref) {
-			t.Fatalf("the starts of generation %d = %+v, want the second, composed once the repair retired the unconfirmed task, naming %s "+
-				"(kept now: %s)", r.root.Generation, starts, turn.ref, keptRefs(keptDecisions(t, r.pool, r.records, heldTaskRoot)))
-		}
-
-		// Both starts run in the order they were queued. The first names nothing and prompts
-		// nothing, and the second tells the architect the decision again.
-		r.runRow(first)
-		r.runRow(second)
-		prompts := r.conn.Prompts()
-		if len(prompts) != 2 || !strings.Contains(prompts[1].Message, turn.ref) {
-			t.Fatalf("the architect was prompted %#v, want a second prompt, the generation's second start, naming %s", prompts, turn.ref)
-		}
-	})
+	// The agent takes that card, and its confirmation's write tells the decision.
+	r.turnOn(machine, turn.sent)
+	if kept := keptDecisions(t, r.pool, r.records, heldTaskRoot); len(kept) != 0 {
+		t.Fatalf("%s keeps %s after the take of the task sent again, want %s told by its confirmation's write", heldTaskRoot, keptRefs(kept), turn.ref)
+	}
 }
 
 // refusedConfirmationTurn is the root architect's turn on a start task naming ref, whose
@@ -114,19 +92,25 @@ type refusedConfirmationTurn struct {
 	sent    string
 }
 
-// toldInATurnWhoseConfirmationIsRefused sends a start task naming one kept decision to the root's
-// architect, and runs its turn while the database refuses the telling of that decision. The clock
-// stands still, so it ends inside the window the refusal opened.
+// toldInATurnWhoseConfirmationIsRefused publishes a start task naming one kept decision to the
+// root's architect, and runs its take and turn while the database refuses the telling of that
+// decision. The clock stands still, so it ends inside the window the refusal opened, and its timers
+// run only when the test fires them. Each bound that runs out with no take is charged a missed
+// turn (supervise's noTake), and the test lets two run out: the budget holds three, so neither
+// charge relaunches the architect.
 func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn {
 	t.Helper()
 	clock := &heldClock{at: time.Now()}
-	r := newHeldTaskRig(t, func(r *heldTaskRig) { r.sup.deps.Clock = clock })
+	r := newHeldTaskRig(t, func(r *heldTaskRig) {
+		r.sup.deps.Clock = clock
+		r.sup.deps.Limits.PromptFailures = 3
+	})
 	ref := "dispatch://" + heldTaskRoot + "/ask/ask-told"
 	keepDecision(t, r.pool, r.records, heldTaskRoot, ref, time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC))
 	r.runRow(r.enqueueStart())
-	prompts := r.conn.Prompts()
-	if len(prompts) != 1 || !strings.Contains(prompts[0].Message, ref) {
-		t.Fatalf("the architect was prompted %#v, want the start's task naming %s", prompts, ref)
+	tasks := tasksOf(r.sup).to(r.token)
+	if len(tasks) != 1 || !strings.Contains(tasks[0].Message, ref) {
+		t.Fatalf("the architect was published %#v, want the start's task naming %s", tasks, ref)
 	}
 
 	// The confirmation's write is refused for as long as the turn lasts: the database refuses the
@@ -141,14 +125,10 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 		}
 	}
 	machine, _ := r.sup.Machine(r.token)
-	// The turn the prompt ran starts and ends, and Oh My Pi reports the prompt's result, which is
-	// what retires the delivery (supervise's promptResulted).
+	// The agent takes the task's card, which is what confirms the delivery (supervise's takeTask),
+	// works it, and ends the turn.
 	sent := machine.Claim().Pending.ID
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: r.token},
-		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: sent, AgentInvoked: true},
-	} {
+	for _, ev := range tookAndWorked(r.token, machine.Claim().Generation, tasks[0].EventID) {
 		_ = machine.Handle(r.ctx, ev)
 		testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 	}
@@ -164,8 +144,7 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 }
 
 // repairAfterTheWindow moves the clock past the window and makes the claim's first decision after
-// it, which makes the retirement the prompt's result owed: the sweep's observation of the
-// architect's process.
+// it: the sweep's observation of the architect's process.
 func (turn refusedConfirmationTurn) repairAfterTheWindow(t *testing.T) {
 	t.Helper()
 	r := turn.rig

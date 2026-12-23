@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -1315,12 +1316,12 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 }
 
 // The daemon wires stepStands into every claim's machine, and one path a delivery takes rewrites
-// the delivery: a prompt acknowledged and then refused takes the task back, unconfirmed and
-// unread, under the id it keeps (supervise.promptFailed). That is exactly the state a late foreign
-// turn leaves behind, which is the state this drop exists for, so the workflow's own task must
-// still be dropped after the rewrite once its issue has left the phase the task was queued for. A
-// predicate that reads anything the retry rewrites answers this wrong in production and green in a
-// test that skips it.
+// the delivery: the death of the process running the turn that took the task takes it back,
+// unconfirmed, under the id it keeps and a key of its own (supervise's interrupted,
+// Delivery.PublishKey). That is a task its agent may or may not have read, which is the state this
+// drop exists for, so the workflow's own task must still be dropped after the rewrite once its
+// issue has left the phase the task was queued for. A predicate that reads anything the retry
+// rewrites answers this wrong in production and green in a test that skips it.
 func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1340,8 +1341,7 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the implementer claim: %v", err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	runner := &outbox{
 		pool: pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		log: quietLogger(),
@@ -1370,41 +1370,62 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	testwait.Eventually(t, "the phase's task to be acknowledged", func() bool {
+	testwait.Eventually(t, "the phase's task to be published", func() bool {
 		p := machine.Claim().Pending
 		return p != nil && !p.DeliveredAt.IsZero()
 	})
-	queued := machine.Claim().Pending.ID
+	first := machine.Claim().Pending
+	queued := first.ID
 
-	// A turn the task did not start, and the agent then refusing the prompt it had acknowledged:
-	// the delivery is taken back, and the foreign turn ends.
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("start the foreign turn: %v", err)
+	// The agent takes the task and its turn starts, and the process running that turn dies: the
+	// delivery is taken back from the turn it could not finish.
+	for _, ev := range []supervise.Event{
+		supervise.StreamCardTaken{Claim: token, EventID: tasksOf(sup).eventOf(queued)},
+		supervise.StreamTurnStart{Claim: token},
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("take the phase's task: handle %T: %v", ev, err)
+		}
 	}
-	if err := machine.Handle(ctx, supervise.StreamLateRefusal{Claim: token, DeliveryID: queued,
-		Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."}); err != nil {
-		t.Fatalf("refuse the acknowledged prompt: %v", err)
+	if err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
+		t.Fatalf("end the implementer's process in the task's turn: %v", err)
 	}
-	if taken := machine.Claim().Pending; taken == nil || taken.ID != queued || !taken.ConfirmedAt.IsZero() || !taken.DeliveredAt.IsZero() {
-		t.Fatalf("pending delivery after the refusal = %+v, want %s taken back, unconfirmed and unread", taken, queued)
+	machine.Wait()
+	if taken := machine.Claim().Pending; taken == nil || taken.ID != queued || !taken.ConfirmedAt.IsZero() ||
+		taken.PublishKey != queued+"."+first.EventID || first.EventID == "" {
+		t.Fatalf("pending delivery after the death = %+v, want %s taken back, unconfirmed and keyed after %s", taken, queued, first.EventID)
 	}
 
 	// The phase ends while the retry waits: the work the task asks for is done.
 	putOutboxIssue(t, pool, records, record.Issue{
 		Key: issue.Key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: issue.Project, Tree: issue.Tree, Title: issue.Title, Phase: phase.Testing, Generation: 1, Status: "testing",
 	})
-	prompts := len(conn.Prompts())
+	published := len(tasksOf(sup).to(token))
 
-	endTurn(ctx, t, machine, token)
-
-	if got := machine.Claim().Pending; got != nil {
-		t.Fatalf("the finished phase's task is still pending as %+v, want it dropped", got)
+	// The relaunch's agent comes up on a connection of its own, and its ready sends what the
+	// claim holds.
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	relaunched := machine.Claim().Generation
+	for _, ev := range []supervise.Event{
+		supervise.StreamHello{Claim: token, Generation: relaunched},
+		supervise.RequestRegister{Claim: token, Generation: relaunched, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl"},
+		supervise.RequestReady{Claim: token, Generation: relaunched, Session: "ses-impl"},
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("bring the relaunch up: handle %T: %v", ev, err)
+		}
 	}
-	// A send runs on its own goroutine, so counting the prompts as Handle returns can only ever
-	// see none. The machine's own wait is what says every goroutine this event started is done.
+
+	// The dead process's record still has to be told, but the obsolete phase task must not
+	// carry it. Wait for the send before checking which delivery reached the role.
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if got := len(conn.Prompts()) - prompts; got != 0 {
-		t.Fatalf("the finished worker was handed its own finished task %d more times, want none", got)
+	got := machine.Claim().Pending
+	if got == nil || !got.Relaunch() || got.ID == queued {
+		t.Fatalf("pending after retry = %+v, want only the daemon's relaunch sentence, not the finished phase's task %s", got, queued)
+	}
+	if sent := tasksOf(sup).to(token)[published:]; len(sent) != 1 || sent[0].DeliveryID != got.ID || sent[0].EventID == "" {
+		t.Fatalf("published after retry = %+v, want the relaunch sentence %s alone", sent, got.ID)
 	}
 }
 

@@ -28,12 +28,12 @@ before them the script refuses a host with no `bun` or no `node_modules`, and ex
 | `driver` | a test binary of `TestPlanRolesLive` (`internal/daemon/plan_roles_live_test.go`, `-tags e2e`) |
 | `proof` | the steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>`, or `FAIL <name>` |
 
-Nothing of a role's path is stood in for.
+The driver uses a listener stand-in and simulated worker panes.
 The driver starts Dispatch as `handoff-records.sh`'s driver does (`startHandoffDispatch`), so the role block of each version is read by Dispatch's own parser, creates a project of the run's own (`OS<6 hex>`), maps `acme/widgets` to it, and creates three issues, each with a spec, in progress with the `legion` label.
 It seeds each issue in the daemon's store at `admitted` with no design gate and no pull request, and boots the whole daemon through `run`, the function `legion start` calls, with `dispatch_url` at that server and `models: [prober-model]`, so `register_plan` reads each version and its blocks with the daemon's own client and judges a role's model against that list.
 The issues walk as the package's whole-daemon test of a role a plan defines walks them (`walkImplementerProber`, `internal/daemon/plan_roles_test.go`):
 the owner gives its plan before a person approves the spec and the architect registers the gate;
-each role over the daemon's worker stream and its own routes, each answer a `message_end` frame naming the model its launch's spec named;
+the daemon publishes each task to the role's Envoy session, and the simulated pane sends the matching card take and its model answer over the worker stream;
 a person's review and GitHub's merge as envelopes on the broker.
 The owner writes with the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.ts artifact`) in its own session, and the reader is the same CLI run as a person's own shell runs it, with the personal token Dispatch minted for the person who set the project up, as [`step-records.sh`](./step-records.md#step-recordssh)'s reader runs.
 

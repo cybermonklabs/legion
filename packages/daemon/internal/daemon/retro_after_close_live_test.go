@@ -17,7 +17,7 @@
 // whole-daemon harness (startDaemonLogging). Facts enter only by the transports production has: the
 // Dispatch envelopes of the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP routes, its worker
 // stream, GitHub's pull-request events, and the runtime's own report of a process. A step reads
-// GET /legion/v1/state, the operator's claim listing, the prompts each claim's process was given,
+// GET /legion/v1/state, the operator's claim listing, the tasks each claim's process took,
 // what the daemon wrote to the Dispatch stand-in (the step rows and the plan ratings
 // liveDispatch keeps, and every status it set), the launches the fake runtime was asked for, and
 // the daemon's own PostgreSQL.
@@ -25,28 +25,30 @@
 // What the proof stands in for lies outside the change. Dispatch is liveDispatch, the board the
 // package's whole-daemon live proofs share (dispatch_board_test.go), fronted by linkedDispatch for
 // the blocked_by links the driver gave an issue; GitHub is stepRecordsGitHub, which holds the pull
-// request of each branch the driver opens and merges; Envoy's listener for the daemon's notices is
-// the package's noticeListener; and no agent runs: each claim is launched by the package's fake
-// runtime, and the driver plays each claim over the daemon's own worker stream and HTTP routes, as
-// a pane's shim and its agent do (retroAgent). The one real Envoy is the listener of
+// request of each branch the driver opens and merges; Envoy's listener for the daemon's notices and
+// tasks is the package's noticeListener, which hands each task the daemon publishes to a claim's
+// role to the process the driver plays for that claim; and no agent runs: each claim is launched by
+// the package's fake runtime, and the driver plays each claim over the daemon's own worker stream
+// and HTTP routes, as a pane's shim and its agent do, taking each task by writing its card on the
+// worker stream (retroAgent). The one real Envoy is the listener of
 // packages/envoy/cmd/listener, built with testbuild.EnvoyBinary and run on the proof's
 // nats-server beside the stand-ins (startIdleRigListener): it owns the notification stream, and
 // it is the one component that sees a message published to a role topic no live session holds and
 // reports the wake the daemon acts on, so the root's retro agent sends its finding through it.
 //
 // The driver names no production symbol of this change: it reads what the daemon records of a retro
-// through the Dispatch stand-in's step rows, the daemon's HTTP routes, the prompts the agents were
-// given and the claims the runtime launched, and three tables through SQL: run_retros, for an
+// through the Dispatch stand-in's step rows, the daemon's HTTP routes, the tasks the agents took
+// and the claims the runtime launched, and three tables through SQL: run_retros, for an
 // issue's retros after a close (retrosAfterClose, which reads none where the table does not exist,
 // as on main), tree_lifecycles, for a lifecycle's epoch (lifecycleEpoch) and whether its cleanup is
 // reserved (treeCleanup), and outbox, for the linger_close row a park queues, which it brings due
 // with the issue's linger_until (endLinger), for the linger_close rows that name the end of a
 // tree's last retro after a close (retrosEndedRows), which it brings due with that end and the
 // tree's run_retros ends moved an hour back (passHourAfterRetros), and for a retro phase's start
-// row still queued (queuedRetroStarts). So the same file builds and runs on main beside this
-// branch's linger_end_test.go (endLinger) and its change of the Dispatch stand-in
-// (dispatch_board_test.go), which the script's negative control lays over main with it
-// (scripts/e2e/docs/retro-after-close.md).
+// row still queued (queuedRetroStarts). It takes each task from the package's Envoy stand-in
+// (noticeListener.takeTasks), so it builds and runs beside a daemon that publishes its tasks over
+// Envoy, with that stand-in, linger_end_test.go (endLinger) and the Dispatch stand-in
+// (dispatch_board_test.go) (scripts/e2e/docs/retro-after-close.md).
 //
 // Each step runs on its own and prints `== <step>`, then `ok <step>` or `FAIL <step> at
 // <assertion>`; a step that fails does not stop the next, and the test fails at the end if any
@@ -834,9 +836,9 @@ func (r *retroLive) wokenArchitect(root string, token claim.Token, file, boot, f
 	envoy := r.joinEnvoy(resumed)
 	r.until("the kept finding delivered to the resumed architect's session", retroWait, func() bool { return envoy.got(finding) == 1 })
 	wake := resumed.next()
-	if prompts := resumed.promptsFrom(0); len(prompts) != 1 || !strings.Contains(wake.Message, retroArchitectWakeOpening) {
+	if tasks := resumed.tasksFrom(0); len(tasks) != 1 || !strings.Contains(wake.Message, retroArchitectWakeOpening) {
 		r.fail("the resumed architect %s got %d tasks (first %q), want one retro wake task holding %q",
-			token, len(prompts), wake.Message, retroArchitectWakeOpening)
+			token, len(tasks), wake.Message, retroArchitectWakeOpening)
 	}
 	r.note("read back: the daemon resumed %s from its kept session file %s on the listener's wake; the session took the role, was delivered the finding once and received the daemon's retro wake task once", token, file)
 	return resumed
@@ -1097,9 +1099,9 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 
 // ---- the processes the driver plays --------------------------------------------------------------
 
-// retroAgent plays a registered claim over its shim connection and keeps the prompts it receives.
-// An architect works a prompt on its own when the driver has no turn running. For other roles,
-// the driver ends the turns.
+// retroAgent plays a registered claim over its shim connection and keeps the tasks it takes from
+// the cards Envoy hands its session. An architect works a task on its own when the driver has no
+// turn running. For other roles, the driver ends the turns.
 type retroAgent struct {
 	r       *retroLive
 	token   claim.Token
@@ -1112,12 +1114,13 @@ type retroAgent struct {
 	secret  string
 	sh      *shim
 	n       int
-	// writing serialises frames from the reader, the architect's turns and the driver.
+	// writing serialises frames from the reader, the takes, the architect's turns and the driver.
 	writing sync.Mutex
 	mu      sync.Mutex
-	prompts []shimwire.Prompt
-	open    []string
-	// openSince is the time before the first pending prompt's agent_start was written.
+	tasks   []rigTask
+	// open is the event id of each task the turn the driver ends took, and openSince the time
+	// before that turn's first card was written.
+	open       []string
 	openSince  time.Time
 	inTurn     bool
 	aloneTurns aloneTurnQueue
@@ -1181,6 +1184,7 @@ func (r *retroLive) bring(issue, tree string, role claim.Role, session string, s
 	}
 	a.secret = registered.Secret
 	a.sh.serve(a.serve)
+	a.listen()
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: a.secret, Generation: spec.Generation,
 	}, false); status != http.StatusNoContent {
@@ -1192,10 +1196,7 @@ func (r *retroLive) bring(issue, tree string, role claim.Role, session string, s
 	return a
 }
 
-// serve reads the shim connection and answers protocol negotiations and state probes. It
-// acknowledges prompts and starts the turns the driver ends. It runs each prompt an idle
-// architect takes (turnAlone) on a goroutine of its own, so the reader can still answer
-// while an activity report waits on the daemon.
+// serve reads the shim connection and answers protocol negotiations and state probes.
 func (a *retroAgent) serve() {
 	reader := a.sh.lines
 	for {
@@ -1220,53 +1221,88 @@ func (a *retroAgent) serve() {
 			if !a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data}) {
 				return
 			}
-		case shimwire.Prompt:
-			if !a.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true}) {
-				return
-			}
-			a.mu.Lock()
-			a.prompts = append(a.prompts, f)
-			if a.role == claim.RoleArchitect && !a.inTurn {
-				a.aloneTurns.queue(a.sh, &a.mu, func(beforeEnd func()) {
-					a.turnAlone(f, beforeEnd)
-				})
-				a.mu.Unlock()
-				continue
-			}
-			if len(a.open) == 0 {
-				a.openSince = time.Now()
-			}
-			a.open = append(a.open, f.ID)
-			a.mu.Unlock()
-			a.answer()
-			if !a.send(shimwire.AgentStart{DeliveryID: f.DeliveryID}) {
-				return
-			}
 		}
 	}
 }
 
-// turnAlone plays one architect turn. Its report waits until the daemon records the start. The
-// state probe stops reading the turn streaming before its agent_end is written, so a probe the
-// daemon sends once it has read that end does not find a turn it never sees end.
-func (a *retroAgent) turnAlone(prompt shimwire.Prompt, beforeEnd func()) {
-	if a.connectionEnded() {
+// listen makes the agent's session the holder of its claim's role for the tasks the daemon
+// publishes there (noticeListener.takeTasks), as its plugin claims the role at its start, and
+// takes each task Envoy stores for it as it arrives (arrived), until a later process of the claim
+// takes the role or the test ends the connection. bring calls it before the agent says ready,
+// since the ready is what lets the daemon publish the claim's task.
+func (a *retroAgent) listen() {
+	queue := a.r.notices.takeTasks(a.token, a.session)
+	a.sh.serving.Add(1)
+	go func() {
+		defer a.sh.serving.Done()
+		for {
+			select {
+			case task, held := <-queue:
+				if !held {
+					return
+				}
+				a.arrived(task)
+			case <-a.sh.stopping:
+				return
+			}
+		}
+	}()
+}
+
+// arrived is the agent taking task's card (envoyCard) and keeping the task for the step to read
+// (next). An idle architect works it in a turn of its own (turnAlone) on a goroutine of its own, so
+// the reader can still answer while an activity report waits on the daemon. Any other agent in no
+// turn begins one with the card, its run's start and the model's answer, a turn the driver ends
+// (endTurn); an agent in a turn reads the card at that turn's next step, where the model answers
+// it, and the end of that turn settles it.
+func (a *retroAgent) arrived(task rigTask) {
+	a.mu.Lock()
+	a.tasks = append(a.tasks, task)
+	if a.role == claim.RoleArchitect && !a.inTurn {
+		a.aloneTurns.queue(a.sh, &a.mu, func(beforeEnd func()) {
+			a.turnAlone(task, beforeEnd)
+		})
+		a.mu.Unlock()
+		return
+	}
+	joins := a.inTurn || len(a.open) > 0
+	if !a.inTurn {
+		if len(a.open) == 0 {
+			a.openSince = time.Now()
+		}
+		a.open = append(a.open, task.EventID)
+	}
+	a.mu.Unlock()
+	if !a.send(envoyCard(task.EventID)) {
+		return
+	}
+	if !joins && !a.send(shimwire.AgentStart{}) {
 		return
 	}
 	a.answer()
-	since := time.Now()
-	if !a.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID}) || !a.awaitTurnStart(since) {
+}
+
+// turnAlone plays one architect turn on task: its card, which opens the turn, the run's start, the
+// model's answer, the turn-end report once the daemon records the start, and the run's end. The
+// state probe stops reading the turn streaming before its agent_end is written, so a probe the
+// daemon sends once it has read that end does not find a turn it never sees end.
+func (a *retroAgent) turnAlone(task rigTask, beforeEnd func()) {
+	if a.connectionEnded() {
 		return
 	}
+	since := time.Now()
+	if !a.send(envoyCard(task.EventID)) || !a.send(shimwire.AgentStart{}) || !a.awaitTurnStart(since) {
+		return
+	}
+	a.answer()
 	a.reportActivity()
 	beforeEnd()
 	a.send(shimwire.AgentEnd{})
-	a.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
 // awaitTurnStart waits for the store to hold a start of the claim's turn at or after since, or
 // returns false if the test ends the connection. It reads the store, whose read returns its error,
-// since an architect's prompt turn (turnAlone) waits here on a goroutine that is not the test's.
+// since an architect's turn on a task (turnAlone) waits here on a goroutine that is not the test's.
 func (a *retroAgent) awaitTurnStart(since time.Time) bool {
 	if !testwait.Holds(retroWait, retroPoll, func() bool {
 		if a.connectionEnded() {
@@ -1320,7 +1356,8 @@ func (a *retroAgent) answer() {
 	a.send(shimwire.Raw{Type: "message_end", JSON: frame})
 }
 
-// endTurn reports the end of the running prompt turn and sends its end and prompt results.
+// endTurn reports the end of the turn the tasks the agent took began (arrived), once the daemon
+// records its start, and writes the run's end, the last of the turn, which settles those tasks.
 func (a *retroAgent) endTurn() {
 	a.mu.Lock()
 	running, since := len(a.open) > 0, a.openSince
@@ -1330,13 +1367,9 @@ func (a *retroAgent) endTurn() {
 	}
 	a.reportActivity()
 	a.mu.Lock()
-	open := a.open
 	a.open = nil
 	a.mu.Unlock()
 	a.send(shimwire.AgentEnd{})
-	for _, id := range open {
-		a.send(shimwire.PromptResult{ID: id, AgentInvoked: true})
-	}
 }
 
 // end is the agent's process ending: its shim's connection closes with it, which frees the claim's
@@ -1348,31 +1381,31 @@ func (a *retroAgent) end() {
 	_ = a.sh.conn.Close()
 }
 
-// next waits for the next prompt of this agent the step has not read, and answers it.
-func (a *retroAgent) next() shimwire.Prompt {
+// next waits for the next task this agent took that the step has not read.
+func (a *retroAgent) next() rigTask {
 	a.r.t.Helper()
-	var prompt shimwire.Prompt
+	var task rigTask
 	a.r.until("a task for "+string(a.token), retroWait, func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if len(a.prompts) <= a.taken {
+		if len(a.tasks) <= a.taken {
 			return false
 		}
-		prompt = a.prompts[a.taken]
+		task = a.tasks[a.taken]
 		a.taken++
 		return true
 	})
-	return prompt
+	return task
 }
 
-// promptsFrom is the prompts of this agent from the n-th on.
-func (a *retroAgent) promptsFrom(n int) []shimwire.Prompt {
+// tasksFrom is the tasks this agent took from the n-th on.
+func (a *retroAgent) tasksFrom(n int) []rigTask {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if n >= len(a.prompts) {
+	if n >= len(a.tasks) {
 		return nil
 	}
-	return slices.Clone(a.prompts[n:])
+	return slices.Clone(a.tasks[n:])
 }
 
 // grant is a capability grant minted for this session now, as its `legion` tool mints one per
@@ -1425,12 +1458,12 @@ func (a *retroAgent) ownTurn() {
 	a.r.waitState(a.token, supervise.StateIdle)
 }
 
-// beginOwnTurn waits for every prompt turn the architect works alone to finish writing its
-// frames. It starts a turn no prompt of the daemon's started and returns once the
-// store records its start. The agent reports it streaming until endOwnTurn.
+// beginOwnTurn waits for every turn the architect works alone on a task to finish writing its
+// frames. It starts a turn no task of the daemon's started and returns once the store records its
+// start. The agent reports it streaming until endOwnTurn.
 func (a *retroAgent) beginOwnTurn() {
 	a.r.t.Helper()
-	a.r.until("no prompt turn running on "+string(a.token), retroWait, func() bool {
+	a.r.until("no turn on a task running on "+string(a.token), retroWait, func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.aloneTurns.open() != nil {
@@ -1874,12 +1907,12 @@ func (r *retroLive) mergeOf(key string) {
 
 // taskMark is what the driver held of a claim's process when an issue closed, so that what came after
 // the close is told from what came before it: the process the claim had (nil for none), how many
-// prompts it held, how many launches the claim had had, how many processes the driver had played,
+// tasks it had taken, how many launches the claim had had, how many processes the driver had played,
 // how many status writes Dispatch's stand-in held, and how many of the issue's run_retros rows held
 // a retro after a close (retrosAfterClose).
 type taskMark struct {
 	agent         *retroAgent
-	prompts       int
+	tasks         int
 	launches      int
 	registrations int
 	writes        int
@@ -1896,7 +1929,7 @@ func (r *retroLive) markOf(issue string, role claim.Role) taskMark {
 	mark := taskMark{agent: r.agents[token], launches: len(launchesSince(r.rt, token, 0)), registrations: r.registrations, writes: len(r.board.writes()),
 		retros: retros}
 	if mark.agent != nil {
-		mark.prompts = len(mark.agent.promptsFrom(0))
+		mark.tasks = len(mark.agent.tasksFrom(0))
 	}
 	return mark
 }
@@ -1920,8 +1953,8 @@ func (r *retroLive) retrosAfterClose(issue string) (opened, open int) {
 	return opened, open
 }
 
-// retroTasksSince is how many retro tasks role's claim on issue was given after mark: a prompt
-// naming the phase retro, and, for a retro after a close, saying that the issue is closed.
+// retroTasksSince is how many retro tasks role's claim on issue was given after mark: a task naming
+// the phase retro, and, for a retro after a close, saying that the issue is closed.
 func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark, closed bool) int {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -1939,11 +1972,11 @@ func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark
 		from := 0
 		switch {
 		case a == mark.agent:
-			from = mark.prompts
+			from = mark.tasks
 		case a.n <= mark.registrations && mark.registrations > 0:
 			continue
 		}
-		for _, p := range a.promptsFrom(from) {
+		for _, p := range a.tasksFrom(from) {
 			if retroTaskText(p.Message, closed) {
 				count++
 			}
@@ -1953,14 +1986,14 @@ func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark
 }
 
 // retroTask waits for the retro task the daemon sends issue's implementer after its close, and
-// answers the process that was given it and the prompt: the claim's process the driver holds, or the
+// answers the process that was given it and the task: the claim's process the driver holds, or the
 // one it plays now for a launch the close made, a spawn of a claim that never launched or a resume of
 // one the close or the park suspended.
-func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, shimwire.Prompt) {
+func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, rigTask) {
 	r.t.Helper()
 	token := r.token(issue, claim.RoleImplementer)
 	var found *retroAgent
-	var task shimwire.Prompt
+	var task rigTask
 	if !testwait.Holds(retroWait, retroPoll, func() bool {
 		if launches := launchesSince(r.rt, token, 0); len(launches) > mark.launches {
 			r.mu.Lock()
@@ -1982,9 +2015,9 @@ func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, s
 		}
 		from := 0
 		if a == mark.agent {
-			from = mark.prompts
+			from = mark.tasks
 		}
-		for _, p := range a.promptsFrom(from) {
+		for _, p := range a.tasksFrom(from) {
 			if retroTaskText(p.Message, true) {
 				found, task = a, p
 				return true

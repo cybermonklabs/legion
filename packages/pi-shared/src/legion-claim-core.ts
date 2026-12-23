@@ -1,7 +1,6 @@
 import { outage } from "@legion/contracts/http-status";
 import type { LegionRegistration } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
-import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import {
   callReadyWithRetry,
   LegionDaemonApiError,
@@ -21,57 +20,20 @@ export interface LegionClaimHost {
   readonly registration: RegisterInput;
   /** Runs once the registration answered, before the capability is recorded. */
   readonly afterRegister?: (claim: LegionRegistration) => Promise<void>;
-  /** Records the registered claim. It is recorded before `claims/ready`, the call the deferred
-   * role claim now waits behind: the daemon's task can arrive the moment ready answers, before
-   * this session holds its Envoy name, and what serves it reads the capability then. */
+  /** Records the capability before `claims/ready`, so it is available when a delivery arrives. */
   readonly setCapability: (capability: ClaimCapability) => void;
   /** Claims `role`, the claim token, on Envoy for this session: the topic the daemon sends the
    * claim's task and every notice on. `replaces` is the registration's `replaces`, the session
    * this one replaces, undefined where it names none: the claim sends it as
    * `previous_session_id`, so the listener hands that session's unread direct and role messages
-   * to this one once the claim lands. It is the boot's last step and runs after `claims/ready`
-   * has answered, at the session's first turn (`onFirstTurn`) or at the bound, whichever comes
-   * first — at once where the turn started while ready was still being retried. Throws when the
-   * role cannot be held, which is logged and stops the session; a claim the listener answered
-   * 503 is claimed again instead (`claimRoleAtFirstTurn`). */
+   * to this one once the claim lands. The boot starts the claim as soon as `claims/ready`
+   * answers successfully. A 503 retries; any other refusal is logged and stops the session. */
   readonly claimRole: (role: string, replaces?: string) => Promise<void>;
-  /** Hands the host `started`, the signal to call once the session's first turn has started —
-   * whatever started it: the daemon's task, a card, a reminder. It is called as soon as
-   * `claims/register` has answered, before `claims/ready`, so a turn that starts while that
-   * ready is still being retried is heard rather than lost: the boot remembers it and takes the
-   * name the moment ready answers. Calling `started` more than once takes the name once, and a
-   * signal the host swallows leaves the name to the bound.
-   *
-   * Which turn is its session's first is the host's to decide, and the two hosts decide it
-   * differently because their startups differ. A host whose own startup can begin no turn
-   * before the boot has registered may call `started` at once, inside this very call, for a turn
-   * that has already started: pi-legion awaits the boot inside `session_start`, and Oh My Pi
-   * reads no input until every such handler has returned, so a turn it heard of is this
-   * session's own. A host whose startup seeds a turn of its own counts only a turn that arrives
-   * after this call: in claude-envoy the bridge's seeding `/rename` is what writes the
-   * transcript the boot waits for, so it is over before `claims/register` is even sent, and a
-   * signal kept from before this call would take the name ahead of the daemon's task — the very
-   * ordering the deferred claim exists to end.
-   *
-   * Both hosts have such a signal — Oh My Pi's `agent_start` and the Claude Code hook's
-   * `UserPromptSubmit` — so it is required: a boot with no way of hearing its first turn is not
-   * a state this interface can be in. */
-  readonly onFirstTurn: (started: () => void) => void;
-  /** How long the deferred claim waits for `onFirstTurn` before it claims the name itself: the
-   * session's own `claimFirstTurnBoundMs` (`src/claim-first-turn-bound.ts`), which every host
-   * reads from its own environment and which holds the default. */
-  readonly firstTurnBoundMs: number;
-  /** Tests only: told, on this process's own clock, the moment the deferred claim's bound is
-   *  armed, and which of its two paths then began the claim and when, so a test reads the
-   *  program's own record of when it acted rather than a clock of its own (`ClaimStep`,
-   *  `claimStepRecord` below). Unset in production. */
-  readonly recordClaimStep?: ((step: ClaimStep) => void) | undefined;
   /** The first wait before the role is claimed again after the listener answered the claim 503,
    * doubled at each retry up to `ROLE_CLAIM_RETRY_MAX_DELAY_MS`. Unset, `ROLE_CLAIM_RETRY_FIRST_DELAY_MS`;
    * a test sets it short. */
   readonly roleClaimRetryFirstDelayMs?: number;
-  /** Aborts when the host stops: the deferred claim's bound is cleared and no claim is made
-   *  from then on, a claim the listener answered 503 is not made again after it, a refused
+  /** Aborts when the host stops: no role claim starts or retries after the abort, a refused
    *  `claims/register` is not said, and a failed `claims/ready` at the boot is neither said nor
    *  sent again (`callReadyWithRetry`). A role regain from then on writes nothing: a regain that
    *  starts after the abort sends no `claims/ready`, and a regain whose `claims/ready` answers
@@ -89,30 +51,8 @@ export interface LegionClaimHost {
   readonly stop: () => void;
 }
 
-/** One step of the deferred claim, for `LegionClaimHost.recordClaimStep`: the bound armed, with
- *  its delay and the `Date.now()` it was armed at; or which path began the claim, the bound's
- *  timer or the first turn, and the `Date.now()` it began at. That second step is recorded before
- *  `host.claimRole` is first called, so it says when the claim began, not that the name was
- *  taken. */
-export type ClaimStep =
-  | { readonly armed: number; readonly boundMs: number }
-  | { readonly claimedBy: "bound" | "first-turn"; readonly at: number };
-
-/** Tests only: the environment variable that names the file `claimStepRecord` appends each
- *  `ClaimStep` to, one JSON line each. Unset, as every deployment runs, nothing is written. */
-const CLAIM_RECORD_FILE = "LEGION_CLAIM_RECORD_FILE";
-
-/** A `recordClaimStep` that appends each step to the file `env` names under `CLAIM_RECORD_FILE`
- *  (`jsonLineRecord`), or undefined where it names none. A write it cannot make is dropped, so
- *  the record changes nothing the boot does. */
-export function claimStepRecord(
-  env: Record<string, string | undefined>
-): ((step: ClaimStep) => void) | undefined {
-  return jsonLineRecord<ClaimStep>(env, CLAIM_RECORD_FILE);
-}
-
-/** What the boot answers: the claim step it left to run after it, for a caller that waits on it
- * and for a test that reads when the name was taken. */
+/** What the boot answers once ready: the outcome of the role claim, whose retries do not hold
+ * the host's startup. */
 export interface LegionClaimBoot {
   /** Settles once that step has run — the role claimed, or the refusal logged and the session
    * stopped — and at once for a boot that stopped before it ever reached the step. It never
@@ -122,27 +62,11 @@ export interface LegionClaimBoot {
 }
 
 /**
- * Boots a claim on `/legion/v1/claims/*`, the same on every harness: `claims/register`; the
- * host's first-turn signal registered (`onFirstTurn`), which is why a turn that starts while the
- * ready below is still being retried is not lost; `afterRegister`; the capability recorded;
- * `claims/ready`, retried on an outage or a transport failure (`callReadyWithRetry`); the regain
- * listener, which re-runs that same ready each time the heartbeat regains the role; and then,
- * after this function has settled, the Envoy role claimed at the first turn the signal reported
- * or at the bound, whichever comes first, naming the session the registration says this one
- * replaces (`replaces`), whose unread messages the listener then hands to this one.
- *
- * The name is taken last because the Envoy listener keeps a message published to a role no
- * session holds and hands the whole kept lane over the moment the role is claimed: claimed before
- * the daemon's task, that lane takes the session's first turn and the task waits for the turn to
- * end; claimed at the first turn, it arrives inside a turn that is already running. Nothing of a
- * message is held, delayed, reordered or read here — only when this session answers to its name.
- *
- * The claim step is out of this function, and out of its one `try`, because a host awaits the
- * whole boot where no turn of its session can begin: pi-legion awaits it inside its
- * `session_start` handler, and Oh My Pi reads no input until every such handler has returned, so
- * a boot that waited there for a first turn would deadlock. `bootLegionClaim` settles once ready
- * has answered, with the claim still to come, and what it answers carries that step's own promise
- * ({@link LegionClaimBoot.claimed}).
+ * Boots a claim on `/legion/v1/claims/*`, the same on every harness: `claims/register`,
+ * `afterRegister`, the capability, then `claims/ready` with retries on an outage or transport
+ * failure. The regain listener sends the same ready after the heartbeat regains the role.
+ * As soon as ready answers, the boot starts the Envoy role claim: the daemon publishes the
+ * first task to that role, so the role cannot wait for a turn the task itself would start.
  *
  * The ready carries no capability report. The session measures its capability rows later, on the
  * interval it runs while it is idle (`packages/pi-legion/src/capability-schedule.ts`).
@@ -173,11 +97,6 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
     host.stop();
     return { claimed: Promise.resolve() };
   }
-  // The signal is heard from here, the moment the registration answered and before the ready
-  // below, so a turn that starts while that ready is still being retried takes the name as soon
-  // as it answers rather than waiting out the bound. The claim step itself still runs after
-  // ready (claimRoleAtFirstTurn).
-  const firstTurn = listenForFirstTurn(host);
   try {
     await host.afterRegister?.(claim);
     host.setCapability({
@@ -218,12 +137,10 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
     if (host.signal?.aborted !== true) stopAfterRegistration(host, claim.claimToken, error);
     return { claimed: Promise.resolve() };
   }
-  return { claimed: claimRoleAtFirstTurn(host, claim.claimToken, claim.replaces, firstTurn) };
+  return { claimed: claimReadyRole(host, claim.claimToken, claim.replaces) };
 }
 
-/** The one path every failure after a registration takes, wherever it happens: the boot's own
- * steps and the deferred role claim, which runs after the boot has settled, report it in the
- * same sentence and stop the session, since neither changes on retry. */
+/** A failure after registration stops the session so the daemon can relaunch it. */
 function stopAfterRegistration(host: LegionClaimHost, role: string, error: unknown): void {
   host.log(
     `claim boot failed after claims/register registered ${role}; ${host.stopping}: ${messageFor(error)}`
@@ -231,101 +148,21 @@ function stopAfterRegistration(host: LegionClaimHost, role: string, error: unkno
   host.stop();
 }
 
-/**
- * Hears the host's first turn from the moment the registration answered, and answers the way the
- * claim step hands itself over: the step runs at once for a turn that has already started, and
- * at the signal otherwise.
- *
- * It exists because the claim step comes after `claims/ready`, and that ready is retried (an
- * outage, a transport failure). The daemon's task can reach the session as those retries run — the
- * daemon took the first ready and its answer was lost — so the turn it starts would otherwise
- * find no step to run and the name would be taken only at the bound (INFRA-1573). A host may
- * report the same turn more than once — pi-legion reports one it kept from before this call and
- * reports every later `agent_start` too — and each report after the first runs a step that has
- * already run, which does nothing.
- */
-function listenForFirstTurn(host: LegionClaimHost): (claim: () => void) => void {
-  let started = false;
-  let claim: (() => void) | undefined;
-  host.onFirstTurn(() => {
-    started = true;
-    claim?.();
-  });
-  return (step) => {
-    claim = step;
-    if (started) step();
-  };
-}
-
-/**
- * The boot's last step, run after the boot itself has settled: `role` claimed on Envoy at the
- * first turn `firstTurn` reports or at the bound, whichever comes first, and once however many
- * of the two arrive, naming `replaces`, the session the registration says this one replaces
- * (`LegionClaimHost.claimRole`). The timer is armed and the step handed over in that order and
- * both before this returns, so a turn that started while the boot was still readying claims
- * inside that hand-over and loses nothing, and the timer is unreferenced where the runtime
- * offers it: the bound is a backstop and keeps no process alive for its own sake.
- *
- * A refusal is logged and stops the session, the one failure path every other failure after a
- * registration takes. A claim the listener answered 503 (`listenerAskedToClaimAgain`) is no
- * refusal: the listener asks for the claim again (`Retry-After`) - it wrote no claim, because every
- * try of its write met a conflict or the takeover record a claim writes first, for the holder it
- * takes the role from, did not store; or the claim landed and stands, and only the handover of the
- * session it replaces (`replaces`) was not judged or its record did not store
- * (`claimStandsWithoutHandover`) - so the claim is made again after a wait that starts at
- * `roleClaimRetryFirstDelayMs` and doubles up to `ROLE_CLAIM_RETRY_MAX_DELAY_MS`, with one log
- * line per wait, naming the listener's answer, until it lands or is refused. The session stays up
- * meanwhile: the role's messages wait for it, with the holder the claim would have replaced or on
- * the role's kept lane, or reach it already where the claim stands. The promise answers when the
- * step has run, either way, and never rejects.
- *
- * A host whose `signal` aborts - the host stopping - claims nothing from then on (R24 of
- * dispatch://INFRA-3589): the abort clears the bound, and a first turn the host reports after it
- * runs no claim. The promise answers at the abort, as a step that ran.
- */
-function claimRoleAtFirstTurn(
+async function claimReadyRole(
   host: LegionClaimHost,
   role: string,
-  replaces: string | undefined,
-  firstTurn: (claim: () => void) => void
+  replaces: string | undefined
 ): Promise<void> {
-  const done = Promise.withResolvers<void>();
-  let ran = false;
-  // The host's stop: the bound goes, and no claim runs after it.
-  const stop = (): void => {
-    if (ran) return;
-    ran = true;
-    clearTimeout(bound);
-    done.resolve();
-  };
-  const claim = (by: "bound" | "first-turn"): void => {
-    if (ran) return;
-    ran = true;
-    clearTimeout(bound);
-    host.signal?.removeEventListener("abort", stop);
-    host.recordClaimStep?.({ claimedBy: by, at: Date.now() });
-    void (async () => {
-      try {
-        await claimRoleAgainOnBusy(() => host.claimRole(role, replaces), roleClaimWords(role), {
-          log: host.log,
-          firstDelayMs: host.roleClaimRetryFirstDelayMs,
-          signal: host.signal,
-        });
-      } catch (error) {
-        if (!host.signal?.aborted) stopAfterRegistration(host, role, error);
-      }
-      done.resolve();
-    })();
-  };
-  // Recorded before the timer is armed, so the bound it fires at is no earlier than this record
-  // plus its delay.
-  host.recordClaimStep?.({ armed: Date.now(), boundMs: host.firstTurnBoundMs });
-  const bound = setTimeout(() => claim("bound"), host.firstTurnBoundMs);
-  bound.unref?.();
-  if (host.signal?.aborted === true) stop();
-  else host.signal?.addEventListener("abort", stop, { once: true });
-  firstTurn(() => claim("first-turn"));
-  return done.promise;
+  if (host.signal?.aborted) return;
+  try {
+    await claimRoleAgainOnBusy(() => host.claimRole(role, replaces), roleClaimWords(role), {
+      log: host.log,
+      firstDelayMs: host.roleClaimRetryFirstDelayMs,
+      signal: host.signal,
+    });
+  } catch (error) {
+    if (!host.signal?.aborted) stopAfterRegistration(host, role, error);
+  }
 }
 
 /** The longest wait before a claim the listener answered 503 is made again; the first is

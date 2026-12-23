@@ -270,7 +270,7 @@ func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
 		t.Fatalf("after %s, the outbox holds %d starts of %s's implementer, want its one start waiting for a slot", after, owed, r.key)
 	}
 	select {
-	case prompt := <-r.worker(claim.RoleImplementer).prompts:
+	case prompt := <-r.worker(claim.RoleImplementer).tasks:
 		t.Fatalf("after %s, %s's implementer was sent %q while its start waits for a slot, want nothing", after, r.key, prompt.Message)
 	default:
 	}

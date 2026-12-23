@@ -2,7 +2,7 @@
 
 - `claude-bridge-stop.sh`
 
-  stops the worker image's pinned Claude Code behind two real builds of `legion claude-bridge`, driving its Unix inbox and daemon RPC over stdin/stdout.
+  stops the worker image's pinned Claude Code behind two real builds of `legion claude-bridge`, driving its Unix inbox and its RPC stream over stdin/stdout.
   It compares the checkout with `--base` for the stop capability, and records the raw stream, transcript, native Claude PID, timing and verdict for each case.
   Manual: a real model, no Dispatch, no daemon service and no database.
 
@@ -25,10 +25,10 @@ A real stdio MCP server records the two inbox variables from its own environment
   It writes Stop as soon as the turns watch names the turn; an attempt counts only when the raw capture puts the first interrupt before that step's `system:init`.
   Each early case gets up to three attempts to reach that window, not three attempts to meet the stop bound.
   The trace records whether the bridge sends a second interrupt at init.
-  Another turn starts with a daemon `prompt` RPC and is stopped after its foreground `sh ./slow.sh` writes a marker; left alone the script sleeps 30 times for 1 second.
+  Another turn starts from an inbox delivery, as a daemon task reaches the bridge through claude-envoy, and is stopped after its foreground `sh ./slow.sh` writes a marker; left alone the script sleeps 30 times for 1 second.
   The interrupted result and Stop answer must arrive within 2 seconds, with the answer after the result.
   Claude may end that turn `aborted_streaming` or `aborted_tools`; 33 seconds after the marker the script must not have written `slow-finished`, and the shell PID in `slow-started` must have exited.
-  The bridge must emit one `agent_end`, plus a `prompt_result` without a provider failure for the daemon prompt.
+  The bridge must emit one `agent_end`, and before it one card of the delivery the turn took: the `message_end` of a custom `envoy-message` whose `details.event_id` is that delivery's id, which the daemon reads as the take of its task.
   The next inbox Send must receive a reply in the same session from the same native process.
 
 - `c-bridge-queue` queues two messages with distinct Dispatch IDs behind a running delivery and checks their withdrawal codes, the stop answer's order, and that neither prompt appears in Claude's input or transcript, including after the next Send.

@@ -286,8 +286,7 @@ func (m *newsModel) do(name string) {
 		m.r.run(ofKind(record.OutboxKindIssueBranch))
 		m.r.run(reviewerStarts)
 	case "turn-start":
-		m.handle(rev, supervise.StreamTurnStart{Claim: rev.token})
-		rev.turn, rev.next = rev.next, ""
+		m.takeTask(rev)
 	case "result":
 		m.result(rev)
 	case "provider-error":
@@ -394,16 +393,24 @@ func (m *newsModel) handle(a *newsModelAgent, ev supervise.Event) {
 	m.settle(a)
 }
 
-// result is the end of the turn a's agent is in, and that turn's result, which says it ran. The
-// credit of a prompt that told news is final once the claim store lands the write that says so,
-// which the model waits for (ranAt): a prompt whose claim holds another task by then, which the
-// check after the step that replaced it marked (superseded), is another delivery's, and makes
-// none, and a prompt that told nothing has no credit to make final.
+// takeTask writes the card that takes a's task and starts the run that reads it.
+func (m *newsModel) takeTask(a *newsModelAgent) {
+	m.t.Helper()
+	m.handle(a, supervise.StreamCardTaken{Claim: a.token, EventID: tasksOf(m.r.sup).eventOf(a.next)})
+	m.handle(a, supervise.StreamTurnStart{Claim: a.token})
+	a.turn, a.next = a.next, ""
+}
+
+// result is the end of the turn a's agent is in, its model having answered, which settles the
+// task the turn took. The credit of a task that told news is final once the claim store lands the
+// write that says so, which the model waits for (ranAt): a task whose claim holds another task by
+// then, which the check after the step that replaced it marked (superseded), is another
+// delivery's, and makes none, and a task that told nothing has no credit to make final.
 func (m *newsModel) result(a *newsModelAgent) {
 	m.t.Helper()
 	spent := m.claims.spentCount()
+	m.handle(a, workedAnswered(a.token, a.machine.Claim().Generation))
 	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
-	m.handle(a, supervise.StreamPromptResult{Claim: a.token, DeliveryID: a.turn, AgentInvoked: true})
 	a.took = append(a.took, a.turn)
 	if p := a.row.prompts[a.turn]; p != nil && !a.superseded[a.turn] && p.tells() {
 		a.ranAt[a.turn] = spent
@@ -415,13 +422,14 @@ func (m *newsModel) result(a *newsModelAgent) {
 	a.turn = ""
 }
 
-// providerError is the end of the turn a's agent is in in a provider error, which takes the task
-// back: the agent did not take it, and the provider error's ladder sends it again.
+// providerError is the end of the turn a's agent is in, its last answer stopped on the provider's
+// failure, which keeps the task: the agent did not work it, and the provider error's ladder
+// publishes it again.
 func (m *newsModel) providerError(a *newsModelAgent) {
 	m.t.Helper()
+	m.handle(a, supervise.StreamAnswered{Claim: a.token, Model: workedProvider + "/" + workedModel, StopReason: "error",
+		Generation: a.machine.Claim().Generation})
 	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
-	m.handle(a, supervise.StreamPromptResult{Claim: a.token, DeliveryID: a.turn, AgentInvoked: true,
-		Error: "overloaded_error", HTTPStatus: 529})
 	a.errored[a.turn] = true
 	a.turn = ""
 }
@@ -607,8 +615,7 @@ func (m *newsModel) handover() {
 		}
 		m.fail("the tester was sent %s, want its phase task telling version %d: the hand-over's own premise", sent, m.latest)
 	}
-	m.handle(tester, supervise.StreamTurnStart{Claim: tester.token})
-	tester.turn, tester.next = tester.next, ""
+	m.takeTask(tester)
 	m.r.complete(pathChild)
 	child := readIssue(m.t, m.r.pool, pathChild)
 	if child.Phase != phase.Reviewing {
@@ -701,14 +708,14 @@ func (m *newsModel) readmit() {
 // rootTask is the tree root's architect handed the task of a new entry, which names two decisions
 // a person made on the tree while nobody in it could hear them and carries the news the architect's
 // row is owed, as the workflow's start of an entry carries them (record.SuperviseRequest.Kept, the
-// start executor's newsForStart). The task waits behind a turn of the architect's own (or, the first
-// time, for the architect's process to come up), and meanwhile a newer decision on the same
-// reference replaces one of the two, which leaves the task no longer holding it. So the task's send
-// narrows it to the decision that stays, and renders its news again under the narrowed text
-// (supervise's currentRootTask, the daemon's rootTask and narrowedNews), which is the one prompt the
-// architect is sent. The architect starts the turn of that prompt, which confirms it; the turn's
-// result is a step of its own (root-task-result), so a person can approve a version while it works,
-// which moves the architect's opening past the one its prompt carried.
+// start executor's newsForStart). Before the start runs (and, the first time, before the
+// architect's process comes up), a newer decision on the same reference replaces one of the two,
+// which leaves the task no longer holding it. So the task's send narrows it to the decision that
+// stays, and renders its news again under the narrowed text (supervise's currentRootTask, the
+// daemon's rootTask and narrowedNews), which is the one task the architect is published. The
+// architect takes it, which confirms it; the turn's end is a step of its own (root-task-result), so
+// a person can approve a version while it works, which moves the architect's opening past the one
+// its task carried.
 func (m *newsModel) rootTask() {
 	m.t.Helper()
 	a := m.architect
@@ -735,9 +742,11 @@ func (m *newsModel) rootTask() {
 	task := fmt.Sprintf("A person decided on the tree of %s while nobody in it could hear them: %s and %s. Read each before you continue.",
 		pathRoot, stays.Ref, replaced.Ref)
 	m.r.architectRow(m.entry, task)
-	if a.machine != nil {
-		m.handle(a, supervise.StreamTurnStart{Claim: a.token})
-	}
+	// A newer decision on the same reference replaces it, which leaves this task no longer holding
+	// it (record.Store.AddParkedDecision).
+	newer := replaced
+	newer.At = replaced.At.Add(time.Hour)
+	keep(newer)
 	request := record.SuperviseRequest{Op: "start", Tree: pathRoot, Role: claim.RoleArchitect, Generation: m.rootGen, Entry: m.entry, Task: task,
 		Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{stays, replaced}}}
 	mark := m.r.lastRowID()
@@ -754,16 +763,9 @@ func (m *newsModel) rootTask() {
 	}); len(ran) != 1 {
 		m.fail("the root architect's starts of entry %d run = %d, want the one queued", m.entry, len(ran))
 	}
-	// A newer decision on the same reference replaces it, which leaves this task no longer holding
-	// it (record.Store.AddParkedDecision).
-	newer := replaced
-	newer.At = replaced.At.Add(time.Hour)
-	keep(newer)
 	if a.machine == nil {
 		a.machine, a.conn = m.r.connect(pathRoot, claim.RoleArchitect)
 		m.settle(a)
-	} else {
-		m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
 	}
 	m.observeAgent(a)
 	if a.next == "" {
@@ -772,8 +774,7 @@ func (m *newsModel) rootTask() {
 	if text := m.root.prompts[a.next].text; !strings.Contains(text, stays.Ref) || strings.Contains(text, replaced.Ref) {
 		m.fail("the root's architect's task of entry %d is %q, want it naming %s alone: the narrowing, the step's own premise", m.entry, text, stays.Ref)
 	}
-	m.handle(a, supervise.StreamTurnStart{Claim: a.token})
-	a.turn, a.next = a.next, ""
+	m.takeTask(a)
 }
 
 // opened runs the role messages the gate's move queued and reads, for each record, the opening that
@@ -808,11 +809,9 @@ func (m *newsModel) opened() {
 }
 
 // restart is the daemon stopped and booted again over the claims the store holds, each claim's shim
-// connecting to it and saying hello. The reviewer's agent holds no prompt and the root architect's
-// is in no turn: the restart's question never takes a turn for a root architect's held task (its
-// send resolves it instead), so that turn would end as another delivery's. A tester in its turn is
-// still in it, and its shim says it is streaming, so the booted machine takes that turn for its
-// task's (the restart's question, askFirst).
+// connecting to it and saying hello. The booted daemon publishes to the same listener, which holds
+// every message published so far. A tester in its turn is still in it, and its shim says it is
+// streaming.
 func (m *newsModel) restart() {
 	m.t.Helper()
 	// A store that lags the machine being stopped holds a delivery that machine had moved past in
@@ -834,6 +833,7 @@ func (m *newsModel) restart() {
 	m.clock = &heldClock{}
 	deps.Clock = m.clock
 	sup.deps = deps
+	tasksOf(sup).heldThrough(sup)
 	m.t.Cleanup(sup.stop)
 	if _, err := sup.restore(m.r.ctx, claims); err != nil {
 		m.fail("restore the stored claims: %v", err)
@@ -844,7 +844,7 @@ func (m *newsModel) restart() {
 			continue
 		}
 		a.machine, a.conn = m.r.reconnect(a.row.issue, a.role, a.turn != "")
-		a.seen, a.next = 0, ""
+		a.seen, a.next = len(m.published(a)), ""
 		m.handle(a, supervise.StreamHello{Claim: a.token, Generation: a.machine.Claim().Generation})
 	}
 }

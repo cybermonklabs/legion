@@ -143,8 +143,13 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if pending == nil {
 			t.Fatalf("%s has no pending task", token)
 		}
-		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID}); err != nil {
-			t.Fatalf("start %s turn: %v", token, err)
+		for _, ev := range []supervise.Event{
+			supervise.StreamCardTaken{Claim: token, EventID: tasksOf(sup).eventOf(pending.ID)},
+			supervise.StreamTurnStart{Claim: token},
+		} {
+			if err := machine.Handle(ctx, ev); err != nil {
+				t.Fatalf("start %s turn on its task: handle %T: %v", token, ev, err)
+			}
 		}
 	}
 

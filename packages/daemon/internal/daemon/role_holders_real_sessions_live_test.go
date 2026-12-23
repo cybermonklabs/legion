@@ -13,14 +13,16 @@
 // Every role session is a real agent process. Each claim runs a real `omp --mode rpc` under the
 // real `legion worker-shim`, started by the package's local runtime (localruntime_live_test.go),
 // with this checkout's @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi profile of the run's
-// own. The plugin registers the session, reports ready, takes the daemon's tasks and reports each
-// turn over the daemon's own routes and worker stream. A suspension, a stop or a fresh-session
+// own. The plugin registers the session, reports ready and reports each turn over the daemon's own
+// routes, and takes each task the daemon publishes to its role as an Envoy card from a real
+// listener built from this checkout (paneEnvoy, live_agent_proof_test.go), whose take Oh My Pi
+// writes on the worker stream. A suspension, a stop or a fresh-session
 // retry ends the real process; a resume starts it again over the session it kept; a daemon
 // restart leaves the processes running and their shims dial the new daemon.
 //
-// What stands in, and nothing else: each pane's model endpoint (rhrPane, one per claim), Envoy's
-// listener as the pane sees it (newPaneListener), GitHub's REST API, and, in the fault modes, a
-// proxy between the daemon and Dispatch that can hold or refuse a role-holder PUT. The model
+// What stands in, and nothing else: each pane's model endpoint (rhrPane, one per claim), the
+// listener the daemon's own notices go to (noticeListener), GitHub's REST API, and, in the fault
+// modes, a proxy between the daemon and Dispatch that can hold or refuse a role-holder PUT. The model
 // endpoint has no part in registering, readying, suspending, stopping or restarting a claim; it
 // answers each turn with one line of plain prose, and, for the U tester and the failing planner,
 // the one answer a step sets.
@@ -211,11 +213,12 @@ func newRHRRun(t *testing.T) *rhrRun {
 	overlays := r.writeProfile(work, home, profile)
 
 	rt := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, home, profile)
-	rt.daemonURL, rt.envoyURL, rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
+	rt.daemonURL = r.cfg.DaemonURL
 	// Each pane is told the real Dispatch, as the tmux runtime tells every pane its daemon's.
 	rt.dispatchURL, rt.dispatchTokenFile = r.dispatch.base, r.cfg.DispatchTokenFile
 	rt.overlays = func(token claim.Token) []string { return overlays[token] }
 	r.rt = rt
+	r.usePaneEnvoy()
 	r.gate = &rhrGatedRuntime{localRuntime: rt, gates: map[claim.Token]chan struct{}{}}
 	r.gate.hold(r.seededTokens()...)
 	r.tester = r.panes[r.token(r.u, claim.RoleTester)].stand.arm("Issue: "+r.u+". Phase: testing.",

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,48 +15,300 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-func TestEverySentPromptQueuesItsReason(t *testing.T) {
-	h := newBareHarness(t)
-	var mu sync.Mutex
-	var events []workerevent.Event
-	h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
-		mu.Lock()
-		defer mu.Unlock()
-		events = append(events, event)
-		return nil
-	}
-	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+// A task's send intent is on the worker lane before its publish reaches the listener: with the
+// publish held at the listener's door, the lane holds the intent alone, naming the issue, the
+// role, the session, the delivery, the reason and the send. The listener's receipt is no delivery,
+// so it records no result: the send reads unknown. Only the take of the card of the task's own
+// message confirms the send, once, under the intent's send, session and delivery: a card of no
+// message of the task confirms nothing, and the same card taken again, in its turn or after the
+// task settled, confirms nothing more.
+func TestATasksIntentIsRecordedBeforeItsPublishAndOnlyItsCardConfirmsIt(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	events := workerFacts(h)
+	gate := h.tasks.holdPublishes()
+	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task", ID: "row-1", Generation: 7, Reason: "operator task"}); err != nil {
 		t.Fatal(err)
 	}
-	h.start(c)
-	h.reach(StateIdle)
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
-	h.relaunched()
-	h.m.Wait()
-	prompts := h.prompts()
-	mu.Lock()
-	defer mu.Unlock()
-	if len(events) != 2*len(prompts) || len(events) == 0 {
-		t.Fatalf("events = %+v, prompts = %+v", events, prompts)
+	waitFor(t, "the held publish", gate.entered)
+	held := events()
+	if len(held) != 1 || held[0].Kind != workerevent.Prompt {
+		t.Fatalf("worker events while the publish is held = %+v, want the task's intent alone, recorded before the publish", held)
 	}
-	for i := 0; i < len(events); i += 2 {
-		if events[i].Kind != "prompt" || events[i].Issue != c.Issue || events[i].Session != session || events[i].Reason == "" ||
-			events[i].Delivery != prompts[i/2].DeliveryID || events[i].Send != prompts[i/2].SendID {
-			t.Fatalf("prompt event = %+v, want the reason, the delivery %s and the send %s", events[i], prompts[i/2].DeliveryID, prompts[i/2].SendID)
-		}
-		if events[i+1].Kind != "prompt_result" || events[i+1].Outcome != "sent" || events[i+1].Send != events[i].Send {
-			t.Fatalf("prompt result = %+v", events[i+1])
-		}
+	intent := held[0]
+	if intent.Issue != "LEGION-209" || intent.Role != string(claim.RoleImplementer) || intent.Session != session ||
+		intent.Delivery != "row-1" || intent.Reason != "operator task" || intent.Send == "" {
+		t.Fatalf("the intent = %+v, want issue LEGION-209, role implementer, session %s, delivery row-1, the operator's reason and a send", intent, session)
+	}
+
+	gate.release <- struct{}{}
+	h.settle(h.m)
+	h.wantPrompts(1)
+	if facts := factsOf(events(), intent.Send); !slices.Equal(facts, []string{"prompt:operator task"}) {
+		t.Fatalf("facts after the listener stored the task = %v, want the intent alone: a receipt is no delivery", facts)
+	}
+	if r := sendReading(events(), intent.Send); r != readUnknown {
+		t.Fatalf("the stored, untaken send reads %q, want %q", r, readUnknown)
+	}
+
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamCardTaken{Claim: h.token, EventID: "event-of-another-message"})
+	wantNoConfirmation(t, events(), "row-1", "a card of no message of the task")
+	h.take()
+	wantTaskUnsettled(h, "row-1", true, "the take of the task's card")
+	wantConfirmedOnce(t, events(), intent, "the take of the task's card")
+	if r := sendReading(events(), intent.Send); r != readDelivered {
+		t.Fatalf("the taken send reads %q, want %q", r, readDelivered)
+	}
+	card := h.tasks.eventOf("row-1")
+	h.must(StreamCardTaken{Claim: h.token, EventID: card})
+	wantConfirmedOnce(t, events(), intent, "the same card taken again in its turn")
+	h.must(StreamTurnEnd{Claim: h.token})
+	wantTaskSettled(h, "row-1", "the end of the turn that took the card")
+	h.must(StreamCardTaken{Claim: h.token, EventID: card})
+	wantConfirmedOnce(t, events(), intent, "the settled task's card taken once more")
+}
+
+// A publish whose answer is lost after the listener stored the task is repeated under the same
+// key to the same session, so the repeat is the same logical send: its intent names the first
+// one's send, and the lane holds no second send of the task. An answer the publish's own deadline
+// cut (context.DeadlineExceeded) records the send's result as timeout, which leaves the send
+// unknown, not delivered; an answer lost to any other error records no result. The card of the
+// stored message confirms that one send once, whether it is taken before the repeat's answer names
+// the message or after.
+func TestALostPublishAnswerRepeatsTheSameSendAndItsCardConfirmsItOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		lost error
+		// timeout is whether the lost answer is the publish's deadline, which the lane records.
+		timeout bool
+		// cardFirst is whether the card is taken before the repeat's answer names its message.
+		cardFirst bool
+	}{
+		{name: "lost to an error, the card after the repeat", lost: errBoom},
+		{name: "lost to an error, the card before the repeat", lost: errBoom, cardFirst: true},
+		{name: "cut by the deadline, the card after the repeat", lost: fmt.Errorf("publish the task: %w", context.DeadlineExceeded), timeout: true},
+		{name: "cut by the deadline, the card before the repeat", lost: fmt.Errorf("publish the task: %w", context.DeadlineExceeded), timeout: true,
+			cardFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := readyHarness(t)
+			events := workerFacts(h)
+			h.tasks.loseNextStoredAnswer(tc.lost)
+			card := publishedTask(h, "row-1")
+			intents := laneEvents(events(), workerevent.Prompt, "row-1")
+			if len(intents) != 1 {
+				t.Fatalf("intents after the lost answer = %+v, want one", intents)
+			}
+			intent := intents[0]
+			want := []string{"prompt:implementer start"}
+			if tc.timeout {
+				want = append(want, "prompt_result:timeout")
+			}
+			if facts := factsOf(events(), intent.Send); !slices.Equal(facts, want) {
+				t.Fatalf("facts after the lost answer = %v, want %v", facts, want)
+			}
+			if r := sendReading(events(), intent.Send); r != readUnknown {
+				t.Fatalf("the send whose answer was lost reads %q, want %q", r, readUnknown)
+			}
+
+			h.must(StreamTurnStart{Claim: h.token})
+			take := StreamCardTaken{Claim: h.token, EventID: card}
+			if tc.cardFirst {
+				h.must(take)
+				wantTaskUnsettled(h, "row-1", false, "the card before its message's event id was known")
+				wantNoConfirmation(t, events(), "row-1", "the card before its message's event id was known")
+			}
+			h.observe(runtime.Alive)
+			if sent := h.tasks.all(); len(sent) != 2 || !sent[1].Answer.Duplicate || sent[1].DedupeKey != sent[0].DedupeKey {
+				t.Fatalf("publishes %+v, want the sweep to repeat the first publish under its key", sent)
+			}
+			intents = laneEvents(events(), workerevent.Prompt, "row-1")
+			if len(intents) != 2 || intents[1].Send != intent.Send || intents[1].Session != intent.Session {
+				t.Fatalf("intents after the repeat = %+v, want the repeat to name the first send %s", intents, intent.Send)
+			}
+			if !tc.cardFirst {
+				wantNoConfirmation(t, events(), "row-1", "the repeat's answer, with no card taken")
+				h.must(take)
+			}
+			wantTaskUnsettled(h, "row-1", true, "the stored card and the repeat's answer")
+			wantConfirmedOnce(t, events(), intent, "the stored card and the repeat's answer")
+			if r := sendReading(events(), intent.Send); r != readDelivered {
+				t.Fatalf("the send whose card was taken reads %q, want %q: %v", r, readDelivered, factsOf(events(), intent.Send))
+			}
+			h.must(StreamTurnEnd{Claim: h.token})
+			wantTaskSettled(h, "row-1", "the end of the turn that took the stored card")
+			wantConfirmedOnce(t, events(), intent, "the end of the turn that took the stored card")
+		})
 	}
 }
 
-// Every prompt names why the daemon sends it: the cause its delivery holds, in this order, the
+// A phase assignment's intent goes to the lane with its send_back, in one write (Deps.WorkerPrompt),
+// over the exact text the publish then carries, and before the publish; a task of no phase
+// assignment records its intent alone (Deps.WorkerEvent).
+func TestAPhaseAssignmentsIntentGoesWithItsSendBackOverThePublishedText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		deliver RequestDeliver
+		reason  string
+		// withSendBack is whether the intent goes through Deps.WorkerPrompt.
+		withSendBack bool
+	}{
+		{name: "a phase assignment", deliver: RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "row-1", Phase: phase.Implementing,
+			Generation: 7, Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4}, reason: "implementing phase task", withSendBack: true},
+		{name: "an operator's task", deliver: RequestDeliver{Claim: testToken, Task: "the task", ID: "row-1", Generation: 7, Reason: "operator task"},
+			reason: "operator task"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := readyHarness(t)
+			type promptWrite struct {
+				event     workerevent.Event
+				delivery  string
+				text      string
+				published int
+			}
+			var mu sync.Mutex
+			var alone []workerevent.Event
+			var withSendBack []promptWrite
+			h.settle(h.m)
+			h.m.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
+				mu.Lock()
+				defer mu.Unlock()
+				alone = append(alone, event)
+				return nil
+			}
+			h.m.deps.WorkerPrompt = func(_ context.Context, event workerevent.Event, d Delivery, text string) error {
+				published := len(h.tasks.all())
+				mu.Lock()
+				defer mu.Unlock()
+				withSendBack = append(withSendBack, promptWrite{event: event, delivery: d.ID, text: text, published: published})
+				return nil
+			}
+
+			h.must(tc.deliver)
+			sent := h.tasks.all()
+			if len(sent) != 1 {
+				t.Fatalf("publishes %+v, want the task once", sent)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			intents := laneEvents(alone, workerevent.Prompt, "row-1")
+			if !tc.withSendBack {
+				if len(withSendBack) != 0 || len(intents) != 1 || intents[0].Reason != tc.reason {
+					t.Fatalf("intents alone %+v, with a send_back %+v; want the intent alone, reason %q", intents, withSendBack, tc.reason)
+				}
+				return
+			}
+			if len(intents) != 0 || len(withSendBack) != 1 {
+				t.Fatalf("intents alone %+v, with a send_back %+v; want the intent with its send_back alone", intents, withSendBack)
+			}
+			w := withSendBack[0]
+			if w.event.Kind != workerevent.Prompt || w.event.Delivery != "row-1" || w.delivery != "row-1" || w.event.Reason != tc.reason || w.event.Send == "" {
+				t.Fatalf("the intent written with its send_back = %+v of delivery %s, want row-1's intent, reason %q", w.event, w.delivery, tc.reason)
+			}
+			if w.text != sent[0].Message {
+				t.Fatalf("the send_back was hashed over %q, want the text the publish carried, %q", w.text, sent[0].Message)
+			}
+			if w.published != 0 {
+				t.Fatalf("the intent was written with %d publishes made, want it written before the publish", w.published)
+			}
+		})
+	}
+}
+
+// The send a daemon recorded before its restart is the send the restarted daemon confirms: the
+// send names the session and the publication key, both of which the claim keeps, so the card the
+// shim's backlog replays to the new machine confirms the earlier daemon's send, and the restart
+// records no second intent.
+func TestAConfirmationAfterARestartNamesTheEarlierDaemonsSend(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	events := workerFacts(h)
+	card := publishedTask(h, "row-1")
+	intents := laneEvents(events(), workerevent.Prompt, "row-1")
+	if len(intents) != 1 {
+		t.Fatalf("intents before the restart = %+v, want one", intents)
+	}
+
+	h.restart()
+	h.connect()
+	h.observe(runtime.Alive)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamCardTaken{Claim: h.token, EventID: card})
+	wantTaskUnsettled(h, "row-1", true, "the replayed card")
+	wantConfirmedOnce(t, events(), intents[0], "the replayed card")
+	if got := laneEvents(events(), workerevent.Prompt, "row-1"); len(got) != 1 {
+		t.Fatalf("intents after the restart = %+v, want the earlier daemon's alone: its publication stands", got)
+	}
+}
+
+func TestATaskCardReadAtShutdownStillSettlesAfterRestart(t *testing.T) {
+	t.Parallel()
+	for _, working := range []bool{false, true} {
+		name := "the card opens the turn"
+		if working {
+			name = "a turn is already open"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := readyHarness(t)
+			events := workerFacts(h)
+			appendFact := h.deps.WorkerEvent
+			h.m.deps.WorkerEvent = func(ctx context.Context, event workerevent.Event) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return appendFact(ctx, event)
+			}
+			card := publishedTask(h, "row-1")
+			intents := laneEvents(events(), workerevent.Prompt, "row-1")
+			if len(intents) != 1 {
+				t.Fatalf("published task intents = %+v, want one", intents)
+			}
+			if working {
+				h.must(StreamTurnStart{Claim: h.token})
+			}
+			// PostgreSQL rejects a call on a canceled context. The fixture's
+			// stop hook makes the combined claim and delivery write do that too.
+			h.stopIn("PutClaim")
+			h.shutdown()
+			if err := h.m.Handle(h.ctx, StreamCardTaken{Claim: h.token, EventID: card}); err != nil {
+				t.Fatalf("the card read before shutdown did not persist its take: %v", err)
+			}
+			saved := h.store.load(h.token)
+			if saved.State != StateWorking || saved.Pending == nil || saved.Pending.EventID != card || saved.Pending.ConfirmedAt.IsZero() {
+				t.Fatalf("stored claim after the take = %s, delivery %+v; want the working claim and its confirmed card %q", saved.State, saved.Pending, card)
+			}
+			wantConfirmedOnce(t, events(), intents[0], "the card read before shutdown")
+
+			h.ctx, h.cancel = context.WithCancel(t.Context())
+			t.Cleanup(h.cancel)
+			h.restart()
+			// The old turn is still running when its worker reconnects.
+			h.conn.SetStreaming(true)
+			h.connect()
+			h.observe(runtime.Alive)
+			wantTaskUnsettled(h, "row-1", true, "the restarted claim, with no card replay")
+			h.must(StreamAnswered{Claim: h.token, StopReason: "stop", Generation: h.generation()})
+			h.conn.SetStreaming(false)
+			h.must(StreamTurnEnd{Claim: h.token})
+			wantTaskSettled(h, "row-1", "the original turn's terminal end after restart")
+			h.wantBudgets(Budgets{})
+			h.wantPrompts(1)
+			wantConfirmedOnce(t, events(), intents[0], "the settled turn after restart")
+		})
+	}
+}
+
+// Every task names why the daemon sends it: the cause its delivery holds, in this order, the
 // role's start where it holds none, and the retry it is of before it.
 func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
 	implementing := Delivery{Phase: phase.Implementing}
@@ -96,75 +347,10 @@ func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
 	}
 }
 
-func TestPromptResultReportsRefusalAndTransportError(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		set  func(*harness)
-		want string
-	}{
-		{"refused", func(h *harness) { h.conn.RefusePrompt("not accepted") }, "refused"},
-		{"error", func(h *harness) { h.conn.FailPrompt(errors.New("transport lost")) }, "transport lost"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newBareHarness(t)
-			var events []workerevent.Event
-			h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
-				events = append(events, event)
-				return nil
-			}
-			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
-				t.Fatal(err)
-			}
-			h.start(c)
-			h.reach(StateReady)
-			tc.set(h)
-			h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-			if len(events) != 2 || events[0].Kind != "prompt" || events[1].Kind != "prompt_result" ||
-				events[1].Outcome != tc.want {
-				t.Fatalf("events = %+v, want prompt then result %q", events, tc.want)
-			}
-		})
-	}
-}
-
-func TestUnreturnedPromptHasNoResult(t *testing.T) {
-	h := newBareHarness(t)
-	var mu sync.Mutex
-	var events []workerevent.Event
-	h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
-		mu.Lock()
-		defer mu.Unlock()
-		events = append(events, event)
-		return nil
-	}
-	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateReady)
-	gated := newGatedConn()
-	h.conns.Register(h.token, gated)
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task"}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the blocked prompt", gated.entered)
-	mu.Lock()
-	if len(events) != 1 || events[0].Kind != "prompt" {
-		t.Errorf("events while send is blocked = %+v, want only the prompt", events)
-	}
-	mu.Unlock()
-	gated.release <- struct{}{}
-	h.m.Wait()
-	mu.Lock()
-	defer mu.Unlock()
-	if len(events) != 2 || events[1].Kind != "prompt_result" || events[1].Outcome != "sent" {
-		t.Fatalf("events after send returns = %+v, want a sent result", events)
-	}
-}
-
-func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
+// A daemon that dies while a task's publish is on its way leaves the task's intent on the lane and
+// nothing else: the intent was written, durably, before the publish began, and no result was
+// recorded, so the send reads unknown.
+func TestCrashDuringPublishLeavesOutcomeUnknown(t *testing.T) {
 	if path := os.Getenv("WORKER_PROMPT_CRASH_EVENTS"); path != "" {
 		h := newBareHarness(t)
 		h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
@@ -188,20 +374,19 @@ func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
 		}
 		h.start(c)
 		h.reach(StateReady)
-		gated := newGatedConn()
-		h.conns.Register(h.token, gated)
+		gate := h.tasks.holdPublishes()
 		if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task"}); err != nil {
 			t.Fatal(err)
 		}
-		waitFor(t, "the blocked prompt", gated.entered)
-		fmt.Println("PROMPT_BLOCKED")
+		waitFor(t, "the held publish", gate.entered)
+		fmt.Println("PUBLISH_BLOCKED")
 		select {}
 	}
 	path := filepath.Join(t.TempDir(), "events.jsonl")
 	// The child runs under the harness's wait, so a child that never crashes ends with the test.
 	ctx, cancel := context.WithTimeout(context.Background(), helperWait(t))
 	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrashDuringPromptLeavesOutcomeUnknown$")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCrashDuringPublishLeavesOutcomeUnknown$")
 	cmd.Env = append(os.Environ(), "WORKER_PROMPT_CRASH_EVENTS="+path)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -215,15 +400,15 @@ func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
 	go func() {
 		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
-			if scanner.Text() == "PROMPT_BLOCKED" {
+			if scanner.Text() == "PUBLISH_BLOCKED" {
 				ready <- scanner.Text()
 				return
 			}
 		}
 		close(ready)
 	}()
-	if waitFor(t, "child blocked in prompt", ready) != "PROMPT_BLOCKED" {
-		t.Fatal("child exited before the prompt blocked")
+	if waitFor(t, "child blocked in its publish", ready) != "PUBLISH_BLOCKED" {
+		t.Fatal("child exited before the publish blocked")
 	}
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -235,8 +420,11 @@ func TestCrashDuringPromptLeavesOutcomeUnknown(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	var event workerevent.Event
-	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &event) != nil || event.Kind != "prompt" {
-		t.Fatalf("events after child crash = %q, want one prompt without a result", raw)
+	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &event) != nil || event.Kind != workerevent.Prompt {
+		t.Fatalf("events after child crash = %q, want one intent without a result", raw)
+	}
+	if r := sendReading([]workerevent.Event{event}, event.Send); r != readUnknown {
+		t.Fatalf("the intent the crash left reads %q, want %q", r, readUnknown)
 	}
 }
 
@@ -303,8 +491,9 @@ func TestLaunchMetadataSurvivesDaemonRestartBeforeRegistration(t *testing.T) {
 	}
 }
 
-// workerFacts collects every worker event queued by a machine built from h.deps after the call; a
-// test whose machine is built already copies the hook to it (h.m.deps.WorkerEvent).
+// workerFacts collects every worker event h's machine queues from the call on, and every one a
+// machine built from h.deps after it queues (a restart's): it sets the hook on h.deps and, where
+// the machine is built already, on that machine once its decisions in flight have ended.
 func workerFacts(h *harness) func() []workerevent.Event {
 	var mu sync.Mutex
 	var events []workerevent.Event
@@ -313,6 +502,10 @@ func workerFacts(h *harness) func() []workerevent.Event {
 		defer mu.Unlock()
 		events = append(events, event)
 		return nil
+	}
+	if h.m != nil {
+		h.settle(h.m)
+		h.m.deps.WorkerEvent = h.deps.WorkerEvent
 	}
 	return func() []workerevent.Event {
 		mu.Lock()
@@ -323,8 +516,8 @@ func workerFacts(h *harness) func() []workerevent.Event {
 
 // A role an issue's plan defines (runtime.SpawnSpec.PlanRole) runs the model that definition gives
 // it, and the launch keeps that selector for the lane's launch event (the store's
-// queueClaimWorker reads Claim.SessionRun.WorkerModel); its prompts name the plan role and a
-// reason, as every prompt does.
+// queueClaimWorker reads Claim.SessionRun.WorkerModel); its task's intent names the plan role and
+// a reason, as every intent does, and the take of its card confirms that send under that role.
 func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing.T) {
 	const planned claim.Role = "code-checker"
 	h := newBareHarness(t)
@@ -343,16 +536,53 @@ func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing
 		t.Fatalf("the launch kept %+v, want the plan's model claude-opus-4-5 and the daemon's release", run)
 	}
 	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
-	sent := h.wantPrompts(1)[0]
-	h.m.Wait()
+	h.wantPrompts(1)
+	intents := laneEvents(events(), workerevent.Prompt, h.pending().ID)
+	if len(intents) != 1 {
+		t.Fatalf("intents of the plan-defined role's task = %+v, want one", intents)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	got := events()
 	for _, event := range got {
 		if event.Role != string(planned) {
 			t.Fatalf("worker event %+v names a role other than the plan's %s", event, planned)
 		}
 	}
-	if facts, want := factsOf(got, sent.SendID), []string{"prompt:operator task", "prompt_result:sent"}; !slices.Equal(facts, want) {
+	if facts, want := factsOf(got, intents[0].Send), []string{"prompt:operator task", "prompt_confirmed:"}; !slices.Equal(facts, want) {
 		t.Fatalf("facts of the plan-defined role's send = %v, want %v", facts, want)
+	}
+}
+
+// laneEvents is each event of kind for delivery, in the order the lane got them.
+func laneEvents(events []workerevent.Event, kind, delivery string) []workerevent.Event {
+	var got []workerevent.Event
+	for _, event := range events {
+		if event.Kind == kind && event.Delivery == delivery {
+			got = append(got, event)
+		}
+	}
+	return got
+}
+
+// wantConfirmedOnce fails t unless the lane holds exactly one confirmation of intent's delivery,
+// and it names intent's send, session, issue and role.
+func wantConfirmedOnce(t *testing.T, events []workerevent.Event, intent workerevent.Event, after string) {
+	t.Helper()
+	confirmed := laneEvents(events, workerevent.PromptConfirmed, intent.Delivery)
+	if len(confirmed) != 1 {
+		t.Fatalf("after %s the lane holds the confirmations %+v of %s, want one", after, confirmed, intent.Delivery)
+	}
+	if c := confirmed[0]; c.Send != intent.Send || c.Session != intent.Session || c.Issue != intent.Issue || c.Role != intent.Role {
+		t.Fatalf("after %s the confirmation is %+v, want the intent's send %s of session %s", after, c, intent.Send, intent.Session)
+	}
+}
+
+// wantNoConfirmation fails t if the lane holds any confirmation of delivery.
+func wantNoConfirmation(t *testing.T, events []workerevent.Event, delivery, after string) {
+	t.Helper()
+	if confirmed := laneEvents(events, workerevent.PromptConfirmed, delivery); len(confirmed) != 0 {
+		t.Fatalf("after %s the lane holds the confirmations %+v of %s, want none", after, confirmed, delivery)
 	}
 }
 
@@ -374,8 +604,10 @@ const (
 	readUnknown      = "unknown"
 )
 
-// sendReading is order-free: a refusal or error other than timeout or closed means not delivered;
-// otherwise sent or confirmed means delivered; otherwise unknown.
+// sendReading is the lane's order-free reading of a send: a refusal or a result other than timeout
+// or closed means not delivered; otherwise a sent result or a confirmation means delivered;
+// otherwise unknown. The daemon records neither a sent result nor a refusal of an Envoy task: an
+// Envoy send reads unknown until the take of its card confirms it.
 func sendReading(events []workerevent.Event, send string) string {
 	var took, refused bool
 	for _, fact := range factsOf(events, send) {
@@ -394,15 +626,4 @@ func sendReading(events []workerevent.Event, send string) string {
 		return readDelivered
 	}
 	return readUnknown
-}
-
-// delivered is whether the contract reads send as delivered (sendReading).
-func delivered(events []workerevent.Event, send string) bool {
-	return sendReading(events, send) == readDelivered
-}
-
-// unknown is whether the contract reads send as unknown, a send nothing says ran or did not
-// (sendReading); it is false for a send the lane holds no fact of.
-func unknown(events []workerevent.Event, send string) bool {
-	return len(factsOf(events, send)) > 0 && sendReading(events, send) == readUnknown
 }

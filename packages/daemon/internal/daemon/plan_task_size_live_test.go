@@ -251,8 +251,8 @@ func TestPlanTaskSizeLive(t *testing.T) {
 			t.Fatalf("the size-only version changed the running task: before %+v, after %+v", before, after)
 		}
 		select {
-		case prompt := <-implementer.prompts:
-			t.Fatalf("the size-only version sent the working implementer a task: %q", prompt.Message)
+		case prompt := <-implementer.tasks:
+			t.Fatalf("the size-only version published the working implementer a task: %q", prompt.Message)
 		case <-time.After(liveSettle):
 		}
 		after := observeSizeRun(r, implementer)

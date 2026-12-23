@@ -53,13 +53,14 @@ func TestAKeptDecisionOfAStartRowReachesItsClaimOnce(t *testing.T) {
 	}
 	h.wantPrompts(prompts)
 
-	// The turn takes the task. The write that records the confirmation carries what the row
-	// named, which is the write that tells it.
+	// The agent takes the task in its turn. The write that records the confirmation carries what
+	// the row named, which is the write that tells it.
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 
 	stored, ok := h.store.delivery(testToken)
 	if !ok || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Kept, []byte(keptDecision)) {
-		t.Fatalf("the stored delivery after the turn started = %+v (held %t), want it confirmed and still naming %q",
+		t.Fatalf("the stored delivery after the take = %+v (held %t), want it confirmed and still naming %q",
 			stored, ok, keptDecision)
 	}
 

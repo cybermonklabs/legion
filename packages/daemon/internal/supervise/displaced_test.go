@@ -67,6 +67,7 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	sent := h.wantPrompts(1)[0].DeliveryID
 
 	for replaced := 1; replaced <= testLimits().LaunchFailures+1; replaced++ {
@@ -84,6 +85,7 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 		}
 		sent = resent.DeliveryID
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 	}
 }
 
@@ -96,6 +98,7 @@ func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testi
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 	}
@@ -112,13 +115,12 @@ func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testi
 }
 
 // An update round's replacement ends its pod's processes with a signal, and the dying agent
-// reports the end of the turn it was in, and the result of that turn's prompt, before the runtime
-// reports its process gone. The hold the replacement's last word put on the process
-// (HoldForPodReplacement) keeps the task of that turn through both, and through the round's end:
-// nothing is retired and nothing is sent to the dying process. The displacement then takes the
-// task back, and the relaunch resumes the claim's own session and is sent the task behind the
-// sentence of its turn cut off. Without the hold, the turn's end retires the task, and the
-// relaunched process is sent nothing.
+// reports the end of the turn it was in before the runtime reports its process gone. The hold the
+// replacement's last word put on the process (HoldForPodReplacement) keeps the task of that turn
+// through that end, and through the round's end: nothing is retired and nothing is sent to the
+// dying process. The displacement then takes the task back, and the relaunch resumes the claim's
+// own session and is sent the task behind the sentence of its turn cut off. Without the hold, the
+// turn's end retires the task, and the relaunched process is sent nothing.
 func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	t.Parallel()
 	const task = "push work 2 and verify"
@@ -127,16 +129,16 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	h.openUpdate(testRound, testReasons)
 	h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: task})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	cut := h.wantPrompts(1)[0].DeliveryID
 	ended := h.locator()
 
 	if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
 		t.Fatalf("the hold of the claim's process = %v, want it held", err)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatal(err)
 	}
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: cut, AgentInvoked: true, Status: "aborted"})
 	h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
 
 	if p := h.claim().Pending; p == nil || p.ID != cut || p.ConfirmedAt.IsZero() {
@@ -158,9 +160,9 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 }
 
 // A hold whose replacement took nothing is released, and what it kept is decided as the turn's
-// end would have decided it: the turn that ended under the hold, with its prompt's result, retires
-// its task, and nothing is sent again. A release that names another replacement releases nothing,
-// and a hold is put only on the process, the pod and the round's opening the last word read.
+// end would have decided it: the turn that ended under the hold retires its task, and nothing is
+// sent again. A release that names another replacement releases nothing, and a hold is put only on
+// the process, the pod and the round's opening the last word read.
 func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -168,6 +170,7 @@ func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 	h.openUpdate(testRound, testReasons)
 	h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "push work 2"})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	done := h.wantPrompts(1)[0].DeliveryID
 	opened, incarnation := *h.claim().UpdateOpenedAt, h.locator().Incarnation
 
@@ -195,10 +198,9 @@ func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 	if err := h.m.HoldForPodReplacement(h.ctx, testRound, opened, incarnation, "replacement-1"); err != nil {
 		t.Fatalf("the hold of the claim's process = %v, want it held", err)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatal(err)
 	}
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: done, AgentInvoked: true, Status: "completed"})
 	h.must(RoundHoldReleased{Claim: h.token, Hold: PodReplacementHold{Incarnation: incarnation, Operation: "replacement-0", PodUID: testRoundPod}})
 	if p := h.claim().Pending; p == nil || p.ID != done || p.ConfirmedAt.IsZero() {
 		t.Fatalf("the claim holds %+v after a release of another replacement, want %s still held confirmed", p, done)
@@ -230,14 +232,14 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 			h.openUpdate(testRound, testReasons)
 			h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "push work 2"})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 			ended := h.locator()
 			if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
 				t.Fatal(err)
 			}
-			if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+			if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 				t.Fatal(err)
 			}
-			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
 
 			h.store.fail("PutDelivery", tc.err)
 			gone := RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), Displaced: true}}
@@ -245,10 +247,9 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 				t.Fatalf("the failed take-back returned %v, want %v", err, tc.err)
 			}
 			h.store.fail("PutDelivery", nil)
-			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
 			for where, c := range map[string]Claim{"memory": h.claim(), "store": h.store.load(h.token)} {
 				if p := c.Pending; p == nil || p.ID != "outbox:42" || p.ConfirmedAt.IsZero() || p.Interrupted {
-					t.Fatalf("%s holds %+v after the failed take-back and late result, want outbox:42 still confirmed", where, p)
+					t.Fatalf("%s holds %+v after the failed take-back, want outbox:42 still confirmed", where, p)
 				}
 			}
 			h.wantCalls("Resume", 0)

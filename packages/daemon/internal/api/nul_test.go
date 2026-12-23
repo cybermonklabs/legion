@@ -266,15 +266,15 @@ func TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharact
 
 // The operator's delivery of a task that holds a NUL reaches the agent as the task is stored. The
 // stored delivery reads U+FFFD where the request had the NUL, and a restart reads that copy back,
-// so the operator's listing and the prompt the agent is sent before any restart read it too; the
-// deliver route answers a body holding a NUL with its decoder's 400, so the same delivery is handed
-// to the claim's machine below the API. A claim that keeps the request's own text hands the agent,
-// and the operator's listing, a NUL the store never shows.
+// so the operator's listing and the message published to the agent before any restart read it
+// too; the deliver route answers a body holding a NUL with its decoder's 400, so the same delivery
+// is handed to the claim's machine below the API. A claim that keeps the request's own text hands
+// the agent, and the operator's listing, a NUL the store never shows.
 func TestADeliveredTaskWithNULReachesTheAgentAsItIsStored(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleTester)
 	registered := h.registered(boot, "ses_tester")
-	conn := connected(h, token)
+	hasConnection(h, token)
 	if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: "ses_tester", Secret: registered.Secret, Generation: registered.Generation,
 	}, nil); recorder.Code != http.StatusNoContent {
@@ -305,8 +305,8 @@ func TestADeliveredTaskWithNULReachesTheAgentAsItIsStored(t *testing.T) {
 	if listed := listedClaim(t, h, token); listed.Pending == nil || listed.Pending.Task != want {
 		t.Errorf("the operator's listing answers the pending task %+v, want %q, the task as stored", listed.Pending, want)
 	}
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].Message != want {
-		t.Errorf("the agent was sent %q, want one prompt of %q, the task as stored", prompts, want)
+	if published := h.tasks.to(token); len(published) != 1 || published[0].Message != want {
+		t.Errorf("the agent was published %+v, want one message of %q, the task as stored", published, want)
 	}
 }
 

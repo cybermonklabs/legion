@@ -1985,13 +1985,16 @@ func lastLaunch(t *testing.T, rt *fake.Runtime, token claim.Token) runtime.Spawn
 }
 
 // shim stands in for `legion worker-shim` on the daemon's worker stream. It says hello with the
-// pane's boot token and tracks the agent's turn so prompt can answer state questions.
+// pane's boot token and tracks the agent's turn so task can answer state questions.
 type shim struct {
 	t      *testing.T
 	conn   net.Conn
 	lines  *bufio.Reader
 	writer *shimwire.Writer
 	inTurn atomic.Bool
+	// partial is the part of a line a read cut short by its deadline left (poll), which the next
+	// read finishes.
+	partial []byte
 	// stopping closes when the test ends the connection (end): a goroutine serving it that is
 	// handing a frame on lets it go and returns.
 	stopping chan struct{}
@@ -2132,11 +2135,36 @@ func (s *shim) next() shimwire.Frame {
 	if err != nil {
 		s.t.Fatalf("read a frame from the daemon: %v", err)
 	}
+	line, s.partial = append(s.partial, line...), nil
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		s.t.Fatalf("decode %q: %v", line, err)
 	}
 	return frame
+}
+
+// poll is the next frame the daemon sends within wait, and false where no whole line came in that
+// time: the part of a line it read is kept for the next read (partial).
+func (s *shim) poll(wait time.Duration) (shimwire.Frame, bool) {
+	s.t.Helper()
+	if err := s.conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
+		s.t.Fatalf("set the read deadline: %v", err)
+	}
+	line, err := s.lines.ReadBytes('\n')
+	s.partial = append(s.partial, line...)
+	if err != nil {
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return nil, false
+		}
+		s.t.Fatalf("read a frame from the daemon: %v", err)
+	}
+	line, s.partial = s.partial, nil
+	frame, err := shimwire.Decode(line)
+	if err != nil {
+		s.t.Fatalf("decode %q: %v", line, err)
+	}
+	return frame, true
 }
 
 // closed waits for the daemon to close the connection.
@@ -2160,22 +2188,49 @@ func (s *shim) answerState(id string, streaming bool) {
 	s.send(shimwire.Response{ID: id, Command: shimwire.TypeGetState, Success: true, Data: data})
 }
 
-// prompt answers every negotiation and state question before returning the daemon's prompt.
-// A state answer says whether the agent has started a turn it has not ended.
-func (s *shim) prompt() shimwire.Prompt {
+// task answers every negotiation and state question the daemon sends while it waits for the next
+// task Envoy hands the session from queue (noticeListener.takeTasks), and returns it. A state
+// answer says whether the agent has started a turn it has not ended.
+func (s *shim) task(queue <-chan rigTask) rigTask {
 	s.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
 	for {
-		switch f := s.next().(type) {
+		select {
+		case task, held := <-queue:
+			if !held {
+				s.t.Fatal("another session took the role while the shim waited for its task")
+			}
+			return task
+		default:
+		}
+		if time.Now().After(deadline) {
+			s.t.Fatal("the daemon published the session no task within 5s")
+		}
+		frame, ok := s.poll(20 * time.Millisecond)
+		if !ok {
+			continue
+		}
+		switch f := frame.(type) {
 		case shimwire.NegotiateProtocol:
 			s.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			s.answerState(f.ID, s.inTurn.Load())
-		case shimwire.Prompt:
-			return f
 		default:
-			s.t.Fatalf("the daemon sent %#v, want a prompt", f)
+			s.t.Fatalf("the daemon sent %#v, want a task over Envoy", f)
 		}
 	}
+}
+
+// taskListenerFor points cfg's envoy_url at a listener that takes the tasks the daemon publishes
+// to a role and answers nothing else (newTaskListener), for a daemon of testConfig, whose
+// envoy_url has nothing behind it.
+func taskListenerFor(t *testing.T, cfg *config.Config) *noticeListener {
+	t.Helper()
+	listener := newTaskListener()
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	cfg.EnvoyURL = server.URL
+	return listener
 }
 
 // liveTreeBoard stands in for Dispatch when the daemon boots over a live tree.

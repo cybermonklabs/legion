@@ -65,10 +65,8 @@ func TestTheProjectReleasesSuspensionRanksBetweenTheIdleReleaseAndTheDaemon(t *t
 	})
 }
 
-// A phase task queued on a claim survives the project release's suspension, as it survives an
-// operator's: the release ends no phase, and the next boot's start resumes the same claim by rule,
-// which sends that task again. A turn the release cut at its bound goes back to waiting that way,
-// and the boot's start carries no task of its own.
+// A phase task queued on a claim survives the project release's suspension: the release leaves
+// the phase unchanged, and the next boot resumes the same session and republishes the task.
 func TestAProjectReleaseSuspensionKeepsThePendingPhaseTaskForTheBootsStart(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -84,7 +82,65 @@ func TestAProjectReleaseSuspensionKeepsThePendingPhaseTaskForTheBootsStart(t *te
 	if pending := h.claim().Pending; pending == nil || pending.Task != "Continue testing." {
 		t.Fatalf("after the boot's resume pending %+v, want the original phase task", pending)
 	}
-	if prompts := h.wantPrompts(2); prompts[1].Message != prompts[0].Message {
-		t.Fatalf("the boot's resume sent %q, want the task the cut turn was given, %q", prompts[1].Message, prompts[0].Message)
+	published := h.wantPrompts(2)
+	if first, resumed := published[0], published[1]; resumed.DeliveryID != first.DeliveryID || resumed.Message != first.Message {
+		t.Fatalf("the boot's resume published %+v, want the original task %+v", resumed, first)
 	}
+}
+
+func TestProjectReleaseClearReconsidersPendingCardsEvenDuringATurn(t *testing.T) {
+	t.Parallel()
+	for _, state := range []ClaimState{StateReady, StateWorking, StateIdle} {
+		t.Run(string(state), func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			if state != StateReady {
+				h.must(StreamTurnStart{Claim: h.token})
+				if state == StateIdle {
+					h.must(StreamTurnEnd{Claim: h.token})
+				}
+			}
+			h.wantState(state)
+
+			draining := true
+			h.m.deps.ProjectReleaseHolds = func() bool { return draining }
+			const id = "outbox:42"
+			h.must(RequestDeliver{Claim: h.token, ID: id, Task: "Continue testing."})
+			clear := ProjectReleaseCleared{Claim: h.token}
+			h.must(clear)
+			h.wantPrompts(0)
+			if pending := h.store.load(h.token).Pending; pending == nil || pending.ID != id {
+				t.Fatalf("while draining, stored pending task = %+v, want %s", pending, id)
+			}
+
+			draining = false
+			h.must(clear)
+			if sent := h.wantPrompts(1)[0]; sent.DeliveryID != id || sent.Message != "Continue testing." {
+				t.Fatalf("after clearing the drain, published %+v, want the held task %s", sent, id)
+			}
+			h.wantState(state)
+			h.must(clear)
+			h.wantPrompts(1)
+		})
+	}
+}
+
+func TestProjectReleaseSuspendsAndDropsItsLegacyUpdateAskInOneWrite(t *testing.T) {
+	t.Parallel()
+	h := updateHarness(t, PodUpdateContract)
+	h.reach(StateReady)
+	h.openUpdate(testRound, testReasons)
+	h.leftAsk(testRound)
+	before := len(h.store.history())
+
+	h.must(RequestSuspend{Claim: h.token, Reason: "the project release stops it", By: SuspendedByProjectRelease})
+
+	writes := h.store.history()[before:]
+	if len(writes) != 1 || writes[0].State != StateSuspended || writes[0].SuspendedBy != SuspendedByProjectRelease || writes[0].UpdateRound != "" {
+		t.Fatalf("release suspension wrote %+v, want one write of the suspended claim with its round cleared", writes)
+	}
+	if pending := h.store.load(h.token).Pending; pending != nil {
+		t.Fatalf("release suspension left pending task %+v, want the legacy update ask removed", pending)
+	}
+	h.wantPrompts(0)
 }

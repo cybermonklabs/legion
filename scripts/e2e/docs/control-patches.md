@@ -4,7 +4,7 @@ A live proof's negative control is a patch that mutates one rule of the product 
 The driver applies it, builds the copy, runs the mutant and requires the proof's named assertion to fail.
 When a patch no longer applies, or its mutant no longer compiles, the driver stops at that control, after every step before it ran.
 The nightly run of `.github/workflows/e2e.yaml` runs `issue-create-clients.sh` and `issue-create-receiver.sh` with their controls.
-`composed-workflows.sh` runs a control only when a person gives it `--control`.
+`approved-version-news.sh`, `busy-relaunch-delivery.sh`, `composed-workflows.sh`, `mid-turn-task.sh` and `production-check-look-id.sh` run a control only when a person gives it `--control`.
 So without the tests below, a broken control shows only when its driver next runs.
 
 Most control patches have a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run.
@@ -36,5 +36,11 @@ A failure names the control: `control <driver>-<control>: ... does not apply`, o
 | | `v1-only`, `other-project`, `pod-name` | The receiver targets above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
+| [`production-check-look-id.sh`](production-check-look-id.md) | `no-look-id` | `//packages/daemon/internal/workflow:control_production_check_look_id_no_look_id` |
+| | `route-ignores-look-id` | `//packages/daemon/internal/api:control_production_check_look_id_route_ignores_look_id` |
+| [`approved-version-news.sh`](approved-version-news.md#the-base-and-the-negative-control) | `no-changed-sections` | `//packages/daemon/internal/workflow:control_approved_version_news_no_changed_sections` |
+| [`busy-relaunch-delivery.sh`](busy-relaunch-delivery.md#the-negative-control) | `newer-waits`, `no-kind-words` | `//packages/daemon/internal/supervise:control_busy_relaunch_delivery_*` |
+| | `no-ended-work` | `//packages/daemon/internal/store:control_busy_relaunch_delivery_no_ended_work` |
+| [`mid-turn-task.sh`](mid-turn-task.md#negative-control) | `hold-while-working` | `//packages/daemon/internal/supervise:control_mid_turn_task_hold_while_working` |
 
 Six patches under those directories have no control test: `settings-drops` and `signin-scopes` of `issue-create-clients.sh` and `send-order-case1` and `send-order-case3` of `live-conversation.ts`, which their drivers apply when they run; `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree; and `daemon-go-job-planted.patch`, which only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.

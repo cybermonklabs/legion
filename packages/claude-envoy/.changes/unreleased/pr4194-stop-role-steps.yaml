@@ -15,7 +15,7 @@ body: |-
   `/clear` that the stop overtakes moves nothing more. `envoy_role_set` is refused once the stop
   has begun, with `this session is stopping, so it claims no role: role <role> is not held here`,
   also where inbound messages are off, and `envoy_unsubscribe` removes nothing. A Legion claim
-  that still waits for the first turn or its bound when the stop begins is not made. A claim that
+  that has not started when the stop begins is not made. A claim that
   was on the wire when the stop began is not kept as a hold of the session's and leaves no record,
   though the listener can still grant it: the listener's role reaper frees it once it finds the
   holder gone. A relay frame that is being delivered when the stop begins is still shown and

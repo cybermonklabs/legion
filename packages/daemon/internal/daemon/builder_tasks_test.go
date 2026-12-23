@@ -75,7 +75,7 @@ type builderRig struct {
 	rt        *fake.Runtime
 	runner    *outbox
 	// workers is the connection each claim's agent is reached over, made when the rig first boots
-	// or restores the claim; it records every prompt the daemon sends that agent.
+	// or restores the claim.
 	workers map[claim.Token]*fake.Conn
 	// ran is the newest start row the rig has run.
 	ran int64
@@ -309,25 +309,21 @@ func (r *builderRig) boot(issue string, role claim.Role) {
 	}
 }
 
-// delivered is the delivery id of every prompt the agent of issue's role was sent, in order.
+// delivered is the delivery id of every task the daemon published to issue's role, in order.
 func (r *builderRig) delivered(issue string, role claim.Role) []string {
 	r.t.Helper()
-	conn, ok := r.workers[r.token(issue, role)]
-	if !ok {
-		return nil
-	}
 	var ids []string
-	for _, prompt := range conn.Prompts() {
-		ids = append(ids, prompt.DeliveryID)
+	for _, task := range tasksOf(r.sup).to(r.token(issue, role)) {
+		ids = append(ids, task.DeliveryID)
 	}
 	return ids
 }
 
-// wantSent holds issue's role to one prompt, of the task delivered as id.
+// wantSent checks that issue's role was offered the task once under id.
 func (r *builderRig) wantSent(issue string, role claim.Role, id string) {
 	r.t.Helper()
 	if got := r.delivered(issue, role); !slices.Equal(got, []string{id}) {
-		r.t.Errorf("%s's %s was prompted with %v, want its task %s once", issue, role, got, id)
+		r.t.Errorf("%s's %s was published %v, want its task %s once", issue, role, got, id)
 	}
 }
 

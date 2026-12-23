@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The task owed to a worker is acknowledged within the ready-to-task bound of INFRA-714 A9.
+// The task owed to a worker is published within the ready-to-task bound of INFRA-714 A9.
 const taskWithinOfReady = 2 * time.Minute
 
 // readyWorkerRig is a tester at work in its issue's testing phase, as the daemon leaves one: the
@@ -60,7 +60,7 @@ type readyWorkerRig struct {
 	logs *syncBuffer
 }
 
-// newReadyWorkerRig starts the tester of a testing issue and prompts it with the start's task.
+// newReadyWorkerRig starts the tester of a testing issue and publishes it the start's task.
 func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	t.Helper()
 	ctx := context.Background()
@@ -160,37 +160,67 @@ func (r *readyWorkerRig) bootSession(session string) {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-// workTheTask runs the turn the delivered task starts and ends it, then sends the prompt's own
-// result, which is what retires the task: with background work on, an agent_end names no prompt —
-// a background result wakes a settled session and starts turns the daemon never prompted — so a
-// delivery's life ends at its StreamPromptResult rather than at any turn end. The session then
-// reports that nothing of its own runs, as Oh My Pi's does at every turn's end, so a come-back
-// ends no work of it. The tester is then the phase holder the issue waits on, idle with nothing
-// pending, where CI, a review or an operator's resume leaves one.
-func (r *readyWorkerRig) workTheTask() { r.workTheTaskWithStatus("completed") }
-
-func (r *readyWorkerRig) workTheTaskWithStatus(status string) {
+// workTheTask is the tester's agent taking the delivered task from its card and working it in the
+// turn that take opens, to a last answer that stopped as a reply stops: the turn's end retires the
+// task with its completion (supervise's endTaskTurn). The tester is then the phase holder the issue
+// waits on, idle with nothing pending, where CI, a review or an operator's resume leaves one.
+func (r *readyWorkerRig) workTheTask() {
 	r.t.Helper()
-	ctx := context.Background()
-	pending := r.claim().Pending
-	if pending == nil {
-		r.t.Fatal("the tester holds no task to work")
-	}
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: r.token},
-		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true, Status: status},
-	} {
-		if err := r.machine.Handle(ctx, ev); err != nil {
-			r.t.Fatalf("work the task: handle %T: %v", ev, err)
-		}
-	}
-	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
+	r.endTheTasksTurn("stop")
 	if held := r.claim().Pending; held != nil {
 		r.t.Fatalf("after its turn the tester still holds %+v, want the task retired with the turn", held)
 	}
+}
+
+// endTheTasksTurn is the tester's agent taking the delivered task from its card and ending the
+// turn that take opens on a last answer that stopped on stopReason, or on no answer of a model at
+// all where stopReason is "". Only a reply's stop proves the task worked: an abort retires it with
+// no completion, and an error or a turn with no answer keeps it owed (supervise's endTaskTurn,
+// turnLeftTaskUnworked). The session then reports that nothing of its own runs, as Oh My Pi's does
+// at every turn's end, so a come-back ends no work of it.
+func (r *readyWorkerRig) endTheTasksTurn(stopReason string) {
+	r.t.Helper()
+	ctx := context.Background()
+	r.takeTheTask()
+	var events []supervise.Event
+	if stopReason != "" {
+		answer := workedAnswered(r.token, r.claim().Generation)
+		answer.StopReason = stopReason
+		events = append(events, answer)
+	}
+	for _, ev := range append(events, supervise.StreamTurnEnd{Claim: r.token}) {
+		if err := r.machine.Handle(ctx, ev); err != nil {
+			r.t.Fatalf("end the task's turn: handle %T: %v", ev, err)
+		}
+	}
+	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 	r.report()
 }
+
+// takeTheTask is the tester's agent taking the task its claim holds from the task's card, once its
+// publish has been answered, and starting the run that reads it: the turn the take opens runs on.
+func (r *readyWorkerRig) takeTheTask() {
+	r.t.Helper()
+	ctx := context.Background()
+	testwait.Eventually(r.t, "the tester's task to be published", func() bool {
+		p := r.claim().Pending
+		return p != nil && !p.DeliveredAt.IsZero()
+	})
+	pending := r.claim().Pending
+	for _, ev := range []supervise.Event{
+		supervise.StreamCardTaken{Claim: r.token, EventID: tasksOf(r.sup).eventOf(pending.ID)},
+		supervise.StreamTurnStart{Claim: r.token},
+	} {
+		if err := r.machine.Handle(ctx, ev); err != nil {
+			r.t.Fatalf("take the task: handle %T: %v", ev, err)
+		}
+	}
+	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
+}
+
+// published is every task published to the tester's claim, refused or not, in order, across
+// every launch and restart of it (rigTasks.heldThrough).
+func (r *readyWorkerRig) published() []rigTask { return tasksOf(r.sup).to(r.token) }
 
 // report is the tester's session reporting what of its own runs (putActivity): the kinds named,
 // or nothing running when it names none.
@@ -313,7 +343,7 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 			if rows := outboxRows(t, rig.pool); rows != 0 {
 				t.Fatalf("the tester that worked its task was queued %d outbox rows, want none before it comes back", rows)
 			}
-			prompts := len(rig.conn.Prompts())
+			published := len(rig.published())
 
 			comeBack(rig)
 
@@ -324,8 +354,8 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 			if held := rig.claim().Pending; held != nil {
 				t.Fatalf("after the come-back the tester holds %+v, want no repeated task", held)
 			}
-			if got := len(rig.conn.Prompts()); got != prompts {
-				t.Fatalf("the same session received %d prompts, want %d without a repeated task", got, prompts)
+			if got := len(rig.published()); got != published {
+				t.Fatalf("the same session was published %d tasks, want %d without a repeated task", got, published)
 			}
 			// The worker waits for its plugin's resume reminder, and its ready says why it was
 			// given nothing.
@@ -334,30 +364,32 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 	}
 }
 
-// A result that proves no successful settlement leaves the phase task owed on every return path.
+// A turn whose end proves no successful settlement leaves the phase task owed on every return
+// path: an abort retires the task the turn took with no completion, so the come-back's ready gives
+// it the phase task again.
 func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
 	t.Parallel()
 	for name, comeBack := range comeBacks {
 		t.Run(name, func(t *testing.T) {
 			rig := newReadyWorkerRig(t)
-			rig.workTheTaskWithStatus("")
+			rig.endTheTasksTurn("aborted")
 			comeBack(rig)
 			rig.run()
 			got := rig.claim()
 			if got.Pending == nil || got.Pending.DeliveredAt.IsZero() || got.LastReady.IsZero() {
-				t.Fatalf("the returned worker has ready %v and pending %+v, want its acknowledged owed task", got.LastReady, got.Pending)
+				t.Fatalf("the returned worker has ready %v and pending %+v, want its owed task published", got.LastReady, got.Pending)
 			}
 			if elapsed := got.Pending.DeliveredAt.Sub(got.LastReady); elapsed < 0 || elapsed > taskWithinOfReady {
-				t.Fatalf("the task was acknowledged %s after ready, want within %s", elapsed, taskWithinOfReady)
+				t.Fatalf("the task was published %s after ready, want within %s", elapsed, taskWithinOfReady)
 			}
 		})
 	}
 }
 
 // A phase holder that comes back still holding its task is given no second copy: the task it holds
-// is the work under way, and a second prompt for it would be a second turn of the same work. The
-// one it holds is sent again on the same delivery, which is the relaunch's own resend, not a task
-// of its own.
+// is the work under way, and a second task for it would be a second turn of the same work. The
+// one it holds is published again on the same delivery, which is the relaunch's own resend, not a
+// task of its own.
 func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 	t.Parallel()
 	for name, comeBack := range comeBacks {
@@ -377,9 +409,9 @@ func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 			if held := rig.claim().Pending; held == nil || held.ID != delivered || held.Task != "Test it." {
 				t.Fatalf("after the come-back the tester holds %+v, want the one task it held, %s", held, delivered)
 			}
-			for i, prompt := range rig.conn.Prompts() {
-				if prompt.DeliveryID != delivered {
-					t.Fatalf("prompt %d carried delivery %s, want every prompt to carry the one task the tester holds, %s", i+1, prompt.DeliveryID, delivered)
+			for i, sent := range rig.published() {
+				if sent.DeliveryID != delivered {
+					t.Fatalf("publish %d carried delivery %s, want every publish to carry the one task the tester holds, %s", i+1, sent.DeliveryID, delivered)
 				}
 			}
 			rig.gaveNoTask(workflow.ReadyNoTaskHoldsWork)
@@ -391,7 +423,7 @@ func TestAReplacementWithAMissingSessionReceivesThePhaseTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
 	rig.workTheTask()
-	prompts := len(rig.conn.Prompts())
+	published := len(rig.published())
 	rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 	rig.observe(runtime.Gone, true)
 	rig.bootSession("ses-replacement")
@@ -399,29 +431,25 @@ func TestAReplacementWithAMissingSessionReceivesThePhaseTask(t *testing.T) {
 	if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
 		t.Fatalf("the replacement session holds %+v, want its testing task", held)
 	}
-	if got := len(rig.conn.Prompts()); got <= prompts {
-		t.Fatalf("the replacement received no task: %d prompts before and %d after", prompts, got)
+	if got := len(rig.published()); got <= published {
+		t.Fatalf("the replacement was published no task: %d publishes before and %d after", published, got)
 	}
 }
 
 func TestAnInterruptedPhaseTaskIsDeliveredAfterReplacement(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
-	ctx := context.Background()
 	pending := rig.claim().Pending
-	if err := rig.machine.Handle(ctx, supervise.StreamTurnStart{Claim: rig.token}); err != nil {
-		t.Fatalf("start the task's turn: %v", err)
-	}
-	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
-	before := len(rig.conn.Prompts())
+	rig.takeTheTask()
+	before := len(rig.published())
 	comeBacks["a resume after a pod replacement"](rig)
 	rig.run()
 	rig.noCompletedPhase()
 	if held := rig.claim().Pending; held == nil || held.Task != pending.Task || !held.Interrupted {
 		t.Fatalf("after replacement the claim holds %+v, want interrupted task %q", held, pending.Task)
 	}
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the interrupted task was not redelivered: %d prompts before and %d after", before, got)
+	if got := len(rig.published()); got <= before {
+		t.Fatalf("the interrupted task was not published again: %d publishes before and %d after", before, got)
 	}
 }
 
@@ -430,11 +458,15 @@ func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
 	rig := newReadyWorkerRig(t)
 	ctx := context.Background()
 	pending := rig.claim().Pending
+	rig.takeTheTask()
+	failed := workedAnswered(rig.token, rig.claim().Generation)
+	failed.StopReason = "error"
 	for _, event := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: rig.token},
+		// An earlier answer of the run that stopped as a reply cannot turn the run's failure into
+		// completion: its last answer stopped on the provider's error.
+		workedAnswered(rig.token, rig.claim().Generation),
+		failed,
 		supervise.StreamTurnEnd{Claim: rig.token},
-		// Even a contradictory completed status cannot turn a provider failure into completion.
-		supervise.StreamPromptResult{Claim: rig.token, DeliveryID: pending.ID, AgentInvoked: true, Status: "completed", Error: "overloaded_error", HTTPStatus: 529},
 	} {
 		if err := rig.machine.Handle(ctx, event); err != nil {
 			t.Fatalf("handle %T: %v", event, err)
@@ -446,7 +478,7 @@ func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
 	if held == nil || held.Task != pending.Task || held.ProviderErrorRetries != 1 {
 		t.Fatalf("after the provider error the claim holds %+v, want the phase task waiting for retry", held)
 	}
-	before := len(rig.conn.Prompts())
+	before := len(rig.published())
 	clock := rig.sup.deps.Clock.(*hourClock)
 	now := clock.Now()
 	var due time.Time
@@ -463,8 +495,8 @@ func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
 	}
 	clock.passTheHold(due)
 	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the provider-error task was not redelivered: %d prompts before and %d after", before, got)
+	if got := len(rig.published()); got <= before {
+		t.Fatalf("the provider-error task was not published again: %d publishes before and %d after", before, got)
 	}
 }
 
@@ -479,15 +511,15 @@ func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("raise the tester's entry: %v", err)
 	}
-	before := len(rig.conn.Prompts())
+	before := len(rig.published())
 	comeBacks["a relaunch after a death"](rig)
 	rig.run()
 	rig.noCompletedPhase()
 	if held := rig.claim().Pending; held == nil || !strings.Contains(held.Task, newTask) || held.Entry != 2 {
 		t.Fatalf("the tester holds %+v, want the newer entry's task", held)
 	}
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the newer entry was not delivered: %d prompts before and %d after", before, got)
+	if got := len(rig.published()); got <= before {
+		t.Fatalf("the newer entry was not published: %d publishes before and %d after", before, got)
 	}
 }
 
@@ -520,7 +552,11 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 		t.Fatalf("stored claim = %+v, found %v, err %v; want the suspended tester", saved, found, err)
 	}
 	rig.sup.stop()
+	// The restarted daemon publishes to the same listener, which holds what the first one stored.
+	tasks := tasksOf(rig.sup)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Tasks = tasks
+	tasks.heldThrough(sup)
 	sup.deps.Runtime = rig.rt
 	sup.deps.Store = rig.st
 	sup.deps.ClaimActivity = rig.st.ClaimActivity
@@ -540,7 +576,7 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 	if missing {
 		rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 	}
-	before := len(rig.conn.Prompts())
+	before := len(rig.published())
 	if _, err := intake.ApplyFact(ctx, rig.pool, "daemon", "resume-proof-boot", intake.DaemonBooted{Boot: 1}, rig.engine); err != nil {
 		t.Fatalf("apply the daemon boot: %v", err)
 	}
@@ -560,8 +596,8 @@ func TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask(t *testing.
 	if held := rig.claim().Pending; held != nil {
 		t.Fatalf("the restored tester holds %+v, want no repeated task", held)
 	}
-	if got := len(rig.conn.Prompts()); got != before {
-		t.Fatalf("daemon boot sent %d prompts, want %d without a repeated task", got, before)
+	if got := len(rig.published()); got != before {
+		t.Fatalf("daemon boot published %d tasks, want %d without a repeated task", got, before)
 	}
 }
 
@@ -571,8 +607,8 @@ func TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing(t *testing.T) {
 	if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
 		t.Fatalf("the replacement session holds %+v, want its testing task", held)
 	}
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the replacement received no task after boot: %d prompts before and %d after", before, got)
+	if got := len(rig.published()); got <= before {
+		t.Fatalf("the replacement was published no task after boot: %d publishes before and %d after", before, got)
 	}
 }
 
@@ -584,48 +620,49 @@ func TestDaemonBootRecoversACompletionWithNoWorkRevision(t *testing.T) {
 	if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
 		t.Fatalf("the legacy completion left %+v, want the testing task", held)
 	}
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the legacy completion suppressed the task: %d prompts before and %d after", before, got)
+	if got := len(rig.published()); got <= before {
+		t.Fatalf("the legacy completion suppressed the task: %d publishes before and %d after", before, got)
 	}
 }
 
+// A turn that took the task and ran no request to the provider — Oh My Pi ended its run before the
+// first request, as a cost cap or a missing route ends one, so no model answered — keeps its phase
+// task: its agent never read the task (supervise's turnLeftTaskUnworked).
 func TestAPromptThatRanNoTurnKeepsItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
-	before := len(rig.conn.Prompts())
+	before := len(rig.published())
 	pending := rig.claim().Pending
-	if err := rig.machine.Handle(context.Background(), supervise.StreamPromptResult{
-		Claim: rig.token, DeliveryID: pending.ID, Status: "completed", Outcome: runtime.OutcomeNoTurnRun,
-	}); err != nil {
-		t.Fatalf("report the prompt that ran no turn: %v", err)
-	}
-	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
+	rig.endTheTasksTurn("")
 	rig.noCompletedPhase()
 	comeBacks["a relaunch after a death"](rig)
 	rig.run()
 	if held := rig.claim().Pending; held == nil || held.Task != pending.Task {
-		t.Fatalf("the claim holds %+v, want the phase task that ran no turn", held)
+		t.Fatalf("the claim holds %+v, want the phase task its turn never read", held)
 	}
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the phase task was not delivered after no turn: %d prompts before and %d after", before, got)
+	if got := len(rig.published()); got <= before {
+		t.Fatalf("the phase task was not published again after a turn with no answer: %d publishes before and %d after", before, got)
 	}
 }
 
+// A turn whose end proves no successful settlement does not suppress the next phase task: an
+// abort retires the task with no completion, and a provider's error or a turn with no answer
+// keeps it owed.
 func TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"aborted", "error", ""} {
-		t.Run(status, func(t *testing.T) {
+	for _, stopReason := range []string{"aborted", "error", ""} {
+		t.Run(stopReason, func(t *testing.T) {
 			rig := newReadyWorkerRig(t)
-			rig.workTheTaskWithStatus(status)
+			rig.endTheTasksTurn(stopReason)
 			rig.noCompletedPhase()
-			before := len(rig.conn.Prompts())
+			before := len(rig.published())
 			comeBacks["a relaunch after a death"](rig)
 			rig.run()
 			if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
-				t.Fatalf("after %q the claim holds %+v, want the phase task", status, held)
+				t.Fatalf("after %q the claim holds %+v, want the phase task", stopReason, held)
 			}
-			if got := len(rig.conn.Prompts()); got <= before {
-				t.Fatalf("after %q the phase task was not delivered: %d prompts before and %d after", status, before, got)
+			if got := len(rig.published()); got <= before {
+				t.Fatalf("after %q the phase task was not published: %d publishes before and %d after", stopReason, before, got)
 			}
 		})
 	}
@@ -672,7 +709,7 @@ func TestTheDaemonDoesNotRepeatACompletedTaskOnResume(t *testing.T) {
 	if status, body := rig.d.request(http.MethodPost, route+"/deliver", api.DeliverRequest{Task: control}, true); status != http.StatusOK {
 		t.Fatalf("deliver the explicit control = %d %s", status, body)
 	}
-	if prompt := tester.receive(); prompt.Message != control {
-		t.Fatalf("the tester received %+v, want the explicit control %q", prompt, control)
+	if task := tester.receive(); task.Message != control {
+		t.Fatalf("the tester was published %+v, want the explicit control %q", task, control)
 	}
 }

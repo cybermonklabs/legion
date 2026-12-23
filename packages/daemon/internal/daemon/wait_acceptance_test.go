@@ -203,14 +203,14 @@ func (w *waitAcceptWalk) runTimer(id string, at time.Time) {
 // waitTimeText is the line the task of the time of wait id opens with (workflow's waitDue).
 func waitTimeText(id string) string { return "The time of your wait " + id + " came." }
 
-// sentTimeTask drains the prompts c's pane holds and answers whether one of them is the task of
-// the time of wait id.
+// sentTimeTask drains the Envoy tasks c's pane holds and reports whether it received the task
+// for wait id's wake time.
 func sentTimeTask(c *stepClaimant, id string) bool {
 	sent := false
 	for {
 		select {
-		case prompt := <-c.prompts:
-			sent = sent || strings.Contains(prompt.Message, waitTimeText(id))
+		case task := <-c.tasks:
+			sent = sent || strings.Contains(task.Message, waitTimeText(id))
 		default:
 			return sent
 		}
@@ -268,9 +268,9 @@ func (w *waitAcceptWalk) timeCame(c *stepClaimant, id string) {
 	var told []string
 	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
 		select {
-		case prompt := <-c.prompts:
-			told = append(told, prompt.Message)
-			return strings.Contains(prompt.Message, waitTimeText(id))
+		case task := <-c.tasks:
+			told = append(told, task.Message)
+			return strings.Contains(task.Message, waitTimeText(id))
 		default:
 			return false
 		}

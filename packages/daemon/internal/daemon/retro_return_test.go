@@ -1,7 +1,5 @@
-// A merger's move back during the implementer's retro turn leaves the retro open. The daemon
-// accepts the implementer's report, records the retro as passed with its rating, and keeps the
-// posts the retro made. The implementation task is delivered only after the retro turn ends.
-// The claim stops serving the retro, and the next sign-off starts the merger without a second retro.
+// A merger's move back leaves the retro open. Publishing an implementing card in that turn
+// must not move the claim off the retro before the worker takes the card.
 package daemon
 
 import (
@@ -27,6 +25,16 @@ import (
 // Dispatch and fake runtime.
 func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	t.Parallel()
+	t.Run("with a rating and reason", func(t *testing.T) {
+		exerciseRetroReturn(t, &record.PlanRating{Rating: 4, Reason: "The plan matched the implementation."})
+	})
+	t.Run("without a rating", func(t *testing.T) {
+		exerciseRetroReturn(t, nil)
+	})
+}
+
+func exerciseRetroReturn(t *testing.T, rating *record.PlanRating) {
+	t.Helper()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	plan := r.document("plan.md", textPlan("a", "implementer tester acceptance:owner", "Implement the change."))
 	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
@@ -61,6 +69,7 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	retroTask := takeText(implementer)
 	retroTaskOfTheMerge(t, "retro", retroTask)
 	implementer.waitState(supervise.StateWorking)
+	retroDelivery := r.heldRetroTask(implementer).ID
 
 	const learningsComment = "Retro learnings: add a regression test for the edge case."
 	const retroMessage = "Retro summary: learnings recorded on the issue."
@@ -95,37 +104,35 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 		}
 		return endedAt, outcome, endedBy
 	}
-	if endedAt, outcome, endedBy := readRunRetro(); endedAt != nil {
+	if endedAt, outcome, endedBy := readRunRetro(); endedAt != nil || outcome != "" || endedBy != "" {
 		t.Fatalf("run_retros of %s run 1 at the return = ended %v outcome %q ended_by %q, want it still open: the merger's move back ends no retro",
 			r.key, endedAt, outcome, endedBy)
 	}
-	if steps, err := r.readSteps(); err != nil {
-		t.Fatalf("read steps after the return: %v", err)
-	} else if retro := steps.find("retro", 0, 1); retro.EndedAt != nil {
-		t.Fatalf("retro step record after the return = %+v, want not ended", retro)
+	r.waitSteps("the retro step record to stay open after the return", func(got stepRecordsRead) error {
+		retro := got.find("retro", 0, 1)
+		if retro.StartedAt == nil || retro.EndedAt != nil || retro.Rating != nil || retro.RatingReason != nil {
+			return fmt.Errorf("retro step record after the return = %+v, want started and still open with no rating", retro)
+		}
+		return nil
+	})
+
+	// Publishing the implementing card must leave the retro reportable until the card is taken.
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the implementing task published during the running retro turn", func() bool {
+		c := r.d.claim(implementer.token)
+		p := c.Pending
+		return c.State == string(supervise.StateWorking) && p != nil && p.Phase == phase.Implementing &&
+			p.DeliveredAt != nil && p.ConfirmedAt == nil
+	})
+	implTask := implementer.receive()
+	if implTask.EventID == "" || implTask.Replaces != retroDelivery || !strings.Contains(implTask.Message, "Phase: implementing.") {
+		t.Fatalf("the implementer's next task = %+v, want implementing in place of %s", implTask, retroDelivery)
 	}
 
-	// Wait for the outbox to queue the implementing task behind the implementer's running retro
-	// turn, and verify the implementing task has NOT been sent while that turn still runs.
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the implementing task queued behind the running retro turn", func() bool {
-		p := r.d.claim(implementer.token).Pending
-		return p != nil && p.Phase == phase.Implementing && p.DeliveredAt == nil
-	})
-	select {
-	case unexpected := <-implementer.prompts:
-		t.Fatalf("the implementer received prompt %q while its retro turn was still running, want it held until that turn ends", unexpected.Message)
-	default:
+	report := api.HandoffCompleteRequest{Summary: "Retro report after the return."}
+	if rating != nil {
+		report.PlanRating, report.PlanReason = &rating.Rating, &rating.Reason
 	}
-
-	// Still inside the retro turn, the implementer gives its retro report: the retro is open, so the
-	// report is taken, and it ends the retro passed with its rating while the issue stays in
-	// implementing.
-	rating, reason := 4, "The plan matched the implementation."
-	status, body := r.complete(implementer, api.HandoffCompleteRequest{
-		Summary:    "Retro report after the return.",
-		PlanRating: &rating,
-		PlanReason: &reason,
-	})
+	status, body := r.complete(implementer, report)
 	if status != http.StatusOK {
 		t.Fatalf("the retro report after the return answered %d %s, want 200: the retro beside the merge is still open", status, body)
 	}
@@ -135,10 +142,16 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	if got := r.d.state().Issues[r.key].Phase; got != phase.Implementing {
 		t.Fatalf("%s stands in %s after the retro report, want implementing", r.key, got)
 	}
-	r.waitSteps("the retro step record ended passed with its rating", func(got stepRecordsRead) error {
+	r.waitSteps("the retro step record ended passed", func(got stepRecordsRead) error {
 		retro := got.find("retro", 0, 1)
-		if retro.EndedAt == nil || retro.Result != "passed" || retro.Rating == nil || *retro.Rating != rating {
-			return fmt.Errorf("retro step record = %+v, want ended passed with rating %d", retro, rating)
+		switch {
+		case retro.EndedAt == nil || retro.Result != "passed":
+			return fmt.Errorf("retro step record = %+v, want ended passed", retro)
+		case rating == nil && (retro.Rating != nil || retro.RatingReason != nil):
+			return fmt.Errorf("retro step record = %+v, want no rating or reason", retro)
+		case rating != nil && (retro.Rating == nil || *retro.Rating != rating.Rating ||
+			retro.RatingReason == nil || *retro.RatingReason != rating.Reason):
+			return fmt.Errorf("retro step record = %+v, want rating %d with reason %q", retro, rating.Rating, rating.Reason)
 		}
 		return nil
 	})
@@ -166,24 +179,16 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 		t.Fatalf("issue message %s = %+v, want it to hold %q", postedMessage.ID, readMessage.Message, retroMessage)
 	}
 
-	// Once the retro turn ends, the implementation task reaches the implementer and its claim
-	// stops serving the retro.
-	implementer.endTurn()
-	implTask := takeText(implementer)
-	if !strings.Contains(implTask, "Phase: implementing.") {
-		t.Fatalf("the implementer's task after the retro turn ended = %q, want Phase: implementing.", implTask)
-	}
-	if p := r.d.claim(implementer.token).Pending; p == nil || p.Phase != phase.Implementing || p.ConfirmedAt == nil {
-		t.Fatalf("the implementer's pending task during implementation = %+v, want confirmed implementing task", p)
-	}
+	// The implementer takes the card at its next step in this same turn.
+	implementer.sendAll(envoyCard(implTask.EventID))
+	implementer.answer()
+	testwait.Eventually(t, "the implementing card to be confirmed", func() bool {
+		p := r.d.claim(implementer.token).Pending
+		return p != nil && p.ID == implTask.DeliveryID && p.Phase == phase.Implementing && p.ConfirmedAt != nil
+	})
 
-	// Completing implementing succeeds as a phase completion (rather than being routed as a retro
-	// report) and leaves serving_retro_run 0 in the store. The issue reaches testing once the
-	// completion is applied; the claim's column is written by the retirement of the implementing
-	// task, at the end of the implementer's turn, in a write of its own (supervise's RetireDelivery),
-	// which can land after that. #10014's merge group (run 50193439129) read the column first and
-	// saw 1. The machine lets the claim's task go only once that write has returned
-	// (retirePendingWithCompletion), so the row reads the store once the claim no longer holds it.
+	// The store clears serving_retro_run when the implementing task retires. Wait for that
+	// write, not just the phase change, before reading the column.
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Testing)
 	testwait.Eventually(t, "the implementer's claim to retire its implementing task", func() bool {
 		p := r.d.claim(implementer.token).Pending
@@ -204,7 +209,7 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 		return !strings.HasPrefix(start, "a retro ")
 	})
 	if len(beforeRetro) != 1 || !strings.HasPrefix(beforeRetro[0], "a retro 0 starts 1 ") {
-		t.Fatalf("retro starts before second sign-off = %v, want the one stopped retro's start", beforeRetro)
+		t.Fatalf("retro starts before second sign-off = %v, want the reported retro's one start", beforeRetro)
 	}
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's second sign-off of %s moved it into %s, want merging", r.key, into)
@@ -221,8 +226,8 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 		t.Fatalf("retro starts after second sign-off = %v, want unchanged from %v", afterRetro, beforeRetro)
 	}
 	select {
-	case unexpected := <-implementer.prompts:
-		t.Fatalf("the implementer received prompt %q after the second sign-off, want no second retro", unexpected.Message)
+	case unexpected := <-implementer.tasks:
+		t.Fatalf("the implementer was published %q after the second sign-off, want no second retro", unexpected.Message)
 	default:
 	}
 }

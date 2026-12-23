@@ -864,80 +864,30 @@ func TestAstraDuplicateObservations(t *testing.T) {
 	h.wantCalls("Resume", 1)
 }
 
-// The daemon sent the task, the agent acknowledged it and started the turn, and the daemon went
-// down before it recorded the turn. After the restart the delivery reads as sent and unconfirmed;
-// the agent reporting a turn in flight confirms it, and nothing is sent twice. That confirmation
-// rests on the agent's word alone, and the turn may be another input's, so its end retires the
-// delivery only once the task's own result came; with none, after the bound a prompt of the task
-// goes out again.
-func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
-	t.Parallel()
-	crash := func(t *testing.T) (*harness, fake.Prompt) {
-		t.Helper()
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-		sent := h.wantPrompts(1)[0]
-		if stored, ok := h.store.delivery(testToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
-			t.Fatalf("stored delivery %+v, want it acknowledged and unconfirmed", stored)
-		}
-
-		h.restart()
-		h.conn.SetStreaming(true)
-		h.connect()
-
-		h.wantState(StateWorking)
-		h.wantPrompts(1)
-		if p := h.pending(); p.ID != sent.DeliveryID || p.ConfirmedAt.IsZero() {
-			t.Errorf("pending %+v, want the sent delivery confirmed", p)
-		}
-		if stored, _ := h.store.delivery(testToken); stored.ConfirmedAt.IsZero() {
-			t.Error("the confirmation was not persisted")
-		}
-		h.conn.SetStreaming(false)
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
-		h.wantState(StateIdle)
-		if _, ok := h.store.delivery(testToken); !ok {
-			t.Fatal("the turn's end retired the delivery the agent's word alone confirmed, want it held for its result")
-		}
-		return h, sent
-	}
-
-	t.Run("its result retires the delivery", func(t *testing.T) {
-		h, sent := crash(t)
-		h.mustQuiet(StreamPromptResult{Claim: testToken, DeliveryID: sent.DeliveryID, AgentInvoked: true})
-		if _, ok := h.store.delivery(testToken); ok {
-			t.Error("the delivery outlived its result")
-		}
-		h.advance(pastARestartsBound)
-		h.wantPrompts(1)
-	})
-
-	t.Run("with no result a prompt of the task goes out after the bound", func(t *testing.T) {
-		h, sent := crash(t)
-		h.advance(pastARestartsBound)
-		again := h.wantPrompts(2)[1]
-		if stored, ok := h.store.delivery(testToken); again.DeliveryID != sent.DeliveryID || !ok || stored.ID != again.DeliveryID {
-			t.Errorf("sent again %+v with the stored delivery %+v (held %t), want the task sent under its id %s", again, stored, ok, sent.DeliveryID)
-		}
-	})
-}
-
-// The same crash with an agent that is not streaming: the delivery is sent again under the same
-// id, which the shim answers without a second turn if it already had it.
-func TestAfterARestartAnIdleAgentIsSentTheSameDelivery(t *testing.T) {
+// A daemon restarted between the publish of a task and the agent's take of its card publishes
+// nothing again: the publication the earlier daemon stored stands on the role's subject under the
+// event id the delivery keeps (publicationStands), and the bound for its take is armed at the
+// hello's send, so a card the agent never takes is still charged.
+func TestAfterARestartAnIdleAgentIsPublishedNothingAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	first := h.wantPrompts(1)[0]
+	event := h.pending().EventID
+	if event == "" {
+		t.Fatalf("the published task is %+v, want it to keep the event id its publish stored", h.pending())
+	}
 
 	h.restart()
 	h.connect()
 
-	second := h.wantPrompts(2)[1]
-	if second.DeliveryID != first.DeliveryID {
-		t.Errorf("re-sent under %s, want the same delivery id %s", second.DeliveryID, first.DeliveryID)
+	h.wantPrompts(1)
+	if p := h.pending(); p.ID != first.DeliveryID || p.EventID != event || !p.ConfirmedAt.IsZero() {
+		t.Errorf("pending %+v, want %s unconfirmed under the event id %s its publish stored", p, first.DeliveryID, event)
+	}
+	if _, armed := h.m.timers[TimerTurn]; !armed {
+		t.Error("the standing publication waits for its take on nothing, want the bound armed")
 	}
 	h.wantState(StateReady)
 }
@@ -995,6 +945,7 @@ func TestATurnsStartAndEndAreRecordedAndSurviveARestart(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	firstStart := h.clock.Now()
 	h.advance(90 * time.Second)
 	h.must(StreamTurnEnd{Claim: testToken})

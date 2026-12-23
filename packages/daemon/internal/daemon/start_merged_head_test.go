@@ -396,13 +396,9 @@ func TestTheStartCallerHandsTheMergedHeadToTheTask(t *testing.T) {
 // delivery's start at the branch (supervise.Delivery.StartAt).
 func sentTask(t *testing.T, r *builderRig, key string) string {
 	t.Helper()
-	conn, ok := r.workers[r.token(key, claim.RoleImplementer)]
-	if !ok {
-		t.Fatalf("the implementer of %s has no connection", key)
+	sent := tasksOf(r.sup).to(r.token(key, claim.RoleImplementer))
+	if len(sent) != 1 {
+		t.Fatalf("the implementer of %s was sent %+v, want its task once", key, sent)
 	}
-	prompts := conn.Prompts()
-	if len(prompts) != 1 {
-		t.Fatalf("the implementer of %s was sent %+v, want its task once", key, prompts)
-	}
-	return prompts[0].Message
+	return sent[0].Message
 }

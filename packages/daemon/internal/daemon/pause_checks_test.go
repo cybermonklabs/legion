@@ -8,9 +8,7 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -26,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -88,10 +85,11 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 	controllerShim := r.controllerUp()
 
-	// D takes its task in a turn; E's boot launch is let straight out by the burst, its process
-	// dies, and its relaunch waits in the pacing for the interval after it.
+	// D takes its task in a turn. E's boot launch uses the pacing burst, then its process dies
+	// and its relaunch waits. D's session holds its role before the shim connects.
+	r.envoy.takeTasks(D, "ses-"+string(D))
 	dShim := r.dialShim(pauseRigBootToken(D))
-	dPrompt := r.startTurn(dShim, "Resume the existing phase work.")
+	r.startTurn(dShim, D, "Resume the existing phase work.")
 	r.awaitState(D, supervise.StateWorking, "D's turn has started")
 	r.parkRelaunch(E)
 	if started := r.linesOf(turnStartedLine(), A); len(started) != 0 {
@@ -132,7 +130,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.applyFact("dispatch", "issue-z", intake.DispatchIssue{Key: Z, Seq: 1, Type: "task", Status: "todo", Title: Z, Rank: "U",
 		HandedOver: true, ResolvedRepo: liveRepo})
 	r.deliver(controller, "Read the state and report.")
-	r.startTurn(controllerShim, "Read the state and report.")
+	r.startTurn(controllerShim, controller, "Read the state and report.")
 	r.awaitState(controller, supervise.StateWorking, "the controller's task is delivered while the project is paused")
 
 	// Ten minutes in, no deadline has cut A's or D's turn off.
@@ -146,16 +144,10 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 	}
 
-	// A's turn ends, and its process stops although its session reported background work. The boot
-	// found A's planning task confirmed with no result recorded, so its confirmation is in doubt, and
-	// the pause's stop waits for the task's own result rather than stopping A at its turn's end, as
-	// D's stop waits for its prompt's result below.
+	// A's turn ends, and its process stops although its session reported background work: the
+	// pause's stop waits for the turn's end, not for the work the session reports.
+	r.handle(A, workedAnswered(A, r.claim(A).Generation))
 	r.handle(A, supervise.StreamTurnEnd{Claim: A})
-	if a := r.claim(A); a.State != supervise.StateIdle || a.Pending == nil || a.Pending.ID != planning.ID {
-		t.Fatalf("A after its turn's end = %s holding %+v, want idle holding %s until its result comes",
-			a.State, a.Pending, planning.ID)
-	}
-	r.handle(A, supervise.StreamPromptResult{Claim: A, DeliveryID: planning.ID, AgentInvoked: true})
 	if a := r.awaitState(A, supervise.StateSuspended, "A stops when its turn ends"); !a.Released() {
 		t.Fatalf("A after its turn is suspended by %s, want released", a.SuspendedBy)
 	}
@@ -165,16 +157,18 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if background := r.count(`select count(*) from claims where token = $1 and activity_background`, string(A)); background != 1 {
 		t.Fatalf("A's claim records no background work, want the report its session made")
 	}
-	// D's turn ends in the provider's refusal of its prompt. D stops, and keeps its task.
+	// D's turn ends on the provider's refusal: the last answer of its run stopped on the provider's
+	// error, which keeps the task the turn took (supervise's taskErrored). D stops, and keeps its
+	// task.
+	failed := workedAnswered(D, r.claim(D).Generation)
+	failed.StopReason = "error"
+	r.handle(D, failed)
 	r.handle(D, supervise.StreamTurnEnd{Claim: D})
-	// The prompt's request id is its send's id, which carries its delivery's id
-	// (runtime.SendDelivery): what the stream hands the machine.
-	dDelivery := runtime.SendDelivery(dPrompt.ID)
-	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
 	d := r.awaitState(D, supervise.StateSuspended, "D stops when its turn ends")
 	if !d.Released() || d.Pending == nil || !strings.HasSuffix(d.Pending.Task, "Resume the existing phase work.") {
 		t.Fatalf("D after its turn = %s by %s holding %+v; want released and holding its task", d.State, d.SuspendedBy, d.Pending)
 	}
+	dPublished := len(r.envoy.tasksTo(D))
 
 	// Twenty minutes more: F's backstop comes due, and every timer the turns' ends armed fires.
 	r.advance(20 * time.Minute)
@@ -183,7 +177,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if later := r.claim(D); later.Pending == nil || later.Pending.Task != d.Pending.Task {
 		t.Fatalf("D holds %+v thirty minutes into the pause, want the task it kept at its stop, %q", later.Pending, d.Pending.Task)
 	}
-	r.noPrompt(dShim, "D's task is not sent again while the project is paused")
+	r.noTaskPublished(D, dPublished, "D's task is not published again while the project is paused")
 
 	// No role launched since the pause, E's parked launch included.
 	if launched := r.rt.launches()[launchesBefore:]; len(launched) != 0 {
@@ -712,15 +706,10 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 		t.Fatalf("H's start is not among the rows the pause holds after the restart: %+v", state.Paused.Held)
 	}
 
-	// G, in its turn across the restart, stops when that turn ends. The restarted daemon found G's
-	// task confirmed with no result recorded, so its confirmation is in doubt, and the pause's stop
-	// waits for the task's own result rather than stopping G at its turn's end.
+	// G, in its turn across the restart, stops when that turn ends: the model answers and the run
+	// ends, the last of the turn.
+	r.handle(G, workedAnswered(G, r.claim(G).Generation))
 	r.handle(G, supervise.StreamTurnEnd{Claim: G})
-	if c := r.claim(G); c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ID != "outbox:201" {
-		t.Fatalf("G after its turn's end = %s holding %+v, want idle holding outbox:201 until its result comes",
-			c.State, c.Pending)
-	}
-	r.handle(G, supervise.StreamPromptResult{Claim: G, DeliveryID: "outbox:201", AgentInvoked: true})
 	if c := r.awaitState(G, supervise.StateSuspended, "G stops when its turn ends after the restart"); !c.Released() {
 		t.Fatalf("G after its turn is suspended by %s, want released", c.SuspendedBy)
 	}
@@ -996,31 +985,12 @@ func (r *pauseDaemonRig) pullRequest(issue string, number int, head string) {
 	}
 }
 
-// noPrompt is sh reading no prompt from the daemon within a second: whatever else the daemon
-// sends on the connection, it sends the agent no prompt. The read ends at its deadline; a
-// connection that ends any other way fails the check, since a closed one would read no prompt
-// whatever the daemon meant to send.
-func (r *pauseDaemonRig) noPrompt(sh *shim, why string) {
+// noTaskPublished is no task published to token's role for a second past the first since
+// publishes of it: whatever else the daemon does in that second, it gives the agent no task.
+func (r *pauseDaemonRig) noTaskPublished(token claim.Token, since int, why string) {
 	r.t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for {
-		if err := sh.conn.SetReadDeadline(deadline); err != nil {
-			r.t.Fatalf("set the read deadline: %v", err)
-		}
-		line, err := sh.lines.ReadBytes('\n')
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			return
-		}
-		if err != nil {
-			r.t.Fatalf("%s: the connection ended before the second was out: %v", why, err)
-		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			r.t.Fatalf("decode %q: %v", line, err)
-		}
-		if prompt, ok := frame.(shimwire.Prompt); ok {
-			r.t.Fatalf("%s: the daemon prompted %q", why, prompt.Message)
-		}
+	if testwait.Holds(time.Second, 50*time.Millisecond, func() bool { return len(r.envoy.tasksTo(token)) > since }) {
+		r.t.Fatalf("%s: the daemon published %+v", why, r.envoy.tasksTo(token)[since:])
 	}
 }
 

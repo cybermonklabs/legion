@@ -230,12 +230,13 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // machines. It is set before the boot restores the first machine, as paused is. nil writes a
 // pause's stop through the plain claim write.
 type podUpdateRigOptions struct {
-	beforeDecision func(claim.Token, supervise.Event)
-	wakePace       func(supervise.Clock) supervise.WakePace
-	paused         func() (int64, bool)
-	pod            podFacts
-	pauseStopped   func(context.Context, supervise.Claim, supervise.PauseStop) error
-	claimStore     func(supervise.Store) supervise.Store
+	beforeDecision    func(claim.Token, supervise.Event)
+	wakePace          func(supervise.Clock) supervise.WakePace
+	paused            func() (int64, bool)
+	pod               podFacts
+	pauseStopped      func(context.Context, supervise.Claim, supervise.PauseStop) error
+	claimStore        func(supervise.Store) supervise.Store
+	envoyTaskContract int
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -344,13 +345,15 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// hands its one runtime to both: a start's fence and the resume's end of a pause's holds
 		// read the roles a pod lacks through it (runtime.IssuePodRoles).
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
+		Tasks:      supervisorTasks(sup),
 		StepStands: w.stepStands,
 		// The store's read of a launch's activity report, as openSupervision wires it: what a
 		// relaunch records the background work it ended from (supervise's recordEnd).
-		ClaimActivity:  st.ClaimActivity,
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
+		ClaimActivity:     st.ClaimActivity,
+		Limits:            supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:          supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract:    api.DaemonAPIVersion(),
+		EnvoyTaskContract: opts.envoyTaskContract,
 		// This daemon can relaunch a stale process onto a plugin, as the supervision's own plan
 		// says it can: a registration's relaunch and its refusal are decided by this field alone
 		// (staleRegistration), and a rig that left it false would accept every stale registration
@@ -361,7 +364,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		WakePace:           pace,
 		Paused:             opts.paused,
 		PauseStopped:       opts.pauseStopped,
-		// A firing timer and a prompt's send take a hold mark of their own, as openSupervision
+		// A firing timer and a task's send take a hold mark of their own, as openSupervision
 		// sets for the daemon, so the guard sees the machines as it does in production.
 		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
@@ -703,11 +706,10 @@ func (r *podUpdateRig) awaitSwept(role claim.Role, what string, want func(superv
 
 // signal is the worker answering ready_for_update, as api's claims/ready-for-update posts it
 // (answersWithoutReport), and then the activity report the answering turn's end sends. The
-// worker answers from inside the turn the round's ask started, after Oh My Pi acknowledged that
-// ask, so the answer waits for the machine to have handled each acknowledgement it is owed
-// (supervise.PromptAcked). Answered while one is still in flight, the machine decides that
-// acknowledgement after the answer, and a sweep that reads it then masks the answer (masked)
-// and asks the runtime nothing, which CI run 41563218953 is the reproduction of.
+// answer waits for the machine to have handled each event posted to it, a send's outcome
+// (supervise.TaskPublished) among them: answered while one is still in flight, the machine
+// decides that outcome after the answer, and a sweep that reads it then masks the answer (masked)
+// and asks the runtime nothing.
 //
 // After the answer, signal writes the activity report that the answering turn's end sends in
 // production: nothing of the worker's own runs (reportsNothingRunning). In production every
@@ -733,15 +735,36 @@ func (r *podUpdateRig) handle(role claim.Role, ev supervise.Event) {
 	}
 }
 
-// endTurn is the worker's turn over as Oh My Pi reports it: the agent_end, and behind it the
-// result of the prompt whose turn it was, which is what retires that task (promptResulted). A
-// turn whose end leaves the prompt outstanding retires nothing, so a test that waits for a task
-// to go ends the turn this way.
+// endTurn is the worker's turn on delivery over as Oh My Pi writes it: the card of the task's
+// Envoy message where the turn has not taken it yet, the model's answer, and the agent_end of the
+// turn's last run, which retires the task the turn took (supervise's turnEnded). A turn that took
+// the task and wrote no answer would keep it, as a provider's failure does, so a test that waits
+// for a task to go ends the turn this way.
 func (r *podUpdateRig) endTurn(role claim.Role, delivery string) {
 	r.t.Helper()
 	token := r.tokens[role]
+	if p := r.claimOf(role).Pending; p != nil && p.ID == delivery && p.ConfirmedAt.IsZero() {
+		r.awaitClaim(role, "the task to be published", func(c supervise.Claim) bool {
+			return c.Pending != nil && c.Pending.ID == delivery && !c.Pending.DeliveredAt.IsZero()
+		})
+		r.handle(role, supervise.StreamCardTaken{Claim: token, EventID: tasksOf(r.sup).eventOf(delivery)})
+	}
+	r.handle(role, workedAnswered(token, r.claimOf(role).Generation))
 	r.handle(role, supervise.StreamTurnEnd{Claim: token})
-	r.handle(role, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true})
+}
+
+// takesTask is role's agent taking the task its claim holds from the task's Envoy card, which
+// opens the task's turn on a claim out of one (supervise's takeTask), and the start of the run
+// that reads it. The task's publish must have been answered: the card names its event id.
+func (r *podUpdateRig) takesTask(role claim.Role) {
+	r.t.Helper()
+	token := r.tokens[role]
+	p := r.claimOf(role).Pending
+	if p == nil || p.DeliveredAt.IsZero() {
+		r.t.Fatalf("the %s holds %+v, want a published task to take", role, p)
+	}
+	r.handle(role, supervise.StreamCardTaken{Claim: token, EventID: tasksOf(r.sup).eventOf(p.ID)})
+	r.handle(role, supervise.StreamTurnStart{Claim: token})
 }
 
 // startInPod is the daemon starting a role into pod: with the issue's own pod, the launch keeps
@@ -1664,8 +1687,7 @@ func TestPodUpdateEndsTheRoundAtTheFirstReadOfAGonePod(t *testing.T) {
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.signal(claim.RoleTester, "a1b2c3d")
-	conn := rig.workers[claim.RoleTester]
-	before := len(conn.Prompts())
+	before := len(rig.published(claim.RoleTester))
 
 	rig.podGone()
 	rig.tick()
@@ -1693,8 +1715,8 @@ func TestPodUpdateEndsTheRoundAtTheFirstReadOfAGonePod(t *testing.T) {
 			func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}
 	rig.settle(claim.RoleTester)
-	if sent := conn.Prompts()[before:]; len(sent) != 0 {
-		t.Fatalf("the worker that had answered was sent %+v, want nothing: its pod went, and its launch is what starts it again", sent)
+	if sent := rig.published(claim.RoleTester)[before:]; len(sent) != 0 {
+		t.Fatalf("the worker that had answered was published %+v, want nothing: its pod went, and its launch is what starts it again", sent)
 	}
 
 	// The implementer comes back in the pod that replaced the old one and answers the round its
@@ -1949,15 +1971,15 @@ func (r *podGoneAfterTheDriftRead) PodDrift(ctx context.Context, k runtime.Known
 // is gone whichever way the round ended — the replacement this round made, a pod that went
 // without its round while a worker of it had work unpushed, or a pod that went once every worker
 // of the round had answered — so the worker comes back on the session it kept and a disk built
-// new, where its launch is what starts the process and nothing of the round's end prompts the
-// agent in it. What keeps that session is the launch's own ResumeSessionFile (runtime.SpawnSpec),
+// new, where its launch is what starts the process and nothing of the round's end gives the
+// agent in it a task. What keeps that session is the launch's own ResumeSessionFile (runtime.SpawnSpec),
 // which only Resume sets.
 //
-// What does prompt it is its relaunch's ready, a workflow fact that gives a phase worker holding
+// What does give it one is its relaunch's ready, a workflow fact that gives a phase worker holding
 // nothing its phase's task once its new process is ready
 // (TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady), and, a bound
 // after that last turn, the daemon's silence sweep, which finds a phase worker nothing has
-// prompted and sends the phase's task again
+// given a task and sends the phase's task again
 // (TestSilentPhaseWorkerGetsItsTaskAgainAfterAPodReplacement). This rig binds no ready as a fact,
 // advances no clock and runs no sweep, so what it reads is the end of the round alone.
 func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
@@ -1996,8 +2018,7 @@ func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 				rig.awaitRound(role.role, podUpdateRound)
 			}
 			rig.signal(claim.RoleImplementer, "a1b2c3d")
-			conn := rig.workers[claim.RoleImplementer]
-			before := len(conn.Prompts())
+			before := len(rig.published(claim.RoleImplementer))
 
 			tc.end(rig)
 
@@ -2006,8 +2027,8 @@ func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 			if calls := rig.replacements(); len(calls) != tc.replacements {
 				t.Fatalf("ReplacePod called %d times, want %d: this is not the end under test", len(calls), tc.replacements)
 			}
-			if sent := conn.Prompts()[before:]; len(sent) != 0 {
-				t.Fatalf("the worker was sent %+v as the round ended, want nothing: the end of a round prompts nobody, and what prompts this worker is the silence sweep a bound later",
+			if sent := rig.published(claim.RoleImplementer)[before:]; len(sent) != 0 {
+				t.Fatalf("the worker was published %+v as the round ended, want nothing: the end of a round gives nobody a task, and what gives this worker one is the silence sweep a bound later",
 					sent)
 			}
 		})
@@ -2071,6 +2092,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	sup.beforeDecision = r.sup.beforeDecision
 	sup.deps = r.sup.deps
 	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = swept, conns, st
+	tasksOf(sup).heldThrough(sup)
 	if r.wakePace != nil {
 		sup.deps.WakePace = r.wakePace(r.clock)
 	}
@@ -2120,12 +2142,19 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	return next
 }
 
-// promptsOf is every prompt of one delivery the connection received.
-func promptsOf(conn *fake.Conn, deliveryID string) []fake.Prompt {
-	var of []fake.Prompt
-	for _, prompt := range conn.Prompts() {
-		if prompt.DeliveryID == deliveryID {
-			of = append(of, prompt)
+// published is every task the daemon published to role's claim, refused or not, in order. A task
+// goes to the claim's role, whichever process of the claim holds it, so this spans every launch
+// and every restart of the rig (rigTasks.heldThrough).
+func (r *podUpdateRig) published(role claim.Role) []rigTask {
+	return tasksOf(r.sup).to(r.tokens[role])
+}
+
+// publishedOf is every publish of one delivery to role's claim (published).
+func (r *podUpdateRig) publishedOf(role claim.Role, deliveryID string) []rigTask {
+	var of []rigTask
+	for _, task := range r.published(role) {
+		if task.DeliveryID == deliveryID {
+			of = append(of, task)
 		}
 	}
 	return of
@@ -3421,8 +3450,8 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: token, ID: held,
 		Task: "Carry the implementation on.", Phase: phase.Implementing, Generation: 1})
 	rig.settle(claim.RoleImplementer)
-	if sent := promptsOf(conn, held); len(sent) != 0 {
-		t.Fatalf("the new session was sent %+v while its claim stood in the round over the pod that went, want the task held", sent)
+	if sent := rig.publishedOf(claim.RoleImplementer, held); len(sent) != 0 {
+		t.Fatalf("the task was published %+v while its claim stood in the round over the pod that went, want the task held", sent)
 	}
 
 	rig.tick()
@@ -3430,8 +3459,9 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	rig.awaitClaim(claim.RoleImplementer, "the stale round to end at the sweep after the fresh session",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	rig.settle(claim.RoleImplementer)
-	if sent := promptsOf(conn, held); len(sent) == 0 {
-		t.Fatalf("the new session was sent %+v once the stale round ended, want the task the round held back", conn.Prompts())
+	if sent := rig.publishedOf(claim.RoleImplementer, held); len(sent) == 0 || sent[len(sent)-1].Holder != fresh {
+		t.Fatalf("the claim was published %+v once the stale round ended, want the task the round held back published to the new session %s",
+			rig.published(claim.RoleImplementer), fresh)
 	}
 }
 

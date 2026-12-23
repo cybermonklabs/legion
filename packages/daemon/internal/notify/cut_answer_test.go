@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -80,6 +81,46 @@ func TestAnAnswerCutOffMidBodyIsNoAnswer(t *testing.T) {
 			t.Fatalf("DeleteSession answered by a cut 200 = %+v, %v; want an error and no delete reported", stopped, err)
 		}
 	})
+}
+
+func TestPublishStoredTreatsAnUnreadableOKAsUnknown(t *testing.T) {
+	const valid = `{"event_id":"evt-1","holder":"ses_fresh"}`
+	for _, tc := range []struct {
+		name  string
+		body  string
+		cut   bool
+		cause string
+	}{
+		{name: "bad JSON", body: `stored`},
+		// A complete JSON object fits inside the read limit. Parsing just that prefix
+		// would report success even though the client did not read the whole answer.
+		{name: "over the read limit", body: valid + strings.Repeat(" ", answerBodyLimit-len(valid)+1)},
+		{name: "connection cut mid-body", body: valid + strings.Repeat(" ", len(valid)), cut: true},
+		{name: "missing holder", body: `{}`, cause: "missing holder"},
+		{name: "missing event id", body: `{"holder":"ses_fresh"}`, cause: "missing event_id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var url string
+			if tc.cut {
+				url = cutAnswer(t, http.StatusOK, tc.body)
+			} else {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, tc.body)
+				}))
+				t.Cleanup(server.Close)
+				url = server.URL
+			}
+			stored, err := New(url, "").PublishStored(t.Context(), "notifications.role.legion-demo-tester", "a task", nil, "key-1")
+			if stored != (Stored{}) || !errors.Is(err, ErrUnreadAnswer) {
+				t.Fatalf("PublishStored = %+v, %v; want no stored answer and an error wrapping ErrUnreadAnswer", stored, err)
+			}
+			if tc.cause != "" && !strings.Contains(err.Error(), tc.cause) {
+				t.Fatalf("PublishStored error = %v; want the cause %q", err, tc.cause)
+			}
+		})
+	}
 }
 
 // plantedUser is the user name a refusal's URL carries: a user name with no password, which the

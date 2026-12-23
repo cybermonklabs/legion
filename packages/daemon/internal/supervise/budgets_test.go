@@ -46,6 +46,7 @@ func TestAnAgentThatDiesWithWorkOutstandingIsFailedAtTheLimit(t *testing.T) {
 	for name, beforeDeath := range map[string]func(*harness){
 		"dies in each turn of its task": func(h *harness) {
 			h.must(StreamTurnStart{Claim: testToken})
+			h.take()
 			h.wantState(StateWorking)
 		},
 		"dies ready, before the re-sent task's turn": func(h *harness) { h.wantState(StateReady) },
@@ -55,6 +56,7 @@ func TestAnAgentThatDiesWithWorkOutstandingIsFailedAtTheLimit(t *testing.T) {
 			h.reach(StateReady)
 			h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 			h.must(StreamTurnStart{Claim: testToken})
+			h.take()
 			limit := testLimits().LaunchFailures
 			for death := 1; death < limit; death++ {
 				h.observe(runtime.Gone)
@@ -123,10 +125,16 @@ func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
 				h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 			}
 			h.must(StreamTurnStart{Claim: testToken})
+			if row.task {
+				h.take()
+			}
 			for range row.before {
 				h.observe(runtime.Gone)
 				h.relaunched()
 				h.must(StreamTurnStart{Claim: testToken})
+				if row.task {
+					h.take()
+				}
 			}
 			dead := h.locator()
 			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -185,10 +193,12 @@ func TestADeathChargedBeforeARestartIsNotChargedAgainAfterIt(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	for range limit - 2 {
 		h.observe(runtime.Gone)
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 	}
 
 	// The death below is the claim's last before the limit, and the lifecycle recheck the store
@@ -277,6 +287,7 @@ func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *te
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	limit := testLimits().LaunchFailures
 
 	for death := 1; death <= limit; death++ {
@@ -302,6 +313,7 @@ func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *te
 		h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: death})
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 	}
 
 	h.wantState(StateFailed)
@@ -321,6 +333,7 @@ func TestADeathBeforeReadyIsALaunchFailureNotADeath(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.observe(runtime.Gone)
 	h.wantState(StateLaunching)
 
@@ -331,8 +344,8 @@ func TestADeathBeforeReadyIsALaunchFailureNotADeath(t *testing.T) {
 
 // A turn that ends is the end of the work the deaths were charged against, whatever started that
 // turn: an agent that got through a turn after being killed is making progress, and only deaths
-// that keep a turn from ending should ever fail a claim. A notice's turn colliding with the
-// re-send is refused busy and leaves the interrupted task still waiting, and its end clears the
+// that keep a turn from ending should ever fail a claim. A notice's turn that runs while the
+// interrupted task waits for its take leaves that task still waiting, and its end clears the
 // deaths all the same (dispatch://INFRA-714 R6).
 func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
 	t.Parallel()
@@ -340,13 +353,13 @@ func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.observe(runtime.Gone)
 	h.relaunched()
-	resent := h.wantPrompts(2)[1].DeliveryID
+	h.wantPrompts(2)
 	h.wantBudgets(Budgets{Deaths: 1})
 
 	h.must(StreamTurnStart{Claim: testToken})
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 	h.must(StreamTurnEnd{Claim: testToken})
 
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {
@@ -365,10 +378,12 @@ func TestATaskThatEndsTakesItsDeathsWithIt(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "round one", Phase: "implementing", Generation: 5})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	for range testLimits().LaunchFailures - 1 {
 		h.observe(runtime.Gone)
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 	}
 	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
@@ -382,6 +397,7 @@ func TestATaskThatEndsTakesItsDeathsWithIt(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "round two", Phase: "implementing", Generation: 6})
 	h.relaunched()
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.observe(runtime.Gone)
 
 	h.wantState(StateLaunching)
@@ -398,9 +414,11 @@ func TestACompletedTurnAfterEachDeathKeepsTheClaimRelaunching(t *testing.T) {
 	for range 2 * testLimits().LaunchFailures {
 		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		h.observe(runtime.Gone)
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		h.must(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
 	}
@@ -674,8 +692,8 @@ func TestAResumeTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
 	h.wantCalls("Resume", 2)
 }
 
-// Three acknowledged prompts that start no turn — each retried at the next sweep — retire the
-// pane and relaunch the same session; the second time the budget runs out, the retirement is
+// Three publications of a task the agent takes no card of within the bound for its take retire
+// the pane and relaunch the same session; the second time the budget runs out, the retirement is
 // terminal.
 func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
 	t.Parallel()
@@ -693,7 +711,7 @@ func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
 	h.advance(testRPC)
 
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != retiring {
-		t.Errorf("suspended %+v, want the pane that took the prompts", suspend.Locator)
+		t.Errorf("suspended %+v, want the pane that was published the task", suspend.Locator)
 	}
 	resume := h.wantCalls("Resume", 1)[0]
 	if resume.Previous == nil || *resume.Previous != retiring || resume.Spec.ResumeSessionFile != sessionFile {
@@ -725,8 +743,8 @@ func TestPromptFailuresRetireAndRelaunchThenFail(t *testing.T) {
 	}
 }
 
-// A retirement whose suspension fails charges nothing; the delivery goes out again under its id at
-// the next sweep, and the next failure retries the retirement.
+// A retirement whose suspension fails charges nothing; the delivery is published again under its
+// key, and the next bound that runs out with no take retries the retirement.
 func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -756,7 +774,9 @@ func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
 	h.wantState(StateLaunching)
 }
 
-func TestAStartedTurnResetsBothPromptBudgets(t *testing.T) {
+// The agent's take of its task puts both prompt budgets back to zero: it read the task at last.
+// A turn of the agent's own is no take, and puts back nothing.
+func TestATakeResetsBothPromptBudgets(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -772,6 +792,8 @@ func TestAStartedTurnResetsBothPromptBudgets(t *testing.T) {
 	h.wantBudgets(Budgets{PromptFailures: 1, PromptRetires: 1})
 
 	h.must(StreamTurnStart{Claim: testToken})
+	h.wantBudgets(Budgets{PromptFailures: 1, PromptRetires: 1})
+	h.take()
 
 	h.wantBudgets(Budgets{})
 	if got := h.store.load(testToken).Budgets; got != (Budgets{}) {

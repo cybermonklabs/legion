@@ -9,15 +9,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A provider error's take-back whose write the store does not take, where the store goes on taking
-// every write of the claim alone, survives a restart. The result clears the task's confirmation in
-// memory, the store owes that write (WriteOwed), and the turn's end then writes the claim. That
-// write carries the take-back (carryPending), so it fails with it, and the store keeps the claim
-// and the task as they stood before the take-back. After the restart the Uncertain report retires
-// nothing and the claim's deaths are what the store held.
+// every write of the claim alone, survives a restart. The end of the turn that took the task, its
+// last answer stopped on the provider's failure, clears the task's confirmation in memory, the
+// store owes that write (WriteOwed), and the turn's end then writes the claim. That write carries
+// the take-back (carryPending), so it fails with it, and the store keeps the claim and the task as
+// they stood before the take-back. After the restart the Uncertain report retires nothing and the
+// claim's deaths are what the store held.
 // The restored rows are those from before the take-back, as a crash between a decision and its
 // write leaves them, so this row does not drive the turn's end the restored daemon asks about.
 //
@@ -52,10 +52,10 @@ func TestAProviderErrorsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
 }
 
 // The take-back holds while the daemon runs when its write fails owed: the turn's end retires
-// nothing, the task stays pending and unconfirmed, and it is sent again. The failed result returns
-// before it arms the provider-error ladder, so the sweep's Alive report sends the task once the
-// store takes writes again; a second provider error, its take-back written, then shows the ladder
-// sending the task at its first step.
+// nothing, the claim goes idle with the task pending and untaken, and the sweep's Alive report
+// publishes the task once the store takes writes again, as a message of its own the agent can
+// take. The failed write leaves the attempt counted in memory, so the next provider error waits
+// for the second step of the ladder.
 //
 // The negative control is a take-back written before memory moves: the failed write would leave
 // the task confirmed, and the turn's end would retire it as served.
@@ -66,18 +66,20 @@ func TestAProviderErrorsTakeBackHoldsWithoutARestart(t *testing.T) {
 	failProviderTakeBack(h)
 	h.wantState(StateIdle)
 	wantTakeBackPending(h, before.Pending.Task)
+	if p := h.pending(); p.ProviderErrorRetries != 1 {
+		t.Fatalf("provider-error retries after the failed write = %d, want the first attempt counted", p.ProviderErrorRetries)
+	}
 	wantNoTakeBackRetirement(h)
 
 	h.store.fail("PutDelivery", nil)
 	h.advance(testProbe)
 	h.observe(runtime.Alive)
-	if message := h.wantPrompts(sent + 1)[sent].Message; !strings.HasSuffix(message, before.Pending.Task) {
-		t.Fatalf("retry sent %q, want the task %q again", message, before.Pending.Task)
-	}
+	wantPublishedAgainOfItsOwn(h, sent, before.Pending)
 	h.must(StreamTurnStart{Claim: h.token})
-	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
-	if message := h.climbs(sent+1, 30*time.Second); !strings.HasSuffix(message, before.Pending.Task) {
-		t.Fatalf("the ladder sent %q, want the task %q again", message, before.Pending.Task)
+	h.take()
+	h.errorTurn(RequestTurnOutcome{Message: "529 overloaded_error", HTTPStatus: 529})
+	if message := h.climbs(sent+1, time.Minute); !strings.HasSuffix(message, before.Pending.Task) {
+		t.Fatalf("the ladder published %q, want the task %q again", message, before.Pending.Task)
 	}
 	wantNoTakeBackRetirement(h)
 }
@@ -112,11 +114,11 @@ func TestNoClaimWriteLeavesAnOwedTakeBackBehind(t *testing.T) {
 }
 
 // Once the write that carries the take-back lands, the store holds what memory holds and nothing is
-// owed, and the next restart reads the task as taken back: unconfirmed, sent again at the sweep's
-// Alive report, not retired, the deaths unchanged.
+// owed, and the next restart reads the task as taken back: untaken, published again at the sweep's
+// Alive report as a message of its own, not retired, the deaths unchanged.
 //
 // The negative control is a write that lands without the take-back: the restored claim would read
-// the task as confirmed beside a turn that is over and retire it instead of sending it.
+// the task as confirmed beside a turn that is over and retire it instead of publishing it.
 func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	t.Parallel()
 	h, before := workingClaimBeforeTakeBack(t)
@@ -129,13 +131,8 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	wantTakeBackPending(h, before.Pending.Task)
 	stored := h.store.load(h.token)
 	memory := h.claim()
-	// PutClaimStep owns Step. The claim write leaves that column as it was. A delivery's ShimRecord
-	// is written from the machine's copy of the shim's record at each write (Machine.shimRecord)
-	// and is never held on memory's pending delivery, so it too is the store's alone.
+	// PutClaimStep owns Step. The claim write leaves that column as it was.
 	memory.Step = stored.Step
-	if memory.Pending != nil && stored.Pending != nil {
-		memory.Pending.ShimRecord = stored.Pending.ShimRecord
-	}
 	if !reflect.DeepEqual(StoredClaim(stored), StoredClaim(memory)) || !reflect.DeepEqual(stored.Pending, memory.Pending) {
 		t.Fatalf("stored claim or delivery differs from memory after writes recover: state = %s, delivery = %+v", stored.State, stored.Pending)
 	}
@@ -155,80 +152,19 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	h.wantState(StateIdle)
 	wantTakeBackPending(h, before.Pending.Task)
 	h.observe(runtime.Alive)
-	if message := h.wantPrompts(sent + 1)[sent].Message; !strings.HasSuffix(message, before.Pending.Task) {
-		t.Fatalf("after restart the daemon sent %q, want the task %q again", message, before.Pending.Task)
-	}
+	wantPublishedAgainOfItsOwn(h, sent, before.Pending)
 	wantNoTakeBackRetirement(h)
 	if deaths := h.claim().Budgets.Deaths; deaths != stored.Budgets.Deaths {
 		t.Fatalf("deaths after restart and Alive = %d, want the stored count %d", deaths, stored.Budgets.Deaths)
 	}
 }
 
-// A busy refusal's take-back of a confirmation (refused) whose write the store does not take, where
-// the store goes on taking every write of the claim alone, survives a restart, as a provider
-// error's take-back does: refused is a caller of takeBackConfirmation that clears a confirmation
-// in memory before its write lands. The claim has one counted death. The notice's turn confirms
-// the task while its send is in flight, the busy answer takes that confirmation back in memory,
-// the store owes the write (WriteOwed), and the notice's turn then ends. A claim write that landed
-// alone there would store the claim idle beside the task still confirmed, which the Uncertain
-// report after a restart retires as served, uncounting the death; with the take-back carried, the
-// task stays pending and the death stays counted.
-func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
-	t.Parallel()
-	h := workingClaim(t)
-	task := h.pending().Task
-	h.observe(runtime.Gone)
-	h.wantState(StateLaunching)
-	gated := newGatedConn()
-	h.conns.Register(h.token, gated)
-	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-	h.register()
-	if err := h.m.Handle(h.ctx, RequestReady{Claim: h.token, Generation: h.generation(), Session: session}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the re-send", gated.entered)
-	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
-		t.Fatal(err)
-	}
-	if before := h.store.load(h.token); before.State != StateWorking || before.Pending == nil || before.Pending.ConfirmedAt.IsZero() || before.Budgets.Deaths != 1 {
-		t.Fatalf("before the refusal, store has state %s, pending %+v and deaths %d, want working with a confirmed task and one death",
-			before.State, before.Pending, before.Budgets.Deaths)
-	}
-	h.store.fail("PutDelivery", errBoom)
-	gated.FailPrompt(busyRefusal())
-	gated.release <- struct{}{}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	wantTakeBackPending(h, task)
-	// No connection takes the send the turn's end makes, so the task waits for the next one.
-	h.conns.Remove(h.token)
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil && !errors.Is(err, errBoom) {
-		t.Fatalf("turn end returned %v, want nil or %v", err, errBoom)
-	}
-
-	if stored := h.store.load(h.token); stored.State == StateIdle && stored.Pending != nil && !stored.Pending.ConfirmedAt.IsZero() {
-		t.Errorf("claim-alone write before restart: store has the claim idle beside the task still confirmed, which a restart retires as served")
-	}
-	h.store.fail("PutDelivery", nil)
-	h.restart()
-	h.observe(runtime.Uncertain)
-	got := h.claim()
-	if got.Pending == nil || got.Pending.Task != task {
-		t.Errorf("lost task %q after restart and Uncertain: pending = %+v, delivery log = %v", task, got.Pending, h.store.deliveryLog())
-	}
-	wantNoTakeBackRetirement(h)
-	if got.Budgets.Deaths != 1 {
-		t.Errorf("deaths after restart and Uncertain = %d, want 1", got.Budgets.Deaths)
-	}
-}
-
-// A refused prompt finds the task unconfirmed. When its delivery write fails owed, the operator's
-// suspension can still write the claim alone and leave the task pending. There is no
-// confirmation in the store to take back. The negative control sets the carry anyway: the
-// suspension's write then carries the delivery and fails, leaving the stored claim ready.
-func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
+// A failed publish never confirms the task. A subsequent refused delivery write must not make
+// operator suspension carry an unconfirmed delivery into its claim write.
+func TestAFailedPublishOfAnUnconfirmedTaskDoesNotCarryTheDelivery(t *testing.T) {
 	t.Parallel()
 	h := readyHarness(t)
-	h.conn.FailPrompt(promptRefusal(agentRefusal))
+	failPublishes(h, errBoom)
 	const task = "the task"
 	h.must(RequestDeliver{Claim: h.token, Task: task, Phase: phase.Implementing})
 	wantTakeBackPending(h, task)
@@ -245,60 +181,53 @@ func TestARefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
 	wantSuspensionWritesTheClaimAlone(h, task)
 }
 
-// A late refusal of an acknowledged prompt that started no turn is takeBackPending's take-back of a
-// task no turn confirmed, the other caller's half of the row above. When its delivery write fails
-// owed, the operator's suspension still writes the claim alone and leaves the task pending. The
-// negative control sets the carry anyway: the suspension's write then carries the delivery and
-// fails, leaving the stored claim ready.
-func TestALateRefusalsTakeBackOfAnUnconfirmedTaskCarriesNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	const task = "the task"
-	h.must(RequestDeliver{Claim: h.token, Task: task})
-	refused := h.wantPrompts(1)[0].DeliveryID
-	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending = %+v, want the acknowledged task unconfirmed", p)
-	}
-
-	h.store.fail("PutDelivery", errBoom)
-	if err := h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: refused, Error: "No API key found for anthropic"}); !errors.Is(err, errBoom) {
-		t.Fatalf("late refusal returned %v, want its take-back's write to fail with %v", err, errBoom)
-	}
-	wantTakeBackPending(h, task)
-	wantSuspensionWritesTheClaimAlone(h, task)
-}
-
 // workingClaimBeforeTakeBack returns the working claim after one death and a relaunch. Its
-// second turn has confirmed the task, and the store still counts the death against that task.
+// second turn has taken the task, and the store still counts the death against that task.
 func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
 	t.Helper()
 	h := workingClaim(t)
 	h.observe(runtime.Gone)
 	h.relaunched()
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.wantBudgets(Budgets{Deaths: 1})
 	before := h.store.load(h.token)
 	if before.State != StateWorking || before.Pending == nil || before.Pending.ConfirmedAt.IsZero() || before.Budgets.Deaths != 1 {
-		t.Fatalf("before the take-back, store has state %s, pending %+v and deaths %d, want working with a confirmed task and one death",
+		t.Fatalf("before the take-back, store has state %s, pending %+v and deaths %d, want working with a taken task and one death",
 			before.State, before.Pending, before.Budgets.Deaths)
 	}
 	return h, before
 }
 
-// failProviderTakeBack answers the pending prompt with a provider error, then ends its turn with
-// no second result, as errorTurn does in the other order. Its store failure blocks every write
-// with a delivery but leaves a claim-alone write free to land.
+// failProviderTakeBack ends the turn that took the pending task on the provider's failure: its
+// last answer stopped on "error" (StreamAnswered.StopReason), so the turn's end takes the task
+// back. Its store failure blocks every write with a delivery but leaves a claim-alone write free
+// to land, and the take-back's write is the one it fails.
 func failProviderTakeBack(h *harness) {
 	h.t.Helper()
 	h.store.fail("PutDelivery", errBoom)
-	if err := h.handle(StreamPromptResult{
-		Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529,
-	}); !errors.Is(err, errBoom) {
-		h.t.Fatalf("provider-error result returned %v, want %v", err, errBoom)
+	h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: stopReasonError, Generation: h.generation()})
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
+		h.t.Fatalf("turn end returned %v, want its take-back's write to fail with %v", err, errBoom)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil && !errors.Is(err, errBoom) {
-		h.t.Fatalf("turn end returned %v, want nil or %v", err, errBoom)
+}
+
+// wantPublishedAgainOfItsOwn is one publish of task after the first sent, under a key other than
+// the one its taken message went under, which stored a message of its own: the session that took
+// the earlier message holds it, so a repeat of it would reach nobody.
+func wantPublishedAgainOfItsOwn(h *harness, sent int, task *Delivery) {
+	h.t.Helper()
+	published := h.tasks.all()
+	if len(published) != sent+1 {
+		h.t.Fatalf("published %+v, want the task once more after the first %d", published, sent)
+	}
+	again, taken := published[sent], published[sent-1]
+	if again.Payload["delivery_id"] != task.ID || !strings.HasSuffix(again.Message, task.Task) {
+		h.t.Fatalf("published %+v, want the task %s (%q) again", again, task.ID, task.Task)
+	}
+	if again.DedupeKey == taken.DedupeKey || again.EventID == "" {
+		h.t.Fatalf("published %+v under key %q after the taken message's %q, want a key of its own that stored a message",
+			again, again.DedupeKey, taken.DedupeKey)
 	}
 }
 

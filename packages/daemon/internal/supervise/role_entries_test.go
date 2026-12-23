@@ -43,6 +43,7 @@ func TestATaskOfAnotherRoleIsWeighedAgainstThatRolesEntryAlone(t *testing.T) {
 			h.must(RequestDeliver{Claim: testToken, Task: "the own role's task", ID: "outbox:40", Row: 40,
 				Phase: tc.ownPhase, Generation: 7, Entry: tc.ownEntry, Role: tc.own})
 			h.must(StreamTurnStart{Claim: testToken})
+			h.take()
 			h.must(StreamTurnEnd{Claim: testToken})
 			h.wantPrompts(1)
 
@@ -85,10 +86,12 @@ func TestTheRetirementOfAnotherRolesTaskMovesThatRolesEntriesAlone(t *testing.T)
 	h.must(RequestDeliver{Claim: testToken, Task: "test it", ID: "outbox:40", Row: 40,
 		Phase: phase.Testing, Generation: 7, Entry: 4, Role: claim.RoleTester})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.must(StreamTurnEnd{Claim: testToken})
 	h.must(RequestDeliver{Claim: testToken, Task: "review task b", ID: "outbox:41", Row: 41,
 		Phase: phase.Reviewing, Generation: 7, Entry: 1, Role: claim.RoleReviewer})
 	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	h.must(StreamTurnEnd{Claim: testToken})
 
 	if c := h.claim(); c.ServedEntry != 4 || c.GivenEntry != 4 || c.RoleEntries[claim.RoleReviewer] != (RoleEntry{Given: 1, Served: 1}) {
@@ -126,6 +129,7 @@ func TestARetiredTaskOfAnotherRoleIsServedForThatRoleAlone(t *testing.T) {
 		h.must(RequestDeliver{Claim: testToken, Task: "test task a", ID: "outbox:40", Row: 40,
 			Phase: phase.Testing, Generation: 7, Entry: 4, Role: claim.RoleTester})
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		h.must(StreamTurnEnd{Claim: testToken})
 		return h
 	}
@@ -133,6 +137,7 @@ func TestARetiredTaskOfAnotherRoleIsServedForThatRoleAlone(t *testing.T) {
 	take := func(h *harness, task RequestDeliver) {
 		h.must(task)
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		h.must(StreamTurnEnd{Claim: testToken})
 	}
 	review := func(id string, row, entry int64) RequestDeliver {
@@ -144,6 +149,7 @@ func TestARetiredTaskOfAnotherRoleIsServedForThatRoleAlone(t *testing.T) {
 		h := tookOwn(t)
 		h.must(review("outbox:41", 41, 2))
 		h.must(StreamTurnStart{Claim: testToken})
+		h.take()
 		wantServes(t, h.claim(), "during the reviewer's turn", 4, 2)
 		h.must(StreamTurnEnd{Claim: testToken})
 		c := h.claim()

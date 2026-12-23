@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -293,30 +294,21 @@ func (d *leftDispatch) deleted() int {
 	return d.deletes
 }
 
-// leftConn is an agent's connection that runs a hook just before the next prompt it is sent, so a
-// test can read the board at the moment a task reaches the agent.
-type leftConn struct {
-	*fake.Conn
-	mu       sync.Mutex
-	onPrompt func()
-}
-
-func (c *leftConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	c.mu.Lock()
-	hook := c.onPrompt
-	c.onPrompt = nil
-	c.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	return c.Conn.Prompt(ctx, send, message)
-}
-
-// beforeNextPrompt arms hook for the next prompt alone.
-func (c *leftConn) beforeNextPrompt(hook func()) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.onPrompt = hook
+// beforeNextTask arms hook for the next task published to token's role alone, run as that publish
+// reaches the listener, so a test can read the board at the moment a task reaches the agent. Every
+// role stays held as the rig's supervisor holds it (supervisorHolder).
+func (r *leftRig) beforeNextTask(token claim.Token, hook func()) {
+	holder := supervisorHolder(r.sup)
+	var once sync.Once
+	tasksOf(r.sup).answerWith(func(task rigTask) (string, error) {
+		if task.Claim == token {
+			once.Do(hook)
+		}
+		if session, held := holder(task.Claim); held {
+			return session, nil
+		}
+		return "", notify.ErrNoHolder
+	})
 }
 
 // leftSpecs is the stub spec builder with two differences: a claim it is told runs Claude Code is
@@ -372,7 +364,7 @@ type leftRig struct {
 	// run.
 	ran       map[string]int64
 	suspended map[int64]bool
-	conns     map[claim.Token]*leftConn
+	conns     map[claim.Token]*fake.Conn
 }
 
 func newLeftRig(t *testing.T) *leftRig {
@@ -405,7 +397,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	client := newLeftDispatch(t)
 	r := &leftRig{t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
 		specs: specs, clock: clock, dispatch: client, logs: logs, seq: 10,
-		ran: map[string]int64{}, suspended: map[int64]bool{}, conns: map[claim.Token]*leftConn{}}
+		ran: map[string]int64{}, suspended: map[int64]bool{}, conns: map[claim.Token]*fake.Conn{}}
 	client.running = r.runningRelease
 	workspaceDir := t.TempDir()
 	// GitHub as the issue branch row of an admission meets it: the branch exists already, so the
@@ -483,7 +475,7 @@ func (r *leftRig) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
 	if _, known := r.conns[token]; !known {
-		conn := &leftConn{Conn: fake.NewConn()}
+		conn := fake.NewConn()
 		r.conns[token] = conn
 		r.sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	}
@@ -549,7 +541,7 @@ func (r *leftRig) bringUp(token claim.Token, session string) {
 	}
 	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim(); !supervise.SaidReady(got.State) || got.Session != session {
-		r.t.Fatalf("%s after its ready is %s on %q, want a claim that can be prompted on %s", token, got.State, got.Session, session)
+		r.t.Fatalf("%s after its ready is %s on %q, want a claim that can be published a task on %s", token, got.State, got.Session, session)
 	}
 	r.dispatch.lives(session)
 }
@@ -557,20 +549,17 @@ func (r *leftRig) bringUp(token claim.Token, session string) {
 // leftSessionFile is the transcript an agent of these tests records for session.
 func leftSessionFile(session string) string { return "/tmp/" + session + ".jsonl" }
 
-// takeTask is the agent of token's claim working the task it has been given through its turn and
-// its prompt's result; it does nothing for a claim that holds no task.
+// takeTask is the agent of token's claim taking the task it has been published and working it
+// through its turn (tookAndWorked); it does nothing for a claim that holds no task.
 func (r *leftRig) takeTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
+	machine.Wait()
 	pending := machine.Claim().Pending
 	if pending == nil {
 		return
 	}
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID},
-		supervise.StreamTurnEnd{Claim: token},
-		supervise.StreamPromptResult{Claim: token, DeliveryID: pending.ID, AgentInvoked: true},
-	} {
+	for _, ev := range tookAndWorked(token, machine.Claim().Generation, tasksOf(r.sup).eventOf(pending.ID)) {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
 		}
@@ -578,9 +567,10 @@ func (r *leftRig) takeTask(token claim.Token) {
 	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 }
 
-// failTask is the provider refusing the task token's claim was given with an error that cannot
-// clear, a plain HTTP 400: the claim fails at once (supervise's classifyProviderError), keeping
-// its session and the task.
+// failTask is the provider refusing the task token's claim took with an error that cannot clear, a
+// plain HTTP 400: the turn that took the task ends on the provider's failure, which keeps the
+// task, and the plugin's report of that turn fails the claim at once (supervise's
+// unpromptedTurnEnded, classifyProviderError), keeping its session and the task.
 func (r *leftRig) failTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
@@ -589,10 +579,14 @@ func (r *leftRig) failTask(token claim.Token) {
 	if pending == nil {
 		r.t.Fatalf("%s holds no task for its provider to refuse", token)
 	}
+	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID},
-		supervise.StreamPromptResult{Claim: token, DeliveryID: pending.ID, AgentInvoked: true, Error: "invalid_request_error",
-			HTTPStatus: http.StatusBadRequest},
+		supervise.StreamCardTaken{Claim: token, EventID: tasksOf(r.sup).eventOf(pending.ID)},
+		supervise.StreamTurnStart{Claim: token},
+		supervise.StreamAnswered{Claim: token, Model: workedProvider + "/" + workedModel, StopReason: "error", Generation: generation},
+		supervise.StreamTurnEnd{Claim: token},
+		supervise.RequestTurnOutcome{Claim: token, Generation: generation, Sequence: nextTurnOf(machine.Claim()), Refused: true,
+			Message: "invalid_request_error", HTTPStatus: http.StatusBadRequest, Unprompted: true},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
@@ -602,6 +596,18 @@ func (r *leftRig) failTask(token claim.Token) {
 	if got := machine.Claim(); got.State != supervise.StateFailed {
 		r.t.Fatalf("%s after its provider's refusal is %s, want it failed", token, got.State)
 	}
+}
+
+// nextTurnOf is the sequence the plugin numbers the next turn of c's current launch with: one past
+// the newest report of that launch the claim keeps (supervise.RequestTurnOutcome.Sequence).
+func nextTurnOf(c supervise.Claim) uint64 {
+	var newest uint64
+	for _, o := range c.TurnOutcomes {
+		if o.Generation == c.Generation && o.Sequence > newest {
+			newest = o.Sequence
+		}
+	}
+	return newest + 1
 }
 
 // outboxRows reads every outbox row query selects (its id, kind, issue and payload, in that order).
@@ -1407,14 +1413,14 @@ func TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplace
 	}
 
 	var heldAtTheTask *string
-	r.conns[architect].beforeNextPrompt(func() {
+	r.beforeNextTask(architect, func() {
 		held := r.dispatch.holder(leftRoot)
 		heldAtTheTask = &held
 	})
 	r.drain()
 	r.bringUp(architect, s2)
 	if heldAtTheTask == nil {
-		t.Fatalf("the generation-2 architect was sent no task; prompts %+v", r.conns[architect].Prompts())
+		t.Fatalf("the generation-2 architect was sent no task; published %+v", tasksOf(r.sup).to(architect))
 	}
 	if *heldAtTheTask == "session:"+s1 {
 		lines := loggedLines(t, r.logs.String(), claimUnattributedLine)
@@ -1639,7 +1645,7 @@ func (r *leftRig) controller(c supervise.Claim, maxAge time.Duration) claim.Toke
 		c.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "31999:999999",
 			Tmux: &runtime.TmuxLocator{Window: "@99", Pane: "%99"}}
 	}
-	conn := &leftConn{Conn: fake.NewConn()}
+	conn := fake.NewConn()
 	r.conns[token] = conn
 	r.sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	holdSessionName(r.t, r.pool, "legion", c.Session, string(token))

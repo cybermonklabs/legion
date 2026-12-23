@@ -195,13 +195,14 @@ func TestProjectReleaseHandsNoTaskWhenATurnEnds(t *testing.T) {
 	ctx := context.Background()
 	token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleArchitect)
 	m, _ := sup.Machine(token)
-	registered, _ := sup.deps.Conns.Conn(token)
-	conn := registered.(*fake.Conn)
+	tasks := tasksOf(sup)
+	const task = "Carry on with the tree."
+	const delivery = "release-held-task"
 	if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 		t.Fatalf("start the turn: %v", err)
 	}
 	release.mark()
-	if err := m.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "Carry on with the tree."}); err != nil {
+	if err := m.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: delivery, Task: task}); err != nil {
 		t.Fatalf("deliver during the turn: %v", err)
 	}
 
@@ -210,21 +211,28 @@ func TestProjectReleaseHandsNoTaskWhenATurnEnds(t *testing.T) {
 			t.Fatalf("end the turn: %v", err)
 		}
 		m.Wait()
-		if prompts := conn.Prompts(); len(prompts) != 0 {
-			t.Fatalf("the role was sent %d prompts while the release holds, want none", len(prompts))
+		if published := tasks.to(token); len(published) != 0 {
+			t.Fatalf("task publishes while the release holds = %+v, want none", published)
 		}
-		if got := m.Claim(); got.State != supervise.StateIdle || got.Pending == nil || got.Pending.Task != "Carry on with the tree." {
+		if got := m.Claim(); got.State != supervise.StateIdle || got.Pending == nil || got.Pending.ID != delivery || got.Pending.Task != task {
 			t.Fatalf("after the turn's end the claim is %s holding %+v, want it idle with the task still pending", got.State, got.Pending)
 		}
 	})
 
 	t.Run("a failed commit's unmark sends the task the machine held", func(t *testing.T) {
 		release.unmark()
-		testwait.Eventually(t, "the held task sent once the mark is cleared", func() bool {
-			return len(conn.Prompts()) == 1
-		})
-		if prompt := conn.Prompts()[0]; !strings.Contains(prompt.Message, "Carry on with the tree.") {
-			t.Fatalf("the role was sent %q, want the task it held", prompt.Message)
+		awaitSent(t, m)
+		published := tasks.to(token)
+		if len(published) != 1 || published[0].DeliveryID != delivery || published[0].EventID == "" || !strings.Contains(published[0].Message, task) {
+			t.Fatalf("publications after clearing the mark = %+v, want one stored copy of %q", published, task)
+		}
+		for _, ev := range tookAndWorked(token, m.Claim().Generation, published[0].EventID) {
+			if err := m.Handle(ctx, ev); err != nil {
+				t.Fatalf("work the published task: handle %T: %v", ev, err)
+			}
+		}
+		if p := m.Claim().Pending; p != nil {
+			t.Fatalf("after working the published task the claim still holds %+v", p)
 		}
 	})
 }

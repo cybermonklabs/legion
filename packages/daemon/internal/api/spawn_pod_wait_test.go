@@ -23,9 +23,9 @@ import (
 // tries the launch again every minute. The route answers that wait as a start that waits, 201
 // with the claim launching on the pod it waits on, and queues the spawn's task on that claim. A
 // second spawn of it finds the claim launching. Once the pod can run the role, the minute's retry
-// launches the claim, and its agent, at its ready, is sent the task the spawn carried. The control
-// is the route as it stood: it answered the wait 500, as a launch that failed, and returned before
-// the task, so the claim waited with no task and its agent was sent nothing.
+// launches the claim, and its agent, at its ready, is published the task the spawn carried. The
+// control is the route as it stood: it answered the wait 500, as a launch that failed, and
+// returned before the task, so the claim waited with no task and its agent was published nothing.
 func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *testing.T) {
 	const (
 		pod  = "pod-legion-208"
@@ -88,11 +88,10 @@ func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *te
 		t.Fatalf("after the retry the %s is %s with process %+v and %d launch failures, want it launched and nothing charged",
 			role, launched.State, launched.Locator, launched.Budgets.LaunchFailures)
 	}
-	conn := connected(h, token)
+	hasConnection(h, token)
 	h.ready(token, "ses_"+string(role), launched.Generation)
 	settled(h, token)
-	prompts := conn.Prompts()
-	if len(prompts) != 1 || !strings.Contains(prompts[0].Message, task) {
-		t.Fatalf("the %s's agent was sent %#v at its ready, want the one task the spawn carried", role, prompts)
+	if published := h.tasks.to(token); len(published) != 1 || !strings.Contains(published[0].Message, task) {
+		t.Fatalf("the %s's agent was published %#v at its ready, want the one task the spawn carried", role, published)
 	}
 }

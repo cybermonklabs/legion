@@ -153,6 +153,15 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
+- The daemon sends each task to the claim's role as an Envoy message whose default dedupe key is the task's delivery ID.
+  An active turn does not hold the task: Envoy hands the card to an idle session at once and to a running one at its next step.
+  An explicit resend can use another key (after a take is undone, after a repeat's take bound runs out, or after the text changes); the payload's `delivery_id` stays the same.
+  The agent's take is the card's `message_end` on the worker stream, naming the event ID the publish stored.
+  The task settles at the first run end after it that is the last of its turn, and stays owed where that run ended on a provider error.
+  A publication stands until its take, the take's bound on a ready or idle claim, or the claim's process is let go.
+  After a daemon restart, only a recorded publication that still stands for the claim's current launch suppresses a resend; the shim's backlog replays the card the daemon reads as the take.
+  A plugin below the contract whose session reads tasks from cards is published no task; under Claude Code the bridge writes the same card when Claude Code takes a delivery.
+
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.
@@ -190,7 +199,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Idle release first checks that no unpushed work remains, then ends the role processes and keeps each claim's session, phase and pending task.
   It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch; the next wake resumes the claim.
-  Worker launches, prompts, releases, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
+  Worker launches, task send intents, card takes, releases, ends, accepted role notices and send-backs go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
+  A task records its intent before Envoy publication.
+  The worker lane counts delivery only when the session takes the matching card, not when the listener stores it.
 
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.

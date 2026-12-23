@@ -817,44 +817,62 @@ each `tick`, and its `todo` on the controller's own hold comes with a comment th
 
 ## An issue is held
 
-**A provider's failure almost never holds the issue.** A turn that ends in an error the model's
-provider returned keeps its task: the daemon sends the same task to the same session again after 30
-seconds, then 60, then 120, doubling to at most 10 minutes between sends, with no attempt limit and
-no new session. Each such turn logs the warning `supervise: the turn this task's prompt ran ended
-in a provider error; the task is kept and sent again`, which names the model, the HTTP status and
-whether the provider marked the error retryable, and the send that follows it logs `supervise: this
-provider error can clear; the task goes to the same session again after a wait`, with the attempt
-and the wait. The re-sent prompt tells the agent the turn stopped, names the HTTP status the
-provider answered when it answered one, and carries none of the provider's own words. A content
-filter is sent again because Oh My Pi's router has already cooled the model that refused, so the
-next prompt goes to the next model of its fallback chain that is not cooling
+**A provider's failure almost never holds the issue.** The task is kept when the turn that took it
+ended on a provider error or with no answer of a model: the daemon sends the same task to the same
+session again after 30 seconds, then 60, then 120, doubling to at most 10 minutes between sends,
+with no attempt limit and no new session. Each such turn logs the warning `supervise: the turn that
+took the task ended in a provider error or with no answer of a model; the task is kept and
+published again after the ladder's wait`, with the `delivery` and the `attempt`, then `supervise:
+this provider error can clear; the task goes to the same session again after a wait`, with the
+attempt, the `wait` and the `cause`, and, once the wait is over, `supervise: the wait after a
+provider error is over; the task goes again`. The task goes again as an Envoy message of its own,
+under the key `<delivery>.<event id>`, where the event id is that of the message the failed turn
+took, because the session already holds that message. The task sent again opens with a sentence
+that says the previous turn stopped because of a provider error and that the agent's work did not
+cause it, and it carries none of the provider's own words. A content filter's task is sent again
+because Oh My Pi's router has already cooled the model that refused, so the next turn goes to the
+next model of its fallback chain that is not cooling
 ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged));
 a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
 too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
-any other and the `provider-errors` notice at six (below) is what tells a person. A session that
-reached Oh My Pi's cost cap (`session.maxCost`; Oh My Pi gives the result the code `cost_cap` and
-sends no request) climbs the ladder too: the re-sent prompt and the notice name the cost cap, and
-the next send after a person raises the cap goes through. A turn that no model the session may
-use can serve (Oh My Pi's router gives the result the code `no_route` and sends no request: each
-model of the chain is above the effort cap or held back by spent usage or a usage reserve) climbs
-the ladder too, and the re-sent prompt and the notice name `no model this session may use can
-serve its turn (no_route)`. pi-legion reports such a run, and any run Oh My Pi ended before its
-first request with no reply, as refused, so a clean report no longer ends the run of errors before
-the notice at six. A newer
+any other and the `provider-errors` notice at six (below) is what tells a person. A turn that got
+no answer of a model keeps its task the same way. Such a turn is a run that Oh My Pi ended before
+its first request: at the session's cost cap (`session.maxCost`, `cost_cap`), where the next send
+after a person raises the cap goes through, or because no model the session may use can serve it
+(`no_route`: each model of the chain is above the effort cap or held back by spent usage or a
+usage reserve). pi-legion reports such a run as refused with no status and no code, so a clean
+report does not end the run of errors before the notice at six. A newer
 task for that claim replaces the one the error took back and is sent at once, so it does not wait
 out a ladder that reaches ten minutes a step; while that claim's session is being compacted it
 waits for the compaction's end instead, as everything the claim is owed does. An update round
 waits for none of this: the daemon publishes the round's message to the role's own topic, and the
 round ends at its bound whether or not a turn of that role succeeds.
 
+**The daemon judges a turn's provider error from the plugin's turn-outcome report.** The daemon
+sends no prompt, so the plugin reports every turn as one that ran no prompt of the daemon's
+(`unprompted`): a task's turn, a phase reminder the plugin starts itself, an Envoy message, a
+background job's result. The report carries the HTTP status the provider answered and the code
+`cyber_policy` where Oh My Pi's own classifier marks the refusal as one. The report decides whether
+the claim fails and how the claim's run of provider-error turns counts the turn. It decides nothing
+of the task: the turn that took it keeps it (above).
+
 **One provider error fails the claim**: an error whose HTTP status is a client error, 400 to 499,
-that is none of 401, 403, 408 and 429, and that does not carry the code `cyber_policy` (below). A
-malformed request is the case it exists for. The claim fails with `why` reading `a provider error
-that cannot clear ended this claim's turn: <cause>`, where the cause names the status or, for a
-cost cap or no route, the class Oh My Pi gave the error, and the
-workflow decides how to handle that failure, as for any failed claim. The claim's own
-record carries that failure under the cause word `provider_error`, with the same sentence as its
-`detail`.
+that is none of 401, 403, 408 and 429, on a report with no code `cyber_policy` (below). A malformed
+request is the case it exists for. The claim fails at once with `why` reading `a provider error
+that cannot clear ended a turn this claim's agent ran: <cause>`, where the cause names the status,
+and so ends the plugin's reminders; the workflow decides how to handle that failure, as for any
+failed claim. The claim's own record carries that failure under the cause word `provider_error`,
+with the same sentence as its `detail`. Every refusal the report judges logs `supervise: a turn
+that ran no prompt of the daemon's ended in a provider error`. Any other refusal fails nothing, a
+report with the code `cyber_policy` whatever its status among them, and one whose report carries
+no status and no code; the reminders keep their pace of one every 5 minutes, and the turn counts
+in the claim's run of provider-error turns below, unless its report reaches the daemon after the
+report of a later turn that ended with no provider error: the run that refusal was part of ended
+at that later turn, so it counts in none. A report too old for the window of reports the daemon
+keeps for the claim, or of an earlier launch, is judged not at all: it fails nothing and counts in
+no run. The code comes from Oh My Pi's own classifier alone: on a build without it, pi-legion warns
+and reports the refusal with no code, and the daemon judges that refusal by its status alone, so an
+uncoded 400 fails the claim as above.
 
 **OpenAI's refusal coded `cyber_policy` clears, whatever status it came with.** Oh My Pi gives that
 refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400).
@@ -870,9 +888,9 @@ for it: a `cyber_policy` refusal is about the content of the one request OpenAI 
 the route, so pi-legion cools no route for it either, and makes no switch of its own. So the
 refusal adds no cooldown, whether a model of another family took over the refused turn or it ended
 in place, and Oh My Pi's router chooses the route of the session's next run as it does for any
-run. pi-legion keeps no deadline, and makes no return of its own. The daemon sends the task again
-on the ladder above, as for every error that clears, and the re-sent prompt and the
-`provider-errors` notice name `OpenAI's cyber_policy refusal of this session's content`. A run the
+run. pi-legion keeps no deadline, and makes no return of its own. A task the refused turn took is
+kept and sent again on the ladder above, and the `provider-errors` notice names `OpenAI's
+cyber_policy refusal of this session's content`. A run the
 router sends to OpenAI sends the session's history again, the refused content included, so OpenAI
 may refuse that turn too, which then falls back the same way. The
 cyber_policy ladder that retried the refused request four times inside the turn is removed, with
@@ -904,46 +922,18 @@ That release also writes `decided` on each start someone decides, which this rel
 migration's way back, the last paragraph of its header, deletes its version row alone,
 so the roll-forward runs the migration again and takes the key off, and clears `held_for`, again.
 
-**A turn that no prompt of the daemon's ran** — a phase reminder the plugin starts itself, an Envoy
-message, a background job's result — has no prompt result, so the daemon judges it from the
-plugin's turn-outcome report, which carries the HTTP status the provider answered, the code
-`cyber_policy` where Oh My Pi's own classifier marks the refusal as one, and marks the turn
-`unprompted`. The same rule holds: a status that cannot clear, on a report with no code
-`cyber_policy`, fails the claim at once, with `why` reading `a provider error that cannot clear
-ended a turn this claim's agent ran with no prompt of the daemon's: <cause>`, under the cause word
-`provider_error`, and so ends the plugin's reminders; the workflow decides how to handle it.
-Any other refusal fails nothing, a report with the code `cyber_policy` whatever its status among
-them, and one whose report carries no status and no code, and logs `supervise: a turn that
-ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
-every 5 minutes, and the turn counts in the claim's run of provider-error turns below, unless its
-report reaches the daemon after the report of a later turn that ended with no provider error: the
-run that refusal was part of ended at that later turn, so it counts in none. A report too old for
-the window of reports the daemon keeps for the claim, or of an earlier launch, is judged not at
-all: it fails nothing and counts in no run. Nothing is sent again
-for such a turn: it carried no task. The code comes from Oh My Pi's own classifier alone: on a
-build without it, pi-legion warns and reports the refusal with no code, and the daemon judges that
-refusal by its status alone, so an uncoded 400 fails the claim as above.
-
-**After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
-daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
-model where the prompt's result named one, and the cause
+**After six turns of one claim in a row have ended in a provider error**, the daemon tells once,
+as `provider-errors on <KEY>`, with the run and the cause
 (`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
-For a Claude Code claim, a prompt's provider error counts in no run if the daemon already holds
-another turn's clean report numbered after the prompt's turn. If the error arrives first, it counts
-like any other, until a clean turn ends the run. Either way, its task is still sent again on the
-ladder when the error can clear.
 A run of a phase worker's claim is told to the architect that owns the issue and to the project's
 controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
 child's own architect's claim to the architect above that child and the controller. Nothing is held
-and nothing is stopped by that count. A prompt's task is still kept and still sent again on the
-ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
-nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
-a turn says that the daemon sends no task again for it. The run goes back to zero three ways: at a
-turn of that claim that ends with no provider error (for a Claude Code claim, the bridge numbers
-each turn's report by when the provider answered its last own step: such a turn's clean report
-ends the run only if no report of a later turn reached the daemon before it, and a prompt's clean
-result ends it unless the newest report the daemon holds is another turn's provider error numbered
-after it), at a compaction of
+and nothing is stopped by that count. The notice says that a task the last of those turns took
+goes to the agent again after the ladder's wait, and that nothing else is sent again for it; the
+reminders keep their pace. The run goes back to zero three ways: at a turn of that claim that ends
+with no provider error (for a Claude Code claim, the bridge numbers each turn's report by when the
+provider answered its last own step: such a turn's clean report ends the run only if no report of
+a later turn reached the daemon before it), at a compaction of
 its session that ran (`legion claims compact`, or the controller's `compact`; one Oh My Pi refused
 or skipped resets nothing, since the session is as it was), and when the claim's recorded session
 is forgotten, by
@@ -960,8 +950,8 @@ the store made itself has no SQLSTATE and names the store's rule as the constrai
 store refused before it sent a statement, or `other-delivery`, a retirement the store refused
 because the claim's row holds another delivery than the one the retirement deletes. The daemon
 keeps none of the refused decision: it reads the claim again from the store,
-so its memory holds what the store holds, and it asks the agent for its state before it sends the
-agent anything (`supervise: a claim write the store refused` and `supervise: the claim was read
+so its memory holds what the store holds, and it publishes no task again whose publication the
+row records (`supervise: a claim write the store refused` and `supervise: the claim was read
 again from the store after a refused write`, in [A pod does not come up](#a-pod-does-not-come-up)).
 A refusal of a phase worker's claim is told to the architect that owns the issue, and a refusal
 of a child's own architect's claim to the architect above that child. Each refusal of an issue's
@@ -987,26 +977,22 @@ run the same program again unchanged, but to bound its output or send heavy work
 deployment's instructions say. An `eval` cell of the controller that answered
 `Kernel died during execution; completion is uncertain` at that moment is that kill.
 
-When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
-never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
-own and fails its claim. A phase worker's failed claim holds nothing: the workflow owes the step's
-entry again, so the claim is started again with that entry, and its architect is told one
-`worker-died` for each attempt that failed. The workflow counts those failures itself, for each run
-of a step, with no time window: once `launch_failure_limit` of them have fallen at that run,
-however far apart, whatever ended them and whether or not the agent reached ready in between, it
-starts that worker no more and tells the architect once, with a `worker-restarts-stopped` notice. So
-a worker that never reaches ready, whose failures the hold below spaces about an hour apart, is
-stopped as surely as one that fails every minute. A new run of the step counts from none. That
-notice names the claim and the run, and the way on: the architect finds what ends the sessions,
-then escalates (the legion tool's `escalate`) so the controller retries the claim (`legion claims
-retry`). A retry starts the worker once more, but the failures already counted still count.
-Separately, a claim whose launches failed
-`launch_failure_limit` times within the hour is not launched again until the oldest of those
-failures is an hour old (the line `supervise: this claim's launches failed launch_failure_limit
-times within the hour`), and that hold tells no one more. The daemon logs JSON lines, and the one
-to look for is the error whose `msg` is `supervise: claim failed`, whose `why` says which budget ran
-out (`launch failures ran out`, `deaths with work outstanding ran out`, `prompt retirements ran
-out`):
+When an agent's budget runs out, or a provider error cannot clear, the supervisor stops relaunching it on its own and fails its claim.
+The budgets count launch failures, deaths with work outstanding, and misses when an agent does not take a published task.
+A phase worker's failed claim holds nothing: the workflow owes the step's entry again, so the claim starts again with that entry.
+Its architect receives one `worker-died` for each failed attempt.
+The workflow counts those failures for each run of a step, with no time window.
+Once `launch_failure_limit` attempts have failed in that run, it starts that worker no more and tells the architect once with `worker-restarts-stopped`.
+A worker that never reaches ready can reach this limit even if its failed launches are an hour apart.
+A new run of the step counts from none.
+The notice names the claim and run, and tells the architect how to escalate with `escalate` so the controller can run `legion claims retry`.
+A retry starts the worker once more but does not erase failures already counted.
+Separately, a claim whose launches failed `launch_failure_limit` times within the hour does not launch again until its oldest failure is an hour old.
+Look for `supervise: this claim's launches failed launch_failure_limit times within the hour`.
+That hold tells no one more.
+The daemon logs JSON lines.
+Look for the error whose `msg` is `supervise: claim failed`.
+Its `why` names the reason, such as `launch failures ran out`, `deaths with work outstanding ran out` or `prompt retirements ran out`:
 
 ```text
 {"level":"ERROR","msg":"supervise: claim failed","why":"launch failures ran out","launchFailures":3,"deaths":0,…}
@@ -1670,21 +1656,21 @@ Another is `the claim holds work of the phase`: the claim still holds a task, an
 
 The rule measures silence from the claim's last recorded step alone.
 A daemon that was itself down for longer than the bound comes back and reads every live worker as silent.
-Each of those gets one prompt and one notice, nothing is stopped, and the floor under `worker_silence_minutes` is what keeps an ordinary restart out of it.
+Each of those gets one task and one notice, nothing is stopped, and the floor under `worker_silence_minutes` is what keeps an ordinary restart out of it.
 
 A merged issue's merger is never named silent.
 The merge ends the merger's work, and the issue then stands in `verifying`, which no role works, until its checks pass, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
 
 A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is left alone, however long it has been quiet.
-No bound can tell a forty-minute job from a worker that stopped, so the daemon prompts no such worker at all.
+No bound can tell a forty-minute job from a worker that stopped, so the daemon sends no such worker a task at all.
 When the session has reported that work running for longer than `worker_background_hours`, four hours by default, the daemon writes one `worker-background-stalled` notice to the architect that owns the issue, naming the kinds the session reported and since when it has reported the work running, and sends the worker nothing, because a background job can hang.
 The daemon counts from the first report of the stretch: every report since has said work runs.
 A session reports at the end of every turn and whenever what it reads changes, so its newest report is often minutes old while one job runs for hours; those reports do not start the count again.
 A report that nothing runs ends the stretch, and the next report of running work starts a new one, with a notice of its own once it too has run past the bound.
 The architect reads what the session says it is waiting on and decides.
 The report counts for the process the claim runs now and for no other.
-A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: it is prompted at the silence bound like any other, and it earns no `worker-background-stalled` notice.
-That is why the daemon clears a worker's report when it launches the worker again, and why a worker on the Claude Code backend is repaired at all: that session reports at the end of a turn alone, and a worker nothing prompts has no turn to end.
+A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: it is sent its task at the silence bound like any other, and it earns no `worker-background-stalled` notice.
+That is why the daemon clears a worker's report when it launches the worker again, and why a worker on the Claude Code backend is repaired at all: that session reports at the end of a turn alone, and a worker that is sent nothing has no turn to end.
 
 ## An acceptance waits and its architect says nothing
 
@@ -1889,10 +1875,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   agent never registered` for an agent that never registered). A prompt retirement waits the same
   way, its error `retire <claim> after <n> prompt failures: launch claim <claim>: bind work of tree
   <tree>: tree cleanup is reserved`, on the Error line of the prompt failure that reached the limit:
-  `supervise: timer` with `timer=turn` for a prompt that started no turn, `supervise: prompt
-  outcome` for a prompt the agent refused, and `supervise: an event failed` with
-  `event=supervise.StreamLateRefusal` for a late refusal. Nothing to do: the lines stop once the
-  tree has closed.
+  `supervise: timer` with `timer=turn` for a task whose card the agent did not take within the
+  wait, and `supervise: send outcome` for an adoption the shim refused. Nothing to do: the lines
+  stop once the tree has closed.
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
   nothing`** (WARN) means a launch's spec read something that has not caught up yet: GitHub did
   not answer a reviewer's pull request read, or answered it at another head than the record's, or
@@ -2059,97 +2044,101 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `probe_interval_seconds`. A request to the claim is answered with a wait. Every other event is
   dropped and counted, and the line of the read that lands names them (`dropped=`,
   `droppedEvents=`). If the Warn line keeps coming, look at the database.
-- **`supervise: the task's confirmation rests on no result of its prompt; it waits for that
-  result, and the task goes out again if none comes`** at Info, with `delivery=` (the pending task)
-  and `event=` (`refused claim write`, `daemon restart`, `restart question` or `unanswered
-  prompt`), means the daemon built the claim from the store after a refused write or at its start
-  and found that task confirmed with no result of its prompt recorded, or confirmed it at a
-  restart on the agent's word that it is in a turn, or (`unanswered prompt`) the task's prompt was
-  written and no answer came within the send's wait: a slow agent takes such a prompt late and runs
-  its turn. With `unanswered prompt` the line comes when a turn whose start named no prompt is
-  taken for the task's, or, at a send's outcome, when a turn that started while that send was
-  still out had already taken the task: the send whose prompt went unanswered, or a later send of
-  the task that failed before its own prompt was written, which says nothing of the prompt that
-  did go out. So a line naming a send that was never sent, "the prompt was never sent" or "the
-  prompt is not sent", can stand beside this one: they are two sends of the one task.
-  That turn may have been another input's, so the task is not
-  retired at the turn's end: it waits for its own result. The result comes live after `agent_end`
-  for a turn still running at the restart, for any turn after a refused write, whose connection
-  stays, and for the turn of an unanswered prompt; for a turn that ended while the daemon was down,
-  the shim replays it after its hello. With the result the task is retired once and nothing more is
-  logged. Nothing to do; the next line says when no result came. If the agent refuses the
-  unanswered prompt late instead, the daemon logs one of two lines. `supervise: the agent refused a
-  prompt after its send's wait ran out; the turn taken for it was not its own, and the task goes
-  back unread` at Warn comes when a turn had been taken for that prompt in doubt and no newer send
-  of the task is out: the task is taken back at once, and that turn's end sends it again. `supervise:
-  the agent refused a prompt after its send's wait ran out; no turn is taken for it` at Info comes
-  in every other case: nothing is taken back, and no later turn is taken for that prompt (a newer
-  unanswered send of the task keeps its own mark). Nothing to do for either.
-- **`supervise: no result came for a task whose confirmation was in doubt; it is taken back and
-  goes out again`** at Info, with `delivery=` (the delivery in doubt, which keeps its id) and
-  `event=` (as above), means no result of that task came within
-  `worker_rpc_timeout_seconds` after the turn's end as the daemon sees it (the hello, for a claim
-  whose turn ended while the daemon was down), or by the end of the write window after a refused
-  write if that is later, so the daemon took the task back and sends it again. The line records
-  that decision: a pause, a held suspension or an answered update round holds the send, and a
-  refused write of the take-back logs the line again for the same delivery. A shim that still
-  holds the delivery answers the send from its record, the turn's result included, so the agent
-  does not run the task twice; it never loses it.
-  Nothing to do unless the line repeats for the same `delivery=`, the second time with
-  `event=refused claim write`, which points at a refused write.
+- **`supervise: the task was published to the claim's role`** at Info, with `delivery=`, `key=`,
+  `eventID=`, `holder=` and `repeat=`, is the send of the claim's pending task: the daemon
+  published it as an Envoy message to the topic `notifications.role.<claim>`, and the listener
+  stored it for the claim's own session (`holder`). The key is the delivery id, which the task
+  keeps across every send. A task taken back from the turn that took it, after a provider error, no
+  answer of a model or a death that cut that turn off, goes under `<delivery>.<event id>`, the event
+  id of the message that turn took, since the session already holds that message. `eventID` is
+  the stored message's event id, which the agent's card of it names. With `repeat=true` the
+  listener already held a message under that key and answered from it, so the session shows the
+  task once. The task counts as read from here. A publication that stands is not published again,
+  after a daemon restart too: the agent's take of it, or the wait for that take, decides it. The
+  daemon holds no task while the agent is in a turn: Envoy hands the card to an idle session at
+  once and to a running one at its next step. Publishing changes no working copy.
+- **`supervise: the agent took the task from its Envoy card`** at Info, with `delivery=`,
+  `eventID=` and `state=`, is the agent's take of the pending task: its session wrote the card of
+  the stored message, which names its event id, on the worker stream. The take confirms the task.
+  On a `ready` or `idle` claim the card came between runs, so the take opens the task's turn and
+  writes a `supervise: a turn started` line that names the delivery; on a `working` claim the take
+  is in the turn that reads the task. The first end after the take of a run that is the last of its
+  turn ends the task's turn: the task is done, or kept where that turn ended on a provider error or
+  with no answer of a model
+  ([An issue is held](#an-issue-is-held)). Nothing to do.
+- **`supervise: the agent took an Envoy card that names no task this claim waits on`** at Info,
+  with `eventID=` and `delivery=` (the pending task, empty for none), is a card of another
+  message, such as a notice, a peer's message or a task the claim holds no more, or any card the
+  agent takes once its pending task is taken. It settles nothing. Nothing to do.
+- **`supervise: the agent took no card of the published task within the wait; it is charged as a
+  missed turn and published again`** at Warn, with `wait=`, `delivery=` and `eventID=`, is a
+  `ready` or `idle` claim whose agent took no card of the published task within
+  `worker_rpc_timeout_seconds` (5 seconds by default). It is charged as a turn that never started,
+  against the prompt budget (`prompt_failure_limit`, then `prompt_retire_limit`), so an agent that
+  never takes its tasks is retired and relaunched, and its claim fails when that budget runs out
+  ([An issue is held](#an-issue-is-held)). The task stays marked read, since its card may still be
+  taken, and goes again under its key: to the same session the listener answers it as a repeat
+  that names the copy it stored, and a relaunched session gets a message of its own. When the wait
+  runs out again after such a repeat, the task goes under `<delivery>.again.<event id>` as a new
+  copy, and a take of either copy is the take. Before it charges, the daemon asks the agent
+  whether it is streaming: an agent that is (a run the daemon did not see start, such as one that
+  began before its ready) is not charged, and the claim goes to `working`. A `working` claim is
+  not charged either: its agent reads its cards at its next step, which a long step holds back,
+  and the end of its turn starts the wait again.
+- **`supervise: the task was not published; the delivery waits`** at Warn, with `delivery=` and
+  `error=`, is a publish the listener refused because no live session holds the role (`no live
+  session holds the role`) or stored for another session (`the listener stored the task for
+  session "<holder>", not the claim's session "<session>"`), as in the seconds between a fresh
+  launch's ready and its plugin's claim of the role. Such a send is charged nothing. The task keeps
+  its id and goes again after 1 second, then after twice the last wait, up to
+  `probe_interval_seconds`.
+- **`supervise: the task publish outcome is unknown; the delivery waits`** at Warn, with
+  `delivery=` and `error=`, is any other publish that did not end in a stored task: the listener
+  refused it, the publish got no answer, or its answer could not be read. The listener may have
+  stored it. Such a send is charged nothing. The task keeps its id and goes again at the next
+  sweep, hello, turn end or ready; a repeat then names the copy the listener stored, and a card of
+  that copy is the take.
+- **`supervise: the claim's plugin reads no task from an Envoy card; the task waits for the process
+  that replaces it`** at Warn, once for each task, with `delivery=`, `pluginContract=` and
+  `envoyTaskContract=`, is a claim whose process registered on a plugin contract below the first one
+  whose session reads its tasks from Envoy cards. The daemon waits for a compatible process
+  without publishing the task or charging the claim. An issue pod made below that contract gets
+  an update round that replaces the pod; a plugin refresh alone cannot update its image.
+- **`supervise: the turn that took the task ended in a provider error or with no answer of a model;
+  the task is kept and published again after the ladder's wait`** at Warn, with `delivery=` and
+  `attempt=`, is a task kept for its next attempt ([An issue is held](#an-issue-is-held)). Nothing
+  to do.
+- **`supervise: the pending task was taken by a turn, so the newer task takes its place`** at
+  Info, with `taken=`, `delivery=`, `phase=` and `generation=`, is a newer task for a claim whose
+  agent took its pending task and may still work it. The taken task retires, and the newer task
+  goes out in its place, opening with a sentence that names the earlier task and tells the agent to
+  stop work on it. Nothing to do.
 - **`supervise: a turn started`** and **`supervise: a turn ended`** at Info, each with the claim
-  and its `generation`, and with `delivery=` where the turn is a task's, are how a reader tells a
-  turn that started from one the daemon never saw, and a turn that ended from one still running.
+  and its `generation`, are how a reader tells a turn that started from one the daemon never saw,
+  and a turn that ended from one still running. A start names `delivery=` only where the agent's
+  take of a task's card opened the turn; an end names `delivery=` where a take in the turn
+  confirmed a task, which that end settles.
   A start with no end means the turn is running, or that it ended another way: look for
   `supervise: process died`, `supervise: the agent's turn has not ended; suspending it mid-turn`,
   `supervise: claim failed`, `supervise: the agent reported its exit`, `supervise: the process
   speaks another plugin contract; relaunching it onto the current plugin`, or `supervise: the
   update round is over for this claim`, each of which says what became of the turn instead.
-  An end names no `delivery=` though its start named one when an answer took the task back during
-  the turn (a busy answer, a refusal, or a prompt that ran no turn): the turn was another input's,
-  and the task is sent again at its end.
+  A run that Oh My Pi ends and goes on from at once, because a message or a card came too late for
+  that run to read, writes an end with `turnContinues=true`, and the next run writes a start with
+  `inOpenTurn=true`; both name the delivery the turn took, if any. The claim stays `working`, and
+  the task is settled only at the end of the turn's last run.
   When Oh My Pi begins a new run while the daemon still holds the earlier turn open (no
   `agent_end` for it reached the daemon: a background job's wake or a queued follow-up started the
-  next run), the daemon writes an end with `endRead=false` for the earlier turn and a start with
-  `inOpenTurn=true` for the new run. The claim stays `working` and nothing else changes; the new
-  run's own end closes the pair. Neither line names a `delivery=`: the new run confirmed no task.
-  A start that names a delivery is the shim's replay of the running turn's start, answering a
-  send of its task again, and writes neither line.
+  next run), the daemon writes an end with `endRead=false` for the earlier turn, naming what that
+  turn's lines named, and a start with `inOpenTurn=true` for the new run, naming no delivery. The
+  claim stays `working` and nothing else changes; the new run's own end closes the pair.
   A claim a daemon restart restored in a turn writes neither line for its first start, which may
   be the start of the turn the earlier daemon recorded.
-- **`supervise: an answer of the task reached its send before the prompt was written; the prompt
-  is not sent`** at Info, with the `delivery`, is a send whose prompt an answer of an earlier
-  prompt of the task made moot while the send was still starting. The daemon writes no prompt and
-  follows that answer: a result whose turn ran the task confirms it, and a refusal, a result with
-  no turn or a provider error sends the task again under the same id. Where a refused claim write
-  rebuilt the machine in between, the send's outcome is the Warn line
-  `supervise: dropped a stale event` with `fence=answered` or `fence=send`, and no send failure is
-  counted. Nothing to do.
-- **`supervise: the agent's busy answer records the claim working; its task waits for the end of
-  the turn the agent is in`** at Info, with the `delivery` and the prompt still `outstanding`, is
-  Oh My Pi answering a prompt with `Agent is already processing`: at the send, after its
-  acknowledgement, or in the prompt's result. That answer means the session is in a prompt, so a
-  ready or idle claim is recorded `working`, with a `supervise: a turn started` line that names no
-  delivery, and its task is held for that turn's end rather than sent again at every sweep and
-  hello. When the turn's start arrives, **`supervise: the turn the agent reported has begun`**
-  records the delivery it confirms, if any. The daemon logs no second start.
-  When no start or end arrives, the next sweep asks the agent.
-  **`supervise: the agent is in no prompt; the turn it reported is over`** ends the turn.
-  **`supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again`** keeps it open.
-- **`supervise: the agent is in no prompt; a turn that held an unread phase task is over`** at Info,
-  with the `delivery` and `phase`, means the sweep found the worker idle without reading the end of
-  its turn. The daemon ends the turn so the phase task can be sent under the same delivery ID.
-  If a suspension was waiting for the turn to end, it takes effect first.
-  If the worker is still streaming or does not answer, the claim stays working and the next sweep
-  asks again while the task is still eligible.
-- **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
-  this task, whose result settles the task`** is a re-send of a task whose first prompt Oh My Pi
-  acknowledged and is still preparing: its pre-turn work, such as a memory recall, outlasted the
-  daemon's five-second wait for the turn. A re-send carries the task's one delivery id, so the
-  worker shim answers one made after that wait from its record of the first prompt, and the line
-  appears only for a re-send that reached Oh My Pi itself. The first prompt stays outstanding, its
-  late turn confirms the task, and its result retires it, so a completion made in that turn is
-  accepted and the task is not sent again after it. Nothing to do.
+- **`supervise: the turn an earlier daemon saw start is over`** at Info is the agent's answer to
+  the sweep that a claim a daemon restart restored `working` is in no turn: the daemon ends that
+  turn as its `agent_end` would. An agent that answers that it is still in the turn leaves the
+  claim `working`, and the turn's own end ends it.
+  **`supervise: the agent did not say whether the turn an earlier daemon saw start is over; the claim stays working and the next sweep asks again`** keeps it open, at Warn from the third such answer in a row (`unanswered=`).
 - **`supervise: the relaunch ended work the agent had running`** at Warn, with the `cause`,
   whether a `turn` and the task's turn (`taskTurn`) were cut off, the `background` work and its
   `kinds` the process last reported, and whether a report covers its last turn (`reported`), is
@@ -2162,12 +2151,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   first phase start, which starts that child's own architect when an operator stopped it.
   A suspension that lands over a process the daemon had already found gone, as a fresh session
   over a dead role does, records the death in the runtime's words, not the suspension. The claim
-  records it (the `ended_work` column of its row), and the first prompt the next process is sent
+  records it (the `ended_work` column of its row), and the first task the next process is sent
   carries a sentence naming it: in front of the task the claim holds, or, for a claim that holds
   none, alone
   in a delivery of the daemon's own (`supervise: the claim holds no task; a delivery of the
   daemon's own tells its agent what the relaunch ended`, whose id starts `relaunch:` and which a
-  newer task replaces while no prompt of it is outstanding). That delivery is also given when the
+  newer task replaces while no publication of it stands). That delivery is also given when the
   claim's held task is dropped at its send: the issue left the task's phase, the task is an ask
   an older daemon queued for an update round, or a root architect's held task names nothing any
   more. A root
@@ -2179,29 +2168,24 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   or only one older than that turn) is told that the daemon has no report of the background work
   of its last turn, and so that every subagent and background job it started is gone. Nothing to
   do; the agent checks what that work did before it repeats it.
-- **`supervise: a turn took the prompt that told the agent what its relaunch ended`** and
-  **`supervise: a turn took the prompt that told the agent of the session its claim abandoned`**
-  at Info, each with the `delivery`, mark the claim's record told. A record is told when a turn
-  confirms a prompt that carried its sentence, and never when Oh My Pi only acknowledges the
-  prompt, since it can acknowledge and then answer busy. Nothing to do.
+- **`supervise: the agent took the task that told it what its relaunch ended`** and
+  **`supervise: the agent took the task that told it of the session its claim abandoned`**
+  at Info, each with the `delivery`, mark the claim's record told. A record is told when the agent
+  takes the card of a task that carried its sentence. Nothing to do.
 
-- **`supervise: the confirmation of the prompt that told the agent what became of its earlier
-  work was taken back; the next prompt tells it again`** at Info, with the `delivery`, is the
-  turn that confirmed the task no longer counted as the agent reading that prompt: the turn was
-  another input's (an Envoy notice's, say), the prompt came to nothing (a refusal, a busy answer,
-  or no turn), a provider error failed a model call of the turn, or the process ended in a turn
-  that confirmed the task before the prompt's result came (while its send was in flight or it
-  waited on its result), since only that result says the turn was
-  the prompt's.
-  The record is untold again, and the next prompt carries the sentence.
+- **`supervise: the take of the task that told the agent what became of its earlier work was
+  undone; the next task tells it again`** at Info, with the `delivery`, is the turn
+  that took that task ending on a provider error or with no answer of a model. Such a turn may have
+  failed at its first model call, so the agent may not have read the sentence. The record is untold
+  again, and the task sent again carries the sentence.
   Nothing to do.
 
 - **`supervise: the claim abandons its session, so the record of what the old session's process
   ended is not told to the fresh agent; the abandoned session's sentence says that work is
   gone`** at Info is a fresh session: the claim's first task names the session it left behind,
-  and the record of the old process's end is marked told with no prompt.
+  and the record of the old process's end is marked told with no task.
   A record written later, of the fresh session's own process, is told after the abandoned session's
-  sentence, in the same prompt.
+  sentence, in the same task.
   Nothing to do.
 
 - **`supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that

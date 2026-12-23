@@ -311,8 +311,8 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 	}
 }
 
-// The get_state the shim sends the harness itself is the shim's: the harness's answer to it
-// reaches neither the daemon nor the dedupe. Each read of the totals and the ready frame send one.
+// The get_state the shim sends the harness itself is the shim's: the harness's answer to it does
+// not reach the daemon. Each read of the totals and the ready frame send one.
 func TestTheShimKeepsTheAnswersToItsOwnGetState(t *testing.T) {
 	path := socketPath(t)
 	daemon := listen(t, path)
@@ -362,107 +362,6 @@ func TestTheHelloSaysTheShimCountsModels(t *testing.T) {
 	frame := p.next(t)
 	if hello, ok := frame.(shimwire.Hello2); !ok || hello.BootToken != bootToken || !hello.ModelTotals {
 		t.Fatalf("the shim's first frame is %#v, want a hello2 with its boot token and modelTotals", frame)
-	}
-}
-
-// The dedupe reads whole frames. Oh My Pi chunks a get_state answer over the line limit. A chunk
-// ended the turn for the dedupe as if it were an agent_end. A repeated delivery of a turn still
-// running then got its start and an end that never happened.
-func TestAChunkedAnswerDoesNotEndTheTurnForTheDedupe(t *testing.T) {
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := newOMP(t, "FAKE_OMP_STATE_BYTES=2097152")
-	run(t, config(t, path, child), newClock())
-	p := daemon.accept(t)
-	p.open(t)
-	ack := func(id string) shimwire.Response {
-		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
-	}
-
-	p.send(t, shimwire.Prompt{ID: "r1", DeliveryID: "d1", Message: "hold"})
-	p.expect(t, ack("r1"))
-	p.expect(t, shimwire.AgentStart{})
-	p.send(t, shimwire.GetState{ID: "probe"})
-	if frame := p.nextWhole(t); !isAnswerTo(frame, "probe") {
-		t.Fatalf("the probe was answered as %#v", frame)
-	}
-
-	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: "hold"})
-	p.expect(t, ack("r2"))
-	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
-	p.send(t, shimwire.GetState{ID: "after"})
-	if frame := p.nextWhole(t); !isAnswerTo(frame, "after") {
-		t.Fatalf("the shim sent %#v after the repeat's start, want the answer to the next get_state: the turn still runs", frame)
-	}
-}
-
-func isAnswerTo(frame shimwire.Frame, id string) bool {
-	answer, ok := frame.(shimwire.Response)
-	return ok && answer.ID == id
-}
-
-// An agent_end too large for one line still ends the turn for the dedupe. The pump joins its
-// sequence and shows the dedupe the whole agent_end. So a repeated delivery after it gets its end
-// replayed, and the daemon does not wait for an end that already came.
-func TestAChunkedAgentEndEndsTheTurnForTheDedupe(t *testing.T) {
-	path := socketPath(t)
-	daemon := listen(t, path)
-	run(t, config(t, path, newOMP(t)), newClock())
-	p := daemon.accept(t)
-	p.open(t)
-	ack := func(id string) shimwire.Response {
-		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
-	}
-
-	p.send(t, shimwire.Prompt{ID: "r1", DeliveryID: "d1", Message: "hold"})
-	p.expect(t, ack("r1"))
-	p.expect(t, shimwire.AgentStart{})
-	p.sendLine(t, `{"type":"fake_end_turn_chunked"}`)
-	if frame := p.nextWhole(t); typeOf(frame) != shimwire.TypeAgentEnd {
-		t.Fatalf("the shim sent %#v, want the whole agent_end", frame)
-	}
-
-	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: "hold"})
-	p.expect(t, ack("r2"))
-	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
-	p.expect(t, shimwire.AgentEnd{})
-}
-
-// A delivery the daemon sends again while its turn's agent_end arrives chunked is answered at once.
-// The dedupe answers the acknowledgment and the start of the delivery, since the turn still runs.
-// The pump writes the sequence only once it is whole, so the daemon reads both before the agent_end.
-// It reads the start of its delivery, and then the end of that turn.
-func TestADeliverySentAgainDuringAChunkedAgentEndIsAnsweredBeforeTheEnd(t *testing.T) {
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := scripted(t, modelA, "await-go", "agent-end-chunked-half", "await-go", "end-chunked-rest")
-	run(t, config(t, path, child), newClock())
-	p := daemon.accept(t)
-	p.open(t)
-	p.readAhead(t)
-	ack := func(id string) shimwire.Response {
-		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
-	}
-
-	p.send(t, shimwire.Prompt{ID: "r1", DeliveryID: "d1", Message: "hold"})
-	p.expect(t, ack("r1"))
-	p.expect(t, shimwire.AgentStart{})
-	// The half of the agent_end is more than a pipe holds, so the shim has read its first chunk
-	// once the fake has written it.
-	p.sendLine(t, `{"type":"fake_go"}`)
-	child.awaitProgress(t, 2)
-	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: "hold"})
-	// The fake writes the rest of the agent_end only once the shim has handled the repeat: the
-	// shim forwards this line after it.
-	p.sendLine(t, `{"type":"fake_go"}`)
-	if frame := p.nextWhole(t); !reflect.DeepEqual(frame, ack("r2")) {
-		t.Fatalf("the daemon's reader got %#v first, want the acknowledgment of r2", frame)
-	}
-	if frame := p.nextWhole(t); !reflect.DeepEqual(frame, shimwire.AgentStart{DeliveryID: "d1"}) {
-		t.Fatalf("the daemon's reader got %#v after the acknowledgment, want the start of d1", frame)
-	}
-	if frame := p.nextWhole(t); typeOf(frame) != shimwire.TypeAgentEnd {
-		t.Fatalf("the daemon's reader got %#v after the start of d1, want the turn's whole agent_end", frame)
 	}
 }
 

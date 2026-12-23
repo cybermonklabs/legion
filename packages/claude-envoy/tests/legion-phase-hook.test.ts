@@ -68,7 +68,6 @@ interface Harness {
   readonly asked: readonly unknown[]
   readonly answersOwed: (answer: () => Response) => void
   readonly boot: () => void
-  readonly turnsStarted: () => number
   readonly stateDirectory: string
   readonly lines: readonly string[]
   readonly close: () => Promise<void>
@@ -143,16 +142,12 @@ async function harness(
   const inbox: string[] = []
   const published: PublishInput[] = []
   const reports: ActivityInput[] = []
-  let turnsStarted = 0
   const booted = Promise.withResolvers<void>()
   let claimed = options.claimAfterBoot !== true
   const endpoint = createPhaseHookEndpoint({
     stateFile: file,
     claim: () => (claimed ? options.claim : undefined),
     booted: booted.promise,
-    firstTurnStarted: () => {
-      turnsStarted += 1
-    },
     sessionStateDirectory: () => stateDirectory,
     readOwed: (question, signal) => tracked(() => daemon.owed(question, { signal })),
     reportNews: (input, signal) => tracked(() => daemon.waitNews(input, { signal })),
@@ -230,7 +225,6 @@ async function harness(
       claimed = true
       booted.resolve()
     },
-    turnsStarted: () => turnsStarted,
     stateDirectory,
     lines,
     close: async () => {
@@ -1436,33 +1430,6 @@ test("the prompt that carries this endpoint's own reminder does not reset its co
   } finally {
     await close()
   }
-})
-
-test("every prompt submitted says a turn of this session has started, before the phase gate", async () => {
-  const seeding = await harness()
-  expect(await seeding.endpoint.handle({ event: "UserPromptSubmit", prompt: "/rename" })).toEqual(
-    {},
-  )
-  expect(seeding.turnsStarted()).toBe(1)
-  await seeding.close()
-
-  const architect = await harness({ claim: { ...implementer, role: "architect" } })
-  await architect.endpoint.handle({ event: "UserPromptSubmit", prompt: "plan it" })
-  expect(architect.turnsStarted()).toBe(1)
-  await architect.close()
-
-  const worker = await harness({ record: recorded("active", 0), claim: implementer })
-  await worker.endpoint.handle({ event: "PostToolUse", toolName: "Bash" })
-  await worker.endpoint.handle({ event: "Stop" })
-  expect(worker.turnsStarted()).toBe(0)
-  await worker.endpoint.handle({ event: "UserPromptSubmit", prompt: "implement it" })
-  await worker.endpoint.handle({ event: "UserPromptSubmit", prompt: "and again" })
-  expect(worker.turnsStarted()).toBe(2)
-  expect(await worker.endpoint.handle({ event: "WhateverIsThis" })).toEqual({
-    error: PHASE_HOOK_REFUSAL,
-  })
-  expect(worker.turnsStarted()).toBe(2)
-  await worker.close()
 })
 
 test("UserPromptSubmit removes the update-answered marker, with or without a claim and for an architect", async () => {

@@ -32,9 +32,49 @@ import (
 //
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
-	run := startFirstMessagePhase(t, "scripts/e2e/first-message-phase.sh", "First-message phase proof")
-	r, issue, implementer, tester, call := run.r, run.issue, run.implementer, run.tester, run.call
-	pointFirstMessageModel(t, r, run.model.url)
+	const title = "First-message phase proof"
+	r := startFirstMessageRig(t, "scripts/e2e/first-message-phase.sh", title, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",
+		map[string]any{"repo": liveRepo}, nil)
+	issue := firstMessageIssue(t, r, title, false)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue,
+		map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
+
+	// Reuse the completion proof's real jj workspace, GitHub stub and Dispatch handoff writer.
+	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue,
+		title: title, number: 123, home: r.home, profile: r.profile,
+		dispatch: &handoffDispatch{scratchDispatch: r.scratch, client: &http.Client{Timeout: 10 * time.Second}}}
+	completion.initWorkspace(t.TempDir())
+	completion.serveGitHub()
+	r.githubAPI = completion.github.url
+	model := newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
+	call := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
+		"report": completion.report("implement")}, true)
+	// After the stand-in's own cleanup is registered, so it runs first and lets a held answer go
+	// before the stand-in's server waits for it.
+	t.Cleanup(call.release)
+
+	implementer := r.token(issue, claim.RoleImplementer)
+	tester := r.token(issue, claim.RoleTester)
+	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Prove the first message."})
+	seedFirstMessagePlan(t, r, issue, implementer)
+	if err := r.st.PutDelivery(context.Background(), implementer, supervise.Delivery{
+		ID: "first-message-predecessor", Task: "Prove the first message.", PlanTask: "p",
+		Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: liveRepo,
+			Number: completion.number, Branch: "legion/" + issue, HeadSHA: completion.head, Base: "main", Failing: []string{},
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertFirstMessageClaimVisible(t, r, implementer)
+	assertNoFirstMessageClaim(t, r, tester)
+	pointFirstMessageModel(t, r, model.url)
 	completionReached, releaseCompletion := holdFirstPhaseCompletion(t, r)
 	r.boot()
 	call.awaitReached(t, 3*time.Minute)
@@ -122,68 +162,6 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 		t.Fatalf("tester agent after its phase = %q, found %t; want %q", storedAfter.SessionAgent, found, storedBefore.SessionAgent)
 	}
 	assertOneFirstMessageProcess(t, r, tester)
-}
-
-// firstMessagePhase is a first-message phase proof's run before its boot: the rig, the issue in
-// implementing on scratch Dispatch with its plan and an open pull request, the implementer seeded
-// with its task, no claim of the tester yet, and the completion stand-in with the implementer's
-// handoff_complete armed and held (TestFirstMessagePrecedesPhaseWorkLive,
-// TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive).
-type firstMessagePhase struct {
-	r                   *rig
-	issue               string
-	implementer, tester claim.Token
-	model               *completionStandin
-	call                *paneCall
-}
-
-// startFirstMessagePhase starts that run on script's rig, its issue titled title. The profile
-// still names the rig's own model until the proof points it at the stand-in, or at a model of its
-// own in front of the stand-in (pointFirstMessageModel).
-func startFirstMessagePhase(t *testing.T, script, title string) firstMessagePhase {
-	t.Helper()
-	r := startFirstMessageRig(t, script, title, nil)
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",
-		map[string]any{"repo": liveRepo}, nil)
-	issue := firstMessageIssue(t, r, title, false)
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue,
-		map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
-	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
-
-	// Reuse the completion proof's real jj workspace, GitHub stub and Dispatch handoff writer.
-	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue,
-		title: title, number: 123, home: r.home, profile: r.profile,
-		dispatch: &handoffDispatch{scratchDispatch: r.scratch, client: &http.Client{Timeout: 10 * time.Second}}}
-	completion.initWorkspace(t.TempDir())
-	completion.serveGitHub()
-	r.githubAPI = completion.github.url
-	model := newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
-	call := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
-		"report": completion.report("implement")}, true)
-	// After the stand-in's own cleanup is registered, so it runs first and lets a held answer go
-	// before the stand-in's server waits for it.
-	t.Cleanup(call.release)
-
-	implementer := r.token(issue, claim.RoleImplementer)
-	tester := r.token(issue, claim.RoleTester)
-	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Prove the first message."})
-	seedFirstMessagePlan(t, r, issue, implementer)
-	if err := r.st.PutDelivery(context.Background(), implementer, supervise.Delivery{
-		ID: "first-message-predecessor", Task: "Prove the first message.", PlanTask: "p",
-		Generation: 1, Phase: phase.Implementing, QueuedAt: time.Now(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: liveRepo,
-			Number: completion.number, Branch: "legion/" + issue, HeadSHA: completion.head, Base: "main", Failing: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	assertFirstMessageClaimVisible(t, r, implementer)
-	assertNoFirstMessageClaim(t, r, tester)
-	return firstMessagePhase{r: r, issue: issue, implementer: implementer, tester: tester, model: model, call: call}
 }
 
 // pointFirstMessageModel has the profile name base as its model's base URL in place of the rig's

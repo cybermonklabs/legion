@@ -415,18 +415,7 @@ func (m *Machine) OwedPauseStops() []PauseStop {
 // and says so once it has landed (PauseRoleStoppedMessage). The launch it owes is decided here,
 // at the write, beside what the stop met: a claim that holds a task no turn has taken is owed the
 // launch that delivers it (holdsTask), which a later write of an owed stop reads afresh.
-//
-// The stop's transaction writes the delivery the claim carries (internal/daemon's stopTx), so the
-// delivery records what this machine knows of the shim's record of its id here, as every other
-// write of a delivery does (putDelivery, putClaimAndDelivery): a row left with an earlier record,
-// or with none, would have a daemon built from it credit a turn with news the shim's record does
-// not carry (restoredShimCopy).
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
-	if c.Pending != nil {
-		pending := *c.Pending
-		pending.ShimRecord = m.shimRecord(pending)
-		c.Pending = &pending
-	}
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
 		return err
@@ -451,44 +440,6 @@ func (m *Machine) putStops(ctx context.Context, c Claim) error {
 	}
 	m.settleOwedWrite(ctx, "PauseStopped")
 	return nil
-}
-
-// stopWaitsForResult is whether the end of the claim's turn leaves a project pause's held
-// suspension waiting for the result of the turn's prompt (turnEnded): the hold is a pause's, and
-// Oh My Pi has not said yet how that prompt's work ended (resultPending: the send of the prompt
-// is in flight and no answer has made it moot, or the prompt was acknowledged or held
-// (awaitedPrompt) and its result is still to come). The result is what decides the task — a turn
-// that finished it retires it, and a provider's refusal of it takes it back for another prompt
-// (providerErrored) — so a stop made at the turn's end would retire a refused task and leave the
-// role owed nothing at the resume (check k1 of dispatch://INFRA-3759: a role whose turn a provider
-// refuses keeps its task). Oh My Pi
-// writes the result right behind the turn's end, and a result that says the turn ran runs the
-// stop once it has decided the task, in a claim still idle (promptResulted, pauseHoldAtResult);
-// a process that dies before it does ends the hold through its death (died). Neither a send
-// refused or lost, which brings no result, nor a result or a refusal that says the prompt ran no
-// turn runs the stop (refused, promptResulted, lateRefused), unless the prompt failure it charges
-// reaches the limit, where chargePrompt runs the held stop. Short of that the hold stands until
-// something else ends it, at the latest the pause's stop asked again (pauseStopWait in
-// internal/daemon), which stops an idle claim at once (suspend).
-func (m *Machine) stopWaitsForResult() bool {
-	return m.held != nil && m.held.Pause != 0 && m.resultPending()
-}
-
-// pauseHoldAtResult is whether a project pause's held suspension waited for the result that has
-// just come in (stopWaitsForResult): the turn it was held for is over, and the hold still stands,
-// so its pause is still the open one (dropEndedPauseHold dropped it at the start of this decision
-// had that pause ended).
-func (m *Machine) pauseHoldAtResult() bool {
-	return m.claim.State == StateIdle && m.held != nil && m.held.Pause != 0
-}
-
-// stopAtResult runs the project pause's held suspension that waited for this result
-// (pauseHoldAtResult), once the result has decided the task, and does nothing otherwise.
-func (m *Machine) stopAtResult(ctx context.Context) error {
-	if !m.pauseHoldAtResult() {
-		return nil
-	}
-	return m.suspendHeld(ctx)
 }
 
 // wakeLetOut handles the pacer's let-out of this claim's paced launch: at the wake's turn

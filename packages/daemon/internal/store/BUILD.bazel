@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -159,4 +160,14 @@ exports_files(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/record:__pkg__",
     ],
+)
+
+# The control patch of busy-relaunch-delivery.sh that mutates this package, applied to a copy of it
+# and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_busy_relaunch_delivery_no_ended_work",
+    driver = "//scripts:e2e/busy-relaunch-delivery.sh",
+    library = ":store",
+    patch = "//scripts:e2e/controls/busy-relaunch-delivery/no-ended-work.patch",
 )

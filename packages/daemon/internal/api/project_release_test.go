@@ -157,20 +157,23 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"deliver": func(t *testing.T) {
 			h, released := projectReleaseHarness(t)
 			token := readyImplementer(t, h)
-			conn := connected(h, token)
+			connected(h, token)
 			released.Store(true)
 			route := "/legion/v1/operator/claims/" + string(token) + "/deliver"
 			wantReleaseRefusal(t, h.operator(http.MethodPost, route, DeliverRequest{Task: "Continue implementing."}), "deliver")
 			if pending := h.stored(token).Pending; pending != nil {
 				t.Fatalf("the refused deliver left the task %+v on the claim", pending)
 			}
+			if published := h.tasks.to(token); len(published) != 0 {
+				t.Fatalf("the refused deliver published %#v, want nothing during release", published)
+			}
 			released.Store(false)
 			if recorder := h.operator(http.MethodPost, route, DeliverRequest{Task: "Continue implementing."}); recorder.Code != http.StatusOK {
 				t.Fatalf("deliver with the mark clear = %d, want 200; body %s", recorder.Code, recorder.Body)
 			}
 			settled(h, token)
-			if prompts := conn.Prompts(); len(prompts) != 1 {
-				t.Fatalf("the connection was sent %d prompts with the mark clear, want the task", len(prompts))
+			if published := h.tasks.to(token); len(published) != 1 || published[0].EventID == "" || published[0].Message != "Continue implementing." {
+				t.Fatalf("with the mark clear the daemon published %#v, want the task stored for the claim", published)
 			}
 		},
 

@@ -28,11 +28,12 @@
 // The Apps' tokens are workflowTokenRecorder's placeholders, Envoy's
 // listener is the package's noticeListener, and no agent runs: each claim is launched by the
 // package's fake runtime, which provisions its workspace
-// in its own pod, and is driven over the daemon's worker stream as its pane's shim drives it
-// (handoffClaimant). The issues, their pull requests, their trees' slots and the claims the boot
-// relaunches are seeded through the store, as every daemon test seeds its fixture; every
+// in its own pod, is driven over the daemon's worker stream as its pane's shim drives it, and
+// takes each task the daemon publishes to its role from that listener as its agent takes the
+// card (handoffClaimant). The issues, their pull requests, their trees' slots and the claims the
+// boot relaunches are seeded through the store, as every daemon test seeds its fixture; every
 // assertion is a read of GET /legion/v1/state, of a route's answer, of what the CLI printed, of
-// Dispatch's own routes, or of the task a started worker's shim was prompted with.
+// Dispatch's own routes, or of the task the daemon published to a started worker's role.
 package daemon
 
 import (
@@ -402,11 +403,14 @@ func (r *handoffRecordsLive) a3Accepted() {
 
 // Step A7. The tester's passing completion carries its report, which the daemon writes as version
 // 1 of the issue's test record under the tester's session; the reviewer the pass starts is
-// prompted with a task that names that version, the tester's session and the report itself
+// published a task that names that version, the tester's session and the report itself
 // (workflow's startReport), and reads the same record back with `dispatch handoff-read`.
 func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	t := r.t
 	tester := r.claimant(claim.RoleTester, r.a7, "ses_a7_tester")
+	// The tester's completion ends the turn of the task the boot's relaunch gave it, so that turn
+	// has begun before the turn ends (endTurn ends none where no task was taken).
+	tester.awaitTask()
 	report := string(r.smallBody(r.a7, "test", "every criterion holds"))
 	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", Report: report})
 	if status != http.StatusOK {
@@ -414,7 +418,9 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	}
 	r.note("POST /legion/v1/handoff/complete as %s with its report (verdict pass): %d", tester.session, status)
 	written := r.recorded(r.a7, "test", 1, tester.session, report)
-	// The tester's turn ends with its completion, as a worker's does.
+	// The tester's turn ends with its completion, as a worker's does. Main's supervision holds a
+	// phase task while another role of the issue is in a turn, since the two would share the
+	// working copy (supervise's sendPending), so the reviewer's task is published only once it has.
 	tester.endTurn()
 	got := r.waitPhase(r.a7, phase.Reviewing)
 	r.note("read back: %s is in %s", r.a7, got.Phase)
@@ -424,11 +430,11 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this proof reads only the values
 	// the daemon fills into it: the command that reads the version it wrote, the session it wrote
 	// that version for and the report.
-	task := reviewer.awaitPrompt(handoffLine(r.a7, "test", written.Version))
+	task := reviewer.awaitTask(handoffLine(r.a7, "test", written.Version))
 	if !strings.Contains(task.Message, tester.session) || !strings.Contains(task.Message, strings.TrimSpace(report)) {
-		t.Fatalf("the reviewer was prompted %q, want it to name the tester's session %s and carry the report %q", task.Message, tester.session, report)
+		t.Fatalf("the reviewer's task is %q, want it to name the tester's session %s and carry the report %q", task.Message, tester.session, report)
 	}
-	r.note("the reviewer's shim was prompted: %q", task.Message)
+	r.note("the reviewer took its task: %q", task.Message)
 	meta, body := r.read(reviewer.session, r.a7, "test", "--version", strconv.Itoa(written.Version))
 	if !strings.Contains(meta, fmt.Sprintf("version %d (id %s)", written.Version, written.ID)) || !strings.Contains(meta, tester.session) || string(body) != report {
 		t.Fatalf("the reviewer's handoff-read printed %q and a body of %d bytes, want version %d (id %s) by %s and the report byte for byte",
@@ -438,17 +444,20 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 }
 
 // Step rounds. The implementer's round-1 completion carries its report, which the daemon writes as
-// version 1 of the issue's implement record; the tester the daemon starts is prompted with that
-// version and report, and fails the round with a report of its own, which sends the issue back to
-// implementing; the implementer's round-2 completion, at its new head and with its new report, is
-// written as version 2, and the tester's next task names version 2 and carries that report.
+// version 1 of the issue's implement record; the tester the daemon starts is given a task naming
+// that version and carrying that report, and fails the round with a report of its own, which sends
+// the issue back to implementing; the implementer's round-2 completion, at its new head and with
+// its new report, is written as version 2, and the tester's next task names version 2 and carries
+// that report.
 func (r *handoffRecordsLive) rounds() {
 	t := r.t
 	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
-	// Each round completes inside the turn of its own task: the shim holds a prompt until the step
-	// reads it, so a round that read no task would end the earlier turn and leave its own running.
-	task := implementer.awaitPrompt()
-	r.note("the implementer's shim was prompted: %q", task.Message)
+	// Each round completes inside the turn of its own task: the agent takes each task as it
+	// arrives (listen), so a round that waited for no task could end its turn before that task's
+	// turn began, which would then run on, and the tester's next task would wait behind it
+	// (supervise's sendPending).
+	task := implementer.awaitTask()
+	r.note("the implementer took its task: %q", task.Message)
 	first := string(r.smallBody(r.renew, "implement", "round 1"))
 	r.renewHead.pushed("round-1-" + r.renew)
 	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 1", Commit: "round-1-" + r.renew, Report: first})
@@ -463,8 +472,8 @@ func (r *handoffRecordsLive) rounds() {
 	r.note("read back: %s is in testing", r.renew)
 
 	tester := r.claimant(claim.RoleTester, r.renew, "ses_renew_tester")
-	task = tester.awaitPrompt(handoffLine(r.renew, "implement", 1), strings.TrimSpace(first))
-	r.note("the tester's shim was prompted: %q", task.Message)
+	task = tester.awaitTask(handoffLine(r.renew, "implement", 1), strings.TrimSpace(first))
+	r.note("the tester took its task: %q", task.Message)
 	failed := string(r.smallBody(r.renew, "test", "round 1 fails"))
 	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "a criterion fails", Verdict: "fail", Report: failed})
 	if status != http.StatusOK {
@@ -475,8 +484,8 @@ func (r *handoffRecordsLive) rounds() {
 	tester.endTurn()
 	r.waitPhase(r.renew, phase.Implementing)
 	r.note("read back: %s is back in implementing", r.renew)
-	task = implementer.awaitPrompt()
-	r.note("the implementer's shim was prompted: %q", task.Message)
+	task = implementer.awaitTask()
+	r.note("the implementer took its task: %q", task.Message)
 
 	second := string(r.smallBody(r.renew, "implement", "round 2"))
 	r.renewHead.pushed("round-2-" + r.renew)
@@ -488,8 +497,8 @@ func (r *handoffRecordsLive) rounds() {
 	r.recorded(r.renew, "implement", 2, implementer.session, second)
 	implementer.endTurn()
 	r.waitPhase(r.renew, phase.Testing)
-	task = tester.awaitPrompt(handoffLine(r.renew, "implement", 2), strings.TrimSpace(second))
-	r.note("read back: %s is in testing again; the tester's shim was prompted: %q", r.renew, task.Message)
+	task = tester.awaitTask(handoffLine(r.renew, "implement", 2), strings.TrimSpace(second))
+	r.note("read back: %s is in testing again; the tester took its task: %q", r.renew, task.Message)
 }
 
 // Step completion head. The completion the real findHandoffReport builds from a report that names
@@ -970,8 +979,9 @@ func digest(b []byte) string {
 }
 
 // handoffClaimant is one role's claim as its pane reaches it: the shim connected with the launch's
-// boot token, the session registered and ready, and a reader that answers what the daemon asks of
-// the shim and hands each prompt to the step, starting its turn as the agent would.
+// boot token, the session registered and ready, a reader that answers what the daemon asks of the
+// shim, and a listener that takes each task the daemon publishes to the claim's role, starting its
+// turn as the agent would, and hands it to the step (listen).
 type handoffClaimant struct {
 	r          *handoffRecordsLive
 	token      claim.Token
@@ -985,7 +995,8 @@ type handoffClaimant struct {
 	// replaced is whether a relaunch let this pane go (relaunchClaimant): its write half is shut,
 	// so it sends the daemon nothing more, while its reader goes on to the connection's end.
 	replaced bool
-	prompts  chan shimwire.Prompt
+	// tasks is each task the pane took (take), in order, for the step to read (awaitTask).
+	tasks chan rigTask
 }
 
 // claimant waits for the daemon to launch role's claim on issue and brings it to ready as session.
@@ -998,9 +1009,9 @@ func (r *handoffRecordsLive) claimant(role claim.Role, issue, session string) *h
 // relaunchClaimant waits for a newer launch, lets the old pane go, and registers the new pane on
 // the same session. The fake runtime records the replacement but does not end the old pane's
 // connection, so the old pane shuts its own write half, as a process that exits does: the daemon
-// reads the end of the stream and closes its side, and the old pane's reader goes on reading every
-// frame the daemon sent it before that close, to the connection's end, so a prompt the daemon sent
-// the old generation still reaches its prompts (sentNothingMore).
+// reads the end of the stream and closes its side. The new pane's take of the claim's role (listen)
+// closes the queue the old pane's listener read, so a task the daemon published while the old pane
+// held the role still reaches the old pane's tasks (sentNothingMore).
 func (r *handoffRecordsLive) relaunchClaimant(previous *handoffClaimant) *handoffClaimant {
 	r.t.Helper()
 	launch := r.awaitClaimantLaunch(previous.token, previous.generation)
@@ -1012,7 +1023,7 @@ func (r *handoffRecordsLive) relaunchClaimant(previous *handoffClaimant) *handof
 }
 
 // letGo shuts the write half of c's connection, under the lock every write takes, and marks it
-// replaced, so no answer of its reader is written after it.
+// replaced, so nothing its reader or its listener writes goes out after it.
 func (c *handoffClaimant) letGo() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1040,7 +1051,8 @@ func (r *handoffRecordsLive) awaitClaimantLaunch(token claim.Token, after uint64
 	})
 }
 
-// registerClaimant starts the launch's shim, registers its session, and reports ready.
+// registerClaimant starts the launch's shim, registers its session, which then takes the claim's
+// role for the tasks the daemon publishes there (listen), and reports ready.
 func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session string) *handoffClaimant {
 	t := r.t
 	t.Helper()
@@ -1050,7 +1062,7 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 	r.built.mu.Unlock()
 	c := &handoffClaimant{
 		r: r, token: token, issue: launch.Issue, session: session, generation: launch.Generation,
-		sh: dialShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8),
+		sh: dialShim(t, address, launch.BootToken), tasks: make(chan rigTask, 8),
 	}
 	testwait.Eventually(t, "the shim of "+string(token)+" connected", func() bool {
 		return r.d.claim(token).State == string(supervise.StateShimConnected)
@@ -1068,6 +1080,7 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 	}
 	c.secret = registered.Secret
 	c.sh.serve(c.serve)
+	c.listen()
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
@@ -1086,8 +1099,7 @@ func handoffSessionFile(session string) string {
 
 // serve reads every frame the daemon sends the shim until the connection closes or the test ends
 // it (shim.serve): it answers the protocol negotiation and the state probe (idle, or streaming
-// while a turn runs), and takes each prompt - answering it and starting the turn, as Oh My Pi
-// does - for the step to read.
+// while a turn runs). A task reaches the pane over Envoy, not over this stream (listen).
 func (c *handoffClaimant) serve() {
 	// The reader dialShim read the hello_ack through, which may already hold the frames after it.
 	reader := c.sh.lines
@@ -1109,23 +1121,54 @@ func (c *handoffClaimant) serve() {
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		case shimwire.Prompt:
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			c.mu.Lock()
-			c.turnSince = time.Now()
-			c.mu.Unlock()
-			c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID})
-			select {
-			case c.prompts <- f:
-			case <-c.sh.stopping:
-				return
-			}
 		}
 	}
 }
 
-// send writes one frame to the daemon; the reader and the step both write. A pane a relaunch let
-// go (letGo) writes nothing: its write half is shut, as a process that has exited writes nothing.
+// listen makes c's session the holder of its claim's role for the tasks the daemon publishes
+// there (noticeListener.takeTasks), as its plugin claims the role once the session registers, and
+// takes each task the listener stores for it as it arrives (take), then hands it to the step,
+// until a later pane's session takes the role, which closes the queue, or the test ends. It runs
+// among the goroutines that answer the daemon on c's connection (shim.serve), so the test's end
+// waits for it.
+func (c *handoffClaimant) listen() {
+	queue := c.r.notices.takeTasks(c.token, c.session)
+	c.sh.serve(func() {
+		for {
+			select {
+			case task, held := <-queue:
+				if !held {
+					return
+				}
+				c.take(task)
+				select {
+				case c.tasks <- task:
+				case <-c.sh.stopping:
+					return
+				}
+			case <-c.sh.stopping:
+				return
+			}
+		}
+	})
+}
+
+// take is the agent taking task as Oh My Pi takes a card Envoy hands a session in no turn, which
+// every task finds, since the daemon publishes none while the claim is in a turn: the card, which
+// is the take the daemon reads (stream.CardTaken), the start of the run that reads it, and its
+// model's answer (workedAnswer), so the turn's end (endTurn) settles the task as worked.
+func (c *handoffClaimant) take(task rigTask) {
+	c.mu.Lock()
+	c.turnSince = time.Now()
+	c.mu.Unlock()
+	c.send(envoyCard(task.EventID))
+	c.send(shimwire.AgentStart{})
+	c.send(workedAnswer())
+}
+
+// send writes one frame to the daemon; the reader, the listener and the step all write. A pane a
+// relaunch let go (letGo) writes nothing: its write half is shut, as a process that has exited
+// writes nothing.
 func (c *handoffClaimant) send(frame shimwire.Frame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1161,26 +1204,25 @@ func (c *handoffClaimant) endTurn() {
 	c.send(shimwire.AgentEnd{})
 }
 
-// awaitPrompt waits for the next task the daemon prompts this claim with whose message holds each
-// of want, and returns it. A prompt before it that does not is noted and passed over, so a caller
-// that names its round's task reads that task and no other message the daemon sent the claim; a
-// caller naming nothing takes the next prompt. It waits two minutes, or what is left of the test
-// binary's deadline less a second when that is sooner (testwait.Bounded), and its failure names
-// the bound it waited.
-func (c *handoffClaimant) awaitPrompt(want ...string) shimwire.Prompt {
+// awaitTask waits for the next task this claim took whose message holds each of want, and returns
+// it. A task before it that does not is noted and passed over, so a caller that names its round's
+// task reads that task and no other task the daemon published to the claim; a caller naming
+// nothing takes the next task. It waits two minutes, or what is left of the test binary's deadline
+// less a second when that is sooner (testwait.Bounded), and its failure names the bound it waited.
+func (c *handoffClaimant) awaitTask(want ...string) rigTask {
 	c.r.t.Helper()
 	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
 	deadline := time.After(bound)
 	for {
 		select {
-		case prompt := <-c.prompts:
-			if holdsAll(prompt.Message, want) {
-				return prompt
+		case task := <-c.tasks:
+			if holdsAll(task.Message, want) {
+				return task
 			}
-			c.r.note("%s was first prompted with another task: %q", c.token, prompt.Message)
+			c.r.note("%s first took another task: %q", c.token, task.Message)
 		case <-deadline:
-			c.r.t.Fatalf("%s was prompted with no task holding %q within %s", c.token, want, bound)
-			return shimwire.Prompt{}
+			c.r.t.Fatalf("%s took no task holding %q within %s", c.token, want, bound)
+			return rigTask{}
 		}
 	}
 }

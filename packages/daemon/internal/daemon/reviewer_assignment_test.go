@@ -64,6 +64,7 @@ type assignedReviewerRig struct {
 	clock    *heldClock
 	rt       *fake.Runtime
 	conn     *fake.Conn
+	tasks    *rigTasks
 	token    claim.Token
 	machine  *supervise.Machine
 	mu       sync.Mutex
@@ -111,6 +112,7 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rig.rt, Conns: conns, Store: &outboxClaimStore{}, Specs: builder, Clock: rig.clock, Log: quietLogger(),
+		Tasks:          supervisorTasks(sup),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: assignedReviewerProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
@@ -118,6 +120,7 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 		ReviewHead:     w.reviewHead,
 	}
 	t.Cleanup(sup.stop)
+	rig.tasks = tasksOf(sup)
 	if rig.token, err = claim.NewToken("legion", "CAPTURE-1", claim.RoleReviewer); err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +140,18 @@ func (rig *assignedReviewerRig) handle(events ...supervise.Event) {
 		_ = rig.machine.Handle(context.Background(), ev)
 	}
 	testwait.Returns(rig.t, "the machine's decisions in flight to end", rig.machine.Wait)
+}
+
+// takeAndWork is the reviewer's agent taking the task its claim holds from the task's card and
+// working it in one turn (tookAndWorked), once the task's publish has been answered.
+func (rig *assignedReviewerRig) takeAndWork() {
+	rig.t.Helper()
+	testwait.Eventually(rig.t, "the reviewer's task to be published", func() bool {
+		p := rig.machine.Claim().Pending
+		return p != nil && !p.DeliveredAt.IsZero()
+	})
+	held := rig.machine.Claim()
+	rig.handle(tookAndWorked(rig.token, held.Generation, rig.tasks.eventOf(held.Pending.ID))...)
 }
 
 // retry fires the retry of a launch that waits (assignedReviewerProbe) and waits for its work to
@@ -202,24 +217,24 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	}
 	rig.ready()
 	rig.handle(supervise.RequestDeliver{Claim: rig.token, Task: "review round one", Phase: phase.Reviewing, Generation: 1})
-	rig.handle(supervise.StreamTurnStart{Claim: rig.token}, supervise.StreamTurnEnd{Claim: rig.token})
-	if sent := rig.conn.Prompts(); len(sent) != 1 || !strings.Contains(sent[0].Message, "review round one") {
-		t.Fatalf("the reviewer launched at the assigned head was sent %+v, want round one", sent)
+	rig.takeAndWork()
+	if sent := rig.tasks.to(rig.token); len(sent) != 1 || !strings.Contains(sent[0].Message, "review round one") {
+		t.Fatalf("the reviewer launched at the assigned head was published %+v, want round one", sent)
 	}
 
 	// A new assignment replaces the old one: the next round waits for a process at its head.
 	rig.assign(43, reassignedHead)
 	rig.handle(supervise.RequestDeliver{Claim: rig.token, Task: "review round two", Phase: phase.Reviewing, Generation: 1})
-	if sent := rig.conn.Prompts(); len(sent) != 1 {
-		t.Fatalf("round two reached the process launched at the first assignment's head: %+v", sent)
+	if sent := rig.tasks.to(rig.token); len(sent) != 1 {
+		t.Fatalf("round two was published for the process launched at the first assignment's head: %+v", sent)
 	}
 	resumes := rig.rt.CallsOf("Resume")
 	if len(resumes) != 1 || resumes[0].Spec.ReviewHead != reassignedHead || resumes[0].Spec.ReviewBase != reassignedBase {
 		t.Fatalf("the reviewer was started again %+v, want once, reviewing %s..%s", resumes, reassignedBase, reassignedHead)
 	}
 	rig.ready()
-	if sent := rig.conn.Prompts(); len(sent) != 2 || !strings.Contains(sent[1].Message, "review round two") {
-		t.Fatalf("the reviewer was sent %+v, want round two once its process at the new head is ready", sent)
+	if sent := rig.tasks.to(rig.token); len(sent) != 2 || !strings.Contains(sent[1].Message, "review round two") {
+		t.Fatalf("the reviewer was published %+v, want round two once its process at the new head is ready", sent)
 	}
 	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 1 {
 		t.Fatalf("the reviewer was launched anew %d times, want once in all", len(spawns))

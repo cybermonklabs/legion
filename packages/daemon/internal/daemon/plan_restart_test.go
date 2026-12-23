@@ -537,15 +537,14 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 			implementer := r.worker(claim.RoleImplementer)
 			take := func(what string) {
 				t.Helper()
-				prompt, told := implementer.receiveWithin(stepRecordsWait, (*stepClaimant).relaunched)
+				task, told := implementer.receiveWithin(stepRecordsWait, (*stepClaimant).relaunched)
 				if !told {
 					got := r.d.claim(implementer.token)
 					t.Fatalf("the implementer received no task of the %s within %s: claim %s at generation %d",
 						what, stepRecordsWait, got.State, got.Generation)
 				}
-				implementer.answer()
-				implementer.startTurn(prompt)
-				discloses("the "+what+"'s start task", prompt.Message)
+				implementer.startAnsweredTurn(task)
+				discloses("the "+what+"'s start task", task.Message)
 			}
 			if row.stops {
 				if row.taken {
@@ -560,8 +559,8 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 				}
 				suspended(implementer)
 				testwait.Eventually(t, "the first restart's start to leave the outbox", func() bool { return r.startsQueued(r.key, claim.RoleImplementer) == 0 })
-				if !row.taken && len(implementer.prompts) != 0 {
-					t.Fatalf("the implementer holds %d prompts after the second stop, want the first restart's start never sent", len(implementer.prompts))
+				if !row.taken && len(implementer.tasks) != 0 {
+					t.Fatalf("the implementer holds %d tasks after the second stop, want the first restart's start never sent", len(implementer.tasks))
 				}
 				restart("second restart", 3, textPlan("a", "implementer reviewer", "Make the change the issue asks for, within the retry's budget."), "a", 2)
 				take("second restart")

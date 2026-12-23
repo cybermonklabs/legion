@@ -65,10 +65,10 @@ const (
 
 // A phase worker's task is composed when its start is written and held until a send, and the
 // workspace the process it goes to works can differ from the one it was composed for. startSend,
-// the one place a prompt goes out, writes the task's working copy line from the answer first
+// the one place a task goes out, writes the task's working copy line from the answer first
 // (currentWorkingCopy, Deps.WorkingCopy), so every send names the directory the answer gives at
-// that send: the first send of a task composed for another directory, and a resend after a send
-// the transport lost, which went out before the answer moved. The task it writes is persisted
+// that send: the first send of a task composed for another directory, and a send again after a
+// publish that was lost, which went out before the answer moved. The task it writes is persisted
 // before it goes, under the id it keeps, so a restart reads what was sent. An answer that fails
 // sends nothing and drops nothing: the task waits, charged nothing, and the next trigger sends it
 // naming the answer's directory. The task of the retro Legion runs after an issue's close names no
@@ -110,7 +110,7 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 	t.Run("a task sent before the answer moved is sent again naming the directory it names then", func(t *testing.T) {
 		answer := &workingCopyAnswer{dir: leftDirectory}
 		h := ready(t, answer)
-		h.conn.FailPrompt(errors.New("the stream to the shim closed"))
+		h.tasks.answerWith(func(taskPublish) (string, error) { return "", errors.New("the listener did not answer") })
 		h.must(task)
 		if sent := h.wantPrompts(1)[0]; sent.Message != task.Task || sent.DeliveryID != task.ID {
 			t.Fatalf("the send before the move = %+v, want the task as it was queued: the case's own premise", sent)
@@ -118,7 +118,7 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 		h.wantBudgets(Budgets{})
 
 		answer.moves(movedDirectory, nil)
-		h.conn.FailPrompt(nil)
+		h.tasks.answerWith(nil)
 		h.observe(runtime.Alive)
 		wantSentMoved(t, h, h.wantPrompts(2)[1].Message)
 	})
