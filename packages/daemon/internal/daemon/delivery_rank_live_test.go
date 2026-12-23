@@ -74,7 +74,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		p.daemonLog = evidenceFile(t, log)
 		p.dispatchLog = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
 	}
-	steps := []rankStep{
+	current := []rankStep{
 		// c-one-order: one board order across projects orders the line and the merge window, not priority.
 		{"c-one-order-admission", false, true, (*deliveryRankProof).oneOrderAdmission},
 		{"c-one-order-window", false, false, (*deliveryRankProof).oneOrderWindow},
@@ -114,6 +114,8 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-rank-source-hidden-stack-lending", false, false, (*deliveryRankProof).sourceHiddenStackLending},
 		// c-unread: a rank the merge window cannot read frees nothing.
 		{"c-unread-window", false, false, (*deliveryRankProof).unreadWindow},
+	}
+	upgrade := []rankStep{
 		// c-no-setting: no project has a rank setting, and the one rule starts at the cutover, beside
 		// the daemon of the reader release and Dispatch of the release before this change.
 		{"c-no-setting-reader", false, false, (*deliveryRankProof).noSettingReader},
@@ -154,6 +156,18 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-release-read-clear", false, true, func(p *deliveryRankProof) { p.releaseRead("clear") }},
 		{"c-release-read-no-list", false, true, func(p *deliveryRankProof) { p.releaseRead("no-list") }},
 	}
+	var steps []rankStep
+	switch os.Getenv("DELIVERY_RANK_GROUP") {
+	case "current":
+		steps = current
+	case "upgrade":
+		// The two-build tests use their own Dispatch harness in Bazel.
+		steps = slices.DeleteFunc(upgrade, func(s rankStep) bool { return s.name == "c-no-setting-two-builds" })
+	case "":
+		steps = append(current, upgrade...)
+	default:
+		t.Fatalf("unknown DELIVERY_RANK_GROUP %q", os.Getenv("DELIVERY_RANK_GROUP"))
+	}
 	if filter := os.Getenv("DELIVERY_RANK_STEPS"); filter != "" {
 		picks := strings.Split(filter, ",")
 		matches := func(name, pick string) bool { return name == pick || strings.HasPrefix(name, pick+"-") }
@@ -167,8 +181,12 @@ func TestDeliveryRankLive(t *testing.T) {
 		})
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
-		p.legion = filepath.Join(t.TempDir(), "legion")
-		rankRunLong(t, filepath.Join(root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
+		if supplied := os.Getenv("LEGION_E2E_LEGION_BINARY"); supplied != "" {
+			p.legion = supplied
+		} else {
+			p.legion = filepath.Join(t.TempDir(), "legion")
+			rankRunLong(t, filepath.Join(root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
+		}
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
 		p.buildBase()

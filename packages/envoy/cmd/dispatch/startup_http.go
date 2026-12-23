@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -157,11 +158,31 @@ func (state *startupState) prepareServer() {
 	if natsClient != nil {
 		announcements = natsClient
 	}
-	announcer := startup.New(startup.Deps{
+	announce := startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
 		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
-	})
+	}
+	if dir := boot.RankCutoverHold; dir != "" {
+		announce.BeforeCommit = func(ctx context.Context) error {
+			if err := os.WriteFile(filepath.Join(dir, "arrived"), nil, 0o600); err != nil {
+				return err
+			}
+			tick := time.NewTicker(20 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				if _, err := os.Stat(filepath.Join(dir, "release")); !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-tick.C:
+				}
+			}
+		}
+	}
+	announcer := startup.New(announce)
 
 	routesHandler, background := routes.New(appCtx)
 	if err := background.PrepareOpenAPI(); err != nil {
