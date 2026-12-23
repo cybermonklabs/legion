@@ -2496,6 +2496,10 @@ function acceptAnswer(
     if (handing === "due" || handing === "untold") return;
     attempt.restoredHanding = "none";
   }
+  // Once a frame or a pass posts the cannot-tell reply of a Send no frame may hand over again, its
+  // record holds that answer, so a later frame of it waits for no answer and asks nothing.
+  if (attempt.cannotTell && attempt.restoredHanding === "new-delivery")
+    attempt.restoredHanding = "untold";
   if (attempt.cannotTell) {
     // Claude Code's record of the attempt holds the held row's link, which `decide` answers
     // cannot-tell for its frame and for a pass alike, since its frame may never come back: either
@@ -3241,7 +3245,16 @@ export function advanceOrderState(
       state.redeliveries[state.generation]++;
       state.queue.push("frame");
       if (state.restoredHanding === "covered") state.waitingDeliveries++;
-      if (state.restoredHanding === "untold" && variant.mode === "mod-prompt")
+      // A new delivery of a Send whose cannot-tell reply was asked already finds that answer in
+      // its record, and waits for no answer as every frame of it does.
+      if (
+        state.restoredHanding === "untold" &&
+        variant.mode === "mod-prompt" &&
+        !state.confirmed &&
+        !state.requests.some(
+          (request) => attemptOf(state, request) === state && request.purpose === "cannot-tell"
+        )
+      )
         state.restoredHanding = "new-delivery";
       break;
     case "pass":
