@@ -12,5 +12,3 @@ It prints the answer and exits 0, exits 1 while the session holds no answer or t
 
 Both launchers that drive a real architect read the answer here, and each judges the text itself:
 [`single-node-acceptance.sh`](../single-node-acceptance.md) (`architect_plan_answer`) and the production rehearsal's `packages/daemon/internal/daemon/prod_run_live_test.go`, which [`prod-run.sh`](../prod-run.md) runs.
-
-Run `bun test scripts/e2e/lib/plan-answer.test.ts` for its controls, among them an unrelated legion result that holds the refusal text, which must be no answer.

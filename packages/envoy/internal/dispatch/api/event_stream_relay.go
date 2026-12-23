@@ -906,15 +906,16 @@ func firstEventInGaps(ctx context.Context, q queryer, gaps eventLogGaps) (int64,
 // keeps that choice for the process's lifetime; so it is logged, once, with its cause.
 func (s *server) horizon() *events.Horizon {
 	s.horizonOnce.Do(func() {
-		var db events.HorizonDB = s.deps.Store.Pool
-		switch pool, err := s.deps.Store.Pool.Horizon(); {
-		case err == nil:
-			db = pool
-		case !errors.Is(err, store.ErrPoolClosed):
+		pool, err := s.deps.Store.Pool.Horizon()
+		if err != nil && !errors.Is(err, store.ErrPoolClosed) {
 			slog.Error("dispatch: could not open the event horizon's pool; the event log's live readers observe through the shared request pool, behind the API's requests, until the process restarts",
 				"error", err)
 		}
-		s.eventHorizon = events.NewHorizon(db)
+		if err == nil {
+			s.eventHorizon = events.NewHorizon(pool)
+		} else {
+			s.eventHorizon = events.NewHorizon(s.deps.Store.Pool)
+		}
 		s.eventHorizon.PersistProven()
 		s.eventHorizon.SetStallWarning(s.deps.HorizonStallAfter, s.deps.HorizonWarnEvery)
 	})

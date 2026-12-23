@@ -79,15 +79,20 @@ import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
 
 /**
  * `handoff.recorded`: a session recorded version `version` of the issue's `phase` handoff, the
- * record `handoff_id`. It never carries the body; a reader fetches the record by id. Appended in
- * the write's own transaction and published on the issue's subject as every issue event is.
- * Strict: the Go writer (`HandoffRecordedEventPayload` in
- * `packages/envoy/internal/dispatch/model`) emits exactly these three fields.
+ * record `handoff_id`. It never carries the body; a reader fetches the record by id. `waits_for`
+ * is what the body says the handoff waits for: the body's `waits_for` member where that is a
+ * non-empty list of texts, in the body's order, and absent where the body names no wait (no such
+ * member, null, an empty list or anything but a list of texts) and on each event an earlier
+ * Dispatch wrote. The event store reads it to keep a stage visit open while its handoff waits.
+ * Appended in the write's own transaction and published on the issue's subject as every issue
+ * event is. Strict: the Go writer (`HandoffRecordedEventPayload` in
+ * `packages/envoy/internal/dispatch/model`) emits exactly these fields.
  */
 export const HandoffRecordedPayloadSchema = z.strictObject({
   handoff_id: z.string(),
   phase: z.string(),
   version: z.number().int().positive(),
+  waits_for: z.array(z.string()).min(1).optional(),
 });
 
 export type HandoffRecordedPayload = z.output<typeof HandoffRecordedPayloadSchema>;

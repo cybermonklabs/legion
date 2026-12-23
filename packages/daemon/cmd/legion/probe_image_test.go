@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
@@ -1106,45 +1104,6 @@ func TestProbeImageRefusesARoleConfigFilesValueNoRoleCarries(t *testing.T) {
 		if _, err := os.Stat(seen); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("Oh My Pi ran (%s: %v), want no probe", seen, err)
 		}
-	}
-}
-
-// The probe loads no settings, so its flag takes every role the runtime can name to it: a role of
-// the deployment (a name of the role grammar, claim.IsRole) is recorded with its overlays as one of
-// Legion's is. Each row reaches the flag as the daemon's boot probe does: the daemon builds a
-// role's values with runtime.RoleOverlayValues and writes each as bootprobe.RoleConfigFilesValue
-// (internal/runtime/sandbox's probeManifest, which walks every issue role, a role of `roles`
-// among them: TestTheRuntimeTakesADeploymentRolesOverlays holds that walk with the same two rows),
-// and the probe's flag reads each value (roleConfigFilesFlag.Set). The rows are a role of `roles`
-// with its own role_config_files, and an arm with config_files whose experiment names no roles,
-// which reaches every issue role, as the `memory` block's arm does.
-func TestProbeImageTakesADeploymentRolesOverlays(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		own      []string
-		variants []runtime.Variant
-		want     roleConfigFilesFlag
-	}{
-		{"a role of roles with its own role_config_files", []string{"/etc/checker.yml"}, nil,
-			roleConfigFilesFlag{{role: "checker", files: []string{"/etc/checker.yml"}}}},
-		{"an arm with config_files and no roles", nil,
-			[]runtime.Variant{{Experiment: "memory", Name: "on", ConfigFiles: []string{"/etc/memory.yml"}, ConfigFilesField: "projects.DEMO.memory.config_files", MemoryBlock: true}},
-			roleConfigFilesFlag{{role: "checker", files: []string{"/etc/memory.yml"}}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var flag roleConfigFilesFlag
-			for _, value := range runtime.RoleOverlayValues("checker", tc.own, tc.variants) {
-				word := bootprobe.RoleConfigFilesValue("checker", value.Files)
-				if err := flag.Set(word); err != nil {
-					t.Fatalf("Set(%s) = %v, want nil", word, err)
-				}
-			}
-			if !reflect.DeepEqual(flag, tc.want) {
-				t.Errorf("the flag recorded %+v, want %+v", flag, tc.want)
-			}
-		})
 	}
 }
 

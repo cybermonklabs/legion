@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The keeper's period runs on the clock WithKeepClock gives it: on a clocktest.Fake the keeper
-// arms its first period at its interval, defaultKeepInterval or WithKeepInterval's, runs no pass
-// while the fake stands before it, and runs one pass once the fake is moved there. The keeper arms
-// each period after its first only once the pass of the period before has been counted (keep), so
-// the count read as a period is armed is every pass the keeper ran before it. A keeper whose
-// period runs on the wall clock arms nothing on the fake, and the wait for its first period fails
-// naming it; one whose first tick comes at its start, before its first period, has counted that
-// tick's pass when it arms the period, and the count read there fails the row.
 func TestTheKeeperRunsAPassOnlyOnceItsClockReachesItsPeriod(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
