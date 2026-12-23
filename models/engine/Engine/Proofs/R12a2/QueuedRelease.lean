@@ -235,6 +235,55 @@ theorem configuredReadyInSecondPause (merge : OpaqueMerge.State) :
 
 #print axioms configuredSecondPauseAfterSend
 
+private def recordSecondEnd (s : RuleRunner.State) : RuleRunner.State :=
+  { s with native := s.native.recordReleaseEnd s.fleet.fleet.release 2 }
+
+private def completeSecond (s : RuleRunner.State) : RuleRunner.State :=
+  let ended := recordSecondEnd s
+  capture ended (.finishRelease 2) (setRelease ended.fleet (.ready 2) none)
+
+private theorem secondMatchingEnd {rules : Rules} {s : RuleRunner.State}
+    (parent : rules.parent = .original) (mode : rules.mode = .original)
+    (active : (fleet s).release = .active 2) (owner : (timed s).releaseActor = some actor)
+    (absent : s.modeIssue = none) (notGap : s.gap = none) (quiet : s.native.pendingInput = none)
+    (configured : s.native.limits = some {}) :
+    RuleRunner.Step rules s .daemon (.releaseEndInput 2) (recordSecondEnd s) ∧
+    RuleRunner.Step rules (recordSecondEnd s) .daemon (.fleet (.finishRelease 2)) (completeSecond s) := by
+  have recorded : (recordSecondEnd s).native.releaseEnds 2 = some () := by
+    simp [recordSecondEnd, NativeState.recordReleaseEnd, active, put]
+  have cfg : (recordSecondEnd s).native.limits = some {} := by
+    simp [recordSecondEnd, NativeState.recordReleaseEnd, active, configured]
+  have normal : rules.allowsNormal (recordSecondEnd s).native := by
+    simp [Rules.allowsNormal, recordSecondEnd, NativeState.recordReleaseEnd, active, quiet]
+  have modeFrame : (recordSecondEnd s).keepsMode (completeSecond s).fleet := by
+    intro i attached
+    change s.modeIssue = some i at attached
+    rw [absent] at attached
+    cases attached
+  refine ⟨.releaseEndInput _ _, .fleet _ (.native (.finishRelease _ _ _ _ owner
+    (.releaseFinished _ _ active))) modeFrame notGap trivial (.inl parent) ?_ ?_⟩
+  · rw [Rules.permitsNativeFleet, cfg]
+    exact ⟨normal, recorded⟩
+  · rw [Rules.permitsDrainFleet, cfg, mode]
+    exact releaseFrame (.inr ⟨2, rfl⟩) rfl
+
+/-- After the first divergent pause, both actual runtimes can take the same
+next raw operator end. The good arm stays sent; the undrained arm's ticket
+remains pending in the newly open gap. -/
+theorem configuredSecondEndIsShared (merge : OpaqueMerge.State) :
+    (RuleRunner.Step Original (drainedPause merge) .daemon (.releaseEndInput 2) (recordSecondEnd (drainedPause merge)) ∧
+      RuleRunner.Step Original (recordSecondEnd (drainedPause merge)) .daemon (.fleet (.finishRelease 2))
+        (completeSecond (drainedPause merge))) ∧
+    (RuleRunner.Step skipsDrain (repaused merge) .daemon (.releaseEndInput 2) (recordSecondEnd (repaused merge)) ∧
+      RuleRunner.Step skipsDrain (recordSecondEnd (repaused merge)) .daemon (.fleet (.finishRelease 2))
+        (completeSecond (repaused merge))) ∧
+    (timed (completeSecond (drainedPause merge))).sent 3 = some () ∧
+    PendingStart (completeSecond (repaused merge)) 3 ticket :=
+  ⟨secondMatchingEnd rfl rfl rfl rfl rfl rfl rfl rfl, secondMatchingEnd rfl rfl rfl rfl rfl rfl rfl rfl,
+    rfl, ⟨rfl, rfl, rfl, rfl⟩⟩
+
+#print axioms configuredSecondEndIsShared
+
 /-- A real admitted ticket survives a release and the matching raw end.
 The original sends in the gap; removing drain order starts the queued pause
 with that same ticket still unsent. -/
