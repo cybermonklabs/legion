@@ -2,10 +2,13 @@ import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
+import { ownStopOf } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import {
   calloutSuccessBorder,
@@ -475,17 +478,37 @@ export function ThreadCard({
   const editing = (comment: ThreadComment) =>
     postDeletion(comment) === null &&
     (editingId === comment.id || heldEdits.some((held) => held.request.edit?.id === comment.id));
+  // The editor's own close - Escape, Discard - draws the comment again with its Edit, which takes
+  // the focus. A closed issue, or another comment's edit saving, draws no Edit, and the card itself
+  // takes the focus then, at its own stop. A save that lands hands the focus on itself, and the
+  // comment's deletion in another session takes the editor away too, which no press of the
+  // reader's did, so only the reader's own close is noted.
+  const editorClosed = useRef(false);
+  const editorLeft = useFocusHandOff((left) => {
+    const card = articleRef.current;
+    if (card === null) return undefined;
+    const edit = card.querySelector<HTMLElement>(
+      `[data-comment-edit="${left.dataset.commentEditor}"]`
+    );
+    if (edit !== null) return edit;
+    return ownStopOf(card);
+  }, editorClosed);
   const renderEditor = (comment: ThreadComment) => (
-    <MentionComposer
-      box="margin-comment-edit"
-      edit={{ body: comment.body, id: comment.id }}
-      kind="comment"
-      mutationKey={[...COMMENT_EDIT_SEND_KEY, comment.id]}
-      onClose={() => setEditingId(undefined)}
-      onSent={() => setEditingId(undefined)}
-      owner={composerOwner(owner)}
-      saveEdit={onEdit}
-    />
+    <div className="contents" data-comment-editor={comment.id} ref={editorLeft}>
+      <MentionComposer
+        box="margin-comment-edit"
+        edit={{ body: comment.body, id: comment.id }}
+        kind="comment"
+        mutationKey={[...COMMENT_EDIT_SEND_KEY, comment.id]}
+        onClose={(byReader) => {
+          editorClosed.current = byReader;
+          setEditingId(undefined);
+        }}
+        onSent={() => setEditingId(undefined)}
+        owner={composerOwner(owner)}
+        saveEdit={onEdit}
+      />
+    </div>
   );
   const editButton = (comment: ThreadComment) =>
     savingCommentEditId === undefined &&
@@ -495,6 +518,7 @@ export function ThreadCard({
     comment.author.id === viewerLogin ? (
       <button
         className={`font-medium ${linkText} ${linkHoverText}`}
+        data-comment-edit={comment.id}
         onClick={() => setEditingId(comment.id)}
         type="button"
       >
@@ -506,9 +530,20 @@ export function ThreadCard({
     expanded || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
   );
   const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
+  // The reply's own close - Cancel reply, Escape, Discard - closes the card: the focus goes to the
+  // card's expand button. The root's deletion, or a decision on its suggestion, in another session
+  // takes the reply away too, which no press of the reader's did, so only the reader's own close is
+  // noted.
+  const replyClosed = useRef(false);
+  const expandButton = useRef<HTMLButtonElement>(null);
+  const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
+  const closeReply = (byReader: boolean) => {
+    replyClosed.current = byReader;
+    onToggle();
+  };
   const replyComposer =
     expanded && rootDeleted === null && !decidedWithNoSend ? (
-      <div className="contents" hidden={hideReplyComposer}>
+      <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
         <MentionComposer
           box="margin-thread-reply"
           closed={isClosed}
@@ -517,8 +552,8 @@ export function ThreadCard({
           inline
           kind="comment"
           mutationKey={replyMutationKey}
-          onCancelReply={onToggle}
-          onClose={onToggle}
+          onCancelReply={() => closeReply(true)}
+          onClose={closeReply}
           onSent={() => {}}
           owner={composerOwner(owner)}
           replyParent={root}
@@ -638,7 +673,7 @@ export function ThreadCard({
                   <button
                     aria-label="Accept suggestion"
                     className={`${suggestionActionButton} ${calloutSuccessBorder} ${successText} ${successHoverText}`}
-                    onClick={() => onAction(root.id, "accept")}
+                    {...heldPress(pendingAction, () => onAction(root.id, "accept"))}
                     type="button"
                   >
                     Accept
@@ -647,7 +682,7 @@ export function ThreadCard({
                 <button
                   aria-label="Reject suggestion"
                   className={`${suggestionActionButton} ${calloutDangerBorder} ${dangerText} ${dangerHoverText}`}
-                  onClick={() => onAction(root.id, "reject")}
+                  {...heldPress(pendingAction, () => onAction(root.id, "reject"))}
                   type="button"
                 >
                   Reject
@@ -696,7 +731,7 @@ export function ThreadCard({
                 ) : !thread.resolved ? (
                   <button
                     className={`font-medium ${linkText} ${linkHoverText}`}
-                    onClick={() => onAction(root.id, "resolve")}
+                    {...heldPress(pendingAction, () => onAction(root.id, "resolve"))}
                     type="button"
                   >
                     Resolve
@@ -785,6 +820,7 @@ export function ThreadCard({
               }
               onToggle();
             }}
+            ref={expandButton}
             type="button"
           >
             {}

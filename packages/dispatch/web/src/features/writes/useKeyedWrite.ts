@@ -26,6 +26,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { type EndReadHold, holdBackReads, type ReadHold } from "../../api/query-client";
+import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
   refusedByDispatch,
@@ -35,6 +36,7 @@ import {
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
 import {
+  endingLeftOpen,
   isLive,
   plainWrite,
   useWriteSelection,
@@ -61,6 +63,12 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
     result: TContext,
     context: MutationFunctionContext
   ) => unknown;
+  /** The read that draws what a press of this write changed, which the surface would otherwise
+   *  start at its landing (`onSuccess`): the hook starts it as the press lands, after `onSuccess`,
+   *  and also as the press ends leaving open whether it was made (`endingLeftOpen`), where nothing
+   *  else draws it in time. The press counts as out until that read ends, failed or not, so its
+   *  press stays the reader's through it (`madeUnder`). */
+  readonly reread?: (variables: TVariables) => Promise<unknown>;
   readonly keyed?: false;
   readonly subject?: (variables: TVariables) => string | undefined;
 } & SubjectWriteOptions<TData> &
@@ -165,6 +173,21 @@ const pressHolds = new WeakMap<MutationFunctionContext, EndReadHold>();
 function endHold(context: MutationFunctionContext, refused = false): void {
   pressHolds.get(context)?.(refused ? 1 : 0);
   pressHolds.delete(context);
+}
+
+/** The press each press of a keyed write was made under (`pressOfWrite`), read as the reader made
+ *  it, for the write the store makes of it (`WriteSpec.press`), and what keeps that press live
+ *  until TanStack settles it (`pressWriteOut`). TanStack waits for the read a surface's
+ *  `onSuccess` or `onSettled` returns before it settles the press, so the write stays out, and its
+ *  press the reader's, through that read too, past the write's end in the store
+ *  (`pressFollowsWrite`); the press's bound counts from that settling. */
+const madeUnder = new WeakMap<object, { readonly press: WritePress; readonly out: () => void }>();
+
+/** Notes the press armed now as the one `made` is made under, kept live until TanStack settles
+ *  `made` (`madeUnder`). */
+function madeNow(made: object): void {
+  const press = pressOfWrite();
+  madeUnder.set(made, { out: pressWriteOut(press), press });
 }
 
 export interface KeyedPress<TVariables> {
@@ -277,6 +300,71 @@ function pressCallbacks<TData, TVariables, TContext>(
   };
 }
 
+/**
+ * The one way a surface that is not a composer writes to Dispatch: each `mutate` is one press,
+ * made under a key of its own and tried under it until Dispatch decides it, shown by the shell's
+ * pending-writes indicator while it is out and, refused, with Retry and Discard (`Writes.run`) -
+ * no Retry for a conflict only the reader can settle (`isConflict`), which its kind's surface may
+ * take to settle with them (`WriteKind.claims`).
+ * The mutation settles with Dispatch's answer - `null` for a landing without one - its refusal, or
+ * `SendStoppedError` once the reader stops it, so the surface keeps its optimistic state until
+ * then and rolls it back on anything but a landing.
+ *
+ * A press the reader stopped is no verdict: it may have reached Dispatch, which answers the key
+ * of a `POST` or a `PATCH` with what it did there; a `PUT` or a `DELETE` sends no key, and is the
+ * same change however often it is made. So the hook holds every press that ended stopped,
+ * under its key, and that press belongs to the press that made it: the surface's own Retry
+ * makes it again, through `retry` where the Retry is of the surface's newest press, or
+ * through the handle `stopped` gives and `again` where more than one press is out at once. A
+ * `mutate` or `mutateAsync` is a press the person made anew and always goes under a new key,
+ * whatever its variables are: the hook never matches a press by its variables, by identity or by
+ * value, so a later press of equal values - a title typed again, Approve after a change request -
+ * is a write Dispatch decides, never one it answers with what the stopped press did there while
+ * the person's own choice is dropped in silence. Where the stopped press had landed, the later
+ * press is a second write: Dispatch refuses it where that would be wrong - a name the owner holds
+ * now, an upload's base the document has moved past - and the person reads that refusal, and a
+ * field ends at the value the person chose last. A Retry after Dispatch's own refusal is a press
+ * of its own too, since Dispatch would answer the old key with that refusal.
+ *
+ * The shell's pending writes show a stopped press too, from the stop on, and can make it again
+ * (`Writes.retry`) or drop it (`Writes.discard`): the hook never claims it (`Writes.claim` takes
+ * only a conflict), so the surface's note and the shell's row act on the one write. The row has no
+ * `alert` role, as no row of Pending changes has (`PendingWritesIndicator`).
+ * Once that write lands or is discarded, the hook holds the press no longer and, where it is the
+ * press the hook made last (`mutate`, `mutateAsync` or `again`), clears its error (`reset`), so
+ * the surface's note that Dispatch has not confirmed it goes with the row. No press of the hook
+ * awaited that landing, so none of the surface's own callbacks run for it; the store reads every
+ * query again instead, as it does for each landing of a plain write no press awaited
+ * (`plainWrite`, `Writes.#landed`). The press the hook made last is not always the newest press
+ * React drew (`variables`): a press made just before that landing is not drawn yet, and it keeps
+ * its own pending state and its refusal. The surface's own Retry of the press (`retry`, `again`)
+ * lets the stopped row go as it makes the press again under the same key (`Writes.supersede`), so
+ * the shell's line never names the write twice.
+ *
+ * A Retry (`retry`, `again`) runs the newest render's `write` or `request`, and its callbacks,
+ * with the press's own variables. So a press carries every value they read - an upload's base
+ * and summary (`UploadPress`), the ask a card's press is of (`AskPress`) - and its Retry sends
+ * what its key covers, whatever the surface shows by then.
+ *
+ * TanStack runs each press as the hook made it (`KeyedPress`), the key with it, so the key goes
+ * with its own press however many are out at once; the surface's callbacks and the result's
+ * `variables` are the press's own variables, as from a `useMutation` of its own. It runs whether
+ * or not the browser says it is online (`networkMode: "always"`): the write's own tries wait out a
+ * network that is down, and a mutation TanStack paused offline would make none, never go late and
+ * never offer Stop trying. A press that lands with no answer is kept as `unanswered` for the
+ * surface to say so, until the next press or `forgetUnanswered`.
+ *
+ * Each press keeps the press the reader made it under (`pressOfWrite`) live until TanStack
+ * settles it (`madeUnder`): while the store has the write out (`pressFollowsWrite`), and
+ * then through the read its surface returns from `onSuccess` or `onSettled`, or its `reread`,
+ * failed or not. The press's bound (`ACTION_BOUND_MS`) counts from that settling.
+ *
+ * A write given `holds` holds back the reads of those queries from its press until Dispatch has
+ * taken it (`KeyedWriteOptions.holds`): TanStack counts the write as pending until its
+ * `onSettled` has run, which may itself read those queries again, so the hold ends as `onSuccess`
+ * or `onError` returns, if its event or its deadline has not ended it first, rather than when the
+ * write settles.
+ */
 export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = null, K = D>({
   detail,
   drawnFor,
@@ -298,6 +386,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   onSuccess,
   refreshesUnanswered,
   request,
+  reread,
   subject,
   target,
   write,
@@ -339,6 +428,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         label: label(variables),
         made: typeof made === "function" ? made(variables) : made,
         presentation: "indicator",
+        press: madeUnder.get(press)?.press,
         refreshesUnanswered: refreshesUnanswered?.(variables),
         subject: subject?.(variables),
       } as const;
@@ -386,10 +476,23 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       onError &&
       ((error, press, result, context) => onError(error, press.variables, result, context)),
     onMutate: onMutate && ((press, context) => onMutate(press.variables, context)),
-    onSettled:
-      onSettled &&
-      ((data, error, press, result, context) =>
-        onSettled(data, error, press.variables, result, context)),
+    onSettled: async (data, error, press, result, context) => {
+      try {
+        // A read that fails shows as its own query's error; the press waits only for its end.
+        if (
+          reread !== undefined &&
+          (error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded))
+        ) {
+          await reread(press.variables).catch(() => undefined);
+        }
+        return await onSettled?.(data, error, press.variables, result, context);
+      } finally {
+        // A stopped press the hook still holds for `again` keeps no ended press alive.
+        const made = madeUnder.get(press);
+        madeUnder.delete(press);
+        made?.out();
+      }
+    },
     onSuccess:
       onSuccess &&
       ((data, press, result, context) => onSuccess(data, press.variables, result, context)),
@@ -427,31 +530,30 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         }),
   });
   const { mutate: makePress, mutateAsync: makePressAsync } = mutation;
+  const newPress = useCallback((variables: TVariables): Press<TVariables> => {
+    const press = { key: newSendKey(), variables };
+    ownKeys.current.add(press.key);
+    newestMade.current = press;
+    madeNow(press);
+    return press;
+  }, []);
   const mutate = useCallback(
     (
       ...[variables, callbacks]: Parameters<
         UseMutateFunction<TData | null, DefaultError, TVariables, TContext>
       >
     ) => {
-      const press = { key: newSendKey(), variables: variables as TVariables };
-      ownKeys.current.add(press.key);
-      newestMade.current = press;
-      makePress(press, pressCallbacks(callbacks));
+      makePress(newPress(variables as TVariables), pressCallbacks(callbacks));
     },
-    [makePress]
+    [makePress, newPress]
   );
   const mutateAsync = useCallback(
     (
       ...[variables, callbacks]: Parameters<
         UseMutateAsyncFunction<TData | null, DefaultError, TVariables, TContext>
       >
-    ) => {
-      const press = { key: newSendKey(), variables: variables as TVariables };
-      ownKeys.current.add(press.key);
-      newestMade.current = press;
-      return makePressAsync(press, pressCallbacks(callbacks));
-    },
-    [makePressAsync]
+    ) => makePressAsync(newPress(variables as TVariables), pressCallbacks(callbacks)),
+    [makePressAsync, newPress]
   );
   const stopped = useCallback(
     (wanted: (variables: TVariables) => boolean) =>
@@ -466,6 +568,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       }
       held.current = held.current.filter((each) => each !== made);
       newestMade.current = made;
+      madeNow(made);
       makePress(made);
       return true;
     },

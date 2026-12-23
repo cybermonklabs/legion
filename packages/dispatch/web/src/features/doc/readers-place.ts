@@ -68,35 +68,131 @@ function scrollOffset(within: HTMLElement): number {
   return whereTheReaderIs(whatScrolls(foldAnchor(within) as HTMLElement));
 }
 
-let thePageLeftBoxesAt = new WeakMap<HTMLElement, number>();
-let thePageLeftTheWindowAt: number | undefined;
+let thePageLeftBoxesAt = new WeakMap<HTMLElement, PageLeft>();
+let thePageLeftTheWindowAt: PageLeft | undefined;
+/** How many scrolls the page's own place-keeping has recorded since the page loaded
+ *  (`thePageLeftIt`): never reset, so a mark taken from it stays below every later record. */
+let pageScrollsRecorded = 0;
+
+/** Where the page's own place-keeping left one box, or the page itself: `top` down it, as a
+ *  watch of the reader's place reads it (`whereTheReaderIs`), `across` it, and the count of the
+ *  page's scrolls that record was written at (`pageScrollsRecorded`). */
+interface PageLeft {
+  readonly across: number;
+  readonly count: number;
+  readonly top: number;
+}
+
+/** How far across `scroller` - the page itself where null - stands: the other half of where a
+ *  box stands, beside how far down it the reader is (`whereTheReaderIs`). */
+export function acrossTheBox(scroller: HTMLElement | null): number {
+  return scroller === null ? window.scrollX : scroller.scrollLeft;
+}
 
 export function resetWhereThePageLeftIt(): void {
   thePageLeftBoxesAt = new WeakMap();
   thePageLeftTheWindowAt = undefined;
 }
 
+/** Whether the page's own place-keeping is what left `scroller` - the page itself where null -
+ *  standing where it stands now, down it and across it. A box the page moved and somebody else
+ *  then moved stands somewhere else, and reads false. */
 export function thePageLeftItThere(scroller: HTMLElement | null): boolean {
-  const left = scroller === null ? thePageLeftTheWindowAt : thePageLeftBoxesAt.get(scroller);
-  return left !== undefined && left === whereTheReaderIs(scroller);
+  return thePageLeftItThereSince(scroller, 0);
 }
 
-knowThePagesOwnScroll((scroll) =>
-  thePageLeftItThere(scroll.target instanceof HTMLElement ? scroll.target : null)
-);
+/** How many scrolls the page's own place-keeping has recorded so far: a mark a reader of the
+ *  record keeps, so that a later read takes only a scroll recorded after it
+ *  (`thePageLeftItThereSince`). */
+export function thePagesOwnScrollCount(): number {
+  return pageScrollsRecorded;
+}
+
+/** Whether a scroll of the page's own place-keeping recorded after `mark`
+ *  (`thePagesOwnScrollCount`) left `scroller` - the page itself where null - standing where it
+ *  stands now, both down it and across it. It answers a watch that saw the box move since it
+ *  took the mark, and asks whether the page made that move: a record from before the mark was
+ *  there already, so a reader who scrolls back to where the page once put a list is still the
+ *  one who moved, and so is a reader who scrolls across a box the page left on the same line. */
+export function thePageLeftItThereSince(scroller: HTMLElement | null, mark: number): boolean {
+  const left = scroller === null ? thePageLeftTheWindowAt : thePageLeftBoxesAt.get(scroller);
+  return (
+    left !== undefined &&
+    left.count > mark &&
+    left.top === whereTheReaderIs(scroller) &&
+    left.across === acrossTheBox(scroller)
+  );
+}
+
+/** Sight readers at the boundaries of page-owned scrolls. Reading before preserves preceding
+ *  reader movement; reading after the endpoint is recorded permits visibility recovery. */
+const pageScrollReaders = new Set<(scroller: HTMLElement | null) => void>();
+
+/** Watches immediately before page scrolls and after their achieved positions are recorded,
+ *  until the returned dispose runs. Readers must observe without moving focus or scrolling. */
+export function watchPageScroll(read: (scroller: HTMLElement | null) => void): () => void {
+  pageScrollReaders.add(read);
+  return () => {
+    pageScrollReaders.delete(read);
+  };
+}
+
+/** Announces a page-owned scroll before either axis changes. Shared writers do this themselves;
+ *  callers whose editor or scroll-range change moves a box announce it before that operation. */
+export function thePageWillScroll(scroller: HTMLElement | null): void {
+  for (const read of pageScrollReaders) read(scroller);
+}
+
+/** Runs `change`, a page-owned change of `scroller`'s scroll range - a padding, a floor or a
+ *  height cap the box may clamp its offsets to - inside the boundaries of a page scroll: sight is
+ *  read before it, and an offset it moved on either axis is recorded as the page's at once, before
+ *  any nested correction reads sight again. */
+export function changeTheBoxRange(scroller: HTMLElement, change: () => void): void {
+  const top = scroller.scrollTop;
+  const across = scroller.scrollLeft;
+  thePageWillScroll(scroller);
+  change();
+  if (scroller.scrollTop !== top || scroller.scrollLeft !== across) thePageLeftIt(scroller);
+}
+
+// The table of the reader's inputs tells the page's own scroll from a held press's by this record
+// (`thePageMovedIt`, `readers-scroll.ts`).
+knowThePagesOwnScroll(thePageLeftItThereSince, thePagesOwnScrollCount);
 
 export function thePageLeftIt(scroller: HTMLElement | null): void {
+  pageScrollsRecorded += 1;
+  const left: PageLeft = {
+    across: acrossTheBox(scroller),
+    count: pageScrollsRecorded,
+    top: whereTheReaderIs(scroller),
+  };
   if (scroller === null) {
-    thePageLeftTheWindowAt = whereTheReaderIs(null);
-    return;
+    thePageLeftTheWindowAt = left;
+  } else {
+    thePageLeftBoxesAt.set(scroller, left);
   }
-  thePageLeftBoxesAt.set(scroller, whereTheReaderIs(scroller));
+  for (const read of pageScrollReaders) read(scroller);
 }
 
+/** Scrolls `scroller` itself - the page where null - by `moved` pixels, recording where that
+ *  left it as the page's own doing (above). It is `moveTheScroll` for a caller that names the
+ *  box rather than what it is holding still in it: the Inbox's reading column is one box drawn
+ *  in one place, and its placement writes it while the document in it is still drawing - the
+ *  section it was opened at put back at the top on every pass, and the start of the column
+ *  written for an approval request - so that writing is the page holding the reader's place,
+ *  and every landing correction watching the same column reads it as such rather than as the
+ *  reader taking the column over (`refocus-when-settled.ts`). It can also move the box `across`
+ *  pixels, where a landing brings a control the box's side cuts into view (`focus-place.ts`'s
+ *  `scrollAcross`). A move across moves no place a keeper holds - a reader's place is how far
+ *  down the box they are (`whereTheReaderIs`) - but the record keeps where it left the box across
+ *  too, so every watch that reads the record tells the page's sideways move from the reader's
+ *  (`thePageMovedIt`, `readers-scroll.ts`), and the scroll it makes is told as the
+ *  page's own like any other here. */
 export function moveTheBox(scroller: HTMLElement | null, moved: number, across = 0): void {
   if (moved === 0 && across === 0) {
     return;
   }
+  thePageWillScroll(scroller);
   if (scroller === null) {
     window.scrollBy(across, moved);
   } else {
@@ -118,6 +214,7 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
   if (top === whereTheReaderIs(scroller)) {
     return;
   }
+  thePageWillScroll(scroller);
   if (scroller === null) {
     window.scrollTo({ top });
   } else {

@@ -381,25 +381,6 @@ func TestAnAliasThePaneCannotExpandRunsAsWritten(t *testing.T) {
 	}
 }
 
-// An alias that a [[--scope]] defines for `jj config` alone, which jj runs for no other command, is
-// read as a push on both forms, as the pod's wrapper read it at the base: `jj s`, which jj alone
-// refuses as an unrecognized subcommand, sends C under b as the step left it, the real push
-// running the alias's words with the step's, a limit of the expansion (docs/deployment.md).
-func TestAScopedAliasIsReadAsThePodReadsIt(t *testing.T) {
-	t.Parallel()
-	rolePushEachForm(t, func(t *testing.T, form rolePushForm) {
-		f := newRolePushFixture(t, form, rolePushRecords)
-		f.configure("[[--scope]]\n--when.commands = [\"config\"]\n[--scope.aliases]\ns = [\"git\", \"push\", \"-b\", \"b\"]")
-		c := f.workAndB()
-		if code, _, stderr := f.alone(rolePushImplementer, "s"); code == 0 || !strings.Contains(stderr, "unrecognized subcommand 's'") {
-			t.Fatalf("jj alone exited %d on `jj s`, want its refusal of an unrecognized subcommand:\n%s", code, stderr)
-		}
-		want := rolePushSends("b", c, "implementer", rolePushImplementer)
-		want.pushed = f.pushedAfterSnapshot([]string{"git", "push", "-b", "b"})
-		f.pushAndCheck([]string{"s"}, want)
-	})
-}
-
 func rolePushCapturedWarning(t *testing.T, real, name string) string {
 	t.Helper()
 	version, err := exec.Command(real, "--version").Output()

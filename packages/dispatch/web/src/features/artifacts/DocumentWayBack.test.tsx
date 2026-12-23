@@ -7,12 +7,14 @@ import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { details } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import type { Artifact, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -60,6 +62,33 @@ function toolbar(): DocumentToolbar {
     versions: [],
   };
 }
+
+test("Name version says it is busy while the version is named", () => {
+  const artifact = document({ primary: true });
+  const header = (isNamingVersion: boolean) => (
+    <MemoryRouter>
+      <ArtifactHeader
+        artifact={artifact}
+        highlight={false}
+        showVersionPicker={false}
+        toolbar={{ ...toolbar(), isNamingVersion }}
+        version={undefined}
+      >
+        {null}
+      </ArtifactHeader>
+    </MemoryRouter>
+  );
+  const view = render(header(false));
+  try {
+    const opener = screen.getByRole("button", { name: "Name version" });
+    view.rerender(header(true));
+    expect(opener.textContent).toBe("Naming…");
+    expect(opener).toHaveAccessibleName("Naming…");
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    view.unmount();
+  }
+});
 
 function Location(): ReactNode {
   const { pathname, search } = useLocation();
@@ -399,6 +428,86 @@ test("the delete asks first, says the removal is permanent, sends the delete and
     view.unmount();
     listArtifacts.mockRestore();
     deleteArtifact.mockRestore();
+  }
+});
+
+// The removal of a document (`RemoveDocument`) is pressed through the header's Delete and the
+// Delete of the dialog it opens, by the keyboard here. The dialog's Delete is held while the
+// delete and the issue read after it are out, so it keeps the reader's focus. That read takes
+// the header away, the dialog and both Deletes with it, and the focus goes on to the control
+// still drawn before them rather than to the page's body.
+test("Remove hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<IssueDetails>();
+  const current: IssueDetails = {
+    ...details,
+    artifacts: [document()],
+  };
+  const getIssue = spyOn(api, "getIssue")
+    .mockResolvedValueOnce(current)
+    .mockReturnValue(read.promise);
+  const remove = spyOn(api, "deleteArtifact").mockReturnValue(write.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFixup = emulateChromiumFocusFixup();
+  function IssueDocument(): ReactNode {
+    const issue = useQuery({
+      queryKey: ["issue", "CORE-1"],
+      queryFn: () => api.getIssue("CORE-1"),
+    });
+    const artifact = issue.data?.artifacts?.[0];
+    return artifact === undefined ? null : (
+      <ArtifactHeader
+        artifact={artifact}
+        highlight={false}
+        showVersionPicker={false}
+        toolbar={toolbar()}
+        version={undefined}
+      >
+        {null}
+      </ArtifactHeader>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[documentPath]}>
+      <QueryClientProvider client={client}>
+        {/* Today's issue page draws the header within the shell's main. */}
+        <main>
+          <Link to={buildIssuePath({ key: "CORE-1", kind: "issue" })}>Overview</Link>
+          <IssueDocument />
+        </main>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const opener = await screen.findByRole("button", { name: "Delete" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Delete Lauch notes?" });
+    const pressed = within(dialog).getByRole("button", { name: "Delete" });
+    // The dialog's Delete takes the focus a frame after the dialog opens (`useDialog`).
+    await afterFrameAndTasks();
+    expect(pressed).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    await act(async () => write.resolve());
+    await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(
+      pressed,
+      "the dialog's held Delete kept the focus while the issue read was out"
+    ).toHaveFocus();
+    await act(async () => read.resolve({ ...current, artifacts: [] }));
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    expect(opener).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(globalThis.document.activeElement).toBe(screen.getByRole("link", { name: "Overview" }));
+  } finally {
+    stopFixup();
+    view.unmount();
+    client.clear();
+    getIssue.mockRestore();
+    remove.mockRestore();
   }
 });
 

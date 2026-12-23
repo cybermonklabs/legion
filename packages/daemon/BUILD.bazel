@@ -5,11 +5,29 @@ load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:vet.bzl", "go_vet")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 
 all_files()
+
+workspace_sources(name = "tree")
+
+workspace_sources(
+    name = "context_tree",
+    kind = "context",
+)
+
+workspace_sources(
+    name = "go_tree",
+    kind = "go",
+)
+
+workspace_sources(
+    name = "go_import_tree",
+    kind = "imports",
+)
 
 rig_binaries(
     name = "rig_test_binaries",
@@ -234,7 +252,6 @@ exports_files(
 # keep
 exports_files(
     [
-        "docker/githooks/prepush-check",
         "docker/jj",
     ],
     visibility = [
