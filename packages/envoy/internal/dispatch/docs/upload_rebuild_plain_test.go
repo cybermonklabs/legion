@@ -1,11 +1,5 @@
 //go:build !race
 
-// This file holds the rebuild of an upload past the decode cap, which the race build does not
-// compile. The rebuild runs only past maxUpdateItems, a constant 1 << 20 items, so the history this
-// test builds cannot be smaller. The test starts no goroutine of its own: the refusal and the
-// rebuild run on its goroutine. The rebuild's concurrent paths stay under the detector in the
-// parallel tests of upload_rebuild_test.go. docs_norace_rebuild_test runs it at full size.
-
 package docs
 
 import (
@@ -68,8 +62,6 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	keptID := before.Children[0].Attrs.BlockID
 	before = nil
 
-	// Twice the paragraphs, so the upload's own items take the live state past the cap whatever
-	// part of the margin the history left.
 	upload := kept + "\n\n" + strings.Repeat("z\n\n", 8192)
 	uploadIt := func() (WrittenText, error) {
 		precondition := liveDocumentToken(t, service, artifactID)

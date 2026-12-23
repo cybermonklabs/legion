@@ -36,18 +36,21 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		for _, decl := range file.Decls {
-			var allowance string
-			var remaining int
+			var allowance [2]string
 			if fn, ok := decl.(*ast.FuncDecl); ok {
-				allowance, remaining = allowedArgument(name, fn.Name.Name)
+				allowance = allowedArguments(name, fn.Name.Name)
 			}
 			var visit func(ast.Node) bool
 			visit = func(node ast.Node) bool {
-				if call, ok := node.(*ast.CallExpr); ok && remaining > 0 &&
-					symbolNamed(pass, call.Fun, contractsPath, "LegacyAgentSubject") &&
-					len(call.Args) == 1 && selectorPath(call.Args[0]) == allowance {
-					remaining--
-					return false
+				if call, ok := node.(*ast.CallExpr); ok && allowance != [2]string{} &&
+					symbolNamed(pass, call.Fun, contractsPath, "LegacyAgentSubject") && len(call.Args) == 1 {
+					path := selectorPath(call.Args[0])
+					for i, argument := range allowance {
+						if argument != "" && argument == path {
+							allowance[i] = ""
+							return false
+						}
+					}
 				}
 				if call, ok := node.(*ast.CallExpr); ok && readsAgentPrefix(pass, call) {
 					ast.Inspect(call.Args[0], visit)
@@ -65,20 +68,23 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-func allowedArgument(file, function string) (string, int) {
+func allowedArguments(file, function string) [2]string {
 	switch file + ":" + function {
 	case "publisher.go:addDirectSession":
-		return "sessionID", 2
+		return [2]string{"sessionID", "sessionID"}
 	case "mentions.go:routeTopic":
-		return "parsed.ID", 1
+		return [2]string{"parsed.ID"}
 	case "mentions.go:ofASessionsOwnTopic":
-		return "c.key", 1
+		return [2]string{"c.key"}
 	case "batch.go:key":
-		return "d.forward.holder", 1
+		return [2]string{"d.forward.holder"}
 	case "role.go:forward":
-		return "f.holder", 1
+		return [2]string{"f.holder"}
+	case "intents.go:intentKey":
+		// These keys order intent relays; neither is used as a publish subject.
+		return [2]string{"roleHolder", "intent.Addressee"}
 	}
-	return "", 0
+	return [2]string{}
 }
 
 func selectorPath(expr ast.Expr) string {

@@ -116,6 +116,20 @@ type Deps struct {
 	// issue message (api.Background.PostSystemMessage). A nil one posts nothing, and the windows
 	// wait.
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the
+	// API server's own (api.Background.RelayIntent): the one function that sends a mention, a
+	// direct message or a broadcast's copy and settles its attempt.
+	Intents model.RelayFunc
+	// IntentStore is the store the intent pass and the claim renewal read and write on: the API's
+	// own, where the relay writes its attempt rows (api.Deps.Store), which cmd/dispatch passes.
+	// Their statements carry the relay mark (store.OnRelayPool), so they run on that store's relay
+	// pool, which the boot opens before it builds the outbox (store.Pool.OpenRelay), and on its
+	// shared pool where no relay pool is open, as this package's tests run them.
+	// The outbox's own pool holds two connections, the publisher hold's renewal and the scan's
+	// one statement at a time (store.outboxPoolSize), and the pass runs beside both, so a third
+	// caller there would have a renewal wait behind a batch's statement. Nil reads on Store, as
+	// this package's tests do, whose two stores are one pool.
+	IntentStore *store.Store
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
 	// held pending, an event's or an expired copy's, by that holder's state
@@ -131,13 +145,16 @@ type Deps struct {
 	Metrics *metrics.Registry
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event or of a held fallback copy
-	// (Outbox.nextRetry), the NATS-loss grace (natsLossGrace), the standby's wait for the
-	// current hold to lapse, and the kept lanes' probes: the bound of each read through
-	// KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is the real
-	// clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and moves
-	// it. The ticker of the expiry pass that runs while nothing wakes the holder
+	// (Outbox.nextRetry), the one the intent pass beside it arms to the moment it is next due -
+	// the earliest back-off of a delivery intent it can take, or the claim's lapse of an attempt
+	// an older build left (Outbox.nextIntentPass) - the NATS-loss grace (natsLossGrace), the
+	// standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
+	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
+	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
+	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder
 	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
-	// claimTimeout, through context.WithTimeout) run on the wall clock, and the publisher hold's
+	// claimTimeout, through context.WithTimeout) and the renewal of the intents' claims
+	// (intentClaimRenewEvery) run on the wall clock, and the publisher hold's
 	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
 	// clock below).
 	Clock clock.Clock
@@ -177,6 +194,28 @@ type Deps struct {
 	// A batch run with none - one by itself, as this package's tests run it - holds no owner,
 	// leaves none out of its read and takes no lock.
 	lanes *lanes
+	// relaying is the set of the delivery intents a relay of this outbox runs for now
+	// (relayingIntents), which the outbox's batches and its intent pass share, so neither
+	// relays an intent the other relays. New makes it; a batch run with none - one by itself,
+	// as this package's tests run it - guards nothing.
+	relaying *relayingIntents
+	// afterIntentSend and afterIntentSettle mirror Outbox's kill seams into the batch's Deps copy.
+	afterIntentSend   func(model.DeliveryIntent)
+	afterIntentSettle func(model.DeliveryIntent)
+	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
+	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
+	// frees for the pass). A batch run with none - one by itself, as this package's tests run
+	// it - wakes nothing.
+	wakeIntents func()
+}
+
+// intentStore is the store the intent pass and the claim renewal run on: IntentStore, or Store
+// where no caller set one (Deps.IntentStore).
+func (d Deps) intentStore() *store.Store {
+	if d.IntentStore != nil {
+		return d.IntentStore
+	}
+	return d.Store
 }
 
 // now reads the role-forward clock, or time.Now unless a test set one.
@@ -316,11 +355,12 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // of the batch is still sending: a chain waiting for a role forward's acknowledgement then holds
 // back its own owner's later events alone. An owner with a send that failed for the connection, one
 // with a send the hold's deadline fenced, one with a send the batch's stop left unmade or lost (a
-// refused send whose stand-in it left unmade among them), and every owner of a batch whose
-// context has ended wait for the batch's end instead, where the connection check below decides
-// what their sends came to: each of those is an owner an early settle would release or leave
-// unrecorded, so it is settled once, there. Whichever way an owner settles, every lane the read
-// took is given back before the batch returns.
+// refused send whose stand-in it left unmade among them), one with an intent's send launched ahead
+// whose relay has not answered yet (sendChains reads it before it returns), and every owner of a
+// batch whose context has ended wait for the batch's end instead, where the connection check below
+// decides what their sends came to: each of those is an owner an early settle would release or
+// leave unrecorded, so it is settled once, there. Whichever way an owner settles, every lane the
+// read took is given back before the batch returns.
 //
 // What an owner's own settle came to is the batch's too: its published events are counted, and
 // an event it released reports the batch blocked, so the scan stops after it (Outbox.scan,
@@ -440,20 +480,27 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	// settleOwner settles, records and releases owner as soon as the last chain of its own has
 	// finished, leaving to the batch's end every owner whose sends the connection, the hold's
-	// deadline or the batch's stop decides (publishBatch). What it writes is what the batch's
-	// final settle writes for the owners left to it, so what it came to reaches the batch's
-	// result the same way: its published events are counted, and a release of one of its events
-	// blocks the batch (releasedEarly), an event released here having moved no further than one
-	// released at the batch's end. Such an owner keeps its lane to the batch's end too, where
-	// the lanes go back with no wake: the scan stops after a blocked batch, and the wake an
-	// owner settled early gives would have it read the released events again at once.
+	// deadline or the batch's stop decides (publishBatch), and every owner with an intent's relay
+	// launched ahead whose answer is still unread (chainSend.launchedAhead). A chain held behind a
+	// send that did not settle stops such a relay before its listener send, but the relay may still
+	// be claiming, resolving, preparing or taking back what it wrote: a batch that read the owner
+	// once its lane went back could relay the same pending intent beside it, both carrying the
+	// intent's own claim, and the stale relay's undo could clear what the new one wrote. sendChains
+	// reads every such answer before it returns, and the batch's end settles the owner after it.
+	// What it writes is what the batch's final settle writes for the owners left to it, so what it
+	// came to reaches the batch's result the same way: its published events are counted, and a
+	// release of one of its events blocks the batch (releasedEarly), an event released here having
+	// moved no further than one released at the batch's end. Such an owner keeps its lane to the
+	// batch's end too, where the lanes go back with no wake: the scan stops after a blocked batch,
+	// and the wake an owner settled early gives would have it read the released events again at
+	// once.
 	settleOwner := func(owner string) {
 		if ctx.Err() != nil {
 			return
 		}
 		for _, event := range byOwner[owner] {
 			for _, send := range event.sends {
-				if send.connection || send.fenced || send.state == unsent || send.state == lost {
+				if send.connection || send.fenced || send.state == unsent || send.state == lost || send.launchedAhead {
 					return
 				}
 			}
@@ -491,7 +538,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			settleOwner(owner)
 		}
 	}
-	sendChains(ctx, deps, window, chains, settleOwner)
+	sendChains(ctx, deps, hold, holder, window, chains, settleOwner)
 
 	connectionFailed := false
 	// probeFailed is the answer of a keep whose handover already probed this window's connection
@@ -549,6 +596,19 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	done, err := settleAndRecord(rest, releaseUnacknowledged)
 	result.published += done.published
+	// The pass is woken by every batch that got as far as its record: the events this one
+	// recorded may be intents of its own the batch left to the pass (an event with no owner,
+	// whose intents no chain of a batch sends, and one whose chains left its intents pending),
+	// and an event it published or whose owed keys it wrote may be the earlier event the copy
+	// rule held an intent of a later one behind (relayIntentLane). A batch that wakes it for
+	// neither costs it the pass's two reads and no more: the intents due now, through
+	// delivery_intents_pending, and the two moments it is next due for, each over the pending
+	// rows of a delivery table (loadDuePassIntents, nextIntentPass). The adoption is no part of
+	// that cost: it runs in the pass of the hold's first turn and in the pass its own timer
+	// starts, never in a pass a batch woke (intentPasses).
+	if deps.wakeIntents != nil {
+		deps.wakeIntents()
+	}
 	if err != nil {
 		result.blocked = true
 		return result, err
@@ -685,9 +745,11 @@ type outcome struct {
 // record - a claim taken over, or one that could not be read becoming readable - and planChains
 // keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
 // (model.MentionCopyRolesSQL). A copy that waits on a mention is owed, and holds its key as
-// planChains holds it. A copy a comment_fallback_copies row owns (destination.heldAsARow) and a
-// role route reached with nothing to send (roleForward.skip) are not: planChains reads neither as
-// holding anything back. An event whose list ends at a recipient read that failed owes
+// planChains holds it. A copy a comment_fallback_copies row owns (destination.heldAsARow), a role
+// route reached with nothing to send (roleForward.skip) and a copy the batch made no send to at
+// all (sendState skipped, batchEvent.skippedSubject) are not: nothing of the event is left for
+// that destination, so none of the three holds anything back.
+// An event whose list ends at a recipient read that failed owes
 // model.OwedAnySession beside its list, the sessions that read would name, as planChains holds the
 // owner's later events from every session key it does not name. An event the outbox cannot read
 // or publish - its row did not scan, its list holds a null, or its actor or payload does not
@@ -708,11 +770,15 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
 			continue
 		}
-		if dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") {
+		if dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
 			continue
 		}
 		key := dest.key()
 		switch {
+		case dest.intent != nil:
+			if role := intentRole(*dest.intent); role != "" {
+				key = contracts.RoleTopicPrefix + role
+			}
 		case dest.role != "":
 			key = dest.subject
 		case key == ownerTopicKey:
@@ -744,7 +810,10 @@ type refusedDestination struct {
 // (batchEvent.mentionPending) - is blocked: on its blockers (holdBack), and for
 // mentionPendingDelay at most when a copy of it waits on a mention; and one with neither is
 // published. A permanent refusal is neither a failure nor a hold. The outcome carries it
-// and its reason into refused_destinations, so no retry sends there again.
+// and its reason into refused_destinations, so no retry sends there again. A copy skipped
+// because its mention intent delivered the comment (sendState skipped) is recorded in neither
+// destination list; a copy waiting for a live intent (sendState waiting) blocks the event
+// without counting an attempt.
 // A held-back copy so blocks the event only when no send of it failed or was lost: a denied or
 // failed send backs the event off with its attempt counted, and a lost one releases it, as they
 // would without the mention.
@@ -766,6 +835,10 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 		failures = append(failures, event.resolveErr)
 	}
 	release := event.resolveLost
+	// waits is a copy of this event that waits for a mention of its comment still being sent
+	// (sendState waiting), the delivery intents' side of event.mentionPending: the event is
+	// blocked on either, and neither costs it an attempt.
+	waits := false
 	blockers := slices.Clone(event.held)
 	for _, send := range event.sends {
 		switch send.state {
@@ -784,6 +857,18 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			failures = append(failures, fmt.Errorf("%s %q: %w", send.dest.label, send.dest.id, send.err))
 		case held:
 			blockers = append(blockers, blocker{event: send.heldBy})
+		case skipped:
+			// Sent to nobody and recorded nowhere: the mention's own intent delivered this comment
+			// to that session (D4, decidePostIntentCopy). The subject goes into neither
+			// published_destinations nor refused_destinations - that record is what says the
+			// session was sent the event (sessionanswers, deliveryaudit, deliveredGraph) - and the
+			// event is published all the same, this copy being nothing it still owes (owedKeys).
+		case waiting:
+			// Sent to nobody yet: a mention of this comment is still being sent to that session,
+			// so the copy behind it is decided again on the next try (decidePostIntentCopy). It
+			// is no failure of the bus and no destination reached, so the event is blocked on it
+			// and the subject stays owed (owedKeys).
+			waits = true
 		default:
 			release = true
 		}
@@ -798,14 +883,14 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			return d.waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
 		}
 		return d.backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
-	case len(blockers) > 0 || event.mentionPending:
+	case len(blockers) > 0 || event.mentionPending || waits:
 		if len(blockers) > 0 {
 			result = holdBack(result, blockers)
 		} else {
 			d.log().Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
 			result.state = blocked
 		}
-		if event.mentionPending && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
+		if (event.mentionPending || waits) && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
 			result.delay = new(mentionPendingDelay)
 		}
 		return result
@@ -1200,6 +1285,26 @@ type destinations struct {
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
+	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
+	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
+	// non-intent copies of the comment go on their chain behind the intent and decide
+	// skip/dedupeKey in sendChains. intentTargets are the targets of those intents - the
+	// mentions this event carries - which that decision reads the attempts of, and no other
+	// mention of the comment (decidePostIntentCopy). commentID is the id of the event's comment,
+	// for a comment event that names a mention.
+	hasIntents    bool
+	intentTargets []string
+	commentID     string
+}
+
+// markPostIntentCopy marks dest, a copy of an event that has delivery intents, as one D4 decides
+// behind that event's mention intents on its session's chain (decidePostIntentCopy), and leaves
+// every other copy as it is.
+func (d *destinations) markPostIntentCopy(dest *destination) {
+	if d.hasIntents && d.commentID != "" {
+		dest.postIntentComment = d.commentID
+		dest.postIntentTargets = d.intentTargets
+	}
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1280,20 +1385,41 @@ func (d *destinations) addDirectSession(sessionID, label, id string, waitForLive
 		d.directRefusals[contracts.LegacyAgentSubject(sessionID)] = struct{}{}
 		return
 	}
-	subject := contracts.LegacyAgentSubject(sessionID)
-	hold := d.leftTo(d.mentions.holds(), sessionID, subject, waitForLiveUnnamedMention)
+	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id}
+	if d.hasIntents && d.commentID != "" {
+		// A copy behind a mention intent decides its skip and dedupe key on the chain.
+		d.markPostIntentCopy(&dest)
+		d.addDestination(dest)
+		return
+	}
+	hold := d.leftTo(d.mentions.holds(), sessionID, dest.subject, waitForLiveUnnamedMention)
 	if hold == copyLeftToTheMention {
 		return
 	}
-	d.addDestination(destination{
-		subject:   subject,
-		label:     label,
-		id:        id,
-		dedupeKey: d.mentions.fallbackKeys[sessionID],
-		waiting:   hold == copyWaitsForAnUnnamedMention,
-	})
+	dest.dedupeKey = d.mentions.fallbackKeys[sessionID]
+	dest.waiting = hold == copyWaitsForAnUnnamedMention
+	d.addDestination(dest)
 }
 
+// mentionDecidesCopy reports whether a mention of this event's comment decides the copy bound for
+// sessionID, which the two rules that would otherwise leave a session out ask before they drop it
+// (addAuthorRoutes.considerCredit, threadLeave.keeps): the credits of a document on an issue a
+// session claims, and a session that left the thread.
+//
+// For an event that has delivery intents the build reads no mention attempts at all
+// (eventDestinations), so mentionDeliveries answers mentionFailed for every session and would
+// drop one this event's own mention is on its way to; what decides the copy there is the event's
+// intents, and a copy kept by them is decided behind the intent on the session's chain
+// (decidePostIntentCopy): skipped where that mention reached the session, sent under the failed
+// mention's key where it did not (D4). Only a session: target is read, and a role: target is
+// not, for the reason mentionDeliveries.decidesCopyFor reads named and not state: one role
+// mention no session is pinned to yet would otherwise keep every credit of the document.
+func (d *destinations) mentionDecidesCopy(sessionID string) bool {
+	if d.hasIntents {
+		return slices.Contains(d.intentTargets, "session:"+sessionID)
+	}
+	return d.mentions.decidesCopyFor(sessionID)
+}
 func (d *destinations) addSessions(sessionIDs []string, label string) {
 	for _, sessionID := range sessionIDs {
 		d.addSession(sessionID, label, sessionID)
@@ -1369,10 +1495,25 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	var err error
-	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
+	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
+		payloadString(event.Payload, "target") != ""
+	var eventIntents []eventIntent
+	if targeted || ((event.Type == "comment.created" || event.Type == "comment.edited") && payloadHasMentions(event.Payload)) {
+		eventIntents = look.intentsOfEvent(event.ID)
+	}
+	d.hasIntents = len(eventIntents) > 0
+	for _, ei := range eventIntents {
+		if !slices.Contains(d.intentTargets, ei.intent.Target) {
+			d.intentTargets = append(d.intentTargets, ei.intent.Target)
+		}
+	}
+	if (event.Type == "comment.created" || (event.Type == "comment.edited" && d.hasIntents)) && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
-		if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
-			return d, err
+		d.commentID = commentID
+		if !d.hasIntents {
+			if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
+				return d, err
+			}
 		}
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
@@ -1382,10 +1523,23 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		}
 	}
 	routing := item.routing
-	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
-		payloadString(event.Payload, "target") != ""
+	// Add one destination per pending attempt-1 delivery intent of this event that is not
+	// waiting under D2's newest rule, BEFORE any other copy of the event so that on any shared
+	// session chain the intent goes first and other copies follow behind it (D4).
+	for _, ei := range eventIntents {
+		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.waitingOnNewer {
+			continue
+		}
+		intentCopy := ei.intent
+		d.addDestination(destination{
+			subject: intentSubject(intentCopy.ID),
+			label:   "relay delivery intent",
+			id:      intentCopy.ID,
+			intent:  &intentCopy,
+		})
+	}
 	if event.Notify && !targeted {
-		if !suppressesCurrentRoute(event.Payload, routing.route, d) {
+		if d.hasIntents || !suppressesCurrentRoute(event.Payload, routing.route, d) {
 			if err := addRoute(d, routing.route); err != nil {
 				return d, err
 			}
@@ -1438,9 +1592,13 @@ func addRoute(d *destinations, route *string) error {
 }
 
 func (d *destinations) addRole(role, label, id string) {
-	d.addDestination(destination{subject: contracts.RoleTopicPrefix + role, label: label, id: id,
+	dest := destination{
+		subject: contracts.RoleTopicPrefix + role, label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
-		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive()})
+		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive(),
+	}
+	d.markPostIntentCopy(&dest)
+	d.addDestination(dest)
 }
 
 // addClaimantRoute delivers a person's answer, comment or untargeted message on an issue - and
@@ -1666,7 +1824,10 @@ func eventThread(event model.Event) string {
 type threadLeave struct {
 	left           map[string]bool
 	failedMentions map[string]string
-	mentions       mentionDeliveries
+	// dests is the destination build the leave was read for, whose mention rule says whether a
+	// mention of the comment decides a session's copy (destinations.mentionDecidesCopy). It is
+	// nil only on the zero value, an event of no thread, which leaves nobody out.
+	dests *destinations
 }
 
 func (leave threadLeave) keeps(sessionID string) bool {
@@ -1674,7 +1835,7 @@ func (leave threadLeave) keeps(sessionID string) bool {
 		return true
 	}
 	_, failed := leave.failedMentions[sessionID]
-	return failed || leave.mentions.decidesCopyFor(sessionID)
+	return failed || leave.dests.mentionDecidesCopy(sessionID)
 }
 
 // readThreadLeave reads who left the thread of event (eventThread) through the batch's read of
@@ -1696,7 +1857,7 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, failed fun
 	if err != nil {
 		return threadLeave{}, err
 	}
-	leave := threadLeave{left: make(map[string]bool, len(sessions)), failedMentions: failedMentions, mentions: d.mentions}
+	leave := threadLeave{left: make(map[string]bool, len(sessions)), failedMentions: failedMentions, dests: d}
 	for _, sessionID := range sessions {
 		leave.left[sessionID] = true
 	}
@@ -1816,7 +1977,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	// (destinations.addSession, destinations.leftTo).
 	mentionDecides := func(sessionID string) bool {
 		_, failed := failedMentions[sessionID]
-		return failed || d.mentions.decidesCopyFor(sessionID)
+		return failed || d.mentionDecidesCopy(sessionID)
 	}
 	// considerCredit adds a session a document credits, unless the claim leaves it out and no
 	// mention of the comment decides its copy.

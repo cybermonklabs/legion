@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// seedCatchUpAsk writes project, its issue <project>-1 and an open ask on that issue as the release
-// before writes them (seedUnmarkedAsk), then runs the boot step's backfill
-// (graphcensus.BackfillAsks), which writes the ask's node and marks its row, as it marks every row
-// that release wrote. It answers the ask's id and its issue.
 func seedCatchUpAsk(t *testing.T, database *store.Store, project string) (string, string) {
 	t.Helper()
 	ask, issue := seedUnmarkedAsk(t, database, project)
@@ -38,19 +34,11 @@ func seedCatchUpAsk(t *testing.T, database *store.Store, project string) (string
 	return ask, issue
 }
 
-// asThePreviousBuild runs write as a write of the release before on issue's ask: under the
-// issue's owner lock, with the event write answers appended through the broker, which takes the
-// issue's row in that append, and nothing stated on the store, which that release's writers do not
-// know. It answers the event's id.
 func asThePreviousBuild(t *testing.T, database *store.Store, issue string, write func(ctx context.Context, tx pgx.Tx) (model.Event, error)) int64 {
 	t.Helper()
 	return commitAsThePreviousBuild(t, beginAsThePreviousBuild(t, database, issue), issue, write)
 }
 
-// beginAsThePreviousBuild opens a write of the release before on issue and takes the issue's
-// owner lock, as that release's writers of an ask take it first (store.LockOwner: the release
-// before serialises an owner's writers on that lock and takes the issue's row only in its event's
-// append); commitAsThePreviousBuild writes in it and commits.
 func beginAsThePreviousBuild(t *testing.T, database *store.Store, issue string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -65,8 +53,6 @@ func beginAsThePreviousBuild(t *testing.T, database *store.Store, issue string) 
 	return tx
 }
 
-// commitAsThePreviousBuild runs write in tx, a write beginAsThePreviousBuild opened on issue,
-// appends the event write answers through the broker and commits, and answers the event's id.
 func commitAsThePreviousBuild(t *testing.T, tx pgx.Tx, issue string, write func(ctx context.Context, tx pgx.Tx) (model.Event, error)) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -85,15 +71,11 @@ func commitAsThePreviousBuild(t *testing.T, tx pgx.Tx, issue string, write func(
 	return appended.ID
 }
 
-// answerAsThePreviousBuild answers ask on issue as the answer route of the release before does:
-// the asks row and its ask.answered, and nothing on the node.
 func answerAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask, selected string) int64 {
 	t.Helper()
 	return asThePreviousBuild(t, database, issue, previousBuildAnswer(ask, selected))
 }
 
-// previousBuildAnswer is the write of the release before's answer route that answers ask with
-// selected, a first answer or a change to the one it holds.
 func previousBuildAnswer(ask, selected string) func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
 	return func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
 		answer, err := json.Marshal(model.AskAnswer{User: catchUpAlice.ID, Selected: []string{selected}, At: time.Now().UTC()})
@@ -113,8 +95,6 @@ func previousBuildAnswer(ask, selected string) func(ctx context.Context, tx pgx.
 	}
 }
 
-// followAsThePreviousBuild puts catchUpSession on ask as the follow route of the release before
-// does: the follower row and its ask.follower_added, and nothing on the node.
 func followAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask string) int64 {
 	t.Helper()
 	return asThePreviousBuild(t, database, issue, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
@@ -127,9 +107,6 @@ func followAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask st
 	})
 }
 
-// retractAsThisBuild retracts ask on issue as this build's settlement retracts an ask whose block
-// left its document: through the one writer of an ask's answer state (asks.Settle), resolved with
-// no answer, its facts stated under the ask.resolved that records it. It answers that event's id.
 func retractAsThisBuild(t *testing.T, database *store.Store, issue, ask string) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -168,8 +145,6 @@ func retractAsThisBuild(t *testing.T, database *store.Store, issue, ask string) 
 	return appended.ID
 }
 
-// newestAnswerState is the newest answer_state value ask's node holds and the event it is stated
-// under, empty and 0 where it holds none.
 func newestAnswerState(t *testing.T, database *store.Store, ask string) (string, int64) {
 	t.Helper()
 	var state string
@@ -188,8 +163,6 @@ func newestAnswerState(t *testing.T, database *store.Store, ask string) (string,
 	return state, event
 }
 
-// backendOf is the backend process id of a one-connection store's connection (storetest.
-// SingleConnection), which every statement of a run on it goes through.
 func backendOf(t *testing.T, runner *store.Store) uint32 {
 	t.Helper()
 	var pid uint32
@@ -199,8 +172,6 @@ func backendOf(t *testing.T, runner *store.Store) uint32 {
 	return pid
 }
 
-// startCatchUp runs one pass of step's catch-up off the test's goroutine and answers the channel
-// its answer arrives on: its error, or one naming the ask that failed.
 func startCatchUp(step *DecisionStep) <-chan error {
 	done := make(chan error, 1)
 	go func() {
@@ -304,9 +275,6 @@ func TestTheCatchUpStatesAWriteCommittedBetweenItsReadAndItsLock(t *testing.T) {
 	}
 }
 
-// failFirstAskWrite is a trigger of the test's own that fails the first write of an asks row once
-// it is installed and lets every later one through: a sequence moves whatever the transaction that
-// draws from it does, so the failure does not come back when that transaction rolls back.
 const failFirstAskWrite = `
 	create sequence fail_first_ask_write;
 	create function fail_first_ask_write() returns trigger language plpgsql as $$

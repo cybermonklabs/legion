@@ -114,7 +114,7 @@ func (s *microVMStage) admin() error {
 		if err != nil {
 			return nil, err
 		}
-		return running("stage-"+role, process), nil
+		return running(s.t, "stage-"+role, process), nil
 	}
 
 	roleA, err := start("a", virtual, microVMAgentPlan{Control: control}, true, paths)
