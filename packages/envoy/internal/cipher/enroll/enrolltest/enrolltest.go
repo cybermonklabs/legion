@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// NewService is an enroll.Service on a fresh store (storetest.Open, which skips t when
-// BROKER_TEST_DATABASE_URL is unset), wired as cmd/cipherd wires it: the real session-name binder
-// (oauthstore.New), the requests package's PendingEnder, and the subjects, policy and pod verifier
-// given.
 func NewService(t testing.TB, subjects identity.Subjects, policy *exchange.Set, pods identity.PodVerifier) *enroll.Service {
 	t.Helper()
 	st := storetest.Open(t)
@@ -32,8 +28,6 @@ func NewService(t testing.TB, subjects identity.Subjects, policy *exchange.Set, 
 	return svc
 }
 
-// TokenLogin issues login through svc.IssueTokenLogin under a fresh key (it sets Thumbprint and
-// JWK) and answers the credential as Create sees it (svc.CredentialForKey).
 func TokenLogin(t testing.TB, svc *enroll.Service, login enroll.TokenLogin) enroll.Credential {
 	t.Helper()
 	ctx := context.Background()
@@ -67,8 +61,6 @@ func TokenLogin(t testing.TB, svc *enroll.Service, login enroll.TokenLogin) enro
 	return cred
 }
 
-// InsertLiveGrant writes a granted request and its live grant under enrollment directly (grant
-// issuance is requests.Machine's), and answers the grant's id.
 func InsertLiveGrant(t testing.TB, svc *enroll.Service, enrollment uuid.UUID) uuid.UUID {
 	t.Helper()
 	ctx := context.Background()
@@ -84,7 +76,6 @@ func InsertLiveGrant(t testing.TB, svc *enroll.Service, enrollment uuid.UUID) uu
 	return grantID
 }
 
-// GrantHolder is the enrollment a grant hangs off now.
 func GrantHolder(t testing.TB, svc *enroll.Service, grant uuid.UUID) uuid.UUID {
 	t.Helper()
 	var holder uuid.UUID
@@ -94,20 +85,16 @@ func GrantHolder(t testing.TB, svc *enroll.Service, grant uuid.UUID) uuid.UUID {
 	return holder
 }
 
-// CarryPrincipal is the principal an enrollment's grants follow, "" for null.
 func CarryPrincipal(t testing.TB, svc *enroll.Service, enrollment uuid.UUID) string {
 	t.Helper()
 	return column(t, svc, "carry_principal", enrollment)
 }
 
-// Owner is the owner an enrollment records, "" for null.
 func Owner(t testing.TB, svc *enroll.Service, enrollment uuid.UUID) string {
 	t.Helper()
 	return column(t, svc, "owner", enrollment)
 }
 
-// SetCarryPrincipal writes an enrollment's carry_principal, so a test can put back a value today's
-// broker stored.
 func SetCarryPrincipal(t testing.TB, svc *enroll.Service, enrollment uuid.UUID, value string) {
 	t.Helper()
 	if _, err := svc.Store.Pool.Exec(context.Background(), `update enrollments set carry_principal=$2 where id=$1`, enrollment, value); err != nil {
@@ -115,8 +102,6 @@ func SetCarryPrincipal(t testing.TB, svc *enroll.Service, enrollment uuid.UUID, 
 	}
 }
 
-// column reads one nullable text column of an enrollment, "" for null. The column name is this
-// package's own literal, never a caller's.
 func column(t testing.TB, svc *enroll.Service, name string, enrollment uuid.UUID) string {
 	t.Helper()
 	var value *string

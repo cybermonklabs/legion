@@ -387,8 +387,8 @@ var (
 	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
 	// ReferenceNodeMissing is a reference read of a node nothing holds.
 	ReferenceNodeMissing = Condition{"reference node missing"}
-	// ReferencedBlockIndexOwed is a reference read of a block of a document whose block index is
-	// owed, one no node of a decision or a reading the store holds answers for.
+	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, or a pinned
+	// result request whose check cannot yet be stamped with its current words.
 	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
 	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
 	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}
@@ -606,6 +606,7 @@ var (
 	ResolutionInvalid       = Condition{"resolution invalid"}
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
+	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
@@ -908,9 +909,27 @@ var (
 	CallerProvesNoService = Condition{"caller proves no service"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
 	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
-	// decides it from the caller it resolves, by the api package's readsProjectRepositories, before
-	// it reads anything.
+	// checks the resolved caller with listsServiceAccount before reading anything.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
+	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
+	// that is not a listed session watch.
+	CallerConsumesNoSessionMoves = Condition{"caller consumes no session moves"}
+	// SessionMoveUnheld is a consume with neither a live reservation nor an assignment for the Sandbox.
+	SessionMoveUnheld = Condition{"no live session move or assignment names the Sandbox"}
+	// SessionMoveSandboxHeld is an assignment for a Sandbox already reserved or assigned elsewhere.
+	SessionMoveSandboxHeld = Condition{"the Sandbox is already reserved or assigned"}
+	// SessionMoveOwnerConflict is a move that does not match a recorded owner.
+	SessionMoveOwnerConflict = Condition{"the move does not match the session's recorded owner"}
+	// SessionMoveSessionMismatch is a consume that expects a different session than the reservation names.
+	SessionMoveSessionMismatch = Condition{"the expected session id does not match the reservation"}
+	// SessionMoveRegistrationNonPerson is an authenticated registration whose principal is a service.
+	SessionMoveRegistrationNonPerson = Condition{"the authenticated registration names a service principal"}
+	// SessionMoveRegistrationUnsupported is an authenticated registration that is neither person nor service.
+	SessionMoveRegistrationUnsupported = Condition{"the authenticated registration uses an unsupported principal type"}
+	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
+	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
+	// SessionMoveStale is a report or retry superseded by a more recent assignment.
+	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

@@ -403,6 +403,7 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 			afterExit()
 		}
 		close(exited)
+		process.Output.Notify()
 	}()
 	if err := <-started; err != nil {
 		t.Fatalf("start %s: %v", name, err)
@@ -469,17 +470,16 @@ func (p *Process) Terminate(t testing.TB) time.Time {
 	return signalled
 }
 
-// WaitExit waits through the shared wait for the process to exit, and fails the test with its
-// output when it never does; after names what it was waiting on. Each ask reads only Exited: the
-// reading is the output buffer itself, which only the failure copies.
+// WaitExit waits for the process's exit signal through the shared wait. It reports the process
+// output if that signal does not arrive before the shared wait's deadline.
 func (p *Process) WaitExit(t testing.TB, after string) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s to exit after %s", p.name, after), func() (*LockedBuffer, bool) {
+	testwait.UntilChanged(t, fmt.Sprintf("%s to exit after %s", p.name, after), func() (*LockedBuffer, bool, <-chan struct{}) {
 		select {
 		case <-p.Exited:
-			return p.Output, true
+			return p.Output, true, nil
 		default:
-			return p.Output, false
+			return p.Output, false, p.Exited
 		}
 	})
 }
@@ -492,21 +492,21 @@ func (p *Process) WaitForOutput(t testing.TB, lines ...string) {
 	t.Helper()
 	for _, line := range lines {
 		exited := false
-		read := testwait.Until(t, fmt.Sprintf("%s to log %q", p.name, line), func() (string, bool) {
-			output := p.Output.String()
+		read := testwait.UntilChanged(t, fmt.Sprintf("%s to log %q", p.name, line), func() (string, bool, <-chan struct{}) {
+			output, changed := p.Output.Snapshot()
 			if strings.Contains(output, line) {
-				return "", true
+				return "", true, nil
 			}
 			select {
 			case <-p.Exited:
 				if output = p.Output.String(); strings.Contains(output, line) {
-					return "", true
+					return "", true, nil
 				}
 				exited = true
-				return output, true
+				return output, true, nil
 			default:
 			}
-			return output, false
+			return output, false, changed
 		})
 		if exited {
 			t.Fatalf("%s exited before it logged %q:\n%s", p.name, line, read)

@@ -28,7 +28,6 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/models/internal/runner",
     visibility = ["//tools/models:__subpackages__"],
     deps = [
-        "//tools/models/internal/buildjob",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
         "//tools/models/internal/modeltools",
@@ -106,9 +105,6 @@ go_test_part(
     ],
     data = [
         ":nested_models_go_srcs",
-        "//:.github/ci-tools.yaml",
-        "//.github/actions/install-model-tools:all_files",
-        "//.github/scripts:ci-tools.sh",
         "//packages/envoy/cmd/dispatch:merge_state.go",
         "//packages/envoy/cmd/dispatch:startup_github_loops.go",
         "//packages/envoy/cmd/listener:merge_state.go",

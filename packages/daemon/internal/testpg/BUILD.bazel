@@ -2,8 +2,6 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testpg",
-    # Its TakeExclusive and Held mark a test's own transaction as the runner's (treelock.Held.MarkRunner),
-    # so only tests may depend on it; the writer walk refuses a production import of it too.
     testonly = True,
     srcs = [
         "barrier.go",

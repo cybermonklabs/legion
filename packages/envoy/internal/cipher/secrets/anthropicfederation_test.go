@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The federation fixtures: one bound Google account and the Anthropic identifiers of one rule,
-// none of them a real organization's.
 const (
 	federationAccount = "anthropic-admin@example-project.iam.gserviceaccount.com"
 	federationOrg     = "00000000-0000-4000-8000-000000000000"
@@ -32,8 +30,6 @@ const (
 	federationToken   = "sk-ant-oat01-" + "example-federated-token"
 )
 
-// federationValue is an anthropic-federation secret's stored value, naming workspace when it is
-// not empty.
 func federationValue(account, workspace string) string {
 	fields := map[string]string{
 		"organization_id": federationOrg, "federation_rule_id": federationRule,
@@ -46,9 +42,6 @@ func federationValue(account, workspace string) string {
 	return string(value)
 }
 
-// anthropicStand is a stand-in of Anthropic's POST /v1/oauth/token: it answers each exchange with
-// status (200 when zero) and answer, runs during each exchange when set, and keeps every request
-// body it got.
 type anthropicStand struct {
 	server *httptest.Server
 	mu     sync.Mutex
@@ -88,7 +81,6 @@ func newAnthropicStand(t *testing.T) *anthropicStand {
 	return s
 }
 
-// set changes what the stand answers.
 func (s *anthropicStand) set(change func(*anthropicStand)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -101,10 +93,6 @@ func (s *anthropicStand) requests() []map[string]any {
 	return append([]map[string]any(nil), s.bodies...)
 }
 
-// federationRig is a minter bound to federationAccount for FED_ADMIN, against stand-ins of the
-// metadata server (the pod's own access token), IAM's generateIdToken (read through the reader
-// cmd/cipherd builds, ciphertoken.GoogleAccounts, with no cache) and Anthropic's exchange, on a
-// clock the test moves, counting its attempts on registry.
 type federationRig struct {
 	minter    *secrets.AnthropicFederation
 	iam       *ciphertokentest.IAMStand
@@ -147,9 +135,6 @@ func (r *federationRig) mint(t *testing.T, value string) (secrets.Minted, error)
 	return r.minter.Mint(t.Context(), secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", HumanTier: true, Value: value})
 }
 
-// TestTheFederationGrantMintsTheBoundAccountsIdentityToken: the grant asks generateIdToken for the
-// bound account alone, for the audience https://api.anthropic.com with includeEmail, as the pod's
-// own credential, and hands that identity token to the exchange as its assertion.
 func TestTheFederationGrantMintsTheBoundAccountsIdentityToken(t *testing.T) {
 	r := newFederationRig(t)
 	if _, err := r.mint(t, federationValue(federationAccount, "")); err != nil {
@@ -173,9 +158,6 @@ func TestTheFederationGrantMintsTheBoundAccountsIdentityToken(t *testing.T) {
 	}
 }
 
-// TestTheFederationExchangeSendsTheRequiredFields: the exchange is the JSON jwt-bearer grant with
-// the value's rule, organization and target service account, and its workspace only when the
-// value names one.
 func TestTheFederationExchangeSendsTheRequiredFields(t *testing.T) {
 	r := newFederationRig(t)
 	for _, workspace := range []string{"", federationSpace} {
@@ -213,8 +195,6 @@ func TestTheFederationExchangeSendsTheRequiredFields(t *testing.T) {
 	}
 }
 
-// TestTheFederationGrantRefusesAnotherTokenShape: an answer whose access_token is no
-// sk-ant-oat01- token, or that holds none, releases nothing, and the error quotes no token.
 func TestTheFederationGrantRefusesAnotherTokenShape(t *testing.T) {
 	const apiKeyShape = "sk-ant-api03-" + "a-key-not-a-federated-token"
 	r := newFederationRig(t)
@@ -236,12 +216,6 @@ func TestTheFederationGrantRefusesAnotherTokenShape(t *testing.T) {
 	}
 }
 
-// TestTheFederationGrantExpiresAtTheTokensEnd: the minted value expires when the token Anthropic
-// answered does, read from the moment the exchange was asked, not answered, so a slow answer
-// never lengthens it; that end is what the airlock's proxy mints again five minutes before. A
-// lifetime over the grant's hour (a rule's token_lifetime_seconds goes up to 86400) would outlive
-// the grant, so it is refused as the rule's fault, naming the setting; a short one is taken; an
-// answer with no lifetime is refused, since nothing would tell the proxy when to mint again.
 func TestTheFederationGrantExpiresAtTheTokensEnd(t *testing.T) {
 	r := newFederationRig(t)
 	asked := r.clock()
@@ -281,10 +255,6 @@ func TestTheFederationGrantExpiresAtTheTokensEnd(t *testing.T) {
 	}
 }
 
-// TestTheFederationExchangeIsSentOnce: an exchange Anthropic fails with a 503, which every other
-// minter tries again, is sent once, refused ErrMintUpstream and counted as one attempt under the
-// type; and each mint presents an identity token it read for that mint, never one an earlier mint
-// presented, so IAM is asked once per mint.
 func TestTheFederationExchangeIsSentOnce(t *testing.T) {
 	r := newFederationRig(t)
 	r.anthropic.set(func(s *anthropicStand) {
@@ -313,8 +283,6 @@ func TestTheFederationExchangeIsSentOnce(t *testing.T) {
 	}
 }
 
-// TestTheFederationExchangeFollowsNoRedirect: an exchange answered with a 307 or a 308 releases
-// nothing, and the body carrying the identity token never reaches the address the redirect names.
 func TestTheFederationExchangeFollowsNoRedirect(t *testing.T) {
 	var elsewhere atomic.Int64
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -339,10 +307,6 @@ func TestTheFederationExchangeFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// TestTwoConcurrentFederationMintsPresentTwoIdentityTokens: two mints of one secret made at once,
-// through the identity-token reader cmd/cipherd builds, each mint an identity token of their own
-// while IAM holds the first, and present different ones, so no two exchanges carry one token. A
-// reader that joined concurrent reads into one mint would hand both exchanges one token.
 func TestTwoConcurrentFederationMintsPresentTwoIdentityTokens(t *testing.T) {
 	ciphertokentest.NewMetadataStand(t)
 	var minted atomic.Int64
@@ -380,10 +344,6 @@ func TestTwoConcurrentFederationMintsPresentTwoIdentityTokens(t *testing.T) {
 	}
 }
 
-// TestAFederationSecretBoundToNoAccountReleasesNothing: a secret the deployment binds to no
-// account, and one whose stored value names another account than the bound one, are refused
-// ErrMintNotBound before any call is made; so is a value the decoder refuses, ErrMintStoredValue;
-// and a minter given no identity-token reader refuses ErrMintUpstream and exchanges nothing.
 func TestAFederationSecretBoundToNoAccountReleasesNothing(t *testing.T) {
 	r := newFederationRig(t)
 	if _, err := r.minter.Mint(t.Context(), secrets.MintRequest{Name: "UNBOUND", Source: "UNBOUND", Value: federationValue(federationAccount, "")}); !errors.Is(err, secrets.ErrMintNotBound) {
@@ -417,12 +377,6 @@ func TestAFederationSecretBoundToNoAccountReleasesNothing(t *testing.T) {
 	}
 }
 
-// TestAnAnthropicFederationProfileMintsUnderItsSourcesBinding: the deployment binds each
-// anthropic-federation secret by its stored name (BROKER_SERVICE_ACCOUNT_SECRETS), which
-// MintRequest.Source carries, as it binds a google-service-account secret: a profile of a bound
-// secret mints under that binding whatever the profile is called, and a profile of an unbound
-// secret is refused ErrMintNotBound even where its own name is one the deployment binds, naming
-// the profile and the source it is of, before IAM or Anthropic is asked.
 func TestAnAnthropicFederationProfileMintsUnderItsSourcesBinding(t *testing.T) {
 	r := newFederationRig(t)
 	for _, req := range []secrets.MintRequest{

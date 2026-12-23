@@ -122,6 +122,7 @@ var Unmodelled = map[string]map[string]string{
 		"DelegationRead":          "that a delegated token may call this computation, which stores nothing, at each version that mounts the row",
 		"ProjectOf":               "the path object whose project its write belongs to",
 		"SessionPath":             "the path value that names the session its write belongs to",
+		"NoSession":               "that the decoder refuses the implicit session query key and OpenAPI omits it; querykeys exempts the key independently of the route's query type",
 		"IDs":                     "what the {id} of its pattern names",
 		"Read":                    "the read class of a GET route",
 		"CallerIntrospection":     "that every credential class reaches it",

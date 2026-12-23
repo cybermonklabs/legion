@@ -123,6 +123,7 @@ type requestBody struct {
 	Optional    bool
 	Opaque      string
 	TextChecked bool
+	Sensitive   bool
 }
 
 type routeBodyLimit struct {
@@ -236,9 +237,9 @@ type routeRow struct {
 	// (fenceDaemonWrites), and whose body's epoch is checked just outside the keyed layer
 	// (refuseFenceInput); false for every other route, each write of which the first check
 	// compares.
-	RaisesFence  bool
-	NoRequestKey bool
-	// one project, so the project check (withinProjectScope) answers before the handler: a key of
+	RaisesFence          bool
+	NoRequestKey         bool
+	NoSession            bool
 	ProjectScopedCallers bool
 	Replay               keyedReplay
 	Reread               keyedReread

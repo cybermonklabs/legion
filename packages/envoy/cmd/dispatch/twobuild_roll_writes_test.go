@@ -1,8 +1,5 @@
 //go:build twobuild
 
-// The write path of a roll: this tree and the previous build write one database at once, as a
-// rolling release runs them (twobuild_harness_test.go holds the harness both builds start with).
-
 package main
 
 import (
@@ -20,46 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The application name each build's processes connect under. pgx takes PGAPPNAME where the URL
-// names none, so the row can tell those processes' backends from its own and wait for every one of
-// them to end before it reads the database's deadlock count, which a backend flushes as it ends.
 const (
 	rollPreviousApplication = "twobuild roll previous"
 	rollCurrentApplication  = "twobuild roll current"
 )
 
-// rollWorkerPath is the test hook that answers this tree's task progress worker state.
 const rollWorkerPath = "/api/v1/issues/_test/task-progress-worker"
 
-// rollFixtureMarkdown is the version the fixture hook stores with no count: one done task of three.
 const rollFixtureMarkdown = "- [x] rollfixturedone\n- [ ] rollfixtureopen\n- [ ] rollfixturelater\n"
 
-// Each build's processes create issues and then, beside the other build, append task items to
-// their own issues' specs, rename the other build's issues and comment on them, while this tree's
-// fixture hook stores a version of one more issue with no count, as a writer that records none
-// would. Then:
-//   - every write answers its success status (a transaction Postgres ends with 40P01 answers 500),
-//     and while the builds write beside each other, a write of each is in flight at one moment;
-//   - no commit owed an issue its count but the fixture's version: an audit trigger the row adds to
-//     task_progress_owed keeps each owed row, also one the task progress loop deletes at once, so
-//     a version of either build that owed its issue is named here;
-//   - the fixture's version is counted, and this tree's loop then ends a round with no drift; beside
-//     a build whose task progress runs at its boot alone, only this tree's loop can count it;
-//   - every item the previous build wrote reaches search_items, and the queue holds none of them;
-//   - once the previous build's process has exited, a comment this tree writes alone reaches
-//     search_items too, which only this tree's worker can do, on the pass the comment's commit wakes;
-//   - Postgres detected no deadlock in the database (pg_stat_database), read once every backend of
-//     both processes has ended, and neither process logged one.
-//
-// The same pairing runs this tree on both sides, and every claim holds there too.
-//
-// Control: atOnce running each build's jobs to their end before it releases the other build's; the
-// row fails, naming when each build's writes ran (requireOverlap).
-//
-// Control: configureWakes leaving the search items worker's wake nil (`var searchItemsEventsWake
-// <-chan struct{}` in startup_wakes.go): this tree's worker drains its queue at its boot pass alone,
-// and the row fails testwait's margin before the test binary's deadline, waiting for the comment
-// this tree wrote once the previous build's process had exited, which the queue still holds.
 func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -198,11 +164,6 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 
 	rollRequireProcessBackends(t, database)
 	stop(t, previous)
-	// The previous build's worker drains the queue the two builds share whatever wakes this tree's
-	// (each second, in a release that polls it), so every item above reaches search_items with this
-	// tree's worker never woken. With that process exited, only this tree's worker can take a
-	// write's row off the queue, on the pass the comment's commit earns through the wake
-	// configureWakes registers on api.EventsChannel: its boot pass ran long before the write.
 	writer := writers[perBuild]
 	word := writer.comment(rounds + 1)
 	answer := current.call(t, http.MethodPost, "/api/v1/issues/"+writer.key+"/comments", jsonBody(t, map[string]string{"body": "A comment " + word}), http.StatusCreated)
@@ -232,7 +193,6 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	}
 }
 
-// rollWriter is one writer of one build: the issue it created and the words it writes.
 type rollWriter struct {
 	build         string
 	process       *dispatchProcess
@@ -249,28 +209,20 @@ type rollRequest struct {
 	status             int
 }
 
-// rollJob is the requests one goroutine sends to one process, in turn.
 type rollJob struct {
 	build    string
 	process  *dispatchProcess
 	requests []rollRequest
 }
 
-// rollWrites runs jobs at once and keeps every write that failed, and when each write of the last
-// batch it ran was in flight, by build.
 type rollWrites struct {
 	mu       sync.Mutex
 	failures []string
 	spans    map[string][]rollSpan
 }
 
-// rollSpan is when one write was in flight: from before its request was sent until its answer was
-// read.
 type rollSpan struct{ began, ended time.Time }
 
-// atOnce releases one goroutine for each job together and answers the body of each request, by job
-// and request, nil for a request that failed. It keeps when each request was in flight in place of
-// the last batch's.
 func (w *rollWrites) atOnce(jobs []rollJob) [][][]byte {
 	w.spans = map[string][]rollSpan{}
 	answers := make([][][]byte, len(jobs))
@@ -316,10 +268,6 @@ func (w *rollWrites) requireLanded(t *testing.T, writes string) {
 	}
 }
 
-// requireOverlap fails unless a write of the previous build and one of the current build were in
-// flight at one moment of the last batch. Each build's stretch, from its first write to its last,
-// overlaps the other's also where the builds' writes take turns one at a time, so it compares the
-// writes themselves.
 func (w *rollWrites) requireOverlap(t *testing.T) {
 	t.Helper()
 	previous, current := w.spans["previous"], w.spans["current"]
@@ -336,7 +284,6 @@ func (w *rollWrites) requireOverlap(t *testing.T) {
 		len(previous), rollStretch(previous), len(current), rollStretch(current))
 }
 
-// rollStretch is when the first of spans began and the last of them ended.
 func rollStretch(spans []rollSpan) string {
 	if len(spans) == 0 {
 		return "at no time"
@@ -353,14 +300,11 @@ func rollStretch(spans []rollSpan) string {
 	return first.Format(time.RFC3339Nano) + " to " + last.Format(time.RFC3339Nano)
 }
 
-// rollSearchItem is an item of search_items and words its text must hold.
 type rollSearchItem struct {
 	kind, id string
 	tokens   []string
 }
 
-// rollMissingSearchItems names each of items whose row of search_items lacks a word its text must
-// hold, and each that search_items_queue still holds.
 func rollMissingSearchItems(t *testing.T, database *store.Store, items []rollSearchItem) []string {
 	t.Helper()
 	var missing []string
@@ -390,7 +334,6 @@ type rollTuple struct {
 	Rule                          string
 }
 
-// rollReadTuple reads the issue's stored count and its stamp, -1 for a null.
 func rollReadTuple(t *testing.T, database *store.Store, key string) rollTuple {
 	t.Helper()
 	var tuple rollTuple
@@ -411,9 +354,6 @@ func rollWorker(t *testing.T, process *dispatchProcess) docs.TaskProgressWorkerS
 	return state
 }
 
-// rollAuditOwedRows keeps every row inserted into task_progress_owed in a table of the row's own,
-// written in the inserting transaction: the task progress loop deletes an owed row as it counts
-// the issue, so the owed table alone cannot show what was owed.
 func rollAuditOwedRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(testwait.Context(t), `
@@ -429,8 +369,6 @@ func rollAuditOwedRows(t *testing.T, database *store.Store) {
 	}
 }
 
-// rollRequireOnlyFixtureOwed fails unless the audit holds exactly one owed row, the fixture's,
-// naming any issue of either build's writers that was owed.
 func rollRequireOnlyFixtureOwed(t *testing.T, database *store.Store, previous, current []*rollWriter, fixture string) {
 	t.Helper()
 	rows, err := database.Pool.Query(testwait.Context(t), `select issue_key, count(*) from twobuild_roll_owed group by issue_key order by issue_key`)
@@ -470,8 +408,6 @@ func rollRequireOnlyFixtureOwed(t *testing.T, database *store.Store, previous, c
 	}
 }
 
-// rollOwnApplications is the application names of the row's own connections to database, read
-// before any process connects: the store's pool's.
 func rollOwnApplications(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	var connected []string
@@ -483,8 +419,6 @@ func rollOwnApplications(t *testing.T, database *store.Store) []string {
 	return append(connected, database.Pool.Config().ConnConfig.RuntimeParams["application_name"])
 }
 
-// rollRequireProcessBackends fails unless each build's processes hold a backend under their
-// application name, so rollAwaitProcessBackendsEnded waits for backends it can see.
 func rollRequireProcessBackends(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, application := range []string{rollPreviousApplication, rollCurrentApplication} {
@@ -497,9 +431,6 @@ func rollRequireProcessBackends(t *testing.T, database *store.Store) {
 	}
 }
 
-// rollAwaitProcessBackendsEnded waits until the database lists no backend but the row's own. A
-// backend flushes its statistics, the deadlocks it detected among them, before it leaves
-// pg_stat_activity.
 func rollAwaitProcessBackendsEnded(t *testing.T, database *store.Store, own []string) {
 	t.Helper()
 	testwait.Until(t, "every backend of the two builds' processes to end", func() ([]string, bool) {
