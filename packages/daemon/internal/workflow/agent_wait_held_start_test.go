@@ -101,7 +101,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	for _, migration := range all {
 		// The current record writer needs block_id and start_fresh to seed the pre-conversion rows.
 		if migration.Version >= legacyWaitConversionStamp && migration.Version != attestationBlockIdentityStamp &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") && !strings.HasSuffix(migration.Name, "_flow_member_restarts.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
