@@ -979,6 +979,33 @@ check "starts nothing" "$(is "$out" "")"
 check "and says GitHub merged it from the pin over the member head" \
   "$(contains "$err" "; its message names pull request #9490, which GitHub merged at it from pin $pin over head $member_head, and run 49311924628 on force-march/gM77, which concluded success and merged that head above $gm77_base, its first commit on main, and this push moved main to it from $member_before: tested\$")"
 
+echo "case: the recorded pin at 7641ac2f matches only its immediate main parent"
+sg6_landing=7641ac2f3740a5e8524ae5b907e92cec66e37278
+sg6_before=89d07fba31c602d5b1dbc8156298c9cbe453af5b
+sg6_member=c21ebf9e447699e14b4d4351d22915b26a3a8243
+sg6_pin=e49b8804bf2de7e3b5ec3f4ea1af9f10203180d6
+sg6_base=39b1f0c98ffe6458e55b9e1874721282cfe5de1f
+sg6_tested_head=938e553c196014c26d2613992de4a553776cdd03
+sg6_tree=d823ac10020e2f1a388d29961af89e2465b98104
+sg6_history=$(printf '%s %s\n' "$sg6_landing" "$sg6_tree" "$sg6_before" "$untested_tree" "$sg6_base" "$member_tree" | as_history)
+sg6_receipt=$(train_run 51182279741 .github/workflows/ci.yaml push \
+  automation/merge-bot/01a29fca-fd17-74ea-831c-cd6952774047/1 'sjawhar-agent[bot]' success |
+  jq -c --arg head "$sg6_tested_head" --arg base "$sg6_base" --arg member "$sg6_member" --arg tree "$sg6_tree" '
+    .headSha=$head | .headTree=$tree |
+    .history=[{sha:$head, parents:[$base,$member]}, {sha:$base, parents:[]}] |
+    .memberEvidence={base:$base, member:$member, contiguous:true, incomplete:false}')
+sg6_push() {
+  run_bypass "$sg6_landing" "$(printf 'fix(e2e): actual sg6 pin (#12326)\n\n%s\n' "$(trailers 51182279741 "$sg6_member" 12326)")" \
+    '[]' '[]' "$sg6_tree" '[]' "$sg6_before" "$sg6_history" \
+    "$(list "$(head_pull 12326 2026-12-22T23:38:47Z "$sg6_landing" "$sg6_pin" '[]' "$1")")" "$sg6_receipt"
+}
+sg6_push "[\"$sg6_member\",\"$sg6_before\"]"
+check "the recorded e49b8804 pin passes" "$(is "$out" "")"
+sg6_push "[\"$sg6_member\",\"$sg6_base\"]"
+check "a pin over another main ancestor dispatches" "$(is "$out" "dispatch $sg6_landing")"
+sg6_push "[\"$sg6_member\"]"
+check "an extra commit on the tested member dispatches" "$(is "$out" "dispatch $sg6_landing")"
+
 echo "case: a pin whose first parent is not the member head starts a run"
 # The same pin with its parents the other way round: main's tip first, the member head second.
 member_refused "$(member_message "$(trailers 49311924628)")" "$gm77_train" \
@@ -1253,6 +1280,18 @@ repo=repos/cybermonklabs/legion
 case "${words[*]}" in
   "run list "*) echo '[]' ;;
   "workflow run "*) printf '%s\n' "${words[*]}" >> "$dir/dispatched" ;;
+  "api graphql "*)
+    if [[ -f "$dir/prior-pulls.json" ]]; then
+      answer "$dir/prior-pulls.json"
+    else
+      jq -Rn '[inputs | split("\t") | select(length == 3) |
+        {("p" + (.[2] | split(" ")[0] | ltrimstr("#"))): {
+          mergedAt: "fixture", mergeCommit: {oid: .[0]}, headRefOid: (.[2] | split(" ")[1])
+        }}] | {data: {repository: add}}' "$dir/generated-landing-records" > "$dir/prior-default.json"
+      answer "$dir/prior-default.json"
+    fi ;;
+  "api $repo/actions/runs/50600000000") answer "$dir/prior-run.json" ;;
+  "api $repo/commits/$(cat "$dir/prior-head" 2>/dev/null || true)/check-runs?check_name=ci-ok&filter=all&per_page=100") answer "$dir/train-ci-ok.json" ;;
   "api $repo/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100") answer "$dir/ci-ok.json" ;;
   "api $repo/actions/workflows/ci.yaml/runs?event=workflow_dispatch&status=success&created=>="*) answer "$dir/workflow-runs.json" ;;
   "api $repo/commits/$HEAD_SHA/pulls?per_page=100")
@@ -1328,9 +1367,12 @@ case "$*" in
   "-C / interpret-trailers --parse --no-divider") exec "$REAL_GIT" -C / interpret-trailers --parse --no-divider ;;
   "log --first-parent -n "*" --format=%H %P $(cat "$dir/train-head")") deep "$(cat "$dir/train-head")" train-parents ;;
   "log --first-parent -n "*" --format=%H %T $(cat "$dir/train-head")") deep "$(cat "$dir/train-head")" train-history ;;
-  "log --first-parent --format=%(trailers:"*" $HEAD_SHA ^"*)
+  "log --first-parent --format=%H%x09%(trailers:"*" $HEAD_SHA ^"*)
     if [[ -f "$dir/landing-trailers" ]]; then
-      cat "$dir/landing-trailers"
+      awk -v base="${args##* ^}" '
+        FNR == NR { if ($1 != base) commits[++n] = $1; next }
+        { print commits[FNR] "\t" $0 }
+      ' "$dir/history" "$dir/landing-trailers"
     else
       awk -v base="${args##* ^}" -v run="$(cat "$dir/train-run-id")" '
         FNR == NR {
@@ -1339,9 +1381,16 @@ case "$*" in
           next
         }
         $1 == base { exit }
-        { count++ }
-        END { for (i = n - count + 1; i <= n; i++) print run "\t#" i " " members[i] }
-      ' "$dir/train-parents" "$dir/history"
+        { commits[++count] = $1 }
+        END { for (i = 1; i <= count; i++) print commits[i] "\t" run "\t#" (n - count + i) " " members[n - count + i] }
+      ' "$dir/train-parents" "$dir/history" | tee "$dir/generated-landing-records"
+    fi ;;
+  "merge-base --is-ancestor "*)
+    [[ ${args#merge-base --is-ancestor } == "$(cat "$dir/prior-head") "* ]] ||
+      [[ ${args##* } == "$(cat "$dir/prior-head")" ]] ;;
+  "log --first-parent --merges --format=%P%x09%s $(cat "$dir/train-head") ^"*)
+    if [[ -f "$dir/train-merge-parents" ]]; then
+      awk -v base="${args##* ^}" '$1 != base { print $0 "\tMerge #" NR " into the group" }' "$dir/train-merge-parents"
     fi ;;
   "log --first-parent --format=%P%x09%s $(cat "$dir/train-head") ^"*)
     if [[ -f "$dir/bot-staged-members" ]]; then cat "$dir/bot-staged-members"; fi ;;
@@ -1830,8 +1879,10 @@ bridge_head=$(w a1a1 220)
 bridge_group=$(w a1a1 219)
 printf '%s\n' "$bridge_head" > "$step_dir/train-head"
 printf '%s\n' "$bridge_head $bridge_base $bridge_group" "$bridge_base $(w 0d0d 1)" > "$step_dir/train-parents"
-printf '%s\n' "$bridge_base $bridge_group" "$(w a1a1 149) $(w b0b0 150)" > "$step_dir/train-merge-parents"
-jq --arg head "$bridge_head" '.head_sha = $head' "$step_dir/train-run.json" > "$step_dir/train-run.next"
+printf '%s\n' "$bridge_base $bridge_group" "$(w a1a1 149) $(w b0b0 150)" \
+  "$(w a1a1 150) $(w b0b0 151)" > "$step_dir/train-merge-parents"
+jq --arg head "$bridge_head" --arg tree "$(w 7ee5 151)" '.head_sha = $head | .head_commit.tree_id = $tree' \
+  "$step_dir/train-run.json" > "$step_dir/train-run.next"
 mv "$step_dir/train-run.next" "$step_dir/train-run.json"
 step_before=$bridge_base
 printf '%s %s\n' "$step_sha" "$(w 7ee5 150)" "$bridge_base" "$(w 7eeb 0)" > "$step_dir/history"
@@ -1852,11 +1903,12 @@ step_message=$(printf 'fix(window): final member (#11151)\n\nTrain-Run: 50600000
 mv "$step_dir/history.next" "$step_dir/history"
 printf '%s\n' "$(w 7ee5 151)" > "$step_dir/tree"
 printf '%s\n' "$(w b0b0 151)" > "$step_dir/pull-head"
-printf '%s %s\n' "$(w a1a1 150)" "$(w b0b0 151)" >> "$step_dir/train-merge-parents"
 printf '50600000001\t#11151 %s\n50600000001\t#11150 %s\n' "$(w b0b0 151)" "$(w b0b0 150)" > "$step_dir/landing-trailers"
 jq --arg merge "$step_sha" --arg head "$(w b0b0 151)" \
   '.[0] |= (.number = 11151 | .merge_commit_sha = $merge | .head.sha = $head)' \
   "$step_dir/window-pulls.json" > "$step_dir/final-pulls.json"
+jq -n --arg sha "$(w 5e5e 150)" --arg member "$(w b0b0 150)" \
+  '{data:{repository:{p11150:{mergedAt:"fixture",mergeCommit:{oid:$sha},headRefOid:$member}}}}' > "$step_dir/prior-pulls.json"
 step_run "$step_dir/final-pulls.json"
 check "the final bridged push passes" "$(is "$status" 0)"
 check "the final recorded member starts no CI" "$(is "$dispatched" "")"
@@ -1866,7 +1918,7 @@ jq '.[0].base.ref = "stack-parent"' "$step_dir/final-pulls.json" > "$step_dir/st
 step_run "$step_dir/stack-layer.json"
 check "the proved stack layer does not dispatch" "$(is "$dispatched" "")"
 
-echo "case: a stale passing claim after an unrelated main push still starts CI"
+echo "case: an interrupted group with another member missing defers main CI"
 cp "$step_dir/history" "$step_dir/contiguous-history"
 unrelated_head=$(w f00d 1)
 step_before=$unrelated_head
@@ -1874,8 +1926,30 @@ printf '%s %s\n' "$step_sha" "$(w 7ee5 151)" "$unrelated_head" "$untested_tree" 
   "$bridge_base" "$(w 7eeb 0)" > "$step_dir/history"
 printf '50600000001\t#11151 %s\n\t\n' "$(w b0b0 151)" > "$step_dir/landing-trailers"
 step_run "$step_dir/final-pulls.json"
-check "the stale direct squash dispatches" "$(is "$dispatched" \
+check "an incomplete verified group does not dispatch" "$(is "$dispatched" "")"
+
+echo "case: a one-member interrupted group still dispatches"
+cp "$step_dir/train-merge-parents" "$step_dir/multi-member-parents"
+printf '%s %s\n' "$(w a1a1 150)" "$(w b0b0 151)" > "$step_dir/train-merge-parents"
+step_run "$step_dir/final-pulls.json"
+check "the single staged member dispatches when it lands" "$(is "$dispatched" \
   "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
+mv "$step_dir/multi-member-parents" "$step_dir/train-merge-parents"
+
+echo "case: a later direct push still requests CI after the train stops early"
+saved_head=$step_sha saved_message=$step_message
+step_before=$step_sha
+step_sha=$(w c0de 911)
+step_message='fix: direct commit after an abandoned train'
+printf '%s\n' "$(w 7ee5 912)" > "$step_dir/tree"
+cp "$step_dir/history" "$step_dir/before-direct"
+{ printf '%s %s\n' "$step_sha" "$(w 7ee5 912)"; cat "$step_dir/before-direct"; } > "$step_dir/history"
+step_run "$step_dir/no-pulls.json"
+check "the direct push dispatches CI" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$saved_head")"
+mv "$step_dir/before-direct" "$step_dir/history"
+step_sha=$saved_head step_message=$saved_message step_before=$unrelated_head
+printf '%s\n' "$(w 7ee5 151)" > "$step_dir/tree"
 
 echo "case: an unrelated push between members of the same group starts CI"
 printf '%s %s\n' "$step_sha" "$(w 7ee5 151)" "$unrelated_head" "$untested_tree" \
@@ -1892,16 +1966,59 @@ step_run "$step_dir/final-pulls.json"
 check "the later member of the interrupted group dispatches" "$(is "$dispatched" \
   "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
 
+echo "case: an unrelated commit cannot impersonate a tested landing with copied trailers"
+printf '50600000001\t#11151 %s\n50600000999\t#11100 %s\n50600000001\t#11150 %s\n' \
+  "$(w b0b0 151)" "$bridge_base" "$(w b0b0 150)" > "$step_dir/landing-trailers"
+step_run "$step_dir/final-pulls.json"
+check "a fabricated run and member on an unrelated commit cannot suppress CI" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
+
 echo "case: a stack layer cannot reuse group CI across an unrelated push"
 step_run "$step_dir/stack-layer.json"
 check "the interrupted stack dispatches" "$(is "$dispatched" \
   "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
 
 echo "case: a pipelined run can reuse earlier landings in its tested ancestry"
+jq -c --arg sha "$unrelated_head" --arg member "$bridge_group" '
+  .data.repository.p11100 = {mergedAt:"fixture",mergeCommit:{oid:$sha},headRefOid:$member}
+' "$step_dir/prior-pulls.json" > "$step_dir/prior-pulls.next"
+mv "$step_dir/prior-pulls.next" "$step_dir/prior-pulls.json"
+printf '%s\n' "$bridge_group" > "$step_dir/prior-head"
+jq --arg head "$bridge_group" --arg tree "$untested_tree" \
+  '.id = 50600000000 | .head_sha = $head | .head_commit.tree_id = $tree' "$step_dir/train-run.json" > "$step_dir/prior-run.json"
 printf '50600000001\t#11151 %s\n50600000000\t#11100 %s\n50600000001\t#11150 %s\n' \
   "$(w b0b0 151)" "$bridge_group" "$(w b0b0 150)" > "$step_dir/landing-trailers"
 step_run "$step_dir/final-pulls.json"
 check "the tested earlier member does not interrupt the train" "$(is "$dispatched" "")"
+
+echo "case: a successor needs CI after the previous group leaves an untested tip"
+cp "$step_dir/history" "$step_dir/pipelined-history"
+printf '%s %s\n' "$step_sha" "$(w 7ee5 151)" "$unrelated_head" "$untested_tree" \
+  "$bridge_base" "$(w 7eeb 0)" > "$step_dir/history"
+printf '50600000001\t#11151 %s\n50600000000\t#11100 %s\n' \
+  "$(w b0b0 151)" "$bridge_group" > "$step_dir/landing-trailers"
+jq --arg tree "$(w 7ee5 999)" '.head_commit.tree_id = $tree' "$step_dir/prior-run.json" > "$step_dir/prior-run.next"
+mv "$step_dir/prior-run.next" "$step_dir/prior-run.json"
+step_run "$step_dir/final-pulls.json"
+check "the new train's first member requests CI across an abandoned prefix" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
+check "the untested predecessor is named" "$(contains "$(cat "$step_dir/summary")" 'the preceding run stopped before')"
+cp "$step_dir/train-parents" "$step_dir/old-stage-base"
+printf '%s\n' "$bridge_head $unrelated_head $bridge_group" "$unrelated_head $bridge_base" > "$step_dir/train-parents"
+printf '50600000001\t#11151 %s\n' "$(w b0b0 151)" > "$step_dir/landing-trailers"
+step_run "$step_dir/final-pulls.json"
+check "a successor staged from the exact main tip needs no extra CI" "$(is "$dispatched" "")"
+mv "$step_dir/old-stage-base" "$step_dir/train-parents"
+jq 'del(.head_commit)' "$step_dir/prior-run.json" > "$step_dir/prior-run.next"
+mv "$step_dir/prior-run.next" "$step_dir/prior-run.json"
+mv "$step_dir/pipelined-history" "$step_dir/history"
+
+echo "case: a real earlier squash cannot borrow a missing run"
+printf '50600000001\t#11151 %s\n50600000999\t#11100 %s\n50600000001\t#11150 %s\n' \
+  "$(w b0b0 151)" "$bridge_group" "$(w b0b0 150)" > "$step_dir/landing-trailers"
+step_run "$step_dir/final-pulls.json"
+check "a missing prior run cannot suppress CI" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
 
 cp "$step_dir/contiguous-history" "$step_dir/history"
 rm "$step_dir/landing-trailers"
@@ -1921,15 +2038,33 @@ check "the failed run's member push passes" "$(is "$status" 0)"
 check "a failed group is not evidence" \
   "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$step_before")"
 
-echo "case: consecutive bot squashes match the recorded single-parent staging prefix"
-jq '.conclusion = "success"' "$step_dir/train-run.json" > "$step_dir/train-run.next"
+echo "case: consecutive one-parent staging squashes match their recorded member prefix"
+jq --arg tree "$(w 7ee5 151)" '.conclusion = "success" | .head_commit.tree_id = $tree' "$step_dir/train-run.json" > "$step_dir/train-run.next"
 mv "$step_dir/train-run.next" "$step_dir/train-run.json"
-printf '%s\tmerge group: #11151 at %s\n%s\tmerge group: #11150 at %s\n' \
+printf '%s\tmerge bot staging: %s (#11151)\n%s\tmerge bot staging: %s (#11150)\n' \
   "$bridge_group" "$(w b0b0 151)" "$bridge_base" "$(w b0b0 150)" > "$step_dir/bot-staged-members"
 printf '%s\n' "$bridge_head $bridge_group" "$bridge_group $bridge_base" "$bridge_base $(w 0d0d 1)" > "$step_dir/train-parents"
 printf '50600000001\t#11151 %s\n50600000001\t#11150 %s\n' "$(w b0b0 151)" "$(w b0b0 150)" > "$step_dir/landing-trailers"
 step_run "$step_dir/final-pulls.json"
 check "consecutive bot members start no main CI" "$(is "$dispatched" "")"
+
+echo "case: a continuous last landing with a different tree dispatches CI"
+cp "$step_dir/train-run.json" "$step_dir/tree-matching-run"
+jq --arg tree "$(w 7ee5 999)" '.head_commit.tree_id = $tree' "$step_dir/tree-matching-run" > "$step_dir/train-run.json"
+step_run "$step_dir/final-pulls.json"
+check "the continuous but differently tested final landing dispatches" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$step_before")"
+mv "$step_dir/tree-matching-run" "$step_dir/train-run.json"
+
+echo "case: the bot writer's abbreviated heads do not prove membership"
+full_bot_head=$(w b0b0 151)
+printf '%s\tmerge bot staging: %s (#11151)\n%s\tmerge bot staging: %s (#11150)\n' \
+  "$bridge_group" "${full_bot_head:0:12}" "$bridge_base" "$(w b0b0 150)" > "$step_dir/bot-staged-members"
+step_run "$step_dir/final-pulls.json"
+check "abbreviated bot staging heads dispatch main CI" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$step_before")"
+printf '%s\tmerge bot staging: %s (#11151)\n%s\tmerge bot staging: %s (#11150)\n' \
+  "$bridge_group" "$(w b0b0 151)" "$bridge_base" "$(w b0b0 150)" > "$step_dir/bot-staged-members"
 
 echo "case: a single-parent bot stage with malformed evidence does not fall back to merge ancestry"
 cp "$step_dir/bot-staged-members" "$step_dir/valid-bot-staged-members"

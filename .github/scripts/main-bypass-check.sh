@@ -71,6 +71,8 @@
 #          Each hand-train squash above the base claims a distinct ancestor of the tested
 #          head, which may come from an earlier group. Bot squashes match the same-run
 #          staging prefix in order.
+#          GitHub's merge record verifies each earlier landing too. An earlier run must
+#          be passing group CI on staging in the current run's tested graph.
 # Neither 1 nor 2 alone is enough: a merge-group run that failed or was cancelled leaves no
 # passing ci-ok, and a passing ci-ok on a commit that is the head of no merge-group run came from
 # somewhere else. Each part of B is there for a run that would otherwise count:
@@ -384,7 +386,7 @@ while IFS=$'\t' read -r branch account; do
     CI_JOB='' TWO_BUILDS_PREVIOUS='' "$script_dir/ci-route.sh" 2>/dev/null) || route=''
   routes=$(jq -c --arg key "$branch $account" --arg route "$route" '. + {($key): $route}' <<<"$routes")
 done < <(jq -rn --slurpfile tree "$TREE_RUNS_FILE" --slurpfile train "$TRAIN_RUN_FILE" '
-  [$tree[0][], ($train[0] // empty)][]
+  [$tree[0][], ($train[0] // empty), ($train[0].priorRuns // [])[]][]
   | select(.event == "workflow_dispatch" and ((.headBranch // "") | startswith("force-march/")))
   | .headBranch as $branch
   | [((.attempts // [])[] | .actor), .triggeringActor] | unique[]
@@ -400,7 +402,7 @@ while IFS= read -r class; do
     CI_JOB="$class" TWO_BUILDS_PREVIOUS='' "$script_dir/ci-route.sh" 2>/dev/null) || route=''
   work_jobs=$(jq -c --arg class "$class" --arg route "$route" '. + {($class): ($route == "named")}' <<<"$work_jobs")
 done < <(jq -rn --slurpfile tree "$TREE_RUNS_FILE" --slurpfile train "$TRAIN_RUN_FILE" '
-  [$tree[0][], ($train[0] // empty)][] | (.latestJobs // [])[] | .name // "" | sub(" \\(.*\\)$"; "")' | sort -u)
+  [$tree[0][], ($train[0] // empty), ($train[0].priorRuns // [])[]][] | (.latestJobs // [])[] | .name // "" | sub(" \\(.*\\)$"; "")' | sort -u)
 
 read -r -d '' program <<'JQ' || true
 def markers: ["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"];
@@ -574,6 +576,16 @@ def group_route($run):
     and train_route($run.headBranch; $run.triggeringActor))
   or ($run.event == "push" and (($run.headBranch // "") | startswith("automation/merge-bot/")));
 
+def passed_prior_run:
+  . as $run |
+  (if $run.event == "push" then "ci-ok" else "ci-ok (dispatch)" end) as $check |
+  $run.path == ".github/workflows/ci.yaml" and $run.conclusion == "success" and group_route($run)
+  and (if $run.event == "workflow_dispatch" then
+    attempts_miss($run.headBranch; $run.attempts // []; $run.latestJobs) == null
+    and inputs_miss($run.inputs) == null
+  else true end)
+  and any(($run.ciOk // [])[]; .name == $check and .conclusion == "success");
+
 # The place, in a run's head's first-parent history, of the first commit main's history holds, or
 # null when it holds none of them.
 def train_base($history; $main):
@@ -582,14 +594,13 @@ def train_base($history; $main):
 
 # Whether a pull request of HEAD_PULLS is the member's, for part 15: GitHub merged it at the head,
 # from the member head, or from a pin over it: a commit whose parents are the member head and then
-# a commit of main's first-parent history read from the push's head ($main), main's tip as the
-# lander made it. A later head of the pull request, whose only parent is the member head, and a
-# pin over a commit main never held, are no member's.
+# the immediate first parent of the landing. A later head whose only parent is the
+# member head, and a pin over any other main commit, do not count.
 def member_merged($member; $sha; $main):
   (.number | tostring) == $member.number and .mergedAt != null and .mergeCommitSha == $sha
   and (.headSha == $member.sha
     or ((.headParents // []) as $parents | ($parents | length) == 2 and $parents[0] == $member.sha
-      and any($main[]; .sha == $parents[1])));
+      and $parents[1] == $main[1].sha));
 
 # How GitHub merged the member's pull request, for the reasoning: from its head, or from a pin.
 def merged_from($member; $sha; $main; $pulls):
@@ -645,8 +656,15 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
       "names \($named) and member #\($member.number) \($member.sha), which no merge in that run's history above \($history[$k].sha), its first commit on main, has as a parent other than its first"
     elif (any($main[1:][]; .sha == $before) | not) then
       "names \($named) and member #\($member.number) \($member.sha), which that run merged, but this push did not move main forward to it: it moved main from \($before), which the head's first-parent history does not hold below it"
+    elif $run.memberEvidence.forced == true then
+      "names \($named), but the preceding run stopped before it tested main's tip"
+    elif any(($run.priorRuns // [])[]; passed_prior_run | not) then
+      "names \($named), but a named earlier run did not pass group CI"
+    elif $run.memberEvidence.contiguous != true and $run.memberEvidence.incomplete == true then "defer"
     elif $run.memberEvidence.contiguous != true then
       "names \($named) and member #\($member.number) \($member.sha), but main after \($history[$k].sha) is not a continuous landing of that run"
+    elif $run.memberEvidence.incomplete == false and $run.headTree != $main[0].tree then
+      "completes \($named), but its main tree differs from the tested tree"
     else null
     end;
 
@@ -668,7 +686,7 @@ def train_said($claim; $run; $sha; $before; $main; $pulls):
 | [$runs[] | select(.headSha == $sha)] as $heads
 | (($heads | length) > 0 and ($ci_ok | any(.conclusion == "success"))) as $queue_tested
 | ($tree_runs | any(group_run_miss($tree; $before; $main) == null)) as $group_tested
-| (train_miss($claim; $train_run; $sha; $before; $main; $pulls) == null) as $train_landed
+| train_miss($claim; $train_run; $sha; $before; $main; $pulls) as $train_status
 | "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($ci_ok)); \(tree_said($tree; $before; $main; $tree_runs))\(pulls_said($pulls))\(train_said($claim; $train_run; $sha; $before; $main; $pulls))" as $read
 | if $marker != null then
     ["log", "commit \($sha) (\($message | subject)) carries the skip marker \($marker), so no run was ever expected for it: passed over"],
@@ -679,7 +697,9 @@ def train_said($claim; $run; $sha; $before; $main; $pulls):
   elif $group_tested then
     ["log", "\($read): tested"],
     ["log", "this push's head ends the landing of a merge-train group whose run passed: no run is started"]
-  elif $train_landed then
+  elif $train_status == "defer" then
+    ["log", "commit \($sha) is a verified member of interrupted run \($train_run.id), which still has members to land: no run is started"]
+  elif $train_status == null then
     ["log", "\($read): tested"],
     ["log", "this push's head is the squash commit of pull request #\(train_member($claim).number) from its head \(train_member($claim).sha), which run \($train_run.id) on \($train_run.headBranch) merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started"]
   else
