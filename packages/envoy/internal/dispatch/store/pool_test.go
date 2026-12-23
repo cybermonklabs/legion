@@ -631,12 +631,24 @@ func TestAnOwnersPoolsRefuseWhileAnOpenOfOneIsUnderWay(t *testing.T) {
 		_, err := rooms.Open()
 		return err, errors.Is(err, ErrPoolClosed)
 	})
+	// The error a pgx pool answers an Acquire with once its close has begun, read off a pool closed
+	// here, so that a failed dial cannot stand in for the close.
+	closedPool, err := pgxpool.NewWithConfig(ctx, opened.Config())
+	if err != nil {
+		t.Fatalf("open a pool to close: %v", err)
+	}
+	closedPool.Close()
+	_, closedErr := closedPool.Acquire(ctx)
 	testwait.Until(t, "the close of the opened rooms pool to begin while an Open of the appends pool is under way", func() (error, bool) {
 		conn, err := opened.Acquire(ctx)
 		if err == nil {
 			conn.Release()
+			return nil, false
 		}
-		return err, err != nil
+		if !errors.Is(err, closedErr) {
+			t.Fatalf("an Acquire on the opened rooms pool: %v, want the error of a closed pool (%v)", err, closedErr)
+		}
+		return err, true
 	})
 	select {
 	case <-closed:

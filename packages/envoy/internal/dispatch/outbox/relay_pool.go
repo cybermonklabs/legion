@@ -25,7 +25,7 @@ import (
 // second their request gives the relay and answered pending. On a pool of its own the relay waits
 // for none of those connections and holds none a request could use, and that same burst sent at
 // once.
-const RelayPoolSize = 4
+const RelayPoolSize = intentPassWorkers
 
 // RelayPurpose is the delivery relay's own pool (RelayPoolSize), which cmd/dispatch opens beside
 // the shared pool before it builds the outbox and serves through the shared pool's relay route

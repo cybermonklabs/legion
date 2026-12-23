@@ -121,6 +121,7 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 		{"internal/dispatch/docs", "CompactionPoolSize", docs.CompactionPoolSize},
 		{"internal/dispatch/duty", "LeasePoolSize", duty.LeasePoolSize},
 		{"internal/dispatch/outbox", "PoolSize", outbox.PoolSize},
+		{"internal/dispatch/outbox", "RelayPoolSize", outbox.RelayPoolSize},
 		{"internal/dispatch/texttreefill", "PoolSize", texttreefill.PoolSize},
 		{"internal/dispatch/events", "HorizonPoolSize", events.HorizonPoolSize},
 		{"internal/dispatch/githubapp/ratelimit", "2 * GraphQLLanePoolSize", 2 * ratelimit.GraphQLLanePoolSize},

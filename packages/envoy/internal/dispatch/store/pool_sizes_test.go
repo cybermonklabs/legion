@@ -24,7 +24,7 @@ import (
 var (
 	testBudgetedPools = []Purpose{
 		SharedPurpose, testRoomsPurpose, testRoomAppendsPurpose, testLeasePurpose, testOutboxPurpose,
-		testCompactionPurpose, testTextTreesPurpose, testHorizonPurpose,
+		testRelayPurpose, testCompactionPurpose, testTextTreesPurpose, testHorizonPurpose,
 	}
 	testBudgetFixed = 1 + 1 + 1 + 5 + 1
 )
@@ -74,7 +74,7 @@ func TestNewBudgetUsesTheBudgetAndKeepsEveryMinimum(t *testing.T) {
 	}
 
 	scaled, err := NewBudget(least+1, testBudgetFixed, testBudgetedPools...)
-	if want := []int32{3, 1, 1, 4, 1, 1, 1, 1}; err != nil || !slices.Equal(testBudgetSizes(scaled), want) {
+	if want := []int32{3, 1, 1, 4, 1, 1, 1, 1, 1}; err != nil || !slices.Equal(testBudgetSizes(scaled), want) {
 		t.Errorf("budget %d, one above MinBudget: %v, %v; want every pool at its minimum, the lease pool at 4, and the shared pool at 3 (%v)", least+1, testBudgetSizes(scaled), err, want)
 	}
 	if _, err := NewBudget(least-1, testBudgetFixed, testBudgetedPools...); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {

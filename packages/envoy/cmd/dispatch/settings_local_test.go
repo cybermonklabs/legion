@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -942,7 +943,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for value, want := range map[string]store.Budget{strconv.Itoa(least): scaled, "": {}} {
 			opened, budget, err := openServerStore(context.Background(), resolveWith(t, map[string]string{
 				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_BUDGET": value, "DATABASE_URL": databaseURL,
-			}), store.NewHistoryGate(), nil)
+			}), store.NewHistoryGate(), outbox.NewRelayRoute())
 			if err != nil {
 				t.Fatalf("DISPATCH_TEST_POOL_BUDGET=%q: open the database: %v", value, err)
 			}
@@ -989,7 +990,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 
 		omitted, omittedBudget, err := openServerStore(ctx, resolveWith(t, map[string]string{
 			"DISPATCH_TEST_HOOKS": "1", "DATABASE_URL": databaseURL,
-		}), store.NewHistoryGate(), nil)
+		}), store.NewHistoryGate(), outbox.NewRelayRoute())
 		if err != nil {
 			t.Fatalf("openServerStore without DISPATCH_TEST_POOL_IDLE: %v", err)
 		}
@@ -1007,7 +1008,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 
 		idleOnly, idleOnlyBudget, err := openServerStore(ctx, resolveWith(t, map[string]string{
 			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_IDLE": "15s", "DATABASE_URL": databaseURL,
-		}), store.NewHistoryGate(), nil)
+		}), store.NewHistoryGate(), outbox.NewRelayRoute())
 		if err != nil {
 			t.Fatalf("openServerStore with DISPATCH_TEST_POOL_IDLE=15s: %v", err)
 		}
@@ -1034,7 +1035,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"DISPATCH_TEST_POOL_BUDGET": strconv.Itoa(least),
 			"DISPATCH_TEST_POOL_IDLE":   shortIdle.String(),
 			"DATABASE_URL":              databaseURL,
-		}), store.NewHistoryGate(), nil)
+		}), store.NewHistoryGate(), outbox.NewRelayRoute())
 		if err != nil {
 			t.Fatalf("openServerStore with budget and idle: %v", err)
 		}

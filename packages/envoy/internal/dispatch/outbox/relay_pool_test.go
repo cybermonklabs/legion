@@ -13,8 +13,8 @@ import (
 
 // A pool under the relay route (NewRelayRoute), with the relay's pool (RelayPurpose) served
 // through it as cmd/dispatch serves it, runs a call of the relay mark (OnRelayPool) on a connection
-// of that pool and every other call on its own, and that pool opens all of its connections before
-// any relay asks for one, so the first relay of a burst waits for no dial.
+// of that pool and every other call on its own, and once served that pool warms every one of its
+// connections with no relay asking for one, so the first relay of a burst waits for no dial.
 func TestTheRelayRouteRunsTheRelaysCallsOnItsOwnPoolWithEveryConnectionOpen(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -32,9 +32,9 @@ func TestTheRelayRouteRunsTheRelaysCallsOnItsOwnPoolWithEveryConnectionOpen(t *t
 	if err := route.Serve(relay); err != nil {
 		t.Fatalf("serve the relay's pool: %v", err)
 	}
-	testwait.Until(t, "the relay's pool to open every connection with none asked for", func() (int32, bool) {
+	testwait.Until(t, "the relay's pool to hold every connection idle with none asked for", func() (int32, bool) {
 		stat := relay.Stat()
-		return stat.TotalConns(), stat.TotalConns() == RelayPoolSize && stat.AcquireCount() == 0
+		return stat.IdleConns(), stat.IdleConns() == RelayPoolSize && stat.AcquireCount() == 0
 	})
 
 	for _, call := range []struct {

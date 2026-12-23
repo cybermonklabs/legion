@@ -19,11 +19,13 @@ body: |-
   time keep the payload derivation they read before; once it is, the process reads the history,
   so a read at a past time answers what it answered before at every point of the fill. Each
   purpose pool (the document rooms', their appends', the compaction's, the event horizon's, the
-  events outbox's, the display tree fill's, the two GitHub GraphQL lanes', the health probe's,
-  the lease pool and the listener pool) is now declared by the package that uses it, outside
-  `store`, and closed by its owner; the health probe's reads and its retirement of a failed
-  connection leave `store.Pool` for `store.HealthProbe`, over the health pool `cmd/dispatch`
-  declares. A server process opens at most 130 connections to Postgres,
+  events outbox's, the delivery relay's, the display tree fill's, the two GitHub GraphQL lanes',
+  the health probe's, the lease pool and the listener pool) is now declared by the package that
+  uses it, outside `store`, and closed by its owner; the health probe's reads and its retirement
+  of a failed connection leave `store.Pool` for `store.HealthProbe`, over the health pool
+  `cmd/dispatch` declares, and a relay's statements reach the delivery relay's pool through a
+  route over the shared pool (`store.Route`, `outbox.NewRelayRoute`) rather than inside
+  `store.Pool`. A server process opens at most 130 connections to Postgres,
   summed in `cmd/dispatch` (`connectionsPerProcess`), which a test holds equal to
   `testlimits.ConnectionsPerProcess`.
 time: 2026-12-04T07:40:26Z

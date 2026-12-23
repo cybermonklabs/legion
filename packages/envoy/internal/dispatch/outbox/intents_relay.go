@@ -76,9 +76,8 @@ func relayIntentDestination(
 // by side, on two chains or on one, never trip ErrNestedAcquire, and with the relay mark
 // (OnRelayPool), so every statement of the relay - its reads, its claim transactions, its settle
 // and the fence inside that settle - runs on the relay's own pool, whichever batch or pass runs it.
-// Once the relay returns it
-// releases turn: as sent where the relay settled the intent, as not sent otherwise, which stops
-// every turn behind it. A relay that sent hands its turn on itself before its settle (api's
+// Once the relay returns it releases turn: as sent where the relay settled the intent, as not sent
+// otherwise, which stops every turn behind it. A relay that sent hands its turn on itself before its settle (api's
 // relayIntent), and this release then does nothing; every other turn is released here, a relay's
 // that returned without reaching the API's relay among them - cmd/dispatch's, before the API
 // server registered - whose turn would otherwise hold every relay behind it until its context

@@ -122,7 +122,7 @@ type Deps struct {
 	// IntentStore is the store the intent pass and the claim renewal read and write on: the API's
 	// own, where the relay writes its attempt rows (api.Deps.Store), which cmd/dispatch passes.
 	// Their statements carry the relay mark (OnRelayPool), so they run on the relay's own pool
-	// through the shared pool's route (RelayRoute), which the boot serves before it builds the
+	// through the shared pool's route (NewRelayRoute), which the boot serves before it builds the
 	// outbox, and on the shared pool where no route serves one, as this package's tests run them.
 	// The outbox's own pool holds two connections, the publisher hold's renewal and the scan's
 	// one statement at a time (PoolSize), and the pass runs beside both, so a third

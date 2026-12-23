@@ -26,7 +26,7 @@ var RoomsPurpose = store.Purpose{Name: "document rooms", Size: RoomsPoolSize, Mi
 // ahead of its first batch (warmRoomAppends). A room's queued browser updates are stored together,
 // in one transaction, so a room holds a connection for its batch's few round trips, and a handful
 // of connections serve many rooms writing at once. Eight is twice the rooms pool (RoomsPoolSize)
-// and a seventh of the shared one (store.SharedPoolSize): every connection here is one more in the
+// and about a sixth of the shared one (store.SharedPoolSize): every connection here is one more in the
 // server's total against the database's limit, so it is small on purpose, and a room that finds
 // all eight held waits until one is given back.
 //

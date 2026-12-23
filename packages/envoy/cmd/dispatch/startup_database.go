@@ -62,10 +62,9 @@ var listenPurpose = store.Purpose{Name: "listener", Size: listenPoolSize}
 // the first send and then stays open - each held for the life of the process, and the delivery
 // hub's and the event stream relay's, each held only while something subscribes to them. A process
 // nobody streams from and no Delivery page is open on holds at most three of the five: the outbox's
-// LISTEN where it runs with NATS, the shared listener hub's, and the sender's once it has sent; the
-// count is what it may hold at once. The outbox's LISTEN is its own rather than a registration on
-// the hub: the process builds the outbox only with NATS, and the LISTEN starts and stops inside
-// outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks' fan-out
+// LISTEN, the shared listener hub's, and the sender's once it has sent; the count is what it may
+// hold at once. The outbox's LISTEN is its own rather than a registration on the hub: the LISTEN
+// starts and stops inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks' fan-out
 // holds a sixth (testHooksListenerConnections), which production never sets, so it is not counted
 // here. connectionsPerProcess counts these rather than listenPoolSize, since the pool holds none of
 // them.
@@ -145,20 +144,15 @@ func connectionsPerProcess() int {
 // handler and every callee it hands this store's pool to (the API, the document service, the
 // session answers, the display trees) reads at a request's cut through it (asof.Decorate), with
 // histories, the history fills this process has read done, and under route beneath it, which sends
-// a relay's calls to the delivery relay's pool once the boot serves one (outbox.NewRelayRoute); a
-// nil route sends every call to the shared pool. The subcommands' stores serve no request and open
-// undecorated. It applies any test-only pool options
+// a relay's calls to the delivery relay's pool once the boot serves one (outbox.NewRelayRoute). The
+// subcommands' stores serve no request and open undecorated. It applies any test-only pool options
 // boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithBudget), whose scaled pool sizes it logs so a
 // test can read them and answers for the pools the process declares (store.Budget.Of), and
 // DISPATCH_TEST_POOL_IDLE (store.WithMaxConnIdleTime). When neither is set it answers the zero
 // Budget and keeps production's pool sizes and DATABASE_URL's idle time and health-check period,
 // else pgxpool's 30m and 1m.
 func openServerStore(ctx context.Context, boot bootConfig, histories *store.HistoryGate, route *store.Route) (*store.Store, store.Budget, error) {
-	var opts []store.OpenOption
-	if route != nil {
-		opts = append(opts, store.WithDecorator(route.Decorate))
-	}
-	opts = append(opts, asof.WithCutDecorator(histories))
+	opts := []store.OpenOption{store.WithDecorator(route.Decorate), asof.WithCutDecorator(histories)}
 	var budget store.Budget
 	if boot.PoolBudget > 0 {
 		var err error

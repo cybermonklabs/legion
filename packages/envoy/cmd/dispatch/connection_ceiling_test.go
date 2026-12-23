@@ -297,7 +297,7 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	declared := processes.RegistryPoolSize + hnswfreeze.Connections + listenerConnections + int(healthPurpose.Size) + store.HealthRetirementAllowance
 	for _, purpose := range []store.Purpose{
 		store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, docs.CompactionPurpose, leasePurpose,
-		outbox.PoolPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
+		outbox.PoolPurpose, outbox.RelayPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
 		ratelimit.TargetedGraphQLPurpose, ratelimit.BulkGraphQLPurpose,
 	} {
 		if counted[purpose.Name] != 1 {

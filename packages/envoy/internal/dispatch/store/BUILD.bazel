@@ -18,6 +18,7 @@ go_library(
     srcs = [
         "access_changed.go",
         "asks_anchor_artifact_index.go",
+        "before_commit.go",
         "canonical_uuid.go",
         "clickhouse_key.go",
         "connect.go",

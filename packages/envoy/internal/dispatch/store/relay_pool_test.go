@@ -77,6 +77,9 @@ func TestAMarkedStatementRunsOnTheRelayPoolAndAnUnmarkedOneOnTheShared(t *testin
 	t.Parallel()
 	database, relay := openRelayTestStore(t)
 	ctx := context.Background()
+	if relay.Stat() == nil {
+		t.Fatal("Serve opened no pool")
+	}
 
 	sharedBefore, relayBefore := database.Pool.Stat().AcquireCount(), relay.Stat().AcquireCount()
 	markedName := backendOf(t, database, OnRelayPool(ctx))

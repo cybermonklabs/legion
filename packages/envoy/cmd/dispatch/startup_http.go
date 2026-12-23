@@ -433,14 +433,9 @@ func (state *startupState) serve() {
 		<-deferredIndexesDone
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	pools := processPools{shared: database.Pool, documents: documentService, features: []*store.PurposePool{state.listen, state.horizon},
+	pools := processPools{shared: database.Pool, documents: documentService,
+		features:    []*store.PurposePool{state.listen, state.horizon, state.relayPurpose, state.outboxPurpose},
 		githubLanes: state.githubLanes, leases: state.leaseCallers, health: state.health}
-	if state.relayPurpose != nil {
-		pools.features = append(pools.features, state.relayPurpose)
-	}
-	if state.outboxPurpose != nil {
-		pools.features = append(pools.features, state.outboxPurpose)
-	}
 	if !boot.MigrateStep {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}

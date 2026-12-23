@@ -105,8 +105,8 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Twenty-six entries take no owner lock - ten exceptions, since cmd/dispatch-seed's five loaders
-// share one, going/eval's three writers share another, the migration runners' five writers of
+// The entries that take no owner lock are its exceptions, each with its reason, and some share
+// one: cmd/dispatch-seed's five loaders share one, going/eval's three writers share another, the migration runners' five writers of
 // their version tables share a third, the broker's hold store's five writers share a fourth,
 // the baseline cut's two writers share a fifth, a history fill's two writers share a sixth, and
 // the relay's two claims share a seventh. Everything else on the list holds the item's owner,
