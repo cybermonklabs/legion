@@ -95,9 +95,9 @@ go packages/daemon/internal/corerun/workflowcore ^TestPendingEvidenceLoadsBackAn
 go packages/daemon/internal/corerun/workflowcore ^TestTheSerialChangesNoJudgmentOfATestersCompletion$ packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 go packages/daemon/internal/corerun/workflowcore ^TestTheSerialTableNamesEveryTesterRefusal$ packages/daemon/internal/corerun/workflowcore/serial_judgment_test.go packages/daemon/internal/corerun/workflowcore/verdict_way_back_test.go
 
-# The testing move's wiring, its head-read and wait-bound outbox rows and their runner, and a boot
-# catch-up that holds a tester's serials and decides its testing move again, are not in the base's
-# daemon.
+# The testing move's wiring, its head-read and wait-bound outbox rows, their runner and their place
+# in a project's release, and a boot catch-up that holds a tester's serials and decides its testing
+# move again, are not in the base's daemon.
 go packages/daemon/internal/daemon ^TestTheDaemonWiresTheTestingMoveToReadEveryCheck$ packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/daemon ^TestATestingHeadReadRowReadsGitHubUntilItDecidesOrItsBound$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/daemon ^TestATestersCompletionAtItsCleanupHeadWaitsForTheHandoffRead$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
@@ -108,6 +108,7 @@ go packages/daemon/internal/daemon ^TestTheRunnersBoundFactMarksItsRowProcessedA
 go packages/daemon/internal/daemon ^TestATestingHeadReadOfATaskInTestingReadsWhileAnotherTaskImplements$ packages/daemon/internal/daemon/testing_head_read_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/daemon ^TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpResumesPageByPage$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/daemon ^TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole$ packages/daemon/internal/daemon/project_release_gate_test.go
 
 # The base's client reads no check states serial from Dispatch's answer to the write of a test
 # record.
