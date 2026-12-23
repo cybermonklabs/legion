@@ -148,7 +148,8 @@ The one exception to the per-process key is a harness that runs several dev-sign
 ## The caller header
 
 Every answer to a request whose credential resolved carries `Dispatch-Caller`, the caller that credential resolved as: on both versions' routes, on `GET /auth/whoami`, `POST /auth/logout`, the RUM forward, the GitHub link's start and completion and `/api/github/rest/...`, and in the upgrade answer of `/ws/live` and `/ws/doc/{room}`; a `2xx`, a `304`, a refusal after the credential resolved and a keyed write's replay alike, each naming that request's own credential.
-Its value is an RFC 9651 Dictionary whose members are the members `GET /api/v2/me` answers for the same credential, in that answer's order: `kind`, `person`, `session`, `service`, `project`, `project_scope`, `scopes`, `cut` and `sign_in_required`.
+Its value is an RFC 9651 Dictionary whose members are the identity and cut `GET /api/v2/me` answers for the same credential, in that answer's order: `kind`, `person`, `session`, `service`, `project`, `project_scope`, `scopes`, `cut` and `sign_in_required`.
+`member_kind`, the membership of the person the credential acts for, which `GET /api/v2/me` reads from that person's member row (the request's viewer), is not among them, so the header costs no read of its own.
 A member `GET /api/v2/me` answers null is left out.
 A text is an sf-string (`"…"`), or a Display String (`%"…"`) where it is not printable ASCII; `cut` is the text `GET /api/v2/me` answers.
 `scopes` is an Inner List of sf-strings, `()` for none, and `sign_in_required` a Boolean, which RFC 9651 writes as the key alone where it is true and `sign_in_required=?0` where it is false.

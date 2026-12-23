@@ -3,12 +3,15 @@ package api
 // caller_header.go names, on every answer to a request whose credential resolved, the caller that
 // credential resolved as: the Dispatch-Caller header (dispatch://INFRA-7293, R2). A client learns
 // who it is, and the cut it reads at, from the answer of the read it makes anyway, rather than from
-// a GET /api/v2/me of its own first. The header's value is GET /api/v2/me's answer for the same
-// credential (meOf), written as an RFC 9651 Dictionary (callerHeaderValue), so the two cannot
-// drift. It is on no answer to a request that resolved no credential, or whose credential was
-// refused, and it is never kept: the kept list answers (list_answers.go) keep a list's bytes, and
-// a keyed write's kept answer (request_keys.go) keeps the headers its handler set on the keyed
-// layer's own writer, while this header is set beneath both, on each request's own answer.
+// a GET /api/v2/me of its own first. The header's value is the identity and the cut GET /api/v2/me
+// answers for the same credential (meOf), every member of that answer but member_kind, the
+// membership of the person the credential acts for, which GET /api/v2/me reads from the request's
+// viewer and the header does not; it is written as an RFC 9651 Dictionary (callerHeaderValue), so
+// the two cannot drift. It is on no answer to a request that resolved no credential, or whose
+// credential was refused, and it is never kept: the kept list answers (list_answers.go) keep a
+// list's bytes, and a keyed write's kept answer (request_keys.go) keeps the headers its handler set
+// on the keyed layer's own writer, while this header is set beneath both, on each request's own
+// answer.
 
 import (
 	"bufio"
@@ -192,13 +195,14 @@ func (w *callerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // connection's deadlines reaches it through this wrapper.
 func (w *callerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// callerHeaderValue is me, GET /api/v2/me's answer, as Dispatch-Caller carries it: an RFC 9651
-// Dictionary (section 4.1.2) holding one member per member of the JSON answer, in its order, each
-// key the JSON key. A member the JSON answers null is left out. A text is an sf-string, or a
-// Display String where it is not printable ASCII (appendSFText); scopes is an Inner List of them,
+// callerHeaderValue is me, the identity and cut GET /api/v2/me answers (meOf), as Dispatch-Caller
+// carries it: an RFC 9651 Dictionary (section 4.1.2) holding one member per member of meOf's
+// answer, in its order, each key the JSON key; member_kind, which getMeV2 adds beside meOf's
+// members, is none of them. A member the JSON answers null is left out. A text is an sf-string, or
+// a Display String where it is not printable ASCII (appendSFText); scopes is an Inner List of them,
 // () where it holds none; and sign_in_required a Boolean, which the RFC writes as the key alone
-// where it is true. No member carries a parameter. A member meV2 gains is a member this writes
-// too, or TestEveryAuthenticatedAnswerNamesItsCaller fails naming it.
+// where it is true. No member carries a parameter. A member meOf gains is a member this writes too,
+// or TestEveryAuthenticatedAnswerNamesItsCaller fails naming it.
 func callerHeaderValue(me meV2) string {
 	field := appendSFText(append(make([]byte, 0, 160), "kind="...), me.Kind)
 	for _, member := range [...]struct {

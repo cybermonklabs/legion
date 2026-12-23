@@ -28,7 +28,8 @@
 -- store, so a reader sees the stored answer and its rows together, and a store the database
 -- refuses keeps neither.
 --
--- The boot's fill (store.FillAgentProjection) copies the row stored before this migration, by
+-- The agent-projection-fill release pass (store.FillAgentProjection), which envoy-dispatch
+-- migrate or a step-off boot runs, copies the row stored before this migration, by
 -- agent_roster_fill, below.
 --
 -- Both tables are new and declare no foreign key; the release before neither reads nor writes
@@ -105,7 +106,7 @@ begin
 end;
 $$;
 
--- agent_roster_fill is the boot's copy of the roster row stored before this migration's trigger:
+-- agent_roster_fill is the pass's copy of the roster row stored before this migration's trigger:
 -- it makes agent_roster the row's sessions unless the row is a silence, or agent_roster_state
 -- already names its sent_at or a later one, and answers how many sessions it copied. It reads the
 -- row `for update`, which a concurrent store waits for, so the copy never lands over a newer

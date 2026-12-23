@@ -50,13 +50,8 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// judgedIssueWriter is the source file whose writes of an issue's status, labels and parent go
-// through the one check of a write's plan: the PATCH's write core (writeIssue). It calls
-// issueWritePlanCheck before its first write.
 const judgedIssueWriter = "internal/dispatch/api/issue_patch.go"
 
-// issueWritePlanCheck is the one check of a write's plan, which a judged writer calls before its
-// first write: R24's judgement of the plan (parent_status_rule.go).
 const issueWritePlanCheck = "parentStatusConflictOf"
 
 // Writer is a place of the module that may write an issue's status, labels or parent: a file by
@@ -85,17 +80,8 @@ var Writers = []Writer{
 	{Path: "internal/dispatch/mergewindow/mergewindowtest/harness.go", Reason: "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
 }
 
-// judgedIssueColumns is the three columns of Dispatch's issues table whose writes the rule holds
-// to the writers it names, as the alternation of a regular expression.
 const judgedIssueColumns = "status|labels|parent_key"
 
-// statusLabelsOrParentWrite matches a statement, lower-cased with its whitespace collapsed, that
-// writes the status, labels or parent_key column of Dispatch's issues table: an update that sets
-// one, an insert or a copy that lists one (issueroute.ColumnWrites), and a fragment that assigns
-// one, which is the shape of the pieces the PATCH builds its update from ("status = "+placeholder).
-// The update's pattern also matches an update that only compares such a column after its set
-// list. That can add a finding, and it never hides one. The words of the fragment's pattern are
-// apart by \s+, which on a folded statement reads the one space between them.
 var statusLabelsOrParentWrite = append(issueroute.ColumnWrites("("+judgedIssueColumns+")"),
 	regexp.MustCompile(`^\s?(`+judgedIssueColumns+`)\s+=\s+`))
 
@@ -150,8 +136,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// writerOf answers the index in Writers of the writer that path, a path within the module, belongs
-// to, and false for a path of no such writer.
 func writerOf(path string) (int, bool) {
 	for index, writer := range Writers {
 		if path == writer.Path || (strings.HasSuffix(writer.Path, "/") && strings.HasPrefix(path, writer.Path)) {
@@ -161,8 +145,6 @@ func writerOf(path string) (int, bool) {
 	return 0, false
 }
 
-// writerPackage is the directory, within the module, of the package whose pass judges that the
-// rule finds a write in writer: the file's own, or the directory a directory's entry names.
 func writerPackage(writer Writer) string {
 	if dir, ok := strings.CutSuffix(writer.Path, "/"); ok {
 		return dir
@@ -170,20 +152,11 @@ func writerPackage(writer Writer) string {
 	return path.Dir(writer.Path)
 }
 
-// write is one write of an issue's status, labels or parent: where it is, and what it is.
 type write struct {
 	at   token.Pos
 	what string
 }
 
-// writesIn is every write of an issue's status, labels or parent in file, in three shapes:
-//
-//   - a statement of the fold that writes one (statusLabelsOrParentWrite);
-//   - a call set("status" | "labels" | "parent_key", ...), the way the PATCH names a column of the
-//     update it builds;
-//   - a CopyFrom into pgx.Identifier{"issues"} whose column list names one of the three, the way
-//     cmd/dispatch-seed writes its issues. A column list that is no literal the rule can read
-//     counts as a write, because the rule cannot tell which columns it names.
 func writesIn(file sqltext.File) []write {
 	var found []write
 	for _, statement := range file.Statements() {
@@ -219,12 +192,10 @@ func writesIn(file sqltext.File) []write {
 	return found
 }
 
-// judgedIssueColumn says whether column is one of the three columns whose write the guard judges.
 func judgedIssueColumn(column string) bool {
 	return slices.Contains(strings.Split(judgedIssueColumns, "|"), column)
 }
 
-// goStringLiteral is the value of expression when it is a string literal.
 func goStringLiteral(expression ast.Expr) (string, bool) {
 	literal, ok := expression.(*ast.BasicLit)
 	if !ok || literal.Kind != token.STRING {
@@ -234,8 +205,6 @@ func goStringLiteral(expression ast.Expr) (string, bool) {
 	return value, err == nil
 }
 
-// goStringLiterals is the values of expression when it is a composite literal of string literals
-// alone, such as []string{"key", "status"}.
 func goStringLiterals(expression ast.Expr) ([]string, bool) {
 	composite, ok := expression.(*ast.CompositeLit)
 	if !ok {
@@ -252,8 +221,6 @@ func goStringLiterals(expression ast.Expr) ([]string, bool) {
 	return values, true
 }
 
-// namesTheIssuesTable says whether expression is an identifier of the issues table:
-// pgx.Identifier{"issues"}, or the same with a schema before the table's name.
 func namesTheIssuesTable(expression ast.Expr) bool {
 	composite, ok := expression.(*ast.CompositeLit)
 	if !ok {
@@ -266,7 +233,6 @@ func namesTheIssuesTable(expression ast.Expr) bool {
 	return ok && len(names) > 0 && names[len(names)-1] == "issues"
 }
 
-// callsFunction says whether file calls the function name, as a function or as a method.
 func callsFunction(file *ast.File, name string) bool {
 	called := false
 	ast.Inspect(file, func(node ast.Node) bool {

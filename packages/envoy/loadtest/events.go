@@ -15,115 +15,63 @@ import (
 	"sync"
 )
 
-// The five write kinds of a seed.json step, each on its real route.
 const (
-	kindComment  = "comment"  // POST /api/v1/issues/{key}/comments {body}
-	kindAnchored = "anchored" // the same with anchor {artifact: "spec", quote: <requirement cell>}
-	kindReply    = "reply"    // the same with reply_to <seeded root comment id>
-	kindEdit     = "edit"     // POST /api/v1/artifacts/{id}/edits: one replace of the revision token, with a summary
-	kindUpload   = "upload"   // GET /api/v1/artifacts/{id}/text, then POST /api/v1/issues/{key}/artifacts {name, content, summary, precondition}
+	kindComment  = "comment"
+	kindAnchored = "anchored"
+	kindReply    = "reply"
+	kindEdit     = "edit"
+	kindUpload   = "upload"
 )
 
-// The three write kinds of the Verified Linux spec loop, which a step sends against its own seed
-// (-loop-seed, loopseed_export.go) and no other.
 const (
-	// kindVerdict is a new version of one proposal's review page: POST /api/v1/artifacts/{id}/edits
-	// on a review page of the proposal, replacing the page's paragraph with one of the same size
-	// drawn afresh, as the loop's verdict rewrites the review text it reads. The page, and so the
-	// op's find and its with, average loopPageMean (9,954) bytes.
-	kindVerdict = "verdict"
-	// kindRequirement is a new requirement: an anchored thread on the proposal's last part
-	// document, on a spare quote row of that document (loopSpareRow).
+	kindVerdict     = "verdict"
 	kindRequirement = "requirement"
-	// kindStatus is a status change: a reply in an open thread and then its resolve, two
-	// requests, or - for loopReopenShare of them - a reply alone in a resolved thread, which
-	// reopens it.
-	kindStatus = "status"
+	kindStatus      = "status"
 )
 
-// eventKinds is every kind in the fixed order the mix picks in. The loop's three follow the five,
-// so a mix of the five picks exactly as it always has.
 var eventKinds = []string{kindComment, kindAnchored, kindReply, kindEdit, kindUpload,
 	kindVerdict, kindRequirement, kindStatus}
 
-// primaryEventType is the event type each kind's write appends with its marker, the one the
-// delivery join times. A write can append others (an anchored comment's document snapshot, a
-// reply's comment.reopened); those are counted, not timed.
 var primaryEventType = map[string]string{
-	// writeComment in internal/dispatch/api/comment_create.go appends comment.created for a
-	// plain comment, an anchored comment and a reply alike.
-	kindComment:  evCommentCreated,
-	kindAnchored: evCommentCreated,
-	kindReply:    evCommentCreated,
-	// commitArtifactVersionEvent in internal/dispatch/api/artifacts.go, which editArtifact calls
-	// for a changed document with a summary.
-	kindEdit: evArtifactVersion,
-	// storeArtifact in internal/dispatch/api/artifacts.go: an upload to an existing document is
-	// artifact.version; artifact.created only for a new one.
-	kindUpload: evArtifactVersion,
-	// commitArtifactVersionEvent again: an edit of a review page with a summary writes a named
-	// version and commits artifact.version for it.
-	kindVerdict: evArtifactVersion,
-	// createCommentFor again: the comment.created every created comment appends. A status
-	// change's reply in a resolved thread appends comment.reopened first, in the same
-	// transaction; that one is counted, not timed.
+	kindComment:     evCommentCreated,
+	kindAnchored:    evCommentCreated,
+	kindReply:       evCommentCreated,
+	kindEdit:        evArtifactVersion,
+	kindUpload:      evArtifactVersion,
+	kindVerdict:     evArtifactVersion,
 	kindRequirement: evCommentCreated,
 	kindStatus:      evCommentCreated,
 }
 
-// The Verified Linux spec loop's own write sizes and shares, measured on the loop of 2026-10-26
-// (the counts of proposals-64796913-byid.tsv and the issue's plan):
-//
-//   - a requirement line's body averages 1,205 bytes, the loop's measured per-line mean;
-//   - a status note averages 124 bytes;
-//   - 1.2% of status changes are a reply alone in a resolved thread, which reopens it
-//     (createCommentFor in internal/dispatch/api/comment_create.go clears resolved in the
-//     reply's own transaction and appends comment.reopened and then comment.created in it).
 const (
 	loopRequirementMeanBytes = 1_205
 	loopStatusMeanBytes      = 124
 	loopReopenShare          = 0.012
 )
 
-// replyAnchoredShare is the share of replies made in anchored threads: production had 1,217 of
-// 1,576 replies in anchored threads (the 2026-10-26 production write counts, §2 of their replay
-// report).
 const replyAnchoredShare = 0.77
 
 var eventMixPresets = map[string]string{
-	// The orchestration project's writes of 2026-10-26 22:55-23:34Z (plain roots 153, anchored
-	// roots 1,495, replies 1,576, document versions 1,329). The 3:1 edit/upload split of the
-	// versions is INFERENCE from the production profile's write counts (editArtifact 6,
-	// uploadArtifact 2).
-	defaultEventMix: "comment=3,anchored=33,reply=35,edit=22,upload=7",
-	// The root report's mix, so its 1x row can be compared.
+	defaultEventMix:     "comment=3,anchored=33,reply=35,edit=22,upload=7",
 	"report-2026-10-27": "comment=50,anchored=30,edit=20",
-	// The Verified Linux spec loop's own writes over a driver day, as the issue's plan counts
-	// them: 106 verdicts and 48 requirement lines for every 50 status changes. A step drives it
-	// against the loop's own seed (-loop-seed), which is the only seed these kinds read.
-	loopEventMix: "verdict=106,requirement=48,status=50",
+	loopEventMix:        "verdict=106,requirement=48,status=50",
 }
 
-// defaultEventMix is the mix of the baseline population, production's own writes, and
-// loopEventMix the mix of the loop population: -event-mix and -loop-event-mix default to them.
 const (
 	defaultEventMix = "production-2026-10-26"
 	loopEventMix    = "spec-loop-2026-11-03"
 )
 
-// eventMixPresetNames lists the presets, sorted, for help and error text.
 func eventMixPresetNames() string {
 	return strings.Join(slices.Sorted(maps.Keys(eventMixPresets)), ", ")
 }
 
-// eventMix is a resolved --event-mix: a weight per kind.
 type eventMix struct {
 	Name    string             `json:"name"`
 	Weights map[string]float64 `json:"weights"`
 	total   float64
 }
 
-// eventMixError refuses one item of an event mix.
 type eventMixError struct {
 	Kind   string
 	Reason string
@@ -133,8 +81,6 @@ func (e *eventMixError) Error() string {
 	return fmt.Sprintf("event mix: %q %s", e.Kind, e.Reason)
 }
 
-// parseEventMix reads a preset name or "kind=weight,...". An unknown kind, a negative or
-// non-numeric weight, a repeated kind and a mix whose weights are all zero are refused.
 func parseEventMix(s string) (eventMix, error) {
 	name := s
 	if preset, ok := eventMixPresets[s]; ok {
@@ -173,16 +119,10 @@ func parseEventMix(s string) (eventMix, error) {
 	return m, nil
 }
 
-// mixSeed is the seed an event mix is checked against: today's seed.json (seedFile) or the
-// Verified Linux spec loop's own exported seed (loopSeed, loopseed_export.go). Each says why it
-// cannot serve one write kind, which is all the check asks of it.
 type mixSeed interface {
 	refuseKind(kind string) string
 }
 
-// checkSeedMix refuses a seed the mix cannot draw from, naming the kind and the record it holds
-// none of. path names the seed. The kinds are walked in eventKinds order, so a seed that cannot
-// serve two of them is refused by the first.
 func checkSeedMix(s mixSeed, mix eventMix, path string) error {
 	for _, kind := range eventKinds {
 		if mix.Weights[kind] <= 0 {
@@ -195,11 +135,6 @@ func checkSeedMix(s mixSeed, mix eventMix, path string) error {
 	return nil
 }
 
-// refuseKind says why seed.json cannot serve one write kind, "" when it can (mixSeed). A reply
-// needs a root comment to answer and an anchored comment a quote to anchor on, in every issue,
-// since a write lands on any issue the step uses. The loop's three kinds read records of the
-// loop's own seed - a review page, a spare quote row, a resolved requirement thread - which no
-// issue of seed.json holds.
 func (sf seedFile) refuseKind(kind string) string {
 	switch kind {
 	case kindVerdict:
@@ -224,7 +159,6 @@ func (sf seedFile) refuseKind(kind string) string {
 	return ""
 }
 
-// pick maps x in [0, 1) to a kind in proportion to the weights.
 func (m eventMix) pick(x float64) string {
 	x *= m.total
 	last := ""
@@ -242,35 +176,20 @@ func (m eventMix) pick(x float64) string {
 	return last
 }
 
-// eventPlan is one write, fully decided by the event generator's RNG before it is sent. marker
-// is the write's counter in the run (markerTag).
 type eventPlan struct {
-	marker  int64
-	kind    string
-	issue   int // index into the seed's issues
-	session int // index of the writing session
-	human   bool
-	quote   string
-	replyTo string
-	// mentions are the sessions a comment mentions (-mention-frac), by index.
+	marker   int64
+	kind     string
+	issue    int
+	session  int
+	human    bool
+	quote    string
+	replyTo  string
 	mentions []int
-	// The loop mix's own draws, all zero without -loop-seed: page is where the review page a
-	// verdict writes a new version of stands in the proposal's pages, body the byte size of the
-	// write's text, and reopen makes a status change the reply-alone form that reopens a
-	// resolved thread.
-	page   int
-	body   int
-	reopen bool
+	page     int
+	body     int
+	reopen   bool
 }
 
-// planEvent draws one write of a population from its event stream: a session, one of the issues
-// that session watches in this population, a person or the session as author, a kind of the
-// population's mix, and the kind's quote or reply root. In the loop's population the kind's
-// draws are the loop's (planLoopEvent), which replace the watched issue with the proposal the
-// kind's own weighted draw lands on. A comment's mentions come from the write's own stream
-// (planMentions), so they leave the schedule as it is. The knobs both populations share - the
-// step's -human, -mention-frac and -mentions - come from cfg; everything else is the
-// population's own.
 func planEvent(r *rand.Rand, pop *population, cfg runConfig, marker int64) eventPlan {
 	sIdx := r.IntN(len(pop.sessions))
 	s := pop.sessions[sIdx]
@@ -298,10 +217,6 @@ func planEvent(r *rand.Rand, pop *population, cfg runConfig, marker int64) event
 	return p
 }
 
-// planLoopEvent draws the loop mix's write: the proposal it lands on, in proportion to its
-// requirement ids among the proposals that hold what the kind needs (loopSeed.pick), and what the
-// kind reads of that proposal. checkSeedMix has refused a mix whose kinds no proposal can serve,
-// so every draw below has something to draw from.
 func planLoopEvent(r *rand.Rand, ls *loopSeed, p eventPlan) eventPlan {
 	switch p.kind {
 	case kindVerdict:
@@ -329,10 +244,6 @@ func planLoopEvent(r *rand.Rand, ls *loopSeed, p eventPlan) eventPlan {
 	return p
 }
 
-// loopDrawBytes draws one body size whose mean is mean, from the lognormal the planner draws the
-// seed's own body sizes from (loopBodySigma): a measured mean is the mean of a spread, and the
-// loop's lines are spread. A draw is at least one byte and at most loopBodyCap, which a longer
-// body is refused by (400 CAP_EXCEEDED).
 func loopDrawBytes(r *rand.Rand, mean float64) int {
 	median := mean / math.Exp(loopBodySigma*loopBodySigma/2)
 	return min(max(int(math.Round(median*math.Exp(loopBodySigma*r.NormFloat64()))), 1), loopBodyCap)
@@ -340,14 +251,10 @@ func loopDrawBytes(r *rand.Rand, mean float64) int {
 
 func revisionToken(n int) string { return fmt.Sprintf("Revision token r%d", n) }
 
-// currentRevision reads the first "Revision token r<N>" in text.
 func currentRevision(text string) (int, bool) {
 	return firstNumberAfter(text, "Revision token r")
 }
 
-// firstNumberAfter reads the decimal number the first prefix in text is followed by: how both
-// resyncs read back the state of a document they lost the answer to, the spec's revision token
-// and a review page's generation (loopPageGeneration).
 func firstNumberAfter(text, prefix string) (int, bool) {
 	i := strings.Index(text, prefix)
 	if i < 0 {
@@ -362,26 +269,17 @@ func firstNumberAfter(text, prefix string) (int, bool) {
 	return n, err == nil
 }
 
-// writer sends planned writes, each with the run's marker nonce. Edits and uploads to one issue
-// are serialized, and each issue's revision token is tracked from r0 (the seed's), re-read from
-// the document when a response was lost. Under a loop seed it also holds each proposal's
-// inventory of spare quote rows, which the requirement kind takes one of per write, and each
-// review page's generation, which the verdict kind writes the next of.
 type writer struct {
-	a     *api
-	sf    seedFile
-	loop  *loopSeed
-	nonce int64
-	locks []sync.Mutex
-	revs  []int
-	lg    *log.Logger
-	// quotes is the requirement kind's state per proposal, by the index of the step's issues, and
-	// pages the verdict kind's state per review page of each of them.
+	a      *api
+	sf     seedFile
+	loop   *loopSeed
+	nonce  int64
+	locks  []sync.Mutex
+	revs   []int
+	lg     *log.Logger
 	quotes []loopQuotes
 	pages  [][]loopPage
 
-	// mu guards what the loop's writes record beyond their one writeRec: the requests each class
-	// sent, since a status change sends two, and what the run met on the way.
 	mu          sync.Mutex
 	reqs        map[string]*loopRequests
 	lat         map[string][]float64
@@ -392,11 +290,6 @@ type writer struct {
 	pageReads   int
 }
 
-// loopQuotes is the requirement kind's inventory on one proposal: the part document its threads
-// anchor in and the spare quote rows of that document no write has taken yet. It starts as the
-// seed's last part document and the 64 rows the planner reserved on it (loopSpareQuotes); a
-// document that answers 413 CAP_EXCEEDED, or whose rows are all taken, is replaced by a part
-// document this run opens, with a fresh inventory of its own.
 type loopQuotes struct {
 	doc   string
 	rows  []string
@@ -404,28 +297,12 @@ type loopQuotes struct {
 	full  bool
 }
 
-// loopPage is the verdict kind's state on one review page: the generation of the text this run
-// believes the page holds, whether it knows it, and the lock that keeps two verdicts off one
-// page, as the issue's lock keeps two edits off one spec. A verdict's find is the page's current
-// text, so two verdicts that drew it at once would send the same find and the second would be
-// refused for a page the first had already rewritten.
-//
-// A run learns the generation by reading the page before its first verdict on it rather than by
-// assuming the seed's 0. A step of the deployment resets the database from its template first,
-// so every page is at 0 then and the read confirms it; a run on a database an earlier run
-// already wrote would otherwise send one find no page holds and record a refused write for each
-// of the seed's 6,057 review pages, which criterion (a), committed events/s at or above 0.95 of
-// offered, would read as Dispatch dropping writes.
 type loopPage struct {
 	mu    sync.Mutex
 	gen   int
 	known bool
 }
 
-// The classes of request the loop's writes send. A write kind's own request and the extra
-// request it sometimes needs are classes of their own, so what a step sent is read as it was
-// sent: summary.json's events.by_kind counts one write per arrival and times the event its
-// marker names, and these count the requests.
 const (
 	loopClassVerdict         = "verdict"
 	loopClassRequirement     = "requirement"
@@ -434,12 +311,9 @@ const (
 	loopClassStatusResolve   = "status-resolve"
 )
 
-// loopClasses is every class, in the order summary.json lists them.
 var loopClasses = []string{loopClassVerdict, loopClassRequirement, loopClassRequirementPart,
 	loopClassStatusReply, loopClassStatusResolve}
 
-// loopRequests is one class of request the loop's writes sent: how many, how many were refused,
-// the codes the refusals named, and how long the requests took from arrival to response.
 type loopRequests struct {
 	Class     string         `json:"class"`
 	Requests  int            `json:"requests"`
@@ -448,24 +322,13 @@ type loopRequests struct {
 	LatencyMs stat           `json:"latency_ms"`
 }
 
-// loopRun is what summary.json records of a loop step beyond its events: the requests each class
-// sent, and what the requirement and status kinds met.
 type loopRun struct {
-	Requests []loopRequests `json:"requests"`
-	// Reopens counts the status changes sent as a reply alone in a resolved thread
-	// (loopReopenShare), which reopens it.
-	Reopens int `json:"reopens"`
-	// CapExceeded counts the requirement writes a part document refused with 413, and NewParts
-	// the part documents those refusals, and the inventories they exhausted, made this run open.
-	CapExceeded int `json:"cap_exceeded"`
-	NewParts    int `json:"new_parts"`
-	// PageResyncs counts the verdicts whose op did not apply and made the run re-read its review
-	// page for the generation the page stands at (resyncPage): a response this run lost, or a
-	// page another run has written since.
-	PageResyncs int `json:"page_resyncs"`
-	// PageReads counts the review pages this run read once before its first verdict on them, to
-	// learn the generation the page stands at. One per page a step's verdicts touched.
-	PageReads int `json:"page_reads"`
+	Requests    []loopRequests `json:"requests"`
+	Reopens     int            `json:"reopens"`
+	CapExceeded int            `json:"cap_exceeded"`
+	NewParts    int            `json:"new_parts"`
+	PageResyncs int            `json:"page_resyncs"`
+	PageReads   int            `json:"page_reads"`
 }
 
 func newWriter(a *api, sf seedFile, loop *loopSeed, nonce int64, lg *log.Logger) *writer {
@@ -479,8 +342,6 @@ func newWriter(a *api, sf seedFile, loop *loopSeed, nonce int64, lg *log.Logger)
 	w.pages = make([][]loopPage, len(loop.Proposals))
 	for i := range loop.Proposals {
 		pr := &loop.Proposals[i]
-		// A proposal whose last part document the seed does not hold starts with no inventory:
-		// its first requirement write opens a part document of its own.
 		if pr.serves(loopNeedLastPart) {
 			w.quotes[i] = loopQuotes{doc: pr.Parts[pr.LastPart].ArtifactID, rows: pr.SpareQuotes}
 		}
@@ -489,8 +350,6 @@ func newWriter(a *api, sf seedFile, loop *loopSeed, nonce int64, lg *log.Logger)
 	return w
 }
 
-// record counts one request of a class and times it from its arrival in Dispatch's socket, as
-// the request generator times a read (summarizeRequests).
 func (w *writer) record(class string, res callResult) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -515,8 +374,6 @@ func (w *writer) record(class string, res callResult) {
 	c.Codes[strings.TrimSpace(code)]++
 }
 
-// loopRecord is what the loop's writes sent, for summary.json; nil for a step without a loop
-// seed, which sends none of these classes.
 func (w *writer) loopRecord() *loopRun {
 	if w.loop == nil {
 		return nil
@@ -539,7 +396,6 @@ func (w *writer) loopRecord() *loopRun {
 	return out
 }
 
-// do sends one write and returns its record.
 func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 	is := w.sf.Issues[p.issue]
 	rec := writeRec{Marker: p.marker, Kind: p.kind, Issue: is.Key, Mentions: len(p.mentions)}
@@ -575,8 +431,6 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 		old, found := currentRevision(markdown)
 		switch {
 		case text.err == nil && (text.status == http.StatusTooManyRequests || text.status == http.StatusServiceUnavailable):
-			// Dispatch refused the read the upload needs, so it refused the upload: a refusal of
-			// the write with the read's code and latency, not a transport error.
 			rec.Sent, rec.Arrival, rec.Response, rec.Status, rec.ConnWait = text.start, text.arrival(), text.end, text.status, text.connWait
 			rec.Code, rec.Conn = text.code, text.conn
 			w.lg.Printf("write %s %s: read %s before upload: %d %s", p.kind, is.Key, specName, text.status, trunc(text.body))
@@ -590,30 +444,17 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 		}
 		content := strings.Replace(markdown, revisionToken(old), revisionToken(old+1), 1)
 		path = "/api/v1/issues/" + is.Key + "/artifacts"
-		// The upload replaces a document that exists, so it names the base it read above; the
-		// issue's lock above holds every other upload of this spec off until this one answers.
 		body = map[string]any{
 			"name": specName, "content": content, "summary": fmt.Sprintf("%s upload revision %d", tag, old+1),
 			"precondition": map[string]any{"document": token},
 		}
 		w.revs[p.issue] = old
 	case kindVerdict:
-		// A verdict rewrites the page it lands on, as the loop's does: the op replaces the page's
-		// paragraph with one of the same size drawn at the next generation, so the request
-		// carries the page's own bytes twice - the text it finds and the text it writes - and the
-		// version Dispatch stores stays the page the loop measured (loopPageMean, 9,954 bytes).
-		// An insert would make the request a few hundred bytes and grow the stored page by every
-		// verdict the step sends, which the loop never does.
-		//
-		// The page's lock is one verdict's at a time: two that drew the page's text together
-		// would send one find, and the second would look for text the first had replaced.
 		pg := &w.pages[p.issue][p.page]
 		pg.mu.Lock()
 		defer pg.mu.Unlock()
 		pr := &w.loop.Proposals[p.issue]
 		page := pr.ReviewPages[p.page]
-		// The first verdict of this run on this page reads the page for the generation it
-		// stands at, rather than assuming the seed's 0: see loopPage.
 		if !pg.known {
 			w.readPageGeneration(ctx, pg, p)
 		}
@@ -625,8 +466,6 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 			"summary": tag + " verdict",
 		}
 	case kindRequirement:
-		// The proposal's inventory is one write's at a time: two requirement writes must not
-		// anchor on one row, and the part document a refusal replaces must be replaced once.
 		w.locks[p.issue].Lock()
 		defer w.locks[p.issue].Unlock()
 		doc, quote, opened, ok := w.requirementTarget(ctx, p, id, tag)
@@ -667,11 +506,6 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 	switch p.kind {
 	case kindVerdict:
 		w.record(loopClassVerdict, res)
-		// The page's lock is still held, so the generation and the page move together. A verdict
-		// Dispatch answered holds the page at the generation it wrote; one it refused 429
-		// EDIT_QUEUE_FULL never reached the document (internal/dispatch/api/server.go:832-834),
-		// so the page is where this run left it; any other answer - a find Dispatch did not
-		// match, a response this run lost - leaves the page where only the page can say.
 		pg := &w.pages[p.issue][p.page]
 		switch {
 		case res.ok():
@@ -681,9 +515,6 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 		}
 	case kindRequirement:
 		w.record(loopClassRequirement, res)
-		// A part document whose margin is full answers 413: the next requirement write on this
-		// proposal opens a new one rather than sending this refusal again. The proposal's lock
-		// is still held, so the flag and the inventory move together.
 		if res.status == http.StatusRequestEntityTooLarge {
 			w.quotes[p.issue].full = true
 			w.mu.Lock()
@@ -706,17 +537,10 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 	return rec
 }
 
-// loopWriteText is the text of one loop write of n bytes: the marker and what the write is,
-// then filler (loopFillText). A size under the head's own length would cut the marker off, and
-// a write the run cannot find its event by is a write it cannot time, so the head is the floor.
 func loopWriteText(head string, n int) string {
 	return loopFillText(head, max(n, len(head)))
 }
 
-// requirementTarget is the part document a requirement thread anchors in and the spare quote row
-// it takes. It opens a new part document on the proposal when the document it was anchoring in
-// answered 413 or its spare rows are all taken; opened is that write's answer when it failed,
-// which is why there is nothing to anchor on. The proposal's lock is the caller's.
 func (w *writer) requirementTarget(ctx context.Context, p eventPlan, id who, tag string) (doc, quote string, opened callResult, ok bool) {
 	q := &w.quotes[p.issue]
 	if q.doc == "" || q.full || len(q.rows) == 0 {
@@ -728,9 +552,6 @@ func (w *writer) requirementTarget(ctx context.Context, p eventPlan, id who, tag
 	return q.doc, quote, opened, true
 }
 
-// openPart opens one part document on the proposal, carrying a fresh inventory of spare quote
-// rows for the requirement threads this run writes into it. Its rows name the run's nonce, so
-// they are rows of this document alone and an anchor resolves on exactly one line.
 func (w *writer) openPart(ctx context.Context, p eventPlan, id who, tag string, q *loopQuotes) (callResult, bool) {
 	pr := &w.loop.Proposals[p.issue]
 	rows := make([]string, loopSpareQuotes)
@@ -763,9 +584,6 @@ func (w *writer) openPart(ctx context.Context, p eventPlan, id who, tag string, 
 	return res, true
 }
 
-// loopRunPartName names a part document a run opened, and loopRunSpareRow one of its quote rows.
-// Both carry the run's marker nonce, so two runs against one seed write their own documents and
-// anchor on their own lines.
 func loopRunPartName(nonce int64, part int) string {
 	return fmt.Sprintf("part-run-%s-%03d.md", formatNonce(nonce), part+1)
 }
@@ -775,10 +593,6 @@ func loopRunSpareRow(nonce int64, proposal, part, row int) string {
 		proposal, formatNonce(nonce), part, row)
 }
 
-// resolveThread sends the second request of a status change: the resolve of the thread its reply
-// answered. The resolve carries no text, so the comment.resolved it appends holds no marker and
-// the delivery join cannot time it (commit-trigger.sql reads the marker out of the payload); the
-// request is counted and timed as a class of its own instead (summary.json loop.requests).
 func (w *writer) resolveThread(ctx context.Context, p eventPlan, id who) {
 	body := map[string]any{}
 	if !p.human {
@@ -791,15 +605,10 @@ func (w *writer) resolveThread(ctx context.Context, p eventPlan, id who) {
 	}
 }
 
-// specText reads the issue's spec text: the GET's result, the document's markdown and its
-// document token, both "" when the read failed or its body did not decode. The token is the base
-// an upload of a new version of that document names (its `precondition`).
 func (w *writer) specText(ctx context.Context, issue int, id who) (callResult, string, string) {
 	return w.artifactText(ctx, w.sf.Issues[issue].ArtifactID, id)
 }
 
-// artifactText reads one document's text: the GET's result, the document's markdown and its
-// document token, both "" when the read failed or its body did not decode.
 func (w *writer) artifactText(ctx context.Context, artifact string, id who) (callResult, string, string) {
 	res := w.a.call(ctx, "GET", "/api/v1/artifacts/"+artifact+"/text", id, nil)
 	var doc struct {
@@ -812,8 +621,6 @@ func (w *writer) artifactText(ctx context.Context, artifact string, id who) (cal
 	return res, doc.Markdown, doc.Token
 }
 
-// resync reads the spec's current revision token after an edit or upload whose outcome the
-// generator did not see (a client timeout on a write the server went on to commit).
 func (w *writer) resync(ctx context.Context, issue int) {
 	_, markdown, _ := w.specText(ctx, issue, who{})
 	if n, ok := currentRevision(markdown); ok {
@@ -821,13 +628,6 @@ func (w *writer) resync(ctx context.Context, issue int) {
 	}
 }
 
-// resyncPage reads a review page's current text after a verdict whose op did not apply, and takes
-// the generation the page's paragraph names as the one the next verdict finds, as resync takes
-// the spec's revision token. Without it a page this run's generation had drifted from - a
-// response the run lost, a page another run wrote - would refuse this run's every later verdict,
-// since each would look for text the page no longer holds. A page whose text names no generation
-// is one this run cannot reproduce, which it logs rather than guesses at. The page's lock is the
-// caller's.
 func (w *writer) resyncPage(ctx context.Context, pg *loopPage, p eventPlan) {
 	w.mu.Lock()
 	w.pageResyncs++
@@ -835,9 +635,6 @@ func (w *writer) resyncPage(ctx context.Context, pg *loopPage, p eventPlan) {
 	w.readPage(ctx, pg, p)
 }
 
-// readPageGeneration is the same read before this run's first verdict on a page, which learns
-// the generation rather than recovering from a find that missed; it is counted apart from a
-// resync (loopRun.PageReads) because it costs one read and no refused write.
 func (w *writer) readPageGeneration(ctx context.Context, pg *loopPage, p eventPlan) {
 	w.mu.Lock()
 	w.pageReads++
@@ -845,10 +642,6 @@ func (w *writer) readPageGeneration(ctx context.Context, pg *loopPage, p eventPl
 	w.readPage(ctx, pg, p)
 }
 
-// readPage reads a review page and takes the generation its paragraph names. A page whose text
-// names none is one this run cannot reproduce, which it logs rather than guesses at, leaving the
-// generation it had; a page it read is known, so the next verdict on it sends no speculative
-// find. The page's lock is the caller's.
 func (w *writer) readPage(ctx context.Context, pg *loopPage, p eventPlan) {
 	page := w.loop.Proposals[p.issue].ReviewPages[p.page]
 	res, markdown, _ := w.artifactText(ctx, page.ArtifactID, who{})

@@ -19,14 +19,15 @@
 -- the comment the statement wrote, so no writer writes the table itself. A comment's delete takes
 -- its row with it (the foreign key's cascade). A delete of a comment through the routes only stamps
 -- deleted_at, and the lists show a deleted comment, so deleted_at moves no row. The rows of the
--- comments stored before this migration are written at boot (store.FillCommentAnchorArtifacts,
--- 20261218171514's cursor), in committed batches, before the process serves.
+-- comments stored before this migration are written by the comment-anchor-artifacts-fill release
+-- pass (store.FillCommentAnchorArtifacts, 20261218171514's cursor), in committed batches, which
+-- envoy-dispatch migrate or a step-off boot runs before the release serves.
 --
 -- comments' locks: the foreign key and the two create trigger statements take SHARE ROW EXCLUSIVE
 -- on comments, which waits for the transactions that have written a comment and holds back new
 -- writes while it waits, under the runner's five-second bound (pgmigrate.LockTimeout), and leaves
 -- its reads alone. Every comment written before the triggers exist is committed by then, so the
--- boot's fill, which runs after the migrations, reads it. The index is built with the table, which
+-- pass's fill, which runs after the migrations, reads it. The index is built with the table, which
 -- is empty, so it locks no other table.
 create table comment_anchor_artifacts (
   comment_id uuid primary key references comments (id) on delete cascade,

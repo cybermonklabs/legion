@@ -18,7 +18,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -37,7 +37,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -62,7 +62,7 @@
     "x-auth": "any"
   },
   "put": {
-    "description": "Set the delivery timeline's configuration after proving the GitHub App can read the deploy repository; 409 DELIVERY_SETTINGS_ACCESS a credential or repository problem.",
+    "description": "Set the delivery timeline's configuration after proving the GitHub App can read the deploy repository; 409 DELIVERY_SETTINGS_ACCESS a credential or repository problem. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
     "operationId": "putApiV1SettingsDelivery",
     "parameters": [
       {
@@ -90,7 +90,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -109,7 +109,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -125,6 +125,9 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-scopes": [
+      "settings"
+    ],
     "x-write-scope": "deployment"
   }
 }

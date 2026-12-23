@@ -8,7 +8,8 @@
 -- buffers and 124 ms a call, and a page of 200 sessions read them for the whole roster first.
 --
 -- The table is kept by triggers on events, asks and issues.closed_at (20261218171502,
--- 20261218171503 and 20261218171504), and by the boot's fill (store.FillAgentProjection) for the
+-- 20261218171503 and 20261218171504), and by the agent-projection-fill release pass
+-- (store.FillAgentProjection), which envoy-dispatch migrate or a step-off boot runs, for the
 -- sessions that wrote before them. Each write those triggers watch fires two: an immediate one,
 -- which records what its row owes in the transaction's owed set (agent_activity_owe), and a
 -- constraint trigger deferred to the commit, as 20261117100015's is, which settles that set
@@ -35,10 +36,10 @@ create table agent_activity (
 -- row, the fill's keyset cursor: the highest session id the fill has counted, in the order
 -- events_session_actor_created_at_idx (0026) and asks_session_author_created_at_id_idx (0025) key
 -- them, '' before its first batch. The fill is owed while the row is there, and its last batch,
--- the one that finds no session above the cursor, deletes it, so a boot after the fill has
--- finished reads one empty table and stops. As 20261117100016's row is, it is inserted here
--- whatever events and asks hold: a database created empty owes a fill of nothing, which its
--- first boot's one batch finds and deletes.
+-- the one that finds no session above the cursor, deletes it, so a run of the pass after the fill
+-- has finished reads one empty table and stops. As 20261117100016's row is, it is inserted here
+-- whatever events and asks hold: a database created empty owes a fill of nothing, which the
+-- pass's first run finds and deletes in one batch.
 create table agent_activity_fill (
   singleton boolean primary key default true check (singleton),
   session_id text not null default ''
@@ -113,7 +114,7 @@ begin
 end;
 $$;
 
--- agent_activity_fill_batch is one batch of the boot's fill (store.FillAgentProjection): it
+-- agent_activity_fill_batch is one batch of the release pass's fill (store.FillAgentProjection): it
 -- takes the next `size` sessions above the cursor that wrote an event or an ask, in id order,
 -- counts each again through agent_activity_refresh, moves the cursor to the last of them and
 -- answers how many it took. A batch that finds no session above the cursor deletes the row and

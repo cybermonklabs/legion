@@ -37,7 +37,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -56,7 +56,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -75,7 +75,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -87,7 +87,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -149,7 +149,7 @@
     }
   },
   "post": {
-    "description": "Mint a personal agent token: scopes is the set the new token holds, defaulting to the caller's own scopes except p0 and issue-create; a browser's default remains person and approve. A token holds p0 or issue-create only where the body names it, either may be held alone, and [] holds none. A blank name is 400 AGENT_TOKEN_INPUT. Read alone or with person mints a read-only token. An unknown scope, approve without person, or read with approve, p0 or issue-create is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not hold itself, including p0 and issue-create, is 403 OAUTH_SCOPE_REQUIRED. expires_at, an RFC 3339 time, is when the token stops working: after now and at most 366 days after it by the database's clock, and 400 AGENT_TOKEN_INPUT otherwise; with none the token expires 90 days after the mint, and from its expires_at on it is refused 401 TOKEN_EXPIRED. Answers 201 the token with its plaintext in token, the one time it is shown, so an Idempotency-Key never keeps the answer: a repeat under the key is 409 KEY_COMMITTED and mints no second token. Needs the person and approve scopes.",
+    "description": "Mint a personal agent token: scopes is the set the new token holds, defaulting to the caller's own scopes except p0, settings and issue-create; a browser's default remains person and approve. A token holds p0, settings (which writes Dispatch settings) or issue-create only where the body names it, each may be held alone, and [] holds none. A blank name is 400 AGENT_TOKEN_INPUT. Read alone or with person mints a read-only token. An unknown scope, approve without person, or read with approve, p0, settings or issue-create is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not hold itself, including p0, settings and issue-create, is 403 OAUTH_SCOPE_REQUIRED. projects is the projects the token lists, at most 16, each one the caller sees: a list past that, naming a project the caller does not see or no project holds, or given to a read-only token is 400 TOKEN_PROJECTS_INPUT, and a restricted member's token that lists none is 400 PROJECTS_REQUIRED. expires_at, an RFC 3339 time, is when the token stops working: after now and at most 366 days after it by the database's clock, and 400 AGENT_TOKEN_INPUT otherwise; with none the token expires 90 days after the mint, and from its expires_at on it is refused 401 TOKEN_EXPIRED. Answers 201 the token with its plaintext in token, the one time it is shown, so an Idempotency-Key never keeps the answer: a repeat under the key is 409 KEY_COMMITTED and mints no second token. Needs the person and approve scopes.",
     "operationId": "postApiV2MeAgentTokens",
     "parameters": [
       {
@@ -177,7 +177,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -196,7 +196,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -215,7 +215,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -272,6 +272,7 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PROJECTS_REQUIRED": 400,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
@@ -281,6 +282,7 @@
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "TOKEN_EXPIRED": 401,
+      "TOKEN_PROJECTS_INPUT": 400,
       "TOKEN_REVOKED": 401,
       "TOKEN_SCOPES_INPUT": 400,
       "UNAUTHORIZED": 401

@@ -129,6 +129,9 @@ type meV2 struct {
 	ProjectScope *string  `json:"project_scope"`
 	Scopes       []string `json:"scopes"`
 	Cut          *string  `json:"cut"`
+	// MemberKind is the member kind of the person the credential acts for (memberKindOf), as GET
+	// /api/v1/whoami answers it; null for a credential that acts for none.
+	MemberKind *string `json:"member_kind" enum:"full,restricted"`
 	// SignInRequired is whether Dispatch refuses every write this credential makes until a person
 	// signs in on its machine (403 SIGN_IN_REQUIRED), the decision writeNeedsASignedInPerson acts
 	// on (signInRequired), as GET /api/v1/whoami answers it; false for a person at a browser.
@@ -143,14 +146,23 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, meOf(r, actor, human))
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	me := meOf(r, actor, human)
+	me.MemberKind = memberKindOf(viewer, resolved)
+	WriteJSON(w, http.StatusOK, me)
 }
 
-// meOf is GET /api/v2/me's answer for actor, the caller r's credential resolved as (human for a
-// person at a browser): the one builder of it, which getMeV2 answers and the Dispatch-Caller
-// header of every answer names (caller_header.go), so the two cannot drift. It reads the caller
-// and r's Authorization scheme alone, which says whether the caller is a broker-issued token
-// (signInRequiredOf), so it resolves nothing again and reads no database.
+// meOf is the identity and the cut GET /api/v2/me answers for actor, the caller r's credential
+// resolved as (human for a person at a browser): the one builder of them, which getMeV2 answers
+// and the Dispatch-Caller header of every answer names (caller_header.go), so the two cannot
+// drift. It reads the caller and r's Authorization scheme alone, which says whether the caller is
+// a broker-issued token (signInRequiredOf), so it resolves nothing again and reads no database.
+// member_kind, the membership of the person the credential acts for rather than the credential's
+// identity or cut, is no part of it: getMeV2 reads it from the request's viewer and adds it.
 func meOf(r *http.Request, actor model.Actor, human bool) meV2 {
 	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential)}
 	switch {

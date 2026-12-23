@@ -414,12 +414,18 @@ func sfStringDifference(bare sfBare, value string) string {
 	return ""
 }
 
+// notInHeader is the member GET /api/v2/me answers that Dispatch-Caller leaves out: member_kind, the
+// membership of the person the credential acts for, which is neither the credential's identity nor
+// its cut and which the server reads from the request's viewer for GET /api/v2/me and GET
+// /api/v1/whoami, and not for the header.
+const notInHeader = "member_kind"
+
 // Difference says how the Dispatch-Caller values of an answer's header fail to name the caller
 // GET /api/v2/me answered as me, its JSON decoded, and "" where they name it. The field is one
-// line holding an RFC 9651 Dictionary whose members are me's, each key once and with no
-// parameter: a member whose JSON value is null or absent is left out, a string is an sf-string or,
-// where it is not printable ASCII, a Display String, an array of strings an Inner List of them (()
-// for an empty one), and a boolean a Boolean.
+// line holding an RFC 9651 Dictionary whose members are me's identity and cut, every member of me
+// but notInHeader, each key once and with no parameter: a member whose JSON value is null or
+// absent is left out, a string is an sf-string or, where it is not printable ASCII, a Display
+// String, an array of strings an Inner List of them (() for an empty one), and a boolean a Boolean.
 func Difference(values []string, me map[string]any) string {
 	if len(values) != 1 {
 		return fmt.Sprintf("the answer carries %d %s lines %q, want one", len(values), Header, values)
@@ -436,12 +442,16 @@ func Difference(values []string, me map[string]any) string {
 			continue
 		}
 		seen[entry.key] = true
+		if entry.key == notInHeader {
+			problems = append(problems, fmt.Sprintf("names %q, which the header leaves out", entry.key))
+			continue
+		}
 		if problem := callerMemberDifference(entry.member, me[entry.key]); problem != "" {
 			problems = append(problems, fmt.Sprintf("member %q %s", entry.key, problem))
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(me)) {
-		if value := me[key]; value != nil && !seen[key] {
+		if value := me[key]; value != nil && !seen[key] && key != notInHeader {
 			problems = append(problems, fmt.Sprintf("leaves out %q, which GET /api/v2/me answers %v", key, value))
 		}
 	}

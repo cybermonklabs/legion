@@ -40,7 +40,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -59,7 +59,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -78,7 +78,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -90,7 +90,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -177,7 +177,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -196,7 +196,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -215,7 +215,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -241,7 +241,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -354,7 +354,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -373,7 +373,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }
@@ -392,7 +392,7 @@
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
-            "description": "GET /api/v2/me's answer for the request's credential, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
               "type": "string"
             }

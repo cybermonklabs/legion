@@ -8,7 +8,8 @@
 --
 -- The table is kept by triggers on messages, user_agent_read, user_agent_state and
 -- user_agent_reply_read (20261218171507 through 20261218171510), each in a migration of its own,
--- and by the boot's fill (store.FillUserAgentUnread) for what was stored before them. Each write
+-- and by the user-agent-unread-fill release pass (store.FillUserAgentUnread), which
+-- envoy-dispatch migrate or a step-off boot runs, for what was stored before them. Each write
 -- those triggers watch fires two, as 20261218171501's do: an immediate one owes the pairs its row
 -- can move a count (user_agent_unread_owe) and, for a write of messages or user_agent_reply_read,
 -- the messages whose roots decide those pairs (user_agent_unread_owe_seed), and a constraint
@@ -32,8 +33,8 @@ create table user_agent_unread (
 -- one row, the fill's keyset cursor: the highest (login, session_id) pair the fill has counted in
 -- messages_direct_roots (0051) order, ('', '') before its first batch. The fill is owed while the
 -- row is there, and its last batch, the one that finds no pair above the cursor, deletes it, so a
--- boot after the fill has finished reads one empty table and stops. Inserted here whatever
--- messages holds, as 20261218171501's cursor is.
+-- run of the pass after the fill has finished reads one empty table and stops. Inserted here
+-- whatever messages holds, as 20261218171501's cursor is.
 create table user_agent_unread_fill (
   singleton boolean primary key default true check (singleton),
   login text not null default '',
@@ -448,7 +449,7 @@ begin
 end;
 $$;
 
--- user_agent_unread_fill_batch is one batch of the boot's fill (store.FillUserAgentUnread): it
+-- user_agent_unread_fill_batch is one batch of the pass's fill (store.FillUserAgentUnread): it
 -- takes the next `size` distinct (login, session_id) pairs above the cursor from
 -- messages_direct_roots, counts each through user_agent_unread_refresh, moves the cursor to the
 -- last of them and answers how many it took. A batch that finds no pair above the cursor deletes

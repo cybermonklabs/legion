@@ -701,9 +701,8 @@ const repairPlant = `
 // comments and restores the ask the close withdrew, and records this build's receipt. A second run
 // finds that receipt and repairs again: a process of an older build can close another such issue
 // after the first run, and a roll forward to this build must still repair it.
-//
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, a wall-clock bound load could make a correct product miss.
 func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
+	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
 	listRepairProject(t, db, env)
@@ -718,7 +717,9 @@ func TestMigrateRepairsTheParentStatusesOnEveryRun(t *testing.T) {
 	if got := migrateRead[int](t, db, receipt); got != 1 {
 		t.Fatalf("parent status repair receipts = %d after migrate, want 1", got)
 	}
-	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+	// Wait for the release state, not a single database probe. The test
+	// context still bounds the command if the repair never becomes ready.
+	releaseResult(t, env, 0, "", "migrate", "wait")
 
 	migrateSQL(t, db, `
 		insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)

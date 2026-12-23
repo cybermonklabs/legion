@@ -25,7 +25,6 @@ import (
 // issuecolumns.Writers exempts as imported by no server package.
 var Analyzer = newAnalyzer(issuecolumns.Writers)
 
-// serverPackage is the server's main package, whose pass judges the rule.
 const serverPackage = report.ModulePath + "/cmd/dispatch"
 
 // exemptFixtures is how many writers issuecolumns.Writers exempts as imported by no package of the
@@ -33,7 +32,6 @@ const serverPackage = report.ModulePath + "/cmd/dispatch"
 // seed.
 const exemptFixtures = 3
 
-// newAnalyzer is the rule over writers, the census whose exemptions it holds.
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "fixtureimports",
@@ -48,8 +46,6 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 	if !result.Root || pass.Pkg.Path() != serverPackage {
 		return nil
 	}
-	// fixtures are the writers the census exempts as imported by no package of the server, each
-	// by its file and its package.
 	type exempt struct{ writer, pkg string }
 	var fixtures []exempt
 	for _, writer := range writers {
@@ -66,8 +62,6 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 	if server == nil {
 		return nil
 	}
-	// The server program is what the non-test files of cmd/dispatch import, directly or through
-	// another package; a test variant's pass holds its test files' imports besides.
 	held := map[string]bool{server.Path: true}
 	for queue := []*program.Package{server}; len(queue) > 0; queue = queue[1:] {
 		for _, imported := range queue[0].Imports {

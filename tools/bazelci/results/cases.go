@@ -17,24 +17,17 @@ const (
 	CaseSkipped = "skipped"
 )
 
-// The retries a Playwright report (with includeRetries) gives a case: a failed or thrown try that a
-// later try of the case passed (flaky), and a failed or thrown try after the first (rerun).
 var retryElements = map[string]bool{"flakyFailure": true, "flakyError": true, "rerunFailure": true, "rerunError": true}
 
 // Case is one testcase of a JUnit report: rules_go's test.xml, Bun's --reporter=junit and
 // Playwright's junit reporter write this form.
 type Case struct {
-	// File is the testcase's own file attribute, which Bun writes: two of its cases with one
-	// classname and name in two files are two cases.
-	File      string `json:"file,omitempty"`
-	Classname string `json:"classname"`
-	Name      string `json:"name"`
-	Status    string `json:"status"`
-	// TimeSeconds is the case's time attribute.
-	TimeSeconds float64 `json:"time_s"`
-	// Retries are the element names of the case's failed tries inside the one test action, in
-	// order: flakyFailure, flakyError, rerunFailure or rerunError.
-	Retries []string `json:"retries,omitempty"`
+	File        string   `json:"file,omitempty"`
+	Classname   string   `json:"classname"`
+	Name        string   `json:"name"`
+	Status      string   `json:"status"`
+	TimeSeconds float64  `json:"time_s"`
+	Retries     []string `json:"retries,omitempty"`
 }
 
 // CaseID is what tells a case apart inside its row.

@@ -12,106 +12,10 @@
 package apicode
 
 import (
-	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
-
-// Code is one refusal code. Its zero value is no code at all: the API's writers answer it 500
-// INTERNAL and log where it was written.
-type Code struct {
-	// name and status are what /api/v2 answers; name is empty for a code /api/v2 never answers.
-	name   string
-	status int
-	// v1Name and v1Status are what /api/v1 answers; v1Name is empty for a code /api/v1 never
-	// answers.
-	v1Name   string
-	v1Status int
-	// fromCall marks the code whose status is the call's rather than the code's
-	// (AnswerNotKept): its statuses are 0, and writeErrorAt writes it.
-	fromCall bool
-}
-
-// Name is the code /api/v2 answers, and "" for a code /api/v2 never answers.
-func (c Code) Name() string { return c.name }
-
-// Status is the status /api/v2 answers the code with, and 0 for a code /api/v2 never answers or
-// one whose status is the call's.
-func (c Code) Status() int { return c.status }
-
-// V1Name is the code /api/v1 answers, and "" for a code /api/v1 never answers.
-func (c Code) V1Name() string { return c.v1Name }
-
-// V1Status is the status /api/v1 answers the code with, and 0 for a code /api/v1 never answers or
-// one whose status is the call's.
-func (c Code) V1Status() int { return c.v1Status }
-
-// InV1 reports whether /api/v1 answers the code.
-func (c Code) InV1() bool { return c.v1Name != "" }
-
-// InV2 reports whether /api/v2 answers the code.
-func (c Code) InV2() bool { return c.name != "" }
-
-// StatusFromCall reports whether the code takes its status from the call that writes it.
-func (c Code) StatusFromCall() bool { return c.fromCall }
-
-// IsZero reports whether c is the zero Code, which names no code.
-func (c Code) IsZero() bool { return c == Code{} }
-
-// String names the code by both of its pairs, for a test's or a log's message.
-func (c Code) String() string {
-	if c.IsZero() {
-		return "no code"
-	}
-	pair := func(name string, status int) string {
-		switch {
-		case name == "":
-			return "none"
-		case c.fromCall:
-			return name + " *"
-		}
-		return fmt.Sprintf("%s %d", name, status)
-	}
-	return fmt.Sprintf("v2 %s, v1 %s", pair(c.name, c.status), pair(c.v1Name, c.v1Status))
-}
-
-// all is the codes this file declares, in declaration order.
-var all []Code
-
-// All is the codes the API can answer, in declaration order.
-func All() []Code { return slices.Clone(all) }
-
-func declare(c Code) Code {
-	all = append(all, c)
-	return c
-}
-
-// both is a code both versions answer with one name and one status.
-func both(name string, status int) Code {
-	return declare(Code{name: name, status: status, v1Name: name, v1Status: status})
-}
-
-// renamed is a code /api/v2 answers under another name than /api/v1 does, at one status.
-func renamed(v1Name string, status int, name string) Code {
-	return declare(Code{name: name, status: status, v1Name: v1Name, v1Status: status})
-}
-
-// v2Only is a code only /api/v2 answers.
-func v2Only(name string, status int) Code {
-	return declare(Code{name: name, status: status})
-}
-
-// v1Only is a code only /api/v1 answers.
-func v1Only(name string, status int) Code {
-	return declare(Code{v1Name: name, v1Status: status})
-}
-
-// statusFromCall is a code both versions answer by one name, with the status its call names.
-func statusFromCall(name string) Code {
-	return declare(Code{name: name, v1Name: name, fromCall: true})
-}
 
 // The codes both versions answer alike: the name and the status the /api/v1 sites wrote.
 var (
@@ -522,8 +426,10 @@ var (
 	// IssueCreateScopeRequired refuses an issue create, in either API version, while
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
 	// issue-create, or that holds issue-create without person and names a project other than the
-	// create's, whatever actor the body names (refuseIssueCreateWithoutScope); its challenge
-	// names issue-create.
+	// create's, whatever actor the body names, and the opening of a project's outage issue that
+	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS does not grant (refuseIssueCreateWithoutScope); its
+	// challenge names issue-create. Nothing is written, so the request key is released
+	// (storedAnswer).
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
@@ -905,6 +811,53 @@ var (
 	TestModelRefused = both("TEST_MODEL_REFUSED", http.StatusBadRequest)
 )
 
+// The codes of who may see a project and who changes that: a project's access (the api package's
+// project_access.go), the members (members.go), the secrets broker's access answers
+// (access_answer.go), and the list of projects a personal token's mint gives it (tokenProjects).
+// Each of their routes is a row served at /api/v1 and /api/v2 by one declaration, and the
+// token's mint answers alike at both, so each code answers alike in both versions.
+var (
+	// ProjectAccessInput refuses an access write that names neither an owner nor a visibility, a
+	// visibility that is neither public nor private, or a person by no email.
+	ProjectAccessInput = both("PROJECT_ACCESS_INPUT", http.StatusBadRequest)
+	// ProjectOwnerRequired refuses an access write by a caller who sees the project and is neither
+	// an administrator (DISPATCH_ADMINS) nor its owner while a full member.
+	ProjectOwnerRequired = both("PROJECT_OWNER_REQUIRED", http.StatusForbidden)
+	// OwnerNotAllowed refuses a transfer to a new owner who is no full member who has signed in.
+	OwnerNotAllowed = both("OWNER_NOT_ALLOWED", http.StatusBadRequest)
+	// AccessListFull refuses a person added to an access list that names its most already.
+	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict)
+	// MachineLoginApprovalInFlight refuses a removal from an access list that owes the person's
+	// machine logins a revocation while an approval of theirs is being relayed to the secrets
+	// broker (store.ErrMachineLoginApprovalInFlight); the removal is tried again.
+	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict)
+	// AdminRequired refuses a member route to a caller who acts for no administrator.
+	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden)
+	// MemberInput refuses a member write naming a person by no email, or a kind that is neither
+	// full nor restricted.
+	MemberInput = both("MEMBER_INPUT", http.StatusBadRequest)
+	// MemberNotFound is a member write naming an email nobody has signed in with.
+	MemberNotFound = both("MEMBER_NOT_FOUND", http.StatusNotFound)
+	// MemberOwns refuses making a person restricted while they own a project or an access group,
+	// since only a full member owns one.
+	MemberOwns = both("MEMBER_OWNS", http.StatusConflict)
+	// AccessAccountRequired refuses an access answer to a caller that is no verified service
+	// account DISPATCH_ACCESS_ACCOUNTS names.
+	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden)
+	// TokenProjectsInput refuses a personal token's list of projects: more than the most a token
+	// lists, a project the minting credential does not see or no project holds, or a list on a
+	// read-only token.
+	TokenProjectsInput = both("TOKEN_PROJECTS_INPUT", http.StatusBadRequest)
+	// ProjectsRequired refuses a restricted member's personal token that lists no project.
+	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest)
+	// PrivateSwitchUnavailable refuses every switch of a project to private, which no release
+	// before E6b's makes.
+	PrivateSwitchUnavailable = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict)
+	// RestrictedMemberUnavailable refuses every making of a person into a restricted member, which
+	// no release before E6b's makes.
+	RestrictedMemberUnavailable = both("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict)
+)
+
 // The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a
 // constant with the v1 name and status its sites wrote, and a v2 name of its own.
 var (
@@ -1035,6 +988,7 @@ var (
 	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)
 	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict)
 	GoingRunNotFound         = v2Only("GOING_RUN_NOT_FOUND", http.StatusNotFound)
+	GoingPlanNotFound        = v2Only("GOING_PLAN_NOT_FOUND", http.StatusNotFound)
 	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict)
 	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
 	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)
