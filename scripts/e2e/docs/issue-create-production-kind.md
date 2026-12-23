@@ -91,7 +91,6 @@ LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
 ```
 
 Without `LEGION_E2E_IMAGE`, the script names the head worker image of the checkout's commit.
-On a GitHub-hosted runner, dispatch it with `gh workflow run e2e.yaml --ref <branch> -f script=issue-create-production-kind` ([the hosted runner guide](./github-hosted-runner.md)).
 
 The run creates its own kind cluster and PostgreSQL container and removes both at exit.
 Set `ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR` to choose the evidence directory.

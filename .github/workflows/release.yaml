@@ -30,27 +30,18 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # @sjawhar/pi-legion-envoy, whose version line they continue: their own names hold only npm's
 # 0.0.0 placeholder until their first publish. LEGION_VERSION_ARGS is written by hand: its envoy
 # packages are what `go list -deps ./cmd/legion` reaches for each target of
-# .github/go-release-targets.json, which packages/daemon/cmd/legion/release_list_test.go and
-# //.github/scripts:check_legion_release_paths hold it to, and its tools/moves paths are what
-# the worker image builds legion-carry from, which no check holds it to.
+# .github/go-release-targets.json. The tools/moves paths match the worker image's legion-carry inputs.
 #
 # GOPROXY's `|` falls through to direct after any error, where `,` does only after a 404 or a 410,
 # and go.sum still checks what direct serves.
 on:
   push:
     branches: [main]
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: ['automation/merge-bot/**', 'gh-readonly-queue/main/**']
+  status:
   workflow_dispatch:
     inputs:
       request_id:
         description: The id `legion gh` gives a dispatch; leave empty for a manual run
-        type: string
-        default: ""
-      ci_run_id:
-        description: Actions run id of the full CI run relaying completion; leave empty otherwise
         type: string
         default: ""
 
@@ -59,14 +50,10 @@ permissions: {}
 concurrency:
   group: >-
     ${{ github.ref == 'refs/heads/main' &&
-        (github.event_name != 'workflow_run' ||
-         (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.conclusion == 'success' &&
-          ((github.event.workflow_run.event == 'push' &&
-            startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
-           (github.event.workflow_run.event == 'merge_group' &&
-            startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))) &&
+        (github.event_name != 'status' ||
+         (github.event.context == 'legion/full-suite' &&
+          github.event.state == 'success' &&
+          format('{0}', github.event.sender.id) == vars.LEGION_FULL_SUITE_STATUS_ACTOR_ID)) &&
         'release-production' || format('release-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 
@@ -151,32 +138,27 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # A release is cut only from a main commit whose tree a passing CI run tested.
+  # A release is cut only from a main commit whose tree passed the full suite.
   # why: .github/scripts/release-tree-check.sh
   tree_tested:
     uses: ./.github/workflows/release-tree-tested.yaml
     with:
       relevant: >-
-        ${{ github.event_name != 'workflow_run' ||
-            (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-             github.event.workflow_run.head_repository.full_name == github.repository &&
-             github.event.workflow_run.conclusion == 'success' &&
-             ((github.event.workflow_run.event == 'push' &&
-               startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
-              (github.event.workflow_run.event == 'merge_group' &&
-               startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))) }}
-      ci_run_id: ${{ inputs.ci_run_id }}
+        ${{ github.ref == 'refs/heads/main' &&
+            (github.event_name != 'status' ||
+             (github.event.context == 'legion/full-suite' &&
+              github.event.state == 'success' &&
+              format('{0}', github.event.sender.id) == vars.LEGION_FULL_SUITE_STATUS_ACTOR_ID)) }}
     permissions:
       actions: read
-      checks: read
       contents: read
+      statuses: read
 
   listener:
     needs: tree_tested
     if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
     uses: ./.github/workflows/release-envoy-listener.yaml
     permissions:
-      actions: write
       attestations: write
       contents: write
       id-token: write
@@ -184,7 +166,6 @@ jobs:
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
     # A release Environment secret the call does not pass reads as empty in the publisher's jobs.
-    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
     secrets:
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
@@ -202,7 +183,7 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
-    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    # Pass only the deploy key required by the infrastructure publisher.
     secrets:
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
 
@@ -254,8 +235,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # ci.yaml's go-daemon, restored and never saved: .github/workflows/ci-caches.yaml fills that
-      # family on a push to main.
+      # Restore any prior daemon cache before compiling the release binary.
       # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.version.outputs.skip != 'true'

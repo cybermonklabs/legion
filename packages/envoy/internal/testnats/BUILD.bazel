@@ -169,6 +169,5 @@ exports_files(
         "nats.go",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )

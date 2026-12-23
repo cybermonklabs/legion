@@ -391,7 +391,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
 
 /** The variable that names the stacks' buckets in the file store the caller started, joined by
  *  commas: entry `index` is stack `index`'s. A caller sets it only for buckets it made before the
- *  run, as the real-stack browser groups do (`.github/scripts/dispatch-browser-shard-suite.sh`). */
+ *  run, as the real-stack browser groups do (`e2e/tools/dispatch-browser-shard-suite.sh`). */
 const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
 
 /** The stack's bucket in the file store the caller started. A bucket is mutable state every stack

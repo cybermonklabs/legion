@@ -198,8 +198,7 @@ func (j NativeJob) step(label string) (NativeStep, bool) {
 // conclusions; for a test leg whose selection says docker, a canary step that did not run is
 // missing. A step that the run's own ci.yaml does not have (LoadNative labels the steps by it) was
 // owed by no run of that file, so an entry the table gained after the run reads not owed. A leg's
-// verdict is its own "Judge this leg" step, bazel-cache verdict as ci-leg.sh reads it; the
-// comparison reads it and never judges the leg again.
+// verdict came from the recorded "Judge this leg" step; the comparison reads that verdict.
 func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 	out := map[string]Outcome{}
 	for _, check := range RequiredChecks {
@@ -454,7 +453,7 @@ func runnerPrepare(r RunnerEvidence) Outcome {
 	return Passed
 }
 
-// runnerTests: the runner's bazel test of the union of the parts ran to its end. As ci-leg.sh's
+// runnerTests: the runner's bazel test of the union of the parts ran to its end. As the former CI leg runner's
 // ordinary step, which succeeds unless its run was cut, it fails only on a cut run; a failed test
 // is the verdict's.
 func runnerTests(r RunnerEvidence) Outcome {

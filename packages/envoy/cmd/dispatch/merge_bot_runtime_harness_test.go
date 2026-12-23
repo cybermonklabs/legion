@@ -609,11 +609,11 @@ func (h *mergeBotRuntime) startServer() {
 	h.process.waitHealthy(h.t)
 }
 
-// loadCIWorkflow loads the push trigger from the split workflow or the captured single-job
-// workflow. Only the explicit workflow controls may change it.
+// loadCIWorkflow loads the push trigger from the recorded split or single-job workflow.
+// Only the explicit workflow controls may change it.
 func (h *mergeBotRuntime) loadCIWorkflow() {
 	t := h.t
-	path := ".github/workflows/ci.yaml"
+	path := runtimeSplitWorkflow
 	if h.scenario.OneCIJob {
 		path = "packages/envoy/internal/dispatch/mergebot/runner/testdata/native/50944622511/ci.yaml"
 	} else {
@@ -667,8 +667,8 @@ func (h *mergeBotRuntime) loadCIWorkflow() {
 	}
 }
 
-// pushTriggers reports whether ci.yaml's push trigger names branch: a pattern's `/**` matches every
-// branch under its prefix, and any other pattern the branch itself.
+// pushTriggers reports whether the fixture's push trigger names branch: a pattern's `/**` matches
+// every branch under its prefix, and any other pattern matches the branch itself.
 func (h *mergeBotRuntime) pushTriggers(branch string) bool {
 	return slices.ContainsFunc(h.pushBranches, func(pattern string) bool {
 		if prefix, ok := strings.CutSuffix(pattern, "/**"); ok {

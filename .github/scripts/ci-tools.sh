@@ -125,9 +125,7 @@
 #                 <url> [argument…]       the one fetch this file makes of a request that carries
 #                                         no credential: <url> into <file>, under the retry
 #                                         ladder and the bounds every source is read with, and
-#                                         following redirects. .github/scripts/mirror-ci-tools.sh
-#                                         fetches the asset it pushes with it, so the copy is
-#                                         filled with the same ladder an install reads it under.
+#                                         following redirects.
 #                                         A request that carries a credential follows no
 #                                         redirect (ci_tools__curl_held, ci_tools_registry_head).
 #   ci_tools_extract <archive> <member>
@@ -135,34 +133,17 @@
 #                                         the suffix of the address it came from rather than by
 #                                         its own path: a `.whl` or a `.zip` with python3's
 #                                         zipfile and anything else with `tar -xzO`. It is the
-#                                         one place this repository takes a member out of an
-#                                         archive: the npm fetch and both member fields below
-#                                         read theirs with it,
-#                                         .github/scripts/ci-tools-proof.sh takes the row's
-#                                         pinned member out of the archive it staged with
-#                                         ci_tools_fetch_primary rather than fetching that
-#                                         archive a second time, and
-#                                         .github/scripts/mirror-ci-tools.sh takes a row's
-#                                         `mirror_member` out of the asset it fills the copy
-#                                         from.
-#   ci_tools_blob_url <row>               that row's blob in the package `registry:` names: the
-#                                         address a ghcr-mirror row's second source is read
-#                                         from, and the one .github/scripts/mirror-ci-tools.sh
-#                                         writes and reads back.
+#                                         extractor for the npm fetch and member fields.
+#   ci_tools_blob_url <row>               the mirror blob's URL in the configured registry.
 #   ci_tools_registry                     the package `registry:` names, printed, for the one
 #                                         line a run writes about which package it read.
 #   ci_tools_registry_url                 the registry API address of that package,
-#                                         <CI_TOOLS_GHCR_BASE>/v2/<its path>. It is the one
-#                                         owner of that address: ci_tools_blob_url and every
-#                                         URL .github/scripts/mirror-ci-tools.sh pushes to and
-#                                         reads back are built from it.
+#                                         <CI_TOOLS_GHCR_BASE>/v2/<its path>.
 #   ci_tools_registry_head <token>
 #                  <headers> <url> [arg…] the HTTP status of one HEAD of the package with <token>
 #                                         as its bearer, the answer's headers in <headers>. The
 #                                         bearer goes with the first request alone, and a
 #                                         redirect to an https store is followed with none.
-#                                         .github/scripts/mirror-ci-tools.sh and the
-#                                         tool-fallback job read the package with it.
 #   ci_tools_token_of <file>              the `.token` of a registry token response. It is the
 #                                         one reader of such an answer this repository has, and
 #                                         ci_tools_ghcr_token below reads every token with it.
@@ -171,9 +152,7 @@
 #                         [<credential>]]]
 #                                         a token for the package `registry:` names. With no
 #                                         argument it is the anonymous `pull` token a read of a
-#                                         copy carries; .github/scripts/mirror-ci-tools.sh asks
-#                                         for `pull,push` with GITHUB_ACTOR:GITHUB_TOKEN. An
-#                                         empty argument takes that position's default.
+#                                         copy carries. An empty argument uses the default.
 #   ci_tools_verify <row> <file> <source> holds <file> to that digest and writes the line that
 #                                         names <source>. It is what an action calls to hold an
 #                                         installed binary to its row, so it leaves the file where
@@ -187,9 +166,6 @@
 #                                         member: the bytes that URL serves, held to the row's
 #                                         `primary_digest` where it names one and to its own
 #                                         `digest` where it does not. It reads no second source.
-#                                         .github/scripts/ci-tools-proof.sh stages a row's
-#                                         primary bytes with it, which for a row whose `digest`
-#                                         is of a member is not the file ci_tools_fetch leaves.
 #   ci_tools_fetch_fallback <row> <dest>  the second source alone, for a row whose primary bytes a
 #                                         third party fetches: setup-bun fetches Bun's zip, so
 #                                         there is no primary here to try.
@@ -243,17 +219,8 @@
 #                          Set, it replaces that URL's scheme and host and keeps its path, so a
 #                          row written at files.pythonhosted.org whose path is /packages/u/uv.whl
 #                          is fetched under CI_TOOLS_URL_BASE=http://127.0.0.1:9/url at
-#                          http://127.0.0.1:9/url/packages/u/uv.whl. The host is named here
-#                          without a path after it because rule 3 of
-#                          .github/scripts/check-ci-tools.sh reads every file under .github/
-#                          as text and refuses a whole address on a host a row names, this
-#                          file included. It replaces a scheme and a
-#                          host rather than one literal prefix, because every row of such a
-#                          source writes an address of its own. Read by ci_tools__seamed_url
-#                          alone, so every such URL is fetched the one way.
-#
-# .github/scripts/ci-tools.test.sh serves all four sources from a local HTTP origin through
-# those five seams, so every case runs this file's own code and no case reaches the network.
+#                          http://127.0.0.1:9/url/packages/u/uv.whl. The seam changes
+#                          only the scheme and host, in ci_tools__seamed_url.
 
 ci_tools__error() {
   printf '::error::ci-tools: %s\n' "$*" >&2
@@ -336,11 +303,7 @@ if row is None:
     raise SystemExit(1)
 registry = document.get("registry") or ""
 print(f"registry\t{registry}")
-# A field the manifest leaves null reads as an empty string, which is the reading
-# .github/scripts/check-ci-tools.sh already has of `primary:` with no value and the reading
-# every caller here is written for. Python's own `None` would reach a caller as the word None:
-# an install would fetch the URL `None` through the whole retry ladder before it read the
-# second source, and the filler would ask tar for the member `None`.
+# Treat a null manifest field as empty, not as the literal word None.
 for field, value in row.items():
     print(f"{field}\t{'' if value is None else value}")
 PY
@@ -576,11 +539,8 @@ ci_tools__tempfile() {
   mktemp "$directory/ci-tools-${row//[^A-Za-z0-9._-]/-}.XXXXXX"
 }
 
-# ci_tools_curl <file> <max_time> <url> [curl argument…]: the one fetch this file makes of a
-# request that carries no credential, and the one .github/scripts/mirror-ci-tools.sh makes for
-# the asset it copies, so the bytes a copy is filled with are fetched under the ladder an install
-# reads them under. A request that carries one goes through ci_tools__curl_held below, this same
-# ladder less `-L`.
+# ci_tools_curl <file> <max_time> <url> [curl argument…]: fetch without a credential.
+# Credentialed requests use ci_tools__curl_held and do not follow redirects.
 # `--fail` is what keeps a 504's body out of <file>, `--retry 7 --retry-all-errors` rides out a
 # flap of the service, and `--max-time` bounds one attempt, so a hung attempt becomes the exit
 # code that sends the caller to the second source. Exit 23 is the one exit that sends it
@@ -664,9 +624,8 @@ ci_tools__redirect_target() {
 # ci_tools__store_proto: the protocols the request after a registry's redirect may use, for curl's
 # `--proto`. That request names the store's address as a command-line URL, where curl's redirect
 # protocol filter does not apply, so without it a `Location` of file://, gopher://, dict://, scp://
-# or sftp:// would be read. It is https alone, and https and http under CI_TOOLS_REDIRECT_HTTP=1,
-# which .github/scripts/ci-tools.test.sh and .github/scripts/mirror-ci-tools.test.sh set for their
-# http stand-ins and which no workflow and no action sets.
+# or sftp:// would be read. It is https alone, or https and http for a local test
+# with CI_TOOLS_REDIRECT_HTTP=1.
 ci_tools__store_proto() {
   if [ "${CI_TOOLS_REDIRECT_HTTP:-}" = 1 ]; then
     printf '=http,https\n'
@@ -772,8 +731,7 @@ with open(sys.argv[1]) as handle:
 #
 # The defaults are what an install carries: the package is public to read, so a `pull` token is
 # minted with no credential at all, and ghcr.io answers one for it and refuses a blob without
-# it. .github/scripts/mirror-ci-tools.sh writes to that same package, so it asks for
-# `pull,push` with GITHUB_ACTOR:GITHUB_TOKEN, and the one request both make is this one.
+# it.
 #
 # Prints the token, and prints what happened and returns non-zero where the request or the read
 # of its answer failed, as the fetch functions below do, so a caller holds the sentence rather
@@ -887,10 +845,8 @@ ci_tools_blob_url() {
 }
 
 # ci_tools_registry_head <token> <headers> <url> [curl argument…]: the HTTP status of one HEAD of
-# the package, with <token> as its bearer and the answer's headers in the file <headers>. It is
-# the HEAD .github/scripts/mirror-ci-tools.sh reads a blob and a tag with, and the one the
-# tool-fallback job (.github/workflows/tool-fallback.yaml) reads each copy with. The curl
-# arguments, an `Accept` header for a manifest, carry no credential.
+# the package, with <token> as its bearer and the answer's headers in <headers>.
+# Additional curl arguments, such as a manifest's Accept header, carry no credential.
 # The bearer reaches curl on standard input from printf, a shell builtin, so it is in no
 # process's command line, and it goes with the first request alone, which follows no redirect.
 # ghcr.io answers a HEAD of a blob and of a manifest itself (200, measured 2026-11-17 for every
@@ -1063,11 +1019,6 @@ ci_tools__fetch_npm() {
 # neither. The tar arm names the member, the archive and tar's exit, and leaves tar's own
 # words on stderr to say why. Nothing unverified is installed in any of them: this returns
 # non-zero and the caller places nothing.
-# It is public because .github/scripts/ci-tools-proof.sh takes a row's pinned member out of the
-# archive ci_tools_fetch_primary staged for it, rather than fetching that archive a second time
-# through ci_tools_fetch, and .github/scripts/mirror-ci-tools.sh takes a row's `mirror_member`
-# out of the asset it fills the copy from; a second extractor in either would be a second rule
-# for how an archive is read.
 ci_tools_extract() {
   local archive=$1 member=$2 destination=$3 url=$4 name reported='' status=0
   # The one failure of this run either arm can prove, and the one thing proved before a byte
@@ -1224,22 +1175,6 @@ ci_tools__fetch_url() {
 # manifest carries and no source of this file reads is refused by both, in one sentence.
 # `ghcr-mirror` and `npm` answer on the second side alone, which is what makes a row whose
 # `primary_source` is one of them a refusal that names the side it was written on.
-#
-# THE PLACES OF THIS TREE THAT DECIDE A SOURCE WORD are written here and counted nowhere else,
-# so adding a source is these four edits and no hunt for a fifth. Each of the other three says
-# that this comment holds the list and keeps no list of its own.
-#
-#   1. This case, which says which function reads a word on which side, and so which words a
-#      row can be fetched by and named by at all.
-#   2. The SECOND_FIELDS, PRIMARY_SOURCES and URL_SOURCES tables of
-#      .github/scripts/check-ci-tools.sh, which decide which words a row may write on each
-#      side and which fields each word then makes that row carry, so a row whose word this
-#      file would never be asked about is refused by the gate.
-#   3. `.github/scripts/ci-tools-proof.sh#route_of`, which says which route of that rig's
-#      origin a word is served on.
-#   4. The GITHUB_WORDS and URL_WORDS sets of that rig's origin program, which is a program of
-#      its own started with the manifest and no word of that shell, and which decide which of
-#      a row's two addresses each of those two routes serves a name from.
 ci_tools__source_fetch() {
   local row=$1 side=$2 word=$3 __variable=$4
   case "$side/$word" in
@@ -1531,9 +1466,6 @@ ci_tools_fetch() {
 # and to its own `digest` where it does not, and fetched through whichever word the row's
 # `primary_source` names. It reads no second source, because the question it answers is what
 # that one URL served.
-# .github/scripts/ci-tools-proof.sh stages a row's primary bytes with it: a row whose `digest`
-# is of a member needs the archive the primary actually serves, which is not the file
-# ci_tools_fetch leaves at a destination.
 ci_tools_fetch_primary() {
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_fetch_primary takes a row and a destination, and this call gave $#"

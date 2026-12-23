@@ -19,8 +19,7 @@ import (
 
 const migrationsPath = "packages/envoy/internal/dispatch/store/migrations"
 
-// mainRef is the ref a commit must be an ancestor of to be one of main: every CI leg fetches
-// main's history into it (.github/scripts/fetch-main-history.sh), as a clone's fetch does.
+// mainRef points to the fetched history of main. A baseline commit must be its ancestor.
 const mainRef = "refs/remotes/origin/main"
 
 // driverPath is where buildDriver adds the driver to a commit's archive: inside the module, so it

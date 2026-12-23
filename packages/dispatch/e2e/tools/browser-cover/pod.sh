@@ -5,7 +5,7 @@
 # 1001. It builds what the lane's Bazel inputs give a shard (the web dist with its hidden source
 # maps, the historical web dist, the suite's Go programs) with the Dispatch server built `-cover
 # -covermode=atomic`, adds the plants (plant/*: a coverage socket in the server, a per-row hook
-# appended to every spec), runs .github/scripts/dispatch-browser-shard-suite.sh as a full-lane
+# appended to every spec), runs packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh as a full-lane
 # target with `--split <shard>/<shards>` over every spec of the stack, and prints one gzip+base64
 # JSON document of each row's executed web sources and Go files between BS-RESULT-BEGIN and
 # BS-RESULT-END. From the environment:
@@ -245,7 +245,7 @@ else
 fi
 t=$(date +%s)
 say "suite starts"
-timeout -k 60 "${BS_RUN_TIMEOUT:-3000}" bash "$tree/.github/scripts/dispatch-browser-shard-suite.sh" "${suite[@]}" > "$W/suite.log" 2>&1
+timeout -k 60 "${BS_RUN_TIMEOUT:-3000}" bash "$tree/packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh" "${suite[@]}" > "$W/suite.log" 2>&1
 suite_exit=$?
 suite_seconds=$(( $(date +%s) - t ))
 say "suite exit $suite_exit after $suite_seconds s"

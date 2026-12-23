@@ -45,9 +45,9 @@
 // the task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
 // start their two builds with the same harness, so every build of the package's tests compiles it,
 // the untagged one with no caller, as block_index_lease_test.go is compiled for its two tags. A
-// constraint naming both tags would keep it out of that build, but the CI planner's filter for a
-// tag (TaggedFilter in tools/bazelci/cmd/tagged-tests) takes a tag only in its bare form and
-// refuses a file whose constraint names it any other way. It holds no test, so it adds none to any
+// constraint naming both tags would keep it out of that build, but the tagged-tests wrapper's
+// filter (TaggedFilter in tools/tagged-tests) takes a tag only in its bare form and refuses a
+// file whose constraint names it any other way. It holds no test, so it adds none to
 // tag's filter.
 // The pairs only this suite's rows start (newTwoBuilds and the constructors under it) are in
 // twobuild_pairs_test.go, under the suite's tag, so the untagged build compiles none of them.

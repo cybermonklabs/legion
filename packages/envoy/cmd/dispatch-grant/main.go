@@ -1,7 +1,6 @@
 // Command dispatch-grant writes the NATS grant of Dispatch's user, natsgrant.Dispatch for the
 // machine id machineID names, as the JSON document dispatch-grant.json that each legion-envoy-v*
-// release carries beside its archives from the release that added this command on, and that
-// .github/workflows/dispatch-grant-backfill.yaml puts on earlier ones:
+// release carries beside its archives:
 //
 //	dispatch-grant [<path>]
 //
@@ -15,10 +14,7 @@
 // are equal exactly when their grants are.
 //
 // .github/workflows/release-envoy-listener.yaml renders it at the release's own commit, in its
-// dispatch_grant job. .github/workflows/dispatch-grant-backfill.yaml renders it for the releases
-// made before that job, each at its own commit, with this file put beside that commit's natsgrant.
-// So this file uses only natsgrant.Dispatch and natsgrant.Permissions, whose shapes those releases
-// share, and nothing else of the module.
+// dispatch_grant job. This command uses only natsgrant.Dispatch and natsgrant.Permissions.
 //
 // A usage error exits 2, and a failed write exits 1.
 package main

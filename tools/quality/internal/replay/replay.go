@@ -1,6 +1,4 @@
-// Package replay runs the two stops, the census stop (//.github/scripts:quality_class_census) and
-// the ShellCheck error gate (//.github/scripts:shellcheck_tree), over the pull requests that
-// merged into a branch in a window of time, so a stop's cost is measured before it is turned on.
+// Package replay measures the quality-class census and ShellCheck errors over a range of merged pull requests.
 package replay
 
 import (

@@ -1,7 +1,7 @@
 # job.template.yaml, the browser-cover Job's manifest: render.sh fills the @...@ values and run.sh
 # dry-runs, creates, follows and deletes it. One shard of the Dispatch browser full lane of
 # cybermonklabs/legion with JavaScript and Go coverage per row, in a build pod of the image
-# ci.yaml's test-browser job runs in (.github/ci-images.yaml's browser-16a42335 row), as uid 1001.
+# ci.yaml's test-browser job runs in, as uid 1001.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -55,7 +55,7 @@ spec:
         emptyDir: {medium: Memory, sizeLimit: 4Gi}
       containers:
       - name: check
-        # .github/ci-images.yaml's browser-16a42335 row, which ci.yaml's test-browser job pins.
+        # The pinned browser image used to record the coverage baseline.
         image: ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
         env:
         - {name: HOME, value: /work/home}

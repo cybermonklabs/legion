@@ -11,7 +11,7 @@
 // test of its broker calls, so they read one file instead of parsing the broker's source;
 // TestTheCommittedRefusalsAreWhatTheSourcePrints fails while it is stale.
 //
-// docs/site/generators/broker-reference.sh runs it at site build. It refuses to write a page from
+// The //docs/site:broker_reference Bazel action runs it. It refuses to write a page from
 // source it cannot read, a route without a comment saying what it does, or a variable or code
 // without a doc comment, so a page can only be complete; and a refusal of the API port or of the
 // airlock's proxy port written outside the writers that give that port's recorder its code
