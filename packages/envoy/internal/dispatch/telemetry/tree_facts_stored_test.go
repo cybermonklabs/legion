@@ -476,8 +476,12 @@ VALUES ('%s', 'second', 3, '', '', 0, 0)`, at2))
 		for range 3 {
 			read(t, telemetrytest.Admin, control)
 		}
-		if got := hits(t, comment); got == "[0,0,0]" {
-			t.Errorf("control: a read of the same rows by a condition with no now64, read three times, took granules from the cache %s times, want some", got)
+		exec(t, "SYSTEM FLUSH LOGS")
+		reads, hit := 0, 0
+		answer := read(t, telemetrytest.Admin, "SELECT count(), sum(ProfileEvents['QueryConditionCacheHits']) FROM system.query_log "+
+			"WHERE position(query, '"+comment+"') > 0 AND type = 'QueryFinish' AND query NOT LIKE '%system.query_log%'")
+		if _, err := fmt.Sscanf(answer, "%d\t%d", &reads, &hit); err != nil || reads != 3 || hit == 0 {
+			t.Errorf("control: three reads of the same rows by a condition with no now64 gave %q finished reads and cache hits (%v), want 3 reads and some hits", answer, err)
 		}
 	})
 	t.Run("NextRefresh", func(t *testing.T) {

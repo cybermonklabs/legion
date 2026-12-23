@@ -91,22 +91,30 @@ FROM numbers(33)`); err != nil {
 		}
 		// The store's bar (INFRA-979): one issue in under 100 ms and one project in under 1 s, as each
 		// reader login reads them, the median of three reads, for the trees and the first starts. P1
-		// is made public so legion_reader's views read its 1,251 issues.
+		// is made public so legion_reader's views read its 1,251 issues. Each read's rows are counted
+		// first, as its login reads them, so a read that answers nothing cannot pass the bound: P1-1000
+		// has a tree and a first start, and of P1's 1,251 trees, the 1,250 even-numbered issues have
+		// a whole issue.updated of status in_progress, and P1-9900, the chain's issue, none.
 		dispatchRow(t, store, liveEvents, 9899999, "project.created", "P1", "", "2026-12-15 09:00:00", `{"visibility":"public"}`)
 		for _, bar := range []struct {
 			login       telemetry.Login
 			query       string
+			rows        string
 			boundMillis int
 		}{
-			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "P1-1000", at), 100},
-			{telemetrytest.DispatchReader, rootsQuery("issue_roots", issues, at), 1000},
-			{telemetrytest.Reader, rootsQuery("issue_roots_public", "P1-1000", at), 100},
-			{telemetrytest.Reader, rootsQuery("issue_roots_public", issues, at), 1000},
-			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1' AND issue_key = 'P1-1000'", 100},
-			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1'", 1000},
-			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1' AND issue_key = 'P1-1000'", 100},
-			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1'", 1000},
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "P1-1000", at), "1", 100},
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", issues, at), "1251", 1000},
+			{telemetrytest.Reader, rootsQuery("issue_roots_public", "P1-1000", at), "1", 100},
+			{telemetrytest.Reader, rootsQuery("issue_roots_public", issues, at), "1251", 1000},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1' AND issue_key = 'P1-1000'", "1", 100},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1'", "1250", 1000},
+			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1' AND issue_key = 'P1-1000'", "1", 100},
+			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1'", "1250", 1000},
 		} {
+			if got := store.Query(t, bar.login, "SELECT count() FROM ("+bar.query+")"); got != bar.rows {
+				t.Errorf("%s as %s: %s rows, want %s", bar.query, bar.login.User, got, bar.rows)
+				continue
+			}
 			read := timedRead(t, store, bar.login, bar.query)
 			t.Logf("%s as %s: median %d ms, %d rows and %d bytes read", bar.query, bar.login.User, read.median, read.rows, read.bytes)
 			if read.median >= bar.boundMillis {
