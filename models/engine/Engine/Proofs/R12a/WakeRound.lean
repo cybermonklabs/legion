@@ -207,6 +207,7 @@ private def fixedWorld (s : RuleRunner.State) : World :=
 private def fixedNative (s : RuleRunner.State) : RuleRunner.NativeState :=
   { s.native with
     drain := { s.native.drain with rows := fun _ => {} }
+    releaseDebt := { s.native.releaseDebt with issued := fun _ => False }
     choice := {}
     spent := fun _ => 0 }
 
@@ -354,5 +355,356 @@ private theorem futureStamp (merge : OpaqueMerge.State) (bad : Bool) (n id : Nat
 #print axioms futureStarts
 #print axioms futureResults
 #print axioms futureStamp
+
+private def fixedFleet (s : RuleRunner.State) : Fleet.State :=
+  { s.fleet.fleet with engine := {} }
+
+private theorem restFleet (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    fixedFleet (rest merge bad n) = fixedFleet ((wakeRetryPrefix merge bad).state 18) := by
+  induction n with
+  | zero => rfl
+  | succ n prior => cases bad <;> exact prior
+
+private theorem restLocal (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (rest merge bad n).modeIssue = none ∧ (rest merge bad n).gap = none := by
+  induction n with
+  | zero => cases bad <;> exact ⟨rfl, rfl⟩
+  | succ n prior => cases bad <;> exact prior
+
+private theorem restConfigured (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (rest merge bad n).native.limits = some {} := by
+  have same := congrArg RuleRunner.NativeState.limits (restNative merge bad n)
+  cases bad <;> exact same
+
+private theorem restEmpty (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (rest merge bad n).native.pendingInput = none := by
+  have same := congrArg RuleRunner.NativeState.pendingInput (restNative merge bad n)
+  cases bad <;> exact same
+
+private theorem restRoot (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (world (rest merge bad n)).dispatch.issues 0 = some row := by
+  have same := congrArg (fun w : World => w.dispatch.issues 0) (restWorld merge bad n)
+  cases bad <;> exact same
+
+private theorem restSlots (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (world (rest merge bad n)).daemon.slots = [0] := by
+  have same := congrArg (fun w : World => w.daemon.slots) (restWorld merge bad n)
+  cases bad <;> exact same
+
+private theorem restAdmitted (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (rest merge bad n).fleet.fleet.release = .ready 0 ∧
+      (rest merge bad n).fleet.fleet.hasAdmittedSlot key := by
+  have same := restFleet merge bad n
+  have release := congrArg Fleet.State.release same
+  have occupied := congrArg Fleet.State.occupied same
+  have grants := congrArg Fleet.State.grantReplies same
+  refine ⟨by cases bad <;> exact release, reservation, ?_, rfl, Or.inr ⟨⟨0, 2⟩, ?_⟩⟩
+  · change reservation ∈ (fixedFleet (rest merge bad n)).occupied
+    rw [occupied]
+    cases bad <;> exact List.mem_cons_self ..
+  · cases bad <;> exact congrFun grants 3
+
+private theorem restNoWait (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    ¬ (world (rest merge bad n)).openPersonWait key := by
+  change ¬ (fixedWorld (rest merge bad n)).openPersonWait key
+  rw [restWorld]
+  rintro ⟨id, a, wait, _, _, answer⟩
+  cases bad
+  · cases wait
+  · cases Option.some.inj (show some 3 = some id from wait)
+    cases answer
+
+private theorem restUnclaimed (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (id : SessionId) :
+    (world (rest merge bad n)).workerIdUnclaimed id := by
+  change (fixedWorld (rest merge bad n)).workerIdUnclaimed id
+  rw [restWorld]
+  intro _ _ _ absent
+  cases bad <;> cases absent
+
+private theorem restActive (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (id : SessionId) :
+    ((rest merge bad n).native.drain.ledger (rest merge bad n).fleet 0).activeAt row ⟨id, .start, .a2, 0⟩ := by
+  let s := rest merge bad n
+  have blank : s.native.drain.control 0 = none := by
+    have same := congrArg (fun a : RuleRunner.NativeState => a.drain.control 0) (restNative merge bad n)
+    cases bad <;> exact same
+  have root := restRoot merge bad n
+  change (s.native.drain.ledger s.fleet 0).activeAt row _
+  simp [NativeDrain.State.ledger, blank, root, NativeDrain.Ledger.activeAt, NativeDrain.issueMode, row]
+
+private theorem restStart (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    ComposedStep (policy bad) (rest merge bad n) sentGrantReceipt .daemon
+      (.fleet (.start key (retryId n))) none (queued (rest merge bad n) (retryId n)) sentGrantReceipt := by
+  have mode := restLocal merge bad n
+  have slots := restSlots merge bad n
+  have gate := restAdmitted merge bad n
+  refine queueEdge _ bad _ mode.1 mode.2 (restConfigured merge bad n) (restEmpty merge bad n)
+    (restRoot merge bad n) ?_ ⟨⟨0, gate.1⟩, gate.2⟩ (restNoWait merge bad n) (restNoLive merge bad n)
+    (backoffReady merge bad n) (restFresh merge bad n) (futureStarts merge bad n _ (Nat.le_refl _))
+    (futureResults merge bad n _ (Nat.le_refl _)) (restUnclaimed merge bad n _)
+    (futureStamp merge bad n _ (Nat.le_refl _)) (restActive merge bad n _)
+  rw [slots]
+  exact List.mem_cons_self ..
+
+#print axioms restStart
+
+private theorem restNoPendingRelease (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (rest merge bad n).native.pendingRelease = none := by
+  have same := congrArg RuleRunner.NativeState.pendingRelease (restNative merge bad n)
+  cases bad <;> exact same
+
+private theorem queuedNoWorker (merge : OpaqueMerge.State) (bad : Bool) (n id : Nat) (a : Attempt)
+    (found : (world (queued (rest merge bad n) (retryId n))).daemon.attempts id = some a) : a.role ≠ .worker := by
+  change put (world (rest merge bad n)).daemon.attempts (retryId n) (some pendingArchitect) id = some a at found
+  by_cases fresh : id = retryId n
+  · subst id
+    rw [show put (world (rest merge bad n)).daemon.attempts (retryId n)
+        (some pendingArchitect) (retryId n) = some pendingArchitect by simp [put]] at found
+    cases Option.some.inj found
+    decide
+  · simp only [put, ite_eq_right fresh, restAttempts] at found
+    split at found
+    · exact keepsRole (Option.some.inj found).symm
+    · cases found
+
+private theorem restTicketLimit (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (rest merge bad n).fleet.startLimit = 1 := by
+  induction n with
+  | zero => cases bad <;> rfl
+  | succ n prior => cases bad <;> exact prior
+
+private theorem restUnsent (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (id : SessionId) :
+    (rest merge bad n).fleet.sent id = (rest merge bad 0).fleet.sent id := by
+  induction n with
+  | zero => rfl
+  | succ n prior => cases bad <;> exact prior
+
+private theorem restTick (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    let s := rest merge bad n
+    let next := queued s (retryId n)
+    ComposedStep (policy bad) next sentGrantReceipt .daemon (.fleet .tick) none (advance next) sentGrantReceipt := by
+  dsimp only
+  let s := rest merge bad n
+  let next := queued s (retryId n)
+  have mode := restLocal merge bad n
+  have pending : next.native.pendingRelease = none := by
+    change (s.native.pendingRelease.bind fun queued =>
+      match s.fleet.fleet.release, s.fleet.fleet.release with
+      | .ready _, .active _ => none
+      | _, _ => some queued) = none
+    rw [restNoPendingRelease merge bad n]
+    rfl
+  exact StopContinuation.unstampedClockTick (policy bad) next next.fleet.now mode.1 mode.2
+    (by cases bad <;> rfl) {} (restConfigured merge bad n) (restEmpty merge bad n) pending
+    (fun id a found worker _ => queuedNoWorker merge bad n id a found worker) sentGrantReceipt
+
+private theorem restNoArchitectDebt (merge : OpaqueMerge.State) (bad : Bool) (n gap : Nat) :
+    ¬ (rest merge bad n).native.releaseDebt.architect gap key := by
+  have same := congrArg (fun native : NativeState => native.releaseDebt.architect gap key) (restNative merge bad n)
+  intro invalid
+  change (rest merge bad n).native.releaseDebt.architect gap key = _ at same
+  rw [same] at invalid
+  cases bad <;> exact invalid
+
+private theorem queuedIssued (s : RuleRunner.State) (id q : Nat) (configured : s.native.limits = some {}) :
+    (queued s id).native.releaseDebt.issued q ↔
+      s.native.releaseDebt.issued q ∨ q = id ∧ ∃ gap, s.fleet.fleet.release = .ready gap ∧
+        s.native.releaseDebt.architect gap key := by
+  change (match s.native.limits with
+    | some _ => s.native.releaseDebt.issued q ∨ q = id ∧ ∃ gap,
+        s.fleet.fleet.release = .ready gap ∧ s.native.releaseDebt.architect gap key
+    | none => s.native.releaseDebt.issued q) ↔ _
+  rw [configured]
+
+private theorem restNoIssued (merge : OpaqueMerge.State) (bad : Bool) (n q : Nat) :
+    ¬ (rest merge bad n).native.releaseDebt.issued q := by
+  induction n with
+  | zero => intro impossible; cases bad <;> cases impossible
+  | succ n previous =>
+    intro issued
+    have inside : (queued (rest merge bad n) (retryId n)).native.releaseDebt.issued q := by
+      cases bad <;> exact issued
+    rcases (queuedIssued _ _ _ (restConfigured merge bad n)).1 inside with old | ⟨_, gap, _, owed⟩
+    · exact previous old
+    · exact restNoArchitectDebt merge bad n gap owed
+
+private theorem restOutside (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    let s := rest merge bad n
+    let a := advance (queued s (retryId n))
+    a.native.releasePending (retryId n) = none ∧ ¬ a.native.releaseDebt.issued (retryId n) := by
+  dsimp only
+  let s := rest merge bad n
+  have natFrame := restNative merge bad n
+  have pending : s.native.releasePending (retryId n) = none := by
+    have := congrArg (fun native : NativeState => native.releasePending (retryId n)) natFrame
+    cases bad <;> exact this
+  have cfg := restConfigured merge bad n
+  constructor
+  · change ((queued s (retryId n)).native.releasePending (retryId n)) = none
+    simpa [queued, NativeState.captureFleet, NativeState.afterFleet, cfg] using pending
+  · change ¬ ((queued s (retryId n)).native.releaseDebt.issued (retryId n))
+    intro issued
+    rcases (queuedIssued s _ _ cfg).1 issued with old | ⟨_, gap, _, owed⟩
+    · exact restNoIssued merge bad n _ old
+    · exact restNoArchitectDebt merge bad n gap owed
+
+#print axioms restTick
+#print axioms restOutside
+
+private def atDue (s : RuleRunner.State) (id : SessionId) : RuleRunner.State := advance (queued s id)
+
+private def afterExpiry (s : RuleRunner.State) (id : SessionId) : RuleRunner.State := expired (atDue s id) id (ticket s)
+
+private theorem restExpiry (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    let s := rest merge bad n
+    let id := retryId n
+    ComposedStep (policy bad) (atDue s id) sentGrantReceipt .daemon (.queueExpired id) none
+      (afterExpiry s id) sentGrantReceipt := by
+  dsimp only
+  let s := rest merge bad n
+  let id := retryId n
+  have gate := restAdmitted merge bad n
+  refine expireEdge _ bad _ (ticket s) (restEmpty merge bad n) ⟨0, gate.1⟩ ?_ ?_
+    (restOutside merge bad n) ⟨row, restRoot merge bad n, rfl, Or.inl rfl⟩ ?_
+  · refine ⟨?_, futureResults merge bad n id (Nat.le_refl _), ?_⟩
+    · change put s.fleet.starts id (some (ticket s)) id = _
+      simp [put]
+    · change put (world s).daemon.attempts id (some pendingArchitect) id = _
+      simp [put, pendingArchitect, ticket]
+  · change s.fleet.sent id = none
+    rw [restUnsent]
+    have notInitial : id ≠ 3 := by dsimp [id, retryId]; omega
+    cases bad <;> change put (fun _ => none) 3 _ id = none
+    all_goals simp [put, notInitial]
+  · change s.fleet.now + s.fleet.startLimit ≤ s.fleet.now + 1
+    rw [restTicketLimit]
+
+private theorem afterExpiryNoWorker (merge : OpaqueMerge.State) (bad : Bool) (n id : Nat) (a : Attempt)
+    (found : (world (afterExpiry (rest merge bad n) (retryId n))).daemon.attempts id = some a) : a.role ≠ .worker := by
+  change put (world (queued (rest merge bad n) (retryId n))).daemon.attempts (retryId n)
+    (some endedArchitect) id = some a at found
+  by_cases current : id = retryId n
+  · subst id
+    exact keepsRole (Option.some.inj (by simpa only [put, ite_true] using found)).symm
+  · exact queuedNoWorker merge bad n id a (by simpa only [put, ite_eq_right current] using found)
+
+private theorem restBackoffTick (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    let after := afterExpiry (rest merge bad n) (retryId n)
+    ComposedStep (policy bad) after sentGrantReceipt .daemon (.fleet .tick) none
+      (advance after) sentGrantReceipt := by
+  dsimp only
+  let s := rest merge bad n
+  let after := afterExpiry s (retryId n)
+  have mode := restLocal merge bad n
+  have pending : after.native.pendingRelease = none := by
+    change (s.native.pendingRelease.bind fun queued =>
+      match s.fleet.fleet.release, s.fleet.fleet.release with
+      | .ready _, .active _ => none
+      | _, _ => some queued) = none
+    rw [restNoPendingRelease merge bad n]
+    rfl
+  exact StopContinuation.unstampedClockTick (policy bad) after after.fleet.now mode.1 mode.2
+    (by cases bad <;> rfl) {} (restConfigured merge bad n) (restEmpty merge bad n) pending
+    (fun id a found worker _ => afterExpiryNoWorker merge bad n id a found worker) sentGrantReceipt
+
+#print axioms restExpiry
+#print axioms restBackoffTick
+
+private theorem restWake (merge : OpaqueMerge.State) (n : Nat) :
+    let s := rest merge true n
+    let after := advance (afterExpiry s (retryId n))
+    ComposedStep (policy true) after sentGrantReceipt .daemon (.fleet wakeLabel) none
+      (rest merge true (n + 1)) sentGrantReceipt := by
+  dsimp only
+  let s := rest merge true n
+  let after := advance (afterExpiry s (retryId n))
+  have initial := restWorld merge true n
+  have stored : (world after).daemon.personWaits 0 = some 3 :=
+    congrArg (fun w : World => w.daemon.personWaits 0) initial
+  have yes : (world after).dispatch.personAnswers 3 = some () :=
+    congrArg (fun w : World => w.dispatch.personAnswers 3) initial
+  have asked : (world after).dispatch.personAsks 3 = some ask :=
+    congrArg (fun w : World => w.dispatch.personAsks 3) initial
+  have root : (world after).dispatch.issues 0 = some row := restRoot merge true n
+  have native : nativeDeciderOwns after.native.drain after.fleet key := by
+    have stamp := restActive merge true n (retryId n)
+    have blank : after.native.drain.control 0 = none :=
+      congrArg (fun a : RuleRunner.NativeState => a.drain.control 0) (restNative merge true n)
+    refine ⟨row, root, rfl, rfl, ?_, ?_⟩
+    all_goals simp [NativeDrain.State.ledger, blank, root, NativeDrain.issueMode, row]
+  have localMode := restLocal merge true n
+  exact wakeEdge after localMode.1 localMode.2 (restConfigured merge true n) (restEmpty merge true n)
+    stored yes ⟨3, ask, row, stored, yes, asked, root, rfl, Or.inl rfl⟩
+    ⟨3, ask, stored, asked, yes, rfl, (restAdmitted merge true n).2, Or.inl native⟩
+
+private def width (bad : Bool) : Nat := if bad then 5 else 4
+
+private def roundState (s : RuleRunner.State) (id : SessionId) (phase : Nat) : RuleRunner.State :=
+  match phase with
+  | 0 => s
+  | 1 => queued s id
+  | 2 => atDue s id
+  | 3 => afterExpiry s id
+  | _ => advance (afterExpiry s id)
+
+private def roundEvent (id : SessionId) (phase : Nat) : RuleRunner.Event :=
+  match phase with
+  | 0 => .fleet (.start key id)
+  | 1 | 3 => .fleet .tick
+  | 2 => .queueExpired id
+  | _ => .fleet wakeLabel
+
+private theorem dueRound (merge : OpaqueMerge.State) (bad : Bool) (n phase : Nat) (early : phase + 1 < width bad) :
+    let s := rest merge bad n
+    let id := retryId n
+    ComposedStep (policy bad) (roundState s id phase) sentGrantReceipt .daemon
+      (roundEvent id phase) none (roundState s id (phase + 1)) sentGrantReceipt := by
+  rcases phase with _ | _ | _ | _ | phase
+  · exact restStart merge bad n
+  · exact restTick merge bad n
+  · exact restExpiry merge bad n
+  · exact restBackoffTick merge bad n
+  · cases bad <;> simp only [width, ite_true, ite_false] at early <;> omega
+
+private theorem endRound (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    let s := rest merge bad n
+    let id := retryId n
+    ComposedStep (policy bad) (roundState s id (width bad - 1)) sentGrantReceipt .daemon
+      (roundEvent id (width bad - 1)) none (rest merge bad (n + 1)) sentGrantReceipt := by
+  cases bad
+  · exact restBackoffTick merge false n
+  · exact restWake merge n
+
+private theorem tailStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    let w := width bad
+    ComposedStep (policy bad)
+      (roundState (rest merge bad (n / w)) (retryId (n / w)) (n % w)) sentGrantReceipt .daemon
+      (roundEvent (retryId (n / w)) (n % w)) none
+      (roundState (rest merge bad ((n + 1) / w)) (retryId ((n + 1) / w)) ((n + 1) % w)) sentGrantReceipt := by
+  dsimp only
+  by_cases endCycle : n % width bad + 1 = width bad
+  · have index : n % width bad = width bad - 1 := by omega
+    have next : (n + 1) / width bad = n / width bad + 1 := by cases bad <;> simp [width] at * <;> omega
+    have zero : (n + 1) % width bad = 0 := by cases bad <;> simp [width] at * <;> omega
+    rw [index, next, zero]
+    exact endRound merge bad _
+  · have early : n % width bad + 1 < width bad := by cases bad <;> simp [width] at * <;> omega
+    have same : (n + 1) / width bad = n / width bad := by cases bad <;> simp [width] at * <;> omega
+    have next : (n + 1) % width bad = n % width bad + 1 := by cases bad <;> simp [width] at * <;> omega
+    rw [same, next]
+    exact dueRound merge bad _ _ early
+
+def wakeRetryTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (policy bad) where
+  state n := roundState (rest merge bad (n / width bad)) (retryId (n / width bad)) (n % width bad)
+  sender _ := sentGrantReceipt
+  owner _ := .daemon
+  event n := roundEvent (retryId (n / width bad)) (n % width bad)
+  senderEvent _ := none
+  valid n := by simpa only [Nat.not_lt_zero, ite_false] using tailStep merge bad n
+
+def wakeRetryRun (merge : OpaqueMerge.State) (bad : Bool) : Runner (policy bad) :=
+  (wakeRetryPrefix merge bad).join (wakeRetryTail merge bad) rfl (by cases bad <;> rfl) rfl
+
+#print axioms wakeRetryTail
+#print axioms wakeRetryRun
 
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
