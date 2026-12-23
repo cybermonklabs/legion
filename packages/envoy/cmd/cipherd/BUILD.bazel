@@ -158,7 +158,7 @@ _CIPHERD_BINARIES = [
 
 go_test(
     name = "cipherd_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "account_powers_test.go",
         "activation_test.go",
@@ -272,6 +272,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},  # keep
     services = ["postgres"],  # keep
     shards = 8,  # keep
+    tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/cipherclient",
         "//packages/envoy/internal/cipher/answer",
@@ -420,6 +421,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "cipherd_multiprocess_test",
+    size = "medium",
     of = "cipherd_test",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
