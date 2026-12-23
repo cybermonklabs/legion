@@ -133,11 +133,9 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
-        "@bubblewrap//:bwrap",  # keep
     ],
     deadline = 900,  # keep
     embed = [":workspace"],
-    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},  # keep
     shards = 4,  # keep
     tags = ["x86_64"],
     # git: the workspace's reads run the pinned git, as a pod's does; a runner's older host git
