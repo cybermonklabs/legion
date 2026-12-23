@@ -109,6 +109,9 @@ private theorem finalizedOutcome {s t : RuleRunner.State} {p key result owed}
     cases ‹NativeFinalization.Step _ _ _ _ _ _›
     assumption
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+  case dropFinalization =>
+    have fault : Original.fleet = .dropsFinalizationRecord := by assumption
+    cases fault
 private theorem publishRecorded {s t : RuleRunner.State} {p key result}
     (step : RuleRunner.Step Original s p (.finalization (.publish key result)) t) :
     s.native.finalization.recorded key = some result := by
