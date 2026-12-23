@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -63,11 +62,10 @@ func committedCoreState(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	return s
 }
 
-// The loader orders running agents by task ID bytes: tasks ab and a-c, each an implementer
-// of an agent of its own,
-// and z, which needs both, start at the first step, and the state loaded then lists a-c's occupant
-// before ab's. The test server's collation puts ab before a-c (the control: a read in the
-// collation's order lists ab first there).
+// The loader orders running agents by task ID bytes: each of ab and a-c starts its own
+// implementer, while z, which needs both, waits. The loaded state lists a-c's occupant before
+// ab's. The test server's collation puts ab before a-c (the control: a read in the collation's
+// order lists ab first there).
 //
 // The fault it catches is the running steps read in the database's collation (its control:
 // RunningColumn ordered by t.task alone).
@@ -85,9 +83,9 @@ func TestTheLoadedRunningAgentsStandInByteOrder(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	mustTake(t, "version 1", applyFacts(t, pool, engine)("plan-1", laterVersion(t, root.Key, root.Generation, 1,
-		plan.Task{ID: "ab", Text: "Do ab.", Steps: []plan.Step{{Role: "implementer", Key: "k1"}}},
-		plan.Task{ID: "a-c", Text: "Do a-c.", Steps: []plan.Step{{Role: "implementer", Key: "k2"}}},
-		plan.Task{ID: "z", Text: "Do z.", Needs: []string{"ab", "a-c"}, Steps: []plan.Step{{Role: "tester"}}})))
+		keyed(t, "ab", "", []string{"implementer:k1", "tester"}),
+		keyed(t, "a-c", "", []string{"implementer:k2", "tester"}),
+		keyed(t, "z", "", []string{"implementer:z", "tester"}, "ab", "a-c"))))
 	firstStep(t, pool, engine, root.Key)
 
 	var occupants []string

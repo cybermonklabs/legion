@@ -133,7 +133,7 @@ func TestTheVersionThatEndsTheHoldSendsTheEntryOfAWorkerLostWhileHeld(t *testing
 	}
 	mustTake(t, "the version that ends the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"implementer"}), keyed(t, "b", "", []string{"implementer"}),
-		keyed(t, "c", "", []string{"tester"}, "a", "b"))))
+		keyed(t, "c", "", []string{"implementer", "tester"}, "a", "b"))))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase == phase.Held {
 		t.Fatalf("%s after the version stands %s, want the hold ended", root.Key, sinksSeen(t, pool, engine, root.Key))
 	}
@@ -265,7 +265,7 @@ func TestAWorkerLostWhileHeldTellsNoOwnerAlertOrOutageBeforeItsStartIsDelivered(
 
 	mustTake(t, "the version that ends the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"implementer"}), keyed(t, "b", "", []string{"implementer"}),
-		keyed(t, "c", "", []string{"tester"}, "a", "b"))))
+		keyed(t, "c", "", []string{"implementer", "tester"}, "a", "b"))))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase == phase.Held {
 		t.Fatalf("%s after the version stands %s, want the hold ended", root.Key, sinksSeen(t, pool, engine, root.Key))
 	}

@@ -25,18 +25,17 @@ const (
 )
 
 // twoRunning starts the plan of root, standing at admitted with its admission slot, of three
-// tasks, each step its own agent's: a, `implementer reviewer`, and b, `planner implementer:b`,
-// need nothing, and c, `tester`, needs both, so c is the task that merges. The first step starts a
-// at its implementer's step and b at its planner's, each told its own text, "Do a." and "Do b.",
-// and c waits. Each step keeps a phases row of its own, so a's implementer and b's planner each
-// have the row their start raised (heldTaskOf reads it on its task's scope).
+// tasks with steps of their own. Task a (`implementer reviewer`) and b (`planner implementer:b
+// tester:bt`) need nothing; c (`implementer:c tester`) needs both, so it is the task that merges.
+// At the first step, a's implementer reads "Do a.", b's planner reads "Do b.", and c waits. Each
+// worker keeps its own run row (heldTaskOf reads it on its task's scope).
 func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"planner", "implementer:b"}, agents: []claim.Agent{"planner", "impl-b"}, state: record.TaskWaiting},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: bSteps, agents: []claim.Agent{"planner", "impl-b", "bt"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"implementer:c", "tester"}, agents: []claim.Agent{"c", "tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
@@ -55,11 +54,11 @@ func twoTasks(t *testing.T, root record.Issue, version int, aText, bText string,
 	return laterVersion(t, root.Key, root.Generation, version,
 		plan.Task{ID: "a", Text: aText, Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}},
 		plan.Task{ID: "b", Text: bText, Steps: steps},
-		plan.Task{ID: "c", Text: cText, Needs: []string{"a", "b"}, Steps: []plan.Step{{Role: "tester"}}})
+		plan.Task{ID: "c", Text: cText, Needs: []string{"a", "b"}, Steps: []plan.Step{{Role: "implementer", Key: "c"}, {Role: "tester"}}})
 }
 
 // bSteps are b's steps as twoRunning writes them.
-var bSteps = []string{"planner", "implementer:b"}
+var bSteps = []string{"planner", "implementer:b", "tester:bt"}
 
 // retextA applies version of the plan twoRunning writes that changes only a's text, to aNow, while
 // a and b run, and fails unless Legion takes it.

@@ -233,13 +233,13 @@ func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T
 	apply := applyFacts(t, pool, engine)
 	refused := apply("version-2-from-the-document", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"implementer"}), keyed(t, "b", "", []string{"implementer"}, "a"),
-		keyed(t, "c", "", []string{"tester"}, "b")))
+		keyed(t, "c", "", []string{"implementer", "tester"}, "b")))
 	if refused.Refusal == nil || !strings.Contains(refused.Refusal.Message, "task b is running, so a later version can change only its text") {
 		t.Fatalf("the version in which b needs a = %+v (refusal %+v), want it refused for b's change", refused, refused.Refusal)
 	}
 	mustTake(t, "version 2 as the words name it", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"implementer"}), keyed(t, "b", "", []string{"implementer"}),
-		keyed(t, "c", "", []string{"tester"}, "a", "b"))))
+		keyed(t, "c", "", []string{"implementer", "tester"}, "a", "b"))))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
 		t.Fatalf("%s after version 2 stands %s, want implementing with no hold", root.Key, sinksSeen(t, pool, engine, root.Key))
 	}

@@ -376,7 +376,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	blocks := []plan.Task{keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "c", "", []string{"implementer:c"}, "a"),
-		keyed(t, "d", "", []string{"tester:d"}, "c")}
+		keyed(t, "d", "", []string{"implementer:di", "tester:d"}, "c")}
 	for _, held := range []bool{false, true} {
 		t.Run(map[bool]string{false: "c runs", true: "c is held"}[held], func(t *testing.T) {
 			pool := migratedPool(t)

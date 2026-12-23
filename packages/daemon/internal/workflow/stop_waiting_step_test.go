@@ -13,13 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// waitingSteps is a plan whose tasks y and d wait at their steps: task m runs its step of the
-// implementer keyed k; task y's step, of agent k too, waits for k, and task d's step, which needs c,
-// waits for its join. y's own tester, keyed y, attests y's work after it, so a version that changes
-// y's text is no change of a task no step attests (plan.UnattestedSince). Task z, needing m, y and d
-// and never started, is the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks), and each later version keeps such a z, with its own tester for the same
-// reason. It answers the pool, the engine, the issue and the function that applies a fact.
+// waitingSteps seeds the stored waits of y and d. Task m runs its implementer keyed k; task y
+// waits for the same agent, and d's tester still has a wait for branch preparation saved by the
+// earlier release. Task z needs m, y and d and is the only task that merges. This answers the
+// pool, engine, issue and function that applies a fact.
 func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -62,8 +59,8 @@ func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(st
 // stop, starts nothing. The end of d's join while d is held, its step still waiting for that join
 // (a hold keeps the wait, record's HoldTask), starts nothing and leaves d held and waiting; after
 // d's release, which keeps the wait too, the same end starts d's step. A later version that changes
-// y and d starts each again at its first step: the implementation waits for busy agent k,
-// while the test-only task waits for branch preparation.
+// y and d restarts them at their first steps: y still waits for busy agent k, while d's new
+// implementer starts without a wait or a daemon request for branch preparation.
 //
 // The faults it catches are a stop that keeps the wait, so the row of y still waits for agent k
 // (its control: StopTask without the clearing of the wait, record's endsStepWait), and an end of a
@@ -151,12 +148,16 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 		})
 
 		mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", " Again.", []string{"implementer:k", "tester:y"}),
-			keyed(t, "d", " Again.", []string{"tester"}, "c"), keyed(t, "z", "", []string{"implementer", "tester:zt"}, "m", "y", "d"))))
+			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}),
+			keyed(t, "y", " Again.", []string{"implementer:k", "tester:y"}),
+			keyed(t, "d", " Again.", []string{"implementer:d", "tester"}, "c"), keyed(t, "z", "", []string{"implementer", "tester:zt"}, "m", "y", "d"))))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
 		assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitNone)
+		if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "d"); len(starts) != 1 {
+			t.Fatalf("version 2 queued d's implementer starts %+v, want one", starts)
+		}
 		if rows := joinRowsOf(t, pool, root.Key); len(rows) != 0 {
 			t.Fatalf("the task_branch rows of %s after version 2 = %v, want none", root.Key, rows)
 		}
