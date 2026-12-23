@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags enginefault
+
+go_library(
+    name = "enginefault",
+    srcs = [
+        "fault.go",
+        "fault_disabled.go",
+        "fault_enabled.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/enginefault",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "enginefault_test",
+    srcs = [
+        "fault_disabled_test.go",
+        "fault_enabled_test.go",
+        "fault_test.go",
+    ],
+    embed = [":enginefault"],
+)
+
+# keep
+go_test_part(
+    name = "enginefault_enabled_test",
+    of = "enginefault_test",
+    args = [],
+    deadline = 60,
+    gotags = ["enginefault"],
+)
