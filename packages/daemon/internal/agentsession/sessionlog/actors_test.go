@@ -307,7 +307,7 @@ func (tr *actorWriteTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, q p
 		tr.open[pid] = tr.next
 	case sql == "commit" || sql == "rollback":
 		delete(tr.open, pid)
-	case strings.HasPrefix(sql, "select") && strings.Contains(sql, "owner") && strings.Contains(sql, "ancestors"):
+	case (strings.HasPrefix(sql, "select") || strings.HasPrefix(sql, "with")) && strings.Contains(sql, "owner") && strings.Contains(sql, "ancestors"):
 		tr.reads = append(tr.reads, tr.open[pid])
 	case strings.HasPrefix(sql, "insert into events"):
 		tr.write = tr.open[pid]
