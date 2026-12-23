@@ -80,22 +80,6 @@ func carrierOf50() record.PullRequest {
 		Failing: []string{}}
 }
 
-// A merge of the own pull request of the task that merges into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it takes no merge and moves no
-// phase (merged), so the work of the other tasks has not merged in it, and it queues the close of
-// none of their open pull requests (closeOtherTaskPullRequests). LEGION-208's task a, which merges,
-// holds #42; b's #45 and c's #46 are open. #42 merges into another issue's branch, and the outbox
-// holds no close: the branch of LEGION-300 with its open #50, the same branch while LEGION-300 has
-// opened no pull request yet, as a root or as LEGION-208's parent, the join branches Legion makes
-// for LEGION-300's tasks, and the branch of LEGION-999, an issue the record does not hold. A merge
-// into the issue's own join branch is no merge of the issue either, and closes none: the change is
-// not on the issue's base (TestAMergeIntoAnotherIssuesBranchOrAJoinBranchIsNoMergeOfTheIssue). The
-// controls are the merges into main, the issue's own base, for a root and for a child, and into a
-// branch of no Legion name, which queue the close of #45 and #46, "Merged in #42.".
-//
-// The fault it catches is a merge into another issue's branch that closes the open pull requests of
-// the other tasks, as if their work had merged in the issue's merge. The branch name identifies
-// another issue even when no pull request is recorded on it.
 func TestAMergeIntoAnotherIssuesBranchClosesNoOtherTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -125,17 +109,6 @@ func TestAMergeIntoAnotherIssuesBranchClosesNoOtherTasksPullRequest(t *testing.T
 	}
 }
 
-// After a merge of the own pull request of the task that merges into another issue's branch, the
-// close of another task's open pull request is a close without a merge: that merge closed nothing
-// and merged no work of the issue (closingMerge). So a person's close of b's #45, after a's #42
-// merged into the branch of LEGION-300, with its open #50 or with no pull request yet, tells the
-// architect in pr-closed-others-open, naming #45 closed and #46 still open. The control is the same
-// close after #42 merged into main, the close that merge queued, which tells nobody
-// (closedAfterMerge).
-//
-// The fault it catches is a close handler that reads every merge of the task that merges as the
-// one that queued the close, under which the architect never learns that #45 closed with its work
-// unmerged.
 func TestACloseAfterAMergeIntoAnotherIssuesBranchIsACloseWithoutAMerge(t *testing.T) {
 	t.Parallel()
 
@@ -168,21 +141,6 @@ func TestACloseAfterAMergeIntoAnotherIssuesBranchIsACloseWithoutAMerge(t *testin
 	})
 }
 
-// The merge that carries the stacked merge of the task that merges on to a branch that is not
-// another issue's closes the other tasks' open pull requests, as a merge into the issue's own base
-// does (closeOtherTasksOnceCarried), and the close GitHub then reports is Legion's own and tells
-// nobody (closingMerge). It reads no stacked check wait, and the engine here runs no checking role.
-// a's #42 merges into the branch of LEGION-300, and LEGION-300's #50 then merges that branch into
-// main, LEGION-208 still in merging: the outbox holds the close of #45 and #46, "Merged in #42.".
-// The same holds where the record held #50's merge before #42's merge came (found at #42's merge),
-// the same where LEGION-208 was already done when #42's merge came, and where the record holds
-// #50's merge with no event applied (found at LEGION-208's close). Where #50 merges into another
-// issue's join branch instead, the change is stranded, and where #50 has not merged, nothing
-// carries it: neither closes anything, and a person's close of #45 is a close without a merge. The
-// control is #42's merge into main.
-//
-// The fault it catches is a stacked merge whose carrier never closes the other tasks' pull
-// requests, which then stay open, each holding the issue's close, after their work reached main.
 func TestAStackedMergeClosesTheOtherTasksPullRequestsOnceCarried(t *testing.T) {
 	t.Parallel()
 	strandedOn := claim.IssueBranch("LEGION-400") + claim.JoinBranchSuffix

@@ -15,13 +15,6 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 )
 
-// Encode computes a reverse byte delta that reconstructs text from base: the delta a version's
-// form row holds where its text_form is 2 (artifact_version_forms.delta), base being the text of
-// the version numbered one above it.
-//
-// The result is a JSON array whose elements are either [offset, length] copy ranges (in UTF-8
-// bytes of base) or JSON strings of inserted UTF-8 text. Copies are produced from a line diff so
-// each copied byte range starts and ends at a line boundary, never mid-rune.
 func Encode(base, text string) []byte {
 	if text == "" {
 		return []byte("[]")
@@ -69,7 +62,6 @@ func Encode(base, text string) []byte {
 				pendingInsert.WriteString(line)
 			}
 		case 'd':
-			// Deleted lines emit nothing.
 		}
 	}
 	flushInsert()
@@ -84,19 +76,13 @@ func marshalDelta(ops []any) []byte {
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(ops); err != nil {
-		// ops holds only copies, each a [2]int or the JSON a stored delta holds it as, and strings,
-		// which never fail JSON encoding.
 		panic(fmt.Sprintf("encode version delta: %v", err))
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 }
 
-// mapInsertsDocuments is how many documents one read of MapInserts takes: it holds the rewritten
-// deltas of those documents until it writes them.
 const mapInsertsDocuments = 500
 
-// mapInsertsRead reads, of the documents $1, each delta row and each row directly above one, the
-// row its delta applies to, newest first in each document.
 const mapInsertsRead = `
 	select v.artifact_id::text, v.number, v.id::text, v.markdown, f.text_form, f.delta_base, f.delta::text, f.text_length, f.text_sha256
 	  from artifact_versions v
@@ -110,33 +96,14 @@ const mapInsertsRead = `
 	                      and below.markdown is null and below_form.text_form = 2))
 	 order by v.artifact_id, v.number desc`
 
-// mapInsertsWrite records, in the form row of each version $1, its delta $2 and the SHA-256 $3 of
-// its text.
 const mapInsertsWrite = `
 	update public.artifact_version_forms f
 	   set delta = mapped.delta::jsonb, text_sha256 = mapped.text_sha256
 	  from unnest($1::uuid[], $2::text[], $3::bytea[]) as mapped(version_id, delta, text_sha256)
 	 where f.version_id = mapped.version_id`
 
-// MapInserts rewrites, in tx, the delta of each delta version of the documents artifactIDs: each
-// string the delta inserts becomes insert of that string, while its copies, and the order of its
-// copies and inserts, stay. Down each chain from its whole version, it builds each version's text
-// from the version above it as that stands in tx, and records anew each version whose delta it
-// rewrote or whose text so built has another SHA-256 than its form row records. So a read of the
-// version (TextOf, Text) builds the mapped text, and its recorded length and SHA-256 agree with
-// it, also where the caller replaced the text of a whole version above it in tx before.
-//
-// insert must answer valid UTF-8 of its argument's byte length: a copy of the version below
-// addresses this version's text by byte offset, so the text keeps the length its form row records.
-// Each text the mapped inserts build must also stay valid UTF-8 where a copy below cuts it, as it
-// does where insert keeps each '\n' where it stands, since Encode cuts copies at lines. Otherwise
-// MapInserts answers an error naming the document and the version, and tx holds the writes of the
-// documents read before it, so the caller rolls tx back.
-//
-// A delta whose chain to a whole version is broken, or that builds no valid UTF-8 text of its
-// recorded length from the version above it before its inserts are mapped, has its inserts mapped
-// and keeps the SHA-256 it records, so a read refuses it as corrupt, and each version below it. A
-// delta that is no JSON array stays as it is.
+// Copies address the preceding version by byte offset, so mapped inserts must preserve their
+// UTF-8 byte length and the rune boundaries at every copy cut.
 func MapInserts(ctx context.Context, tx pgx.Tx, artifactIDs []string, insert func(string) string) error {
 	for documents := range slices.Chunk(artifactIDs, mapInsertsDocuments) {
 		if err := mapInsertsOf(ctx, tx, documents, insert); err != nil {
@@ -146,8 +113,6 @@ func MapInserts(ctx context.Context, tx pgx.Tx, artifactIDs []string, insert fun
 	return nil
 }
 
-// chainText is the text a version builds down its chain from a whole version, before the
-// caller's inserts and with them.
 type chainText struct {
 	before, after string
 }
@@ -162,8 +127,6 @@ func mapInsertsOf(ctx context.Context, tx pgx.Tx, artifactIDs []string, insert f
 	var sums [][]byte
 	var artifact string
 	var above int
-	// base is the text of the version numbered one above the current row, nil where the chain to
-	// a whole version is broken there.
 	var base *chainText
 	for rows.Next() {
 		var (
@@ -211,6 +174,7 @@ func mapInsertsOf(ctx context.Context, tx pgx.Tx, artifactIDs []string, insert f
 			}
 		}
 		base = built
+		// A broken chain must retain its digest so reads still refuse its corrupt text.
 		recorded := sum
 		if built != nil {
 			mappedSum := sha256.Sum256([]byte(built.after))
@@ -238,8 +202,6 @@ func mapInsertsOf(ctx context.Context, tx pgx.Tx, artifactIDs []string, insert f
 	return nil
 }
 
-// decodeDelta is the elements of a stored delta, each insert as its string and each other element
-// as its JSON, and false for a delta that is no JSON array.
 func decodeDelta(delta string) ([]any, bool) {
 	var elements []json.RawMessage
 	if json.Unmarshal([]byte(delta), &elements) != nil || elements == nil {
@@ -257,8 +219,6 @@ func decodeDelta(delta string) ([]any, bool) {
 	return ops, true
 }
 
-// mapDeltaInserts is ops with each insert mapped through insert, and whether any insert changed. It
-// refuses an insert answered at another byte length or as text that is not valid UTF-8.
 func mapDeltaInserts(ops []any, insert func(string) string) ([]any, bool, error) {
 	mapped := slices.Clone(ops)
 	changed := false
@@ -280,10 +240,6 @@ func mapDeltaInserts(ops []any, insert func(string) string) ([]any, bool, error)
 	return mapped, changed, nil
 }
 
-// buildDelta is the text ops build from base, as artifact_version_text builds it, and false where
-// they build none: a copy outside base, an element that is neither an insert nor a copy, a text of
-// another byte length than length, or one that is not valid UTF-8. A copy's offset and length are
-// JSON numbers of integral value, as the SQL function reads them.
 func buildDelta(base string, ops []any, length int) (string, bool) {
 	var text strings.Builder
 	text.Grow(length)

@@ -99,38 +99,6 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 	}
 }
 
-// The merge of an issue is the pull request of the task that merges, the one task of its plan that
-// no task needs (record.Store.MergePullRequestRow), and no other task's. LEGION-209 stands in
-// merging with task a done on the issue's branch, where its pull request #43 merged, and task b,
-// which needs a, at its merge, with its own pull request #45 still open (mergingTasks). Each row
-// reads the issue's merge through one reader, while #45 is open and, where the first read leaves
-// the record as it was, again once #45 merges:
-//   - PhaseFinished: the phase is not finished, and is once #45 merges.
-//   - sweepMerged, the boot's sweep of merged issues: it takes no merge, and the issue stands in
-//     merging, b at its merge, with no production check; once #45 merges it takes b's merge as the
-//     issue's: the issue waits in verifying, b is done at its merge, and the merge snapshot names
-//     #45 and its merge commit.
-//   - cutoverStoppedMerger: the released merger of the issue, whose row holds a READY head, is one
-//     the cutover left stopped on its open pull request, and is not once #45 merges.
-//   - leave: a person's done closes the issue with no production check, and the architect is told
-//     its pull request #45 is open.
-//   - openChecksIfMerged, on the merges a leave reads for it (openCheckOfMerge): no production
-//     check opens, and once #45 merges one opens on #45.
-//   - closeAwaitingMerge, the take of a merge in hand whose wait on the issue's set is judged again
-//     (judgeMergeWait): it takes no merge while #45 is open, and once #45 merges it takes b's merge
-//     as the issue's, as the boot's sweep does.
-//   - unfinishedHandOvers: under a root a person parked, the issue is handed over as one holding an
-//     open pull request, and is not once #45 merges.
-//   - mergeCanLand: after its tree's linger closed, the merge can still land, and cannot once #45
-//     merges.
-//   - MergingAt: the workflow works merging at #45's head, and does not once #45 merges.
-//   - closeCheckOfARunThatLeft: a done with no merge closes the open check of an earlier run as not
-//     run.
-//
-// The fault it catches is the work of a task that does not merge read as the issue's merge, which
-// ends the issue before its merge (its control: each reader reads the issue's first pull request
-// in task order, a's merged #43, so the phase reads finished while #45 is open, and each other row
-// answers as for a's merge).
 func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 

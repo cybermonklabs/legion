@@ -15,19 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A block batch that waited on a document's owner lock while the document was retired writes
-// nothing of it: no block node, no in_document tuple, no node named on its rows and no mark.
-//
-// The document's blocks stand as a release before the store wrote them, naming no node, so the
-// backfill's block walk selects them; it is the only document of the database. A transaction takes
-// the document's owner lock first, as RetireDocument does, and writes nothing, so it holds no
-// transaction id and the backfill's horizon does not wait for it. The backfill's first owner lock
-// is then the block batch's, for this document, which waits behind it: the wait is what says the
-// selection listed the document's rows. The transaction retires the document and commits, and the
-// batch, let through, reads its rows again under the lock and finds the document retired. Its
-// selection was read before the retirement, so it is the read under the lock alone that keeps the
-// batch off the document: with that read's retirement clause taken out, the batch names the
-// rows' nodes, writes the nodes and their tuples and marks the document.
 func TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -65,18 +52,6 @@ func TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *te
 	}
 }
 
-// A block-reference batch that waited on a document's owner lock while the document was retired
-// writes nothing of it: no tuple of its references and no node named on their rows.
-//
-// The document's blocks name their nodes and the store holds those nodes live, its block index
-// row stands at its version and holds no mark, so neither the block walk nor the stale mark reads
-// it; only its block_refs rows stand as a release before the store wrote them, naming no node, so
-// the block-reference walk selects them and their blocks' nodes stand. The forced order is the
-// block batch's (TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument): the
-// backfill's first owner lock is the block-reference batch's, for this document, which waits while
-// a transaction that holds the lock retires the document and commits. With the retirement clause of
-// the batch's read under the lock taken out, the batch appends a tuple for each row and names its
-// node on it.
 func TestABlockReferenceBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -122,14 +97,6 @@ func TestABlockReferenceBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocum
 	}
 }
 
-// A backfill run after a document was retired leaves every row of it as it stood, and still reads
-// the block and block-reference kinds complete: their rows that name no node are the retired
-// document's, whose nodes the backfill leaves unnamed, so none of them is counted remaining.
-//
-// The document's block rows and block references stand as a release before the store wrote them,
-// naming no node, and the document is retired before the run. Each of its document_blocks,
-// block_refs, document_block_texts and refs rows is read with the transaction that last wrote it,
-// before the run and after, so a write that left a row's values as they were still shows.
 func TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -156,14 +123,6 @@ func TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *te
 	}
 }
 
-// The backfill's stale mark (graphcensus' StaleDocumentsStatement) leaves out a retired document
-// another release indexed after the store last stated it, and marks a live document of the same
-// shape.
-//
-// Each of the two documents' block index rows stands below its version and holds no mark: the
-// shape the stale mark marks, so the live twin's mark is what says the pass ran over that shape and
-// the retired document's want of one is the retirement's. The retired document is retired before
-// the run. With the selection's retirement clause taken out, the stale mark marks both.
 func TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

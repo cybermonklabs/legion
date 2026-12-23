@@ -55,11 +55,6 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
-        # version_text_inventory_test.go reads the module's non-test Go source and module path.
-        "//packages/envoy:go.mod",  # keep
-        "//packages/envoy:go_tree",  # keep
-        "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
-        "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
         # stored_order_export_delta_test.go sources cluster.sh, the files it sources and its
         # common scripts.
@@ -178,6 +173,7 @@ filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/*"]),
     visibility = [
+        "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-migrate:__pkg__",

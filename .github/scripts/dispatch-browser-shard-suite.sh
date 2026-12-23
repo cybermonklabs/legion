@@ -121,7 +121,6 @@ for spec in "$@"; do
 done
 
 if [ "$stack" = real ]; then
-  : "${DISPATCH_E2E_LEGACY_WEB_DIST:?the full lane reads the historical dashboard: run the target command, which starts with dispatch-browser-built-inputs.sh --legacy-web-build}"
   : "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
 fi
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the cached outputs directory}
@@ -330,16 +329,10 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 # the legs ran.
 export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
 export DISPATCH_E2E_LEG_NAME="$leg"
-# The full lane's projects, named rather than left to the config. This one assignment names all
-# of them, the stub ones among them, and is the one list of them. A group runs the part of the
-# lane that is its stack's: the `stub*` projects for a stub group, the others for a real-stack
-# group (taken below). `stub-layout` holds the layout rows and caps them at one worker
-# (`workers: 1` in the config): four layout rows at once on four workers read past the time a
-# layout reading is given (`layoutRowTimeoutMs`, packages/dispatch/e2e/layout-check.ts).
+# A stub group selects the recorded-response projects. A real-stack group selects the others.
 projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
   --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
-  --project=chromium-plain-http-sign-out --project=stub --project=stub-phone
-  --project=stub-layout"
+  --project=chromium-plain-http-sign-out --project=stub --project=stub-phone"
 stack_projects=()
 for project in ${projects//$'\n'/ }; do
   case "$project" in

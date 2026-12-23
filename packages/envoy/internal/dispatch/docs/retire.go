@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Retirement is what RetireDocument did: the document.retired event it appended, which the
-// caller publishes once its transaction commits, and the approval the retirement superseded, nil
-// where the document held none standing.
 type Retirement struct {
 	Event              model.Event
 	SupersededApproval *model.SupersededApproval
@@ -31,19 +28,8 @@ type documentRetirement struct {
 	updatesThrough, versionsThrough int64
 }
 
-// ErrDocumentRetired refuses another retirement, a live write, a version or a rebuild while the
-// retirement row stands. The write reads that row under the document owner's lock
-// (retiredWriteRefusal).
 var ErrDocumentRetired = errors.New("docs: the document is retired already")
 
-// RetiredDocumentError is a write refused because its document is retired: a live write
-// (joinLiveWrite), a version (NamedVersion, SnapshotVersion) or a rebuild (RebuildDocument), each
-// refused by retiredWriteRefusal. It holds the document's id, name and slug, and the issue it
-// belongs to (nil for a project document), read off the owner the write locked, and the number of
-// its latest saved version (savedVersionNumber). api answers it as it answers a write it refuses
-// itself: 409 DOCUMENT_RETIRED naming the document and the address of that version, or 409
-// DECISIONS_ARE_NODES for an issue's decisions document (retiredDocumentRefusal). It is
-// ErrDocumentRetired.
 type RetiredDocumentError struct {
 	ID, Name, Slug string
 	IssueKey       *string
@@ -70,43 +56,6 @@ func (s *Service) retiredWriteRefusal(ctx context.Context, tx pgx.Tx, artifactID
 
 var errRetirementReason = errors.New("docs: a retirement needs a reason")
 
-// RetireDocument retires the document artifactID, any document, inside tx: it inserts a row into
-// artifact_retirements and clears the document's role, states the document's
-// artifact node gone, appends one document.retired event naming the reason through broker, the
-// caller's, which publishes it after its commit, and supersedes the
-// approval the document holds, which it reports. The document keeps its row, its versions, its
-// reviews, its comments, its block texts and its slug, so its versions stay readable and a
-// citation of it stays valid: its address resolves to its issue from then on (refs'
-// loadArtifactNodes), and every list of its issue's or its project's documents leaves it out.
-// The decisions lookup (decisions_documents()) includes a retired decisions document only with
-// a newer version or with stored changes past its update mark.
-//
-// It takes no new text after it: every process closes its room of the document once tx commits,
-// through the announcement a removal sends (AnnounceDocumentRemoved), a socket that comes back is
-// refused (ServeHTTP), api refuses an upload, a create and an edit of it 409 DOCUMENT_RETIRED, or
-// DECISIONS_ARE_NODES for an issue's decisions document (api's retiredDocumentRefusal), and this
-// package refuses a live write, a version and a rebuild of it (retiredWriteRefusal), a rebuild
-// only where DOCUMENT_LIVE and DOCUMENT_LOADS do not refuse it first.
-//
-// No version is written, so the approval is not left behind a later version as a write leaves
-// one: the approval read answers a retired document's approval stale (api's applyApprovals), and
-// no review is written, since a review would record an act no person made and a request for
-// changes would wake the document's agent. The approval superseded is the one that stands, the
-// document's newest review where it approves the latest version; one a later version already left
-// behind was superseded by that version, and an open request for changes holds no approval.
-//
-// Nobody runs a retired document's checks, so it retracts each prevented_by the store asserts at a
-// block of the document, as actor at the retirement's own time (retiredPreventions), and the store
-// refuses any later one (graphstore's pointerRules): a risk such a check covered reads prevented
-// by nothing from then on, and the check reads preventing no risk
-// (spec requirement r-constraint-risk; its race with a prevented_by write: api's
-// lockReasoningOwners).
-//
-// It takes the document's owner lock (store.LockOwner, through lockArtifactOwner) first, then
-// writes the store's lock order as a create writes it: the node, its projection row, the event,
-// and the node's facts under that event, the retractions among them (graphstore.PlanUncaused and
-// QueueNodes, then graphstore.Caused). A document already retired is refused with
-// ErrDocumentRetired, and a reason that is blank with errRetirementReason.
 func RetireDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, actor model.Actor, reason string) (Retirement, error) {
 	return retireDocument(ctx, tx, broker, artifactID, actor, reason, nil)
 }

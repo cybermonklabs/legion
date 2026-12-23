@@ -20,10 +20,6 @@ import (
 
 const endMark = `"end":"the last byte of the body"}`
 
-// Hold the last request write until an HTTP/1.1 server has accepted the body
-// and returned response headers. Closing the request body at that point must
-// not destroy the still-unread response. The unwrapped control plants a
-// WriterTo that fails after Close, independently of the installed SDK version.
 func TestClientPreservesTheAnswerAfterAnEarlyRequestBodyClose(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

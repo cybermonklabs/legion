@@ -18,6 +18,7 @@ bun_script_test(
     ],
     directory = "packages/envoy-client",
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 all_files()

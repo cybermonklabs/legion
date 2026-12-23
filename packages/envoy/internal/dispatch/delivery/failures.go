@@ -36,15 +36,6 @@ func FailedJobs(jobs []DeliveryRunJob) []DeliveryRunJob {
 	return failed
 }
 
-// IsSummaryOrGuardJob reports whether a job name names a non-root-cause roll-up/notification step
-// rather than a genuine failing step -- ported from the prototype's own `is_summary_or_guard_job`
-// (~/proto/delivery-timeline/collector/src/collector/failures.py), not the broader "contains"
-// check an earlier revision of this function used (which wrongly flagged any job merely
-// mentioning "verdict" anywhere in its name, and never recognized "recovered"/"rerun-refusal"/
-// "page-" at all). The rule inspects only the job's own last "/"-segment (GitHub displays a
-// reusable-workflow job as "<workflow> / <job>"; the guard check runs on <job>, not the whole
-// string): a suffix match on "verdict", "recovered" or "rerun-refusal", or a prefix match on
-// "notify-" or "page-", case-insensitive.
 func IsSummaryOrGuardJob(name string) bool {
 	lower := strings.ToLower(name)
 	segment := lower

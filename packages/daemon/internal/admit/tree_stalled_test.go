@@ -249,20 +249,6 @@ const (
 	movingRoot    = "LEGION-420"
 )
 
-// A tree of this daemon's own that has stopped is told to the project's controller once, with
-// what the controller needs to decide: the root, how long the tree has been quiet, and each
-// issue of it the workflow still runs, with that issue's phase, the role whose turn it is or
-// that the phase has no role, and the state of its pull request. A tree quiet for less than the
-// deployment's bound is told to nobody.
-//
-// Once is the whole of the rule. The daemon marks the root with the movement the notice was
-// told for, so a later pass of the same stall tells nothing — and neither does a pass of an
-// admission built again from the store, as a restart builds one, since the mark is a column of
-// the record and not a fact the daemon holds in memory. The tree moving is what ends the stall:
-// a movement past the mark is a new stall, and the tree is told again.
-//
-// The bound is the deployment's own: the number its legion.yaml names, and six hours where it
-// names none.
 func TestAQuietTreeIsToldToTheControllerOncePerStall(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -388,16 +374,6 @@ func TestAQuietTreeIsToldToTheControllerOncePerStall(t *testing.T) {
 	}
 }
 
-// A tree whose root waits in verifying is no stall. Its pull request merged and no role works
-// that phase: the close waits for a check of its goal, for its production check, for a defect,
-// for an open next change, or for an issue beneath it (phase.Verifying). What ends the wait is
-// a report or a departure and never a worker of the tree, so the measure reads the phase as a
-// wait of the daemon's own (lineHolds.waitsByDesign) and the controller hears nothing.
-//
-// The control stands beside it, on the same database, the same clock and the same quiet time:
-// a root in implementing, which a worker of its tree is there to move, is told. A rule that
-// silenced the project whole would fail on that root, and a rule that reads the merged root as
-// a tree at work on no slot — as it reads accepting, retro and merging — fails on the first.
 func TestAWaitForChecksIsAWaitByDesign(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -442,22 +418,6 @@ func TestAWaitForChecksIsAWaitByDesign(t *testing.T) {
 	}
 }
 
-// A root that waits in verifying is told to nobody whatever the rest of its project does. The
-// case above cannot show that: there the stopped root's slot keeps the project's line moving
-// (lineCanMove), and the ladder's waits (lineHolds.waitsByDesign) are read only under a moving
-// line. Here the root in verifying is the project's only tree. It holds no slot, its one claim is
-// idle and the waiting line is empty, so every term of lineCanMove fails. That is the common case
-// and no edge: a production check runs fourteen days by default, and a project whose last tree
-// merged waits that long with nothing else open. What ends the wait is a report or a departure
-// (phase.Verifying), and nothing the project's slots decide, so the measure reads the phase
-// whether or not the line can move, as it reads a wait on work outside the tree
-// (everyIssueWaitsByDesign).
-//
-// The controls are the same project on a database of its own, under the same clock. With its one
-// root stopped in implementing, it is told. So the pass this test runs sees a stall where one
-// stands, and the silence of the first case is its phase's alone. With its root in verifying over
-// a child stopped in implementing, it is told as well: the phase silences its own issue and never
-// the tree, so a stopped issue beneath a merged root still names that tree.
 func TestAWaitForChecksIsNeverToldWhateverTheLineDoes(t *testing.T) {
 	t.Parallel()
 	const root, child = loneRoot, loneChild
@@ -523,10 +483,6 @@ func TestAWaitForChecksIsNeverToldWhateverTheLineDoes(t *testing.T) {
 	})
 }
 
-// A merged root that waits in verifying for its child, which waits in verifying too, is no stall
-// on any pass. Neither issue holds a slot and no claim of the tree is at work, so the project's
-// line cannot move, and each member's phase silences that member. The control beside it is the
-// stopped child of TestAWaitForChecksIsNeverToldWhateverTheLineDoes, whose tree is told.
 func TestAQuietTreeWhoseRootWaitsForItsChildIsNoStall(t *testing.T) {
 	t.Parallel()
 	bound := deploymentBound(t, "")
@@ -617,58 +573,6 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	return moves
 }
 
-// Five waits the daemon makes on purpose are never a stall, and six trees that look like them
-// are. A tree every quiet issue of which is held by one of the five is working as designed:
-// something the daemon itself knows about will move it, and telling the controller it has
-// stopped would send a person to read a tree that is exactly where the rules put it. The fifth
-// is a parent waiting in awaiting_children on its open children (dispatch://INFRA-3320 R13),
-// which the measure reads as it reads a first phase that waits on its children.
-//
-// The fourth wait, the cap's own hold, stands here in both its shapes, because they are held
-// by different rows: the issue whose start is written and marked for a slot the slots table
-// names none of, and the issue waiting for its first phase, which holds no start row at all,
-// because the start is written by the promotion that grants the slot (the LineFirstPhase arm
-// of the pass, which calls Engine.StartFirstPhase). So nothing of that second issue is in
-// record.LineFacts.Owed, and a rule that reads the cap's hold from the owed row alone finds it
-// held by nothing and tells its tree. That second shape is the commonest one a tree waiting
-// for the cap takes — a root at admitted waiting for its children with one released child in
-// the line — and eight trees of the INFRA deployment stood in it at 2026-11-11T16:36Z.
-//
-// The test of that fourth wait is the need and not the mechanism, which is why two more trees
-// stand here that no row of the line names: a root waiting on a person with one released child
-// at admitted under it, and a tree whose design gate has closed again over a member at
-// admitted. The daemon keeps each of those members out of the waiting line itself — it starts
-// nothing of a tree whose root waits on a person, and nothing under a closed design gate — so
-// each needs a slot, holds none and stands in no entry of the line that could say so. Read
-// from the line alone, both trees were told as stopped although the daemon was holding their
-// members itself.
-//
-// The six told beside them are the shapes a careless rule would silence with the five: a plain
-// stopped tree; a held issue and an issue awaiting its merge, neither of which the daemon holds
-// for anybody; a tree with a notice queued to a suspended role, which is a delivery waiting for
-// a role nothing brings back; and
-// two mixed trees, each with one issue in a wait of the daemon's and one that has simply
-// stopped. The mixed two are what holds the rule to every quiet issue rather than any
-// (dispatch://INFRA-2560, R5): a rule answered on one member would silence a tree whose other
-// member nothing is going to move. They are the control for the waits as well: the pass that
-// leaves the waiting trees alone is a pass that still names every tree that has stopped.
-//
-// The five waits silence a tree only while the project's line can still move, save a wait on
-// work outside the tree, which silences it whatever the line does
-// (lineHolds.waitsOnWorkOutsideItsTree, TestATreeThatWaitsOnABlockedByLinkIsNeverToldAsStopped),
-// and the last two cases are that clause in both directions. The trees above are a project
-// whose line moves: the ones that have stopped hold slots of their own and no wait silences
-// them, so a worker of one of them can finish and give its slot back. The deadlocked project
-// below holds nothing but trees that wait by design — every slot of it held by an issue one of
-// the five silences, every claim of it idle — and no work of it can start again by itself,
-// because a slot is freed by a phase or by a status change and both need a worker that needs a
-// slot. None of its members waits on work outside its tree, so every tree of it is named. The
-// control after it is that same project with one agent at work, which is a line that can still
-// move, and its trees are told to nobody.
-//
-// The test is written over the behaviour and not over the predicate: it seeds the trees, runs
-// an admission pass past the bound and reads what the controller is told, so a later rule that
-// narrows a wait again fails it however the narrowing is spelled.
 func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	t.Parallel()
 	bound := deploymentBound(t, "")
@@ -1057,17 +961,6 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	})
 }
 
-// Every claim state that is work under way keeps its tree out of the report, however long the
-// tree has been quiet: an agent in a long turn makes no tool call for hours and its record
-// moves nowhere, so the quiet time alone would call its tree stopped. The four resting states
-// are the other half of the rule — an idle agent waits to be prompted, and a suspended, failed
-// or retired one is not coming back on its own — and a tree with nothing but those has stopped.
-//
-// R6 (dispatch://INFRA-2560) adds one exception, and the second pass below holds it with its
-// control: a phase worker the daemon itself names silent — up between turns in ready, holding
-// no task, its last step older than `worker_silence_minutes` (workflow.SilentPhaseWorker) — is
-// no work under way, so a tree whose only claim is that worker is named; the same tree with
-// that worker's last step inside the bound is working and is not.
 func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1147,21 +1040,6 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 	})
 }
 
-// A started issue that gave its admission slot back to wait on another issue (blockers.waitsOf,
-// releaseSlotsForWaits) is a wait by design: a blocker holds it, and it stands in the waiting
-// line as record.LineWaitingOnIssue holding no slot, which is the line's own membership and so
-// no word of record.HeldReason (silencedTree's doc says why the table gains no row for it). Its
-// tree is told to nobody while the project's line can move, and, since the link is work outside
-// the tree, where the line cannot move as well (lineHolds.waitsOnWorkOutsideItsTree,
-// TestATreeThatWaitsOnABlockedByLinkIsNeverToldAsStopped). Under the daemon's rule, a link on
-// an issue in accepting, retro or merging does not release a slot (blockers.waitsOf). The
-// merging issue here has no live binding and needs no slot (record.KeepsSlot). It stands in no
-// line, so the walk reads it as stopped and its tree is told. A third tree has simply stopped
-// and holds a slot no wait silences. That keeps the project's line moving and the tree is told.
-//
-// The release runs on a first pass at the moment the movements settle, and the measure is read
-// on a second pass seven hours later, so a release that marked a movement could not hide the
-// tree it released behind a quiet time inside the bound.
 func TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1231,20 +1109,6 @@ func TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign(t *testing.T) {
 	}
 }
 
-// A started issue that gave its slot back to wait on a Dispatch blocked-by link (blockers.waitsOf,
-// releaseSlotsForWaits) never makes its own tree read as stopped, whatever project the issue it
-// waits on is in: its wait ends when that issue finishes, and nothing of its own tree is the
-// thing that has stopped. That holds where the project's line cannot move as well
-// (lineCanMove): the waiter is no slot holder and no entry the promotion can start, so a project
-// whose only work waits on another project reads as unable to move, and before this rule its
-// tree was told on the second pass. Where the issue it waits on is in this project and has
-// stopped, the notice goes on that issue's tree, which is the tree that has stopped, and not on
-// the waiter's.
-//
-// Each project runs over several passes with the clock moved past `stalled_tree_notice_hours`
-// each time, and each case says what every pass must have told: nothing for the project whose
-// only tree waits, and the stopped tree alone, on every pass, for the two that hold one. The
-// first pass is the one that releases the waiter's row.
 func TestATreeThatWaitsOnABlockedByLinkIsNeverToldAsStopped(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1344,21 +1208,6 @@ func waitPasses(t *testing.T, pool *pgxpool.Pool, admission *Admission, waiters 
 	return told
 }
 
-// A root whose own first phase waits for an open child (the children-first wait) gave its slot
-// back for that wait, and whether the wait is on work outside its tree depends on the child
-// (lineHolds.waitsOnWorkOutsideItsTree). A child the daemon has released is released work, which
-// nothing of the waiting tree moves: the tree is told to nobody however the line stands. A child
-// the architect filed and never released is work of the tree that its architect can release, so
-// the wait leaves the tree to the stall measure exactly as any other wait of the daemon's does:
-// told once the project's line can no longer move.
-//
-// What fails without the rule: with waitsOnWorkOutsideItsTree true for every
-// record.LineWaitingOnIssue entry whatever its children, the unreleased child's tree is told to
-// nobody and unreleased-child fails; with it false for every children-first wait, released-child
-// fails.
-//
-// Each project is the root alone at admitted under a design gate that has opened, with its
-// architect idle, under a cap of four, measured over three passes past the bound.
 func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1409,12 +1258,6 @@ func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
 	})
 }
 
-// A child of another project is never released by this daemon, since it runs as the top of a tree
-// of its own in its own project, so no act of the waiting tree moves it: a parent whose every open
-// child is of another project or released waits on work outside its tree, in awaiting_children and
-// in a children-first wait alike (lineHolds.waitsOnWorkOutsideItsTree), and is no stall. An open
-// child of the parent's own project that nobody released is still the tree's own work, beside a
-// child of another project or alone.
 func TestAParentWaitingOnlyOnAChildOfAnotherProjectIsNoStall(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-950"
@@ -1449,15 +1292,6 @@ func TestAParentWaitingOnlyOnAChildOfAnotherProjectIsNoStall(t *testing.T) {
 	}
 }
 
-// A queued root without a live binding needs no slot in accepting, retro or merging (slotFor).
-// The carried root here is unbound, so its promotion opens its tree even at a full cap.
-// The liveness clause's free-slot term reads that same decision (capLets). The project's only
-// slot holder waits by design, but the line can move. The pass that opens the carried root's
-// tree does not report the waiting tree as stalled.
-//
-// What fails without the rule: a free-slot term that answers false at a full cap before it
-// reads the line reads the project as unable to move on the very pass that opens the carried
-// root's tree, and the controller is told that LEGION-930's tree has stopped.
 func TestAFullCapWithAHandedOverRootPastItsReviewStillMoves(t *testing.T) {
 	t.Parallel()
 	const (

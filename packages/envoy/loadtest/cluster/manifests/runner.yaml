@@ -1,13 +1,3 @@
-# runner.yaml: the Job whose one pod loadgen runs in: 8 CPU / 16Gi, request = limit, with an
-# emptyDir /work into which cluster.sh copies a static loadgen, seed.json and each step's copy-meta
-# file, and from which it copies each step directory back, then removes it. loadgen runs detached
-# inside it through kubectl exec. A Job of one pod (backoffLimit 0, restartPolicy Never), so a
-# crash is not hidden by a restart and leaves a failed pod; activeDeadlineSeconds ends the pod 12
-# hours after it starts. ttlSecondsAfterFinished is unset, so the finished Job and its pod stay
-# until down deletes the Job with --cascade=foreground. The Job's one pod has a generated name, so
-# up waits for it, reads that name once and records it in state.json (runner_pod); every later call
-# that execs or copies into the runner names the pod by that recorded name. cluster.sh fills every
-# placeholder from validated values.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -42,21 +32,13 @@ spec:
           command: [sleep, infinity]
           workingDir: /work
           env:
-            # loadgen's default root; under -allow-foreign it reads no stack.json from it.
             - name: LOADTEST_ROOT
               value: /work
-            # Every loadgen and browsertype of the runner signs its people in through the copy's
-            # stand-in issuer, loadgen stub-identity, which runs here and writes its certificate
-            # there as it starts (loadtest/signin). They reach it on loopback: a pod's connection
-            # to itself through its own Service times out under GKE Dataplane V2.
+            # GKE Dataplane V2 times out a pod reaching itself through its Service.
             - name: LOADTEST_SIGN_IN_ISSUER
               value: https://127.0.0.1:8445
             - name: LOADTEST_SIGN_IN_ROOTS
               value: /work/stub-identity/cert.pem
-            # The run's database by address and login, which the copy's guard and every loadgen
-            # call that opens it compose into a DSN in this pod's own command: the copy's Postgres
-            # pod (postgres-credentials) or a database outside the pod, named by the run, whose
-            # login is the Secret it names.
             - name: DSN_HOST
               value: "__DSN_HOST__"
             - name: DSN_PORT

@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding retires the document of
-// a check of another issue in a transaction held open, appends a prevented_by from a risk to that
-// check through the pointer route meanwhile, and then commits the retirement. A retired document's
-// checks are run by nobody, so no prevented_by may point at one (spec requirement r-constraint-risk):
-// whichever write commits second must see the other, and the risk must hold no prevented_by to the
-// check once both are done. The pointer route takes the check document's owner lock before reading
-// its retirement. Without that lock, the append could read the document standing while retirement
-// reads no tuple, and both writes could commit with a tuple pointing at a retired check.
 func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
@@ -54,9 +46,6 @@ func TestAPreventedByAppendedWhileItsChecksDocumentIsRetiredIsNotLeftStanding(t 
 			"kind": graphstore.TuplePreventedBy, "action": "append", "to": rig.otherIssueCheck,
 		}, "alice")
 	}()
-	// The append's own backend, not a settlement or another session queued behind the retirement,
-	// is the one whose queue entry shows the append was held by the retirement's transaction.
-	// WaitForQueuedBehind counts any lock that transaction holds, so it does not name which one.
 	appended, early := storetest.WaitForQueuedBehind(t, tx, appendPID, answered)
 	if early {
 		t.Errorf("the append to %s answered %d %s while the retirement of its check's document was still open, want it held behind the retirement until its commit",

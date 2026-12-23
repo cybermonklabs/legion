@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -22,7 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,9 +36,35 @@ import (
 func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
-	process.waitHealthy(t)
-	issue, document := process.createIssue(t)
+	boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := routerFor(t, boot, routes.AppContextOptions{
+		Store: database, People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+	})
+	post := func(path, body string) []byte {
+		t.Helper()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
+		req.Header = asUser(dispatchTestLogin)
+		req.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		seed.ServeHTTP(out, req)
+		if out.Code != http.StatusCreated {
+			t.Fatalf("seed %s: status %d, want 201: %s", path, out.Code, out.Body.String())
+		}
+		return out.Body.Bytes()
+	}
+	post("/api/v1/projects", `{"key":"STOP","name":"Shutdown"}`)
+	var created struct {
+		Key      string `json:"key"`
+		Document string `json:"primary_artifact_id"`
+	}
+	answer := post("/api/v1/issues", `{"project":"STOP","title":"Settle at shutdown","spec":"before"}`)
+	if err := json.Unmarshal(answer, &created); err != nil || created.Key == "" || created.Document == "" {
+		t.Fatalf("create fixture issue and spec: %v: %s", err, answer)
+	}
+	issue, document := created.Key, created.Document
 	items := make(map[refs.ItemKind]string)
 	for _, item := range []struct {
 		kind   refs.ItemKind
@@ -54,8 +84,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		items[item.kind] = id
 	}
 
-	// Establish the fixture's indexed blocks and windows independently of Warm.
-	// Only the real server writes these completion markers.
+	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process.waitHealthy(t)
+
 	testwait.Until(t, "the server to index and window every fixture owner", func() (bool, bool) {
 		var done bool
 		if err := database.Pool.QueryRow(ctx, `select
@@ -86,7 +117,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	process.Terminate(t)
 	process.WaitExit(t, "the barrier test stopped its own server")
 
-	// Reuse the actual health handler and decision step, without any background consumers.
 	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.DiscardHandler))
 	if err := step.Boot(ctx); err != nil {
 		t.Fatal(err)
@@ -94,8 +124,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	if err := step.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Handler-only fixtures have no facts loop. Their pass evidence is explicitly canonical
-	// fixture output from the real text handler, not a claim that the handler emitted a pass.
 	fixturePass := func(t *testing.T, p *freezetest.Process, identity *legionfacts.ProcessIdentity, started time.Time) {
 		t.Helper()
 		var log bytes.Buffer
@@ -109,8 +137,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		p.Logs = func() string { return log.String() }
 	}
 
-	// Give each real health handler its own real registry identity. The fixture runs no facts
-	// consumer unless a row explicitly starts the actual Run loop below.
 	registerHandler := func(t *testing.T, commit string) (freezetest.Process, legionfacts.ProcessIdentity, func()) {
 		t.Helper()
 		registration, err := processes.Register(ctx, database.Pool, processes.Instance{
@@ -277,7 +303,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			h.Record = func(label string, value any) error {
 				sample = value.(map[string]any)
 				t.Logf("%s: %+v", label, sample)
-				// Cancel after a complete real observation, never after an elapsed-time guess.
 				cancel()
 				return nil
 			}
@@ -352,9 +377,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		}
 	})
 
-	// A server builds each project's meaning-vector graph on its own once the fill is done
-	// (api.RunMeaningVectorIndexBuild); a graph that appears while a control runs adds an HNSW
-	// heap to the set the control compares, so Warm owes the graph like any other fill.
 	t.Run("missing_meaning_vector_graph", func(t *testing.T) {
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			t.Fatalf("make every project's meaning-vector partition: %v", err)
@@ -491,8 +513,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		t.Fatalf("make the fixture eligible for the real facts consumer: %v", err)
 	}
 
-	// Run the actual leased consumer separately from the passive observer. Its committed mark,
-	// drained outbox and through-cursors, not Owed's answer, decide when this fixture has cleared.
 	consumeFacts := func(t *testing.T, wantBuild string) {
 		t.Helper()
 		running, cancel := context.WithCancel(ctx)
@@ -513,8 +533,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		t.Cleanup(stop)
 		defer stop()
 		testwait.Until(t, "the actual facts consumer to commit its mark, drain and read through every feed", func() (bool, bool) {
-			// A real listener would deliver the drain's notification. Give this isolated loop
-			// that wake too, so a second pass reads the changes the first one drained.
 			select {
 			case wake <- struct{}{}:
 			default:
@@ -640,8 +658,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		return
 	}
 
-	// These rows model clock skew and timestamp uncertainty without changing any consumer clock.
-	// Restore only their injected foreign mark; no fixture update counts as a consumer pass.
 	foreignMark := func(t *testing.T, at time.Time) {
 		t.Helper()
 		var build *string
@@ -665,8 +681,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	if !t.Run("registry start cannot hide whole debt", func(t *testing.T) {
 		previousProcess, previousIdentity := stamped, identity
 		defer func() { stamped, identity = previousProcess, previousIdentity }()
-		// Model a process clock ahead of the database's registry clock. This is not a claim
-		// that registration precedes the real goroutine, which startup launches first.
 		privateStart := identity.StartedAt.Add(time.Second)
 		markAt := identity.StartedAt.Add(500 * time.Millisecond)
 		fixturePass(t, &stamped, &identity, privateStart)
@@ -709,8 +723,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			!slices.Contains(facts.Debt, "project_whole:"+project) {
 			t.Fatalf("the sub-millisecond foreign mark escaped the outward bound: %+v", facts)
 		}
-		// The mark predates both the modeled private start and its outward bound. An inward
-		// bound falsely hides actual whole debt by treating the foreign mark as a yield.
 		if !markAt.Before(privateStart) || !markAt.Before(facts.Process.FactsLoopStartUpperBound) {
 			t.Fatalf("the mark %s must precede private start %s and outward bound %s", markAt, privateStart, facts.Process.FactsLoopStartUpperBound)
 		}
@@ -720,7 +732,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 
 	if !t.Run("missing pass bound is not quiet", func(t *testing.T) {
 		defer func() { h.Record = record }()
-		// A missing callback is evidence still absent, not permission to use registry time.
 		noLog := stamped
 		noLog.Logs = nil
 		missingCtx, cancelMissing := context.WithCancel(ctx)
@@ -747,8 +758,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			t.Fatalf("malformed first-pass evidence fell back to another start: %+v (%v)", invalid, err)
 		}
 
-		// Keep an unrelated old predicate owed until a complete first pass has been captured,
-		// so another poll must reuse the cached bound without even calling Logs again.
 		if _, err := database.Pool.Exec(ctx, `insert into block_grammar_owed (kind, id)
 			values ('comment', $1::uuid)`, items[refs.ItemComment]); err != nil {
 			t.Fatal(err)
@@ -798,7 +807,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 						where kind = 'comment' and id = $1::uuid`, items[refs.ItemComment]); err != nil {
 						t.Fatal(err)
 					}
-					// Re-reading this malformed later output must not replace captured evidence.
 					visible = "not a pass line\n"
 				}
 			}
@@ -821,8 +829,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			where instance = $1::uuid)`, retained.ID).Scan(&registered); err != nil || registered {
 			t.Fatalf("the stopped fixture is still registered: %t (%v)", registered, err)
 		}
-		// A later foreign mark must still yield under the retained bound. Replacing that
-		// bound with this new snapshot's time would spuriously call it whole.
 		markAt := retained.FactsLoopStartUpperBound.Add(time.Millisecond)
 		if !markAt.After(facts.At) {
 			markAt = facts.At.Add(time.Millisecond)
@@ -844,8 +850,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	}
 
 	if !t.Run("legion facts restart with whole work owed", func(t *testing.T) {
-		// Write the foreign mark first, then create the new handler's canonical pass evidence.
-		// This fixture orders those events; real registration and private loop clocks need not agree.
 		if _, err := database.Pool.Exec(ctx, `update issue_facts_computed
 			set computed_at = now() where project_key = $1`, project); err != nil {
 			t.Fatal(err)
@@ -865,8 +869,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		consumeFacts(t, factsCommit)
 		facts = observeFacts(t, "legion-facts-restart-cleared", true)
 		standing = facts.Projects[project]
-		// This fixture invokes Run after registration. Keep its observed rewrite ordering
-		// without treating the registry timestamp as the private start used for standing.
 		if standing.Whole || standing.Yielded || *standing.Mark.Build != factsCommit || !standing.Mark.At.After(identity.StartedAt) {
 			t.Fatalf("the real consumer did not complete and record its whole-project read: %+v", facts)
 		}

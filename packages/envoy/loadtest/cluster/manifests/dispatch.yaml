@@ -1,37 +1,3 @@
-# dispatch.yaml: the copy's Dispatch, production's pod
-# (packages/envoy/infra/gcp/dispatch_kube.go) at production's size, with an environment written
-# from scratch: no production credential, address or setting. cluster.sh fills every
-# placeholder from validated values.
-#
-# One render is one Deployment of the run's layout (cluster.sh up --layout): all roles in one
-# Deployment named dispatch (layout all, with no DISPATCH_ROLES, as before the roles), or the
-# Deployment dispatch of api,rooms and the Deployment dispatch-worker of worker (layout split),
-# each with its own size, pool sizes (the DISPATCH_POOL_SIZE_* settings, each line left out when
-# the run sets none) and replicas. Every render carries the same two Services, named for the
-# Deployment that serves api, and they select only the pods whose dispatch-loadtest/api label is
-# "true": the load reaches the api pods alone, as production's Service selects the Deployment of
-# the entry that runs api. Each pod carries dispatch-loadtest/deployment, which the sampler writes
-# into every cgroup line of it.
-#
-# The Deployment renders at 0 replicas (up and redeploy): cluster.sh scales the listener up first
-# and Dispatch after it, so the listener creates ENVOY_NOTIFICATIONS with ENVOY_NATS_REPLICAS=3. A
-# roll renders it at the replicas the run gives it.
-#
-# A build whose image carries envoy-dispatch migrate gets DISPATCH_MIGRATE_STEP=on and its
-# readiness on /readyz, as production's pod with the migrate step (cluster.sh runs the migrate
-# Job, manifests/dispatch-migrate.yaml, before any of its servers starts); any other build keeps
-# /healthz and migrates at boot. Each path's probe timings are production's for that path
-# (infra/gcp's dispatch_kube.go): READY_DELAY, READY_PERIOD and READY_TIMEOUT.
-#
-# No cloud-sql-proxy sidecar (Postgres is a pod of the copy, or a database outside it that the run
-# names by address and login), no tailnet front door and no NATS nkey or SOCKS5 proxy (NATS is the
-# copy's own, without auth), and no GitHub App, secrets broker, embedder, model gateway or
-# Google sign-in but the run's own stand-ins. No GOMAXPROCS, GOGC or GOMEMLIMIT, as in production.
-# DISPATCH_SIGNING_KEY comes from the run's Secret, as production's comes from its own: the key is
-# the same in every pod of the run, so HOME keeps nothing a pod recreated between steps needs, and
-# HOME is an emptyDir. The profiler binds 127.0.0.1:6060 inside the pod; the pprof sidecar forwards
-# :6061 to it for loadgen's -pprof. Dispatch serves /metrics on its API port, 8766, which loadgen's
-# -metrics and the replay's per-process sampler read.
 apiVersion: v1
 kind: Service
 metadata:
@@ -109,14 +75,10 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      # The host of production's sign-in issuer is the stand-in's Service (manifests/stub-identity.yaml)
-      # in this pod alone: boot takes a Workspace domain under Google's issuer only, so no setting
-      # points the sign-in elsewhere, and the host moves instead.
+      # Boot accepts the Workspace domain only under Google's issuer; this alias keeps it inside the copy.
       hostAliases:
         - ip: "__SIGN_IN_ISSUER_IP__"
           hostnames: [accounts.google.com]
-      # Production's by default: the preStop wait below plus the 30 s Dispatch builds its shutdown
-      # for (cluster.sh up --grace-seconds, default 35).
       terminationGracePeriodSeconds: __GRACE_SECONDS__
       containers:
         - name: envoy-dispatch
@@ -244,11 +206,6 @@ spec:
                 secretKeyRef:
                   name: listener-credentials
                   key: ENVOY_API_TOKEN
-            # Dispatch's identity at the listener, the one it takes a send's source dispatch and
-            # role mark from: the token cluster.sh up minted for the namespace's default
-            # ServiceAccount, for the listener's audience and the copy's own issuer
-            # (manifests/oidc-issuer.yaml), mounted below from the run's Secret. Without it
-            # Dispatch refuses every send the replay's issues make, to a session or a role route.
             - name: ENVOY_ACCOUNT_TOKEN_FILE
               value: /var/run/secrets/envoy-listener/token
             # The command bar's card calls loadgen stub-chat in the runner pod, behind the Service
@@ -461,9 +418,6 @@ spec:
         - name: home
           emptyDir:
             sizeLimit: 1Gi
-        # The kubelet's projected token would name the cluster's issuer, which no pod of the copy
-        # can reach; the minted one names the copy's own and outlives the run (cluster.sh,
-        # ACCOUNT_TOKEN_LIFETIME), so nothing rewrites it.
         - name: envoy-listener-token
           secret:
             secretName: dispatch-credentials

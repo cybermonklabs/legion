@@ -36,11 +36,6 @@ func renderSessionFixture(t *testing.T, fixture sessionFixture) []byte {
 	return written.Bytes()
 }
 
-// The committed fixture is natsgrant.Session of its placeholder id, element for element, so the Bun
-// rows that start a server from it hold a session to the grant the auth service gives one, and it
-// is the bytes renderSessionFixture writes. A change to the grant, or a hand edit of the file, is
-// red here until the fixture is written again: go test -run
-// TestTheSessionGrantFixtureIsNatsgrantSession ./natsgrant/ -update.
 // If this test fails because it is brittle, delete it.
 func TestTheSessionGrantFixtureIsNatsgrantSession(t *testing.T) {
 	grant, err := natsgrant.Session(sessionFixtureID)

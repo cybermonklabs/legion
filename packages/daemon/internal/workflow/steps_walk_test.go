@@ -84,15 +84,6 @@ func stepStartCounts(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return counts
 }
 
-// The step records of an issue whose owner gave a plan are the plan's: each names the
-// plan's task, the step's place in it, from 1, and the role and the type the plan's rows record
-// for it, and the retro and the merge are that task's too, at place 0. A start and the end of its
-// run have one id, computed from the count of starts of that place (step_starts), which each start
-// raises. A merge GitHub made before any merger started runs no step, so the store holds no run of
-// it, and its record takes the count its place's next start would. A step the plan does not hold
-// has no record. A task its owner stops ends the record of its running step stopped. An issue with
-// no plan rows records today's steps under the task default, at their places in today's line, with
-// the ids they always had.
 func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 	t.Parallel()
 	implementer := func(attempt int64) walkedWrite {
@@ -217,12 +208,6 @@ func assertRowsName(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, when 
 	}
 }
 
-// Each phases row of an issue with plan rows names the step its role runs: the task and
-// the step's place in it, written by the start that raises the row's entry (enter), so the facts
-// of that row are the facts of that step's run. The implementer's row names its step 1 until the
-// retro's start raises it again, at the retro's place 0, and the merger's names the merge, at 0.
-// An issue that ran with no plan rows takes the default plan at the upgrade, and its rows name
-// the steps of that task in the same way.
 func TestEachPhaseRowNamesItsStep(t *testing.T) {
 	t.Parallel()
 	t.Run("the plan implementer reviewer", func(t *testing.T) {
@@ -273,14 +258,6 @@ func ownersNode(version int) record.PlanRecord {
 		Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "reviewer"}, Needs: &[]string{}}}}
 }
 
-// The plan node of a run is the plan its walk holds. An owner's plan given before the
-// work starts is the node the start writes: the source owner, the document, version 1 and the
-// task a with its steps; a version given before the start writes no node of its own, since the
-// start writes the version then in force. A version 2 taken while a runs writes the node again,
-// whole, at version 2, under the run's one id. A version that changes only the text of the stopped
-// task default writes the owner's node of default. An issue whose owner gave no plan writes the
-// source default, with no document and no version, and the project's default_steps as the task
-// default. Each task's needs are written, [] for a task that needs none, so Dispatch records them.
 func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T) {
 	t.Parallel()
 	t.Run("the owner's plan: version 1 at the start, and version 2 again when it is taken", func(t *testing.T) {
@@ -328,8 +305,6 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 	})
 }
 
-// The project's default steps supply the stored join and the plan node's step names.
-// An issue with no plan rows still runs today's steps at today's places.
 func TestThereIsOneDefinitionOfTheDefaultSteps(t *testing.T) {
 	t.Parallel()
 	t.Run("the stored steps hold the join of the project's default_steps", func(t *testing.T) {
