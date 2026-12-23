@@ -59,8 +59,6 @@ func NewRegistry(providers []Provider, callers map[Use][]CallerVerifier) (*Regis
 			if err := tt.Validate(); err != nil {
 				return nil, err
 			}
-			// A trade of a launcher type mints a credential keyed by the subject its provider
-			// writes, so a provider that writes none could only key it by "".
 			if _, writes := p.(LauncherProvider); tt.Launcher != LauncherNone && !writes {
 				return nil, fmt.Errorf("identity: the provider %q registers the token type %s, which mints a launcher credential, and writes no launcher subject (identity.LauncherProvider)", p.Kind(), tt.Name)
 			}

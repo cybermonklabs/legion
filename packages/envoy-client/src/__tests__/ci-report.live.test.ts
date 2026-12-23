@@ -29,61 +29,20 @@ import { gatedStepOf } from "../../test/gated-step";
 import { routeAnswer } from "../../test/route-answers";
 import { probeStatesOf } from "../../test/spec-check-scenario";
 
-// The fixture CI job: the last step of a job, packages/envoy's ci-report, run as
-// the job's own process in a checkout of the job's commit, over the job's go test report, as the
-// action .github/actions/dispatch-results runs it: under the real `agent-secrets
-// result-grant`, which trades the job's GitHub token at the real secrets broker for the proxy
-// placeholder of the run's result grant. ci-report calls this checkout's real `dispatch` CLI once
-// for each check whose test ran; the CLI holds that placeholder and no Dispatch credential, and
-// writes the result through the broker's airlock proxy, which puts the run's results token in its
-// place, to the real Dispatch server of the CI results stack (test/ci-results-stack.ts). Each row
-// reads the stored rows back as a person reads them.
-//
-// The reports in test/fixtures/ci-report are what `go test -json -count=1 -trimpath` wrote for a
-// module example.com/acme/probe of four tests, TestProbe, TestSecondProbe, TestThirdProbe and
-// TestFourthProbe: go-test-all-pass.jsonl with the first two passing, go-test-first-fails.jsonl
-// with TestProbe failing, go-test-second-fails.jsonl with TestSecondProbe failing, and
-// go-test-four-pass.jsonl with all four passing. go-test-job-passed.jsonl is
-// go-test-first-fails.jsonl with its three package events, and those alone, changed to a passing
-// package ("PASS", "ok", "pass"): a job whose own outcome is success while its named test failed,
-// which go test itself never writes. test/fixtures/ci-report/make-reports.sh makes each again from
-// the package of test/fixtures/ci-report/cases. test/fixtures/ci-report/spec holds the two checks
-// of job go-checks that name the first two tests, and spec-without-the-second-check the first
-// alone, each as one spec file, probe.yaml, in the form `spec-check print` writes.
-
 const { PATH: SHELL_PATH = "" } = process.env;
 
-/** The fixtures. They are outside src/, which every job that compiles envoy-client reads. */
 const FIXTURES = join(import.meta.dir, "..", "..", "test", "fixtures", "ci-report");
-/** The spec files with both checks of JOB, PROBE and SECOND. */
 const SPEC = join(FIXTURES, "spec");
-/** The spec files of a commit that holds PROBE and not SECOND. */
 const SPEC_WITHOUT_SECOND = join(FIXTURES, "spec-without-the-second-check");
-/** The files for the expired-grant test and its control: the four checks of
- *  go-checks in FOUR, of the tests TestProbe, TestSecondProbe, TestThirdProbe and TestFourthProbe,
- *  which go-test-four-pass.jsonl, what `go test -json -count=1 -trimpath` wrote for them, holds
- *  passing. */
 const SPEC_FOUR = join(FIXTURES, "spec-four-checks");
-/** The four checks of SPEC_FOUR, in the order the step calls them: the order of their ids. */
 const FOUR = ["probe-a-passes", "probe-b-passes", "probe-c-passes", "probe-d-passes"] as const;
-/** The guard of each row that gates its calls: Bun's kill of the row (`test`'s third argument)
- *  and the deadline of its waits (`useRowGuard`). The row-deadline preload, which the package's
- *  bunfig.toml loads for //packages/envoy-client:bun_test_ci_report, counts that deadline from the
- *  row's start, so it ends the wait for the stack's log lines before Bun's kill. */
 const GATED_ROW_GUARD_MS = 180_000;
 
-/** The branch every run below is a push of: two segments, which the result entry's pattern
- *  `refs/heads/*` `/*` takes. */
 const REF = "refs/heads/topic/fixture-job";
-/** The job the two checks name. */
 const JOB = "go-checks";
 const PROBE = "probe-passes";
 const SECOND = "second-probe-passes";
 
-/** The result entry's workflow file ({@link WORKFLOW}) at a commit whose job go-checks has a
- *  matrix of two legs, a and b: GitHub names each leg's check run `go-checks (<leg>)`, and
- *  Dispatch takes that name as a leg of go-checks only where the file at the commit makes
- *  go-checks a matrix job. */
 const MATRIX_WORKFLOW = `name: ci-results
 on: push
 jobs:
@@ -96,8 +55,6 @@ jobs:
       - run: go test ./...
 `;
 
-// Reserved here, at the file's module scope: the file's own `afterAll` removes each once the
-// `describe` below has stopped every process writing into it.
 const stackDirectory = useCIResultsStackDirectory();
 const work = temporaryDirectory("ci-report-live");
 
@@ -105,22 +62,15 @@ describe.skipIf(!dispatchStackEnabled)(
   "the last step of a CI job writes one result for each check whose test ran",
   () => {
     let stack: CIResultsStack | undefined;
-    /** ci-report, and the graph logic's own command, spec-check, whose `state` derives the state
-     *  of each check of a scenario of The Spec (specgraph.Derive): Dispatch stores results and
-     *  derives no state. Both are this checkout's, which the `beforeAll` finds or builds. */
     let ciReport = "";
     let specCheck = "";
     const cliState = join(work, "cli-state");
 
-    /** The running stack, or the error that says why no row can run. */
     function running(): CIResultsStack {
       if (stack === undefined) throw new Error("the CI results stack did not start");
       return stack;
     }
 
-    /** A new checkout whose .dispatch/spec is a copy of `spec`, committed with the message
-     *  `name`, and the stand-in of GitHub serving those files at that commit, with the stack's
-     *  workflow file there, or `workflow` in its place. */
     function checkoutOf(name: string, spec: string, workflow?: string): Checkout {
       const dir = join(work, "checkouts", name);
       const sha = commitSpec(work, dir, spec, name);
@@ -131,7 +81,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return { dir, sha };
     }
 
-    /** A job of a push of REF at the checkout's commit, with a check run of its own. */
     function jobOf(
       checkout: Checkout,
       checkRunId: number,
@@ -140,8 +89,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return { sha: checkout.sha, ref: REF, job: JOB, runAttempt: 1, checkRunId, ...overrides };
     }
 
-    /** The run of the leg `leg` of the matrix job JOB: GitHub names its check run `JOB (<leg>)`,
-     *  and its step reports the checks of JOB. */
     function legOf(
       checkout: Checkout,
       checkRunId: number,
@@ -151,8 +98,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return jobOf(checkout, checkRunId, { job: `${JOB} (${leg})`, ...overrides });
     }
 
-    /** What a row may change of the job's last step: its `--job`, JOB by default, its
-     *  `--dispatch-cli`, DISPATCH_CLI by default, a DISPATCH_URL of its own, and more variables. */
     interface StepOptions {
       readonly job?: string;
       readonly dispatchCli?: string;
@@ -160,8 +105,6 @@ describe.skipIf(!dispatchStackEnabled)(
       readonly env?: Readonly<Record<string, string>>;
     }
 
-    /** The job's last step, as the action runs it (runStep), in the checkout, over the report
-     *  `fixture`. */
     function lastStep(
       checkout: Checkout,
       run: JobRun,
@@ -181,9 +124,6 @@ describe.skipIf(!dispatchStackEnabled)(
       });
     }
 
-    /** The job `run` writing a pass of `check` at its own commit itself, with the real CLI under
-     *  `agent-secrets result-grant` and not through the step: the command's exit status and what
-     *  it printed on both streams. */
     async function writeItself(
       run: JobRun,
       check: string
@@ -222,7 +162,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return { code, printed: `${stderr}${stdout}` };
     }
 
-    /** Each row as its check, verdict, job, leg, attempt and commit, oldest first. */
     function described(rows: readonly StoredResult[]): string[] {
       return [...rows]
         .sort((a, b) => a.seq - b.seq)
@@ -238,9 +177,6 @@ describe.skipIf(!dispatchStackEnabled)(
         );
     }
 
-    /** Each row as its check, its check run and the member leg of its predicate as the read gives
-     *  it, JSON-quoted, or "no leg" where the read leaves the member out, oldest first. A reader of
-     *  the results takes a row with no leg as the leg of no matrix. */
     function legsOf(rows: readonly StoredResult[]): string[] {
       return [...rows]
         .sort((a, b) => a.seq - b.seq)
@@ -321,8 +257,6 @@ describe.skipIf(!dispatchStackEnabled)(
         code: 0,
         lines: [`${PROBE} pass exit 0`],
       });
-      // The same job writing a result for the check anyway is refused by Dispatch, which reads
-      // the files at the run's commit itself.
       const written = await writeItself(run, SECOND);
       expect({ code: written.code, named: written.printed.includes("CHECK_NOT_IN_FILES") }).toEqual(
         { code: 1, named: true }
@@ -332,9 +266,6 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
     }, 120_000);
 
-    // The step reads the check nodes of the files at its commit. A step before it that
-    // changes a spec file and commits nothing, here one that gives the second check to another
-    // job, changes no check: the step reads the commit's files through git.
     test("a spec file that an earlier step changed and did not commit: the step reports the checks of the commit", async () => {
       const checkout = checkoutOf("changed-after-commit", SPEC);
       const file = join(checkout.dir, ".dispatch", "spec", "probe.yaml");
@@ -361,13 +292,7 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
     }, 120_000);
 
-    // The step reads the files at the commit as spec-check and Dispatch read them
-    // (specgraph.Judge), so one tree has one answer in both places: the step makes no call for a
-    // tree that the graph logic refuses, and Dispatch refuses a write of it, naming the same first
-    // problem. The first assertion holds both answers, so a failure shows which of them moved.
     test("files at the commit that the graph logic refuses get no call and no result, and the step names the first problem that Dispatch names", async () => {
-      // Parse reads each node of these files, and Validate refuses the two statements that no
-      // check serves.
       const spec = join(work, "specs", "statements-without-a-check");
       cpSync(SPEC, spec, { recursive: true });
       for (const [file, id] of [
@@ -414,7 +339,6 @@ describe.skipIf(!dispatchStackEnabled)(
         code: 0,
         lines: [`${PROBE} fail exit 0`, `${SECOND} pass exit 0`],
       });
-      // The workflow declares lint, but no check in this checkout names it.
       const own = await lastStep(
         checkout,
         jobOf(checkout, 502, { job: "lint" }),
@@ -422,7 +346,6 @@ describe.skipIf(!dispatchStackEnabled)(
         { job: "lint" }
       );
       expect({ code: own.code, lines: own.lines }).toEqual({ code: 0, lines: [] });
-      // The lint job cannot write results for a check that names go-checks.
       const posing = await lastStep(
         checkout,
         jobOf(checkout, 503, { job: "lint" }),
@@ -503,16 +426,6 @@ describe.skipIf(!dispatchStackEnabled)(
       running,
     });
 
-    // A check with no result that counts does not read true.
-    // Dispatch stores the rows and derives no state of a check of the spec files; the graph logic
-    // does. So this row reads the state from that logic over the rows that Dispatch stored
-    // (probeStates), and never from this file. At A and D the step wrote a pass that counts, and
-    // the check reads true: that is the control that each other input of the scenario allows true.
-    // At B the job ended before its last step, and Dispatch holds no row there; at C leg b ended
-    // before its last step; at E no run of the job ran. A pass of the check stands at A, at C's
-    // leg a and at D, so a build that lets a pass of another commit or another leg stand in for the
-    // missing one, or that reads a run of the job that ended as a pass, reads B, C or E true, and
-    // fails here.
     test("a check with no result that counts reads unknown and never true: the job ended before its last step, one leg did, or no job ran; where the step wrote a pass that counts, it reads true", async () => {
       const reported = checkoutOf("silence-a-reported", SPEC_WITHOUT_SECOND);
       expect(
@@ -581,10 +494,6 @@ describe.skipIf(!dispatchStackEnabled)(
       });
     }, 240_000);
 
-    // A build that records a result for another commit than the one that the job
-    // tested fails. The job's token and GITHUB_SHA name the commit that the job tested; the
-    // checkout then moves to a commit of its own, and the step reads that commit with git, so
-    // Dispatch refuses each write, and no row is stored at either commit.
     test("a checkout whose HEAD moved after the job's commit writes no result for either commit, and each write is refused", async () => {
       const checkout = checkoutOf("moved-head", SPEC);
       const run = jobOf(checkout, 901);
@@ -612,11 +521,6 @@ describe.skipIf(!dispatchStackEnabled)(
       });
     }, 120_000);
 
-    /** A stand-in of Dispatch on a raw socket, so its answer is exactly these bytes: every POST
-     *  gets a 201 whose body is `body`, by default `{}`, which is not the route's row, and, with
-     *  `echo`, the request's own `Idempotency-Key` back, as Dispatch's keyed layer sends it on each
-     *  2xx of a keyed write. It reads each request up to the end of its headers before it answers,
-     *  and counts the POSTs and the keys they carried. */
     function answeringDispatch(echo: boolean, body = "{}") {
       const seen = { posts: 0, keys: [] as string[] };
       const heads = new Map<object, string>();
@@ -649,8 +553,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return { seen, server };
     }
 
-    /** The step's lines as their check, outcome, exit, result id and why, its count line, and
-     *  its exit status. */
     function stepAnswer(reported: Reported) {
       return {
         code: reported.code,
@@ -665,14 +567,6 @@ describe.skipIf(!dispatchStackEnabled)(
       };
     }
 
-    // A write whose 201 carries back its own Idempotency-Key and gives no stored result - here
-    // the JSON {}, which is not the route's row - landed: the echoed key says Dispatch's keyed
-    // layer answered, and Dispatch answers a write's 2xx only after the write committed. The CLI
-    // prints {"landed_without_answer":"ANSWER_LOST"} and exits 0. The step counts that one result
-    // as written, and its line says that the answer was lost, with no id. The job's token is
-    // traded at the stack's real broker by the real `agent-secrets result-grant`; only Dispatch is
-    // a stand-in, which the step's own DISPATCH_URL names inside the grant (StepOptions), over
-    // plain HTTP, which the grant's HTTPS_PROXY does not take.
     test("a write whose 201 echoes its key and gives no stored result counts as written, and its line says that the answer was lost", async () => {
       const checkout = checkoutOf("answer-lost", SPEC_WITHOUT_SECOND);
       const { seen, server } = answeringDispatch(true);
@@ -694,19 +588,13 @@ describe.skipIf(!dispatchStackEnabled)(
           counted: "1 results written, 0 calls failed",
           posts: 1,
         });
-        // The echo is the request's own key, which the CLI sent.
         expect(seen.keys[0]).toMatch(/^\S+$/);
       } finally {
         server.stop(true);
       }
-      // The write went to the stand-in alone: the stack's Dispatch holds no row at the commit.
       expect(await running().results(checkout.sha)).toEqual([]);
     }, 120_000);
 
-    // The same 201 with no key carried back is no answer of Dispatch's keyed layer: a proxy in
-    // Dispatch's place can write a 2xx while the write never reached Dispatch. Nothing says the
-    // result was stored, so the CLI prints {"write_outcome_unknown":"<code>"} and exits 1, and the
-    // step counts no result as written, says that the outcome is unknown, and exits 1.
     test("a write whose 201 echoes no key and gives no stored result is not counted as written, and its line says that the outcome is unknown", async () => {
       const checkout = checkoutOf("no-echo", SPEC_WITHOUT_SECOND);
       const { seen, server } = answeringDispatch(false);
@@ -748,12 +636,6 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(await running().results(checkout.sha)).toEqual([]);
     }, 120_000);
 
-    // The same 201 with no key carried back, now holding a stored result of the job's own write:
-    // its project, its check, its verdict, its job and its commit. A 201 that names no key back is
-    // no answer of Dispatch's to this write, whatever it holds, since a proxy or a cache can answer
-    // one write with another's row. So the CLI prints {"write_outcome_unknown":"HTTP_201"} and
-    // exits 1, and the step counts no result as written, says that the outcome is unknown, and
-    // exits 1.
     test("a write whose 201 echoes no key and holds a stored result of its own check is not counted as written, and its line says that the outcome is unknown", async () => {
       const checkout = checkoutOf("no-echo-row", SPEC_WITHOUT_SECOND);
       const stored = routeAnswer(
@@ -814,9 +696,6 @@ describe.skipIf(!dispatchStackEnabled)(
       stepAnswer,
     });
 
-    // The step stores its first write. The test then ends the grant in the broker's database
-    // before releasing the other writes. The proxy refuses those writes, so Dispatch stores
-    // no more results. The reporter names the refusal on each affected line and exits 1.
     test(
       "a write after the run's result grant ended is refused at the proxy, and the step prints that refusal on its check's line",
       async () => {
@@ -863,7 +742,6 @@ describe.skipIf(!dispatchStackEnabled)(
       GATED_ROW_GUARD_MS
     );
 
-    // The control leaves the grant live. Each write is stored and the step exits 0.
     test(
       "the same gated step with its grant live writes each of its four results",
       async () => {

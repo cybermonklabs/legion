@@ -1,9 +1,3 @@
-// approve_capability_test.go drives the REAL compiled broker's approve capability end to end: a
-// profiles file whose dpop block is named DISPATCH_APPROVE_TOKEN turns it on, a person's sign-in is
-// traded for its placeholder, and a request through the proxy port with that placeholder reaches
-// the private destination as a token the broker minted, bound to its pod's own key, acting for
-// the person and for nothing but approve. The helpers are main_test.go's, token_exchange_test.go's
-// and person_signin_test.go's.
 package main
 
 import (
@@ -163,9 +157,6 @@ func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
 		Proxy: http.ProxyURL(proxyURL), TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 	}}
 
-	// The comment, before the grant's first allowed call: the mint of its token, had it run, logs
-	// its line before the refusal's, through the one logger, so once the refusal's line is there
-	// the log holds every mint line the request made.
 	db := connectToBroker(t, databaseURL)
 	ctx := testwait.Context(t)
 	accessTokens := func() int {

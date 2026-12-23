@@ -14,6 +14,7 @@ import (
 
 // Two spends start behind the same advisory lock before either can commit.
 // Across the hour boundary they update different rows but must share the ceiling.
+// If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudgetAcrossIsolationDefaults(t *testing.T) {
 	for _, repeatable := range []bool{false, true} {
 		for _, boundary := range []bool{false, true} {

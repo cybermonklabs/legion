@@ -18,49 +18,23 @@ import (
 )
 
 const (
-	// entraDefaultAuthority is Microsoft Entra's public-cloud sign-in host.
 	entraDefaultAuthority = "https://login.microsoftonline.com"
-	// DefaultEntraScope is the scope Azure AI services accept, and the scope the embedder asks
-	// for; cmd/dispatch names it as the answerer's default too, so a deployment that configures
-	// no scope of its own keeps asking for this one.
-	DefaultEntraScope = "https://cognitiveservices.azure.com/.default"
-	// entraAssertionType says client_assertion is a JWT: the federated token from the token file.
-	entraAssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
-	// entraRefreshMargin is how long before its expiry a cached token is replaced, so a token
-	// handed to a call never expires while that call is still in flight.
-	entraRefreshMargin = 5 * time.Minute
-	// entraExchangeTimeout bounds one exchange, so a hung sign-in never holds the exchange slot
-	// every other caller waits on, whatever deadline the caller's own context carries.
-	entraExchangeTimeout = 30 * time.Second
-	// entraResponseLimit bounds how much of Entra's answer is read.
-	entraResponseLimit = 64 << 10
+	DefaultEntraScope     = "https://cognitiveservices.azure.com/.default"
+	entraAssertionType    = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+	entraRefreshMargin    = 5 * time.Minute
+	entraExchangeTimeout  = 30 * time.Second
+	entraResponseLimit    = 64 << 10
 )
 
-// EntraConfig configures an EntraTokenSource: Microsoft Entra's client-credentials grant with a
-// federated assertion, the keyless form of sign-in, so no Azure key is ever stored.
 type EntraConfig struct {
-	// TenantID is the Entra tenant the identity lives in.
-	TenantID string
-	// ClientID is the identity's client (application) id.
-	ClientID string
-	// TokenFile holds the federated token Entra trusts for ClientID (a Kubernetes projected
-	// service-account token). It is re-read on every exchange, because the kubelet rotates it.
-	TokenFile string
-	// Scope is the token scope the exchange asks for, DefaultEntraScope for an endpoint Azure AI
-	// services serve. One Azure AI Foundry resource answers on endpoints that take different
-	// scopes, so the caller names the one its endpoint takes rather than this package choosing.
-	Scope string
-	// Authority replaces entraDefaultAuthority; a test points it at a local server.
-	Authority string
-	// HTTPClient replaces http.DefaultClient; a test injects one. It is never mutated: the
-	// client the exchange is made on is a copy of it that refuses redirects
-	// (redirects.Refused), so the federated assertion reaches the configured authority alone.
+	TenantID   string
+	ClientID   string
+	TokenFile  string
+	Scope      string
+	Authority  string
 	HTTPClient *http.Client
 }
 
-// EntraTokenSource exchanges the federated token for an Azure access token and caches it until
-// entraRefreshMargin before its expiry. At most one exchange runs at a time: callers that arrive
-// during one wait for it and take its token, rather than each signing in again.
 type EntraTokenSource struct {
 	tokenURL  string
 	clientID  string
@@ -69,15 +43,11 @@ type EntraTokenSource struct {
 	http      *http.Client
 	now       func() time.Time
 
-	// slot is held by whoever is reading or replacing the cache; a channel rather than a mutex so
-	// a waiter whose context ends stops waiting.
 	slot    chan struct{}
 	token   string
 	expires time.Time
 }
 
-// NewEntraTokenSource checks cfg's shape and returns an EntraTokenSource; it makes no call and
-// does not read the token file yet, so a missing file fails the first Embed, not boot.
 func NewEntraTokenSource(cfg EntraConfig) (*EntraTokenSource, error) {
 	if cfg.TenantID == "" || cfg.ClientID == "" || cfg.TokenFile == "" || cfg.Scope == "" {
 		return nil, errors.New("embed: entra sign-in needs a tenant id, a client id, a token file and a scope")
@@ -102,9 +72,6 @@ func NewEntraTokenSource(cfg EntraConfig) (*EntraTokenSource, error) {
 	}, nil
 }
 
-// Token returns the cached access token while it has more than entraRefreshMargin left, and
-// otherwise exchanges the federated token for a new one. A failure is never a throttle: the
-// caller's batch is retried as any other infrastructure failure is.
 func (s *EntraTokenSource) Token(ctx context.Context) (string, error) {
 	select {
 	case s.slot <- struct{}{}:
@@ -129,8 +96,6 @@ type entraTokenResponse struct {
 	Error       string          `json:"error"`
 }
 
-// exchange makes one client-credentials request. Its errors name the token file's path, the HTTP
-// status and Entra's error field, never the assertion or a token.
 func (s *EntraTokenSource) exchange(ctx context.Context) (string, time.Duration, error) {
 	raw, err := os.ReadFile(s.tokenFile)
 	if err != nil {
@@ -185,8 +150,6 @@ func (s *EntraTokenSource) exchange(ctx context.Context) (string, time.Duration,
 	return decoded.AccessToken, lifetime, nil
 }
 
-// entraLifetime reads expires_in, the token's lifetime in seconds, which may arrive as a JSON
-// number or as a string; both are accepted.
 func entraLifetime(raw json.RawMessage) (time.Duration, error) {
 	value := strings.Trim(string(raw), `"`)
 	seconds, err := strconv.ParseInt(value, 10, 64)

@@ -604,7 +604,7 @@ func (s *microVMStage) run(who string, role string, generation uint64, agent mic
 // namespace: neither may reach a role, and nothing a role opens may reach the stage. It prints
 // `stage mqueue=` and answers the terminal for the caller to close.
 func holdContainersOwn(queue string) (*os.File, error) {
-	pty, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	pty, err := openStageTerminal()
 	if err != nil {
 		return nil, err
 	}
@@ -622,6 +622,16 @@ func holdContainersOwn(queue string) (*os.File, error) {
 	}
 	fmt.Printf("stage mqueue=%s\n", mqueue)
 	return pty, nil
+}
+
+// openStageTerminal plants the container's terminal in a fresh devpts mount, not in the
+// runner's read-only device tree. A role that inherits this mount sees the planted terminal.
+func openStageTerminal() (*os.File, error) {
+	const pts = "/dev/pts"
+	if err := unix.Mount("devpts", pts, "devpts", 0, "newinstance,ptmxmode=0666"); err != nil {
+		return nil, fmt.Errorf("mount the stage's %s: %w", pts, err)
+	}
+	return os.OpenFile(pts+"/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 }
 
 // inventory plants what the container holds at every path a role's namespace replaces, prints the

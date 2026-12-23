@@ -10,17 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// recordFixtures is the directory of the events the outbox publishes for a run's records, which
-// the outbox's TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone writes under -update and holds
-// to what it publishes otherwise, from this package's directory.
 var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events")
 
-// The dispatch-record case is what Dispatch's outbox publishes for a run's records: each publish is
-// a dispatch-outbox publish, whose envelope outbox.Envelope builds, of an event the outbox's own
-// test published, read from the record fixtures that test writes: the run's first plan, then its
-// step's start and its end. Each event is the fixture's whole but for its id and created_at, which
-// no two runs of that test share and which the fixture's own check leaves out too, so a field the
-// outbox renames, adds or drops fails here until the case carries it.
 func TestTheDispatchRecordCaseIsTheOutboxsRecordEvents(t *testing.T) {
 	loaded, err := telemetrytest.LoadCase(filepath.Join("testdata", "one-record", "dispatch-record"))
 	if err != nil {
@@ -61,8 +52,6 @@ func TestTheDispatchRecordCaseIsTheOutboxsRecordEvents(t *testing.T) {
 	}
 }
 
-// withoutRunStamps is event without its id and created_at, the two fields no two runs of the
-// outbox's test share.
 func withoutRunStamps(event map[string]any) map[string]any {
 	kept := map[string]any{}
 	for key, value := range event {

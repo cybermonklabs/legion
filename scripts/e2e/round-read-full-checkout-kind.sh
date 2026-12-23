@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# Prove that a pod update round's read of an issue workspace of 451,940 files has a budget of its
-# own beyond slow_command_timeout_seconds, through a whole daemon and its listener into a kind
-# issue pod under gVisor. Needs Docker, kubectl, curl, jq, bun, openssl, df and this
-# checkout's head worker image by digest (LEGION_E2E_IMAGE, else the image kind_sandbox_worker_image
-# names for this head). The proof itself, live-rig.sh's live_rig_proof of
-# TestThePodUpdateRoundReadsAFullCheckoutLive (round_read_full_checkout_live_test.go in
-# packages/daemon/internal/daemon, whose header says what it holds and how), runs in a container of
-# that image on the kind network, beside an isolated PostgreSQL, as first-message-pod-kind.sh's does:
-# the daemon is on dispatch_token_broker, and its runtime.kubernetes.agent_secrets is
-# lib/kind-broker.sh's fake broker. The kind node's local-path volumes, which hold the repository
-# cache's clone and each issue pod's clone and checkout, go to a directory on disk: /mnt/legion-e2e,
-# made with sudo, on a GitHub-hosted runner (RUNNER_ENVIRONMENT=github-hosted), and the run's work
-# directory under RUNNER_TEMP or /tmp elsewhere. The run reads that directory's free space first and
-# ends void, exit 2, naming the bytes it needs and has, below volume_bytes. The driver ends the run
-# void, exit 2, too, where it measures this checkout's snapshot too short to set a budget below it:
-# it writes its reason to the evidence's `void`.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
@@ -31,15 +15,10 @@ if [ "$#" -ne 0 ]; then
 fi
 image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
-# The free space the volumes need: the repository cache's clone, and each issue pod's clone and
-# checkout, about 2.2 GB for 451,940 files of 4 KiB blocks, twice where the round replaces the pod,
-# with room.
 volume_bytes=10000000000
 base=${RUNNER_TEMP:-/tmp}
 mkdir -p "$base"
 evidence=${ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR:-$(mktemp -d "$base/round-read-full-checkout-evidence.XXXXXXXX")}
-# The run's verdict reads its evidence's void and report.json, so an earlier run's must not be
-# there; another file may be, such as the output log a hosted job writes beside them.
 for stale in void report.json transcript.log; do
   if [ -e "$evidence/$stale" ] || [ -L "$evidence/$stale" ]; then
     echo "the evidence directory $evidence already holds $stale; name a fresh one in ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR" >&2
@@ -68,13 +47,10 @@ cleanup() {
   if docker inspect "$pg" >/dev/null 2>&1; then
     docker rm -f "$pg" >/dev/null || status=1
   fi
-  # kind delete cluster leaves the volumes' files, which kind's node and the pods wrote as root and
-  # as their own users. The directory above is mounted, since a mount's own root cannot be removed.
   if [ "$volumes" != "$work/volumes" ]; then
     docker run --rm --cpus 1 --memory 256m --network none -v /mnt/legion-e2e:/mnt/legion-e2e "$kind_busybox" rm -rf -- "$volumes" ||
       { echo "could not remove the run's volumes $volumes" >&2; status=1; }
   fi
-  # The kind volume and Go module cache contain root-owned or read-only entries.
   if docker run --rm --cpus 1 --memory 256m --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
       chown -R "$(id -u):$(id -g)" "$work" &&
       chmod -R u+rwX "$work" && rm -rf "$work"; then
@@ -108,9 +84,6 @@ docker exec "$pg" pg_isready -U postgres >/dev/null
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 kubectl_bin=$(command -v kubectl)
-# The driver waits up to 30 minutes for the pod's start, up to 35 for the implementer's CodeGraph
-# warm-up to end and up to 30, past the round's bound, for the round's read, so the test's timeout
-# is above the rig's default of 90 minutes.
 proof=0
 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
   --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
@@ -129,7 +102,6 @@ if [ -s "$evidence/void" ]; then
   void "$(cat "$evidence/void")"
 fi
 [ "$proof" -eq 0 ] || fail "the proof failed (exit $proof); its transcript is $evidence/transcript.log and its report $evidence/report.json"
-# The proof went through the broker: the daemon registered at least one role's session there.
 registrations=$(kind_broker_registrations)
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"

@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// catchUpDelivery is a root architect's catch-up between its queueing and its delivery: the
-// notice tree of LEGION-1, its architect working, and the runner that delivers the row, which
-// states the design gate the shipped deployment gates (the single step spec).
 type catchUpDelivery struct {
 	pool      *store.Pool
 	records   record.Store
@@ -50,7 +47,6 @@ func newCatchUpDelivery(t *testing.T) *catchUpDelivery {
 				Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}}
 }
 
-// write runs one write against the record between the queueing and the delivery.
 func (d *catchUpDelivery) write(t *testing.T, what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	if err := store.Transact(context.Background(), d.pool, write); err != nil {
@@ -58,7 +54,6 @@ func (d *catchUpDelivery) write(t *testing.T, what string, write func(ctx contex
 	}
 }
 
-// putSpecGate registers LEGION-1's spec step on artifact at version, as register_gate records it.
 func (d *catchUpDelivery) putSpecGate(t *testing.T, artifact string, version int) {
 	t.Helper()
 	d.write(t, "register the spec gate", func(ctx context.Context, tx pgx.Tx) error {
@@ -66,8 +61,6 @@ func (d *catchUpDelivery) putSpecGate(t *testing.T, artifact string, version int
 	})
 }
 
-// deliver leases the one queued catch-up of LEGION-1 and runs it as a lane does, returning the
-// payload the row holds and every notice the run published.
 func (d *catchUpDelivery) deliver(t *testing.T) (record.Notice, []record.Notice) {
 	t.Helper()
 	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
@@ -355,25 +348,15 @@ func TestACatchUpDeliveredAfterAnApprovalNamesNoChangesRequestTheApprovalFollowe
 	}
 }
 
-// fillWindowSentence is what a catch-up names the kept approval (7, 8) with, fillWindowAsk the
-// person's decision the catch-up of a fill window (fillWindow) names beside it.
 const (
 	fillWindowSentence = "A person approved version 7 of the primary document"
 	fillWindowAsk      = "dispatch://LEGION-1/ask/ask-named"
 )
 
-// fillWindowAsks is the version the queued approval task asks the architect to address.
 func fillWindowAsks(version int) string {
 	return fmt.Sprintf("version %d", version)
 }
 
-// fillWindow is a catch-up of LEGION-1 that waits for its delivery in a fill window. It is queued
-// before the new generation registers the step, so it names the pair (7, 8) beside a person's
-// decision and claims both rows. The step then registers in hash mode on the person's approval of
-// 7, which Dispatch reports current for version 8, and is told open; version 9 is written and owes
-// its digest, which leaves the step told open while its gate reads closed. There the told standing
-// alone withholds the approval (workflow.KeptApprovalWithheld). gate is the spec gate as last
-// written.
 type fillWindow struct {
 	*catchUpDelivery
 	pair record.KeptApproval
@@ -393,15 +376,12 @@ func newFillWindow(t *testing.T) *fillWindow {
 	if row, kept := readKeptApproval(t, w.pool, "LEGION-1"); !kept || row.claimedBy == 0 {
 		t.Fatalf("the kept approval after the queueing = %+v (kept %t), want its row claimed by the catch-up", row, kept)
 	}
-	// The step registers: Dispatch reports the approval of 7 current for version 8. No digest is
-	// owed, so the write rule tells the step what the gate reads, open.
 	w.gate = record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: w.pair.Artifact, LatestVersion: 8,
 		ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: 7}, Verdict: &record.GateVerdict{Version: 8, Current: true}}
 	w.gate.ToldOpen = record.ToldOpenAfter(false, w.gate)
 	if open, err := w.put(ctx, w.gate); err != nil || !record.GateOpen(open) || !record.ToldStanding(open) {
 		t.Fatalf("the gate after the registration = %#v (%v), want it open on the approval of 7, and told open", open, err)
 	}
-	// Version 9 is written and owes its digest, which leaves the standing told as it was.
 	told := record.ToldStanding(w.gate)
 	w.gate.LatestVersion = 9
 	w.gate.ToldOpen = record.ToldOpenAfter(told, w.gate)
@@ -411,7 +391,6 @@ func newFillWindow(t *testing.T) *fillWindow {
 	return w
 }
 
-// put writes LEGION-1's spec gate, and returns it as the record holds it.
 func (w *fillWindow) put(ctx context.Context, gate record.DesignGate) (record.DesignGate, error) {
 	var gates map[record.DesignStep]record.DesignGate
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -425,10 +404,6 @@ func (w *fillWindow) put(ctx context.Context, gate record.DesignGate) (record.De
 	return gates[record.DesignStepSpec], err
 }
 
-// digest writes the digest of version 9, which reports the approval of 7 not current: version 9
-// owes no digest then, so the write rule tells the step what the gate reads, closed. It answers an
-// error rather than failing the test, so that it can be the operation a publish runs
-// (hookPublisher.hook).
 func (w *fillWindow) digest(ctx context.Context) error {
 	told := record.ToldStanding(w.gate)
 	w.gate.Verdict = &record.GateVerdict{Version: 9, Current: false}
@@ -443,9 +418,6 @@ func (w *fillWindow) digest(ctx context.Context) error {
 	return nil
 }
 
-// keptUnclaimed fails the test unless the decision the catch-up named is forgotten and the kept
-// approval's row stands as the pair (7, 8), claimed and held by nothing, after the settle; why says
-// why the row stands.
 func (w *fillWindow) keptUnclaimed(t *testing.T, why string) {
 	t.Helper()
 	if left := keptDecisions(t, w.pool, w.records, "LEGION-1"); len(left) != 0 {
@@ -509,12 +481,6 @@ func TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds(t *testin
 	}
 }
 
-// forwardStore is the listener as a repeat of a dedupe key meets it: the first publish under a key
-// is the forward it stores for the architect's session, and every later publish under that key is
-// answered from that stored forward, with nothing new sent (forwardRepeat,
-// packages/envoy/cmd/listener/confirmed.go). answers is what each publish is answered, in turn,
-// and nil once they run out, so an answer can be an error for a publish whose forward was stored,
-// as a client timeout or a reset loses the listener's 200. Its role read is fakeRoleListener's.
 type forwardStore struct {
 	fakeRoleListener
 	mu        sync.Mutex
@@ -526,7 +492,7 @@ type forwardStore struct {
 func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key string) (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	notice := payload.(record.Notice)
+	notice := unmarked(payload).(record.Notice)
 	l.publishes = append(l.publishes, notice)
 	if _, repeat := l.stored[key]; !repeat {
 		if l.stored == nil {
@@ -542,13 +508,11 @@ func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key 
 	return "", answer
 }
 
-func (l *forwardStore) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
-	_, err := l.Publish(ctx, topic, message, payload, key)
-	return false, err
+func (l *forwardStore) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	holder, err := l.Publish(ctx, topic, message, payload, key)
+	return false, holder, err
 }
 
-// read is the notice the architect's session holds under key, the forward stored first, and
-// whether there is one.
 func (l *forwardStore) read(key string) (record.Notice, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -556,7 +520,6 @@ func (l *forwardStore) read(key string) (record.Notice, bool) {
 	return notice, stored
 }
 
-// sent is every notice published to the listener, in order, repeats included.
 func (l *forwardStore) sent() []record.Notice {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -564,17 +527,18 @@ func (l *forwardStore) sent() []record.Notice {
 }
 
 // A catch-up whose first publish the listener stored, but whose answer the daemon lost, keeps the
-// kept approval that publish withheld, although the retry the daemon sees answered names it. The
-// catch-up is delivered in a fill window (fillWindow), so its text withholds the approval, and the
-// listener answers that publish with an error after it stored the forward: the row retries, and
-// nothing is told. Before the retry, the digest of version 9 reports the approval not current and
-// the step is told closed, so the retry writes Decided again naming the pair at version 9. The
-// listener answers that repeat of the key from the forward it stored, so the architect's session
-// holds only the first text, which withheld the approval. The delivery marked the key withheld
-// before that first publish (withheldKept), so the settle after the telling forgets the decision
-// and leaves the approval's row standing, claimed and held by nothing, for the next start or ready
-// to name (settleTold). A mark written with the telling would answer for the retry's text, which
-// named the approval, and the settle would forget its row untold.
+// kept approval that publish withheld, and its retry sends that same text. The catch-up is
+// delivered in a fill window (fillWindow), so its text withholds the approval, and the listener
+// answers that publish with an error after it stored the forward: the row retries, and nothing is
+// told. Before the retry, the digest of version 9 reports the approval not current and the step is
+// told closed, which a text composed again would name. The retry does not compose the text again:
+// it sends the bytes of the row's first publish (firstPublish), so the listener names it the
+// message it stored and the architect is not woken a second time. The delivery marked the key
+// withheld before that first publish (withheldKept), so the settle after the telling forgets the
+// decision and leaves the approval's row standing, claimed and held by nothing, for the next start
+// or ready to name (settleTold). A mark written with the telling, by the attempt the daemon saw
+// answered, which did not compose the text again, would mark nothing, and the settle would forget
+// its row untold.
 func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithheld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -595,8 +559,6 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	mustNotName(t, "the forward the listener stored", stored.CatchUp.Decided, fillWindowSentence)
 	mustName(t, "the forward the listener stored", stored.CatchUp.Decided, fillWindowAsk)
 
-	// The lane retries the row whose run failed, and the digest of version 9 settles the step
-	// before the retry.
 	w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
 		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, lost.Error(), nil)
 	})
@@ -611,7 +573,11 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	if len(sent) != 2 {
 		t.Fatalf("the listener was sent %d publishes, want the first and its retry", len(sent))
 	}
-	mustName(t, "the retry the daemon saw answered", sent[1].CatchUp.Decided, fillWindowSentence, fillWindowAsks(9))
+	if sent[1].CatchUp.Decided != sent[0].CatchUp.Decided {
+		t.Fatalf("the retry named %q, want the first publish's text again, %q: a retry composed again is a second message to the listener",
+			sent[1].CatchUp.Decided, sent[0].CatchUp.Decided)
+	}
+	mustNotName(t, "the retry the daemon saw answered", sent[1].CatchUp.Decided, fillWindowSentence)
 	w.keptUnclaimed(t, "the forward the session holds withheld it")
 }
 

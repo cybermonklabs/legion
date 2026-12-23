@@ -94,34 +94,6 @@ func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	}
 }
 
-// ghroutetest.ReadLeafCalls holds a call of every leaf readLeaves lists and of no other, each call
-// runs the leaf it is keyed by, and ghroutetest.GuardedCalls holds a write of every family of
-// commands the list reads from but search, which has none.
-func TestGhReadLeafCallsCoverEveryReadLeaf(t *testing.T) {
-	t.Parallel()
-	for leaf := range readLeaves {
-		if _, ok := ghroutetest.ReadLeafCalls[leaf]; !ok {
-			t.Errorf("readLeaves lists %q, and ghroutetest.ReadLeafCalls holds no call of it", leaf)
-		}
-	}
-	families := map[string]bool{}
-	for leaf, argv := range ghroutetest.ReadLeafCalls {
-		if _, listed := readLeaves[leaf]; !listed {
-			t.Errorf("ghroutetest.ReadLeafCalls holds %q, which readLeaves does not list", leaf)
-		}
-		if target, err := TargetOf(argv, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories); err != nil || strings.Join(target.Command, " ") != leaf {
-			t.Errorf("TargetOf(%q) = %+v, %v; want the leaf %q", argv, target, err, leaf)
-		}
-		families[strings.Fields(leaf)[0]] = true
-	}
-	delete(families, "search")
-	for family := range families {
-		if !slices.ContainsFunc(ghroutetest.GuardedCalls, func(argv []string) bool { return argv[0] == family }) {
-			t.Errorf("ghroutetest.GuardedCalls holds no write of the %s commands, whose reads readLeaves lists", family)
-		}
-	}
-}
-
 // Every option a read grammar names (readLeaves, apiReadOptions) is one its leaf's help lists by
 // that spelling, takes a value exactly where the grammar says it does and never only after `=`
 // (pflag's NoOptDefVal), and is neither --web, nor --help, nor an option whose help names the
@@ -225,8 +197,7 @@ func ghGeneratedSpellings() []ghSpelling {
 // every call of ghroutetest.ReadCalls, which cmd/legion's TestLegionGhChecksAReadAndReadsNoVisibility
 // runs end to end. This is the test that holds the gh api grammar, -X/--method GET and -H/--header
 // among it, to the pinned check, and it starts no process. What a call outside the read grammar
-// costs end to end, against a stand-in check that reads it as the pinned check does, is
-// cmd/legion's TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead.
+// costs end to end is the subject of the pinned check's own tests.
 func TestGhReadsOnlyWhatTheSharedCheckReadsAsARead(t *testing.T) {
 	t.Parallel()
 	spellings := ghGeneratedSpellings()

@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
 import { writtenCardIdentity } from "./missed-messages";
 
-/** An `envoy-message` card as Oh My Pi keeps an older entry: its details are read back from the
- *  session store on each access (a cold entry), and `reads` counts those reads. */
 function coldCard(eventID: string, reads: { count: number }): object {
   const entry = {
     type: "custom_message",

@@ -1,11 +1,3 @@
-// packages/envoy/cmd/cipher/answer_decoders_test.go
-//
-// What this client's answer decoders print of an answer they cannot read. encoding/json's error
-// can quote the answer it refused - a time field's value whole, through time.Parse's error - and
-// whoever answers at an address that is not clean can repeat that address's credential in any
-// text of its answer. So each decoder prints the decoder's words as the address lets the answer's
-// own words print (cipheraddr.Address.Words): not at all beside a credentialed address, and on one
-// line beside a clean one.
 package main
 
 import (
@@ -30,7 +22,6 @@ import (
 // decoder prints.
 func TestTheAnswerDecodersPrintTheAnswerOnlyAsTheAddressLetsItPrint(t *testing.T) {
 	t.Parallel()
-	// Built from parts, so no line of this file reads as a credential.
 	password := "hunter2pw-" + "decoders-5e1b"
 	echo := `"` + password + `"`
 	key, err := proof.NewKey()

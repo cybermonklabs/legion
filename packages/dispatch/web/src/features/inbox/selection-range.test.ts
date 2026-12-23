@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 
 import { rangeOf } from "./selection-range";
 
-/** Six rows as the list draws them: asks and threads alike, across two bands. */
 const ORDER = ["ask-1", "reply:c1", "ask-2", "reply:c2", "agent:m1", "ask-3"];
 
 test("a row clicked after the anchor runs from the anchor down to it", () => {

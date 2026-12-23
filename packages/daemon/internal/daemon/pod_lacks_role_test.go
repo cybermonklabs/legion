@@ -1,12 +1,5 @@
 package daemon
 
-// The whole-daemon test of v-pod-lacks-role: one daemon booted through run on the pause rig
-// (pause_rig_test.go), over an issue whose plan defines the role checker and whose pod was built
-// before that (lacksRoleRuntime). A start of the checker comes into that pod by each path: a start
-// row, a resume and a retry, each through the daemon's own routes or its outbox; across a pause
-// and its end; after an idle release; and into a pod whose workspace holds work that origin does
-// not hold.
-
 import (
 	"context"
 	"encoding/json"
@@ -30,26 +23,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// lacksRoleRuntime is the pause rig's runtime with issue pods as the Sandbox runtime keeps them
-// for a role the issue's plan defined after a pod was built: a pod built before the checker
-// (buildBeforeChecker) runs every role but the checker, a launch of the checker into it is refused
-// with the wait for the pod's update round, naming the pod (runtime.AwaitsPodUpdate, as
-// sandbox/relaunch.go's lacksRole branch refuses it), and the pod reads drifted for the checker
-// alone (runtime.DriftRoles, as sandbox/drift.go's rolesDrift reads it). A replacement of the pod
-// — a round's, by a claim's process or by the issue — and a teardown of the issue's Sandbox, a
-// release's or a close's, take the pod; the next launch of the issue builds a new pod, which runs
-// every role. Every launch of a claim of such an issue comes up in the issue's pod.
 type lacksRoleRuntime struct {
 	*pauseRuntime
-	mu   sync.Mutex
-	pods map[string]*lacksRolePod
-	// refused is every launch of the checker refused for its pod, in order.
+	mu      sync.Mutex
+	pods    map[string]*lacksRolePod
 	refused []lacksRoleRefusal
 }
 
-// lacksRolePod is the pod an issue's Sandbox holds: its uid, whether it was built before the
-// issue's plan defined the checker, whether a replacement or a teardown took it, and how many pods
-// were built for the issue.
 type lacksRolePod struct {
 	uid          string
 	lacksChecker bool
@@ -57,21 +37,15 @@ type lacksRolePod struct {
 	built        int
 }
 
-// lacksRoleRefusal is one launch of the checker the runtime refused: the claim and the pod the
-// refusal named.
 type lacksRoleRefusal struct {
 	claim claim.Token
 	pod   string
 }
 
-// checkerRolesReason is the drift the runtime reads of a pod built before the checker, for the
-// checker alone.
 func checkerRolesReason(pod string) runtime.DriftReason {
 	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: "pod " + pod + " was built without checker"}
 }
 
-// buildBeforeChecker has issue's Sandbox hold pod-<issue>, the pod the pause rig's claims record
-// (pauseRigPodLocator), built before the issue's plan defined the checker.
 func (r *lacksRoleRuntime) buildBeforeChecker(issue string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -80,7 +54,6 @@ func (r *lacksRoleRuntime) buildBeforeChecker(issue string) string {
 	return uid
 }
 
-// podOf is the pod issue's Sandbox holds now, and whether a replacement or a teardown took it.
 func (r *lacksRoleRuntime) podOf(issue string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -91,7 +64,6 @@ func (r *lacksRoleRuntime) podOf(issue string) (string, bool) {
 	return p.uid, p.gone
 }
 
-// refusalsOf is every refused launch of token, each as the pod it named.
 func (r *lacksRoleRuntime) refusalsOf(token claim.Token) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -104,7 +76,6 @@ func (r *lacksRoleRuntime) refusalsOf(token claim.Token) []string {
 	return named
 }
 
-// take is the pod uid taken by a replacement or a teardown, wherever an issue's Sandbox holds it.
 func (r *lacksRoleRuntime) take(uid string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -115,7 +86,6 @@ func (r *lacksRoleRuntime) take(uid string) {
 	}
 }
 
-// takeIssue is issue's pod taken by a teardown of its Sandbox.
 func (r *lacksRoleRuntime) takeIssue(issue string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -156,9 +126,6 @@ func (r *lacksRoleRuntime) IssuePod(issue string) (string, bool) {
 	return uid, true
 }
 
-// launchPod is the pod a launch of spec comes up in: the issue's pod, or a new one built with every
-// role where a replacement or a teardown took it. A launch of the checker into a pod built before
-// it is refused, naming the pod by the claim's locator at the launch's generation.
 func (r *lacksRoleRuntime) launchPod(spec runtime.SpawnSpec) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -178,8 +145,6 @@ func (r *lacksRoleRuntime) launchPod(spec runtime.SpawnSpec) (string, error) {
 	return p.uid, nil
 }
 
-// lacksRoleLocator is token's process in pod, issue's pod, at generation, as the Sandbox runtime
-// records it.
 func lacksRoleLocator(token claim.Token, issue, pod string, generation uint64) runtime.Locator {
 	return runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(pod, generation),
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "sandbox-" + strings.ToLower(issue), PodUID: pod,
@@ -281,8 +246,6 @@ func (r *lacksRoleRuntime) SuspendIssue(ctx context.Context, issue, sandbox stri
 	return err
 }
 
-// lacksRoleRig is the pause rig over the lacking runtime, with the one issue whose pod was built
-// before the checker: its implementer idle in that pod, its process recorded there.
 type lacksRoleRig struct {
 	*pauseDaemonRig
 	pods  *lacksRoleRuntime
@@ -290,14 +253,8 @@ type lacksRoleRig struct {
 	pod   string
 }
 
-// lacksRoleTask is the task each start of the checker carries.
 const lacksRoleTask = "Check the change against its plan and report pass or fail."
 
-// newLacksRoleRig readies the pause rig with the update rounds' sweep every 200 ms, seeds the issue
-// at implementing with its implementer idle in the issue's pod, built before the checker, records
-// the checker in the issue's plan, and seeds claims beside it. Its idle release waits two hours,
-// past anything a case advances the clock by but the idle release's own case (idleMinutes), so no
-// release takes the pod a round decides.
 func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig) supervise.Claim) *lacksRoleRig {
 	t.Helper()
 	r := &lacksRoleRig{pauseDaemonRig: newPauseDaemonRig(t, func(cfg *config.Config) {
@@ -321,9 +278,6 @@ func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig
 	}); err != nil {
 		t.Fatalf("record the checker in the plan of %s: %v", r.issue, err)
 	}
-	// The implementer's session has reported that it runs no background work, as its plugin
-	// reports at each turn's end: a pod whose live role never reported is kept by the idle release
-	// (workflow.IdleHoldUnreported).
 	if _, err := r.pool.Exec(r.ctx, `update claims set activity_at = $2, activity_background = false where token = $1`,
 		string(r.implementer()), r.clock.Now().UTC()); err != nil {
 		t.Fatalf("record the implementer's activity report: %v", err)
@@ -332,14 +286,10 @@ func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig
 	return r
 }
 
-// checker is the checker's claim of the rig's issue.
 func (r *lacksRoleRig) checker() claim.Token { return r.token(r.issue, checkerRole) }
 
-// implementer is the implementer's claim of the rig's issue.
 func (r *lacksRoleRig) implementer() claim.Token { return r.token(r.issue, claim.RoleImplementer) }
 
-// lacksRoleChecker is the checker's claim of the rig's issue in state, with no process and no
-// session, suspended or failed by by.
 func lacksRoleChecker(state supervise.ClaimState, by supervise.SuspendSource) func(*lacksRoleRig) supervise.Claim {
 	return func(r *lacksRoleRig) supervise.Claim {
 		return supervise.Claim{Token: r.checker(), Project: r.project, Tree: r.issue, Issue: r.issue, Role: checkerRole, Generation: 1,
@@ -347,15 +297,11 @@ func lacksRoleChecker(state supervise.ClaimState, by supervise.SuspendSource) fu
 	}
 }
 
-// startChecker queues a start of the checker on the rig's issue with its task, as the workflow
-// queues the start of a step, due now.
 func (r *lacksRoleRig) startChecker() int64 {
 	r.t.Helper()
 	return r.enqueue(r.issue, record.SuperviseRequest{Op: "start", Tree: r.issue, Role: checkerRole, Generation: 1, Task: lacksRoleTask})
 }
 
-// operatorAnswer is what the daemon answered an operator's request on the checker: its status and
-// the claim it answered with, the zero claim for a refusal, whose body the test's log carries.
 func (r *lacksRoleRig) operatorAnswer(method, path string, body any) (int, api.OperatorClaim) {
 	r.t.Helper()
 	status, answered := r.d.request(method, path, body, true)
@@ -370,8 +316,6 @@ func (r *lacksRoleRig) operatorAnswer(method, path string, body any) (int, api.O
 	return status, c
 }
 
-// startsTheChecker is the operator's request on the checker's claim, which must be answered as a
-// start that waits for its pod, never refused.
 func (r *lacksRoleRig) startsTheChecker(method, path string, body any) {
 	r.t.Helper()
 	if status, _ := r.operatorAnswer(method, path, body); status >= 300 {
@@ -379,16 +323,8 @@ func (r *lacksRoleRig) startsTheChecker(method, path string, body any) {
 	}
 }
 
-// lacksRoleBound is how long each wait of this test waits for what it waits for: a minute of the
-// rig's sweeps, each 200 ms after the last. The pause rig's waits for the daemon wait under it too
-// (pauseDaemonRig.waitFor, through await). The cases run in parallel, so a wait bounded by the
-// binary's deadline alone that never sees its state would fail every case beside it at that
-// deadline, not for a reason of its own.
 const lacksRoleBound = time.Minute
 
-// await waits for holds at most lacksRoleBound, asking it every 100 ms, and otherwise fails the
-// test with what it waited for and where the checker's and the implementer's claims stand
-// (standing).
 func (r *lacksRoleRig) await(what string, holds func() bool) {
 	r.t.Helper()
 	if testwait.Holds(lacksRoleBound, 100*time.Millisecond, holds) {
@@ -397,9 +333,6 @@ func (r *lacksRoleRig) await(what string, holds func() bool) {
 	r.t.Fatalf("%s: not within %s; %s; %s", what, lacksRoleBound, r.standing(r.checker()), r.standing(r.implementer()))
 }
 
-// standing is where token's claim stands, for a wait that gave up: its state, its launch
-// failures, its process and the pod its launch waits on, and the pods the runtime refused its
-// launches for.
 func (r *lacksRoleRig) standing(token claim.Token) string {
 	r.t.Helper()
 	refused := r.pods.refusalsOf(token)
@@ -413,9 +346,6 @@ func (r *lacksRoleRig) standing(token claim.Token) string {
 		token, c.State, c.Budgets.LaunchFailures, c.Locator, c.AwaitsPod, refused)
 }
 
-// wantCheckerWaits waits until the checker's claim waits for its pod's round on the rig's pod,
-// moving the test clock to the turn the wake pacing gives its launch, and holds it to no charge
-// and no process: the claim's wait names the pod.
 func (r *lacksRoleRig) wantCheckerWaits(what string) {
 	r.t.Helper()
 	token := r.checker()
@@ -440,8 +370,6 @@ func (r *lacksRoleRig) wantCheckerWaits(what string) {
 	}
 }
 
-// wantStartWaits waits until the try of row, the checker's start, waits on the rig's pod: the
-// row's last error names the pod, and the start makes no claim.
 func (r *lacksRoleRig) wantStartWaits(row int64) {
 	r.t.Helper()
 	var last string
@@ -459,7 +387,6 @@ func (r *lacksRoleRig) wantStartWaits(row int64) {
 	}
 }
 
-// podWaitNotices is each pod-wait-held notice queued for the controller of the rig's issue.
 func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 order by id`,
@@ -486,8 +413,6 @@ func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
 	return notices
 }
 
-// wantToldOnce holds the controller's notices of the rig's issue to one pod-wait-held notice, of
-// the checker, naming the checker, the issue and the pod.
 func (r *lacksRoleRig) wantToldOnce(what string) {
 	r.t.Helper()
 	notices := r.podWaitNotices()
@@ -504,9 +429,6 @@ func (r *lacksRoleRig) wantToldOnce(what string) {
 	}
 }
 
-// awaitTold waits, for lacksRoleBound of sweeps, for the controller to be told of the checker's
-// wait on the rig's pod, which no round ends while what holds the round back stands, and
-// otherwise fails the test with where the checker's and the implementer's claims stand (standing).
 func (r *lacksRoleRig) awaitTold(what string) {
 	r.t.Helper()
 	if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool { return len(r.podWaitNotices()) > 0 }) {
@@ -516,7 +438,6 @@ func (r *lacksRoleRig) awaitTold(what string) {
 	}
 }
 
-// wantToldNothing holds the controller to no pod-wait-held notice of the rig's issue.
 func (r *lacksRoleRig) wantToldNothing(what string) {
 	r.t.Helper()
 	if notices := r.podWaitNotices(); len(notices) != 0 {
@@ -524,8 +445,6 @@ func (r *lacksRoleRig) wantToldNothing(what string) {
 	}
 }
 
-// awaitRound waits for the update round over the rig's pod to open on the implementer's claim,
-// and holds its reasons to the checker's wait on the pod.
 func (r *lacksRoleRig) awaitRound(why string) {
 	r.t.Helper()
 	round := supervise.PodRound(r.pod)
@@ -539,11 +458,6 @@ func (r *lacksRoleRig) awaitRound(why string) {
 	}
 }
 
-// replacedAtTheBound moves the test clock past the round's bound and waits for the round to
-// replace the rig's pod, whose uid newLacksRoleRig records before the daemon boots. The mark that
-// a replacement took the pod is temporary: the issue's next launch builds a new pod and clears it,
-// so a pod of another uid shows the replacement too. An issue whose Sandbox holds no pod shows
-// neither.
 func (r *lacksRoleRig) replacedAtTheBound(why string) {
 	r.t.Helper()
 	if r.pod == "" {
@@ -556,12 +470,6 @@ func (r *lacksRoleRig) replacedAtTheBound(why string) {
 	})
 }
 
-// wantCheckerStarted waits for the checker's launch in a pod that runs its role and for the
-// start's task to reach the claim (RequestSpawn sets Locator before RequestDeliver records
-// Pending), and holds it to the pod that replaced the rig's, no launch failure charged and its
-// task kept. Once a second while the checker has not launched, it makes the checker's start row
-// due, moves the test clock to the turn the wake pacing gives its launch, and moves the clock a
-// minute, so a waiting claim's retry runs.
 func (r *lacksRoleRig) wantCheckerStarted(why string) supervise.Claim {
 	r.t.Helper()
 	token := r.checker()
@@ -593,7 +501,6 @@ func (r *lacksRoleRig) wantCheckerStarted(why string) supervise.Claim {
 	return c
 }
 
-// wantNoChargedLaunch holds the daemon's log to no launch failure of the checker.
 func (r *lacksRoleRig) wantNoChargedLaunch() {
 	r.t.Helper()
 	if failed := r.linesOf("supervise: launch failed", r.checker()); len(failed) != 0 {
@@ -673,7 +580,6 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 	t.Run("across a pause and its end", func(t *testing.T) {
 		t.Parallel()
 		r := newLacksRoleRig(t, 2*60)
-		// The implementer holds a task its agent never took, so the pause owes it a launch in the pod.
 		r.deliver(r.implementer(), "Push the change.")
 		r.pauseProject()
 		r.awaitState(r.implementer(), supervise.StateSuspended, "the pause stops the idle implementer")
@@ -693,8 +599,6 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 			t.Fatal("the pod was replaced while the hold of the ended pause stands")
 		}
 
-		// The implementer's owed launch comes up in the pod and is ready: the hold ends, and the
-		// round over the checker's wait opens and replaces the pod.
 		r.awaitLaunch(r.implementer(), 1)
 		r.await("the implementer's launch to record its process", func() bool { return r.claim(r.implementer()).Locator != nil })
 		r.ready(r.implementer())
@@ -743,8 +647,6 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 			t.Fatal("the pod was replaced while its workspace holds work origin does not hold")
 		}
 
-		// The implementer pushes the work in a turn: the decline ends, and the round opens again,
-		// reads a clean workspace and replaces the pod.
 		r.rt.ScriptWorkspaceWork(r.issue, runtime.WorkspaceWork{})
 		r.clock.advance(time.Minute)
 		r.handle(r.implementer(), supervise.StreamTurnStart{Claim: r.implementer()})
