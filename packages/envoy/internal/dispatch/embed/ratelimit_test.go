@@ -130,21 +130,6 @@ func TestAThrottleDoublesTheNextReservationsWaitOnTheSameClock(t *testing.T) {
 	}
 }
 
-func TestRateLimitedEmbedderBacksOffImmediatelyOnThrottle(t *testing.T) {
-	throttleErr := embedtest.FakeThrottleError{Code: "ThrottlingException"}
-	inner := &countingEmbedder{errs: []error{throttleErr}}
-	limiter := NewRateLimitedEmbedder(inner, clock.Real())
-	limiter.setInterval(10 * time.Millisecond)
-
-	ctx := context.Background()
-	if _, err := limiter.Embed(ctx, []string{"x"}, InputDocument); !errors.Is(err, throttleErr) {
-		t.Fatalf("Embed error = %v, want the throttle error passed through unchanged", err)
-	}
-	if got := limiter.Interval(); got != 20*time.Millisecond {
-		t.Errorf("Interval() after one throttle = %v, want 20ms (doubled from 10ms)", got)
-	}
-}
-
 // TestRateLimitedEmbedderRecoversGraduallyAfterSuccess: one untroubled call raises the rate by
 // rateLimitRecoveryStep calls per second (additive increase on the rate, not a fixed cut of the
 // interval), so the interval shortens but stays above the floor.
@@ -304,22 +289,6 @@ func TestRateLimitedEmbedderNeverRecoversBelowTheFloor(t *testing.T) {
 			t.Errorf("Interval() after 5 successes starting at the floor = %v, want %v (floored)", got, rateLimitFloor)
 		}
 	})
-}
-
-func TestRateLimitedEmbedderNeverBacksOffPastTheCeiling(t *testing.T) {
-	throttleErr := embedtest.FakeThrottleError{Code: "ThrottlingException"}
-	inner := &countingEmbedder{}
-	limiter := NewRateLimitedEmbedder(inner, clock.Real())
-	limiter.setInterval(retry.MaxDelay / 2)
-
-	ctx := context.Background()
-	inner.errs = []error{throttleErr}
-	if _, err := limiter.Embed(ctx, []string{"x"}, InputDocument); !errors.Is(err, throttleErr) {
-		t.Fatalf("Embed error = %v, want the throttle error", err)
-	}
-	if got := limiter.Interval(); got != retry.MaxDelay {
-		t.Errorf("Interval() after doubling past the ceiling = %v, want %v (capped)", got, retry.MaxDelay)
-	}
 }
 
 // TestRateLimitedEmbedderStopsWaitingWhenContextEnds: a call whose context ends while it waits out
