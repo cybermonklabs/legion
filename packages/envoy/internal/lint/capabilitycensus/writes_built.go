@@ -75,10 +75,10 @@ func (w *writesWalk) unread(statement writeStatement, at reading) {
 	}
 }
 
-// judgeBuilt judges each text the code that builds statement's text gives (builtTexts) by the
-// rules of a statement the census reads, up to the first that reports, and then the calls of
-// them all that provenCall cannot prove, in one report. A string literal of that code that no
-// text holds, one behind a leaf the entry names, is still read alone (pieceTakes).
+// judgeBuilt judges each text the code that builds statement's text gives (builtTexts): the calls
+// of them all that provenCall cannot prove, in one report, and then each text by the other rules
+// of a statement the census reads, up to the first that reports. A string literal of that code
+// that no text holds, one behind a leaf the entry names, is still read alone (pieceTakes).
 func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built builtText) {
 	texts, more := w.c.code.builtTexts(built.in, built.text)
 	if more {
@@ -88,7 +88,8 @@ func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built buil
 	}
 	standing := ", a text its code builds, " + strings.TrimSpace(builtPart) + " standing for each part built at run time"
 	var unproven, calling []string
-	for _, text := range texts {
+	reads := make([]sqlRead, len(texts))
+	for index, text := range texts {
 		read := w.readSQL(text)
 		if len(read.unproven) > 0 {
 			calling = append(calling, text)
@@ -99,18 +100,20 @@ func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built buil
 			}
 			read.unproven = nil
 		}
-		if w.judgeRead(statement, at, strconv.Quote(text)+standing, text, read) {
+		reads[index] = read
+	}
+	if len(calling) > 0 && !w.admits(statement, at, "", nil) {
+		calls := ", which calls "
+		if len(calling) > 1 {
+			calls = ", and " + strconv.Itoa(len(calling)-1) + " more texts it builds, which between them call "
+		}
+		w.report(at.fn, at.at, "it sends "+strconv.Quote(calling[0])+standing+calls+strings.Join(unproven, ", ")+", "+unprovenAdvice)
+	}
+	for index, text := range texts {
+		if w.judgeRead(statement, at, strconv.Quote(text)+standing, text, reads[index]) {
 			return
 		}
 	}
-	if len(calling) == 0 || w.admits(statement, at, "", nil) {
-		return
-	}
-	calls := ", which calls "
-	if len(calling) > 1 {
-		calls = ", and " + strconv.Itoa(len(calling)-1) + " more texts it builds, which between them call "
-	}
-	w.report(at.fn, at.at, "it sends "+strconv.Quote(calling[0])+standing+calls+strings.Join(unproven, ", ")+", "+unprovenAdvice)
 }
 
 // builtText is the code that builds a statement's text at run time, as Census.BuiltReads pins it:

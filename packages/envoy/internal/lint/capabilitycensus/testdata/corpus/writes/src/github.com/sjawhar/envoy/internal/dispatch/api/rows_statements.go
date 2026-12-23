@@ -537,6 +537,24 @@ func digestedStepsStatement(table string) string {
 	return digest + table
 }
 
+// A statement built at run time, under its entry of Census.BuiltReads, whose one text calls md5
+// and whose other calls sha256 and locks its rows: the report of the lock comes with the one that
+// names both calls.
+// corpus: writes/built-read-texts-lock-and-call-two-unlisted
+func readStepsDigestedLocked(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, lockedDigestStatement(heldStepsTable))
+	return err
+}
+
+// lockedDigestStatement is a read of a digest of each key of table, a sha256 one of the rows it
+// locks or an md5 one as the table's name is long or short.
+func lockedDigestStatement(table string) string {
+	if len(table) > 4 {
+		return "select sha256(key::bytea) from " + table + " for" + " update"
+	}
+	return "select md5(key) from " + table
+}
+
 // A call of a function whose quoted name is NOW, which Postgres reads as no built-in now.
 // corpus: writes/quoted-uppercase-now
 func readStepsAtQuotedNow(ctx context.Context, q queryer) error {
