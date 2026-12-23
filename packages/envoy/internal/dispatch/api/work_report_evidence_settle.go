@@ -92,10 +92,11 @@ func prepareReportStanding(ctx context.Context, c *checkStatesSettler, key strin
 			r, e := move.row, move.row.check
 			changed, err := tx.Exec(ctx, `update work_report_evidence e set standing=$2
 				where evidence_id=$1 and not revoked and standing=$3 and run_epoch=$4 and mode_epoch=$5
-				and ($6::text,$7::text) is not distinct from (select h.head_sha,h.base_ref
+				and array[$6::text,$7::text] = coalesce((select array[h.head_sha,h.base_ref]
 					from work_pr_bindings b join pull_request_heads h on lower(h.repo)=b.repo and h.number=b.number
 					where b.issue_key=e.issue_key and b.task_id=e.task_id and b.repo=e.repo and b.number=e.number
-					and h.read_via is null and h.state in ('open','merged') order by (h.repo=e.repo) desc,h.repo limit 1)`,
+					and h.read_via is null and h.state in ('open','merged') order by (h.repo=e.repo) desc,h.repo limit 1),
+					array[null::text,null::text])`,
 				e.EvidenceID, move.next, e.Standing, issue.RunEpoch, issue.ModeEpoch, r.head, r.base)
 			if err != nil {
 				return nil, err
