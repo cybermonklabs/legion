@@ -340,6 +340,9 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 
 var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
 
+var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
+	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
+
 // childEventVisibility holds parent-owned child events to the project of the child before a
 // page or count is formed. The child's key names its project even after it leaves that parent.
 func childEventVisibility(ctx context.Context, arguments []any) (string, []any) {
