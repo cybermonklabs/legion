@@ -70,6 +70,30 @@ theorem savedReadyRecoveryEnabled (s : RuleRunner.State) (id : SessionId) (frame
     Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet])), by simp [NativeTiming.acceptReady, put],
     by simp [put]⟩
 
+/-- If the same saved frame keeps getting lawful recovery samples, the
+runner consumes it. The environment need not send a second frame. -/
+theorem recurringSavedReadyRecovers (r : Runner Original) (daemon : DaemonService r)
+    (start id : Nat) (frame : RuleRunner.SavedReady)
+    (recurs : ∀ k ≥ start, ∃ m ≥ k,
+      (r.state m).native.savedReady id = some frame ∧ (r.state m).validReady id frame ∧
+      ((r.state m).native.drain.ledger (timed (r.state m)) frame.ticket.key.issue).process ≠ .crashed ∧
+      Original.permitsEpoch (timed (r.state m)) frame.ticket.key ∧
+      (r.state m).keepsMode (timed (r.state m)) ∧ (r.state m).native.pendingInput = none) :
+    ∃ m ≥ start, r.event m = .recoverReady id ∧ Seen r m (.connected id) := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, recovery, _⟩ := daemon
+  obtain ⟨m, later, _, took⟩ := recovery id start (by
+    intro lower after
+    obtain ⟨m, later, saved, good, up, older, keeps, quiet⟩ := recurs lower after
+    obtain ⟨next, step, urgent, _⟩ :=
+      savedReadyRecoveryEnabled (r.state m) id frame saved good up older keeps quiet
+    have policy : r.policy m = Original := by simp [Runner.policy]
+    exact ⟨m, later, _, next, rfl, policy.symm ▸ step, policy.symm ▸ urgent⟩)
+  refine ⟨m, later, took, ?_⟩
+  change timedEvent (r.event m) = some (.connected id)
+  rw [took]
+  rfl
+
+#print axioms recurringSavedReadyRecovers
 #print axioms savedReadyRecoveryEnabled
 
 end Engine.V7.Contracts.Proofs.R9A

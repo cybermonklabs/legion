@@ -52,8 +52,8 @@ private theorem addTracking {s t : RuleRunner.State} {p e}
   | fleet => exact lift (Audit.originalStep (by assumption)) (by assumption) (by assumption) (by assumption)
   | admission =>
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
-    | native actual => exact lift actual (RuleRunner.State.keepsModeAtOfKeepsMode (by assumption))
-        (by assumption) (by assumption)
+    | native actual =>
+      exact lift actual (RuleRunner.State.keepsModeAtOfKeepsMode (by assumption)) (by assumption) (by assumption)
     | observed o => exact (knownNative _ o).elim
     | _ => contradiction
   | parent =>
@@ -243,49 +243,6 @@ private def jointlyUp (s : RuleRunner.State) : Prop :=
 private theorem offlineNotJoint {s : RuleRunner.State} {c : GapControls.Cursor}
     (found : s.gap = some c) (down : c.connected = false) : ¬ jointlyUp s :=
   fun up => Bool.noConfusion (down.symm.trans (up.1 c found))
-
-set_option maxHeartbeats 800000 in
-/-- A real configured release gap admits production-shaped alternating
-disconnect/reconnect/crash/boot edges without any joint launch window. -/
-theorem trackedReleaseAlternation (merge : OpaqueMerge.State) :
-    ∃ offline crashed online ticked gone recovered mark,
-      RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) offline ∧
-      RuleRunner.Step Original (released merge) .daemon (.gap .disconnect) offline ∧
-      RuleRunner.Step Original offline .dispatch (.drain (.crash 0)) crashed ∧
-      RuleRunner.Step Original crashed .daemon (.gap (.reconnect mark)) online ∧
-      RuleRunner.Step Original online .daemon (.gap (.fleet .tick)) ticked ∧
-      RuleRunner.Step Original ticked .daemon (.gap .disconnect) gone ∧
-      RuleRunner.Step Original gone .dispatch (.drain (.boot 0)) recovered ∧
-      (∀ s ∈ [offline, crashed, online, ticked, gone, recovered],
-        ¬ jointlyUp s ∧ ArchitectOwed s root ∧ (fleet s).release = .ready 1 ∧ s.native.pendingInput = none) ∧
-      (timed recovered).now = (timed offline).now + 1 := by
-  let c := { baseCursor merge with published := 3 }
-  let offline := disconnected (released merge) c
-  let crashed := processState offline .crashed
-  let cDown := { c with connected := false, published := c.published + 1 }
-  let online := reconnected crashed cDown
-  let cUp := (cDown.withFleet crashed.fleet).reconcile.cursor
-  let ticked := tickedState online cUp
-  let gone := disconnected ticked cUp
-  let recovered := processState gone .recovered
-  obtain ⟨path, _, owed⟩ := trackedReleasePrefix merge
-  have first := disconnectEdge (s := released merge) (c := c) rfl rfl rfl
-  have down := crashEdge offline rfl (show OpaqueModeDrain.Process.running ≠ .crashed by decide)
-  have up := reconnectEdge (s := crashed) (c := cDown) rfl rfl rfl
-  have tick := tickEdge (s := online) (c := cUp) rfl rfl rfl rfl rfl
-  have lose := disconnectEdge (s := ticked) (c := cUp) rfl rfl rfl
-  have boot := bootEdge gone rfl rfl
-  refine ⟨offline, crashed, online, ticked, gone, recovered, cDown.published,
-    .next path first, first, down, up, tick, lose, boot, ?_, rfl⟩
-  intro s member
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-  rcases member with rfl | rfl | rfl | rfl | rfl | rfl
-  · exact ⟨offlineNotJoint rfl rfl, owed, rfl, rfl⟩
-  · exact ⟨offlineNotJoint rfl rfl, owed, rfl, rfl⟩
-  · exact ⟨fun overlap => overlap.2 rfl, owed, rfl, rfl⟩
-  · exact ⟨fun overlap => overlap.2 rfl, owed, rfl, rfl⟩
-  · exact ⟨offlineNotJoint rfl rfl, owed, rfl, rfl⟩
-  · exact ⟨offlineNotJoint rfl rfl, owed, rfl, rfl⟩
 
 private structure OfflineWindow where
   state : RuleRunner.State
@@ -567,6 +524,59 @@ theorem alternatingTailFacts (merge : OpaqueMerge.State) :
     change due ≤ (timed (windows merge (n + due)).state).now
     rw [(windowFacts merge _).2]
     omega
+
+private theorem phaseQuiet (w : OfflineWindow) (phase : Nat) : (phaseState w phase).native.pendingInput = none := by
+  rcases phase with _ | _ | _ | _ | rest
+  · exact w.quiet
+  · exact w.quiet
+  · exact onlineQuiet w
+  · exact onlineQuiet w
+  · exact recoveredQuiet w
+
+/-- A real configured release gap admits alternating disconnect, reconnect,
+crash and boot edges without any joint launch window. -/
+theorem trackedReleaseAlternation (merge : OpaqueMerge.State) :
+    ∃ offline crashed online ticked gone recovered mark,
+      RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) offline ∧
+      RuleRunner.Step Original (released merge) .daemon (.gap .disconnect) offline ∧
+      RuleRunner.Step Original offline .dispatch (.drain (.crash 0)) crashed ∧
+      RuleRunner.Step Original crashed .daemon (.gap (.reconnect mark)) online ∧
+      RuleRunner.Step Original online .daemon (.gap (.fleet .tick)) ticked ∧
+      RuleRunner.Step Original ticked .daemon (.gap .disconnect) gone ∧
+      RuleRunner.Step Original gone .dispatch (.drain (.boot 0)) recovered ∧
+      (∀ s ∈ [offline, crashed, online, ticked, gone, recovered],
+        ¬ jointlyUp s ∧ ArchitectOwed s root ∧ (fleet s).release = .ready 1 ∧ s.native.pendingInput = none) ∧
+      (timed recovered).now = (timed offline).now + 1 := by
+  let w := offlineFromRelease merge
+  let c := { baseCursor merge with published := 3 }
+  obtain ⟨path, _, _⟩ := trackedReleasePrefix merge
+  have first : RuleRunner.Step Original (released merge) .daemon (.gap .disconnect) w.state :=
+    disconnectEdge (s := released merge) (c := c) rfl rfl rfl
+  refine ⟨w.state, crashState w, onlineState w, tickState w, lostState w, (nextOffline w).state,
+    (downCursor w).published, .next path first, first,
+    (phaseValid w 0 (by decide)).1, (phaseValid w 1 (by decide)).1,
+    (phaseValid w 2 (by decide)).1, (phaseValid w 3 (by decide)).1,
+    (phaseValid w 4 (by decide)).1, ?_, rfl⟩
+  have facts := (alternatingTailFacts merge).1
+  have finite (j : Nat) (bound : j < 5) :
+      ¬ jointlyUp (phaseState w j) ∧ ArchitectOwed (phaseState w j) root ∧
+        (fleet (phaseState w j)).release = .ready 1 ∧ (phaseState w j).native.pendingInput = none := by
+    have say := facts j
+    change ¬ jointlyUp (phaseState (windows merge (j / 5)) (j % 5)) ∧
+      ArchitectOwed (phaseState (windows merge (j / 5)) (j % 5)) root ∧
+      (fleet (phaseState (windows merge (j / 5)) (j % 5))).release = .ready 1 at say
+    rw [Nat.div_eq_of_lt bound, Nat.mod_eq_of_lt bound] at say
+    exact ⟨say.1, say.2.1, say.2.2, phaseQuiet w j⟩
+  intro s member
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with rfl | rfl | rfl | rfl | rfl | rfl
+  · exact finite 0 (by decide)
+  · exact finite 1 (by decide)
+  · exact finite 2 (by decide)
+  · exact finite 3 (by decide)
+  · exact finite 4 (by decide)
+  · have say := facts 5
+    exact ⟨say.1, say.2.1, say.2.2, (nextOffline w).quiet⟩
 
 /-- Both recovery handlers run arbitrarily late, but no architect start is
 selected in this tail. Its finite reachable prefix is `trackedReleaseAlternation`. -/
