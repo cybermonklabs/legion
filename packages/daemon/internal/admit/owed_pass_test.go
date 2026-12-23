@@ -39,8 +39,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// owedTimer is the owed pass's timer as these tests see it (OwedPassTimer): every owed count and
-// every committed pass admission tells it, in order.
 type owedTimer struct {
 	mu     sync.Mutex
 	owes   []uint64
@@ -59,24 +57,18 @@ func (t *owedTimer) Passed(report PassReport) {
 	t.passes = append(t.passes, report)
 }
 
-// told is what the timer has been told so far.
 func (t *owedTimer) told() ([]uint64, []PassReport) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return slices.Clone(t.owes), slices.Clone(t.passes)
 }
 
-// timed is admission with an owed-pass timer of its own registered (UseOwedPassTimer).
 func timed(admission *Admission) *owedTimer {
 	timer := &owedTimer{}
 	admission.UseOwedPassTimer(timer)
 	return timer
 }
 
-// seedNoRankRoute stores the unread rank state of a Dispatch that serves no delivery-rank route
-// (record.RankReasonNoRoute): the one state in which the line moves with no decision, in the
-// order it had before the reader (record.LineBeforeRank). So any pass admits the first root of
-// the line into a free slot with no rank read, and a test reads which pass admitted it.
 func seedNoRankRoute(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -87,16 +79,11 @@ func seedNoRankRoute(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// owedCounts is what admission says of the owed pass (Admission.OwedPasses), without the last
-// pass.
 func owedCounts(a *Admission) (owed, paid uint64) {
 	owed, paid, _ = a.OwedPasses()
 	return owed, paid
 }
 
-// rewriteIssue is a handler that rewrites one recorded issue as it stands (recordtest.WriteIssue),
-// which keeps the mark of a written record (record.RecordsWritten) for whatever fact it runs
-// beside, so each kind is applied as a fact that wrote a record admission reads.
 type rewriteIssue struct{ key string }
 
 func (r rewriteIssue) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
@@ -111,8 +98,6 @@ func (r rewriteIssue) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (inta
 	return intake.Result{}, recordtest.WriteIssue(ctx, tx, records, *stored)
 }
 
-// rewritten is the issue rewriteIssue rewrites in these tests: done, so no pass reads it
-// (record.Store.LiveIssues).
 const rewritten = "LEGION-990"
 
 func seedRewritten(t *testing.T, pool *pgxpool.Pool) {
@@ -121,18 +106,12 @@ func seedRewritten(t *testing.T, pool *pgxpool.Pool) {
 		Title: rewritten, Tree: rewritten, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done"})
 }
 
-// oweOnePass owes one pass on a: a push beside the handler that rewrites rewritten, which the
-// caller has seeded (seedRewritten), so the push wrote a record admission reads and the pass rule
-// owes its pass (oweWritten).
 func oweOnePass(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 	t.Helper()
 	applyUnsettled(t, pool, "github", "the-push-before", intake.Push{Repo: "acme/widgets", Branch: "main", Before: "1111111", After: "2222222"},
 		rewriteIssue{rewritten}, a)
 }
 
-// settleOwer is a handler whose settle owes its admission a pass (Admission.oweOnce), as
-// oweSettledStarts owes one where the workflow's settle wrote a start that waits for a slot of an
-// issue holding none.
 type settleOwer struct{ a *Admission }
 
 func (settleOwer) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
@@ -166,10 +145,8 @@ func TestAFactWhoseApplyAndSettleEachOweAPassOwesOne(t *testing.T) {
 	}
 }
 
-// thePush is the fact these debt cases apply beside rewriteIssue, which makes it owe a pass.
 var thePush = intake.Push{Repo: "acme/widgets", Branch: "main", Before: "1111111", After: "2222222"}
 
-// errRolledBack ends a transaction these cases roll back on purpose.
 var errRolledBack = errors.New("rolled back on purpose")
 
 // A fact's settle registers its debt's one owe on the transaction it settles in, so a transaction
@@ -210,10 +187,6 @@ func TestAFactRolledBackAndCommittedOnItsCtxAgainOwesOne(t *testing.T) {
 	}
 }
 
-// nestedFact applies a fact joined inside the fact it is a handler of (intake.ApplyFact on the
-// same pool joins the open transaction on a savepoint), whose settle registers its owe and which
-// then fails (failingSettle, settled after admission), so its savepoint rolls back with that owe,
-// and goes on as if it had not run.
 type nestedFact struct {
 	pool store.TxPool
 	a    *Admission
@@ -226,7 +199,6 @@ func (n nestedFact) Apply(ctx context.Context, _ pgx.Tx, _ intake.Fact) (intake.
 	return intake.Result{}, nil
 }
 
-// failingSettle is a handler that fails its fact at its settle, after every settler before it.
 type failingSettle struct{}
 
 func (failingSettle) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
@@ -254,10 +226,6 @@ func TestAFactAroundARolledBackJoinedFactOwesOne(t *testing.T) {
 	}
 }
 
-// heldRetroRelease is a handler whose settle releases key, a parent held before its retro for its
-// children with nothing beneath it, through the engine (workflow.Engine.StartHeldRetro), as a
-// pass's release of a held retro does: the release owes the slot its live approval binding keeps,
-// and hands the core the retro's start, which the engine's settle then writes, waiting for a slot.
 type heldRetroRelease struct {
 	engine *workflow.Engine
 	key    string
@@ -380,9 +348,6 @@ func TestAFactWithNoDebtOwesAsBefore(t *testing.T) {
 	}
 }
 
-// intakeFactKinds is every fact type of package intake, read from its own source: each type with
-// the method that makes a type an intake.Fact (namedIssue), in name order. A kind added there is
-// in this list the moment it is added.
 func intakeFactKinds(t *testing.T) []string {
 	t.Helper()
 	files, err := filepath.Glob("../intake/*.go")
@@ -419,23 +384,15 @@ func intakeFactKinds(t *testing.T) []string {
 	return list
 }
 
-// passRule is what the pass rule (Apply) does with a fact that wrote a record admission reads.
 type passRule int
 
 const (
-	// runsItsPass: the fact runs the pass in its own transaction and pays the owed count.
 	runsItsPass passRule = iota
-	// owesItsPass: the fact reads nothing of the project, admits nothing and owes one pass.
 	owesItsPass
-	// judgesTheBlock: the linger deadline reads the project to judge the block, promotes nothing
-	// and owes nothing.
 	judgesTheBlock
-	// sweepsTheEntries: the entry sweep reads the project for its own work, promotes nothing and
-	// owes nothing.
 	sweepsTheEntries
 )
 
-// inventoryRoot is the root each row of the inventory waits in the line with a slot free.
 const inventoryRoot = "LEGION-101"
 
 // If this test fails because it is brittle, delete it.
@@ -456,11 +413,8 @@ const inventoryRoot = "LEGION-101"
 func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	t.Parallel()
 	type row struct {
-		rule passRule
-		// root is the root the row's pass admits, inventoryRoot where the row names none.
-		root string
-		// arrange seeds the row's records and owes the pass the row's fact pays or adds to
-		// (oweOnePass), and answers the fact to apply.
+		rule    passRule
+		root    string
 		arrange func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact
 	}
 	waiting := func(fact intake.Fact) func(*testing.T, *pgxpool.Pool, *Admission) intake.Fact {
@@ -512,8 +466,6 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			t.Helper()
 			oweOnePass(t, pool, a)
 			const lingering, child = "LEGION-103", "LEGION-104"
-			// The hand-over row stands only once the root's linger has ended: the linger's expiry
-			// writes it (workflow's lingerExpired).
 			until, parent := fixedNow.Add(-time.Minute), lingering
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -970,24 +922,13 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	}
 }
 
-// readBesideTheFacts marks the context of a read of the project that runs outside any fact, on a
-// goroutine of its own beside them, as the state route's and the entry sweep's gate's do.
 type readBesideTheFacts struct{}
 
-// factLiveReads counts the reads of the project's live records admission makes through its store
-// in the facts it applies, and holds each of them for factReadHold before it reads, as a read of a
-// large project takes its time, so the reads beside the facts land while a fact stands between
-// its count of a read and its next statement. A read whose context is marked as one beside the
-// facts (readBesideTheFacts) it neither counts nor holds. Every other read and write is the real
-// store's.
 type factLiveReads struct {
 	record.Store
 	live atomic.Int64
 }
 
-// factReadHold is how long factLiveReads holds a fact's read of the project's live records. It is
-// a sleep rather than a signal to the goroutine beside the facts: a signal would order the fact's
-// count before the read beside it, and the race detector would see no race between the two.
 const factReadHold = 20 * time.Millisecond
 
 func (s *factLiveReads) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
@@ -1044,8 +985,6 @@ func TestAPassLineCountsItsOwnFactsReadsWhileTheStateAndTheSweepsGateRead(t *tes
 			asked.Add(1)
 		}
 	})
-	// stop runs on the test goroutine only (the defer and the call after the ticks), and not
-	// through sync.OnceFunc: Returns' t.FailNow inside a OnceFunc would panic the binary.
 	stopped := false
 	stop := func() {
 		if stopped {
@@ -1392,16 +1331,12 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 	t.Parallel()
 	const tree, root, writeID = "LEGION-168", "LEGION-214", "5b0e6c1d-2a4f-4e8b-9c3d-7f1a2b3c4d5e"
 	for _, path := range []struct {
-		name    string
-		arrange func(t *testing.T, pool *pgxpool.Pool)
-		event   func(seq int64, parent string) intake.DispatchIssue
-		// consumed says whether the workflow took the newer event at seq on this path before its
-		// sequence fence: the identity matched there, or the fence deleted.
+		name     string
+		arrange  func(t *testing.T, pool *pgxpool.Pool)
+		event    func(seq int64, parent string) intake.DispatchIssue
 		consumed func(t *testing.T, pool *pgxpool.Pool, seq int64) bool
 	}{
 		{name: "the marked event of a next change's own todo write",
-			// The identity of the write, kept by the outbox before it sent it and not yet matched,
-			// read at the sequence the record holds.
 			arrange: func(t *testing.T, pool *pgxpool.Pool) {
 				t.Helper()
 				if _, err := pool.Exec(context.Background(), `insert into status_write_ids (write_id, issue, outbox_row, read_seq) values ($1, $2, $3, $4)`,
@@ -1425,9 +1360,6 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 		{name: "a stale hand-over's todo",
 			arrange: func(t *testing.T, pool *pgxpool.Pool) {
 				t.Helper()
-				// The fence names a tree whose root, LEGION-CLOSED, closed at generation 1 and whose
-				// linger has ended, as the linger's expiry writes a fence (workflow's lingerExpired);
-				// root stands in a tree of its own, not that one, so the fence is stale.
 				ended := fixedNow.Add(-time.Minute)
 				putIssue(t, pool, record.Issue{Key: "LEGION-CLOSED", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Project: testProject, Title: "LEGION-CLOSED", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 1, Status: "done",

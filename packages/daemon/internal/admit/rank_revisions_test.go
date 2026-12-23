@@ -37,8 +37,6 @@ func TestRankReadSurvivesAnUnrelatedIssueEdit(t *testing.T) {
 	}
 }
 
-// sameRevisions gives every issue and project of the decision's read set a revision of 0, as
-// Dispatch answers for inputs that never changed.
 func sameRevisions(answer *record.RankDecision) {
 	revisions := record.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}}
 	for key := range answer.ReadSet.Issues {

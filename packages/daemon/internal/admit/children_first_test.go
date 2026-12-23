@@ -15,17 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The tree every test here drives: a root whose architect has written its spec, and the children
-// it filed under that root before the gate opened.
 const (
 	cfRoot   = "LEGION-1"
 	cfFirst  = "LEGION-2"
 	cfSecond = "LEGION-3"
 )
 
-// seedMirrorChild writes what Dispatch says of a child — its status, its parent and, in order,
-// the keys it waits on — as a listing of the project writes it (blockers.Observed). Its sequence
-// is 1, as seedMirror's is, so a later event of the same key wins the row's fence.
 func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent string, waits ...string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -37,8 +32,6 @@ func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent strin
 	})
 }
 
-// cfTree seeds cfRoot as a running tree whose architect holds the slot at admitted, its design
-// gate registered at version 1 and not yet approved, and returns the admission of this cap.
 func cfTree(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	t.Helper()
 	seedSlotted(t, pool, cfRoot, "A")
@@ -47,36 +40,29 @@ func cfTree(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	return quiet(t, cap)
 }
 
-// openGate applies a person's approval of the root's spec, the fact that opens its design gate.
 func openGate(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
 	applyFact(t, pool, admission, id, intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 }
 
-// releaseChild applies the todo event the architect's release_children makes for a child of
-// parent, which is how a child enters its tree.
 func releaseChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent string, seq int64) {
 	t.Helper()
 	applyMirrored(t, pool, admission, id, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,
 		Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: key}, admission.engine)
 }
 
-// moveChild applies a person's or an architect's move of key to status.
 func moveChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent, status string, seq int64) {
 	t.Helper()
 	applyMirrored(t, pool, admission, id, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,
 		Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: key}, admission.engine)
 }
 
-// childrenFirstNotices is every children-first notice queued for key, in outbox order.
 func childrenFirstNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
 	t.Helper()
 	return gateNotices(t, pool, key, workflow.ChildrenFirstNoticeKind)
 }
 
-// blockedNow is what the daemon reports under admission.blocked, read exactly as a controller
-// tick notice carries it.
 func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record.BlockedIssue {
 	t.Helper()
 	var blocked []record.BlockedIssue
@@ -113,9 +99,6 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	if root.Phase != phase.Admitted {
 		t.Fatalf("the root at its gate's opening = %s, want it still at admitted while its children are open", root.Phase)
 	}
-	// An issue the daemon started and that waits on another issue holds none of the cap's
-	// slots: the root gave its row back when the wait began, and stands in the line for one
-	// again (record.LineWaitingOnIssue).
 	assertSlots(t, pool, nil)
 	told := childrenFirstNotices(t, pool, cfRoot)
 	if len(told) != 1 {
@@ -130,8 +113,6 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 		t.Fatalf("blocked = %#v, want %#v", blockedNow(t, pool, admission), want)
 	}
 
-	// The architect's design-approved turn releases the wave. Each child takes a slot of its own
-	// and starts planning; the root still waits, and is told nothing more.
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
 	releaseChild(t, pool, admission, "release-second", cfSecond, cfRoot, 6)
 	for _, key := range []string{cfFirst, cfSecond} {
@@ -146,7 +127,6 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 		t.Fatalf("children-first notices while the wait goes on = %+v, want still exactly one", told)
 	}
 
-	// Each child leaves the workflow. The root starts its own planning only once the last has.
 	moveChild(t, pool, admission, "park-first", cfFirst, cfRoot, "backlog", 7)
 	if got := issue(t, pool, cfRoot).Phase; got != phase.Admitted {
 		t.Fatalf("the root with one child still open = %s, want it still at admitted", got)
@@ -175,8 +155,6 @@ func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 	if got := issue(t, pool, cfFirst); got.Phase != phase.Admitted {
 		t.Fatalf("the released child with an open child of its own = %#v, want it held at admitted", got)
 	}
-	// The root gave its own row back when its wait on the child began (INFRA-3036), and the
-	// child it released holds none either, its first phase having still to start.
 	assertSlots(t, pool, nil)
 	told := childrenFirstNotices(t, pool, cfFirst)
 	if len(told) != 1 || !strings.Contains(told[0].Reason, grandchild+" (backlog)") {
@@ -203,8 +181,6 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 	const parked = "LEGION-5"
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 	seedMirrorChild(t, pool, parked, "backlog", cfRoot)
-	// The parked child is a member of the root's tree that already left the workflow: the record
-	// says so, and the identical backlog row of the mirror must not be read as unreleased work.
 	parent := cfRoot
 	putIssue(t, pool, record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: parked, Tree: cfRoot, Parent: &parent, Phase: phase.Admitted, Generation: 1,
@@ -223,7 +199,6 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 		t.Fatalf("blocked = %#v, want %#v", blockedNow(t, pool, admission), want)
 	}
 
-	// Moving the one unreleased child to icebox ends the wait with no release at all.
 	moveChild(t, pool, admission, "icebox-first", cfFirst, cfRoot, "icebox", 6)
 	if got := issue(t, pool, cfRoot); got.Phase != phase.Planning {
 		t.Fatalf("the root once its unreleased child went to icebox = %#v, want it planning", got)
@@ -295,8 +270,6 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 			t.Fatalf("children-first notices after tick %d = %+v, want still exactly one", i+1, told)
 		}
 	}
-	// A child filed during the wait is named by no second notice: the architect already knows
-	// the root waits, and admission.blocked names what for.
 	seedMirrorChild(t, pool, cfSecond, "backlog", cfRoot)
 	tick(t, pool, admission, "tick-4")
 	if told := childrenFirstNotices(t, pool, cfRoot); len(told) != 1 {
@@ -306,7 +279,6 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 		t.Fatalf("blocked = %#v, want both children named, %#v", blockedNow(t, pool, admission), want)
 	}
 
-	// The telling is per run, so the mark of this one says nothing about the next.
 	var told bool
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
@@ -318,8 +290,6 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 		t.Fatalf("the next generation's mark was already taken, want each run told on its own")
 	}
 
-	// A sub-parent waits the same way, and the run its mark names is its tree's. The root
-	// releases its first child, which has a child of its own still open.
 	const grandchild = "LEGION-4"
 	seedMirrorChild(t, pool, grandchild, "backlog", cfFirst)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
@@ -327,9 +297,6 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 		t.Fatalf("the sub-parent's children-first notices = %+v, want exactly one", told)
 	}
 
-	// Its tree is re-admitted, which raises the root's generation and the tree's run with it, and
-	// leaves every member's where it stands: the new run's architect has heard nothing, so the
-	// wait is told again though nothing of the sub-parent's own record changed.
 	readmitted := issue(t, pool, cfRoot).Generation + 1
 	if _, err := pool.Exec(context.Background(), "update issues set generation = $2, tree_generation = $2 where key = $1", cfRoot, int64(readmitted)); err != nil {
 		t.Fatalf("open the tree's next run: %v", err)
@@ -339,12 +306,6 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 		t.Fatalf("the sub-parent's children-first notices after its tree's re-admission = %+v, want a second: this run's architect has not heard what holds it", told)
 	}
 
-	// The tree finishes and hands the sub-parent over as a root of its own, whose run is
-	// numbered from its own record (readmit), its tree's run with it, which here is the number the
-	// tree it left is on. Keyed on the generation alone the old tree's mark would answer for this tree's first run
-	// and its architect would never be told. Its own architect has written that tree's spec and a
-	// person has approved it, which is what puts a root's own children-first wait in the line at
-	// all (record.ChildrenFirstCandidates).
 	handedOver := issue(t, pool, cfFirst).Generation + 1
 	if handedOver != readmitted {
 		t.Fatalf("the handed-over sub-parent's run = %d and the tree it left is on %d, want the fixture's own premise: the two numbers collide", handedOver, readmitted)
@@ -370,9 +331,6 @@ func TestTheWaitingLineLeavesOutAParentWhoseChildrenAreOpen(t *testing.T) {
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
-	// A root of its own that an unfinished Dispatch issue holds stays in the line and is passed
-	// over at promotion, so the line here is never empty for want of candidates: what it must
-	// not be offered a slot is the parent.
 	seedWaiting(t, pool, "LEGION-900", "Z")
 	seedMirror(t, pool, "LEGION-900", "todo", "LEGION-BLOCKER")
 	seedMirror(t, pool, "LEGION-BLOCKER", "in_progress")

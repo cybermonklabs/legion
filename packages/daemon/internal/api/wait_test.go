@@ -265,8 +265,6 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 		return answer
 	}
 
-	// The key names the claim, the row and the row's created_at, in microseconds since the epoch;
-	// an ask in flight across the upgrade to that form names the claim and the row alone.
 	own := "legion-update-ask:" + string(worker.token) + ":71:1797665400123456"
 	before := "legion-update-ask:" + string(worker.token) + ":71"
 	for _, key := range []string{own, "envoy.role.forward." + own, before, "envoy.role.forward." + before} {
@@ -357,9 +355,6 @@ func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *tes
 		from outbox where kind = 'supervise' and payload->>'waitId' = $1`, wait.ID).Scan(&branch, &text); err != nil {
 		t.Fatal(err)
 	}
-	// A start names a branch only where it is a task's own (record.SuperviseRequest.Branch, which
-	// validateOutboxPayload refuses for the issue's own branch): a start that names none works on
-	// the issue's own branch, so that is the branch it queues.
 	if branch == "" {
 		branch = claim.IssueBranch(worker.issue)
 	}
@@ -483,7 +478,6 @@ func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
 	t.Parallel()
 	h, _, worker := newWaitWorker(t)
 	idle := newLiveClaim(t, h, worker.issue, claim.RoleTester)
-	// A daemon that runs no workflow (no Options.Handlers) records no wait.
 	plain := newHarness(t)
 	alone := newLiveClaim(t, plain, worker.issue, claim.RoleImplementer)
 	wake := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
@@ -532,9 +526,6 @@ func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
 	}
 }
 
-// requireWaitOnMergeRun fails t unless view, what reader answers of a wait, names the wait id on
-// run, the merge run the merger works: its issue, generation, task, the merge kind, its position
-// and attempt, and its claim.
 func requireWaitOnMergeRun(t *testing.T, reader string, view *WaitView, id string, run record.Run) {
 	t.Helper()
 	want := WaitView{ID: id, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),

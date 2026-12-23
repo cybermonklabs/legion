@@ -150,7 +150,6 @@ func ghRelayWantTotals(t *testing.T, lines []map[string]any, charged, revalidate
 	}
 }
 
-// Reuse the shim's process and log capture for the actual pre-push command.
 func ghRelayPrePushRun(t *testing.T, dir string, env map[string]string, line string) ghShimRun {
 	t.Helper()
 	env["LEGION_TEST_SHIM_PRE_PUSH"] = "1"

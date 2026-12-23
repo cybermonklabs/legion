@@ -16,13 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// clearedIssue is the issue these cases record and clear the generation of, in implementing.
 func clearedIssue(key string) record.Issue {
 	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
 		Project: "LEGION", Title: "Clear", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U"}
 }
 
-// clearIssueGeneration clears issue's generation in a transaction of its own (Engine.ClearGeneration).
 func clearIssueGeneration(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -30,7 +28,6 @@ func clearIssueGeneration(t *testing.T, pool *pgxpool.Pool, issue record.Issue) 
 	})
 }
 
-// issuePhases is every phases row issue holds.
 func issuePhases(t *testing.T, pool *pgxpool.Pool, issue string) []record.PhaseRow {
 	t.Helper()
 	var rows []record.PhaseRow
@@ -64,9 +61,6 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 			AskedAt: time.Date(2026, 9, 25, 20, 58, 0, 0, time.UTC), Landed: "red-tests"},
 		ForwardRead: &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: "obs-old-run", Generation: issue.Generation,
 			Repo: "acme/widgets", Number: 1359, BaseBranch: "main", Head: "red-tests"}},
-		// The review decision of the old run goes with the run, and the link the issue holds to
-		// another pull request stays with its told mark and its mark of the old run's clear's read
-		// cleared (dispatch://INFRA-5910 decision 23, D3).
 		ReviewDecision: &record.ReviewDecision{State: "approved", Head: "red-tests"},
 	}
 	seedPR(t, pool, pr)
@@ -267,8 +261,6 @@ func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
 		Actor: "user:bob", At: approvedAt.Add(time.Hour), Seq: 12}
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	records := record.NewStore()
-	// keptAfter runs path over a fresh record of the tree, its two gates approved and its two
-	// decisions kept, and answers the references the tree keeps after it.
 	keptAfter := func(t *testing.T, path func(ctx context.Context, tx pgx.Tx, tree string) error) []string {
 		t.Helper()
 		pool := migratedPool(t)

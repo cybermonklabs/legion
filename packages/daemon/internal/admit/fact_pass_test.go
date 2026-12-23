@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// passReads counts the reads of the project's live records admission makes through the store it
-// is given: each pass reads them once at its start (adoptQueuedRoots) and again only after a write
-// of its own makes them stale (reread), so a fact that runs no pass reads them not at all. Every
-// other read and write is the real store's.
 type passReads struct {
 	record.Store
 	live int
@@ -34,9 +30,6 @@ func (s *passReads) LiveIssues(ctx context.Context, tx pgx.Tx, project string) (
 	return s.Store.LiveIssues(ctx, tx, project)
 }
 
-// passCounted is an admission of cap slots whose store counts the reads of a pass (passReads), on
-// an engine of its own under the design gate newAdmission's engine runs, as the daemon gives it
-// one.
 func passCounted(t *testing.T, cap int) (*Admission, *passReads) {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -100,7 +93,6 @@ func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T
 		}
 	})
 	seedWaiting(t, pool, "LEGION-ROOT", "B")
-	// Take the rank without granting a slot, before counting the push's reads.
 	tick(t, pool, quiet(t, 0), "rank")
 
 	applyUnsettled(t, pool, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-PR",
@@ -221,8 +213,6 @@ func TestACatchUpReleaseAPauseHeldBackIsOwedThePassAfterTheResume(t *testing.T) 
 	assertWaiting(t, pool, nil)
 }
 
-// pushRecorded says whether the record of issue's pull request holds a push that left its branch
-// at sha.
 func pushRecorded(t *testing.T, pool *pgxpool.Pool, issue, sha string) bool {
 	t.Helper()
 	var recorded bool

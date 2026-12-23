@@ -76,7 +76,6 @@ func TestAdmissionReadsTheClaimsOfTheMemberIssuesAlone(t *testing.T) {
 		if measured, read, err = admission.quietTrees(ctx, tx, issues, now); err != nil {
 			t.Fatal(err)
 		}
-		// main's read: every claim of the project that names an issue.
 		rows, err := tx.Query(ctx, "select token, issue, state, step_at, turn_started_at from claims where project = $1 and issue <> ''", project)
 		if err != nil {
 			t.Fatal(err)

@@ -20,22 +20,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
 
-// recordPackage is the import path of the package whose words these tests read, and recordDir
-// is where its source stands beside this package's.
 const (
 	recordPackage = "github.com/sjawhar/legion/daemon/internal/record"
 	recordDir     = "../record"
 )
 
-// declaredHeldReasons is every word of record.HeldReason the record package's own source
-// declares — the const block of record/held.go, and any other block of the package that declares
-// one — by the name it is declared under. It reads the source rather than a list a person keeps
-// beside the table, because a test over such a list would pass while this measure ignored a word
-// nobody added to it, which is the fault dispatch://INFRA-2560 was filed for rather than a new
-// place to hide it: a word the daemon's own walk writes and this table has never heard of
-// silences nothing, so the tree it holds is named as a stall whatever the daemon is doing about
-// it. It reads the whole package and not one file, so a word declared beside another rule is
-// found too. How a word is read is heldReasonsIn's.
 func declaredHeldReasons(t *testing.T) map[string]record.HeldReason {
 	t.Helper()
 	declared, err := heldReasonsIn(recordSource(t))
@@ -45,8 +34,6 @@ func declaredHeldReasons(t *testing.T) map[string]record.HeldReason {
 	return declared
 }
 
-// recordSource is the record package's own non-test source, each file by the path it is read
-// from.
 func recordSource(t *testing.T) map[string][]byte {
 	t.Helper()
 	entries, err := os.ReadDir(recordDir)
@@ -69,24 +56,6 @@ func recordSource(t *testing.T) map[string][]byte {
 	return source
 }
 
-// heldReasonsIn is every word of record.HeldReason the record package declares when its source
-// is source, by the name each word is declared under. It type-checks the package and reads the
-// type the compiler gave each constant rather than the spelling that declared it, because a line
-// of a const block need not spell the type Go gives its constant: a name standing alone repeats
-// the type and the value of the line above it, a conversion (HeldReason("x")) types a constant
-// whose line names no type, and a word written with no type at all is an untyped string, which
-// the compiler takes wherever a HeldReason is wanted — HeldReasonOf could return it, and
-// silencedTree would have no row for it — though no line declares it a HeldReason. So a block
-// that declares a HeldReason is a block of words, and each of its constants that is a HeldReason
-// or an untyped string is a word; a block that declares none holds none. A constant declared
-// inside a function is read the same way. (supervise's sealed and its ProcessEnds guard read the
-// compiler for the same reason.)
-//
-// It fails rather than answer when two constants are one word or one name is two words: the
-// block is one constant per word (record/held.go), and the measure's table is keyed by the word,
-// so a name left standing alone at the end of the block — which Go gives the value of the word
-// above it — is a word someone meant to add that would otherwise read as that other word. It
-// fails too when it reads no word at all, since a test over none would pass.
 func heldReasonsIn(source map[string][]byte) (map[string]record.HeldReason, error) {
 	compiled, err := testtypes.CompiledDependencies(recordPackage)
 	if err != nil {
@@ -161,10 +130,6 @@ func heldReasonsIn(source map[string][]byte) (map[string]record.HeldReason, erro
 	return declared, nil
 }
 
-// withWordInHeldBlock is the record package's source with spec written as the last line of
-// record/held.go's block of words. The file is changed in memory only; the one on disk is left as
-// it stands. The block is found by its spelling — the parenthesized const block one of whose
-// lines names the type HeldReason — which is only where to write, not what is read.
 func withWordInHeldBlock(t *testing.T, spec string) map[string][]byte {
 	t.Helper()
 	source := recordSource(t)
@@ -197,8 +162,6 @@ func withWordInHeldBlock(t *testing.T, spec string) map[string][]byte {
 	return nil
 }
 
-// everyHeldReasonAnswered is nil when silencedTree has a row for every word of declared and a row
-// for no word declared does not hold, and otherwise says which word breaks that.
 func everyHeldReasonAnswered(declared map[string]record.HeldReason) error {
 	names := make(map[record.HeldReason]string, len(declared))
 	for name, word := range declared {
