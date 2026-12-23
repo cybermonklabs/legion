@@ -1,13 +1,3 @@
-// packages/cipher-client/src/__tests__/signin-pass-over.test.ts
-//
-// The factory on a machine where a person signed in and this machine cannot renew that sign-in
-// (no sign-in client, or another client than the person's): it passes the sign-in over and trades
-// the machine as itself where the sign-in holds no live enrollment, as Go's `agent-secrets` chain
-// does (`signInPassedOver`, packages/envoy/cmd/cipher/chain.go). It asks the broker only for a
-// sign-in whose record names an enrollment, with a session proof of that enrollment signed with
-// the sign-in's box key; a live enrollment, or any answer other than not live, is refused as
-// before, and nothing trades.
-
 import { afterEach, expect, test } from "bun:test";
 import { createPublicKey } from "node:crypto";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -41,8 +31,6 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** One call the stand-in broker saw: its method and path, its `Proof` header, and, for a trade,
- *  its form. */
 interface Seen {
   readonly method: string;
   readonly path: string;
@@ -51,8 +39,6 @@ interface Seen {
   readonly form: URLSearchParams;
 }
 
-/** A broker that answers `GET /v1/enrollments/self` with `self`, under the headers it names, and
- *  accepts every trade. */
 function standIn(self: {
   readonly status: number;
   readonly body: Record<string, unknown>;
@@ -90,16 +76,12 @@ function standIn(self: {
 
 const box = boxes(makeDirectory);
 
-/** `env` with no sign-in client configured. */
 function unconfigured(env: BrokerEnvironment): BrokerEnvironment {
   return { ...env, [SIGNIN_CLIENT_ID_VAR]: undefined, [SIGNIN_CLIENT_SECRET_FILE_VAR]: undefined };
 }
 
-// The box's environment names no HOME, so no settings file is read.
 const NO_CLIENT = `a person is signed in on this machine, and this process's environment names no sign-in client to renew that sign-in with, and names no HOME to read the settings file under: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`;
 
-/** The machine's own trade: its own Google identity as the subject, no actor, the box's session,
- *  and the launcher credential declined. */
 function expectMachineTrade(trade: Seen | undefined): void {
   expect(trade?.form.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_GOOGLE);
   expect(trade?.form.get("subject_token")).toBe(MACHINE_TOKEN);
@@ -135,8 +117,6 @@ test.each([
     await made?.client.token();
     expect(broker.checks()).toHaveLength(1);
     expectMachineTrade(broker.trades()[0]);
-    // The check carries a session proof of the sign-in's enrollment, signed with its box key, for
-    // this method and this URL with no query, which the broker's verifier compares.
     const check = broker.checks()[0];
     expect(check?.method).toBe("GET");
     const [header, claims] = (check?.proof ?? "")
@@ -196,9 +176,6 @@ test("a check the broker answers with anything but live or not live is refused n
   expect(broker.trades()).toHaveLength(0);
 });
 
-// The broker's verifier says PROOF_INVALID with these reasons for a proof of an enrollment that
-// may still be live (`packages/envoy/internal/cipher/proof/proof.go`), so none of them says the
-// enrollment ended.
 test.each([
   ["key is not the enrolled key"],
   ["iat outside 1m0s"],
@@ -224,8 +201,6 @@ test.each([
   }
 );
 
-// The redirect names a second stand-in that says not live: a check that followed it would pass the
-// sign-in over, so only a check that reads no redirect passes these rows.
 test.each([[302], [307]])(
   "a redirect (%d) is no answer of the broker's, whatever its body says: the check is refused, its target is asked nothing, and nothing trades",
   async (status) => {
@@ -269,8 +244,6 @@ test("a code that is not one word of the broker's form is left out of the refusa
   );
 });
 
-// Bun 1.4 names a refused connection `ECONNREFUSED`, and Bun 1.3 `ConnectionRefused`: the check
-// reads neither name, so a broker that takes no connection is refused alike under either runtime.
 test.each([["ECONNREFUSED"], ["ConnectionRefused"]])(
   "a check that reaches no broker (%s) is refused naming the check and the runtime's code, and passes nothing over",
   async (code) => {
@@ -286,15 +259,10 @@ test.each([["ECONNREFUSED"], ["ConnectionRefused"]])(
       `ask the broker whether ${PERSON}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH}): ${code}`
     );
     expect(refusal?.message).not.toContain("broker.invalid");
-    // The class a session's notice prints whole (envoy-client's `tradeFailureReason`), where any
-    // other error prints as "Error (message withheld)".
     expect(refusal).toBeInstanceOf(BrokerTradeFailedError);
   }
 );
 
-// A broker that sends a refusal's headers and part of its body, then stalls: the body is cut off
-// when the check stops (here by its caller, sooner than ENROLLMENT_CHECK_MS), and the refusal says
-// it timed out rather than reading the cut-off body as a bare status.
 test("a check whose answer's body stalls is refused naming the timeout, not the status", async () => {
   const server = Bun.serve({
     port: 0,
@@ -336,7 +304,6 @@ test("a sign-in made with another client than this machine has, holding no enrol
   expectMachineTrade(broker.trades()[0]);
 });
 
-// A record that names no client is renewed with the client this machine has, as Go's is.
 test.each([
   ["names this machine's client", CLIENT_ID],
   ["names no client", ""],

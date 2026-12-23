@@ -11,17 +11,9 @@ import {
 } from "../refusal-text";
 import { BrokerRefusedError } from "../token-errors";
 
-// The broker's refusals as its own OAuth library writes them on the wire (`test/refusal-corpus`).
-// The Go broker's refusal-corpus test writes that file from the broker's library and checks each
-// hint stands in its source, so this list and the broker's sentences cannot drift apart unnoticed
-// (#4140, B1).
 const sent = { person: "ada@example.com", session: "ses_corpus" };
 
 describe("the broker's refusals as it writes them", () => {
-  // The library's codes shown are the library's own (the Go code corpus writes them from its
-  // error values), and the broker's own codes are every other code the wire corpus answers a
-  // trade with. Both expected sets come from the fixtures, so a code the export leaves out fails
-  // here whichever set it belongs to.
   test("the codes the client shows are the codes the broker's library writes, and the broker's own", () => {
     const codes: string[] = JSON.parse(
       readFileSync(
@@ -55,8 +47,6 @@ describe("the broker's refusals as it writes them", () => {
     );
   });
 
-  // A slot holds only what the trade sent: another person, another session, or a token in a slot
-  // the trade did not fill is withheld.
   test.each(corpus.filter((text) => text.includes(sent.person) || text.includes(sent.session)))(
     "%p with a token in its slot is withheld",
     (description) => {
@@ -71,9 +61,6 @@ describe("the broker's refusals as it writes them", () => {
     }
   );
 
-  // A broker of an earlier release words a held name in one sentence that names no holder, which
-  // its corpus no longer holds. A client talking to such a broker while brokers roll forward still
-  // prints it whole, and still withholds a token in its session slot.
   test("an earlier broker's held-name refusal prints whole", () => {
     const current = sentAs(
       "belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own."
@@ -89,9 +76,6 @@ describe("the broker's refusals as it writes them", () => {
     expect(isKnownBrokerRefusal(earlier.replaceAll(sent.session, token), sent)).toBe(false);
   });
 
-  // The policy's refusals are pinned to their own sentences (P-j): a refusal of another wording,
-  // which could carry a token cut into pieces too short for the scrub, hex-encoded or reversed,
-  // is withheld.
   const LIBRARY =
     "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.";
   const token = randomBytes(30).toString("base64url");
