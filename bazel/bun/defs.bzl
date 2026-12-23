@@ -2,8 +2,8 @@
 
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
-  bun_test_<lane>. Its srcs are the test files it runs; the macro puts them in the sh_test's data,
-  where bazel/test-inventory.sh finds them.
+  bun_test_<lane>. Its srcs are the test files it runs. The macro puts them in the test or
+  service runner's data, where bazel/test-inventory.sh finds them.
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results; a
   check (an executable given as `check`) runs over that report once the run has passed.
   A run whose tests start containers is tagged requires-docker and names the images they start
@@ -187,6 +187,9 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     env = dict(env or {})
     if overlay and _canonical(overlay) == API_GENERATED:
         env["DISPATCH_OPENAPI_PREBUILT"] = "1"
+
+    # A copy that leaves a path out (a runfile-only file, the git index, an overlay) is tar's, not
+    # cp's (runner.sh): the target holds the declared tar, so the runner runs a tar its key holds.
     if not checkout and "tar" not in tools and (overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
     if before:

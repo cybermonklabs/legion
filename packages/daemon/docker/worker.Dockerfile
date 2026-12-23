@@ -122,7 +122,6 @@ RUN mkdir -p /out \
 FROM plugin-deps AS plugin
 WORKDIR /repo
 COPY packages/contracts packages/contracts
-# Plugin bundles erase the generated OpenAPI types and do not read either document.
 COPY packages/cipher-client packages/cipher-client
 COPY packages/envoy-client packages/envoy-client
 COPY packages/pi-shared packages/pi-shared

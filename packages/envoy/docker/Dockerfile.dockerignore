@@ -10,11 +10,9 @@
 **/dist
 **/build
 **/coverage
-# The web bundle does not read the generated OpenAPI documents or their TypeScript modules.
 packages/contracts/generated/
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
-# Legacy OpenAPI aggregates left in older checkouts are not image inputs either.
 packages/contracts/schemas/dispatch-openapi.json
 packages/contracts/schemas/dispatch-openapi-v2.json
 *.log

@@ -80,6 +80,23 @@ const V1_ONLY: Record<string, string> = {
 
 type OpenApiPaths = Record<string, Record<string, unknown>>;
 
+const documents = { v1: v1Document, v2: v2Document };
+
+function readPaths(version: keyof typeof documents): OpenApiPaths {
+  const document: unknown = documents[version];
+  if (
+    typeof document !== "object" ||
+    document === null ||
+    !("paths" in document) ||
+    typeof document.paths !== "object" ||
+    document.paths === null ||
+    Array.isArray(document.paths)
+  ) {
+    throw new Error(`OpenAPI ${version}: paths must be an object`);
+  }
+  return document.paths as OpenApiPaths;
+}
+
 test("setting declarations hold their validation constraints", () => {
   const issue = DISPATCH_SETTINGS["new-issue"] as Record<string, unknown>;
   expect(issue.requiredStringFields).toEqual(["label", "session"]);
@@ -87,7 +104,7 @@ test("setting declarations hold their validation constraints", () => {
 });
 
 function settingOperations(paths?: OpenApiPaths): string[] {
-  const catalogue = paths ?? v1Document.paths;
+  const catalogue = paths ?? readPaths("v1");
   const projectResource = /^\/api\/v1\/projects\/\{key\}\//;
   const nestedSetting =
     /^\/api\/v1\/projects\/\{key\}\/(?:legion\/daemon|architecture-source|spec-source)/;
@@ -174,7 +191,7 @@ function undeclaredV2Operations(v2: OpenApiPaths): string[] {
 }
 
 test("v2 setting and project write routes have a declared v1 twin or an explicit omission", () => {
-  const v2 = v2Document.paths;
+  const v2 = readPaths("v2");
   const candidates = v2Candidates(v2);
   expect(candidates.length).toBeGreaterThan(10);
   expect(candidates).toContain("GET /api/v2/settings/text-model");
@@ -195,7 +212,7 @@ test("v2 setting and project write routes have a declared v1 twin or an explicit
 });
 
 test("every declared v1 operation is present in the server catalogue", () => {
-  const v1: OpenApiPaths = v1Document.paths;
+  const v1 = readPaths("v1");
   const missing = (operations: Iterable<string>) =>
     [...operations].filter((operation) => {
       const [method = "", path = ""] = operation.split(" ");
@@ -209,7 +226,7 @@ test("every declared v1 operation is present in the server catalogue", () => {
 });
 
 test("new-issue write schema requires non-null label and session strings", () => {
-  for (const doc of [v1Document, v2Document]) {
+  for (const doc of Object.values(documents)) {
     const schema = doc.components.schemas.PutNewIssueSettingsInput;
     expect(schema).toBeDefined();
     expect(schema?.required).toContain("label");
@@ -243,12 +260,11 @@ function schemaMembers(doc: SettingsOpenApi, schema: SchemaRef | undefined, labe
 }
 
 test("object settings declare their write and read-only members in v1 and v2", () => {
-  for (const [document, version] of [
-    [v1Document, "v1"],
-    [v2Document, "v2"],
+  for (const [version, prefix] of [
+    ["v1", "/api/v1"],
+    ["v2", "/api/v2"],
   ] as const) {
-    const doc = document as unknown as SettingsOpenApi;
-    const prefix = `/api/${version}`;
+    const doc = documents[version] as unknown as SettingsOpenApi;
     for (const [name, entry] of Object.entries(DISPATCH_SETTINGS)) {
       if (entry.shape !== "object") continue;
       const read =
@@ -272,7 +288,7 @@ test("object settings declare their write and read-only members in v1 and v2", (
 });
 
 test("each declared setting has its v2 route or an explicit v1-only reason", () => {
-  const doc: { paths: OpenApiPaths } = v2Document;
+  const paths = readPaths("v2");
   const declared = declaredOperations(Object.values(DISPATCH_SETTINGS));
   const missing = (paths: OpenApiPaths) =>
     [...declared].filter((operation) => {
@@ -281,7 +297,7 @@ test("each declared setting has its v2 route or an explicit v1-only reason", () 
       const [method = "", path = ""] = twin.split(" ");
       return !Object.hasOwn(paths[path] ?? {}, method.toLowerCase());
     });
-  expect(missing(doc.paths)).toEqual([]);
+  expect(missing(paths)).toEqual([]);
   expect(
     Object.entries(V1_ONLY).every(
       ([operation, reason]) => declared.has(operation) && reason.length > 0
@@ -290,14 +306,14 @@ test("each declared setting has its v2 route or an explicit v1-only reason", () 
   expect(Object.keys(V2_TWINS).every((operation) => declared.has(operation))).toBe(true);
   for (const operation of Object.keys(V1_ONLY)) {
     const [method = "", path = ""] = operation.replace("/api/v1/", "/api/v2/").split(" ");
-    expect(Object.hasOwn(doc.paths[path] ?? {}, method.toLowerCase())).toBe(false);
+    expect(Object.hasOwn(paths[path] ?? {}, method.toLowerCase())).toBe(false);
   }
   const path = "/api/v2/settings/new-issue";
-  const broken = { ...doc.paths, [path]: { ...doc.paths[path] } };
+  const broken = { ...paths, [path]: { ...paths[path] } };
   delete broken[path]?.["put"];
   expect(missing(broken)).toContain("PUT /api/v1/settings/new-issue");
   const patchPath = "/api/v2/projects/{key}";
-  const withoutPatch = { ...doc.paths, [patchPath]: { ...doc.paths[patchPath] } };
+  const withoutPatch = { ...paths, [patchPath]: { ...paths[patchPath] } };
   delete withoutPatch[patchPath]?.["patch"];
   expect(missing(withoutPatch)).toContain("PUT /api/v1/projects/{key}/default-repository");
 });
@@ -376,8 +392,8 @@ function gatedStepsWritesNeedingSettings(v1: OpenApiPaths, v2: OpenApiPaths): st
 }
 
 test("every write of a declared setting needs the settings scope, in v1 and v2, and gated steps do not", () => {
-  const v1 = v1Document.paths;
-  const v2 = v2Document.paths;
+  const v1 = readPaths("v1");
+  const v2 = readPaths("v2");
   expect(settingsWritesWithoutScope(v1, v2)).toEqual([]);
   expect(gatedStepsWritesNeedingSettings(v1, v2)).toEqual([]);
 
@@ -426,11 +442,8 @@ test("every write of a declared setting needs the settings scope, in v1 and v2, 
 });
 
 test("the new-issue write route declares INVALID_BODY in v1 and v2", () => {
-  for (const [version, document] of [
-    ["v1", v1Document],
-    ["v2", v2Document],
-  ] as const) {
-    const doc = document as unknown as {
+  for (const version of ["v1", "v2"] as const) {
+    const doc = documents[version] as unknown as {
       paths: Record<
         string,
         {

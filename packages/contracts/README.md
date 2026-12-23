@@ -14,7 +14,7 @@ Run each from this directory.
 - `bun run typecheck` and `bun run lint`.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
-  `bun run check:go` names a stale one and writes nothing.
+  `bun run check:go` names a stale one without changing any generated files in the checkout.
 
 - `bun run gen:api` runs Dispatch's Go emitter from this checkout and renders the TypeScript types.
   `bun install` only installs dependencies; it does not generate OpenAPI files.
@@ -50,6 +50,8 @@ Change the source and regenerate; never edit these by hand.
   Bazel builds the documents with the public Dispatch command, then renders the TypeScript
   using those declared files. `//packages/contracts:api_documents` supplies just the JSON;
   `//packages/contracts:api_generated` supplies the JSON and TypeScript at their workspace paths.
+  `//packages/contracts:typecheck` uses the overlay and runs only `tsc`.
+  `bun run typecheck` prepares the outputs first when run directly in this package.
 
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` contain the TypeScript
   types for their corresponding documents. The documents and both TypeScript modules are
