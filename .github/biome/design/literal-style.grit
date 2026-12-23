@@ -26,12 +26,32 @@ predicate report_class($text) {
   }
 }
 
+// Match a literal value or shorthand, not a function or a mix containing named tokens.
+pattern literal_spacing() {
+  r"(?i)^[\"']?\s*(?:auto|[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:px|r?em|ch|%|d?v[wh])?)(?:\s+(?:auto|[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:px|r?em|ch|%|d?v[wh])?)){0,3}\s*[\"']?$"
+}
+
+pattern allowed_spacing() {
+  r"(?i)^[\"']?\s*(?:auto|[+-]?(?:(?:0+(?:\.0+)?|\.0+)(?:px|r?em|ch|%|d?v[wh])?|(?:1|4|8|12|16|24|32)(?:px)?|(?:0?\.25|0?\.5|0?\.75|1|1\.5|2)rem))(?:\s+(?:auto|[+-]?(?:(?:0+(?:\.0+)?|\.0+)(?:px|r?em|ch|%|d?v[wh])?|(?:1|4|8|12|16|24|32)(?:px)?|(?:0?\.25|0?\.5|0?\.75|1|1\.5|2)rem))){0,3}\s*[\"']?$"
+}
+
+predicate off_scale_weight($value) {
+  $value <: or {
+    JsNumberLiteralExpression(),
+    JsUnaryExpression(argument=JsNumberLiteralExpression()) where { $value <: r"^[+-]\s*\S+$" },
+    JsStringLiteralExpression() where {
+      $value <: r"(?i)^[\"']\s*(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|bold|bolder|lighter)\s*[\"']$"
+    }
+  },
+  not $value <: r"^[\"']?\s*(?:\+\s*)?(?:400|500|600)(?:\.0+)?\s*[\"']?$"
+}
+
 predicate report_literal($name, $value) {
   or {
     and {
       $name <: r"^[\"']?(?:(?:margin|padding|scrollMargin|scrollPadding|scroll-margin|scroll-padding)(?:[A-Z-][a-zA-Z-]*)?|(?:row|column)[Gg]ap|(?:row-|column-)?gap)[\"']?$",
-      $value <: r"^[\"']?-?(?:[1-9][0-9]*(?:\.[0-9]+)?|0?\.[0-9]+)(?:px|r?em|ch|%|v[wh]|dvh|dvw)?[\"']?$",
-      not $value <: r"^[\"']?-?(?:(?:1|4|8|12|16|24|32)(?:px)?|(?:0?\.25|0?\.5|0?\.75|1|1\.5|2)rem)[\"']?$",
+      $value <: literal_spacing(),
+      not $value <: allowed_spacing(),
       register_diagnostic(span=$name, message="design/spacing: Use the shared spacing scale: 4, 8, 12, 16, 24 or 32 px, or a named spacing token.")
     },
     and {
@@ -59,7 +79,7 @@ predicate report_literal($name, $value) {
         },
         and {
           $name <: r"^[\"']?font(?:Weight|-weight)[\"']?$",
-          $value <: r"^[\"']?(?:[123789]00|bold|bolder|lighter)[\"']?$"
+          off_scale_weight($value)
         },
         and {
           $name <: r"^[\"']?text(?:Transform|-transform)[\"']?$",

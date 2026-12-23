@@ -38,22 +38,23 @@ predicate native_markup($tag, $attrs) {
 
 // A render prop delegates only the element passed to a package control, not arbitrary children.
 predicate delegated_render($element, $tag) {
-  $element <: within JsxAttribute(name=r"^render$", initializer=JsxAttributeInitializerClause(value=JsxExpressionAttributeValue(expression=JsxTagExpression(tag=$element)))),
+  $element <: within JsxAttribute(name=r"^render$", initializer=JsxAttributeInitializerClause(value=JsxExpressionAttributeValue(expression=JsxTagExpression(tag=$element)))) as $render until not or {
+    JsxTagExpression(),
+    JsxExpressionAttributeValue(),
+    JsxAttributeInitializerClause()
+  },
+  $render <: within or {
+    JsxSelfClosingElement(name=$control),
+    JsxOpeningElement(name=$control)
+  } until not JsxAttributeList(),
   or {
     and {
       $tag <: r"^textarea$",
-      $element <: within or {
-        JsxSelfClosingElement(name=r"^ComposerPrimitive\s*\.\s*Input$"),
-        JsxOpeningElement(name=r"^ComposerPrimitive\s*\.\s*Input$")
-      },
+      $control <: r"^ComposerPrimitive\s*\.\s*Input$",
       $program <: contains r"(?s)^import\s*\{[^}]*\bComposerPrimitive\s*[,}][^;]*from\s*[\"']@assistant-ui/react[\"']\s*;?$"
     },
     and {
       $tag <: r"^button$",
-      $element <: within or {
-        JsxSelfClosingElement(name=$control),
-        JsxOpeningElement(name=$control)
-      },
       $control <: r"^(?:(?:AlertDialog|Dialog|Menu|Popover|Select)Trigger|DialogClose|PopoverClose)$",
       $program <: contains JsImportNamedClause(named_specifiers=contains JsShorthandNamedImportSpecifier(local_name=$control), source=r"^[\"']@legion/design/ui[\"']$")
     }
@@ -78,14 +79,17 @@ pattern input_type_write($element) {
 
 // Only an immediate type write to the created input proves that it is a native file or hidden input.
 predicate editor_input_type($call) {
-  $call <: within or {
-    JsVariableStatement(declaration=JsVariableDeclaration(declarators=some {
-      JsVariableDeclarator(id=$element)
-    })) as $statement where { $statement <: before input_type_write($element) },
-    JsExpressionStatement(expression=JsAssignmentExpression(left=$element, right=$call)) as $statement where {
-      $statement <: before input_type_write($element)
-    }
-  }
+  or {
+    and {
+      $call <: within JsVariableDeclarator(id=$element, initializer=JsInitializerClause(expression=$call)) as $declarator,
+      $declarator <: within JsVariableStatement() as $statement until not or {
+        JsVariableDeclaratorList(),
+        JsVariableDeclaration()
+      }
+    },
+    $call <: within JsExpressionStatement(expression=JsAssignmentExpression(left=$element, right=$call)) as $statement
+  },
+  $statement <: before input_type_write($element)
 }
 
 or {
