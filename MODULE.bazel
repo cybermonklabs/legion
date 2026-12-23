@@ -1142,6 +1142,12 @@ registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_i
 
 registry_inputs(name = "registry_inputs")
 
+# The sealed nested Bazel of this module graph and the tree of the head's files that the move
+# registry test's bazel_format fixture runs it in (tools/moves/registry/inputs.bzl).
+registry_head_bazel = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_head_bazel")
+
+registry_head_bazel(name = "registry_head_bazel")
+
 # The sealed native clock test's inputs (tools/moves/cmd/legion-carry/native_clock.bzl): its
 # fixture commit, its nested Bazel's repository cache and its Go sums; and the Bazel the fixture's
 # .bazelversion names, for each machine CI tests on, held to the release's own SHA-256.
