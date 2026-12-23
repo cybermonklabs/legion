@@ -1,16 +1,3 @@
-// This file is the skill-scenario rig's, not Dispatch's: one of the three forms of the docs glue
-// through which dispatch-blocks.go answers the steps of a write that read the text alone, the form
-// for a commit whose docs package declares SeedRendering and ReplacementRendering as methods of
-// its Service that take a context, whose spelling searches run within a place the service holds
-// (spellPlaces), beside refuseCICheckText and introducedCIChecks over a tree's check blocks.
-// dispatch-blocks-glue.ts docsGlueForm selects this form from those declarations, and
-// dispatch-blocks.ts buildDispatchBlocks adds it to the docs package (`go build -overlay`), beside
-// dispatch-blocks-docs.go, which calls its skillScenariosCheckText and
-// skillScenariosReplaceRefusal; dispatch-blocks-docs-with-renderings.go and
-// dispatch-blocks-docs-without-renderings.go are the other forms. It holds the calls of
-// Dispatch's own functions alone, on a service that holds nothing but the places those searches
-// take, and the form's name, which the program reports.
-
 package docs
 
 import (

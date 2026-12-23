@@ -1,11 +1,5 @@
 package main
 
-// The open-documents drive (loadgen open-docs, README "Open documents"): it keeps a whole-number
-// multiple of a reading's documents open on one Dispatch at the same time, each document of its
-// row's size with its row's sockets, for a warm-up and a measured time, every socket typing at the
-// drive's own rate, and writes its report open-docs.json. The reading file is open-docs-day's
-// (opendocs_mix.go); each socket is a browser editor of editors.go (dialEditor).
-
 import (
 	"cmp"
 	"context"
@@ -37,68 +31,39 @@ import (
 )
 
 const (
-	// openDocsReportName is the drive's report in its -out directory.
-	openDocsReportName = "open-docs.json"
-	// openDocsSeedWorkers bounds the issue creates and the size reads in flight, as loadgen seed's
-	// default -workers does its writes.
-	openDocsSeedWorkers = 8
-	// openDocsCloseWait is how long a socket's clean close waits for the room's answering close
-	// frame before it closes the connection all the same.
-	openDocsCloseWait = 5 * time.Second
-	// openDocsHoldPoll is how often the drive looks whether every socket is synced.
-	openDocsHoldPoll = 20 * time.Millisecond
-	// openDocsHoldPastWindow is how long the drive holds past its measured window, so the window's
-	// last reading, at started + warm-up + duration, falls while every socket is still open. The
-	// documents are counted from Dispatch's access lines, whose close Dispatch's clock stamps; that
-	// clock runs some milliseconds apart from the drive's, and a second is far past that.
+	openDocsReportName     = "open-docs.json"
+	openDocsSeedWorkers    = 8
+	openDocsCloseWait      = 5 * time.Second
+	openDocsHoldPoll       = 20 * time.Millisecond
 	openDocsHoldPastWindow = time.Second
-	// openDocsTimeLayout is the report's form of a time: RFC 3339 in UTC, with microseconds.
-	openDocsTimeLayout = "2006-01-02T15:04:05.000000Z07:00"
+	openDocsTimeLayout     = "2006-01-02T15:04:05.000000Z07:00"
 )
 
-// openDocsNewestVersion is a time after every version's creation, so the size of a document read
-// at it (openDocsFetchArtifactSizeAt) is its newest version's.
 var openDocsNewestVersion = time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
 
-// openDocsReport is the drive's report, open-docs.json: what it was asked to hold, the documents
-// it held and every socket it opened. open-docs-series reads it for the run's window, its target
-// and its sockets, each of which must have an access line. Times are RFC 3339 in UTC; a time the
-// drive never reached is null.
 type openDocsReport struct {
-	URL       string `json:"url"`
-	Multiple  int    `json:"multiple"`
-	MixFile   string `json:"mix_file"`
-	MixSHA256 string `json:"mix_sha256"`
-	// RatePerMinute is each socket's typing rate, which the drive chose: production's rate of
-	// edits is not in its access log (RateChosenByDrive).
-	RatePerMinute     float64 `json:"rate_per_minute"`
-	RateChosenByDrive bool    `json:"rate_chosen_by_drive"`
-	WarmupS           float64 `json:"warmup_s"`
-	DurationS         float64 `json:"duration_s"`
-	// PersonPrefix starts every socket's caller, <prefix>-<document>-<socket>: an access line whose
-	// caller is the prefix or starts with <prefix>- is the drive's (openDocsDriveCaller).
-	PersonPrefix string `json:"person_prefix"`
-	// SeedingStarted and SeededAt bound the seeding, or the pick of -docs' documents; Started is
-	// the first dial, HoldingAt the first time every socket was synced, Ended the time every
-	// socket had closed.
-	SeedingStarted *string                  `json:"seeding_started"`
-	SeededAt       *string                  `json:"seeded_at"`
-	Started        *string                  `json:"started"`
-	HoldingAt      *string                  `json:"holding_at"`
-	Ended          *string                  `json:"ended"`
-	Documents      []openDocsReportDocument `json:"documents"`
-	Sockets        []openDocsReportSocket   `json:"sockets"`
-	Connects       int                      `json:"connects"`
-	// ConnectFailures are the dials that failed, by reason ("http 503" for an upgrade the server
-	// refused, "dial" for any other); Closes are the connections the server ended, by close code
-	// ("1006" for one with no close frame). The drive's own closes at the end are not among them.
-	ConnectFailures map[string]int        `json:"connect_failures"`
-	Closes          map[string]int        `json:"closes"`
-	Updates         openDocsReportUpdates `json:"updates"`
+	URL               string                   `json:"url"`
+	Multiple          int                      `json:"multiple"`
+	MixFile           string                   `json:"mix_file"`
+	MixSHA256         string                   `json:"mix_sha256"`
+	RatePerMinute     float64                  `json:"rate_per_minute"`
+	RateChosenByDrive bool                     `json:"rate_chosen_by_drive"`
+	WarmupS           float64                  `json:"warmup_s"`
+	DurationS         float64                  `json:"duration_s"`
+	PersonPrefix      string                   `json:"person_prefix"`
+	SeedingStarted    *string                  `json:"seeding_started"`
+	SeededAt          *string                  `json:"seeded_at"`
+	Started           *string                  `json:"started"`
+	HoldingAt         *string                  `json:"holding_at"`
+	Ended             *string                  `json:"ended"`
+	Documents         []openDocsReportDocument `json:"documents"`
+	Sockets           []openDocsReportSocket   `json:"sockets"`
+	Connects          int                      `json:"connects"`
+	ConnectFailures   map[string]int           `json:"connect_failures"`
+	Closes            map[string]int           `json:"closes"`
+	Updates           openDocsReportUpdates    `json:"updates"`
 }
 
-// openDocsReportDocument is one document the drive held: copy c of row r is document
-// c·rows + r. StoredBytes is null when its size was never read.
 type openDocsReportDocument struct {
 	ID          string `json:"id"`
 	Row         int    `json:"row"`
@@ -107,8 +72,6 @@ type openDocsReportDocument struct {
 	Sockets     int    `json:"sockets"`
 }
 
-// openDocsReportSocket is one connection a socket made: Doc is the document's artifact id, the
-// room of its access line, and Process the Dispatch process its upgrade answer named.
 type openDocsReportSocket struct {
 	Doc     string `json:"doc"`
 	Caller  string `json:"caller"`
@@ -117,10 +80,6 @@ type openDocsReportSocket struct {
 	Closed  string `json:"closed"`
 }
 
-// openDocsReportUpdates counts the typing: Acknowledged and Refused are the sent updates the room
-// answered with SyncStatus 1 and 0, NotSent the scheduled updates that were not sent, by reason:
-// disconnected or write failed. The drive's rule types into every copy (editParagraph), so none is
-// no paragraph.
 type openDocsReportUpdates struct {
 	Sent         int            `json:"sent"`
 	Acknowledged int            `json:"acknowledged"`
@@ -128,13 +87,10 @@ type openDocsReportUpdates struct {
 	NotSent      map[string]int `json:"not_sent"`
 }
 
-// openDocsDriveDeps are where the drive prints: the holding line on stdout, its log on stderr.
 type openDocsDriveDeps struct {
 	stdout, stderr io.Writer
 }
 
-// openDocsDrive is one run of the drive: its flags, its documents (copy c of mix row r is
-// document c·len(rows) + r) and the report it fills.
 type openDocsDrive struct {
 	api              *api
 	project, prefix  string
@@ -147,13 +103,10 @@ type openDocsDrive struct {
 	docs             []*openDocsDocument
 	stdout, stderr   io.Writer
 
-	// report's Sockets are appended under recordsMu while the sockets run.
 	recordsMu sync.Mutex
 	report    openDocsReport
 }
 
-// openDocsDocument is one document of the drive: its row, and once seeded or picked its id and
-// stored size.
 type openDocsDocument struct {
 	row     int
 	target  int64
@@ -162,8 +115,6 @@ type openDocsDocument struct {
 	stored  *int64
 }
 
-// openDocsDriveSocket is socket k of document d: who it logs in as, where, and its connection
-// while it has one.
 type openDocsDriveSocket struct {
 	doc     int
 	login   string
@@ -172,8 +123,6 @@ type openDocsDriveSocket struct {
 	current atomic.Pointer[editorConn]
 }
 
-// openDocsDriveRun is `loadgen open-docs`. A SIGINT or SIGTERM ends the hold early, as cleanly as
-// its end does, and the report is written all the same.
 func openDocsDriveRun(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -279,7 +228,6 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	return dr.write()
 }
 
-// openDocsReadIDs reads -docs' file: one artifact id a line, blank lines skipped, each id once.
 func openDocsReadIDs(path string) ([]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -300,29 +248,21 @@ func openDocsReadIDs(path string) ([]string, error) {
 	return ids, nil
 }
 
-// openDocsStamp is t in the report's form.
 func openDocsStamp(t time.Time) *string {
 	s := t.UTC().Format(openDocsTimeLayout)
 	return &s
 }
 
-// openDocsWithinTolerance says whether a stored size is within max(64 bytes, 2% of the target)
-// of a row's target.
 func openDocsWithinTolerance(stored, target int64) bool {
 	lo, hi := openDocsTolerance(target)
 	return lo <= stored && stored <= hi
 }
 
-// openDocsTolerance is the interval of stored sizes within max(64 bytes, 2% of the target) of
-// target, both ends included.
 func openDocsTolerance(target int64) (lo, hi int64) {
 	tol := max(64, target/50)
 	return target - tol, target + tol
 }
 
-// seed creates each document as an issue of the drive's project, with bounded concurrency, then
-// reads each one's stored size, and refuses, naming each row whose document is outside its
-// tolerance, before any socket opens.
 func (dr *openDocsDrive) seed(ctx context.Context) error {
 	start := time.Now()
 	fmt.Fprintf(dr.stderr, "open-docs: seeding %d documents (%d of each of %d rows) in project %s\n",
@@ -364,8 +304,6 @@ func (dr *openDocsDrive) seed(ctx context.Context) error {
 	return nil
 }
 
-// createIssue creates document d as loadgen seed creates an issue (seedIssueWith), as an agent:
-// its spec is a heading and paragraphs of the row's size, and the 0-byte row's issue has no spec.
 func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDocument) error {
 	title := fmt.Sprintf("Open document %d of %s: row %d, %d bytes", d, dr.prefix, doc.row, doc.target)
 	body := map[string]any{"project": dr.project, "title": title, "force": true, "actor": sessionActor("ses-" + dr.prefix)}
@@ -386,14 +324,10 @@ func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDo
 	return nil
 }
 
-// storedSize is the size of id's newest version (versions.SizeOf).
 func (dr *openDocsDrive) storedSize(ctx context.Context, id string) (int64, error) {
 	return openDocsFetchArtifactSizeAt(ctx, dr.api.client, dr.api.base, dr.api.token, id, openDocsNewestVersion)
 }
 
-// openDocsSpecText is a spec of exactly target bytes (4 at least) whose every byte is typeable
-// text: a "# " heading of title, then paragraphs of seed.go's vocabulary, the last one cut to fit,
-// and no table. A target too small for a paragraph is the heading alone, cut to fit.
 func openDocsSpecText(r *rand.Rand, title string, target int) string {
 	heading := "# " + title + "\n"
 	if target < len(heading)+3 {
@@ -402,7 +336,6 @@ func openDocsSpecText(r *rand.Rand, title string, target int) string {
 	var b strings.Builder
 	b.Grow(target)
 	b.WriteString(heading)
-	// Each paragraph is "\n" + text + "\n"; the last takes what is left.
 	for left := target - b.Len(); left > 0; left = target - b.Len() {
 		text := sentence(r, 8+r.IntN(40)) + "."
 		if left-len(text)-2 < 3 {
@@ -413,8 +346,6 @@ func openDocsSpecText(r *rand.Rand, title string, target int) string {
 	return b.String()
 }
 
-// openDocsFit is text cut or lengthened with words to exactly n bytes, ending on a letter, since a
-// renderer trims a paragraph's trailing space.
 func openDocsFit(r *rand.Rand, text string, n int) string {
 	for len(text) < n {
 		text += " " + words[r.IntN(len(words))]
@@ -426,14 +357,6 @@ func openDocsFit(r *rand.Rand, text string, n int) string {
 	return text
 }
 
-// pick gives each document a document of -docs' file whose stored size is within its row's
-// tolerance, each used once, and refuses, naming each row that is short of documents, before any
-// socket opens; it refuses only when no such matching exists. It reads each listed document's size
-// once, at most openDocsSeedWorkers at a time. Each document's tolerance is an interval of sizes
-// (openDocsTolerance), and the rows' intervals overlap, so it matches as for intervals and points:
-// the documents in order of their interval's upper end, lowest first (then its lower end, then
-// their order), each taking the smallest size not taken yet at or above its lower end (then the
-// earliest in the file), which finds a document for every one whenever the file holds enough.
 func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 	start := time.Now()
 	fmt.Fprintf(dr.stderr, "open-docs: picking %d documents (%d of each of %d rows) of the %d in %s by size\n",
@@ -498,9 +421,6 @@ func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 	return nil
 }
 
-// openDocsTypingSchedule walks socket i's typing schedule from from to to: open-loop Poisson at
-// perMinute, on stream i of rngSeed (openLoopPlan), each update with the word it types, drawn from
-// the same stream as startEditors draws it. fn returns false to end the walk.
 func openDocsTypingSchedule(rngSeed uint64, i int, perMinute float64, from, to time.Time, fn func(at time.Time, word string) bool) {
 	plan := []rateSegment{{from: from, rate: perMinute / 60}}
 	openLoopPlan(rngSeed, uint64(i), plan, from, to, func(r *rand.Rand, next time.Time, _ bool) bool {
@@ -508,15 +428,11 @@ func openDocsTypingSchedule(rngSeed uint64, i int, perMinute float64, from, to t
 	})
 }
 
-// hold opens every socket, holds them from the first dial for the warm-up, the duration and
-// openDocsHoldPastWindow, or until ctx ends, then closes each from the drive's side and waits for
-// every one to end.
 func (dr *openDocsDrive) hold(ctx context.Context) {
 	schema := strconv.Itoa(pmdoc.SchemaVersion())
 	base := "ws" + strings.TrimPrefix(dr.api.base, "http")
 	var sockets []*openDocsDriveSocket
 	for d, doc := range dr.docs {
-		// The drive's documents are not seeded specs: its editors type by the drive's rule.
 		ed := &editorDoc{key: doc.id, artifactID: doc.id, editors: doc.sockets, anyParagraph: true}
 		url := base + "/ws/doc/" + doc.id + "?" + schemapage.Query()
 		for k := range doc.sockets {
@@ -552,10 +468,6 @@ func (dr *openDocsDrive) hold(ctx context.Context) {
 	stats.mu.Unlock()
 }
 
-// keepOpen keeps socket s open until ctx ends, as startEditors keeps an editor open: a dial (at
-// most cap(inFlight) of them in flight), and editorReconnectDelay after a failed dial or a close
-// the server made, another. Each connection is one record of the report. When ctx ends it closes
-// the connection cleanly (openDocsCloseCleanly).
 func (dr *openDocsDrive) keepOpen(ctx context.Context, s *openDocsDriveSocket, schema string, inFlight chan struct{}, stats *editorStats) {
 	for ctx.Err() == nil {
 		select {
@@ -586,7 +498,6 @@ func (dr *openDocsDrive) keepOpen(ctx context.Context, s *openDocsDriveSocket, s
 	}
 }
 
-// opened records a connection of s that opened now and returns its record's index.
 func (dr *openDocsDrive) opened(s *openDocsDriveSocket, process string) int {
 	dr.recordsMu.Lock()
 	defer dr.recordsMu.Unlock()
@@ -596,16 +507,12 @@ func (dr *openDocsDrive) opened(s *openDocsDriveSocket, process string) int {
 	return len(dr.report.Sockets) - 1
 }
 
-// closed records that the connection of record i closed now.
 func (dr *openDocsDrive) closed(i int) {
 	dr.recordsMu.Lock()
 	defer dr.recordsMu.Unlock()
 	dr.report.Sockets[i].Closed = *openDocsStamp(time.Now())
 }
 
-// openDocsCloseCleanly ends c from the drive's side as a browser ends a socket on a clean exit: a
-// close frame (normal closure) first, the room's answering close awaited for openDocsCloseWait at
-// most, then the connection's close, once its reader has ended. Its close is not counted.
 func openDocsCloseCleanly(c *editorConn) {
 	c.closing.Store(true)
 	deadline := time.Now().Add(openDocsCloseWait)
@@ -620,11 +527,6 @@ func openDocsCloseCleanly(c *editorConn) {
 	c.close()
 }
 
-// typeOn types on socket i from started to end on its schedule (openDocsTypingSchedule), one word
-// an update into its copy (editorConn.send) by the drive's rule: after the first character of any
-// paragraph that holds one text run, the first included, and in a new paragraph at the
-// document's end when it holds none, so every copy takes the update. An update due while the
-// socket is not connected and synced is not sent, and counts by its reason.
 func (dr *openDocsDrive) typeOn(ctx context.Context, i int, s *openDocsDriveSocket, started, end time.Time, stats *editorStats) {
 	positions := rand.New(rand.NewPCG(dr.rngSeed, 1<<32+uint64(i)))
 	openDocsTypingSchedule(dr.rngSeed, i, dr.perMinute, started, end, func(at time.Time, word string) bool {
@@ -641,9 +543,6 @@ func (dr *openDocsDrive) typeOn(ctx context.Context, i int, s *openDocsDriveSock
 	})
 }
 
-// watchHolding prints the holding line once every socket is synced, and records when; if that has
-// not happened by the warm-up's end, it prints there what the drive holds, so a caller that waits
-// for the line never waits past the warm-up.
 func (dr *openDocsDrive) watchHolding(ctx context.Context, sockets []*openDocsDriveSocket, warmupEnd time.Time) {
 	tick := time.NewTicker(openDocsHoldPoll)
 	defer tick.Stop()
@@ -679,8 +578,6 @@ func (dr *openDocsDrive) watchHolding(ctx context.Context, sockets []*openDocsDr
 	}
 }
 
-// write writes the report into -out with what the drive has: the documents it seeded or picked,
-// and the sockets it opened. It logs the end's counts.
 func (dr *openDocsDrive) write() error {
 	for _, doc := range dr.docs {
 		if doc.id != "" {

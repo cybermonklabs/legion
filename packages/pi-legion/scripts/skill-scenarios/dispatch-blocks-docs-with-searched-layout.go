@@ -1,17 +1,3 @@
-// This file is the skill-scenario rig's, not Dispatch's: one of the three forms of the layout glue
-// through which dispatch-blocks.go renders the text an upload stores and refuses an edit's
-// precondition as Dispatch does, and says whether Dispatch holds a check block's own attributes to
-// a rule, the form for a commit whose docs package declares renderTreeWithLayout as a method of
-// writeSearches, (w writeSearches) renderTreeWithLayout(tree *pmdoc.Node) (string,
-// []pmdoc.BlockOffset, *pmdoc.Layout, error), whose spelling searches run within a place the
-// document service holds, beside adviseRemovedPreconditionBlock(tree *batchTree, ops
-// []model.EditOp, err error) error and refuseCICheckBlocks, the write's check of its check blocks.
-// dispatch-blocks-glue.ts layoutGlue selects this form from those declarations, and
-// dispatch-blocks.ts buildDispatchBlocks adds it to the docs package (`go build -overlay`);
-// dispatch-blocks-docs-with-layout.go and dispatch-blocks-docs-without-layout.go are the other
-// forms. It holds the calls of Dispatch's own functions alone, on a service that holds nothing
-// but the places those searches take.
-
 package docs
 
 import (

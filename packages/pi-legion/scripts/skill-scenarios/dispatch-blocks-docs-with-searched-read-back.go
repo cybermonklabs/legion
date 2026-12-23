@@ -1,9 +1,3 @@
-// This file is the skill-scenario rig's, not Dispatch's: the read-back glue for a docs package
-// whose editBatch.readBack takes the written node and its rendering and whose finishBatch renders
-// the valid document through the write's searches (writeSearches.documentRendering), which run
-// within a place the document service holds. The selector in dispatch-blocks-glue.ts chooses this
-// declaration-specific form; dispatch-blocks-docs-with-rendered-read-back.go is the form for one
-// that renders it with documentRenderingValidWithLayout.
 package docs
 
 import (

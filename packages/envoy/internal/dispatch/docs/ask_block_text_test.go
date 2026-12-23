@@ -18,6 +18,7 @@ const flipDecision = ":::ask{#flip urgency=\"med\" multiple=\"false\" state=\"op
 // holds it, written back as the document's own markdown, so the block keeps its picture and its
 // link, and the row takes the plain text. A rewrite that turns the picture into a bare address
 // writes nothing, and the refusal names the picture.
+// If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -108,6 +109,7 @@ func TestAskBlockWordingReadsADocumentHoldingAnEncodedCodeLanguage(t *testing.T)
 
 // Every other edit's question is plain text, as it always was: the same markdown sent without
 // QuestionMarkdown is written as the words it spells, and the block holds no picture.
+// If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

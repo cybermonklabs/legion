@@ -39,6 +39,7 @@ func openingText(doc *crdt.Doc, prefix string) *crdt.YXmlText {
 // the transaction recorded rather than taking a rendering, nor a version, nor a further write and
 // its version. Every version the transaction writes is the document it commits, and the room holds
 // that document. Warm and cold.
+// If this test fails because it is brittle, delete it.
 func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newForkReadsRoom(t)

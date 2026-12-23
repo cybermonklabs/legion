@@ -1,17 +1,3 @@
-// This file is the skill-scenario rig's, not Dispatch's: one of the two forms of the searches glue
-// through which dispatch-blocks-docs.go renders a tree, parses an upload's text over the live
-// document, stamps an edit's ask blocks and applies an edit's batch, the form for a commit whose
-// docs package declares renderTree and parseWrittenReplacing as methods of writeSearches and
-// stampAskBlockIDs and applyBatch with the write's searches first, whose spelling searches run
-// within a place the document service holds. dispatch-blocks-glue.ts searchesGlue selects this form
-// from the declaration of renderTree, and dispatch-blocks.ts buildDispatchBlocks adds it to the docs
-// package (`go build -overlay`); dispatch-blocks-docs-without-searches.go is the other form. It holds
-// the calls of Dispatch's own functions alone, through the searches of a write that runs under no
-// spelling run, on a service that holds nothing but the places NewService gives one. Such a commit's
-// writes also spell a tree that holds a verbatim writer's shape before they store it (pmdoc.Spell),
-// a step the rig's renders leave out, as its seeds' do not (the docs glue's
-// dispatch-blocks-docs-with-service-renderings.go).
-
 package docs
 
 import (

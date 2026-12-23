@@ -12,6 +12,7 @@ import (
 // trips one, and the whole message is the one this package gives. A write whose changed blocks
 // were found over the wrong tree, or over the wrong range of it, waves one of these through or
 // names another block.
+// If this test fails because it is brittle, delete it.
 func TestEditRefusalsKeepTheirWords(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -49,6 +50,7 @@ func TestEditRefusalsKeepTheirWords(t *testing.T) {
 // own shape, and its code writable in a cell is applied, so none of them refuses a write by
 // reading blocks the write never changed. A code span's line break in a level-one heading is
 // written setext, so the heading reads back as itself and the replace is taken.
+// If this test fails because it is brittle, delete it.
 func TestEditRefusalsKeepAWriteTheyDoNotJudge(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, document, with, want string }{

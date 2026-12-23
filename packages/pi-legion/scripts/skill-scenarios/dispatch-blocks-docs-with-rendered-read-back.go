@@ -8,8 +8,6 @@ package docs
 
 import "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
-// skillScenariosReadBack follows finishBatch: render the valid document once,
-// then let readBack cut its excerpts from that exact rendering and its offsets.
 func skillScenariosReadBack(batch editBatch, outcome EditOutcome, written pmdoc.ValidDocument) (EditOutcome, error) {
 	markdown, offsets, _, err := documentRenderingValidWithLayout(written)
 	if err != nil {

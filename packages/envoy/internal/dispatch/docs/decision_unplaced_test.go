@@ -387,6 +387,7 @@ func TestTheConversionMovesTheAskBlockASectionStillHoldsAndConvertsTheRest(t *te
 // the block moves into the spec, the section holds no words beside it, so it is dropped
 // (planRestating) and the restored block holds no reading. The document retires and the step
 // owes nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheConversionWritesNoReadingUnderAnAskBlockThatWasItsSectionsWholeBody(t *testing.T) {
 	t.Parallel()
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
@@ -412,6 +413,7 @@ func TestTheConversionWritesNoReadingUnderAnAskBlockThatWasItsSectionsWholeBody(
 // dropped. The pass takes every block of the document out, and still writes it and its version:
 // that version holds no section of it, each heading moves, the document retires and the step owes
 // nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheConversionRetiresADecisionsDocumentThatHoldsNothingButItsSections(t *testing.T) {
 	t.Parallel()
 	const (
@@ -578,6 +580,7 @@ func TestTheConversionLeavesASectionHoldingAnUnindexedAskBlockForTheNextPass(t *
 // the document retires; the rest of the section's words stand in the decision. Where the index
 // holds no version of the section yet, the section is left for the next pass, since no version
 // would hold the part the decision leaves out.
+// If this test fails because it is brittle, delete it.
 func TestTheConversionLeavesOutOfADecisionAPartItCannotHoldAndCitesTheSection(t *testing.T) {
 	t.Parallel()
 	section := decisionSection{
@@ -671,6 +674,7 @@ func (issue *restoreIssue) requireReadingWithLinks(decisions, heading, ask, docu
 // shaped tie on q-store's ask. The conversion then writes the paragraph as a reading into
 // q-store's block, which it shapes by r1, moves the heading to that block, and retires the
 // document.
+// If this test fails because it is brittle, delete it.
 func TestARestoreAloneLeavesASectionAboutAnAskTheSpecHoldsWithItsLinksForTheConversion(t *testing.T) {
 	t.Parallel()
 	const title = "The corpus lives in the database"
