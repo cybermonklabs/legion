@@ -152,24 +152,6 @@ func claimReached(t *testing.T, role claim.Role, named claim.Token) claim.Token 
 	return reached
 }
 
-// A merge-forward message names the claim of the agent that works its role's step
-// (record.MergeForwardMessage.Claim), read when the workflow writes the row, so the outbox
-// publishes on that claim's topic whatever a later entry of the step names when the row runs. A
-// message to a role's own claim names none, and its reader takes the role's own token
-// (record.ClaimOrOwn).
-//
-// Where the open run of the tester's step is the claim of another agent, that claim gets the hold,
-// and the implementer, whose step ran under its own claim, the ask on that claim. In the plan
-// `implementer reviewer:b tester:b`, key b's agent, which record.NameAgents names from its first
-// step, the reviewer's, works the tester's step under its own claim, not the tester's. The control
-// is the same conflict with the tester's run under its own claim, whose hold names no claim and
-// reaches the tester's own. No conflict asks a merge in the tester's round
-// (classify.ConflictDefersForRound), so the ask in testing is the one a daemon before this one made
-// (legacyRoundAsk).
-//
-// The ask names its claim by the same rule: where the open run of the implementer's step is under
-// the claim `…-tester`, it is asked to merge the base forward in a row that names its claim, and
-// the control, the implementer's own claim, in a row that carries no `claim` key.
 func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
 	t.Parallel()
 	implementer := seededClaim(t, claim.RoleImplementer)
@@ -261,18 +243,6 @@ func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
 	}
 }
 
-// After the reviewer's approval a forward merge asks no new review, and one agent that works two
-// steps is told a merge that landed once, on its one claim. In the plan
-// `implementer reviewer:a tester:a` key a's agent, `…-reviewer`, ran the reviewer's step and runs
-// the tester's (the claim of the run of each), and a merge forward a daemon before this one asked
-// in testing (legacyRoundAsk) lands while the issue is in testing, after the reviewer's step: the
-// one claim of key a gets one landed message for the head the merge left, which tells the tester
-// to go on with its step at that head, and nothing asks that claim, as the reviewer, to review it.
-// What the test asserts is what the landing queues: that one landed message and no other, so no
-// review (record.MergeForwardReview), the message a merger's task would wait for an approval of.
-// The control is the plan `implementer reviewer tester`, whose runs are their roles' own claims:
-// its tester's claim gets the landed, in a row that names no claim and reaches the tester's own
-// (record.ClaimOrOwn), and its reviewer's claim gets nothing.
 func TestTheAgentOfAKeyGetsOneLandedMessageForAMergeThatLandsWhileItTests(t *testing.T) {
 	t.Parallel()
 	keyA := seededClaim(t, claim.RoleReviewer)
@@ -316,22 +286,6 @@ func TestTheAgentOfAKeyGetsOneLandedMessageForAMergeThatLandsWhileItTests(t *tes
 	}
 }
 
-// One agent asked to merge the base forward is never held for that merge, and each launch of it is
-// asked again while the merge is owed. In the plan `implementer:a
-// tester:a` key a's agent, `…-implementer`, ran the implementer's step and runs the tester's (the
-// claim of the run of each), so the ask of the implementer made in testing, by a daemon before
-// this one (legacyRoundAsk: no conflict asks a merge in the tester's round now,
-// classify.ConflictDefersForRound), reaches its claim, and the tester's hold, which tells the
-// tester to stop writing while the implementer merges, does not: the ask covers it (mergeForward).
-// The ask is delivered to the claim's launch 1, and the ready of its launch 2 names the role of
-// its step now, the tester, and its claim, which is not the tester's own (intake.ClaimReady.Claim,
-// intake.NamedClaim). That launch may run a fresh session, which holds no earlier message, so it
-// is asked the merge again (askAgainAtLaunch) and held by nothing (holdSentWorker): a hold would
-// have it wait for a merge that is its own to make. The control is `implementer tester`, whose
-// tester's run is the tester's own claim, whose launch 2 is held, and asked nothing; its ready
-// names no claim, being the tester's own. Each row is of its role's own claim, the ask of the
-// implementer's and the control's hold of the tester's, so it names no claim and reaches that
-// claim (record.ClaimOrOwn).
 func TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictCheckNotGreen
@@ -376,17 +330,6 @@ func TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld(t *testi
 	}
 }
 
-// A merge-forward message is addressed to the claim of the agent that works its role's step, read
-// when the workflow writes the row, and each claim is told once. Where the run of the tester's
-// step names another claim, `…-reviewer`, the hold is still the tester's, in a row that names that
-// claim (record.MergeForwardMessage.Claim): its role is the recipient's, never the one the claim's
-// token spells. Where one claim works the implementer's and the tester's steps it is told once, by
-// the ask, which covers the hold. The control is the
-// tester's own claim on its run, whose hold goes to it beside the implementer's ask. Each such
-// claim is one an earlier run could leave on a step's run (as keyedReviewClaim is), on the plan
-// of today's line, whose implementer's step ran under its own claim (todaysPlaces). No conflict
-// asks a merge in the tester's round (classify.ConflictDefersForRound), so the ask in testing is
-// the one a daemon before this one made (legacyRoundAsk).
 func TestAMergeForwardTellsTheWorkerOfEachRolesStepOnce(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictCheckNotGreen
@@ -418,16 +361,6 @@ func TestAMergeForwardTellsTheWorkerOfEachRolesStepOnce(t *testing.T) {
 	}
 }
 
-// The ready of a launch asks the merge forward again where its claim is the claim of the asked
-// role's worker (askAgain), and holds that claim for the merge only where it is no such claim
-// (holdStartedWorker), so one agent is never asked to merge and told to stop writing at once. The
-// ask here is the implementer's, told launch 1, and the ready is of the tester's role at launch 2:
-// where one claim works the implementer's and the tester's steps, a launch of it is a launch of
-// the asked role's, and the ready queues the ask again to the implementer at launch 2 and no hold.
-// The control is the tester's own claim, whose ready queues no ask and the tester's hold again.
-// The issue runs the plan of today's line (todaysPlaces), its implementer's step ran under its own
-// claim, and its tester's runs under the tester's own; where one claim works both steps, an
-// earlier run left the implementer's claim on the tester's open run (as keyedReviewClaim is).
 func TestAReadyOfTheClaimThatAlsoWorksTheAskedRolesStepAsksTheMergeAgain(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -478,16 +411,6 @@ func (s *phasesReads) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []
 	return s.Store.ArchitectEntries(ctx, tx, issues)
 }
 
-// A worker's ready reads the issue's phases rows once under the fact lock: the claim it is of, the
-// conflict notice owed to that claim, the ask of the merge, the hold and the claim the hold is
-// addressed to, and the phase's task with the reviewer's round it names each take that one read
-// (claimReady). The tester's own claim is held for the implementer's merge, so its ready reaches
-// the hold's address (tellRole); a reviewer with nothing pending is given its phase's resume task,
-// which names its round; and a reviewer behind the entry its row names, which stores no task of it,
-// is sent the phase's resume task at that entry (sendOwedEntry), which names its round from that row.
-// On a stored plan the resume task writes the reports of the steps before from that read too
-// (standingPart): a reviewer on step 2 of `implementer reviewer`, whose step 1 reported, is told
-// that report, level with its entry and behind it alike.
 func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 	t.Parallel()
 	ready := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
@@ -603,11 +526,6 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 	}
 }
 
-// While a merge forward asked of the implementer has not landed, the worker on the planner's step
-// waits for it: a start holds it (holdStartedWorker), and the implementer's failure is told with
-// the planner held (owedAskClause). Where one claim works the implementer's and the planner's
-// steps, the merge is that claim's own to make, so neither holds it: no hold is queued, and the
-// notice holds nobody. The control is the planner's own claim.
 func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -742,14 +660,6 @@ func askedOnce(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string, 
 	}
 }
 
-// GitHub computes mergeability in a background job and can answer CONFLICTING about a base it has
-// not caught up with, so one read acts on nothing. The first read
-// records itself and queues the second read a minute after it; a MERGEABLE read releases it and
-// logs both reads; a CONFLICTING read sooner than the minute changes nothing, and the one a minute
-// after the first confirms the conflict and acts; the second read's row ending on GitHub's UNKNOWN
-// releases the first read, and the next CONFLICTING read is a first read again; a read against
-// another base branch is a first read of its own; and a read a minute later of another head than
-// the record stands at confirms nothing.
 func TestAConflictIsActedOnOnlyAfterASecondRead(t *testing.T) {
 	t.Parallel()
 	unread := &record.BaseRules{Unread: "HTTP 502"}
@@ -866,14 +776,6 @@ func TestAConflictIsActedOnOnlyAfterASecondRead(t *testing.T) {
 	})
 }
 
-// A confirmed conflict that needs a merge keeps the issue in its phase. Before merging, outside
-// the tester's and the reviewer's rounds, the work is still the implementer's: on a base that
-// requires a current head, the implementer is asked to merge the base forward on its own role
-// topic. The planner of a planning step after the implementer is told to hold while the merge
-// runs, and the architect of an acceptance a step follows, which writes no workspace, is held by
-// nothing. The architect gets one checks-red notice naming the phase the issue stays in. No worker
-// starts, no status is written and no phase ends. The same read again asks nothing a second time.
-// In testing and reviewing the same read asks nothing at all (classify.ConflictDefersForRound).
 func TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -895,13 +797,6 @@ func TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward(t *testing.T) {
 	}
 }
 
-// A conflict confirmed while the issue is held is decided where it stands, the phase its hold came
-// from (record.StandsAt). Held from merging, the merger is asked to merge the base forward, and the
-// architect's checks-red notice names merging and says the issue stays held from it, since it
-// stands in held, not in merging (mergeForward). The issue stays held. The control is the same
-// issue in merging, not held, whose notice says it stays in merging. Held from testing, the
-// conflict asks nothing, as in testing: a hold keeps the tester's round
-// (classify.ConflictDefersForRound).
 func TestAConflictConfirmedWhileHeldTellsTheArchitectTheIssueStaysHeldFromItsPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -947,12 +842,6 @@ func TestAConflictConfirmedWhileHeldTellsTheArchitectTheIssueStaysHeldFromItsPha
 	}
 }
 
-// Past the review a conflict is the merger's (cybermonklabs/legion#4979). In merging the merger is
-// asked, on its own role topic, to merge the base forward and resolve the conflict itself: no ask
-// and no hold reach the implementer or anyone else, the architect's one checks-red notice names the
-// merger, and the issue stays in merging. In accepting and retro nothing is asked of anyone, whatever
-// the base's rules: the conflict is recorded for the move into merging, where the merger makes
-// that merge, and it never goes back to the implementer. The same read again asks nothing more.
 func TestAConflictPastTheReviewIsTheMergersToMergeForward(t *testing.T) {
 	t.Parallel()
 	t.Run("merging", func(t *testing.T) {
@@ -991,16 +880,6 @@ func TestAConflictPastTheReviewIsTheMergersToMergeForward(t *testing.T) {
 	}
 }
 
-// The role first asked to merge a head forward keeps that merge until it lands, since it may
-// already be at work on it in the workspace the roles share, so two roles are never sent to merge
-// one base forward (mergeForward). An ask of the implementer that has not landed when the issue
-// stands in merging - one a daemon before cybermonklabs/legion#4979 made there, which names no role and
-// so reads as the implementer's (record.MergeForward.Asked) - stays the implementer's: a later
-// confirmed read asks nobody, and its rows, the implementer's ask and the merger's hold, are still
-// delivered. An ask of the implementer made before the review that has not landed when the issue
-// moves into merging stays the implementer's too: the move holds the merger (holdStartedWorker) rather
-// than asking it, and once the implementer's merge lands the merger is told the new head, and the
-// reviewer is asked for no new review.
 func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -1065,15 +944,6 @@ func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testin
 	})
 }
 
-// The acceptance of cybermonklabs/legion#4979: an issue whose pull request conflicts with its base
-// after the reviewer approved it reaches the merge through the merger, and the work never goes back
-// to the implementer. Every check the base requires passed on the head, so in reviewing the
-// conflict is recorded and the reviewer's approval ends the round; accepting and retro ask nothing
-// of anyone, and the architect signs off and retro completes at that head as at any other. The
-// move into merging starts the merger and asks it, once, to merge the base forward. Its merge
-// landing tells it so and asks the reviewer for no new review, and
-// GitHub's merge of that head closes the issue. Across the whole run the implementer is sent no
-// merge-forward message, is started for no phase but retro, and counts no move back.
 func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	t.Parallel()
 	every := &record.BaseRules{Required: []string{"ci", "pr-title"}}
@@ -1173,23 +1043,6 @@ func queuedStatuses(t *testing.T, pool *pgxpool.Pool) []string {
 	return statuses
 }
 
-// A confirmed conflict is acted on only where the issue's next step needs a head that merges, and
-// never in the tester's or the reviewer's round, whatever the base's rules
-// (classify.ConflictDefersForRound). The table stands in the planning step that the plan
-// `implementer planner tester` runs after the implementer. Where every check the base requires is
-// green on the head and no rule of the base requires the head to be current, the conflict is
-// recorded and nothing is sent. A required check not green, a strict ruleset, and rules the daemon
-// could not read each ask the implementer at once and hold the planner.
-// GitHub's refusal of rulesets to a plan that has none is no failed read: it reads as no rules, and
-// so records only. A classic protection rule is read as not strict, so its contexts decide; and a
-// required context is green by a success status the record keeps for the head as well as by a
-// check run. In testing and reviewing the conflict is recorded and nothing is sent: the tester's
-// next completion moves the issue as before, and the reviewer's, with no approval, is recorded
-// while its round waits on a decision, and a later read asks nothing while every check the base
-// requires ran on the head. The reviewer's approval of that head ends its round whatever GitHub's
-// merge state, and the issue's move into accepting asks nothing: the conflict waits for merging,
-// where the merger merges the base forward (cybermonklabs/legion#4979,
-// TestAConflictAfterTheReviewLandsThroughTheMerger).
 func TestAConflictIsActedOnOnlyWhenNeeded(t *testing.T) {
 	t.Parallel()
 	greenStatus := settledGreen("lint")
@@ -1299,13 +1152,6 @@ func TestAConflictIsActedOnOnlyWhenNeeded(t *testing.T) {
 	})
 }
 
-// In implementing the work a conflict needs is where the issue already stands, so a confirmed
-// conflict that needs a merge sends the implementer the one ask and nothing else: no hold, no
-// notice to the architect, no worker started, and the implementer's own phase entry as it was, so
-// its assignment and its completion stand. A second confirmed read of
-// the same head asks nothing more. A strict ruleset needs the merge though every check is green;
-// with every required check green and no strict rule nothing is sent. The ask of a required check
-// not green names that check.
 func TestAConflictInImplementingIsToldOnlyWhenNeeded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1393,17 +1239,6 @@ func readingEngine(asked *[]string) *Engine {
 
 var basePushOntoMain = intake.BasePush{Repo: "sjawhar/legion", Branch: "main", After: "base-2"}
 
-// A merge forward keeps the issue in its phase, so the work a role did at the head the merge
-// replaced is work on code the pull request no longer stands on. Once
-// the merge lands, a completion of testing, reviewing or retro at the replaced head is refused
-// HANDOFF_HEAD_MERGED_FORWARD, naming the new head, and records and moves nothing; so is one that
-// names no head, which says nothing about which head its work judged. The completion at the new
-// head moves the issue as it would have: the tester's pass to reviewing, the reviewer's as its
-// round decides, retro to merging. The merger's completion moves nothing in merging, as ever, and
-// in accepting nothing moves at all. Retro and accepting ask nothing now, so their rows land an
-// ask a daemon before cybermonklabs/legion#4979 made there (askedBeforeTheMerger).
-// Testing and reviewing ask nothing either, so their rows land the round's ask a daemon before this
-// one made (legacyRoundAsk).
 func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T) {
 	t.Parallel()
 	rules := requiresCurrent
@@ -1516,10 +1351,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 	})
 }
 
-// A merge outside merging leaves the task working in its phase, and the record keeps the merge
-// forward that landed before it: a tester's completion at the head that merge forward replaced is
-// still refused HANDOFF_HEAD_MERGED_FORWARD once the pull request merged at the landed head. The
-// record of the merge (markMerged) keeps the merge forward for this fence.
 func TestAMergeOutsideMergingKeepsTheLandedMergeForwardFence(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
@@ -1543,14 +1374,6 @@ func TestAMergeOutsideMergingKeepsTheLandedMergeForwardFence(t *testing.T) {
 	}
 }
 
-// The merge forward's completion fence is of the phase the issue stands in. The reviewer's
-// approval moves the issue on past reviewing before the reviewer completes, and in merging a
-// conflict asks the merger for the merge forward, which lands and asks for no new review. The reviewer's
-// completion of reviewing that arrives after it, at the head the merge replaced, is the report of
-// the review it made of that head, which the next phase reads: it is recorded on the reviewer's own
-// row and moves nothing (the workflow core's leftItsPhase), and
-// the issue stays where it stood. An ask a daemon before cybermonklabs/legion#4979 made in accepting
-// (askedBeforeTheMerger) lands the same way and is held to the same fence.
 func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1588,13 +1411,6 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 	}
 }
 
-// After the reviewer's approval a forward merge starts no review round. A merge forward that lands
-// while the issue stands in accepting, retro or merging of the default steps, where the reviewer
-// step already ran, queues no review for the reviewer. The architect in accepting and the
-// implementer in retro are told nothing, since the one asked for the merge and the other made it.
-// In merging the merger made the merge (cybermonklabs/legion#4979): as the worker of merging it is
-// told the merge landed. A merger that enters merging at the head a forward merge left is started
-// at that head (mergedForwardHead) and told how to merge it (record.MergedHeadApproval).
 func TestNoGateAfterTheSignOff(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -1660,10 +1476,6 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 	})
 }
 
-// A merged or closed pull request merges nothing while it stays so, so a merger started on it is
-// told no merge of it (pullRequestNotes), though the record's merge forward landed at its head:
-// the rule record.OpenMergeForward applies to the ask. The control is the same pull request while
-// open, whose merger is told to merge the head the merge forward left.
 func TestAMergerOfAMergedPullRequestIsToldNoMergeOfIt(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", Phase: phase.Merging}
@@ -1685,12 +1497,6 @@ func TestAMergerOfAMergedPullRequestIsToldNoMergeOfIt(t *testing.T) {
 	}
 }
 
-// A push onto the base can make a head conflict with it, and GitHub sends no event of the pull
-// request while it computes that. So a base push reads the merge
-// state of each open pull request on that base whose issue is still in the workflow.
-// In merging the read is one read rather than a ladder (classify.MergeStateReadOnce).
-// The control is an issue out of the workflow, parked at backlog in done: the push records the base
-// it moved to and reads nothing for it, so the gate, not the walk of the base, decides.
 func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1719,12 +1525,6 @@ func TestAConflictKeepsPhaseWhenABasePushReadsAnActiveIssue(t *testing.T) {
 	}
 }
 
-// GitHub runs no checks on a head that conflicts with its base, so a head pushed in implementing
-// is read for a conflict at once: without the read, a conflicting push
-// stands with no CI and nobody is told. The synchronize that carries the pushed head is the fact
-// that asks: the push of the same commits, delivered before it, moves no head of the record and
-// asks nothing, so one push to the branch asks for one ladder.
-// The control is an issue out of the workflow, parked at backlog in done: neither fact reads it.
 func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1754,11 +1554,6 @@ func TestAConflictKeepsPhaseWhenAHeadPushInImplementingAsksARead(t *testing.T) {
 	}
 }
 
-// A base push can leave the record reading a merge state GitHub no longer answers: GitHub
-// recomputes whether the head still merges into the moved base and sends no event of the pull
-// request while it does. So a base push reads the merge state of an issue in reviewing though
-// no round waits on it — no review has approved the head — and the record then holds what
-// GitHub answered for the head.
 func TestTheMergeStateFollowsGitHubWhenABasePushReadsAnIssueInReview(t *testing.T) {
 	t.Parallel()
 	blocked := settledGreen("ci")
@@ -1785,14 +1580,6 @@ func TestTheMergeStateFollowsGitHubWhenABasePushReadsAnIssueInReview(t *testing.
 	})
 }
 
-// A read GitHub answered before the first CONFLICTING read of a head is no second read of it
-// (the second read is made at least a minute after the first), however late it is applied.
-// The per-issue read dates its answer before it follows the head, which waits
-// on the fact lock (daemon's readIssuePullRequest), so a MERGEABLE answer it had before a push to
-// the base can be applied after the ladder's CONFLICTING answer made since. That older answer
-// must leave the first read standing: released, the second read's row finds no first read and
-// finishes without a read (daemon's conflictReadLeft), and the conflict GitHub still answers is
-// read again only at the issue's next fact. The second read a minute after the first acts.
 func TestAConflictSecondReadIsNeverOneMadeBeforeTheFirst(t *testing.T) {
 	t.Parallel()
 	unread := &record.BaseRules{Unread: "HTTP 502"}
@@ -1813,13 +1600,6 @@ func TestAConflictSecondReadIsNeverOneMadeBeforeTheFirst(t *testing.T) {
 	askedOnce(t, pool, phase.Implementing, "in_progress", record.ConflictRulesUnread, "")
 }
 
-// A completion made for a head a merge forward replaced does not advance the issue,
-// whichever merge forward replaced it. The base can move again while
-// the issue stands in testing, so the head the first merge forward left can conflict in its turn
-// and be merged forward again: the tester's completion at the head the first merge replaced is
-// refused HANDOFF_HEAD_MERGED_FORWARD after the second merge forward lands, and records and moves
-// nothing.
-// Both asks are the tester's round's, which a daemon before this one made (legacyRoundAsk).
 func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t *testing.T) {
 	t.Parallel()
 	secondMergeForward := func(t *testing.T) *pgxpool.Pool {
@@ -1868,16 +1648,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t
 	})
 }
 
-// A completion that names no head says nothing about which head its work judged, so once a merge
-// forward landed it is refused. When the head that merge left conflicts
-// in its turn and a second merge forward is asked of it, the hold of that ask tells the tester not
-// to complete at the head the pull request stands at. So the tester's completion naming no head
-// then is refused HANDOFF_HEAD_MERGED_FORWARD with an answer that names that head, says its merge
-// forward is asked and has not landed, and tells the tester to wait for the daemon's message that
-// it landed, never to do its work at that head; and it records and moves nothing. The answer
-// reaches the merge forward that landed through the record's earlier ones
-// (record.MergeForward.Earlier), since the ask the record holds has not landed.
-// Both asks are the tester's round's, which a daemon before this one made (legacyRoundAsk).
 func TestAConflictKeepsPhaseAndRefusesACompletionNamingNoHeadWhileASecondMergeForwardIsAsked(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
@@ -1924,13 +1694,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionNamingNoHeadWhileASecondMergeFo
 	}
 }
 
-// The merge forward's fence refuses a completion that names no head only once a merge forward of
-// the record's stretch of work landed: before that, no merge forward
-// replaced any head, so the head such a completion judged is no head a merge replaced. A tester's
-// pass naming no head while the merge forward is asked and nothing landed passes the fence: it is
-// recorded on the tester's row with no commit, and it moves the issue to reviewing, as a pass does.
-// The ask is the tester's round's, which a daemon before this one made (legacyRoundAsk), and the
-// move into reviewing withdraws it and holds no reviewer.
 func TestAConflictKeepsPhaseAndTakesACompletionNamingNoHeadWhileNoMergeForwardLanded(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
@@ -1962,15 +1725,6 @@ func TestAConflictKeepsPhaseAndTakesACompletionNamingNoHeadWhileNoMergeForwardLa
 	}
 }
 
-// A completion at a head an earlier merge forward replaced is refused,
-// and the refusal tells the role where to do its work. When the head that merge left conflicts in
-// its turn and a second merge forward is asked of it, the hold of that ask tells the tester not to
-// complete at the head the pull request stands at. So the refusal of the tester's completion at
-// the head the first merge replaced must not send it to that head either: as the refusal of a
-// completion naming no head does then, it says the second merge forward is asked and has not
-// landed and tells the tester to wait for the daemon's message that it landed. It records and
-// moves nothing.
-// Both asks are the tester's round's, which a daemon before this one made (legacyRoundAsk).
 func TestAConflictKeepsPhaseAndRefusesACompletionAtAReplacedHeadWhileASecondMergeForwardIsAsked(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
@@ -2015,14 +1769,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAReplacedHeadWhileASecondMerg
 	}
 }
 
-// A completion at a head an earlier merge forward replaced is refused,
-// and the refusal tells the role where to do its work. In retro the role that completes is the
-// implementer, which no hold and no landed message reaches (record.MergeForwardReaches), so the
-// refusal sends it to do the phase's work at the head the pull request stands at, never to wait for
-// a message it is not sent, and it records and moves nothing. When the head an ask made before
-// cybermonklabs/legion#4979 left in retro (askedBeforeTheMerger) conflicts in its turn, retro asks
-// nothing of anyone: retro's completion at that head moves the issue to merging, where the merger
-// is asked to merge the base forward onto it, and the implementer is asked nothing.
 func TestAConflictKeepsPhaseSendsARetroCompletionAtAReplacedHeadToTheCurrentHead(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -2081,16 +1827,6 @@ func TestAConflictKeepsPhaseSendsARetroCompletionAtAReplacedHeadToTheCurrentHead
 	}
 }
 
-// An ask made in implementing covers implementing alone and sends no hold, and testing, the
-// tester's round, asks nothing again (mergeForwardOnEntry).
-// When the head a first merge forward left conflicts in its turn and is asked of again in
-// implementing, a MERGEABLE read of that head releases the conflict, and the implementer completes
-// at it without the merge, the move into testing asks nothing: the ask of implementing no longer
-// stands, so the implementer is told once that it is withdrawn (withdrawUnowed), and no hold
-// reached the tester. So the tester's completion naming no head is refused
-// HANDOFF_HEAD_MERGED_FORWARD and sent to do the phase's work at the
-// head the pull request stands at, never to wait for the landed message of an ask whose hold it
-// was not sent. It records and moves nothing.
 func TestAConflictKeepsPhaseSendsACompletionToTheCurrentHeadWhenTheAskOfImplementingWasNotAskedAgain(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -2149,9 +1885,6 @@ func TestAConflictKeepsPhaseSendsACompletionToTheCurrentHeadWhenTheAskOfImplemen
 	}
 }
 
-// A backward move gives the workspace to the earlier phase's worker. A queued message must not
-// wake the merger to write or merge there, but the same ask still reaches a hold from merging,
-// except a parent's hold for its children, whose task stands at its retro (TaskScope.standsAt).
 func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 	t.Parallel()
 	for _, target := range []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro} {
@@ -2204,9 +1937,6 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 	}
 }
 
-// Sending a merged-forward head back to retro does not erase the old-head completion fence. Only
-// the merger's stale message ends, and when the head returns to merging the merger's task is
-// started at that merged head and tells how to merge it (record.MergedHeadApproval).
 func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
@@ -2265,19 +1995,6 @@ func asksWhereItStands(t *testing.T, pool *pgxpool.Pool, why record.ConflictWhy)
 	})
 }
 
-// A merge forward asks the agent of the step that does its task's implementation work where the
-// task stands (Walk.implementationPlace): the last step of the type implementation at or before
-// that place, whatever its role is called, addressed as the worker of that role's step
-// (implementationAgent). In `coder checker`, coder a role of the plan of the type implementation,
-// a conflict confirmed at the checker's step asks the coder and holds the checker; the role
-// implementer, which no step names and no agent works, is asked nothing. A task back at such a step
-// asks that step's own agent, which no hold then tells again: `coder implementer checker` back at
-// the coder's step asks the coder alone. A task back at a step before every step of that type
-// queues no merge-forward message, even after a real implementation start:
-// `checker implementer linter` back at the checker's step asks nobody. The control is Legion's
-// implementer in `implementer checker`, asked while the checker is held, as before. No conflict
-// interrupts a tester's round (classify.ConflictDefersForRound), so each case stands at a step of
-// a role of the issue's plan, where a confirmed conflict is acted on.
 func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	t.Parallel()
 	told := func(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
@@ -2336,13 +2053,6 @@ func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	}
 }
 
-// The ready of a launch of a keyed agent's claim asks it again whatever role its step has now, one
-// of Legion's included. In the plan `coder:a tester:a`, coder a role the
-// plan defines of the type implementation, key a's agent ran the coder's step and runs the
-// tester's, so the ask made in testing (asksWhereItStands) is the coder's and reaches that agent's
-// claim alone. The ready of its launch 2 names the role of its step now, the tester, which is
-// neither the implementer, nor the merger, nor a role of the issue's plan: that launch is asked the
-// merge again, and held by nothing.
 func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *testing.T) {
 	t.Parallel()
 	coder := claim.Token(treeRoleToken(t, "LEGION-208", "coder"))
@@ -2371,12 +2081,6 @@ func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *test
 	}
 }
 
-// A merged pull request merges nothing more, so the record of its merge (merged) keeps no conflict
-// of its head with its base: neither a confirmed conflict (record.PullRequest.ConflictingHead) nor
-// a first conflicting read still waiting for its second (ConflictRead). That holds for a merge
-// GitHub made while the issue is held from merging, at the conflicting head or at a later one, and
-// for the merge of a row its issue left on another repository, which is written on that row alone.
-// Each case first holds the conflict on the record: the control that the merge is what clears it.
 func TestAMergedPullRequestKeepsNoConflict(t *testing.T) {
 	t.Parallel()
 	const mergeSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
