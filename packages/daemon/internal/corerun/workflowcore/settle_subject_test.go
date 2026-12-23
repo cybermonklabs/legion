@@ -47,9 +47,8 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 
 // The same decision on the record: a Settle of an issue whose task waits for attestation at its
 // owner's acceptance, the last step before its retro and merge, loads that task's own pull request
-// as the state's, merged to main, and the task reads it merged to main (not into another issue's
-// branch). Before the decision the Settle loaded a pull request only for a task held for its
-// children, so the state held none here.
+// as the state's, merged. Before the decision the Settle loaded a pull request only for a task
+// held for its children, so the state held none here.
 func TestASettleLoadsThePullRequestOfTheTaskWaitingAtItsMergeGate(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting, nil)
@@ -62,9 +61,8 @@ func TestASettleLoadsThePullRequestOfTheTaskWaitingAtItsMergeGate(t *testing.T) 
 	if len(s.Tasks) != 1 || !workflow.WaitsAtMergeGate(s.Tasks[0]) {
 		t.Fatalf("the Settle loads the tasks %+v, want the one task default waiting at its merge's gate: this case proves nothing", s.Tasks)
 	}
-	if task := s.Tasks[0]; task.PullState != workflow.PullRequestMerged || task.PullMergedIntoIssueBase {
-		t.Errorf("the task reads its pull request %q, merged into another issue's branch %v; want merged to main", task.PullState,
-			task.PullMergedIntoIssueBase)
+	if task := s.Tasks[0]; task.PullState != workflow.PullRequestMerged {
+		t.Errorf("the task reads pull request state %q, want merged", task.PullState)
 	}
 	if pr := s.PullRequest; pr.Task != "default" || pr.Number != 42 || pr.State != workflow.PullRequestMerged || pr.Head != "h4" {
 		t.Fatalf("the Settle loads the pull request %+v, want the task default's own, #42 merged at h4", pr)

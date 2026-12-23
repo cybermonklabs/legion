@@ -30,31 +30,6 @@ func BranchIssue(branch string) (string, bool) {
 	return issue, ok
 }
 
-// MadeBranchIssue is the issue a branch Legion makes for an issue is of, and whether branch is
-// one: the issue's own branch and each task's branch (BranchIssue), and the join branch of any of
-// them (JoinedBranch), which the task_branch row creates on GitHub (record.PlanTask.JoinBranchOf)
-// though no pull request Legion records is on it. It is the reading of a merge's base as another
-// issue's branch by its name (workflow's Engine.OtherIssueBase); BranchIssue stays the reading of a
-// pull request's head.
-func MadeBranchIssue(branch string) (string, bool) {
-	return BranchIssue(JoinedBranch(branch))
-}
-
-// JoinedBranch is the branch a join branch was made of: for the join branch of an issue's or a
-// task's branch (JoinBranchSuffix), that branch, which the task_branch row merges the join into
-// (daemon's joinBranchAt). Any other branch is itself. Nothing Legion records merges the join into
-// its branch again unless the task's join row runs again (a retry, a repair or a later join), so a
-// change merged into a join branch does not reach that branch on its own (workflow's
-// stackedMergePath).
-func JoinedBranch(branch string) string {
-	if joined, ok := strings.CutSuffix(branch, JoinBranchSuffix); ok {
-		if _, named := BranchIssue(joined); named {
-			return joined
-		}
-	}
-	return branch
-}
-
 // taskSlug is the shape of a task's slug in its branch and its directory: a lower-case letter or
 // digit, then at most 39 lower-case letters, digits and hyphens. It holds no dot, so the first dot
 // of a task's branch ends the issue key, and a slug is a component of a git ref and of a path. A

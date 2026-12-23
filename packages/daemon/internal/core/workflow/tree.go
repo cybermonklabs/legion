@@ -141,11 +141,11 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 
 // childrenHold says whether an open Dispatch child of the issue holds t's start at its place: a
 // start of planning through accepting, or of step, out of one of them (from), on a pull request that
-// has not merged as the issue's own. An open child binds no task, so it holds the start of a plan of
-// one task alone, and a wait holds one start, so an issue that waits already holds no other.
+// has not merged. An open child binds no task, so it holds the start of a plan of one task alone,
+// and a wait holds one start, so an issue that waits already holds no other.
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
-	merged := s.PullRequest.State == PullRequestMerged && !s.PullRequest.MergedIntoIssueBase
+	merged := s.PullRequest.State == PullRequestMerged
 	return len(s.OpenChildren) > 0 && openChildHolds(from) && openChildHolds(t.Line[t.At-1].Phase) && !merged &&
 		s.ChildrenWait.Start == "" && len(s.Tasks) <= 1
 }

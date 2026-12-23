@@ -181,9 +181,7 @@ const (
 // The task names its own pull request from the standing its caller read (standingPart), or a
 // fresh read when the caller held none, including a start told after a wait. pullRequestNotes
 // tells the merger how a merge-forward head merges (record.MergedHeadApproval). An open issue's
-// retro reports unmet requirements with report_defect; a retro whose pull request merged into
-// another issue's branch sends its findings to the root architect. A topic that cannot be built
-// is a composition error, propagated by standingPart before the task is sent.
+// retro reports unmet requirements with report_defect.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -259,30 +257,21 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	return text
 }
 
-// pullRequestNotes is what a start of issue's task at phase at is told of its own pull request
-// after the line that names it (Standing.pullNotes). A resume names the line alone (resumeText).
-// A stacked retro sends findings to the root architect; a topic that cannot be built is returned
-// to standingPart rather than silently omitting those findings.
-func pullRequestNotes(issue record.Issue, at phase.Phase, pr *record.PullRequest) (string, error) {
+// pullRequestNotes is what a start of a task at phase at is told of its own pull request after the
+// line that names it (Standing.pullNotes). A resume names the line alone (resumeText).
+func pullRequestNotes(at phase.Phase, pr *record.PullRequest) string {
 	if pr == nil {
-		return "", nil
+		return ""
 	}
 	var text string
 	if at == phase.Retro && record.IssueMerged(pr) {
 		text += openMergedFindingsClause
 	}
-	if at == phase.Retro && record.MergedIntoIssueBranch(pr) {
-		topic, err := rootArchitectTopic(issue)
-		if err != nil {
-			return "", err
-		}
-		text += findingsClause(topic)
-	}
 	if at == phase.Merging && mergedForwardHead(*pr) {
 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
 			record.MergedHeadApproval("head "+pr.HeadSHA)
 	}
-	return text, nil
+	return text
 }
 
 // sentence is s ended as a sentence: s itself where it already ends with a full stop, a question

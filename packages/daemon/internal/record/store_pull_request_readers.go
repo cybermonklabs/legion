@@ -28,7 +28,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at,
-	conflicting_head, merge_sha, conflict_read, merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own,
+	conflicting_head, merge_sha, conflict_read, merge_forward, forward_read, conflict_notice, merged_at, merged_as_own,
 	review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences`
 
 // pullRequestPlan is the issue of a pull_requests row as one JSON object: its repository, as
@@ -160,18 +160,16 @@ func rankOwnRows(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 }
 
 // followsMerge says whether row, an open pull request, opened or reopened after the issue's merge
-// among the rows that match: a row of its repository, its branch and its base that merged, and not
-// into another issue's branch (IssueMerged). GitHub holds one open pull request of a branch onto a
-// base at a time and reopens no merged one, so row stood closed, or was not yet opened, while that
-// one stood open, and stands open only since its merge. It is what keeps a merge that carries no
-// PullRequest.MergedAsOwn flag in its place; a merge that flag records takes its place before any
-// ranking (pickOwnRow). Nothing else the record holds says which of two rows of different bases
-// opened first, so a merged row passes over no open row of another base here: the merge of a
-// second pull request of the branch, onto a base of its own, while the task's own
-// stands open is no merge of the task (workflow's mergedNotOwn). A row whose base the record does
-// not hold follows none, since nothing says the two share a base. A merge into another issue's
-// branch (PullRequest.MergedIntoIssueBase) is no merge of the issue, whose work a later pull
-// request may still carry, so no row follows it.
+// among the rows that match: a row of its repository, its branch and its base that merged
+// (IssueMerged). GitHub holds one open pull request of a branch onto a base at a time and reopens
+// no merged one, so row stood closed, or was not yet opened, while that one stood open, and stands
+// open only since its merge. It is what keeps a merge that carries no PullRequest.MergedAsOwn flag
+// in its place; a merge that flag records takes its place before any ranking (pickOwnRow). Nothing
+// else the record holds says which of two rows of different bases opened first, so a merged row
+// passes over no open row of another base here: the merge of a second pull request of the branch,
+// onto a base of its own, while the task's own stands open is no merge of the task (workflow's
+// mergedNotOwn). A row whose base the record does not hold follows none, since nothing says the
+// two share a base.
 func followsMerge(rows []pullRequestRow, match func(pullRequestRow) bool, row *pullRequestRow) bool {
 	if row.State != PullRequestOpen || row.Base == "" {
 		return false
@@ -405,8 +403,6 @@ func (s *Postgres) TaskPullRequests(ctx context.Context, tx pgx.Tx, issue string
 const (
 	pullRequestsOnBranch = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and branch = $2
 		and state = 'open' order by number`
-	pullRequestsOnBranchInEveryState = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and branch = $2
-		order by state = 'open' desc, merged_at desc nulls last, number`
 	pullRequestByNumber = "select " + pullRequestColumns + " from pull_requests where lower(repo) = lower($1) and number = $2"
 )
 
@@ -595,15 +591,6 @@ func (s *Postgres) OpenPullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, r
 		"OpenPullRequestRowsOnBranch")
 }
 
-func (s *Postgres) PullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error) {
-	describe := fmt.Sprintf("read the pull request rows of %s on %s", repo, branch)
-	rows, err := tx.Query(ctx, pullRequestsOnBranchInEveryState, repo, branch)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	return collectPullRequests(rows, describe, "PullRequestRowsOnBranch")
-}
-
 // openPullRequestsOnBranch is the rows of the query of OpenPullRequestsOnBranch, marked readBy.
 func (s *Postgres) openPullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch, describe, readBy string) ([]PullRequest, error) {
 	rows, err := tx.Query(ctx, pullRequestsOnBranch, repo, branch)
@@ -704,62 +691,6 @@ func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, 
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return collectPullRequests(rows, describe, "OpenPullRequestsOnBase")
-}
-
-// stackedMergesOnBaseSQL is StackedMergesOnBase's query. It names the state as a literal, so the
-// generic plan of the prepared statement can use the partial index pull_requests_stacked_on_base
-// (migration 20261220204641), whose predicate a parameter could not imply.
-const stackedMergesOnBaseSQL = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and base = $2
-	and state = 'merged' and merged_into_issue_base order by issue, branch, number`
-
-// StackedMergesOnBase is every merged pull request of repo whose recorded base branch is base and
-// whose merge went into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared
-// without case, by issue key. It is one indexed lookup (pull_requests_stacked_on_base). It reads
-// none of what each pull request remembers of its settled heads (PullRequest.SettledHeads).
-func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	if base == "" {
-		return nil, nil
-	}
-	describe := fmt.Sprintf("list the merges into another issue's branch of %s on %s", repo, base)
-	rows, err := tx.Query(ctx, stackedMergesOnBaseSQL, repo, base)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	return collectPullRequests(rows, describe, "StackedMergesOnBase")
-}
-
-func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after, pr.stacked_check_base from pull_requests pr
-		join issues i on i.key = pr.issue
-		where i.project = $1 and lower(pr.repo) = lower($2) and pr.stacked_check_base = $3 and pr.stacked_check_base <> ''
-		order by pr.issue, pr.branch`, project, repo, branch)
-	if err != nil {
-		return nil, fmt.Errorf("read stacked check waits on %s %s: %w", repo, branch, err)
-	}
-	waits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackedCheckWait])
-	if err != nil {
-		return nil, fmt.Errorf("read stacked check waits on %s %s: %w", repo, branch, err)
-	}
-	return waits, nil
-}
-
-func (s *Postgres) StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]StackedCheckWait, error) {
-	rows, err := tx.Query(ctx, `select issue, branch, stacked_check_after, stacked_check_base from pull_requests
-		where issue = $1 and lower(repo) = lower($2) and stacked_check_base <> '' order by branch`, issue, repo)
-	if err != nil {
-		return nil, fmt.Errorf("read the stacked check waits of %s in %s: %w", issue, repo, err)
-	}
-	waits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackedCheckWait])
-	if err != nil {
-		return nil, fmt.Errorf("read the stacked check waits of %s in %s: %w", issue, repo, err)
-	}
-	return waits, nil
 }
 
 // collectPullRequests reads every row of a pull request listing, naming the listing in any failure
@@ -1117,7 +1048,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &mergeForward, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &reviewDecision,
+		&conflictRead, &mergeForward, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedAsOwn, &reviewDecision,
 		&pr.DismissedReviewIDs, &pr.ReviewApplied.ID, &pr.ReviewApplied.SubmittedAt, &pr.ReviewAppliedHead, &directReview, &reviewFences); err != nil {
 		return nil, err
 	}

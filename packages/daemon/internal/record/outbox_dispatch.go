@@ -541,9 +541,7 @@ type MergeReadCandidate struct {
 }
 
 // MergeReadAnswer is what GitHub answered of one candidate: whether it merged, whether it may
-// answer the read (Names: its branch or its body names the issue, and, where it merged, its base is
-// no other issue's branch, which the daemon's merge read judges), and its final head, merge commit,
-// base and merged_at where it merged.
+// answer for the issue (Names), and its final head, merge commit, base and merged_at where it merged.
 type MergeReadAnswer struct {
 	Merged   bool      `json:"merged"`
 	Names    bool      `json:"names"`
