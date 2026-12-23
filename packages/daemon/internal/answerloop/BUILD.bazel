@@ -25,6 +25,7 @@ go_library(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/websearch",
+        "//packages/daemon/internal/workerevent",
     ],
 )
 
@@ -79,6 +80,7 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/websearch",
+        "//packages/daemon/internal/workerevent",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

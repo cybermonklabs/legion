@@ -87,6 +87,7 @@ go_library(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/checknames",
@@ -96,6 +97,7 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsconn",
         "//packages/envoy/pgdsn",
@@ -311,6 +313,7 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
@@ -319,7 +322,9 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/contractshape",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/hosttool",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
@@ -383,20 +388,18 @@ go_test(
     }),
 )
 
-# The skill-scenario rig runs this executable with its own -test.run selection.
-# The rig runs it directly, not under `bazel test`, so no inherited test env reaches it: env = {}.
-go_test_part(
+# The rig and the live proof targets select tests in this binary themselves and supply their own
+# runtime inputs. It must not run as a test of its own.
+# keep
+go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
-    args = [],
     data = [],
-    # The rig calls the executable with test flags: the Go test binary, not the deadline wrapper.
-    deadline = 0,
-    env = {},
-    gotags = ["e2e"],
-    services = [],
-    tags = ["manual"],
-    visibility = ["//packages/daemon:__pkg__"],
+    tag = "e2e",
+    visibility = [
+        "//packages/daemon:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 # Like every group, it runs daemon_test's race binary (shared), with daemon_test's tags and data.

@@ -313,14 +313,16 @@ type rig struct {
 	// unreadable the paths whose GET answers 503 instead; noRoute the paths whose next POSTs, as
 	// many as each counts or every one for a count below zero, answer the router's 404 of a
 	// Dispatch that serves no such route (dispatch.NoRoute: NOT_FOUND under /api/v1, NO_ROUTE under
-	// /api/v2); held makes a role publish 404 unclaimed, and unknown are the sessions a direct send
-	// to which the listener refuses 404, as it does a session it knows nothing of. waits are the
-	// waits the loop asked of Config.Sleep, which waits none, and factor what Config.Rand answers.
+	// /api/v2); held makes a role publish 404 unclaimed, holder is the session a role publish's 200
+	// names, and unknown are the sessions a direct send to which the listener refuses 404, as it
+	// does a session it knows nothing of. waits are the waits the loop asked of Config.Sleep, which
+	// waits none, and factor what Config.Rand answers.
 	ask        map[string]any
 	thread     map[string]any
 	unreadable map[string]bool
 	noRoute    map[string]int
 	held       bool
+	holder     string
 	unknown    map[string]bool
 	waits      []time.Duration
 	factor     float64
@@ -400,7 +402,7 @@ func newRig(t *testing.T) *rig {
 	})
 	r.listener = newStandIn(t, func(w http.ResponseWriter, req request) {
 		r.mu.Lock()
-		held := r.held
+		held, holder := r.held, r.holder
 		unknown := req.Path == "/v1/messages/send" && r.unknown[fmt.Sprint(req.Body["target_session"])]
 		r.mu.Unlock()
 		switch {
@@ -414,6 +416,10 @@ func newRig(t *testing.T) *rig {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
+		if req.Path == "/v1/messages/publish" && holder != "" {
+			_, _ = w.Write([]byte(`{"holder":"` + holder + `"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{}`))
 	})
 	r.cfg = Config{
