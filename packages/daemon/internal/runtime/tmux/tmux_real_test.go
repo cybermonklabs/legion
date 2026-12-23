@@ -1969,11 +1969,7 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 // does not hold, is not its recorded process, and is said not to run that launcher's harness.
 func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	t.Parallel()
-	fakeClaude := filepath.Join(t.TempDir(), "claude")
-	if err := testexec.WriteFile(fakeClaude, []byte("#!/bin/sh\nexec sleep 300\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	claude := NewClaudeLauncher(ClaudeLaunch{Binary: fakeClaude, PluginDir: t.TempDir(), Bun: "/bin/true"})
+	claude := standinClaudeLauncher(t)
 	r := newRig(t, func(o *Options) { o.Launchers[runtime.BackendClaude] = claude })
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-2", "LEGION-2", claim.RoleImplementer)
@@ -1997,8 +1993,8 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	}
 	// Claude Code, under the bridge under the shim, runs with the role's gh bundle exactly as a pane's
 	// Oh My Pi does (TestRealTmuxLifecycle): the same gh variables, and the default owner's directory
-	// holding the role App's token. The stand-in execs sleep, so the process named sleep is it.
-	env := procEnviron(t, descendant(t, pid, "sleep"))
+	// holding the role App's token.
+	env := procEnviron(t, standinClaudePID(t, pid, r.workspace(spec.Issue), spec))
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
 		"PATH":                 filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
