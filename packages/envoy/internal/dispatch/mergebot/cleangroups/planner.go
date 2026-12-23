@@ -35,13 +35,8 @@ type planner struct {
 	unlanded  [][]int
 	stackBase []string
 
-	// mainFork[i]: i's fork from Main, over which its squash onto the default branch merges, for a
-	// stacked layer once the layers below it have landed and it targets the default branch.
-	mainFork []string
-	// tangled[i]: for a candidate that merges over git's virtual base of the two forks it shares
-	// with a synthetic base, the files the two forks conflict in where it wrote nothing of its own.
-	tangled []map[string]bool
-	// squashDiffers[i]: i's probe gave a tree its squash onto the default branch would not give.
+	mainFork      []string
+	tangled       []map[string]bool
 	squashDiffers []bool
 
 	anc      []bitset
@@ -469,8 +464,6 @@ func (p *planner) stackOnBase(ctx context.Context, i int) (Merge, error) {
 	return Merge{Tree: chain.Head}, nil
 }
 
-// syntheticFork answers the candidate's one shared fork with a synthetic base where it is newer
-// than the candidate's main fork, else its shared forks where it has several.
 func (p *planner) syntheticFork(ctx context.Context, i int, mainFork string) (string, []string, error) {
 	if p.in.Base == p.in.Main {
 		return "", nil, nil
@@ -502,13 +495,6 @@ func (p *planner) syntheticFork(ctx context.Context, i int, mainFork string) (st
 	return "", nil, nil
 }
 
-// A candidate that merged chain commits is credited over its main fork with every change of the
-// chains it merged, so it merges over git's virtual base of its shared forks instead. Two forks
-// that resolved the same lines apart leave conflict markers in that virtual base, and git reports
-// a conflict there whatever either side holds. readTangle lists those files where the candidate
-// holds one fork's version and no commit of its own since the forks changed them, but for a merge
-// that kept one parent's version: it wrote nothing of its own in them. git folds more than two
-// forks into its virtual base one after another; such a candidate gets no list.
 func (p *planner) readTangle(ctx context.Context, i int, forks []string) error {
 	if len(forks) != 2 {
 		return nil
@@ -549,9 +535,6 @@ func (p *planner) readTangle(ctx context.Context, i int, forks []string) error {
 	return nil
 }
 
-// mergeHead merges i's head onto onto over mergeBase, for its probe, round 1's chain and the later
-// rounds alike. It also answers whether the merge, though clean, is not what i's squash onto the
-// default branch would make, and then the files where they differ as conflicts.
 func (p *planner) mergeHead(ctx context.Context, onto string, i int, mergeBase string) (Merge, bool, error) {
 	head, mainFork := p.cands[i].Head, p.mainFork[i]
 	m, err := p.chainMerge(ctx, onto, head, mergeBase)
@@ -592,11 +575,6 @@ func (p *planner) mergeHead(ctx context.Context, onto string, i int, mergeBase s
 	return Merge{Conflicts: slices.Compact(files)}, true, nil
 }
 
-// untangle answers the merge over i's main fork in place of m, git's conflicted merge over i's two
-// shared forks, only where m conflicts in tangled files alone, and the merge over the main fork is
-// clean, keeps onto's version of each of those files and equals m in every other file. Over the
-// main fork a change i holds from a shared fork is no change, so it would drop a revert of i's own
-// that git's merge keeps.
 func (p *planner) untangle(ctx context.Context, onto string, i int, m Merge) (Merge, error) {
 	conflicted := make(map[string]bool, len(m.Conflicts))
 	for _, file := range m.Conflicts {
