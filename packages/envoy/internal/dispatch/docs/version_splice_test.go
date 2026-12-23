@@ -250,6 +250,16 @@ func TestAnIDStampSplicesOnlyTheBlocksItChanges(t *testing.T) {
 		{"missing nested ID", ":::callout{#browser kind=\"note\" title=\"\"}\nBrowser paragraph.\n:::\n", func(block *pmdoc.Node) {
 			block.Children[0].Attrs.BlockID = pmdoc.Attr[string]{}
 		}},
+		{"missing IDs beside stale spread", "- one\n- two\n", func(block *pmdoc.Node) {
+			item := block.Children[1]
+			attrs := item.Attrs.Core.(pmdoc.ListItemAttrs)
+			attrs.Spread = pmdoc.Some(true)
+			item.Attrs.Core = attrs
+			pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+				node.Attrs.BlockID = pmdoc.Attr[string]{}
+				return true
+			})
+		}},
 	} {
 		for _, conditional := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/conditional=%t", fixture.name, conditional), func(t *testing.T) {
