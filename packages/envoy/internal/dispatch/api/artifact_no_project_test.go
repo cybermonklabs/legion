@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// conversationSession is the Envoy session the conversation-owned artifact belongs to.
 const conversationSession = "session-0123456789abcdef"
 
 // A Dispatch from before migration 0071 reads the rows it stores: an artifact an agent's conversation
@@ -46,7 +45,6 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	if err := deps.Docs.Quiesce(ctx); err != nil {
 		t.Fatalf("quiesce documents: %v", err)
 	}
-	// An issue's document keeps its project: the one-owner check refuses the row with none.
 	var pgErr *pgconn.PgError
 	if _, err := database.Pool.Exec(ctx, `update artifacts set project_key = null where id = $1`, notes.ID); !errors.As(err, &pgErr) || pgErr.ConstraintName != "artifacts_one_owner" {
 		t.Fatalf("nulling an issue document's project = %v, want artifacts_one_owner to refuse it", err)
@@ -77,8 +75,6 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 		t.Fatalf("comment citing the document and the file: status=%d body=%s", cited.Code, cited.Body.String())
 	}
 	citation := decodeBody[model.Comment](t, cited)
-	// No route writes a comment on a conversation's file (ARTIFACT_AGENT_OWNED); a row one older
-	// binary could leave is what the comment, suggestion and search reads are held to.
 	const fileComment = "00000000-0000-4000-8000-000000000541"
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (id, artifact_id, author, body)
@@ -126,17 +122,12 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	if project, err := s.resolveSuggestionProject(ctx, suggestionSource{kind: "ask", artifactID: photoID}); err != nil || project != "" {
 		t.Errorf("resolveSuggestionProject = %q, %v; want no project and no error", project, err)
 	}
-	// The search reads a document-owned comment's project through the artifact's row.
 	func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				t.Errorf("search over a comment on the conversation's file panicked: %v", recovered)
 			}
 		}()
-		// runKeywordSearch is called here directly, past the route, so the drain of
-		// search_items_queue a test server's search runs first (drainSearchItemsBeforeSearch) is
-		// the test's own, and so is the viewer its transaction reads (snapshotViewerOf), held on
-		// the context as the parameters name it.
 		drainSearchItems(t, ctx, database)
 		found, err := s.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), searchParameters{text: "zebraquill", limit: 10, viewer: everyProjectViewer}, searchStatementBound)
 		if err != nil {

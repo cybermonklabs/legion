@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn pins A1: a person with no session is sent to
-// the provider as the broker's own client, returning to the broker's own host, with PKCE S256, a
-// nonce, a state, no login_hint (a signed-out sign-in reads no record), and no offline access or
-// forced consent; signed in, the page prints the record's facts from the broker's own record, with Approve and
-// Deny, every other pending request the person may decide, and "Approve all N shown". A machine
-// login's record links Dispatch's page and offers no button; a record another person must
-// decide names who and offers only the switch; an unknown record is a 404 to a signed-in person
-// and the sign-in, naming no one, to everyone else.
 // If this test fails because it is brittle, delete it.
 func TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn(t *testing.T) {
 	r := newRig(t)
@@ -203,12 +195,6 @@ func TestThePagePrintsTheRecordAfterTheBrokersOwnSignIn(t *testing.T) {
 	})
 }
 
-// TestTheApproverApprovesWithOnePost pins A2: the approver's session approves with one POST, the
-// requesting session then receives the value, and the page says the record is granted with no
-// button left; another person's session, an expired session, a logged-out session's replayed
-// cookie and no session each write nothing, the last three answering a page that links the
-// record's own; a shared secret's request is approved by any signed-in member of the domain and
-// hints at nobody.
 // If this test fails because it is brittle, delete it.
 func TestTheApproverApprovesWithOnePost(t *testing.T) {
 	r := newRig(t)
@@ -334,8 +320,6 @@ func TestTheApproverApprovesWithOnePost(t *testing.T) {
 	})
 }
 
-// TestTheTokenBindsTheSessionAndThePrintedRecords pins A3: a page's token decides only the records
-// that page printed, only for the session it was printed to, and only until it expires.
 // If this test fails because it is brittle, delete it.
 func TestTheTokenBindsTheSessionAndThePrintedRecords(t *testing.T) {
 	r := newRig(t)
@@ -417,10 +401,6 @@ func TestTheTokenBindsTheSessionAndThePrintedRecords(t *testing.T) {
 	})
 }
 
-// TestOnlyTheBrokersOriginDecides pins A4's server side: with a live session and a valid form, a
-// POST from a sibling origin, Origin: null, Sec-Fetch-Site same-site or cross-site, or no origin
-// information is refused and writes nothing; Sec-Fetch-Site same-origin with no Origin is
-// accepted. A logout from another origin ends no session.
 func TestOnlyTheBrokersOriginDecides(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -469,9 +449,6 @@ func TestOnlyTheBrokersOriginDecides(t *testing.T) {
 	}
 }
 
-// TestTheCallbackRefusesAndMakesNoSession pins A8: each way a callback can be wrong creates no
-// session; a good one sets both cookies __Host-, Secure, HttpOnly, Path=/, SameSite=Lax, with no
-// Domain.
 // If this test fails because it is brittle, delete it.
 func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 	r := newRig(t)
@@ -612,8 +589,6 @@ func TestTheCallbackRefusesAndMakesNoSession(t *testing.T) {
 	})
 }
 
-// TestMarkupRendersInert pins A9: a reason and identifiers an agent wrote, carrying markup, render
-// as text.
 // If this test fails because it is brittle, delete it.
 func TestMarkupRendersInert(t *testing.T) {
 	r := newRig(t)
@@ -638,10 +613,6 @@ func TestMarkupRendersInert(t *testing.T) {
 	}
 }
 
-// TestABatchDecidesEachRecordOnItsOwn pins D6's batch: approve-all over one valid record, one that
-// expired after the page rendered, and one whose requesting enrollment ended after it rendered
-// grants exactly the valid one, leaves each record exactly one terminal event, and the page says
-// what became of each from the records themselves.
 // If this test fails because it is brittle, delete it.
 func TestABatchDecidesEachRecordOnItsOwn(t *testing.T) {
 	r := newRig(t)
@@ -697,13 +668,6 @@ func TestABatchDecidesEachRecordOnItsOwn(t *testing.T) {
 	})
 }
 
-// TestASignInWhoseProviderCannotBeReached: a provider whose discovery document cannot be read is
-// a 503 naming its issuer. The read that failed is oidc's, shared by every caller and not read
-// again for five seconds (internal/oidc/discovery.go's discoveryRetrySpacing), so a page load
-// during the outage is answered from that failure at once rather than queued behind a read of
-// its own; the first load after that wait reads the provider again and signs the person in. The
-// wait runs on the sign-in's clock, a fake the row moves: a nanosecond short of the five seconds
-// the failure still answers, and at them the provider is read afresh.
 func TestASignInWhoseProviderCannotBeReached(t *testing.T) {
 	spacing := clocktest.New(time.Now())
 	r := newRig(t, withPageClock(spacing))
@@ -731,9 +695,6 @@ func TestASignInWhoseProviderCannotBeReached(t *testing.T) {
 	r.requirePending(t, p.recordID)
 }
 
-// TestSwitchingAccountsReplacesTheSession pins the switch link: it starts a sign-in with the
-// provider's account chooser and the record's approver as login_hint, and the session it makes
-// replaces the one the browser held, whose cookie then signs nothing in.
 func TestSwitchingAccountsReplacesTheSession(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
