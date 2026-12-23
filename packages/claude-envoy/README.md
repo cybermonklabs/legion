@@ -27,11 +27,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   `export ENVOY_CONFIG_FILE='<path>'` (the session's envoy.json, below) to `CLAUDE_ENV_FILE` once
   each, which Claude Code sources into every later Bash command of the session, records the current
   session id for the channel server, and puts the session's open Dispatch asks into the model's
-  context (`Dispatch authored-ask summary:`; `unavailable: <reason>` when Dispatch cannot be
-  reached; nothing when Dispatch is not configured or a file sets `dispatch.enabled` to false,
-  unless the session's missing file is what turns it off while `~/.config/opencode/envoy.json`,
-  which is not read, is there: then `unavailable: <notice>`, the notice naming what to do with
-  it, after the lost-`DISPATCH_URL` text when `DISPATCH_TOKEN_FILE` is set). Before that, whether
+  context under `Dispatch authored-ask summary:`. If the read fails, it reports why.
+  If Dispatch is not configured or a file sets `dispatch.enabled` to false, it prints no summary.
+  If the current profile lacks `envoy.json` and `~/.config/opencode/envoy.json` exists, the notice
+  says how to move that file. When `DISPATCH_TOKEN_FILE` is set without `DISPATCH_URL`, the notice
+  gives the missing URL first. Before that, whether
   Dispatch is on or off, a checkout's
   `.opencode/envoy.json`, which is not read, is one `envoy: <file> is not read: mkdir -p … && mv …`
   line while the checkout has no `.envoy/envoy.json`. The `dispatch` command reads the file
