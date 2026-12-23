@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -56,26 +57,40 @@ func writeKeyOn(r *rig, subject string, value []byte, last uint64) (uint64, erro
 	return ack.Sequence, nil
 }
 
+// leadReadWait bounds each read and each step-down ask of leadOn, as testnats's readWait bounds
+// those of testnats.Cluster.MoveStreamLeader.
+const leadReadWait = 10 * time.Second
+
 // leadOn makes member the leader of stream, through the operator, who may ask a stream's leader to
-// step down, and returns once the stream reports member as its leader with every copy current.
+// step down, and returns once the stream reports member as its leader with every copy current. As
+// testnats.Cluster.MoveStreamLeader does, it asks only while another member leads, and each read and
+// each ask waits leadReadWait for its answer: only the stream's leader answers either, so one sent
+// across a leader change draws no answer and is sent again on the next read.
 func leadOn(t *testing.T, r *rig, stream string, member int) {
 	t.Helper()
 	want := r.cluster.Name(member)
 	testwait.Until(t, stream+" to be led by "+want+" with every copy current", func() (*jetstream.StreamInfo, bool) {
-		s, err := r.js.Stream(testnats.Context(t), stream)
+		read, cancel := context.WithTimeout(testnats.Context(t), leadReadWait)
+		defer cancel()
+		s, err := r.js.Stream(read, stream)
 		if err != nil {
 			return nil, false
 		}
 		info := s.CachedInfo()
-		if info.Cluster != nil && info.Cluster.Leader == want {
+		if info.Cluster == nil || info.Cluster.Leader == "" {
+			return info, false
+		}
+		if info.Cluster.Leader == want {
 			current := len(info.Cluster.Replicas) == 2
 			for _, peer := range info.Cluster.Replicas {
 				current = current && peer.Current
 			}
 			return info, current
 		}
+		ask, cancel := context.WithTimeout(testnats.Context(t), leadReadWait)
+		defer cancel()
 		request := []byte(`{"placement":{"preferred":"` + want + `"}}`)
-		_, _ = r.operator.RequestWithContext(testnats.Context(t), "$JS.API.STREAM.LEADER.STEPDOWN."+stream, request)
+		_, _ = r.operator.RequestWithContext(ask, "$JS.API.STREAM.LEADER.STEPDOWN."+stream, request)
 		return info, false
 	})
 }
@@ -140,26 +155,18 @@ func TestTheTextFence(t *testing.T) {
 		if err := errors.Join(hookErrors...); err != nil {
 			t.Fatalf("the other session's head writes: %v", err)
 		}
-		stores := len(sent)
+		stores := make([]string, 0, len(sent))
 		for subject, n := range sent {
+			stores = append(stores, subject)
 			if n != 1 {
 				t.Errorf("the registration sent its store of %s %d times, want once: the other session's write refused it", subject, n)
 			}
 		}
 		mu.Unlock()
-		if stores < 3 || otherAt == 0 {
-			t.Fatalf("the registration stored %d texts and parts, the other session's head at %d; want two texts and a part, each after a write of the other head", stores, otherAt)
+		if len(stores) < 3 || otherAt == 0 {
+			t.Fatalf("the registration stored %d texts and parts, the other session's head at %d; want two texts and a part, each after a write of the other head", len(stores), otherAt)
 		}
 		registered := r.writer.Head(c.sid, c.ctx)
-		for subject := range sent {
-			msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, subject)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if at := requireFencedOn(t, subject, msg, head, 1); at >= registered.Revision {
-				t.Fatalf("%s expects the head at %d, at or past the registration's commit at %d", subject, at, registered.Revision)
-			}
-		}
 
 		const third, fourth = "notifications.test.fence.third", "notifications.test.fence.fourth"
 		fourthKey := collectionTopic(t, c.ctx, fourth)
@@ -198,6 +205,17 @@ func TestTheTextFence(t *testing.T) {
 			from = msg.Sequence + 1
 		}
 		collectionPresent(t, r, fourthKey)
+		// The registration's expectations are read last, so a store sent with no expectation fails
+		// where it lands after the collection record.
+		for _, subject := range stores {
+			msg, err := client.LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if at := requireFencedOn(t, subject, msg, head, 1); at >= registered.Revision {
+				t.Fatalf("%s expects the head at %d, at or past the registration's commit at %d", subject, at, registered.Revision)
+			}
+		}
 	})
 
 	// Two writes of one context that expect its head, a follow's text store and a part request's,

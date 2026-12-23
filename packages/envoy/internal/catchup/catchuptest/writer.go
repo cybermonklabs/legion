@@ -733,13 +733,17 @@ const authorityIndexSubject = "notifications.envoy.authority.index"
 // AuthorityRecord stores r on the authority subject of the key of owner and repo,
 // native.RepositoryAuthoritySubject, as fan-out's owner of partition 0 stores a change record of a
 // key's set, and returns the sequence the stream stored it at. It is a test-written record of
-// fan-out's format: no fan-out writes one yet, so it carries no copy fence. The next PassRecord
-// stores the authority index again first.
+// fan-out's format: no fan-out writes one yet, so it carries no copy fence. A record that names no
+// predecessor names the subject's last sequence. The next PassRecord stores the authority index
+// again first.
 func (w *Writer) AuthorityRecord(owner, repo string, r listenerwire.CatchupRepositoryAuthorityRecord) uint64 {
 	w.t.Helper()
 	subject, err := native.RepositoryAuthoritySubject(owner, repo)
 	if err != nil {
 		w.t.Fatalf("the subject of a repository authority record: %v", err)
+	}
+	if r.PredecessorSeq == 0 {
+		r.PredecessorSeq = w.lastOn(subject)
 	}
 	data, err := listenerwire.EncodeCatchup(r)
 	if err != nil {
@@ -781,11 +785,12 @@ const ControlIdentity = "control-test"
 // AuthorityRecord's is. A record that names no authority index names the one the writer stored
 // last, and fan-out's order holds: before the first pass record, and before the first after an
 // authority record, the writer stores the index of each key whose newest record it stored lists a
-// repository. A record that names no identity of ENVOY_NOTIFICATIONS names its identity now
-// (NotificationsIdentity), one that names none of ENVOY_CONTROL names ControlIdentity, and one that
-// names no covered sequence covers ENVOY_NOTIFICATIONS' newest message just before the record's
-// store, with that message's stored time. A line with a visibility and no visibility revision
-// names the sequence of that newest message as its revision, which rises with each record stored.
+// repository. A record that names no predecessor names the pass subject's last sequence. A record
+// that names no identity of ENVOY_NOTIFICATIONS names its identity now (NotificationsIdentity), one
+// that names none of ENVOY_CONTROL names ControlIdentity, and one that names no covered sequence
+// covers ENVOY_NOTIFICATIONS' newest message just before the record's store, with that message's
+// stored time. A line with a visibility and no visibility revision names the sequence of that
+// newest message as its revision, which rises with each record stored.
 func (w *Writer) PassRecord(r listenerwire.CatchupPassRecord) uint64 {
 	w.t.Helper()
 	if r.AuthorityIndexSeq == 0 {
@@ -812,11 +817,53 @@ func (w *Writer) PassRecord(r listenerwire.CatchupPassRecord) uint64 {
 			r.Projects[i].VisibilityRevision = &state.LastSeq
 		}
 	}
+	if r.PredecessorSeq == 0 {
+		r.PredecessorSeq = w.lastOn(native.AuthorityPassSubject)
+	}
 	data, err := listenerwire.EncodeCatchup(r)
 	if err != nil {
 		w.t.Fatalf("encode a pass record: %v", err)
 	}
 	return w.store(&natsgo.Msg{Subject: native.AuthorityPassSubject, Data: data})
+}
+
+// ValidationRecord stores on subject of ENVOY_NOTIFICATIONS, a repository key's authority subject or
+// the pass subject, a validation record that names names, as fan-out's owner of partition 0 stores
+// one before its first record of an owner term there: an empty body with names as its one
+// CatchupAuthorityValidationHeader value, conditional on names being the subject's last sequence. It
+// returns the sequence the stream stored it at; a refusal fails the test.
+func (w *Writer) ValidationRecord(subject string, names uint64) uint64 {
+	w.t.Helper()
+	header := natsgo.Header{}
+	header.Set(listenerwire.CatchupAuthorityValidationHeader, native.FormatSequence(names))
+	header.Set(native.HeaderNatsExpectedLastSubjectSequence, native.FormatSequence(names))
+	msg := &natsgo.Msg{Subject: subject, Header: header}
+	for {
+		ack, err := w.js.PublishMsg(testnats.Context(w.t), msg)
+		if err == nil {
+			return ack.Sequence
+		}
+		// A replicated stream answers 10164 to a write fenced on a subject that a write acknowledged
+		// just before is still being applied on, while the subject's last sequence is the one named.
+		var refused *jetstream.APIError
+		if !errors.As(err, &refused) || refused.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequenceConstant || w.lastOn(subject) != names {
+			w.t.Fatalf("store a validation record on %s naming %d: %v", subject, names, err)
+		}
+	}
+}
+
+// lastOn is the last sequence of subject in ENVOY_NOTIFICATIONS, read at its leader, 0 where the
+// subject holds no message.
+func (w *Writer) lastOn(subject string) uint64 {
+	w.t.Helper()
+	msg, err := w.client().LastBySubject(testnats.Context(w.t), bus.Stream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return 0
+	}
+	if err != nil {
+		w.t.Fatalf("read the last sequence of %s: %v", subject, err)
+	}
+	return msg.Sequence
 }
 
 // QueuedRequest stores q on its context's queue subject of ENVOY_CATCHUP_REQUESTS under the

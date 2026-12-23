@@ -403,6 +403,22 @@ const (
 	CatchupDeadLetterDedupePrefix = "envoy.dead-letter."
 )
 
+// The encoded maxima of a dead letter's record, of its notice's payload and of the notice's whole
+// envelope as json.Marshal writes it, past which catch-up refuses to send either; the record's and
+// the payload's decoders refuse an encoding past theirs. CatchupDeadLetterSourceEventIDMaxBytes is
+// the most UTF-8 bytes of a refused copy's event_id that the notice names as its source_event_id,
+// a longer one giving way to the copy's publication digest; the envelope's maximum counts that
+// field at six bytes for each, the escape json.Marshal writes for a control character. Generated
+// from CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES, CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
+// CATCHUP_DEAD_LETTER_NOTICE_ENVELOPE_MAX_BYTES and CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES,
+// whose comments give each derivation; catchup_live_test.go builds the largest of each.
+const (
+	CatchupDeadLetterRecordMaxBytes         = 22652
+	CatchupDeadLetterNoticeMaxBytes         = 14401
+	CatchupDeadLetterNoticeEnvelopeMaxBytes = 64669
+	CatchupDeadLetterSourceEventIDMaxBytes  = 256
+)
+
 // CatchupExport is one service export of the store account: its subject and the setting that
 // gives its response threshold.
 type CatchupExport struct {
@@ -690,8 +706,8 @@ type CatchupRegisterRequest struct {
 	// retirement names.
 	Owner string `json:"owner,omitempty"`
 	// The session's Cipher binding generation as the token answer names it, which the context id
-	// hashes; 0 where the session has no binding, and present in every value. It is not the generation
-	// of the context's history binding that acknowledges carries.
+	// hashes; 0 where the session has no binding, and never absent. It is not the generation of the
+	// context's history binding that acknowledges carries.
 	BindingGeneration uint64 `json:"binding_generation"`
 	// The topics the registration accepts, each once, at most CatchupTopicsMax.
 	Topics []string `json:"topics"`
@@ -1213,8 +1229,8 @@ type CatchupContextRecord struct {
 	// retirement names.
 	Owner string `json:"owner,omitempty"`
 	// The session's Cipher binding generation as the token answer names it, which the context id
-	// hashes; 0 where the session has no binding, and present in every value. It is not the generation
-	// of the context's history binding that acknowledges carries.
+	// hashes; 0 where the session has no binding, and never absent. It is not the generation of the
+	// context's history binding that acknowledges carries.
 	BindingGeneration uint64 `json:"binding_generation"`
 	// The accepted topic set, each once, at most CatchupTopicsMax.
 	Topics []string `json:"topics"`
@@ -1633,10 +1649,11 @@ type CatchupAuthorityIndex struct {
 
 // CatchupDeadLetterRecord is a dead letter on notifications.envoy.deadletter.<sid>.<ctx>: the
 // refused copy's identity, its recipient, why, and where its sender is told, with no copy of its
-// payload. Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape
-// names, and a decoder refuses another protocol and a field it does not know, as native's presence,
-// position and transfer decoders do; a record that gains a field takes a new protocol version,
-// which may require that field, since a decoder of an earlier protocol refuses the record.
+// payload. Its encoding is at most CatchupDeadLetterRecordMaxBytes. Compatibility: it carries
+// protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another
+// protocol and a field it does not know, as native's presence, position and transfer decoders do; a
+// record that gains a field takes a new protocol version, which may require that field, since a
+// decoder of an earlier protocol refuses the record.
 type CatchupDeadLetterRecord struct {
 	// The session whose context refused the copy.
 	RecipientSessionID string `json:"recipient_session_id"`
@@ -1670,10 +1687,11 @@ type CatchupDeadLetterRecord struct {
 // CatchupDeadLetterNotice is the payload of a dead letter's notice to its sender: an envelope from
 // source CatchupDeadLetterNoticeSource on the sender's direct subject, under
 // CatchupDeadLetterDedupeKey, naming the refused message, its recipient and why, with no copy of
-// its payload. Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape
-// names, and a decoder refuses another protocol and a field it does not know, as native's presence,
-// position and transfer decoders do; a record that gains a field takes a new protocol version,
-// which may require that field, since a decoder of an earlier protocol refuses the record.
+// its payload. Its encoding is at most CatchupDeadLetterNoticeMaxBytes. Compatibility: it carries
+// protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another
+// protocol and a field it does not know, as native's presence, position and transfer decoders do; a
+// record that gains a field takes a new protocol version, which may require that field, since a
+// decoder of an earlier protocol refuses the record.
 type CatchupDeadLetterNotice struct {
 	// The session whose context refused the message.
 	RecipientSessionID string `json:"recipient_session_id"`
@@ -2292,7 +2310,7 @@ var catchupShapes = map[string]catchupShape{
 	"CatchupAuthorityIndex": {kind: catchupRecord, fields: []catchupField{
 		{json: "keys", goName: "Keys", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupAuthorityIndexKey"}, minItems: 0, maxItems: 400, unique: true, sorted: true, by: "key"},
 	}},
-	"CatchupDeadLetterRecord": {kind: catchupRecord, fields: []catchupField{
+	"CatchupDeadLetterRecord": {kind: catchupRecord, maxBytes: 22652, fields: []catchupField{
 		{json: "recipient_session_id", goName: "RecipientSessionID", kind: catchupSession},
 		{json: "recipient_context_id", goName: "RecipientContextID", kind: catchupContext},
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
@@ -2306,7 +2324,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "notice_subject", goName: "NoticeSubject", kind: catchupSubject, optional: true},
 		{json: "notice_nonce", goName: "NoticeNonce", kind: catchupRandomID, optional: true},
 	}},
-	"CatchupDeadLetterNotice": {kind: catchupRecord, fields: []catchupField{
+	"CatchupDeadLetterNotice": {kind: catchupRecord, maxBytes: 14401, fields: []catchupField{
 		{json: "recipient_session_id", goName: "RecipientSessionID", kind: catchupSession},
 		{json: "recipient_context_id", goName: "RecipientContextID", kind: catchupContext},
 		{json: "mailbox_subject", goName: "MailboxSubject", kind: catchupSubject},

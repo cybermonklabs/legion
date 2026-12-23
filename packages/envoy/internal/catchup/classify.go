@@ -270,9 +270,9 @@ type evidenceRead struct {
 // source's first current record only where the fifth row's fourth way can decide; that read comes
 // before the landing wait, so a sync the wait puts over a source that holds no record decides the
 // next read and not this one. A classification waits for the value's landing, counted under wait,
-// and reads the generation key of the generation those reads name before the reads again; a
-// resolve, whose wait is "", proves landing by reads alone. The service's clock is read once the
-// head subject's scan has ended.
+// the tail check's by reads alone (landedByReads), and reads the generation key of the generation
+// those reads name before the reads again; a resolve, whose wait is "", proves landing by reads
+// alone. The service's clock is read once the head subject's scan has ended.
 func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h head, reg *listenerwire.CatchupHeadRegistration, subject string, wait landingPath, reach func(contextstate.Evidence, contextstate.Records)) (read evidenceRead) {
 	read.ev = contextstate.Evidence{Head: h.value, HeadRevision: h.revision, SkewMs: uint64(s.clockSkew.Milliseconds())}
 	read.records = contextstate.RecordsOf(contextstate.Evidence{})
@@ -316,12 +316,16 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 			}
 		}
 		if wait != "" {
-			read.landed, err = s.awaitLandingIn(ctx, conn, h, epoch, wait)
+			if wait == landingTailCheck {
+				read.landed, err = s.landedByReads(ctx, conn, h, epoch, wait)
+			} else {
+				read.landed, err = s.awaitLandingIn(ctx, conn, h, epoch, wait)
+			}
 			if read.landed.stale {
 				read.stale = true
 				return read
 			}
-			if err != nil && !errors.Is(err, errLandingWait) {
+			if err != nil && !errors.Is(err, errLandingWait) && !errors.Is(err, errLandingUnproved) {
 				return failed(err)
 			}
 			read.ev.Landed = err == nil
@@ -590,7 +594,7 @@ func (s *Service) headLanded(ctx context.Context, conn *bus.Client, h head, subj
 		proof.seq, proof.anchor = last.seq, landingAnchor{identity: epoch.notifications, seq: last.seq}
 		return true, proof, nil
 	}
-	if epoch.restoredValue(h, last, held) {
+	if epoch.restoredValue(h) {
 		return true, proof, nil
 	}
 	through, anchor, err := epoch.lastSourced(ctx, conn)

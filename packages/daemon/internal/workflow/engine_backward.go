@@ -15,7 +15,6 @@ import (
 
 // backwardRefusal is why the guard refuses fact, and "" where it does not: the one sentence that
 // names which of the guard's readings failed. at is the moved task's phase (TaskScope.at).
-// Running steps belong to every task, so only w.Task's worker may choose its backward target.
 // Two ambiguous earlier custom steps are named with the role that can choose one with returnTo.
 // A task stands at one place, so this is one role, or at a join each role of its steps that has
 // not reported.
@@ -32,9 +31,15 @@ import (
 // transaction, reads the issue's pull request after this answers "" and refuses that move itself.
 func backwardRefusal(issue record.Issue, at phase.Phase, w Walk, fact intake.BackwardMove, served bool, two []record.TaskPlace) string {
 	var roles []claim.Role
-	for _, step := range issue.Running {
-		if step.Task == w.Task && step.Phase == at {
-			roles = append(roles, step.Role)
+	if at == phase.Accepting && w.State == record.TaskRunning && w.Wait == record.StepWaitAttestation &&
+		record.PlaceRoleAt(w.Steps, w.Place) == claim.RoleArchitect {
+		// Sign-off ended the acceptance run, but the merge gate left the task at its owner step.
+		roles = []claim.Role{claim.RoleArchitect}
+	} else {
+		for _, step := range issue.Running {
+			if step.Task == w.Task && step.Phase == at {
+				roles = append(roles, step.Role)
+			}
 		}
 	}
 	switch {
@@ -132,21 +137,6 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if at == phase.AwaitingChildren {
 		return e.waitingRefusal(ctx, tx, *issue, w, actBackwardMove, fact.Requester)
 	}
-	// The table is the guard, and it reads four things: the move names a target, a backward row
-	// of the task's phase serves an earlier place, the caller works that task's running step, and
-	// that step is no step of a join, which sends the work back with its report. An empty target is
-	// read first, since the row lookup takes it to match any row.
-	//
-	// The refusal says which of the four failed, because the four are different mistakes and a
-	// sentence naming only the role had two readers of this file guess wrong on one day: a target
-	// the table does not serve is the caller's own phase misread, a requester mismatch is a role
-	// acting on a phase that is not its own, and a move from a step of a join is a report sent as
-	// a move.
-	//
-	// The table is the one of the issue's walk, so a move back to a phase its task's line does not
-	// hold is served by no row. The move reaches the one place of its task that runs as its target
-	// before where the task stands (backwardPlace). A named place goes through the task-local
-	// returnStep judge, and its phase must match the move's target.
 	target, found, two := w.backwardPlace(at, fact.To)
 	if fact.ReturnTo > 0 && fact.To != "" {
 		place, why := backwardReturn(*issue, w, fact)

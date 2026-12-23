@@ -230,6 +230,40 @@ func TestStoreMessageIsStreamRefusedForASubjectThatHoldsItsOneMessage(t *testing
 	}
 }
 
+// A store on a subject that holds its one message, of a stream that discards a new message per
+// subject (MaxMsgsPerSubject 1, DiscardNewPerSubject), as ENVOY_CATCHUP_REQUESTS holds a context's
+// request, is ErrSubjectHeld beside ErrStreamRefused and the stream's own answer, and stores
+// nothing; a store the stream refuses for another reason, a subject another stream captures, is no
+// ErrSubjectHeld.
+func TestAPerSubjectRefusalIsErrSubjectHeld(t *testing.T) {
+	t.Parallel()
+	const stream = "STORE_HELD"
+	const subject = "catchup.request.ses_held"
+	client, js := streamOn(t, testnats.URL(t), jetstream.StreamConfig{
+		Name: stream, Subjects: []string{"catchup.>"}, Storage: jetstream.MemoryStorage,
+		MaxMsgsPerSubject: 1, Discard: jetstream.DiscardNew, DiscardNewPerSubject: true,
+	})
+	ctx := testwait.Context(t)
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "STORE_HELD_ELSEWHERE", Subjects: []string{"elsewhere.>"}, Storage: jetstream.MemoryStorage}); err != nil {
+		t.Fatalf("create stream STORE_HELD_ELSEWHERE: %v", err)
+	}
+	first, err := client.StoreMessage(ctx, stream, SubjectWrite{Subject: subject, Data: []byte("first")}, "held-1")
+	if err != nil {
+		t.Fatalf("the first request on %s: %v", subject, err)
+	}
+	_, err = client.StoreMessage(ctx, stream, SubjectWrite{Subject: subject, Data: []byte("second")}, "held-2")
+	var refusal *jetstream.APIError
+	if !errors.Is(err, ErrSubjectHeld) || !errors.Is(err, ErrStreamRefused) || !errors.As(err, &refusal) || errors.Is(err, ErrUnacknowledged) {
+		t.Errorf("a second request on a subject that holds one = %v, want ErrSubjectHeld beside ErrStreamRefused and the stream's own answer", err)
+	}
+	if _, err := client.StoreMessage(ctx, stream, SubjectWrite{Subject: "elsewhere.request.ses_held", Data: []byte("elsewhere")}, "held-3"); !errors.Is(err, ErrStreamRefused) || errors.Is(err, ErrSubjectHeld) {
+		t.Errorf("a write naming a stream that does not capture its subject = %v, want ErrStreamRefused and no ErrSubjectHeld", err)
+	}
+	if message, err := client.LastBySubject(ctx, stream, subject); err != nil || message.Sequence != first.Sequence {
+		t.Errorf("%s holds %+v (%v), want the first request at %d alone", subject, message, err, first.Sequence)
+	}
+}
+
 // A stored write the stream stored but whose acknowledgement never reaches the client
 // (testnats.Server.FreezeReplies) is ErrUnacknowledged once its context ends, and it was sent once:
 // the stream holds one copy. Sent again under the same id once the answers flow, it is answered

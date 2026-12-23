@@ -330,9 +330,6 @@ func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 			catchup.NATSURLsSetting + "=nats://127.0.0.1:4222",
 			catchup.NATSTokenFileSetting + "=" + tokenFile,
 			catchup.ContextCapSetting + "=2",
-			catchup.NotificationsSoftLimitSetting + "=1048576",
-			catchup.ReadingAgeSetting + "=2s",
-			catchup.WriterBytesSetting + "=65536",
 		}, sender...)
 	}
 	rate := func(n int) string { return bus.SenderMessagesPerMinuteEnvVar + "=" + strconv.Itoa(n) }
@@ -400,7 +397,6 @@ func TestANewReplicaServesItsContextRecordsSeriesBeforeItStarts(t *testing.T) {
 			NATSURLs: []string{"nats://127.0.0.1:4222"}, NATSTokenFile: "token",
 			HealthPort: 8080, ContextCap: 2, ReadBound: time.Minute, MaxQueueAge: time.Minute,
 			ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
-			NotificationsSoftLimit: 1 << 30, NotificationsReadingAge: time.Second, NotificationsWriterBytes: 1 << 20,
 		},
 		ProfileHistory: catchuptest.NewHistories(),
 	})

@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "readiness",
+    srcs = ["read.go"],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/readiness",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

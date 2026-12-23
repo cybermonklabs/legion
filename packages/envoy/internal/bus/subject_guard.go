@@ -71,6 +71,10 @@ func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 		"Subjects a stream's leader lists in its index but whose last message it cannot read, by stream and writer; each read wrote nothing")
 }
 
+// CatchupWriter is the writer label of envoy_unreadable_subject_total under which catch-up counts:
+// its service's guards and readers, and its sender budget's guard.
+const CatchupWriter = "catchup"
+
 // JetStreamAPI is what ReadSubject and CreateIfAbsent reach a stream through.
 type JetStreamAPI struct {
 	// Requests is request-reply over the caller's own connection: a *nats.Conn, or a Client's

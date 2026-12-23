@@ -127,6 +127,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		}, []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar}},
 		// Unset, the burst is the rate.
 		row{bus.SenderMessagesPerMinuteEnvVar + "=2001 and no burst", set(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(listenerwire.CatchupSenderBurstMax+1)), []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar}},
+		row{catchup.DispatchHealthURLSetting + " with no scheme", set(catchup.DispatchHealthURLSetting, "dispatch.internal.example:8766/healthz"), []string{catchup.DispatchHealthURLSetting}},
 	)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -681,10 +682,12 @@ func (r *drainRig) row(t *testing.T) *drainRow {
 	return row
 }
 
-// start starts the program on the row's proxy with the drain limit limit, and returns once it is
-// healthy.
+// start stores a fresh readiness entry of fan-out's, so the program's start check reads fan-out's
+// partitions owned, starts the program on the row's proxy with the drain limit limit, and returns
+// once it is healthy.
 func (row *drainRow) start(limit time.Duration) *program {
 	row.t.Helper()
+	catchuptest.FanoutOwned(row.t, row.rig.cluster)
 	p := startProgram(row.t, row.rig.binary, catchuptest.Environ(row.t, row.rig.cluster,
 		catchup.NATSURLsSetting+"="+row.proxy.URL(), catchup.DrainLimitSetting+"="+limit.String()))
 	testwait.Until(row.t, name+" to report it is healthy", func() (listenerwire.Health, bool) {

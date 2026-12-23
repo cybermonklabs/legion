@@ -17,6 +17,11 @@ import {
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
+  CATCHUP_DEAD_LETTER_NOTICE_ENVELOPE_MAX_BYTES,
+  CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
+  CATCHUP_DEAD_LETTER_NOTICE_SOURCE,
+  CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES,
+  CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES,
   CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES,
   CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX,
   CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES,
@@ -120,11 +125,13 @@ import {
   daemonReadSubject,
   ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+  sessionMailboxSubject,
   sessionServiceSubject,
 } from "./envoy-native-subjects";
 import { isRandomId, textBytes, wireText } from "./envoy-native-text";
 import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 import { sha256Hex } from "./sha256";
+import { SUBJECT_MAX_BYTES } from "./subject";
 
 // The committed vectors of every catch-up wire type, packages/envoy/listenerwire/testdata/catchup/,
 // which the Go codec runs too (listenerwire/catchup_live_test.go). A valid value decodes, encodes
@@ -455,12 +462,13 @@ test("each container carries the native pieces' own bytes", () => {
         name,
         text: contain(canonical ?? encoded),
       });
+      expect(decodeCatchup(type, textBytes(text)), `${type} ${name} as bytes`).toEqual(
+        decodeCatchup(type, text)
+      );
     }
     for (const { name, encoded, splice } of refused) {
-      expect(
-        () => decodeCatchup(type, wireText(vectorBody(contain(encoded), splice), type)),
-        `${type} ${name}`
-      ).toThrow();
+      const body = vectorBody(contain(encoded), splice);
+      expect(() => decodeCatchup(type, body), `${type} ${name}`).toThrow();
     }
   }
 });
@@ -1464,6 +1472,84 @@ test("the largest budget record encodes within v51's sizes, and one past a bound
     decodeCatchup("CatchupBudgetRecord", largest)
   );
   expect(() => decodeCatchup("CatchupBudgetRecord", padded(room + 1))).toThrow();
+});
+
+/** The text Go's json.Marshal writes for value: JSON.stringify's, but with each of `<`, `>`, `&`,
+ *  U+2028 and U+2029 written as a six-byte `\u` escape. */
+function goJSON(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[<>&\u2028\u2029]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+}
+
+// A dead letter's record, its notice's payload and the notice's envelope with every field at its
+// bound encode at their stated maxima, each below ENVOY_NOTIFICATIONS' source limit floor, and a
+// record or a payload one byte past its maximum is refused. The mailbox subject is the longest
+// session mailbox. The record and the payload are largest with a quote at each byte of every other
+// subject and of the detail, which JSON writes as two bytes; the envelope, which Go's json.Marshal
+// writes, with a `<` there and a control character at each of the 256 bytes of source_event_id,
+// each of which it writes as six.
+test("the largest dead-letter record, notice payload and notice envelope encode at their stated bytes", () => {
+  const sid = "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+  const ctx = "c".repeat(64);
+  const digest = "d".repeat(64);
+  const reason = "r".repeat(CATCHUP_LIMITS.reason_bytes);
+  const quotes = '"'.repeat(SUBJECT_MAX_BYTES);
+  const payload = {
+    recipient_session_id: sid,
+    recipient_context_id: ctx,
+    mailbox_subject: sessionMailboxSubject(sid, ctx),
+    mailbox_seq: JSON_SEQUENCE_MAX,
+    publication_digest: digest,
+    origin_subject: quotes,
+    reason,
+    detail: '"'.repeat(CATCHUP_LIMITS.detail_bytes),
+  };
+  const record = {
+    ...payload,
+    mailbox_stream_id: "m".repeat(STREAM_ID_MAX_BYTES),
+    origin_project: "PROJECTKEY",
+    notice_subject: quotes,
+    notice_nonce: "f".repeat(32),
+  };
+  const largestRecord = encodeCatchup("CatchupDeadLetterRecord", record);
+  expect(largestRecord.length).toBe(CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES);
+  expect(() =>
+    decodeCatchup(
+      "CatchupDeadLetterRecord",
+      largestRecord.replace(',"mailbox_seq"', ', "mailbox_seq"')
+    )
+  ).toThrow();
+  const largestPayload = encodeCatchup("CatchupDeadLetterNotice", payload);
+  expect(largestPayload.length).toBe(CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES);
+  expect(() =>
+    decodeCatchup(
+      "CatchupDeadLetterNotice",
+      largestPayload.replace(',"mailbox_seq"', ', "mailbox_seq"')
+    )
+  ).toThrow();
+
+  const angles = "<".repeat(SUBJECT_MAX_BYTES);
+  const largestEnvelope = goJSON({
+    event_id: "e".repeat(32),
+    source: CATCHUP_DEAD_LETTER_NOTICE_SOURCE,
+    source_event_id: "\u0001".repeat(CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES),
+    topic: angles,
+    dedupe_key: catchupDeadLetterDedupeKey(sid, ctx, digest),
+    issued_at: JSON_SEQUENCE_MAX,
+    payload_summary: `Session ${sid} refused your message for good: ${reason}.`,
+    payload: encodeCatchup("CatchupDeadLetterNotice", {
+      ...payload,
+      origin_subject: angles,
+      detail: "<".repeat(CATCHUP_LIMITS.detail_bytes),
+    }),
+    trace_id: "f".repeat(32),
+  });
+  expect(largestEnvelope.length).toBe(CATCHUP_DEAD_LETTER_NOTICE_ENVELOPE_MAX_BYTES);
+  for (const encoded of [largestRecord, largestPayload, largestEnvelope]) {
+    expect(encoded.length).toBeLessThan(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES);
+  }
 });
 
 /** `n` project keys of PROJECT_KEY_PATTERN's longest form, ten characters, in ascending order. */

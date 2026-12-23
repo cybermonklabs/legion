@@ -35,6 +35,48 @@ const (
 // production's series takes their names from.
 var ObservedSeries = []string{RefusedSeries, DeadLetteredSeries, OldestOwedSeries}
 
+// ReadMissesSeries counts each read made again after the stream's leader answered "no message",
+// by the reader that made it and its outcome (countReadMiss), so an alert on the first persisting
+// miss pages.
+const ReadMissesSeries = "envoy_catchup_read_misses_total"
+
+// ReadMissReader is the reader label of ReadMissesSeries: the kind of read that missed.
+type ReadMissReader string
+
+const (
+	ReadMissMailbox     ReadMissReader = "mailbox"
+	ReadMissHead        ReadMissReader = "head"
+	ReadMissPage        ReadMissReader = "page"
+	ReadMissEnumeration ReadMissReader = "enumeration"
+	ReadMissKey         ReadMissReader = "key"
+	ReadMissQueue       ReadMissReader = "queue"
+)
+
+// ReadMissOutcome is the outcome label of ReadMissesSeries: a miss the second read healed, a
+// predecessor near its expiry that the mailbox read tells as a retention gap, or a miss that
+// remained after the second read.
+type ReadMissOutcome string
+
+const (
+	ReadMissHealed     ReadMissOutcome = "healed"
+	ReadMissTold       ReadMissOutcome = "told"
+	ReadMissPersisting ReadMissOutcome = "persisting"
+)
+
+// errReadMissPersisting is a miss that remained after a reader's second read, which the reader
+// wraps with its subject, and which every endpoint answers unavailable with its retry interval.
+var errReadMissPersisting = errors.New("the stream's leader answered no message twice")
+
+// countReadMiss counts one read of reader made again after a "no message", with its outcome.
+func (s *Service) countReadMiss(reader ReadMissReader, outcome ReadMissOutcome) {
+	s.readMisses.Inc(readMissLabels(reader, outcome)...)
+}
+
+// readMissLabels are the labels of ReadMissesSeries for reader and outcome.
+func readMissLabels(reader ReadMissReader, outcome ReadMissOutcome) [][2]string {
+	return [][2]string{{"reader", string(reader)}, {"outcome", string(outcome)}}
+}
+
 // owedAges is the age each live context owed at its last tail check, and when that check ran, by
 // context, which the oldest-owed gauge reads.
 type owedAges struct {

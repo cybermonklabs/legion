@@ -9,7 +9,8 @@
 // KV_<bucket>, as nats.go's own writes of a key are, with Nats-Expected-Stream naming that stream
 // and no Nats-Msg-Id, and it is sent once (storeOnce): a write whose answer is lost is
 // ErrUnacknowledged, and its caller reads the key back. A write a condition refuses is
-// ErrWrongLastSequence, or for PutKeyIfSubjectAt ErrSubjectInFlight, and stores nothing.
+// ErrWrongLastSequence, or for PutKeyIfSubjectAt ErrSubjectInFlight, one the bucket's stream refuses
+// at its byte limit is ErrBucketFull beside ErrStreamRefused, and none stores anything.
 
 package bus
 

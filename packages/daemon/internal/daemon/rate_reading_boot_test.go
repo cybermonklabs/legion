@@ -27,10 +27,9 @@ import (
 // acme's default branch in the same window under its own caller kind. The reading's own count is
 // at least its listing and workflows read, and on acme at most the bot-user read beside them,
 // whichever loop minted first.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, in the boot's countingTokens). The boot puts the process's REST client on its counter's transport; the next test of the binary starts from the default.
 func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, in the boot's countingTokens).
-	// The boot puts the process's REST client on its counter's transport; the next test of the
-	// binary starts from the default.
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	// Each core counter resets an hour ahead: a boot on a loaded machine that outlasted a nearer
 	// reset would find the counts of its own calls gone with it, as GitHub's counter is.
@@ -86,10 +85,11 @@ func TestADaemonBootLogsARateReadingOfEachInstallationWithItsOwnCalls(t *testing
 // A workflow that fails after taking the process's transport releases it, so a later boot or
 // another test never inherits the failed workflow's counter. The initial nondefault transport is
 // the control: a refusal before workflow construction cannot satisfy this check accidentally.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport).
 func TestARefusedWorkflowBootReleasesItsRateTransport(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport).
 	counter := githubrate.NewCounter()
-	githubrest.SetTransport(counter.Transport(nil))
+	githubrest.SetTransport(counter.Transport("", nil))
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	if githubrest.HTTPClient() == http.DefaultClient {
 		t.Fatal("the control did not install a nondefault transport")
@@ -109,11 +109,12 @@ func TestARefusedWorkflowBootReleasesItsRateTransport(t *testing.T) {
 
 // A normal workflow stop releases only the transport it owns. A supplied token source owns no
 // counter, so stopping that workflow cannot reset a transport installed by another caller.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport).
 func TestWorkflowStopReleasesOnlyItsOwnedRateTransport(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport).
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	for _, owns := range []bool{false, true} {
-		githubrest.SetTransport(githubrate.NewCounter().Transport(nil))
+		githubrest.SetTransport(githubrate.NewCounter().Transport("", nil))
 		workflow := &workflowRuntime{ownsTransport: owns}
 		if owns {
 			workflow.receipts = githubrate.NewReceiptStream(githubrate.ProcessIdentity{

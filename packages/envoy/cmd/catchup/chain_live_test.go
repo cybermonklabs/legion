@@ -53,6 +53,7 @@ func TestTheProgramsChainBindingAnswersEveryPredecessorReadUnavailable(t *testin
 		SessionIDs:        []string{sid},
 	})
 	catchuptest.CreateStores(t, cluster)
+	catchuptest.FanoutOwned(t, cluster)
 	lines := &chainLines{}
 	program := catchuptest.StartWith(t, cluster, func(c *catchup.Config) {
 		*c = serviceConfig(c.Settings, slog.New(lines))

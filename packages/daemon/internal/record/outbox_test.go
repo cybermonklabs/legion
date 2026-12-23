@@ -195,9 +195,9 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
 		IssueBranch{Generation: 2},
-		// The merge's close of the other tasks' pull requests, and the close of the pull request of a
-		// task a later version removed (workflow's closeOtherTaskPullRequests and
-		// closeRemovedPullRequests).
+		// The merge's close of the other tasks' pull requests (workflow's closeOtherTaskPullRequests),
+		// and the close of a removed task's pull request and the removal of its working copy, which
+		// the workflow no longer queues and the outbox still runs.
 		TaskPullRequestsClose{Generation: 2, Numbers: []int{41, 43}, Comment: "Merged in #42."},
 		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
 		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"},
@@ -524,16 +524,17 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 // the outbox's own lanes (OutboxLanes): a lane added there with its kinds and not named here fails
 // both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
-	every := []OutboxKind{OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
+	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
+	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
+		OutboxKindConflictConfirm, OutboxKindMergeForward,
+		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass}
+		OutboxKindCorePoint, OutboxKindGatewayClass)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -555,6 +556,9 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	}
 	if len(lanes) != len(every) {
 		t.Errorf("the lanes list %d kinds, want the %d the outbox stores", len(lanes), len(every))
+	}
+	if got := LaneKinds(LaneRecord); !slices.Equal(got, records) {
+		t.Errorf("LaneKinds(%s) = %v, want %v", LaneRecord, got, records)
 	}
 	// A retro's bound ends a retro in order with the starts and stops of its issue, as a production
 	// check's rows do, so it runs on the lifecycle lane.
@@ -662,6 +666,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// A plan record writes Dispatch the plan one run of an issue carries out (main's plan
 		// ratings, contract 168) and starts no turn, so the pause lets it run as a step record.
 		OutboxKindPlanRecord: "",
+		// An attestation record writes Dispatch the verdict a step gave on a task's work and starts
+		// no turn, so the pause lets it run as a step record.
+		OutboxKindAttestationRecord: "",
 		// The reconcile of a tree's news of its approved design reads Dispatch and writes the news
 		// record, and starts no turn: the news reaches a role only through a news-only start, a
 		// supervise start the pause holds (op start above), so the pause lets the reconcile run,
@@ -677,6 +684,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindMergeRead: "",
 		// The Dispatch forward read records its answer without starting a turn.
 		OutboxKindForwardMergeRead: "",
+		// The stacked carry read reads GitHub and applies what it read as a fact, as the merge read
+		// does, and starts no turn; the notice its fact may write is held.
+		OutboxKindStackedCarryRead: "",
 		// A retro's bound ends a retro nobody reported: a stop that starts no turn, so the pause lets
 		// it run, as it lets a stop of any other kind.
 		OutboxKindRetroBound: "",

@@ -1698,8 +1698,16 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 					return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
 				}
 				if running != "" {
-					return nil, fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
+					home, err := r.store.IssueSandboxHome(ctx, r.project, l.spec.Issue)
+					if err != nil {
+						return nil, fmt.Errorf("read the home of sandbox %s: %w", l.name, err)
+					}
+					conflict := fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
 						l.name, s.Labels[labelTree], tree, running)
+					if home != "" && home == l.spec.Tree {
+						return nil, fmt.Errorf("%w: %w", runtime.ErrPreviousTreeInUse, conflict)
+					}
+					return nil, conflict
 				}
 				// The patch ends the old tree's pod, so its end is recorded as the daemon's first,
 				// under the relabel's own act, and the patch sends the mode's operation, the one

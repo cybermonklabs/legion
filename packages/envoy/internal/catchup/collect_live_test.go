@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -522,8 +521,10 @@ func startEvery(t *testing.T, r *rig, name string, member int, every time.Durati
 }
 
 // A tail check of a retirement whose record aged out collects nothing: past the deletion age, with
-// every record of the retired context's subject gone, the tail check answers the unknown challenge
-// and leaves the head key and its topic's text; the next collection pass deletes both.
+// every record of the retired context's subject gone, the first tail check meets a wildcard with no
+// record, answers unavailable at once and puts its replica's one sync; once that sync's record lands
+// its retry answers the unknown challenge, with no second sync, and leaves the head key and its
+// topic's text; the next collection pass deletes both.
 func TestATailCheckOfARetirementWhoseRecordAgedOutCollectsNothing(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -535,15 +536,21 @@ func TestATailCheckOfARetirementWhoseRecordAgedOutCollectsNothing(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, record := range r.writer.Records(rigSession, c.ctx) {
-		if err := stream.DeleteMsg(testnats.Context(t), record.Seq); err != nil {
-			t.Fatal(err)
-		}
+	// Retention takes the oldest records first, so once the retirement's record has aged out no
+	// older record of the bucket's source, such as an earlier sync's, is left.
+	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(native.ContextPrefix+">")); err != nil {
+		t.Fatal(err)
 	}
 	clock.advance(73 * time.Hour)
 	head, _ := native.ContextHeadKey(rigSession, c.ctx)
 	text := collectionTopic(t, c.ctx, "notifications.test.collect.expired.retirement")
-	tailChallenge(t, "the tail check of the retirement whose record aged out", native.ContextChallengeUnknown, c.tailCheck())
+	puts := syncPuts(t, a)
+	tailUnavailable(t, "the first tail check of the retirement whose record aged out", c.tailCheck())
+	awaitSyncLanded(t, r)
+	tailChallenge(t, "the retry once its sync landed", native.ContextChallengeUnknown, c.tailCheck())
+	if n := syncPuts(t, a) - puts; n != 1 {
+		t.Errorf("the tail checks of the retirement whose record aged out put %d syncs, want their replica's one", n)
+	}
 	collectionPresent(t, r, head)
 	collectionPresent(t, r, text)
 	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
@@ -1541,39 +1548,18 @@ func TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt(t *testing.T) {
 	headKeysPresent(t, r, c.sid, c.ctx)
 }
 
-func TestCollectionSettlesItsRecordAndHeadDeleteAtTheSoftLimit(t *testing.T) {
+func TestCollectionSettlesItsRecordAndHeadDelete(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: collectionSoftLimitEnv()})
+	a := r.start("a", 0, replicaConfig{now: clock.now})
 	c := r.contextOf(1, rigSession, 0)
-	c.registered("notifications.test.collect.softlimit")
+	c.registered("notifications.test.collect.settles")
 	c.retired()
-	// The new context's challenge is read before the fill, so the registration at the soft limit is
-	// one that writes: its creation record is an ordinary write.
-	other := r.contextOf(1, rigSession, 1)
-	request := acknowledging(other.registerRequest(), challenged(t, "the new context's registration", other.registerWith(other.registerRequest())).Challenge)
-	client := &bus.Client{Conn: r.operator}
-	fillToTheSoftLimit(t, r)
-	before, err := client.StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw := collectionReply(t, collectionAsync(other, listenerwire.CatchupVerbRegister, encode(t, request)))
-	if refusal, err := native.DecodeContextRefusal(raw); err != nil || refusal.Refused != native.ContextRefusalUnavailable {
-		t.Fatalf("ordinary registration at the soft limit = %q, %v; want unavailable", raw, err)
-	}
-	after, err := client.StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if before.LastSequence != after.LastSequence {
-		t.Fatal("ordinary registration wrote past the soft limit")
-	}
 	clock.advance(73 * time.Hour)
 	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
 	head, _ := native.ContextHeadKey(c.sid, c.ctx)
 	collectionDeleted(t, r, head, "72h")
-	collectionDeleted(t, r, collectionTopic(t, c.ctx, "notifications.test.collect.softlimit"), "72h")
+	collectionDeleted(t, r, collectionTopic(t, c.ctx, "notifications.test.collect.settles"), "72h")
 }
 
 type collectionResponse struct {
@@ -1795,11 +1781,13 @@ func TestCollectionAfterStoppedReplicasOutliveRetirementRetention(t *testing.T) 
 				r.contextOf(1, rigSession, catchuptest.ContextCap).registered()
 			} else {
 				waits := landingWaitsOf(t, b, "tail_check")
-				tailChallenge(t, "the tail check after stopped replicas outlived retirement retention", native.ContextChallengeUnknown, c.tailCheck())
+				tailUnavailable(t, "the first tail check after stopped replicas outlived retirement retention", c.tailCheck())
+				awaitSyncLanded(t, r)
+				tailChallenge(t, "the retry once its sync landed", native.ContextChallengeUnknown, c.tailCheck())
 				collectionPresent(t, r, head)
 				collectionPass(t, catchup.NewCollectorForTest(b.service, catchup.CollectionAgesForTest{}))
-				if got := landingWaitsOf(t, b, "tail_check") - waits; got != 1 {
-					t.Errorf("the tail check and the pass after it counted %d landing waits under tail_check, want the tail check's one", got)
+				if got := landingWaitsOf(t, b, "tail_check") - waits; got != 2 {
+					t.Errorf("the tail checks and the pass after them counted %d landing waits under tail_check, want the two tail checks' two", got)
 				}
 			}
 			collectionDeleted(t, r, head, "72h")
@@ -2148,9 +2136,6 @@ func headerBlockBytes(header map[string][]string) int {
 // ENVOY_NOTIFICATIONS carries no condition, since a source strips every Nats-Expected- header, and
 // its header block and stored size, also at the native session-id bound and a 20-digit revision,
 // stay within the sourced header's 4,608 bytes and the 91,250 bytes a head write is charged at most.
-// The charge the collector admits the marker at is at least its stored size, and exceeds it by no
-// more than the digits of the largest revision past the marker's own and the 9 bytes the source
-// header's cross-account form adds to this rig's direct one.
 func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	const (
 		unsourcedHeaderMax = 256
@@ -2324,24 +2309,16 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	sidGrowth := native.NativeSessionIDMaxBytes - len(c.sid)
 	revisionGrowth := len(largestSequence) - len(fields[1])
 	block := headerBlockBytes(sourced.Header)
-	stored := softlimit.StoredSize(sourced.Subject, sourced.Header, sourced.Data)
-	admitted, err := catchup.MarkerChargeForTest(a.service, c.sid, c.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := catchuptest.StoredSize(sourced.Subject, sourced.Header, sourced.Data)
 	worstBlock := block + sidGrowth + revisionGrowth
 	worstStored := stored + uint64(2*sidGrowth+revisionGrowth)
-	t.Logf("the sourced deletion marker: header block %d bytes (%d at the session-id bound and a 20-digit revision), stored size %d bytes (%d), admitted at %d bytes, headers %v",
-		block, worstBlock, stored, worstStored, admitted, sourced.Header)
+	t.Logf("the sourced deletion marker: header block %d bytes (%d at the session-id bound and a 20-digit revision), stored size %d bytes (%d), headers %v",
+		block, worstBlock, stored, worstStored, sourced.Header)
 	if worstBlock > sourcedHeaderMax {
 		t.Errorf("the sourced marker's header block takes %d bytes at the bounds, past %d", worstBlock, sourcedHeaderMax)
 	}
 	if worstStored > headChargeMax {
 		t.Errorf("the sourced marker takes %d stored bytes at the bounds, past %d", worstStored, headChargeMax)
-	}
-	chargeGrowth := uint64(len(strconv.FormatInt(native.JSONSequenceMax, 10))-len(fields[1])) + 9
-	if stored > admitted || admitted-stored > chargeGrowth {
-		t.Errorf("the sourced marker takes %d stored bytes and the collector admitted it at %d; want at least the stored size and at most %d more", stored, admitted, chargeGrowth)
 	}
 }
 
@@ -2445,41 +2422,6 @@ func dropContextRecords(t *testing.T, r *rig) {
 	}
 }
 
-// collectionSoftLimitEnv is the stand-in of the admission that holds ENVOY_NOTIFICATIONS at its soft
-// limit: a soft limit of 1 MiB with a reading age of 250 ms, which fillToTheSoftLimit reaches, and
-// more.
-func collectionSoftLimitEnv(more ...string) []string {
-	return append([]string{
-		catchup.NotificationsSoftLimitSetting + "=1048576",
-		catchup.ReadingAgeSetting + "=250ms",
-		catchup.WriterBytesSetting + "=1048576",
-	}, more...)
-}
-
-// fillToTheSoftLimit stores notifications until ENVOY_NOTIFICATIONS holds collectionSoftLimitEnv's
-// soft limit, then waits until a reading taken before the fill is older than its reading age, from
-// which on ordinary writes are refused and settling writes admitted.
-func fillToTheSoftLimit(t *testing.T, r *rig) {
-	t.Helper()
-	client := &bus.Client{Conn: r.operator}
-	fill := []byte(strings.Repeat("x", 262144))
-	for {
-		status, err := client.StreamStatus(testnats.Context(t), bus.Stream, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status.Bytes >= 1048576 {
-			break
-		}
-		r.writer.Notification(alphaTopic, fill)
-	}
-	filled := time.Now()
-	testwait.Until(t, "a reading from before the fill to pass the reading age", func() (time.Duration, bool) {
-		since := time.Since(filled)
-		return since, since > 250*time.Millisecond
-	})
-}
-
 // A pass waits at most twice and, after a wait that times out, waits no more, yet collects what its
 // second step proved: with the source paused, five abandoned creation heads that never landed join
 // the fallback, whose sync cannot land; the pass still deletes the old text of a registration proved
@@ -2538,18 +2480,17 @@ func TestAPassWaitsAtMostTwiceAndGoesOnAfterAWaitTimesOut(t *testing.T) {
 }
 
 // A due head whose own record has left ENVOY_NOTIFICATIONS, in a quiet bucket whose only due work is
-// its retired context's old text, at the soft limit (case 26a): no read proves the head, so the
-// pass's fallback sync, a settling write, proves it, and the pass collects the text and the head.
-func TestTheFallbackSyncProvesADueHeadAndThePassCollectsAtTheSoftLimit(t *testing.T) {
+// its retired context's old text (case 26a): no read proves the head, so the pass's fallback sync, a
+// settling write, proves it, and the pass collects the text and the head.
+func TestTheFallbackSyncProvesADueHeadAndThePassCollects(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: collectionSoftLimitEnv()})
+	a := r.start("a", 0, replicaConfig{now: clock.now})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	c.retired()
 	landedHead(t, r, c)
 	dropContextRecords(t, r)
-	fillToTheSoftLimit(t, r)
 	synced, _ := collectionKey(t, r, native.ContextSyncKey)
 	clock.advance(73 * time.Hour)
 	before := collectionWaits(t, a)
@@ -2558,7 +2499,7 @@ func TestTheFallbackSyncProvesADueHeadAndThePassCollectsAtTheSoftLimit(t *testin
 		t.Errorf("the pass counted %v landing waits, want at most two", waits)
 	}
 	if sync, held := collectionKey(t, r, native.ContextSyncKey); !held || sync.Sequence <= synced.Sequence {
-		t.Errorf("the pass at the soft limit stored no fallback sync: h.sync holds %+v, %v, before %d", sync, held, synced.Sequence)
+		t.Errorf("the pass stored no fallback sync: h.sync holds %+v, %v, before %d", sync, held, synced.Sequence)
 	}
 	collectionDeleted(t, r, collectionTopic(t, c.ctx, alphaTopic), "72h")
 	headMarked(t, r, c.ctx)
@@ -3102,8 +3043,8 @@ func fallbackRound(t *testing.T, replicas []*replica, collectors []*catchup.Coll
 }
 
 // Two replicas start their passes together every 10 minutes for 3 hours of the collection clock,
-// with the source stopped and ENVOY_NOTIFICATIONS at its soft limit (case 26o). The due contexts are
-// creation heads that carry collect, written after the source stopped, so none is proved. Each round
+// with the source stopped (case 26o). The due contexts are creation heads that carry collect,
+// written after the source stopped, so none is proved. Each round
 // withholds each replica's put on h.sync until both are held, so both read the same h.sync revision.
 // No other writer writes the bucket, so the rise of the bucket stream's last sequence over each hour
 // counts the stored syncs, the first round's generation key aside: at most one, and every pass that
@@ -3112,7 +3053,7 @@ func fallbackRound(t *testing.T, replicas []*replica, collectors []*catchup.Coll
 func TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	env := collectionSoftLimitEnv(catchup.LandingWaitSetting + "=250ms")
+	env := []string{catchup.LandingWaitSetting + "=250ms"}
 	hooks := catchup.Hooks{ClockSkew: new(time.Duration)}
 	replicas := []*replica{r.start("a", 0, replicaConfig{now: clock.now, hooks: hooks, env: env}), r.start("b", 2, replicaConfig{now: clock.now, hooks: hooks, env: env})}
 	collectors := []*catchup.CollectorForTest{passCollector(replicas[0]), passCollector(replicas[1])}
@@ -3124,7 +3065,6 @@ func TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour(t *testing.T) {
 		r.writer.WriteHead(rigSession, cid, listenerwire.CatchupContextCreation{Create: true, Collect: &listenerwire.CatchupHeadCollect{Keys: 1}}, 0)
 		due = append(due, cid)
 	}
-	fillToTheSoftLimit(t, r)
 	last := func() uint64 { return r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq }
 	hourStart, generationKey := last(), uint64(1)
 	for round := range 18 {
@@ -3167,16 +3107,14 @@ func TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour(t *testing.T) {
 }
 
 // A pass creates the key g.<generation> of the bucket's current generation once, with an empty
-// body, by a create at revision 0 with no Nats-Msg-Id and no admission, so at the soft limit too; a
-// pass of one context creates none; and later passes, with the clock past 72 hours, neither store
-// it again nor delete it.
+// body, by a create at revision 0 with no Nats-Msg-Id; a pass of one context creates none; and
+// later passes, with the clock past 72 hours, neither store it again nor delete it.
 func TestAPassCreatesTheCurrentGenerationsKeyOnceAndNeverWritesOrCollectsIt(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: collectionSoftLimitEnv()})
+	a := r.start("a", 0, replicaConfig{now: clock.now})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
-	fillToTheSoftLimit(t, r)
 	key, err := listenerwire.CatchupGenerationKey(r.writer.ContextRecordsIdentity())
 	if err != nil {
 		t.Fatal(err)
@@ -3206,19 +3144,39 @@ func TestAPassCreatesTheCurrentGenerationsKeyOnceAndNeverWritesOrCollectsIt(t *t
 // A collection record the collector writes on a lost head does not count as landed through the
 // earlier epoch's record of that head subject (case 24j, the collector's half). After a restore of
 // the bucket writes a loss mark on the head of a registration no reader has confirmed and pauses the
-// new epoch's source (restoredHeadHistory), a pass proves the loss mark, deletes the old text it
-// chose, and writes a collection record that keeps lost and confirms nothing. The next pass deletes
-// nothing after that record, until the new epoch's record of its revision lands once the source
-// resumes.
+// new epoch's source (restoredHeadHistory), a pass proves nothing and deletes nothing: the loss mark
+// lies above the bucket's restored_through, and no current-epoch record lands it. Once the source
+// resumes, the next pass proves the loss mark by its fallback sync's record, deletes the old text it
+// chose, and writes a collection record that keeps lost and confirms nothing, the source paused again
+// just before that write. The pass after it deletes nothing after that record, until the new epoch's
+// record of its revision lands once the source resumes.
 func TestACollectionRecordOnALostHeadDoesNotLandUntilTheNewEpochsRecord(t *testing.T) {
 	r, c := restoredHeadHistory(t, true)
 	clock := &collectionClock{}
 	config := unlandedReplicaConfig()
 	config.now = clock.now
+	headSubject, err := native.ContextHeadKeySubject(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pauseRecord atomic.Bool
+	config.hooks.BucketWriting = func(_ context.Context, subject string) {
+		if subject == headSubject && pauseRecord.CompareAndSwap(true, false) {
+			pauseHeadSource(t, r, 2)
+		}
+	}
 	a := r.start("a", 2, config)
 	first := orphanText(t, r, c.ctx, "notifications.test.collect.lost.first")
 	clock.advance(73 * time.Hour)
 	collector := passCollector(a)
+	lost := r.writer.Head(c.sid, c.ctx)
+	collectionPass(t, collector)
+	collectionPresent(t, r, first)
+	if h := r.writer.Head(c.sid, c.ctx); h.Revision != lost.Revision {
+		t.Fatalf("the pass with the new epoch's source paused moved the lost head from %d to %+v, want nothing proved above restored_through", lost.Revision, h)
+	}
+	resumeHeadSource(t, r, 2)
+	pauseRecord.Store(true)
 	collectionPass(t, collector)
 	collectionDeleted(t, r, first, "72h")
 	recorded := r.writer.Head(c.sid, c.ctx)

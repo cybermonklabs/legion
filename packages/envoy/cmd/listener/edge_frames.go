@@ -77,8 +77,10 @@ const (
 	framePass frameAction = iota
 	// frameDrop acknowledges the frame undelivered and counts it under its reason.
 	frameDrop
-	// frameHold withholds the frame unacknowledged, for the consumer to deliver again
-	// (withheldNotAdmitted); the relay alone reaches it, and it is never counted.
+	// frameHold withholds the frame unacknowledged, for the consumer to deliver again, and is never
+	// counted: the relay leaves a frame of a session it admitted no registration of so
+	// (withheldNotAdmitted), and the relay socket answers nak a too-large notice it could not verify
+	// (relaySocket.noticeVerdict), so the relay sends it again.
 	frameHold
 	// frameAnswerUnknown withholds a GitHub frame for want of a fresh repository answer: the relay
 	// marks the session's gap and acknowledges it, the socket answers it nak, and it is sent again.

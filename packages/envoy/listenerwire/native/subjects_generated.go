@@ -67,7 +67,7 @@ const (
 
 // sessionIDPattern is the characters of a session id of either path, which a NATS KV key token
 // holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
-var sessionIDPattern = regexp.MustCompile("^[-/_=A-Za-z0-9]+$")
+var sessionIDPattern = regexp.MustCompile(`^[-/_=A-Za-z0-9]+$`)
 
 // CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
 // is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern
@@ -75,7 +75,7 @@ var sessionIDPattern = regexp.MustCompile("^[-/_=A-Za-z0-9]+$")
 // ENVOY_CATCHUP_VERB_MAX_BYTES and ENVOY_CATCHUP_VERB_PATTERN.
 const CatchupVerbMaxBytes = 15
 
-var catchupVerbPattern = regexp.MustCompile("^[a-z][a-z0-9_-]{0,14}$")
+var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,14}$`)
 
 // RoleCatchupVerb is the verb of the ordered role catch-up, whose request goes on the session
 // service subject of the context that sends it (RoleCatchupSubject). Generated from
@@ -145,7 +145,7 @@ const ContextDomain = "envoy-context-v1"
 // Generated from ENVOY_CONTEXT_OWNER_MAX_BYTES and ENVOY_CONTEXT_OWNER_PATTERN.
 const ContextOwnerMaxBytes = 64
 
-var contextOwnerPattern = regexp.MustCompile("^[a-z0-9-]{1,64}$")
+var contextOwnerPattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
 // The words of other contracts the builders read: the Legion lane's prefix
 // (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key
@@ -157,4 +157,4 @@ const (
 	subjectSegmentReplaced = "." + " " + "\t" + "\r" + "\n" + "*" + ">"
 )
 
-var projectKeyPattern = regexp.MustCompile("^[A-Z][A-Z0-9]{1,9}$")
+var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)

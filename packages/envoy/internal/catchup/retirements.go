@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -35,7 +34,7 @@ func (s *Service) consumeRetirements(ctx context.Context) error {
 func (s *Service) ownerRetirementDelivery(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 	request, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](delivery.Message.Data)
 	if err != nil {
-		s.records.undecodableRetirements.Inc()
+		s.undecodableRetirements.Inc()
 		s.logger.Error("catch-up terminates an undecodable owner retirement", "sequence", delivery.Message.Sequence, "error", err)
 		return bus.Poison("invalid owner retirement")
 	}
@@ -136,7 +135,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 			return err
 		}
 		s.hooks.recordWrites(ctx, subject)
-		revision, err := s.writeHead(ctx, conn, h, value, softlimit.Settling, nil, 0)
+		revision, err := s.writeHead(ctx, conn, h, value, writeSettling, nil)
 		if errors.Is(err, errHeadMoved) || errors.Is(err, bus.ErrUnacknowledged) {
 			continue
 		}

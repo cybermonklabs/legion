@@ -1,0 +1,62 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestCommandProcess(t *testing.T) {
+	if os.Getenv("EVENT_JOBS_TEST_PROCESS") != "1" {
+		return
+	}
+	for i, arg := range os.Args {
+		if arg == "--" {
+			os.Args = append(os.Args[:1], os.Args[i+1:]...)
+			main()
+			os.Exit(0)
+		}
+	}
+	t.Fatal("missing test process argument separator")
+}
+
+func testCommand(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestCommandProcess$", "--"}, args...)...)
+	cmd.Env = append(os.Environ(), "EVENT_JOBS_TEST_PROCESS=1")
+	return cmd
+}
+
+func TestCommandRequiresExactlyOneKnownSubcommand(t *testing.T) {
+	for _, args := range [][]string{nil, {"unknown"}, {"code-survival", "extra"}} {
+		t.Run(fmt.Sprint(args), func(t *testing.T) {
+			cmd := testCommand(t, args...)
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "usage: event-jobs code-survival") {
+				t.Fatalf("command with %v = %v, %q; want usage and exit 2", args, err, out)
+			}
+		})
+	}
+}
+
+func TestCodeSurvivalRefusesEachMissingSettingBeforeStarting(t *testing.T) {
+	keys := []string{
+		"EVENT_JOBS_CLICKHOUSE_URL", "EVENT_JOBS_CLICKHOUSE_USER", "EVENT_JOBS_CLICKHOUSE_PASSWORD",
+		"GITHUB_TOKEN", "EVENT_JOBS_WORK_DIR",
+	}
+	for _, key := range keys {
+		t.Setenv(key, "unused")
+	}
+	for _, key := range keys {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, "")
+			err := runCodeSurvival(context.Background())
+			if err == nil || err.Error() != key+" is required" {
+				t.Fatalf("run = %v; want a refusal naming %s", err, key)
+			}
+		})
+	}
+}

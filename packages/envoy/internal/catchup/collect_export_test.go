@@ -98,9 +98,3 @@ func CollectionFollowForTest(ctx context.Context, s *Service, sid, cid, change s
 }
 
 func CollectionLandingWaitForTest(err error) bool { return errors.Is(err, errLandingWait) }
-
-// MarkerChargeForTest is the charge the collector admits the head key deletion marker of context
-// cid of session sid at, as a settling write of ENVOY_NOTIFICATIONS.
-func MarkerChargeForTest(s *Service, sid, cid string) (uint64, error) {
-	return s.collector().markerCharge(sid, cid)
-}

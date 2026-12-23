@@ -84,20 +84,65 @@ func (s *Service) position(ctx context.Context, conn *bus.Client, sid, cid strin
 }
 
 // keyValue is the newest value of a key, whose subject in its bucket's stream is subject, as that
-// stream's leader holds it, read on conn (bus.Client.LastBySubject), and false when the key holds
-// none: no write, a delete or a purge.
+// stream's leader holds it, read on conn (readKey), and false when the key holds none: a delete or
+// a purge, or a "no message" the leader's index does not list, which each caller takes as absent
+// because its answer then only errs toward telling more.
 func (s *Service) keyValue(ctx context.Context, conn *bus.Client, stream, subject string) (bus.SubjectMessage, bool, error) {
-	msg, err := conn.LastBySubject(ctx, stream, subject)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return bus.SubjectMessage{}, false, nil
-	}
-	if err != nil {
+	msg, read, err := s.readKey(ctx, conn, stream, subject, ReadMissKey)
+	if err != nil || read != keyFound {
 		return bus.SubjectMessage{}, false, err
 	}
-	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
-		return bus.SubjectMessage{}, false, nil
-	}
 	return msg, true, nil
+}
+
+// keyRead is what readKey found of a key or a single subject.
+type keyRead int
+
+const (
+	// keyFound is a message that is no delete or purge marker.
+	keyFound keyRead = iota
+	// keyMarker is a delete or purge marker.
+	keyMarker
+	// keyUnlisted is "no message" on a subject the leader's index then listed no message under.
+	// That is no proof of absence either (nats-io/nats-server#9072), so a caller takes it as
+	// absent only where that errs toward telling more.
+	keyUnlisted
+)
+
+// readKey reads the newest message of subject in stream at the stream's leader on conn
+// (bus.Client.LastBySubject), for reader. "No message" proves nothing alone: nats-server v2.15.4
+// answers it for a record whose block it cannot load and from a leader that lost its quorum. So on
+// "no message" it reads the leader's index of subject (bus.Client.StreamStatus), which never reads
+// the cache: a subject the index does not list is keyUnlisted, and a listed one was missed and is
+// read once more, a message then counted healed and a second "no message" counted persisting and
+// answered errReadMissPersisting, which every endpoint answers unavailable with its retry interval.
+// No branch reads the server's version, so the second read stays after an upstream fix.
+func (s *Service) readKey(ctx context.Context, conn *bus.Client, stream, subject string, reader ReadMissReader) (bus.SubjectMessage, keyRead, error) {
+	msg, err := conn.LastBySubject(ctx, stream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		status, statusErr := conn.StreamStatus(ctx, stream, subject)
+		if statusErr != nil {
+			return bus.SubjectMessage{}, keyFound, fmt.Errorf("read the index of %s in %s after its read answered no message: %w", subject, stream, statusErr)
+		}
+		if _, listed := status.Subjects[subject]; !listed {
+			return bus.SubjectMessage{}, keyUnlisted, nil
+		}
+		msg, err = conn.LastBySubject(ctx, stream, subject)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+			s.countReadMiss(reader, ReadMissPersisting)
+			return bus.SubjectMessage{}, keyFound, fmt.Errorf("%s in %s: %w", subject, stream, errReadMissPersisting)
+		case err == nil:
+			s.countReadMiss(reader, ReadMissHealed)
+		}
+	}
+	if err != nil {
+		return bus.SubjectMessage{}, keyFound, err
+	}
+	if markerMessage(msg) {
+		return msg, keyMarker, nil
+	}
+	return msg, keyFound, nil
 }
 
 // headerValue is the first value header holds under name, exactly as named, and "" for none.

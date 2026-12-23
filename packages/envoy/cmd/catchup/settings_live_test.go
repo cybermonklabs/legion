@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,24 +38,27 @@ const unset = "\x00unset"
 // at it, or a context operation's wait beside two landing waits at it, passes time.Duration's range.
 const pastEveryWindow = "2562047h47m16s"
 
+// credentialHealthURL is a Dispatch health address that carries a user and a password, which the
+// setting refuses without logging them. It is built, not written out, because the repository's
+// pre-push check refuses a URL literal that holds a password.
+var credentialHealthURL = (&url.URL{Scheme: "http", User: url.UserPassword("operator", "hunter2"), Host: "dispatch.internal.example", Path: "/healthz"}).String()
+
 // malformed is each row's cases that stop the start naming the row: values its rule refuses, and
 // for a required row its absence.
 var malformed = map[string][]string{
-	catchup.NATSURLsSetting:               {unset, "", " , ", "nats://127.0.0.1:99999", "http://127.0.0.1:4222", "nats://user@127.0.0.1:4222/@path"},
-	catchup.NATSTokenFileSetting:          {unset, "", "/nonexistent/catchup-token", "<an empty file>"},
-	catchup.HealthPortSetting:             {"", "0", "65536", "99999", "-1", "http"},
-	catchup.ContextCapSetting:             {unset, "", "0", "1", "-2", "two", "+3", " 4", strconv.Itoa(native.SessionContextsMaxIDs + 1)},
-	catchup.ReadBoundSetting:              {"", "5", "slow", "999ms", pastEveryWindow},
-	catchup.MaxQueueAgeSetting:            {"", "300", "long", "999ms", pastEveryWindow},
-	catchup.ResponseThresholdSetting:      {"", "1800", "never", "999ms", "21m"},
-	catchup.PageBytesSetting:              {"", "0", "-1", "lots", "1e6"},
-	catchup.DrainLimitSetting:             {"", "30", "forever", "999ms"},
-	bus.SenderMessagesPerMinuteEnvVar:     {"-1", "60001", "many", "1.5"},
-	bus.SenderMessageBurstEnvVar:          {"0", "-3", "burst"},
-	catchup.NotificationsSoftLimitSetting: {unset, "", "0", "-1", "+1", "1.5", "18446744073709551616"},
-	catchup.ReadingAgeSetting:             {unset, "", "0s", "-1s", "2"},
-	catchup.WriterBytesSetting:            {unset, "", "0", "-1", "+1", "1.5", "18446744073709551616"},
-	catchup.LandingWaitSetting:            {"", "0s", "-1s", "soon", pastEveryWindow},
+	catchup.NATSURLsSetting:           {unset, "", " , ", "nats://127.0.0.1:99999", "http://127.0.0.1:4222", "nats://user@127.0.0.1:4222/@path"},
+	catchup.NATSTokenFileSetting:      {unset, "", "/nonexistent/catchup-token", "<an empty file>"},
+	catchup.HealthPortSetting:         {"", "0", "65536", "99999", "-1", "http"},
+	catchup.ContextCapSetting:         {unset, "", "0", "1", "-2", "two", "+3", " 4", strconv.Itoa(native.SessionContextsMaxIDs + 1)},
+	catchup.ReadBoundSetting:          {"", "5", "slow", "999ms", pastEveryWindow},
+	catchup.MaxQueueAgeSetting:        {"", "300", "long", "999ms", pastEveryWindow},
+	catchup.ResponseThresholdSetting:  {"", "1800", "never", "999ms", "21m"},
+	catchup.PageBytesSetting:          {"", "0", "-1", "lots", "1e6"},
+	catchup.DrainLimitSetting:         {"", "30", "forever", "999ms"},
+	bus.SenderMessagesPerMinuteEnvVar: {"-1", "60001", "many", "1.5"},
+	bus.SenderMessageBurstEnvVar:      {"0", "-3", "burst"},
+	catchup.LandingWaitSetting:        {"", "0s", "-1s", "soon", pastEveryWindow},
+	catchup.DispatchHealthURLSetting:  {"", "dispatch.internal.example:8766/healthz", "ftp://dispatch.internal.example/healthz", "http:///healthz", credentialHealthURL},
 }
 
 // Every row of the table has a malformed case, and each case stops the start before it listens or
@@ -93,6 +97,9 @@ func TestEverySettingRefusesAMalformedValueByName(t *testing.T) {
 				}
 				if path := environ[row.Name]; row.Name == catchup.NATSTokenFileSetting && path != "" && strings.Contains(logged, path) {
 					t.Errorf("the refusal of %s %s printed the file's path %s: %q", row.Name, label, path, logged)
+				}
+				if row.Name == catchup.DispatchHealthURLSetting && strings.Contains(logged, "hunter2") {
+					t.Errorf("the refusal of %s %s printed the address's password: %q", row.Name, label, logged)
 				}
 			})
 		}
@@ -222,13 +229,10 @@ func validSettings(t *testing.T) map[string]string {
 		t.Fatalf("read the held health port: %v", err)
 	}
 	return map[string]string{
-		catchup.NATSURLsSetting:               "nats://" + testport.Refused(t),
-		catchup.NATSTokenFileSetting:          writeFile(t, "token", "a.projected.token"),
-		catchup.HealthPortSetting:             port,
-		catchup.ContextCapSetting:             "2",
-		catchup.NotificationsSoftLimitSetting: "1125899906842624",
-		catchup.ReadingAgeSetting:             "1h",
-		catchup.WriterBytesSetting:            "1125899906842624",
+		catchup.NATSURLsSetting:      "nats://" + testport.Refused(t),
+		catchup.NATSTokenFileSetting: writeFile(t, "token", "a.projected.token"),
+		catchup.HealthPortSetting:    port,
+		catchup.ContextCapSetting:    "2",
 	}
 }
 

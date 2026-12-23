@@ -240,8 +240,8 @@ func TestATasksBranchThatOriginLacksMakesNoWorkingCopy(t *testing.T) {
 // The wait for the clone's lock ends with its caller's context: a provision of a task's working
 // copy while another holder keeps the clone's lock (CloneLock) is refused once its context ends,
 // naming the lock it waited for and the context's reason, and makes nothing; the holder keeps the
-// lock. The answer is waited for with no span of its own (testwait.Receive), so a wait that never
-// reads its context fails the row by name at the test binary's deadline.
+// lock. The answer is waited for with testwait.Receive, so a wait that never reads its context
+// fails the row by name before the test binary's deadline.
 func TestTheWaitForTheClonesLockEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -828,9 +828,8 @@ func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t 
 // ends, naming the working copy, the lock's file and the context's reason; it runs no git and no
 // jj, which the runner records, and makes nothing. It holds no other lock after: the clone's lock is
 // free, and a provision of another task's working copy of the clone then runs to its end, while the
-// holder keeps the lock of the first. The answer is waited for with no span of its own
-// (testwait.Receive), so a wait that never reads its context fails the row by name at the test
-// binary's deadline.
+// holder keeps the lock of the first. The answer is waited for with testwait.Receive, so a wait
+// that never reads its context fails the row by name before the test binary's deadline.
 func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -238,7 +239,7 @@ func TestCreateIssueForcedExternalRecordsNoCheckThatNeverRan(t *testing.T) {
 	}
 	suggestions := decodeBody[struct {
 		Advice struct {
-			Suggestions model.Suggestions `json:"suggestions"`
+			Suggestions displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, response).Advice.Suggestions
 	if suggestions.NearCopyCheck != "" || len(suggestions.TitleMatches) != 0 || suggestions.LikelyDuplicate != nil {
@@ -271,7 +272,7 @@ func TestCreateIssueNudgeIsAbsentWhenTheGateDoesNotAnswer(t *testing.T) {
 	created := requireCreatedIssue(t, response)
 	suggestions := decodeBody[struct {
 		Advice struct {
-			Suggestions model.Suggestions `json:"suggestions"`
+			Suggestions displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, response).Advice.Suggestions
 	if want := nearCopyCheckNotMade(spentGateBound); suggestions.NearCopyCheck != want {
@@ -300,7 +301,7 @@ func TestCreateIssueNudgesTheClosestOpenIssueBelowTheRefusal(t *testing.T) {
 	created := requireCreatedIssue(t, response)
 	body := decodeBody[struct {
 		Advice struct {
-			Suggestions model.Suggestions `json:"suggestions"`
+			Suggestions displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, response)
 	likely := body.Advice.Suggestions.LikelyDuplicate
@@ -332,7 +333,7 @@ func TestCreateIssueNudgesNobodyBelowTheNudgeBar(t *testing.T) {
 	requireAnsweredCreate(t, response)
 	body := decodeBody[struct {
 		Advice struct {
-			Suggestions model.Suggestions `json:"suggestions"`
+			Suggestions displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, response)
 	if body.Advice.Suggestions.LikelyDuplicate != nil {
@@ -360,7 +361,7 @@ func TestCreateIssueNudgesNobodyOnACreateItRefuses(t *testing.T) {
 	requireCreatedIssue(t, forced)
 	suggestions := decodeBody[struct {
 		Advice struct {
-			Suggestions model.Suggestions `json:"suggestions"`
+			Suggestions displaymodel.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, forced).Advice.Suggestions
 	if suggestions.LikelyDuplicate != nil {

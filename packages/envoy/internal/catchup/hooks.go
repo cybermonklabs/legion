@@ -79,12 +79,9 @@ type hooks struct {
 	// subject: a message stored here under that nonce is one the notice's publish is answered as a
 	// duplicate of.
 	noticePublishing func(ctx context.Context, subject string)
-	// admissionReading is called when the admission of ENVOY_NOTIFICATIONS reads the stream's
-	// stored bytes, after the reading's instant is taken and before the read: a record stored here
-	// is read by a reading that started before it.
-	admissionReading func(ctx context.Context)
 	// landingReading is called in a landing wait (awaitLanding) before each read of the head
-	// subject's newest record, with the subject and the revision the wait is for, so a test makes
+	// subject's newest record, and in the tail check's landing (landedByReads) before each read of
+	// the last sourced revision, with the subject and the revision the wait is for, so a test makes
 	// the wait read once a record has landed.
 	landingReading func(ctx context.Context, subject string, revision uint64)
 	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan or
@@ -103,6 +100,11 @@ type hooks struct {
 	// makes (headRecords.next), with the subject and the sequence it reads from, so a test counts
 	// what a classification reads.
 	evidenceRecordReads func(ctx context.Context, subject string, from uint64)
+	// claimReading answers each reading a claim's check takes after its scan (settleClaim) in the
+	// place of the leader's STREAM.INFO of stream filtered on subject, which read takes, so a test
+	// lands a message around the reading or answers it as a server that holds an older part of
+	// the stream does.
+	claimReading func(ctx context.Context, stream, subject string, read func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
 	// passTimer makes each timer of the collection's run, the hour mark of a pass and the wait
 	// before the next one, in place of time.NewTimer: it answers the channel the timer fires on,
 	// and ctx ends once run no longer waits for it. A test fires each timer when it chooses, so
@@ -141,6 +143,12 @@ type hooks struct {
 	sendHeld func(ctx context.Context, msg bus.SubjectWrite)
 	// flushHeld holds a sending connection's flush, named connection.
 	flushHeld func(ctx context.Context, connection string)
+	// passApplied is told of each pass record the replica applies, with the identity of
+	// ENVOY_NOTIFICATIONS it was read under and its sequence, once the replica's decisions read it.
+	passApplied func(identity string, seq uint64)
+	// passReading is called by the replica's follower of the pass records before each of its reads,
+	// so a test whose check reads every request a connection sends holds the follower off it.
+	passReading func(ctx context.Context)
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -225,15 +233,21 @@ func (h hooks) noticeDue(ctx context.Context, subject string) {
 	}
 }
 
-func (h hooks) admissionReads(ctx context.Context) {
-	if h.admissionReading != nil {
-		h.admissionReading(ctx)
-	}
-}
-
 func (h hooks) landingReads(ctx context.Context, subject string, revision uint64) {
 	if h.landingReading != nil {
 		h.landingReading(ctx, subject, revision)
+	}
+}
+
+func (h hooks) passAppliedTo(identity string, seq uint64) {
+	if h.passApplied != nil {
+		h.passApplied(identity, seq)
+	}
+}
+
+func (h hooks) passReads(ctx context.Context) {
+	if h.passReading != nil {
+		h.passReading(ctx)
 	}
 }
 

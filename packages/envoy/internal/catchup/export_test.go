@@ -57,11 +57,9 @@ type Hooks struct {
 	// NoticePublishing is called once a dead-letter record that names a notice is durable, before
 	// its notice is published, with the dead-letter subject.
 	NoticePublishing func(ctx context.Context, subject string)
-	// AdmissionReading is called when the admission of ENVOY_NOTIFICATIONS reads the stream's
-	// stored bytes, after the reading's instant is taken and before the read.
-	AdmissionReading func(ctx context.Context)
 	// LandingReading is called in a landing wait before each read of the head subject's newest
-	// record, with the subject and the revision the wait is for.
+	// record, and in the tail check's landing before each read of the last sourced revision, with
+	// the subject and the revision the wait is for.
 	LandingReading func(ctx context.Context, subject string, revision uint64)
 	EvidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
 	// EvidenceFirstRecord replaces the stored time of the record that an evidence read's message get
@@ -73,6 +71,9 @@ type Hooks struct {
 	// EvidenceRecordReads is told of each read of a head subject's records that an evidence read
 	// makes, with the subject and the sequence it reads from.
 	EvidenceRecordReads func(ctx context.Context, subject string, from uint64)
+	// ClaimReading answers each reading a claim's check takes after its scan, in the place of the
+	// leader's STREAM.INFO of stream filtered on subject, which read takes.
+	ClaimReading func(ctx context.Context, stream, subject string, read func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
 	// PassTimer makes each timer of the collection's run, the hour mark of a pass and the wait
 	// before the next one: it answers the channel the timer fires on, and ctx ends once run no
 	// longer waits for it.
@@ -99,6 +100,11 @@ type Hooks struct {
 	SocketClosed func(connection string, at time.Time)
 	SendHeld     func(ctx context.Context, msg bus.SubjectWrite)
 	FlushHeld    func(ctx context.Context, connection string)
+	// PassApplied is told of each pass record the replica applies, with the identity of
+	// ENVOY_NOTIFICATIONS it was read under and its sequence, once the replica's decisions read it.
+	PassApplied func(identity string, seq uint64)
+	// PassReading is called by the replica's follower of the pass records before each of its reads.
+	PassReading func(ctx context.Context)
 }
 
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls, and a count of its
@@ -124,12 +130,12 @@ func SetHooks(cfg *Config, h Hooks) {
 		guardWriting:        guardWriting,
 		guardReads:          h.GuardReads,
 		noticePublishing:    h.NoticePublishing,
-		admissionReading:    h.AdmissionReading,
 		landingReading:      h.LandingReading,
 		evidenceStatus:      h.EvidenceStatus,
 		evidenceFirstRecord: h.EvidenceFirstRecord,
 		evidenceSourceFirst: h.EvidenceSourceFirst,
 		evidenceRecordReads: h.EvidenceRecordReads,
+		claimReading:        h.ClaimReading,
 		passTimer:           h.PassTimer,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
@@ -140,6 +146,8 @@ func SetHooks(cfg *Config, h Hooks) {
 		socketClosed:        h.SocketClosed,
 		sendHeld:            h.SendHeld,
 		flushHeld:           h.FlushHeld,
+		passApplied:         h.PassApplied,
+		passReading:         h.PassReading,
 		pinnedURLs:          slices.Clone(h.PinnedURLs),
 		owedObserving:       new(atomic.Int64),
 	}
@@ -189,26 +197,6 @@ func FlushForTest(ctx context.Context, s *Service) error {
 	return nil
 }
 
-// AdmissionReadForTest takes one reading of ENVOY_NOTIFICATIONS's stored bytes through s's admission,
-// as an admit whose reading is missing or old does, and answers the bytes of s's ordinary writes that
-// no reading reflects after it.
-func AdmissionReadForTest(ctx context.Context, s *Service) (uint64, error) {
-	records := s.records
-	if err := s.readAdmission(ctx, records); err != nil {
-		return 0, err
-	}
-	return records.admission.Unreflected(), nil
-}
-
-// CountedForTest is the bytes of s's ordinary writes that no reading reflects, and how many of them
-// wait for their source or a read-back, with no reading taken.
-func CountedForTest(s *Service) (uint64, int, error) {
-	records := s.records
-	records.awaitingMu.Lock()
-	defer records.awaitingMu.Unlock()
-	return records.admission.Unreflected(), len(records.awaiting), nil
-}
-
 // AnswerStoreReadsForTest makes answer answer each stream message get s makes on its storage
 // connection (bus.Client.AnswerStreamReadsForTest), until the function it returns puts back the
 // answer it found.
@@ -229,6 +217,60 @@ func AnswerReaderReadsForTest(s *Service, answer bus.ReaderReadAnswer) (restore 
 	return store.AnswerReaderReadsForTest(answer)
 }
 
+// ClaimResult is what a record's claim settles (claimResult): Holds, or a race write whose walk goes
+// on from RaceFrom.
+type ClaimResult = claimResult
+
+// ErrClaimUnavailable is wrapped by a claim that three readings in a row left short of a complete
+// scan (errClaimUnavailable).
+var ErrClaimUnavailable = errClaimUnavailable
+
+// SettleClaimForTest settles, on s's storage connection, the claim of the record at x on subject of
+// stream that names q (settleClaim).
+func SettleClaimForTest(ctx context.Context, s *Service, stream, subject string, x, q uint64) (ClaimResult, error) {
+	return s.settleClaim(ctx, storeOf(s), stream, subject, x, q)
+}
+
+// NewestPassForTest is s's read of the newest pass record for a request of its own, on its storage
+// connection (newestPass): the sequence of the message it read and of the pass record that message
+// resolves to, 0 for none.
+func NewestPassForTest(ctx context.Context, s *Service) (newest, seq uint64, err error) {
+	pass, err := s.newestPass(ctx, storeOf(s), &visibilities{})
+	return pass.Newest, pass.Seq, err
+}
+
+// OriginVisibilityForTest is project's visibility as s reads it for a request of its own, on its
+// storage connection (originVisibility).
+func OriginVisibilityForTest(ctx context.Context, s *Service, project string) (native.ProjectVisibility, error) {
+	visibility, _, err := s.originVisibility(ctx, storeOf(s), &visibilities{}, project)
+	return visibility, err
+}
+
+// LastReadForTest is project's last successful authority read as s reads it for a request of its
+// own, on its storage connection (lastRead): when the stream stored the pass record that names it,
+// and false for none.
+func LastReadForTest(ctx context.Context, s *Service, project string) (time.Time, bool, error) {
+	read, err := s.lastRead(ctx, storeOf(s), &visibilities{}, project)
+	if err != nil || read == nil {
+		return time.Time{}, false, err
+	}
+	return read.at, true, nil
+}
+
+// VisibleRepositoriesForTest is each repository of the key of the GitHub subject that a context of
+// scope listing projects sees, as s reads it for a request of its own, on its storage connection
+// (visibleRepositories).
+func VisibleRepositoriesForTest(ctx context.Context, s *Service, scope string, projects []string, subject string) ([]string, error) {
+	return s.visibleRepositories(ctx, storeOf(s), contextScope{scope: scope, projects: projects}, &visibilities{}, subject)
+}
+
+// storeOf is s's storage connection.
+func storeOf(s *Service) *bus.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.store
+}
+
 // ScopePermits is the scope decision the service makes of a copy or a stored subject of
 // originProject on originSubject, whose project's visibility is originVisibility, for a context
 // whose scope is scope, readOnly, approveOnly and projects: the one call the merged view, the stored
@@ -241,9 +283,89 @@ func ScopePermits(scope string, readOnly, approveOnly bool, projects []string, o
 // notification and found nothing, to read the store once more (readSettle).
 const ReadSettle = readSettle
 
+// SweepWatermarkForTest is roleSubject's sweep watermark as s reads it (sweepWatermark).
+func SweepWatermarkForTest(s *Service, ctx context.Context, roleSubject string) (uint64, error) {
+	return s.sweepWatermark(ctx, roleSubject)
+}
+
+// ErrNoSweepWatermarkReader is what a read of a sweep watermark answers where no reader is bound
+// (errNoSweepWatermarkReader).
+var ErrNoSweepWatermarkReader = errNoSweepWatermarkReader
+
+// PassState is a replica's applied position in the pass records of ENVOY_NOTIFICATIONS (passState);
+// the zero value has applied none.
+type PassState struct{ state passState }
+
+// PassApplyResult is what a replica's apply of a pass record did (applyResult).
+type PassApplyResult = applyResult
+
+// The results of an apply.
+const (
+	PassInOrder   = applyInOrder
+	PassHeld      = applyHeld
+	PassRestarted = applyRestart
+	PassBehind    = applyBehind
+)
+
+// PassVerdict is what a replica's applied pass record decides of a project (passVerdict).
+type PassVerdict = passVerdict
+
+// The verdicts of an applied pass record.
+const (
+	PassDecided = passDecided
+	PassUnknown = passUnknown
+	PassStale   = passStale
+)
+
+// Apply is p's apply of the pass record rec at seq, read under identity with floor the
+// restored_through of ENVOY_NOTIFICATIONS' newest recovery record (passState.apply).
+func (p PassState) Apply(identity string, seq uint64, rec listenerwire.CatchupPassRecord, floor uint64) (PassState, PassApplyResult) {
+	next, result := p.state.apply(identity, seq, rec, floor)
+	return PassState{next}, result
+}
+
+// Position is the identity and the sequence of the pass record p applied last.
+func (p PassState) Position() (string, uint64) { return p.state.identity, p.state.seq }
+
+// Visibility is what p decides of project (passView.visibility).
+func (p PassState) Visibility(project string) (native.ProjectVisibility, PassVerdict) {
+	return p.state.view().visibility(project)
+}
+
 // DeadLetterOperationWait is how long a permanent-refusal request waits for its dead letter and
 // its notice before it answers unavailable (deadLetterOperationWait).
 const DeadLetterOperationWait = deadLetterOperationWait
+
+// StoreDeadLetterForTest stores record on subject as a permanent refusal's dead letter is stored
+// (storeDeadLetter), and answers the sequence it is stored at.
+func StoreDeadLetterForTest(ctx context.Context, s *Service, subject string, record listenerwire.CatchupDeadLetterRecord) (uint64, error) {
+	stored, err := s.storeDeadLetter(ctx, subject, record, "")
+	return stored.seq, err
+}
+
+// PublishNoticeForTest sends record's notice as its sender does (publishNotice), with the refused
+// copy's event id eventID.
+func PublishNoticeForTest(ctx context.Context, s *Service, record listenerwire.CatchupDeadLetterRecord, eventID string) (bool, error) {
+	return s.publishNotice(ctx, record, eventID)
+}
+
+// NoticeWaitersForTest counts the callers that wait for the outcome of a notice sender of s
+// (noticeSenders), over every nonce.
+func NoticeWaitersForTest(s *Service) int {
+	s.notices.mu.Lock()
+	defer s.notices.mu.Unlock()
+	n := 0
+	for _, waiting := range s.notices.waiting {
+		n += len(waiting)
+	}
+	return n
+}
+
+// NoticeEnvelope is record's notice to its sender at now, with the refused copy's event id eventID
+// (noticeEnvelope).
+func NoticeEnvelope(record listenerwire.CatchupDeadLetterRecord, eventID string, now time.Time) (listenerwire.Envelope, error) {
+	return noticeEnvelope(record, eventID, now)
+}
 
 // ReplyFamily is the reply family of the caller kind that subject names, and whether the service
 // serves that kind (replyFamily).

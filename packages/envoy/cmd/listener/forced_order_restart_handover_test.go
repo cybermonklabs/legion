@@ -54,9 +54,9 @@ const nextOwnerConnection = "next-owner-session-consumers"
 // which delivers them in stream order and drops the hand-over naks, since it holds none of those
 // messages pending (nats-server's processNak). Delivery 1 shows that the restart, not the naks,
 // gave the messages back.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once.
 func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStreamOrder(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once.
 	// Unowned until holdFramesAtOneInstant has registered the session through it.
 	old, fake := newRelayRigUnownedOnFakeClock(t)
 	// The listener the session moves to: a second task of the same machine id on the same account
@@ -135,9 +135,9 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 		if from := frame.listener(); from != next.relays.inbox {
 			t.Fatalf("frame %d (seq %d) came from the relay at %s, want the next owner's at %s", i+1, frame.seq, from, next.relays.inbox)
 		}
-		count, err := strconv.ParseUint(frame.msg.Header.Get(relayHeaderDelivered), 10, 64)
+		count, err := strconv.ParseUint(frame.msg.Header.Get(bus.RelayHeaderDelivered), 10, 64)
 		if err != nil {
-			t.Fatalf("frame %d (seq %d) carries delivery count %q: %v", i+1, frame.seq, frame.msg.Header.Get(relayHeaderDelivered), err)
+			t.Fatalf("frame %d (seq %d) carries delivery count %q: %v", i+1, frame.seq, frame.msg.Header.Get(bus.RelayHeaderDelivered), err)
 		}
 		delivered[i] = count
 		order[i] = fmt.Sprintf("%d/%d", frame.seq, count)

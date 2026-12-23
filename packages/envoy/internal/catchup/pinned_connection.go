@@ -2,6 +2,7 @@ package catchup
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -48,9 +49,7 @@ func (s *Service) dialPinned(ctx context.Context) (*bus.Client, func() string, e
 		if s.stopped() {
 			return nil, nil, context.Canceled
 		}
-		// Each write of this client is a conditional write that names its stream, which judges the
-		// subject, so deployed stream subjects have no use here.
-		client, presented, err := s.connectPresenting(urls, ServiceName+"-pinned", IdentityStore, bus.WithoutReconnect(), bus.WithoutStreamSubjects())
+		client, presented, err := s.connectPinned(urls)
 		if err == nil {
 			s.mu.Lock()
 			ended := ctx.Err()
@@ -81,10 +80,42 @@ func (s *Service) dialPinned(ctx context.Context) (*bus.Client, func() string, e
 	}
 }
 
+// connectPinned dials the pinned connection once the token file holds a token whose end
+// (pinnedEnd) is still to come, since a connection made with any other could not end before its
+// token lapses. After a planned end that is a later token than the ended connection presented,
+// which the kubelet may write only after that end: until it does, dialPinned reads the file again
+// at each storeRetryWait and the pin stays unavailable.
+func (s *Service) connectPinned(urls []string) (*bus.Client, func() string, error) {
+	token, err := natscred.ServiceFile(s.settings.NATSTokenFile, NATSTokenFileSetting).Read()
+	if err != nil {
+		return nil, nil, err
+	}
+	end, err := s.pinnedEnd(token)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !time.Now().Before(end) {
+		return nil, nil, fmt.Errorf("%s holds a token whose pinned connection would end at %s, which has passed: catch-up waits for the file to hold a later token", NATSTokenFileSetting, end.UTC().Format(time.RFC3339))
+	}
+	// Each write of this client is a conditional write that names its stream, which judges the
+	// subject, so deployed stream subjects have no use here.
+	return s.connectPresenting(urls, ServiceName+"-pinned", IdentityStore, bus.WithoutReconnect(), bus.WithoutStreamSubjects())
+}
+
+// pinnedEnd is when a pinned connection that presented token ends: pinnedRenewBefore before the
+// token's expiry, read as natscred's Keeper reads it, since a pinned connection runs no keeper and
+// the server would otherwise end it at that expiry with a write in flight.
+func (s *Service) pinnedEnd(token string) (time.Time, error) {
+	expiry, err := natscred.Expiry(token)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s holds a token whose expiry cannot be read: %w", NATSTokenFileSetting, err)
+	}
+	return expiry.Add(-s.pinnedRenewBefore), nil
+}
+
 // keepPinned replaces client, the pinned client, with a client of its own dial each time it ends:
-// when its connection drops, and pinnedRenewBefore before the token it presented lapses, since a
-// pinned connection runs no keeper and the server would otherwise end it at that expiry with a
-// write in flight. It returns once ctx ends, leaving the client to Stop.
+// when its connection drops, and at its end (pinnedEnd). It returns once ctx ends, leaving the
+// client to Stop.
 func (s *Service) keepPinned(ctx context.Context, client *bus.Client, presented func() string) {
 	for {
 		if !s.pinnedStands(ctx, client, presented()) {
@@ -105,19 +136,17 @@ func (s *Service) keepPinned(ctx context.Context, client *bus.Client, presented 
 }
 
 // pinnedStands waits while client stands, and reports whether it ended before ctx did: its
-// connection drops, or the moment pinnedRenewBefore before the expiry of token, the token it
-// presented, read as natscred's Keeper reads it, comes. A token already within that lead when its
-// connection was made is the newest the replica could read, so its connection stands until the
-// server ends it: ending it at once would dial again with that same token.
+// connection drops, or the end of token, the token it presented, comes. connectPinned dials only
+// with a token whose end is to come and whose expiry it read; a token that the file took between
+// that read and the CONNECT and whose expiry cannot be read has no end to wait for, so its
+// connection ends at once.
 func (s *Service) pinnedStands(ctx context.Context, client *bus.Client, token string) bool {
-	var due <-chan time.Time
-	if expiry, err := natscred.Expiry(token); err == nil {
-		if wait := time.Until(expiry.Add(-s.pinnedRenewBefore)); wait > 0 {
-			timer := time.NewTimer(wait)
-			defer timer.Stop()
-			due = timer.C
-		}
+	end, err := s.pinnedEnd(token)
+	if err != nil {
+		return true
 	}
+	due := time.NewTimer(time.Until(end))
+	defer due.Stop()
 	for {
 		changed := client.ConnectionChanged()
 		if !client.Connected() {
@@ -125,7 +154,7 @@ func (s *Service) pinnedStands(ctx context.Context, client *bus.Client, token st
 		}
 		select {
 		case <-changed:
-		case <-due:
+		case <-due.C:
 			return true
 		case <-ctx.Done():
 			return false

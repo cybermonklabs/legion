@@ -182,8 +182,8 @@ func TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableH
 	// once read returns, so the room stands at the head again for the next read.
 	behindAnUnloadableHead := func(what string, read func()) {
 		t.Helper()
-		if markdown, _, served, err := service.storedText(ctx, asked); err != nil || !served || !pmdoc.HoldsWaitingOpener(markdown) {
-			t.Fatalf("%s: the stored text reads %q, served %t (%v), want the version's text, which holds an ask block's opener", what, markdown, served, err)
+		if stored, _, served, err := service.storedText(ctx, asked); err != nil || !served || !pmdoc.HoldsWaitingOpener(stored.Text) {
+			t.Fatalf("%s: the stored text reads %q, served %t (%v), want the version's text, which holds an ask block's opener", what, stored.Text, served, err)
 		}
 		head := storedHead(t, database, asked)
 		between.Arm(func() {

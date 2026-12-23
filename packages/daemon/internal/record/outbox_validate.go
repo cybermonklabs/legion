@@ -693,6 +693,25 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
+	// An attestation names its key and its whole fact on every write, as task_attestations holds
+	// them (PutAttestation refuses a row without its heads, step or verdict), and the id of the
+	// attesting run's step record, which Dispatch takes as a uuid, or "" where the store found no
+	// run (queueAttestationRecord), which its publication ends without a write. A row breaking
+	// either is a defect of the daemon, refused where it is queued. The rest Dispatch judges.
+	case AttestationRecord:
+		if value.Generation == 0 || value.Task == "" || value.Attester == "" || value.Place < 1 {
+			return fmt.Errorf("an attestation record names its generation, task, attester and place; it names %d, %q, %q and %d",
+				value.Generation, value.Task, value.Attester, value.Place)
+		}
+		if value.Step != "" {
+			if _, err := uuid.Parse(value.Step); err != nil {
+				return fmt.Errorf("an attestation record names the attesting run's step record by its uuid, or none; it names %q", value.Step)
+			}
+		}
+		if value.SourceHead == "" || value.ReadHead == "" || !slices.Contains([]string{"pass", "fail", "read"}, value.Verdict) {
+			return fmt.Errorf("an attestation record carries both heads and a verdict of pass, fail or read; it carries %q, %q and %q",
+				value.SourceHead, value.ReadHead, value.Verdict)
+		}
 	case GatewayClass:
 		if err := value.Validate(); err != nil {
 			return err
@@ -706,6 +725,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Generation == 0 || value.Repo == "" || value.Number < 1 || len(value.Branches) == 0 || slices.Contains(value.Branches, "") {
 			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
 				value.Generation, value.Repo, value.Number, value.Branches)
+		}
+	case StackedCarryRead:
+		if value.Repo == "" || value.Branch == "" || value.Base == "" || value.After.IsZero() || value.Commit == "" || value.Number < 1 || value.Head == "" {
+			return fmt.Errorf("a stacked carry read names the repository, the wait's pull request branch, base and time, the waiting merge's commit, and the pull request that merged and its head; it names %q, %q on %q at %v, %q, #%d and %q",
+				value.Repo, value.Branch, value.Base, value.After, value.Commit, value.Number, value.Head)
 		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)

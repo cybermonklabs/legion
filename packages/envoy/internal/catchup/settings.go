@@ -46,17 +46,12 @@ const (
 	PageBytesSetting = "ENVOY_CATCHUP_PAGE_BYTES"
 	// DrainLimitSetting is how long a stop may take.
 	DrainLimitSetting = "ENVOY_CATCHUP_DRAIN_LIMIT"
-	// NotificationsSoftLimitSetting is S of ENVOY_NOTIFICATIONS, at which the ordinary writes of
-	// envoy_context_records stop.
-	NotificationsSoftLimitSetting = "ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT"
-	// ReadingAgeSetting is τ, the oldest reading of ENVOY_NOTIFICATIONS' stored bytes an ordinary
-	// write is admitted under.
-	ReadingAgeSetting = "ENVOY_CATCHUP_READING_AGE"
-	// WriterBytesSetting is B_w, the most unreflected bytes the replica's ordinary writes hold.
-	WriterBytesSetting = "ENVOY_CATCHUP_WRITER_BYTES"
 	// LandingWaitSetting is landing_wait, the longest a write waits for the record of a head value
 	// to land in ENVOY_NOTIFICATIONS.
 	LandingWaitSetting = "ENVOY_CATCHUP_LANDING_WAIT"
+	// DispatchHealthURLSetting is the /healthz address of the stack's Dispatch, whose report of the
+	// native removal step the start check reads (dispatchHealthStep).
+	DispatchHealthURLSetting = "ENVOY_CATCHUP_DISPATCH_HEALTH_URL"
 )
 
 // The defaults and bounds of the table's rows. Settings writes each row's default and rule from
@@ -80,7 +75,6 @@ const (
 	// answerMinute is the minute after a request's reads end in which its replica publishes its
 	// answer or gives it up, the last term of the bound Q + 2S + D + answerMinute on an answer's age.
 	answerMinute       = time.Minute
-	minReadingAge      = time.Nanosecond
 	defaultLandingWait = 10 * time.Second
 	minLandingWait     = time.Millisecond
 )
@@ -92,7 +86,6 @@ func Settings() []serviceboot.Setting {
 	duration := func(minimum time.Duration) string {
 		return fmt.Sprintf("Go duration such as 30s, at least %s", minimum)
 	}
-	bytesRule := "positive whole number of bytes"
 	return []serviceboot.Setting{
 		{Name: NATSURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers of the store account, which both connections dial"},
 		{Name: NATSTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding the projected ServiceAccount token", Required: "always", Description: "the token every connection presents, as the storage or the answering identity's CONNECT user"},
@@ -105,10 +98,8 @@ func Settings() []serviceboot.Setting {
 		{Name: DrainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: duration(minDrainLimit), Description: "how long a stop may take to answer the requests in flight"},
 		{Name: bus.SenderMessagesPerMinuteEnvVar, Type: "integer", Default: "unset, no limit", RuleText: fmt.Sprintf("whole number from 0 to %d; 0 or blank is no limit; above %d only beside a burst", bus.MaxSenderMessagesPerMinute, senderbudget.MaxBurst), Description: "the messages each sending session sends a minute"},
 		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: fmt.Sprintf("whole number from 1 to %d, and only beside a rate above 0; unset, the rate must be at most %d", senderbudget.MaxBurst, senderbudget.MaxBurst), Description: "the messages each sending session sends at once"},
-		{Name: NotificationsSoftLimitSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "S of ENVOY_NOTIFICATIONS, at which the ordinary writes of envoy_context_records stop"},
-		{Name: ReadingAgeSetting, Type: "duration", Default: "none", RuleText: "Go duration such as 2s, above 0", Required: "always", Description: "τ, the oldest reading of ENVOY_NOTIFICATIONS' stored bytes an ordinary write is admitted under"},
-		{Name: WriterBytesSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "B_w, the most unreflected bytes the replica's ordinary writes of ENVOY_NOTIFICATIONS hold"},
 		{Name: LandingWaitSetting, Type: "duration", Default: defaultLandingWait.String(), RuleText: duration(minLandingWait), Description: "landing_wait, the longest a write waits for a head value's record to land in ENVOY_NOTIFICATIONS before it answers unavailable"},
+		{Name: DispatchHealthURLSetting, Type: "URL", Default: "unset, which the start check reads as the step off", RuleText: "http or https URL with a host and no user", Description: "the /healthz of the stack's Dispatch, whose native_removal.step the start check reads before the replica serves"},
 	}
 }
 
@@ -138,14 +129,11 @@ type Values struct {
 	// SenderMessageBurst its burst: 0 with no rate, the rate where the setting is unset.
 	SenderMessagesPerMinute int
 	SenderMessageBurst      int
-	// NotificationsSoftLimit is S of ENVOY_NOTIFICATIONS, NotificationsReadingAge τ and
-	// NotificationsWriterBytes B_w, the bounds of the replica's admission of the writes of
-	// envoy_context_records (softlimit.Settings).
-	NotificationsSoftLimit   uint64
-	NotificationsReadingAge  time.Duration
-	NotificationsWriterBytes uint64
 	// LandingWait is landing_wait.
 	LandingWait time.Duration
+	// DispatchHealthURL is the /healthz address of the stack's Dispatch, "" where the setting is
+	// unset, which the start check reads as the step off.
+	DispatchHealthURL string
 }
 
 // ReadSettings takes the program's settings from environ, the process environment as os.Environ
@@ -224,29 +212,10 @@ func ReadSettings(environ []string) (Values, error) {
 	if v.SenderMessagesPerMinute, v.SenderMessageBurst, err = bus.ParseSenderLimit(func(name string) string { return set[name] }); err != nil {
 		return Values{}, err
 	}
-	for _, b := range []struct {
-		name, what string
-		into       *uint64
-	}{
-		{NotificationsSoftLimitSetting, "S of ENVOY_NOTIFICATIONS in bytes", &v.NotificationsSoftLimit},
-		{WriterBytesSetting, "B_w in bytes", &v.NotificationsWriterBytes},
-	} {
-		raw, ok := set[b.name]
-		if !ok {
-			return Values{}, fmt.Errorf("%s is required: %s", b.name, b.what)
+	if raw, ok := set[DispatchHealthURLSetting]; ok {
+		if v.DispatchHealthURL, err = readDispatchHealthURL(raw); err != nil {
+			return Values{}, err
 		}
-		n, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil || n == 0 || strings.ContainsFunc(raw, func(r rune) bool { return r < '0' || r > '9' }) {
-			return Values{}, fmt.Errorf("invalid %s %q: want a positive whole number of bytes", b.name, raw)
-		}
-		*b.into = n
-	}
-	raw, ok = set[ReadingAgeSetting]
-	if !ok {
-		return Values{}, fmt.Errorf("%s is required: τ, a Go duration above 0", ReadingAgeSetting)
-	}
-	if v.NotificationsReadingAge, err = serviceboot.ParseDuration(ReadingAgeSetting, raw, minReadingAge); err != nil {
-		return Values{}, err
 	}
 	if err := v.check(); err != nil {
 		return Values{}, err
@@ -278,13 +247,14 @@ func (v Values) check() error {
 		return fmt.Errorf("%s is %d, but %s sets no limit", bus.SenderMessageBurstEnvVar, v.SenderMessageBurst, bus.SenderMessagesPerMinuteEnvVar)
 	case v.SenderMessagesPerMinute > 0 && v.SenderMessageBurst < 1:
 		return fmt.Errorf("invalid %s %d: want at least 1", bus.SenderMessageBurstEnvVar, v.SenderMessageBurst)
-	case v.NotificationsSoftLimit == 0:
-		return fmt.Errorf("%s is required: S of ENVOY_NOTIFICATIONS in bytes", NotificationsSoftLimitSetting)
-	case v.NotificationsWriterBytes == 0:
-		return fmt.Errorf("%s is required: B_w in bytes", WriterBytesSetting)
 	}
 	if err := senderbudget.CheckBurst(v.SenderMessagesPerMinute, v.SenderMessageBurst); err != nil {
 		return err
+	}
+	if v.DispatchHealthURL != "" {
+		if _, err := readDispatchHealthURL(v.DispatchHealthURL); err != nil {
+			return err
+		}
 	}
 	for _, d := range []struct {
 		name           string
@@ -294,7 +264,6 @@ func (v Values) check() error {
 		{MaxQueueAgeSetting, v.MaxQueueAge, minMaxQueueAge},
 		{ResponseThresholdSetting, v.ResponseThreshold, minResponseThreshold},
 		{DrainLimitSetting, v.DrainLimit, minDrainLimit},
-		{ReadingAgeSetting, v.NotificationsReadingAge, minReadingAge},
 		{LandingWaitSetting, v.LandingWait, minLandingWait},
 	} {
 		if d.value < d.minimum {
@@ -406,4 +375,14 @@ func readWhole(raw string) (int, error) {
 		return 0, errNotWhole
 	}
 	return strconv.Atoi(raw)
+}
+
+// readDispatchHealthURL reads raw, the value of DispatchHealthURLSetting: an http or https URL with
+// a host and no user, so no credential rides in the address the start check logs.
+func readDispatchHealthURL(raw string) (string, error) {
+	address, err := url.Parse(raw)
+	if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Host == "" || address.User != nil {
+		return "", fmt.Errorf("invalid %s: want an http or https URL with a host and no user", DispatchHealthURLSetting)
+	}
+	return raw, nil
 }

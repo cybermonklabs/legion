@@ -8,11 +8,13 @@ import {
   ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_LIVE_PREFIX,
+  ENVOY_SESSION_MAILBOX_PREFIX,
   isContextId,
   isNativeSessionId,
   isSubjectToken,
 } from "./envoy-native-subjects";
 import {
+  DIGEST_HEX_LENGTH,
   isDigestHex,
   isRandomId,
   isWellFormedText,
@@ -593,6 +595,107 @@ export const CATCHUP_AUTHORITY_VALIDATION_HEADER = "Envoy-Authority-Validation" 
  *  key. */
 export const CATCHUP_DEAD_LETTER_NOTICE_SOURCE = "envoy" as const;
 export const CATCHUP_DEAD_LETTER_DEDUPE_PREFIX = "envoy.dead-letter." as const;
+
+/** A dead letter's notice payload with each value empty, which the payload's maximum and the
+ *  envelope's maximum both count. */
+const DEAD_LETTER_NOTICE_FIELDS = `{"protocol":${CATCHUP_RECORD_PROTOCOL},"recipient_session_id":"","recipient_context_id":"","mailbox_subject":"","mailbox_seq":,"publication_digest":"","origin_subject":"","reason":"","detail":""}`;
+
+/** The longest session mailbox subject (`sessionMailboxSubject`), which a dead letter's
+ *  mailbox_subject must be and which JSON writes unescaped. */
+const SESSION_MAILBOX_SUBJECT_MAX_BYTES =
+  `${ENVOY_SESSION_MAILBOX_PREFIX}.`.length + ENVOY_NATIVE_SESSION_ID_MAX_BYTES + DIGEST_HEX_LENGTH;
+
+/**
+ * The encoded maxima of a dead letter's record and of its notice's payload, past which a decoder
+ * refuses, so catch-up refuses either before it is sent. Each is the encoding of its largest legal
+ * value: a session id of ENVOY_NATIVE_SESSION_ID_MAX_BYTES, which JSON writes unescaped; a context
+ * id and a digest of DIGEST_HEX_LENGTH and a stream identity of STREAM_ID_MAX_BYTES; a mailbox
+ * subject, a session mailbox, of SESSION_MAILBOX_SUBJECT_MAX_BYTES; each other subject of
+ * SUBJECT_MAX_BYTES with a quote or a backslash at every byte, which JSON writes as two; a
+ * sequence at JSON_SEQUENCE_MAX; a project of 10 characters, PROJECT_KEY_PATTERN's longest; a
+ * reason of CATCHUP_LIMITS.reason_bytes; a detail of CATCHUP_LIMITS.detail_bytes, every byte
+ * written as two; and a nonce of RANDOM_ID_HEX_LENGTH. The record holds two other subjects, its
+ * origin and its notice's, and the payload one, its origin.
+ */
+export const CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES =
+  `{"protocol":${CATCHUP_RECORD_PROTOCOL},"recipient_session_id":"","recipient_context_id":"","mailbox_stream_id":"","mailbox_subject":"","mailbox_seq":,"publication_digest":"","origin_subject":"","origin_project":"","reason":"","detail":"","notice_subject":"","notice_nonce":""}`
+    .length +
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES +
+  2 * DIGEST_HEX_LENGTH +
+  STREAM_ID_MAX_BYTES +
+  SESSION_MAILBOX_SUBJECT_MAX_BYTES +
+  2 * 2 * SUBJECT_MAX_BYTES +
+  String(JSON_SEQUENCE_MAX).length +
+  10 +
+  CATCHUP_LIMITS.reason_bytes +
+  2 * CATCHUP_LIMITS.detail_bytes +
+  RANDOM_ID_HEX_LENGTH;
+export const CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES =
+  DEAD_LETTER_NOTICE_FIELDS.length +
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES +
+  2 * DIGEST_HEX_LENGTH +
+  SESSION_MAILBOX_SUBJECT_MAX_BYTES +
+  2 * SUBJECT_MAX_BYTES +
+  String(JSON_SEQUENCE_MAX).length +
+  CATCHUP_LIMITS.reason_bytes +
+  2 * CATCHUP_LIMITS.detail_bytes;
+
+/**
+ * The most UTF-8 bytes of a refused copy's event_id that its notice's source_event_id names; a
+ * longer one gives way to the copy's publication digest, so every legal notice fits its
+ * envelope's maximum. The ids senders mint are 32-byte listener ids, 36-byte delivery UUIDs and
+ * channel URIs such as WhatsApp's of 57 bytes, and nothing bounds a channel's URI at 64, so a
+ * sender that matches a notice on its own id keeps that match.
+ */
+export const CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES = 256;
+
+/** The bytes Go's json.Marshal writes for each of `<`, `>`, `&`, U+2028, U+2029 and a control
+ *  character other than `\b`, `\t`, `\n`, `\f` and `\r`: a `\u` escape of six. JSON.stringify
+ *  writes such a control character as six too, and the other five characters as themselves. */
+const GO_JSON_ESCAPE_BYTES = 6;
+
+/**
+ * The encoded maximum of a dead letter's notice envelope, which catch-up refuses to send past:
+ * the envelope as Go's json.Marshal writes it, the one encoder of every envelope. A byte that it
+ * writes as an escape of GO_JSON_ESCAPE_BYTES takes the most any byte takes: a quote or a
+ * backslash takes two, and four inside the payload, which is JSON written as a string. A subject
+ * or the detail can hold a `<` at every byte, and an event id a control character too, so the
+ * largest envelope counts GO_JSON_ESCAPE_BYTES for every byte of its topic, of the payload's
+ * origin subject and detail, and of a source_event_id of
+ * CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES, 1,536 bytes for that field, each at its bound as
+ * CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES counts it; the payload's mailbox subject, which json.Marshal
+ * writes unescaped, is at SESSION_MAILBOX_SUBJECT_MAX_BYTES, and the payload's own quotes take two
+ * bytes each. Its other fields are a 32-character event id and trace id, the source, the dedupe
+ * key (`catchupDeadLetterDedupeKey`) and the payload summary of a session id of
+ * ENVOY_NATIVE_SESSION_ID_MAX_BYTES and a reason of CATCHUP_LIMITS.reason_bytes, and issued_at at
+ * JSON_SEQUENCE_MAX. The record, the payload and the envelope each encode below
+ * NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES;
+ * `TestTheLargestDeadLetterRecordAndNoticeEncodeAtTheirStatedBytes` in
+ * packages/envoy/listenerwire/catchup_live_test.go builds the largest of each.
+ */
+export const CATCHUP_DEAD_LETTER_NOTICE_ENVELOPE_MAX_BYTES =
+  `{"event_id":"","source":"","source_event_id":"","topic":"","dedupe_key":"","issued_at":,"payload_summary":"","payload":"","trace_id":""}`
+    .length +
+  2 * RANDOM_ID_HEX_LENGTH +
+  CATCHUP_DEAD_LETTER_NOTICE_SOURCE.length +
+  GO_JSON_ESCAPE_BYTES * CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES +
+  GO_JSON_ESCAPE_BYTES * SUBJECT_MAX_BYTES +
+  `${CATCHUP_DEAD_LETTER_DEDUPE_PREFIX}..`.length +
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES +
+  2 * DIGEST_HEX_LENGTH +
+  String(JSON_SEQUENCE_MAX).length +
+  "Session  refused your message for good: .".length +
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES +
+  CATCHUP_LIMITS.reason_bytes +
+  DEAD_LETTER_NOTICE_FIELDS.length +
+  (DEAD_LETTER_NOTICE_FIELDS.split('"').length - 1) +
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES +
+  2 * DIGEST_HEX_LENGTH +
+  SESSION_MAILBOX_SUBJECT_MAX_BYTES +
+  GO_JSON_ESCAPE_BYTES * SUBJECT_MAX_BYTES +
+  String(JSON_SEQUENCE_MAX).length +
+  CATCHUP_LIMITS.reason_bytes +
+  GO_JSON_ESCAPE_BYTES * CATCHUP_LIMITS.detail_bytes;
 
 function refuse(what: string, value: unknown): never {
   throw new Error(`${what}: ${JSON.stringify(value)}`);

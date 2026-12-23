@@ -1637,6 +1637,97 @@ func sharedKeyNames(n int) []string {
 	return names
 }
 
+// A dead letter's record, its notice's payload and the notice's envelope with every field at its
+// bound encode at their stated maxima, each below ENVOY_NOTIFICATIONS' source limit floor, and a
+// record or a payload one byte past its maximum is refused. The mailbox subject is the longest
+// session mailbox. The record and the payload are largest with a quote at each byte of every other
+// subject and of the detail, which the catch-up codec writes as two bytes; the envelope, which
+// json.Marshal writes, with a `<` there and a control character at each of the 256 bytes of
+// source_event_id, each of which it writes as six.
+// packages/contracts' src/envoy-catchup.test.ts builds the same three.
+func TestTheLargestDeadLetterRecordAndNoticeEncodeAtTheirStatedBytes(t *testing.T) {
+	t.Parallel()
+	sid := strings.Repeat("s", native.NativeSessionIDMaxBytes)
+	ctx := strings.Repeat("c", 64)
+	digest := strings.Repeat("d", 64)
+	reason := strings.Repeat("r", listenerwire.CatchupReasonMaxBytes)
+	quotes := strings.Repeat(`"`, native.SubjectMaxBytes)
+	mailbox, err := native.SessionMailboxSubject(sid, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := listenerwire.CatchupDeadLetterNotice{
+		RecipientSessionID: sid,
+		RecipientContextID: ctx,
+		MailboxSubject:     mailbox,
+		MailboxSeq:         native.JSONSequenceMax,
+		PublicationDigest:  digest,
+		OriginSubject:      quotes,
+		Reason:             reason,
+		Detail:             strings.Repeat(`"`, listenerwire.CatchupDetailMaxBytes),
+	}
+	record := listenerwire.CatchupDeadLetterRecord{
+		RecipientSessionID: sid,
+		RecipientContextID: ctx,
+		MailboxStreamID:    strings.Repeat("m", native.StreamIDMaxBytes),
+		MailboxSubject:     mailbox,
+		MailboxSeq:         native.JSONSequenceMax,
+		PublicationDigest:  digest,
+		OriginSubject:      quotes,
+		OriginProject:      "PROJECTKEY",
+		Reason:             reason,
+		Detail:             payload.Detail,
+		NoticeSubject:      quotes,
+		NoticeNonce:        strings.Repeat("f", 32),
+	}
+	largestRecord, err := listenerwire.EncodeCatchup(record)
+	if err != nil || len(largestRecord) != listenerwire.CatchupDeadLetterRecordMaxBytes {
+		t.Fatalf("the largest dead-letter record encodes to %d bytes, %v; want CatchupDeadLetterRecordMaxBytes, %d", len(largestRecord), err, listenerwire.CatchupDeadLetterRecordMaxBytes)
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRecord](bytes.Replace(largestRecord, []byte(`,"mailbox_seq"`), []byte(`, "mailbox_seq"`), 1)); err == nil {
+		t.Errorf("a dead-letter record one byte past CatchupDeadLetterRecordMaxBytes decodes")
+	}
+	largestPayload, err := listenerwire.EncodeCatchup(payload)
+	if err != nil || len(largestPayload) != listenerwire.CatchupDeadLetterNoticeMaxBytes {
+		t.Fatalf("the largest notice payload encodes to %d bytes, %v; want CatchupDeadLetterNoticeMaxBytes, %d", len(largestPayload), err, listenerwire.CatchupDeadLetterNoticeMaxBytes)
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterNotice](bytes.Replace(largestPayload, []byte(`,"mailbox_seq"`), []byte(`, "mailbox_seq"`), 1)); err == nil {
+		t.Errorf("a notice payload one byte past CatchupDeadLetterNoticeMaxBytes decodes")
+	}
+
+	angles := strings.Repeat("<", native.SubjectMaxBytes)
+	angled := payload
+	angled.OriginSubject = angles
+	angled.Detail = strings.Repeat("<", listenerwire.CatchupDetailMaxBytes)
+	angledPayload, err := listenerwire.EncodeCatchup(angled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := listenerwire.CatchupDeadLetterDedupeKey(sid, ctx, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	largestEnvelope, err := json.Marshal(listenerwire.Envelope{
+		EventID:        strings.Repeat("e", 32),
+		Source:         listenerwire.CatchupDeadLetterNoticeSource,
+		SourceEventID:  strings.Repeat("\x01", listenerwire.CatchupDeadLetterSourceEventIDMaxBytes),
+		Topic:          angles,
+		DedupeKey:      key,
+		IssuedAt:       native.JSONSequenceMax,
+		PayloadSummary: "Session " + sid + " refused your message for good: " + reason + ".",
+		Payload:        string(angledPayload),
+		TraceID:        strings.Repeat("f", 32),
+	})
+	if err != nil || len(largestEnvelope) != listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes {
+		t.Fatalf("the largest notice envelope encodes to %d bytes, %v; want CatchupDeadLetterNoticeEnvelopeMaxBytes, %d", len(largestEnvelope), err, listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes)
+	}
+	for name, size := range map[string]int{"record": len(largestRecord), "notice payload": len(largestPayload), "notice envelope": len(largestEnvelope)} {
+		if size >= native.NotificationsSourceLimitMinBytes {
+			t.Errorf("the largest dead-letter %s encodes to %d bytes, not below NotificationsSourceLimitMinBytes = %d", name, size, native.NotificationsSourceLimitMinBytes)
+		}
+	}
+}
+
 // The repositories of one authority record share one key, so ENVOY_NOTIFICATIONS' floor of
 // 87,762 bytes bounds the record and the index only through the counts the decoders refuse past.
 // The largest legal record, a predecessor at native.JSONSequenceMax and
@@ -1842,6 +1933,73 @@ func TestEveryCatchupAuthorityChainVectorNamesItsRowsSequence(t *testing.T) {
 	}
 	if file.Type != "CatchupAuthorityChain" || valid == 0 || refused == 0 {
 		t.Errorf("testdata/catchup/CatchupAuthorityChain.json names type %q with %d valid and %d refused rows; want CatchupAuthorityChain with at least one of each", file.Type, valid, refused)
+	}
+}
+
+// The chain fields hold an unsigned integer of at most 20 digits, from this test's own rows. A
+// validation record's header value of 20 digits, 18446744073709551614, the largest sequence a record
+// below the largest can name, decodes below its own sequence, and its header line is 50 bytes; one of
+// 21 digits is refused. A body's predecessor_seq decodes at 9007199254740991, the largest sequence
+// a body field holds, in an authority record and in a pass record alike, and is refused at 21 digits.
+func TestTheChainFieldsRefuseAValueOf21Digits(t *testing.T) {
+	t.Parallel()
+	const (
+		twenty     = "18446744073709551614"
+		bodyBound  = uint64(9007199254740991)
+		twentyOne  = "100000000000000000000"
+		bodyDigits = `"predecessor_seq":9007199254740991`
+	)
+	if line := listenerwire.CatchupAuthorityValidationHeader + ": " + twenty + "\r\n"; len(line) != 50 {
+		t.Errorf("a validation record's header line %q at 20 digits is %d bytes, want 50", line, len(line))
+	}
+	authority, err := listenerwire.EncodeCatchup(listenerwire.CatchupRepositoryAuthorityRecord{PredecessorSeq: bodyBound, Repositories: []listenerwire.CatchupAuthorityRepository{}})
+	if err != nil {
+		t.Fatalf("encode an authority record at predecessor_seq %d: %v", bodyBound, err)
+	}
+	pass, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{
+		PredecessorSeq: bodyBound, AuthorityIndexSeq: 1, Projects: []listenerwire.CatchupPassProject{},
+		ControlStreamID: "control", NotificationsStreamID: "notifications", CoveredSeq: 1, CoveredAt: time.Unix(1, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatalf("encode a pass record at predecessor_seq %d: %v", bodyBound, err)
+	}
+	for _, body := range [][]byte{authority, pass} {
+		if !bytes.Contains(body, []byte(bodyDigits)) {
+			t.Fatalf("the encoded record %s holds no %s", body, bodyDigits)
+		}
+	}
+	over := func(body []byte) []byte {
+		return bytes.Replace(body, []byte(bodyDigits), []byte(`"predecessor_seq":`+twentyOne), 1)
+	}
+	decoders := map[string]func(uint64, []string, []byte) (bool, uint64, error){
+		"CatchupRepositoryAuthorityRecord": decodeCatchupChainRow[listenerwire.CatchupRepositoryAuthorityRecord],
+		"CatchupPassRecord":                decodeCatchupChainRow[listenerwire.CatchupPassRecord],
+	}
+	for _, row := range []struct {
+		name, record string
+		validation   []string
+		body         []byte
+		valid        bool
+		names        uint64
+	}{
+		{"an authority validation record naming 20 digits", "CatchupRepositoryAuthorityRecord", []string{twenty}, nil, true, math.MaxUint64 - 1},
+		{"a pass validation record naming 20 digits", "CatchupPassRecord", []string{twenty}, nil, true, math.MaxUint64 - 1},
+		{"an authority validation record naming 21 digits", "CatchupRepositoryAuthorityRecord", []string{twentyOne}, nil, false, 0},
+		{"a pass validation record naming 21 digits", "CatchupPassRecord", []string{twentyOne}, nil, false, 0},
+		{"an authority record whose predecessor_seq is the body's bound", "CatchupRepositoryAuthorityRecord", nil, authority, true, bodyBound},
+		{"a pass record whose predecessor_seq is the body's bound", "CatchupPassRecord", nil, pass, true, bodyBound},
+		{"an authority record whose predecessor_seq has 21 digits", "CatchupRepositoryAuthorityRecord", nil, over(authority), false, 0},
+		{"a pass record whose predecessor_seq has 21 digits", "CatchupPassRecord", nil, over(pass), false, 0},
+	} {
+		validation, names, err := decoders[row.record](math.MaxUint64, row.validation, row.body)
+		switch {
+		case !row.valid && err == nil:
+			t.Errorf("%s decodes as a validation record %t naming %d, want a refusal", row.name, validation, names)
+		case row.valid && err != nil:
+			t.Errorf("%s: %v", row.name, err)
+		case row.valid && (validation != (row.body == nil) || names != row.names):
+			t.Errorf("%s decodes as a validation record %t naming %d, want %t naming %d", row.name, validation, names, row.body == nil, row.names)
+		}
 	}
 }
 
