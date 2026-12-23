@@ -1,6 +1,3 @@
-// What a phase prints: one `ok` or `FAIL` line per check, and indented notes between them. The
-// count of failed checks sets the run's exit status (acc.ts).
-
 let failed = 0;
 
 export function check(name: string, ok: boolean, detail: unknown): boolean {
@@ -15,5 +12,4 @@ export function check(name: string, ok: boolean, detail: unknown): boolean {
 
 export const note = (line: string) => console.log(`     ${line}`);
 
-/** The number of checks that failed so far. */
 export const failures = () => failed;

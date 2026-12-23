@@ -6,8 +6,6 @@ import type { ModStopSession } from "./mod-session"
 import type { TmuxPaneInput } from "./session-title"
 
 const TMUX_STOP_MS = 3_000
-/** The bound of a tmux stop's whole answer, inside the live view route's 5 s: what is left of it
- *  after `TMUX_STOP_MS` is the time the mod has to say it committed the withdrawal anyway. */
 const TMUX_ANSWER_MS = 4_000
 const NOT_TAKEN = "Claude Code did not end the turn after the interrupt; the turn runs on."
 export const NO_CLAUDE_STOP_PATH =
@@ -22,20 +20,14 @@ export type ClaudeStopCapability =
   | { readonly stoppable: true; readonly path: "bridge" | "tmux" }
   | { readonly stoppable: false; readonly reason: string }
 
-/** One press's snapshot of person messages still waiting in the channel queue. */
 export interface StopQueueMark {
-  /** Captured ids, in delivery order, after their admission decisions are known. */
   ids?(): Promise<readonly string[]>
-  /** Releases the marks. `stopped` is undefined where the turn did not stop; where it did, it
-   *  holds the ids the stop's own answer named, and the captured messages are withdrawn too. */
   finish(stopped: readonly string[] | undefined): readonly string[]
 }
 
 export interface ClaudeStop {
   readonly capability: ClaudeStopCapability
   stopTurn(turn: string): Promise<ClaudeStopOutcome>
-  /** Reports turn and capability changes. Undefined means the watch has no current state.
-   * Returns a disposer. */
   readonly watchTurns?: (report: (turn: BridgeTurn | undefined) => void) => () => void
 }
 
@@ -43,7 +35,6 @@ export interface ClaudeStopHost {
   readonly inboxSocket: string | undefined
   readonly stopSocket: string | undefined
   readonly tmux?: { readonly pane: TmuxPaneInput; readonly mod: ModStopSession }
-  /** The bridge's result, delivered once per stop, not once per joined caller. */
   readonly bridgeSettled?: (outcome: BridgeStopOutcome["outcome"]) => void
 }
 
@@ -58,7 +49,6 @@ interface ClaudeStopOptions extends ClaudeStopHost {
   readonly signal?: AbortSignal | undefined
 }
 
-/** The channel server's turn stop, separate from the server's own shutdown. */
 export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
   const { inboxSocket, signal } = host
   if (inboxSocket === undefined && host.tmux !== undefined) return tmuxStop(host, host.tmux)
@@ -133,7 +123,6 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
   }
 }
 
-/** A committed withdrawal's answer: the error that kept its note out, or the ids it withdrew. */
 function withdrawalOutcome(stop: ModWithdrawal): ClaudeStopOutcome {
   return stop.error === undefined
     ? { outcome: "stopped", withdrawn: stop.withdrawn }
@@ -270,11 +259,6 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       clearTimeout(timer)
       unwatch()
     }
-    // The mod commits a withdrawal at a turn's end before the deadline, and sends the event only
-    // once the note is appended, which can be after this server stopped waiting. So an armed
-    // withdrawal is cancelled before the answer, and a commit the mod already made is answered
-    // as its `turn-complete` would have been. A cancel the mod has not answered within the
-    // answer's bound leaves the outcome as it stands.
     if (outcome.outcome !== "stopped" && armRequested) {
       const committed = await mod.cancelStop(token, Math.max(1, answerBy - Date.now()))
       if (committed !== undefined) outcome = withdrawalOutcome(committed)

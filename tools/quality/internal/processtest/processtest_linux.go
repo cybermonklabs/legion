@@ -101,7 +101,6 @@ func (f *Fixture) Wait(t *testing.T) (parent, child Member) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Keep the identity before parsing readiness can fail, so Close can clean up safely.
 		m := Member{PID: r.PID, start: fields[19], handle: handle}
 		f.members = append(f.members, m)
 		m.Group, err = strconv.Atoi(fields[2])
@@ -174,7 +173,6 @@ func Alive(t *testing.T, m Member) bool {
 	return live
 }
 
-// stat reads m's /proc stat fields after comm, or nil once m's pid is gone or names another process.
 func stat(m Member) ([]string, error) {
 	fields, _, err := process.StatAfterComm("/proc", m.PID)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
@@ -252,7 +250,6 @@ func WaitReparented(t *testing.T, m, leader Member) {
 			grand, _, err := process.StatAfterComm("/proc", parent)
 			switch {
 			case errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH):
-				// The parent exited after m's read: m is being moved, and the next read shows where.
 			case err != nil || len(grand) < 2:
 				t.Fatalf("read pid %d's parent: %v, %v", parent, grand, err)
 			case grand[1] != strconv.Itoa(leader.PID):
@@ -294,8 +291,6 @@ func helper(args []string) error {
 	if err != nil {
 		return err
 	}
-	// A launcher starts the child in its own process group and exits at once, so the child is
-	// reparented while it keeps the session: the double fork a daemon makes.
 	if args[3] == "launcher" {
 		cmd := childCommand(exe, dir, args, "child")
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -352,7 +347,6 @@ func helper(args []string) error {
 	}
 }
 
-// childCommand runs this helper again as role, with the same test, address, mode and root.
 func childCommand(exe, dir string, args []string, role string) *exec.Cmd {
 	childArgs := append([]string(nil), args...)
 	childArgs[3] = role

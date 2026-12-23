@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "order": {
+      "items": {
+        "$ref": "#/components/schemas/OrderEntry"
+      },
+      "type": "array"
+    },
+    "read_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "stack_lending": {
+      "items": {
+        "$ref": "#/components/schemas/StackLending"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "order",
+    "stack_lending",
+    "read_at"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,412 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
+	t.Parallel()
+	counterType := reflect.TypeFor[productionCheckCounters]()
+	for field := range counterType.NumField() {
+		name := counterType.Field(field).Name
+		_, old := productionCounterNames[name]
+		_, added := heartbeatCounterNames[name]
+		if !old && !added {
+			t.Errorf("production counter field %s has no inventory row", counterType.Field(field).Name)
+		}
+	}
+	covered := map[string]bool{}
+	for _, row := range []struct {
+		name, path      string
+		chunked, beaten bool
+	}{
+		{name: "stop whole", path: "InterestReaperStopped"},
+		{name: "stop two chunks", path: "InterestReaperStopped", chunked: true},
+		{name: "delete whole", path: "InterestReaperDeleted"},
+		{name: "delete two chunks", path: "InterestReaperDeleted", chunked: true},
+		{name: "touch whole", path: "KnownSessionRefreshes"},
+		{name: "touch two chunks", path: "KnownSessionRefreshes", chunked: true},
+		{name: "interest chunk collection", path: "InterestChunksCollected"},
+		{name: "known chunk collection", path: "KnownSessionChunksCollected"},
+		{name: "beaten touch of two chunks", path: "KnownSessionRefreshes", chunked: true, beaten: true},
+		{name: "registration"},
+		{name: "unsubscribe"},
+		{name: "clean stop"},
+	} {
+		if row.path != "" {
+			covered[row.path] = true
+		}
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newProductionCounterRig(t, setupPublishTestClientOn(t, counterFixtureURL(t, row.chunked)))
+			productionCounterSamples(t, r.met, true)
+			var orphan string
+			switch row.path {
+			case "InterestReaperStopped", "InterestReaperDeleted":
+				r.seedInterest(t, row.chunked)
+			case "KnownSessionRefreshes":
+				r.seedKnown(t, row.chunked)
+			case "InterestChunksCollected":
+				orphan = r.seedOrphan(t, false)
+			case "KnownSessionChunksCollected":
+				orphan = r.seedOrphan(t, true)
+			}
+			var deps *listenerDeps
+			if row.path == "" {
+				deps = r.registrationDeps(t)
+				if row.name != "registration" {
+					subscribeWarnings(t, deps, "notifications.team.counter", "notifications.team.kept")
+				}
+			}
+			before := productionCounterSamples(t, r.met, false)
+			r.resetWrites()
+			var sent int64
+			switch row.path {
+			case "InterestReaperStopped", "InterestReaperDeleted":
+				age := store.InterestReapAllowance(store.InterestReapGrace) + time.Millisecond
+				if row.path == "InterestReaperDeleted" {
+					age = store.InterestReapAllowance(store.StoppedInterestRetention) + time.Millisecond
+				}
+				r.stamp.Advance(age)
+				r.reap(t)
+				if row.path == "InterestReaperStopped" {
+					got, _, err := r.harness.registry.RefreshAt(testwait.Context(t), "ses_counter")
+					if err != nil || !got.Stopped {
+						t.Fatalf("stop = %+v, %v; want a stopped row", got, err)
+					}
+				} else if _, err := r.interests.Get("ses_counter"); !errors.Is(err, nats.ErrKeyNotFound) {
+					t.Fatalf("deleted row read = %v; want no row", err)
+				}
+				sent = r.interestWrites.writes.Load()
+			case "KnownSessionRefreshes":
+				r.stamp.Advance(25 * time.Hour)
+				if row.beaten {
+					replacedChunks := kvchunktest.HeadLayout(t, r.knownRows, "ses_counter").Keys()
+					var once sync.Once
+					r.knownWrites.beforeUpdate = func(key string) {
+						if key != "ses_counter" {
+							return
+						}
+						once.Do(func() {
+							value, err := json.Marshal(session.KnownSession{SessionID: key, Title: "winner", LastSeen: r.stamp.Now().UnixMilli(), Principal: "winner@example.com", PrincipalRecorded: true})
+							if err != nil {
+								panic(err)
+							}
+							if _, err := r.knownRows.Put(key, value); err != nil {
+								panic(err)
+							}
+							// The other registration owns cleanup of the chunks its head replaced.
+							// Leave this pass to count only the losing touch's writes.
+							for _, chunk := range replacedChunks {
+								if err := r.knownRows.Delete(chunk); err != nil {
+									panic(err)
+								}
+							}
+						})
+					}
+				}
+				r.knownPass(t)
+				got, found, err := r.known.Read(testwait.Context(t), "ses_counter")
+				if err != nil || !found || got.LastSeen != r.stamp.Now().UnixMilli() {
+					t.Errorf("touch = %+v, %t, %v; want last_seen at %d", got, found, err, r.stamp.Now().UnixMilli())
+				}
+				if row.beaten {
+					if got.Title != "winner" || got.Principal != "winner@example.com" || r.knownWrites.conflicts.Load() != 1 {
+						t.Errorf("beaten touch = %+v, CAS refusals %d; want the winning registration and one refused head", got, r.knownWrites.conflicts.Load())
+					}
+				}
+				sent = r.knownWrites.writes.Load()
+			case "InterestChunksCollected":
+				r.interestLoop(t)
+				r.interestTimers.AwaitArmedAt(t, "interest collection to finish", r.interestTimers.Now().Add(time.Hour))
+				if _, err := r.interests.Get(orphan); !errors.Is(err, nats.ErrKeyNotFound) {
+					t.Errorf("collected interest chunk read = %v; want no chunk", err)
+				}
+				sent = r.interestWrites.writes.Load()
+			case "KnownSessionChunksCollected":
+				r.knownPass(t)
+				if _, err := r.knownRows.Get(orphan); !errors.Is(err, nats.ErrKeyNotFound) {
+					t.Errorf("collected known chunk read = %v; want no chunk", err)
+				}
+				sent = r.knownWrites.writes.Load()
+			default:
+				mux := http.NewServeMux()
+				registerV1Routes(mux, deps, "test-machine", logging.New("test"))
+				switch row.name {
+				case "registration":
+					subscribeWarnings(t, deps, "notifications.team.counter")
+					if r.sessionWrites.writes.Load() == 0 || r.interestWrites.writes.Load() == 0 || r.knownWrites.writes.Load() == 0 {
+						t.Error("registration must send writes to all three wrapped buckets")
+					}
+					if _, err := r.sessions.Get("ses_subscriber"); err != nil {
+						t.Errorf("registration stored no session: %v", err)
+					}
+					if _, ok := r.known.Get("ses_subscriber"); !ok {
+						t.Error("registration stored no known record")
+					}
+				case "unsubscribe":
+					rr := httptest.NewRecorder()
+					mux.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/interests/unsubscribe", strings.NewReader(`{"session_id":"ses_subscriber","topics":["notifications.team.counter"]}`)))
+					if rr.Code != http.StatusOK {
+						t.Fatalf("unsubscribe: %d %s", rr.Code, rr.Body.String())
+					}
+					if r.interestWrites.writes.Load() == 0 || r.knownWrites.writes.Load() == 0 {
+						t.Error("unsubscribe must exercise interest and known writes")
+					}
+					interest, _, err := r.harness.registry.RefreshAt(testwait.Context(t), "ses_subscriber")
+					if err != nil || slices.Contains(interest.Topics, "notifications.team.counter") || !slices.Contains(interest.Topics, "notifications.team.kept") {
+						t.Errorf("unsubscribe left the wrong topics: %+v, %v", interest, err)
+					}
+					record, found, err := r.known.Read(testwait.Context(t), "ses_subscriber")
+					if err != nil || !found || !slices.Equal(record.Topics, interest.Topics) {
+						t.Errorf("unsubscribe's known record = %+v, %t, %v; want the remaining interest topics", record, found, err)
+					}
+				case "clean stop":
+					r.stamp.Advance(time.Minute)
+					rr := httptest.NewRecorder()
+					mux.ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/v1/sessions/ses_subscriber", nil))
+					if rr.Code != http.StatusOK {
+						t.Fatalf("clean stop: %d %s", rr.Code, rr.Body.String())
+					}
+					if r.sessionWrites.writes.Load() == 0 || r.knownWrites.writes.Load() == 0 {
+						t.Error("clean stop must exercise session delete and TouchWithin")
+					}
+					if _, err := r.sessions.Get("ses_subscriber"); !errors.Is(err, nats.ErrKeyNotFound) {
+						t.Errorf("clean stop left the session entry: %v", err)
+					}
+					record, found, err := r.known.Read(testwait.Context(t), "ses_subscriber")
+					if err != nil || !found || record.LastSeen != r.stamp.Now().UnixMilli() || !slices.Contains(record.Topics, "notifications.team.counter") {
+						t.Errorf("clean stop changed or failed to move the known record: %+v, %t, %v", record, found, err)
+					}
+				}
+			}
+			if row.path != "" {
+				var want int64
+				switch {
+				case row.chunked && row.path == "InterestReaperDeleted":
+					want = 3 // the head and its two chunks
+				case row.chunked:
+					want = 5 // two chunks, the head, and two replaced or refused-generation deletes
+				default:
+					want = 1
+				}
+				if sent != want {
+					t.Errorf("%s sent %d bucket writes; want %d for its layout", row.name, sent, want)
+				}
+			}
+			r.requireCounts(t, before, row.path, sent)
+		})
+	}
+	t.Run("reap two locally refused interest deletes", func(t *testing.T) {
+		t.Parallel()
+		r := newProductionCounterRig(t, nil)
+		productionCounterSamples(t, r.met, true)
+		if r.interestWrites.KeyValue == nil {
+			t.Fatal("the interest bucket wrapper was not installed, so refused deletes cannot be observed")
+		}
+		keys := []string{testnats.RawOnlyKey(bus.InterestBucket, "o"), "ses:bad"}
+		for _, key := range keys {
+			value, err := json.Marshal(store.Interest{
+				SessionID: key, MachineID: "earlier",
+				Topics: []string{"notifications.team.counter"}, UpdatedAt: r.stamp.Now().UnixMilli(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if key == "ses:bad" {
+				// nats.go refuses this key, but NATS accepts its subject, so a direct publish
+				// can leave a row that the reaper's wrapped Delete must refuse locally.
+				if _, err := r.client.JS().Publish("$KV."+bus.InterestBucket+"."+key, value); err != nil {
+					t.Fatalf("publish the interest outside nats.go's key alphabet: %v", err)
+				}
+			} else if _, err := r.interests.Put(key, value); err != nil {
+				t.Fatalf("store the interest past the listener's delete bound on the raw handle: %v", err)
+			}
+		}
+		testwait.Eventually(t, "both locally undeletable interests to reach the reaper's copy", func() bool {
+			for _, key := range keys {
+				if _, ok := r.harness.registry.Cached(key); !ok {
+					return false
+				}
+			}
+			return true
+		})
+		r.stamp.Advance(store.InterestReapAllowance(store.StoppedInterestRetention) + time.Millisecond)
+		before := productionCounterSamples(t, r.met, false)
+		r.resetWrites()
+		judged := make(map[string]bool, len(keys))
+		sweep, err := r.harness.registry.Reap(testwait.Context(t), func(id string) (bool, error) {
+			judged[id] = true
+			return false, nil
+		}, interestLastWrite(r.harness.registry), store.InterestReapGrace)
+		if err != nil || sweep != (store.InterestSweep{}) {
+			t.Fatalf("reap locally refused deletes = %+v, %v; want both interests skipped", sweep, err)
+		}
+		for _, key := range keys {
+			if !judged[key] {
+				t.Errorf("the reaper did not judge the %d-byte interest key; want both refused deletes exercised", len(key))
+			}
+		}
+		remaining, err := r.interests.Keys()
+		if err != nil {
+			t.Fatalf("list interests after refused deletes: %v", err)
+		}
+		slices.Sort(remaining)
+		slices.Sort(keys)
+		if !slices.Equal(remaining, keys) {
+			t.Errorf("interests after refused deletes = %v; want both stored keys unchanged", remaining)
+		}
+		for name, probe := range map[string]*bucketWriteProbe{"interest": r.interestWrites, "known": r.knownWrites, "session": r.sessionWrites} {
+			if got := probe.writes.Load(); got != 0 {
+				t.Errorf("%s bucket sent %d writes while reaping locally refused deletes; want 0", name, got)
+			}
+		}
+		r.requireCounts(t, before, "", 0)
+	})
+	// Each counter heartbeatCounterNames lists is covered only by the row group named for it here,
+	// whose rows drive that counter's path and assert its count.
+	for _, group := range []struct {
+		name   string
+		run    func(*testing.T)
+		fields []string
+	}{
+		{name: "registration write terms", run: runRegistrationCounterRows, fields: []string{"Registrations", "FullRegistrationWrites"}},
+		{name: "record write terms", run: runRecordCounterRows, fields: []string{"RecordWrites"}},
+		{name: "consumer repair rewrites", run: runRepairCounterRows, fields: []string{"SessionConsumerRepairRewrites"}},
+		{name: "reap known writes", run: runReapCounterRows, fields: []string{"KnownSessionReapWrites"}},
+		{name: "edge session writes", run: runEdgeCounterRows, fields: []string{"EdgeSessionWrites"}},
+	} {
+		for _, field := range group.fields {
+			if _, listed := heartbeatCounterNames[field]; !listed {
+				t.Errorf("row group %q names counter %s, which heartbeatCounterNames does not list", group.name, field)
+				continue
+			}
+			covered[field] = true
+		}
+		t.Run(group.name, group.run)
+	}
+	t.Run("separate write terms", runCounterZeroRow)
+	for _, names := range []map[string]string{productionCounterNames, heartbeatCounterNames} {
+		for field := range names {
+			if !covered[field] {
+				t.Errorf("production counter %s has no exercised path", field)
+			}
+		}
+	}
+}
+
+func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"InterestReaperStopped", "InterestReaperDeleted", "InterestChunksCollected", "KnownSessionRefreshes", "KnownSessionChunksCollected"} {
+		t.Run(path, func(t *testing.T) {
+			r := newProductionCounterRig(t, nil)
+			var orphan string
+			switch path {
+			case "InterestReaperStopped", "InterestReaperDeleted":
+				r.seedInterest(t, false)
+			case "KnownSessionRefreshes":
+				r.seedKnown(t, false)
+			case "InterestChunksCollected":
+				orphan = r.seedOrphan(t, false)
+			case "KnownSessionChunksCollected":
+				orphan = r.seedOrphan(t, true)
+			}
+			probe, kv := r.interestWrites, r.interests
+			if strings.HasPrefix(path, "KnownSession") {
+				probe, kv = r.knownWrites, r.knownRows
+			}
+			if probe.KeyValue == nil {
+				t.Fatal("the path's bucket wrapper was not installed, so no committed answer can be held")
+			}
+			release, committed := make(chan struct{}), make(chan observedBucketWrite, 1)
+			var once sync.Once
+			t.Cleanup(func() { once.Do(func() { close(release) }) })
+			var hold sync.Once
+			probe.after = func(write observedBucketWrite) { hold.Do(func() { committed <- write; <-release }) }
+			before := productionCounterSamples(t, r.met, false)
+			r.resetWrites()
+			var returned <-chan error
+			var cancel context.CancelFunc
+			var done <-chan struct{}
+			switch path {
+			case "InterestReaperStopped", "InterestReaperDeleted":
+				age := store.InterestReapAllowance(store.InterestReapGrace) + time.Millisecond
+				if path == "InterestReaperDeleted" {
+					age = store.InterestReapAllowance(store.StoppedInterestRetention) + time.Millisecond
+				}
+				r.stamp.Advance(age)
+				result := make(chan error, 1)
+				returned = result
+				ctx := testwait.Context(t)
+				go func() {
+					_, err := r.harness.registry.Reap(ctx, func(string) (bool, error) { return false, nil }, interestLastWrite(r.harness.registry), store.InterestReapGrace)
+					result <- err
+				}()
+			case "InterestChunksCollected":
+				cancel, done = r.interestLoop(t)
+			case "KnownSessionRefreshes", "KnownSessionChunksCollected":
+				if path == "KnownSessionRefreshes" {
+					r.stamp.Advance(25 * time.Hour)
+				}
+				r.knownTimers.Advance(time.Hour)
+			}
+			write := testwait.Receive(t, path+" to commit a write and hold its answer", committed)
+			switch path {
+			case "InterestReaperStopped", "InterestReaperDeleted":
+				r.client.Conn.Close()
+				if err := testwait.Receive(t, path+" to abandon the committed write before its answer", returned); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+					t.Errorf("abandoned call = %v; want request lost with its connection", err)
+				}
+				// The registry's connection is closed, so a connection of its own reads the committed write.
+				reader := testnats.Connect(t, testnats.URL(t))
+				js, err := reader.JetStream(testnats.MaxWait(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				kv, err = js.KeyValue(bus.InterestBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "InterestChunksCollected":
+				cancel()
+				testwait.Receive(t, "the interest collection to abandon its held answer and end", done)
+			default:
+				r.known.StopWatch()
+				for testwait.Receive(t, "the known sweep to abandon its held answer and stop its hourly ticker", r.knownClock.stopped) != time.Hour {
+				}
+			}
+			entry, readErr := kv.Get(write.key)
+			if write.kind == "Delete" {
+				if !errors.Is(readErr, nats.ErrKeyNotFound) {
+					t.Fatalf("held delete has not committed: %v", readErr)
+				}
+				if orphan != "" && write.key != orphan {
+					t.Fatalf("held delete = %s; want orphan %s", write.key, orphan)
+				}
+			} else if readErr != nil || entry.Revision() != write.revision || string(entry.Value()) != string(write.value) {
+				t.Fatalf("held write not in bucket: entry %v, error %v; want committed revision %d", entry, readErr, write.revision)
+			}
+			r.requireCounts(t, before, path, probe.writes.Load())
+			once.Do(func() { close(release) })
+		})
+	}
+}

@@ -1,0 +1,468 @@
+import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
+import * as path from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { goOutput } from "@legion/test-fixtures/go-command";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
+import type { Subprocess } from "bun";
+import { z } from "zod";
+
+const {
+  LEGION_E2E_ENVOY_STACK,
+  LEGION_ENVOY_STACK_BIN: configuredStackBin,
+  TEST_SRCDIR,
+  BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES: stackRunfile,
+} = process.env;
+const LEGION_ENVOY_STACK_BIN =
+  configuredStackBin ||
+  (TEST_SRCDIR && stackRunfile ? path.join(TEST_SRCDIR, stackRunfile) : undefined);
+
+export const envoyStackEnabled = LEGION_E2E_ENVOY_STACK === "1";
+
+export interface EnvoyStack {
+  readonly envoyUrl: string;
+  readonly natsUrl: string;
+  readonly natsHostPort: string;
+  readonly monitorUrl: string;
+  exited(): string | undefined;
+  stop(): Promise<void>;
+}
+
+export function useEnvoyStackDirectory(): string {
+  return temporaryDirectory("envoy-stack");
+}
+
+export type StackServer = "dispatch" | "listener";
+
+export type PortChosen = (server: StackServer, port: number) => Promise<void>;
+
+export interface EnvoyStackOptions {
+  readonly work: string;
+  readonly listenerEnv?: Readonly<Record<string, string>>;
+  readonly natsConfig?: string;
+  readonly portChosen?: PortChosen;
+  readonly signal?: AbortSignal;
+}
+
+export const ENVOY_MODULE = path.resolve(import.meta.dir, "../../envoy");
+const TAIL_LINES = 10;
+export const STOP_GRACE_MS = 10_000;
+
+const STACK_COMMANDS: Readonly<Record<string, string>> = {
+  natsd: "./internal/testnats/cmd/natsd",
+  fixturebuckets: "./internal/testnats/cmd/fixturebuckets",
+  listener: "./cmd/listener",
+  dispatch: "./cmd/dispatch",
+  calloutd: "./internal/testnats/cmd/calloutd",
+  cipherd: "./cmd/cipherd",
+  "dev-oidc-issuer": "./cmd/dev-oidc-issuer",
+  "dev-proxy-stands": "./cmd/dev-proxy-stands",
+  "agent-secrets": "./cmd/cipher",
+  "ci-report": "./cmd/ci-report",
+  "spec-check": "./cmd/spec-check",
+};
+
+function refuseUnlisted(entries: readonly (readonly [string, string])[]): void {
+  const unlisted = entries
+    .filter(([name, pkg]) => !Object.hasOwn(STACK_COMMANDS, name) || STACK_COMMANDS[name] !== pkg)
+    .map(([, pkg]) => pkg);
+  if (unlisted.length > 0) {
+    throw new Error(
+      `STACK_COMMANDS (packages/envoy-client/test/envoy-stack.ts) names no ${unlisted.join(" and no ")}: add each there and to //packages/envoy:envoy_stack_binaries`
+    );
+  }
+}
+
+export interface GoBuild {
+  readonly bin: string;
+  readonly packages: readonly string[];
+  readonly stack: string;
+  readonly binaries: string;
+  readonly module?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+}
+
+export async function buildGoBinaries(build: GoBuild): Promise<void> {
+  if (Bun.which("go") === null) {
+    throw new Error(`the ${build.stack} stack needs go on PATH to build ${build.binaries}`);
+  }
+  const module = build.module ?? ENVOY_MODULE;
+  const args = ["build", "-tags", "testhooks", "-o", `${build.bin}${path.sep}`, ...build.packages];
+  let failure: unknown;
+  try {
+    await goOutput(args, {
+      cwd: module,
+      ...(build.env === undefined ? {} : { env: build.env }),
+      ...(build.signal === undefined ? {} : { signal: build.signal }),
+    });
+  } catch (error) {
+    failure = error;
+  }
+  if (build.signal?.aborted === true) {
+    throw new Error(`go build ${build.packages.join(" ")} was stopped: its start was stopped`);
+  }
+  if (failure !== undefined) throw failure;
+}
+
+export function prebuiltStackBin(names: readonly string[]): string | undefined {
+  refuseUnlisted(names.map((name) => [name, STACK_COMMANDS[name] ?? name] as const));
+  if (!LEGION_ENVOY_STACK_BIN) return undefined;
+  const bin = LEGION_ENVOY_STACK_BIN;
+  const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
+  if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
+  const missing = names.filter(
+    (name) => statSync(path.join(bin, name), { throwIfNoEntry: false })?.isFile() !== true
+  );
+  if (missing.length > 0) {
+    throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
+  }
+  return bin;
+}
+
+export async function checkoutBinaries(build: Omit<GoBuild, "module" | "env">): Promise<string> {
+  refuseUnlisted(build.packages.map((pkg) => [path.basename(pkg), pkg] as const));
+  const prebuilt = prebuiltStackBin(build.packages.map((pkg) => path.basename(pkg)));
+  if (prebuilt !== undefined) return prebuilt;
+  await buildGoBinaries(build);
+  return build.bin;
+}
+
+interface ServerStart {
+  readonly command: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly log: string;
+  readonly cwd?: string;
+}
+
+function startServer(
+  start: ServerStart,
+  held?: { readonly fd: number; readonly fdEnv: string }
+): Subprocess {
+  const out = openSync(start.log, "a");
+  try {
+    return Bun.spawn([...start.command], {
+      ...(start.cwd === undefined ? {} : { cwd: start.cwd }),
+      env: held === undefined ? { ...start.env } : { ...start.env, [held.fdEnv]: "3" },
+      stdio: held === undefined ? ["ignore", out, out] : ["ignore", out, out, held.fd],
+    });
+  } finally {
+    closeSync(out);
+  }
+}
+
+export async function startOnHeldPort(
+  server: StackServer,
+  fdEnv: string,
+  portChosen: PortChosen | undefined,
+  start: (port: number) => ServerStart
+): Promise<{ readonly child: Subprocess; readonly port: number }> {
+  const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  try {
+    if (!("fd" in listener) || typeof listener.fd !== "number") {
+      throw new Error(
+        `Bun.listen gave the socket held for ${server} no descriptor (fd) to pass on`
+      );
+    }
+    const fd = listener.fd;
+    await portChosen?.(server, listener.port);
+    return { child: startServer(start(listener.port), { fd, fdEnv }), port: listener.port };
+  } finally {
+    listener.stop(true);
+  }
+}
+
+export function tail(file: string, lines: number): string {
+  try {
+    return readFileSync(file, "utf8").trimEnd().split("\n").slice(-lines).join("\n");
+  } catch {
+    return "(no log)";
+  }
+}
+
+function exitOf(what: string, child: Subprocess, log: string, lines: number): string | undefined {
+  if (child.exitCode === null && child.signalCode === null) return undefined;
+  return `${what} exited (${child.exitCode ?? child.signalCode}): ${tail(log, lines)}`;
+}
+
+export function throwIfExited(stack: EnvoyStack, doing: string): void {
+  const exited = stack.exited();
+  if (exited !== undefined) throw new Error(`${doing}: ${exited}`);
+}
+
+export function throwIfRowEnded(ended: AbortSignal, doing: string): void {
+  if (ended.aborted) throw new Error(`stopped ${doing}: the row ended`);
+}
+
+export async function readInRow<T>(
+  ended: AbortSignal,
+  doing: string,
+  exited: () => string | undefined,
+  read: () => T | Promise<T>
+): Promise<T> {
+  throwIfRowEnded(ended, doing);
+  let value: T;
+  try {
+    value = await read();
+  } catch (error) {
+    throwIfRowEnded(ended, doing);
+    const exit = exited();
+    if (exit === undefined) throw error;
+    throw new Error(`${doing}: ${exit}`, { cause: error });
+  }
+  throwIfRowEnded(ended, doing);
+  return value;
+}
+
+export async function untilStopped<T>(
+  stopped: AbortSignal | undefined,
+  operation: () => Promise<T>
+): Promise<T> {
+  if (stopped === undefined) return operation();
+  if (stopped.aborted) throw new Error("stopped");
+  const cancelled = Promise.withResolvers<never>();
+  const stop = (): void => cancelled.reject(new Error("stopped"));
+  stopped.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([operation(), cancelled.promise]);
+  } finally {
+    stopped.removeEventListener("abort", stop);
+  }
+}
+
+export async function releaseAll(releases: (() => Promise<void>)[], what: string): Promise<void> {
+  const failures: unknown[] = [];
+  for (let release = releases.pop(); release !== undefined; release = releases.pop()) {
+    try {
+      await release();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} of ${what} failed`);
+  }
+}
+
+export interface ReadyBudget {
+  readonly timeoutMs: number;
+  readonly tailLines: number;
+}
+
+export async function awaitReady(
+  what: string,
+  child: Subprocess,
+  log: string,
+  budget: ReadyBudget,
+  ready: (signal: AbortSignal) => Promise<boolean>
+): Promise<void> {
+  const timeoutMs = Math.max(0, budget.timeoutMs);
+  const spent = AbortSignal.timeout(timeoutMs);
+  const passed = Promise.withResolvers<false>();
+  spent.addEventListener("abort", () => passed.resolve(false), { once: true });
+  for (;;) {
+    const exited = exitOf(what, child, log, budget.tailLines);
+    if (exited !== undefined) throw new Error(exited);
+    if (await Promise.race([ready(spent).catch(() => false), passed.promise])) return;
+    if (spent.aborted) {
+      const why =
+        timeoutMs > 0
+          ? `within ${timeoutMs} ms`
+          : `by its deadline, which had passed ${-budget.timeoutMs} ms before its wait began`;
+      throw new Error(`${what} was not ready ${why}: ${tail(log, budget.tailLines)}`);
+    }
+    await Bun.sleep(100);
+  }
+}
+
+function serving(
+  what: string,
+  child: Subprocess,
+  log: string,
+  stopped: AbortSignal | undefined,
+  ready: (signal: AbortSignal) => Promise<boolean>
+): () => Promise<boolean> {
+  const checks = stopped ?? new AbortController().signal;
+  return async () => {
+    const ended = exitOf(what, child, log, TAIL_LINES);
+    if (ended !== undefined) throw new Error(ended);
+    if (checks.aborted) throw new Error(`${what} was not ready: its wait was stopped`);
+    return await ready(checks).catch(() => false);
+  };
+}
+
+const StatusSchema = z.object({ status: z.string() });
+const JszSchema = z.object({
+  account_details: z
+    .array(z.object({ stream_detail: z.array(z.object({ name: z.string() })).optional() }))
+    .optional(),
+});
+
+async function getJson<T>(
+  url: string,
+  schema: z.ZodType<T>,
+  signal: AbortSignal
+): Promise<T | undefined> {
+  const response = await fetch(url, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
+  });
+  if (!response.ok) return undefined;
+  const parsed = schema.safeParse(await response.json());
+  return parsed.success ? parsed.data : undefined;
+}
+
+export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT"): Promise<void> {
+  child.kill(signal);
+  const timer = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
+  await child.exited;
+  clearTimeout(timer);
+}
+
+export async function startEnvoyStack(options: EnvoyStackOptions): Promise<EnvoyStack> {
+  const { PATH = "" } = process.env;
+  const work = options.work;
+  const processes: Subprocess[] = [];
+  const stop = async () => {
+    for (const child of processes.reverse()) await stopProcess(child, "SIGTERM");
+  };
+  const stopping = options.signal === undefined ? {} : { signal: options.signal };
+  try {
+    const bin = await checkoutBinaries({
+      bin: path.join(work, "bin"),
+      packages: [
+        "./internal/testnats/cmd/natsd",
+        "./internal/testnats/cmd/fixturebuckets",
+        "./cmd/listener",
+      ],
+      stack: "Envoy",
+      binaries: "natsd, fixturebuckets and the listener",
+      ...stopping,
+    });
+    const natsHome = path.join(work, "nats-home");
+    const listenerHome = path.join(work, "listener-home");
+    mkdirSync(natsHome);
+    mkdirSync(listenerHome);
+    const natsLog = path.join(work, "natsd.log");
+    const natsArgs = ["-p", "-1", "-m", "-1", "-store_dir", path.join(work, "nats-store")];
+    if (options.natsConfig !== undefined) natsArgs.push("-c", options.natsConfig);
+    const natsd = startServer({
+      command: [path.join(bin, "natsd"), ...natsArgs],
+      env: { ...bunCacheOff, PATH, HOME: natsHome },
+      log: natsLog,
+    });
+    processes.push(natsd);
+    await until(
+      "natsd to answer healthy",
+      serving("natsd", natsd, natsLog, options.signal, async (signal) => {
+        const reported = natsdAddresses(natsLog);
+        if (reported === undefined) return false;
+        return (
+          (await getJson(`http://${reported.monitor}/healthz`, StatusSchema, signal))?.status ===
+          "ok"
+        );
+      })
+    );
+    const addresses = natsdAddresses(natsLog);
+    if (addresses === undefined) throw new Error(`natsd reported no ports: ${tail(natsLog, 10)}`);
+    const natsHostPort = addresses.client;
+    const natsUrl = `nats://${natsHostPort}`;
+    const monitor = `http://${addresses.monitor}`;
+    options.signal?.throwIfAborted();
+    // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
+    const seedFile = options.listenerEnv?.["NATS_NKEY_SEED_FILE"];
+    const provision = Bun.spawn([path.join(bin, "fixturebuckets"), "-url", natsUrl], {
+      env: {
+        PATH,
+        ...(seedFile === undefined ? {} : { FIXTUREBUCKETS_NKEY_SEED_FILE: seedFile }),
+      },
+      stdout: "ignore",
+      stderr: "pipe",
+      ...stopping,
+    });
+    const [provisionError, provisionCode] = await Promise.all([
+      new Response(provision.stderr).text(),
+      provision.exited,
+    ]);
+    options.signal?.throwIfAborted();
+    if (provisionCode !== 0) {
+      throw new Error(
+        `fixturebuckets -url ${natsUrl} exited ${provisionCode}: ${provisionError}\n${tail(natsLog, TAIL_LINES)}`
+      );
+    }
+
+    const listenerLog = path.join(work, "listener.log");
+    const { child: listener, port: listenerPort } = await startOnHeldPort(
+      "listener",
+      "ENVOY_LISTEN_FD",
+      options.portChosen,
+      (port) => ({
+        command: [path.join(bin, "listener")],
+        env: {
+          PATH,
+          HOME: listenerHome,
+          PORT: String(port),
+          ENVOY_LISTEN_HOST: "127.0.0.1",
+          ENVOY_MACHINE_ID: `envoy-stack-${process.pid}`,
+          NATS_URLS: natsUrl,
+          ...options.listenerEnv,
+        },
+        log: listenerLog,
+      })
+    );
+    processes.push(listener);
+    const envoyUrl = `http://127.0.0.1:${listenerPort}`;
+    await until(
+      "the listener to answer healthy",
+      serving(
+        "the listener",
+        listener,
+        listenerLog,
+        options.signal,
+        async (signal) =>
+          (await getJson(`${envoyUrl}/healthz`, StatusSchema, signal))?.status === "healthy"
+      )
+    );
+    await until(
+      "natsd to hold the ENVOY_NOTIFICATIONS stream",
+      serving("natsd", natsd, natsLog, options.signal, async (signal) => {
+        const jsz = await getJson(`${monitor}/jsz?streams=true`, JszSchema, signal);
+        return (jsz?.account_details ?? []).some((account) =>
+          (account.stream_detail ?? []).some((stream) => stream.name === "ENVOY_NOTIFICATIONS")
+        );
+      })
+    );
+    const exited = () =>
+      exitOf("natsd", natsd, natsLog, TAIL_LINES) ??
+      exitOf("the listener", listener, listenerLog, TAIL_LINES);
+    if (options.signal?.aborted === true) throw new Error("the Envoy stack's start was stopped");
+    return { envoyUrl, natsUrl, natsHostPort, monitorUrl: monitor, exited, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+export function startStoppableEnvoyStack(options: Omit<EnvoyStackOptions, "signal">): {
+  readonly started: Promise<EnvoyStack>;
+  stop(): Promise<void>;
+} {
+  const stopStart = new AbortController();
+  const started = startEnvoyStack({ ...options, signal: stopStart.signal });
+  return {
+    started,
+    stop: async () => {
+      stopStart.abort();
+      const stack = await started.catch(() => undefined);
+      await stack?.stop();
+    },
+  };
+}
+
+export function natsdAddresses(log: string): { client: string; monitor: string } | undefined {
+  const text = readFileSync(log, "utf8");
+  if (!text.includes("Server is ready")) return undefined;
+  const client = /Listening for client connections on (\S+:\d+)/.exec(text)?.[1];
+  const monitor = /Starting http monitor on (\S+:\d+)/.exec(text)?.[1];
+  return client === undefined || monitor === undefined ? undefined : { client, monitor };
+}

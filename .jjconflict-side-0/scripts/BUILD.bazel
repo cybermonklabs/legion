@@ -1,0 +1,294 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
+
+# The live proofs of scripts/e2e, each entry script a test on declared inputs (proofs.bzl).
+live_proofs()
+
+# gazelle:exclude nats-census
+# gazelle:exclude red-at-base
+
+# keep
+tool_harness_test(
+    name = "stage1_skeleton_test",
+    size = "medium",
+    src = "e2e/stage1-skeleton.sh",
+    data = [
+        "//packages/daemon/cmd/legion",
+        "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/pi-envoy:package.json",
+        "//packages/pi-legion:package.json",
+        "//scripts/e2e/lib:reads_stage1_skeleton",
+    ],
+    env = {"LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)"},
+    services = ["postgres"],
+    tags = ["x86_64"],
+    tools = [
+        "jq",
+        "postgresql",
+        "tmux",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "nats_callout_sessions_test",
+    size = "medium",
+    args = ["scripts/e2e/nats-callout-sessions.sh"],
+    data = [
+        "e2e/nats-callout-sessions.sh",
+        "//:bazel_pins",
+        "//packages/claude-envoy:callout_plugin",
+        "//packages/envoy:callout_binaries",
+        "//packages/envoy/scripts:callout_stack",
+        "//packages/pi-envoy:callout_clients",
+        "//scripts/e2e/lib:callout_helpers",
+    ],
+    deadline = 120,
+    env = {"LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)"},
+    services = ["postgres"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "jq",
+        "postgresql",
+        "source_tree",
+    ],
+)
+
+harness_test(
+    name = "daemon_contract_order_test",
+    size = "small",
+    src = "daemon-contract-order.test.sh",
+    data = [
+        "daemon-contract-order.sh",
+        "//bazel/go:contract-order-status.sh",
+    ],
+)
+
+bun_test(
+    name = "bun_test_third_party_notices",
+    size = "small",
+    srcs = [
+        "bundled-dependencies.test.ts",
+        "third-party-notices.test.ts",
+    ],
+    bun_args = [
+        "scripts/third-party-notices.test.ts",
+        "scripts/bundled-dependencies.test.ts",
+    ],
+    data = [
+        "bundled-dependencies.ts",
+        "third-party-notices.ts",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_semantic_line_breaks",
+    size = "small",
+    srcs = ["semantic-line-breaks.test.ts"],
+    bun_args = ["scripts/semantic-line-breaks.test.ts"],
+    data = ["semantic-line-breaks.ts"],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_same_code",
+    size = "small",
+    srcs = ["same-code.test.ts"],
+    bun_args = ["scripts/same-code.test.ts"],
+    data = [
+        "same-code.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_semantic_line_breaks_guides",
+    size = "small",
+    srcs = ["semantic-line-breaks.guides.test.ts"],
+    bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
+    data = [
+        "e2e/README.md",
+        "markdown-tree.ts",
+        "semantic-line-breaks.ts",
+        ":e2e_files",
+        "//:reads_scripts_guides",
+        "//docs/site:reads_scripts_guides",
+        "//packages/cipher-client:ARCHITECTURE.md",
+        "//packages/claude-envoy:ARCHITECTURE.md",
+        "//packages/contracts:ARCHITECTURE.md",
+        "//packages/daemon:ARCHITECTURE.md",
+        "//packages/dispatch:ARCHITECTURE.md",
+        "//packages/envoy:ARCHITECTURE.md",
+        "//packages/envoy:reads_scripts_guides",
+        "//packages/envoy-client:ARCHITECTURE.md",
+        "//packages/envoy/cmd/dispatch:reads_scripts_guides",
+        "//packages/pi-envoy:ARCHITECTURE.md",
+        "//packages/pi-legion:ARCHITECTURE.md",
+        "//packages/pi-shared:ARCHITECTURE.md",
+        "//packages/proof-editor:ARCHITECTURE.md",
+        "//packages/test-fixtures:ARCHITECTURE.md",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_e2e_guide_links",
+    size = "small",
+    srcs = ["e2e-guide-links.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/e2e-guide-links.test.ts",
+    ],
+    data = [
+        "e2e/README.md",
+        "markdown-tree.ts",
+        ":e2e_files",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_script_test(
+    name = "typecheck_guide_layout",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/tsconfig.guide-layout.json",
+    ],
+    data = ["tsconfig.guide-layout.json"] + glob([
+        "e2e-guide-links.test.ts",
+        "markdown-tree.ts",
+        "semantic-line-breaks*.ts",
+    ]),
+    directory = "",
+)
+
+filegroup(
+    name = "e2e_files",
+    srcs = glob(["e2e/**"]),
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "e2e_proofs",
+    srcs = glob(["e2e/*.sh"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+exports_files(
+    [
+        "bundled-dependencies.ts",
+        "daemon-contract.sh",
+        "pi-plugin-prepack.sh",
+        "third-party-notices.ts",
+    ],
+    visibility = [
+        "//packages/claude-envoy:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//packages/pi-shared:__pkg__",
+    ],
+)
+
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+exports_files(
+    ["daemon-contract-order.sh"],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
+exports_files(
+    [
+        "e2e/step-models-check.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "e2e/consumer-lag-judge.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+    ],
+)
+
+exports_files(
+    glob([
+        "e2e/controls/**/*.patch",
+        "e2e/testdata/**/*.patch",
+    ]) + [
+        "e2e/composed-workflows.sh",
+        "e2e/issue-create-clients.sh",
+        "e2e/issue-create-receiver.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "e2e/issue-create-clients.ts",
+        "e2e/issue-create-receiver.ts",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+# keep
+exports_files(
+    [
+        "e2e/automatic-upgrade-kind.sh",
+        "e2e/broker-boot-recovery.sh",
+        "e2e/issue-pod-start-kind.sh",
+        "e2e/role-profile-kind.sh",
+        "e2e/stage1-skeleton.sh",
+        "e2e/tar-pin.sh",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+all_files()
+
+# keep
+exports_files(
+    [
+        "assemble-third-party-notices.sh",
+        "go-third-party-notices.sh",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)

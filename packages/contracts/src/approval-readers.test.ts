@@ -40,10 +40,8 @@ import * as contract from "./dispatch-api";
  * refuses a declaration that starts holding `model.ArtifactReview` until the text of an entry's
  * anchor stands inside it, and a non-test file whose strings start naming `artifact_reviews` until
  * the text of an entry's anchor stands in the file. It reads its own copy of this file's envoy
- * anchors (`approvalreaders.Anchors`), which
- * `TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys` (`packages/envoy/internal/dispatch/api`)
- * holds to this file. The analyzer and its tests check envoy anchors. The deployed scan
- * (`deadAnchors`) reports missing files and empty or unmatched anchor text in the trees it reads.
+ * anchors (`approvalreaders.Anchors`). The analyzer and its tests check envoy anchors. The deployed
+ * scan (`deadAnchors`) reports missing files and empty or unmatched anchor text in the trees it reads.
  * Real parser replay proves each parse mode: the captured answers under `fixtures/approval-readers`
  * are what this build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
  * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names

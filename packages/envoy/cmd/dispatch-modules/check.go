@@ -18,21 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// remedy is check's advice where the markers and write's patterns cover different packages, and
-// check --exact's where a byte of a marker or of the sorted baseline differs from write's, where a
-// marker that write writes is absent, and where a marker is one that write does not write.
 var remedy = "run `go run ./cmd/dispatch-modules write` from packages/envoy and commit each file it wrote or removed (the markers of " +
 	lintPackagesDir + " and " + baselineFile + ")"
 
-// oldListFile is the list that the markers of lintPackagesDir replace, from the repository's root.
 const oldListFile = tables.PackageDir + "/lint-packages.txt"
 
-// runCheck is check and check --exact. check writes nothing: it compares what the committed
-// markers and baseline decide with what write makes, holds the committed lint file's two sections
-// empty and lint's fill of them to its refusals, prints each warning on stdout on a line that
-// starts "warning:", and fails, naming each failure with its cause, where any is found. check
-// --exact also compares the bytes of each marker and of the sorted baseline with write's, and fails
-// on a marker that write does not write.
 func runCheck(dir string, args []string, stdout io.Writer) error {
 	exact := false
 	switch {
@@ -49,8 +39,6 @@ func runCheck(dir string, args []string, stdout io.Writer) error {
 	return err
 }
 
-// checkRepository runs check, or check --exact, over the repository: each warning goes to stdout,
-// and the error names each failure. It returns lint's input, nil where check cannot give one.
 func checkRepository(repo repository, exact bool, stdout io.Writer) (*lintInput, error) {
 	c := &checker{repo: repo, fsys: os.DirFS(repo.root)}
 	input := c.run(exact)
@@ -71,41 +59,29 @@ func checkRepository(repo repository, exact bool, stdout io.Writer) (*lintInput,
 	return input, errors.New(text)
 }
 
-// checker holds what check found: each failure and each warning, in the order of its steps.
 type checker struct {
 	repo     repository
 	fsys     fs.FS
 	failures []string
 	warnings []string
-	// differs says that the markers and write's patterns cover different packages, or that check
-	// --exact found a byte of a marker or of the baseline that differs from write's, or a marker
-	// that is absent or that write does not write: running write is the remedy.
-	differs bool
+	differs  bool
 }
 
 func (c *checker) fail(format string, args ...any) {
 	c.failures = append(c.failures, fmt.Sprintf(format, args...))
 }
 
-// warn records a warning of a class, which names what the next pull request that touches the item
-// clears.
 func (c *checker) warn(class, format string, args ...any) {
 	c.warnings = append(c.warnings, class+": "+fmt.Sprintf(format, args...))
 }
 
-// decided is one rule as depguard reads it, with the files of check's second step that it matches.
 type decided struct {
 	rule     rule
 	compiled compiledRule
 	files    map[string]bool
 }
 
-// run runs check's five steps, and with exact the comparison of bytes. It returns lint's input: the
-// markers' patterns and the lint file filled from write's model, nil where a step could not read
-// what it needs, where the fill fails, or where the notes have an order problem, which write
-// refuses.
 func (c *checker) run(exact bool) *lintInput {
-	// 1. The notes: the reader's load error, then OrderProblems.
 	set, err := tables.ReadModules(c.fsys)
 	if err != nil {
 		c.fail("read the module notes: %v", err)
@@ -137,17 +113,13 @@ func (c *checker) run(exact bool) *lintInput {
 		c.fail("%s: no program reads it, since each pattern is a marker of %s: git rm it and run write", oldListFile, lintPackagesDir)
 	}
 
-	// 2. The files, and their imports.
 	files, imports := c.files(set, pol, committedList)
 	written := c.decide(m.Rules, files)
 
-	// 3. The lists, by the packages that the lint must load that each covers.
 	c.lists(committedList, m.Patterns)
 
-	// 4. The lint file, whose two sections lint fills in the copy it lints with.
 	filled := c.lintSections(m)
 
-	// 5. The baseline, against the refused imports.
 	c.baseline(m, written, files, imports)
 
 	if exact {
@@ -159,9 +131,6 @@ func (c *checker) run(exact bool) *lintInput {
 	return &lintInput{patterns: committedList, config: filled}
 }
 
-// files gives the non-test Go files that check reads (sourceFiles, with the roots of the committed
-// list's patterns) and the imports of each. A file that does not parse is a failure, and so is a
-// file under internal/dispatch, cmd/dispatch* or dispatchwire that no module holds.
 func (c *checker) files(set *tables.Set, pol *policy, patterns []string) ([]string, map[string][]string) {
 	files, err := sourceFiles(set, c.fsys, patternRoots(patterns))
 	if err != nil {
@@ -187,9 +156,6 @@ func (c *checker) files(set *tables.Set, pol *policy, patterns []string) ([]stri
 	return files, imports
 }
 
-// lists compares the committed markers' patterns with write's list by the packages that the lint
-// must load that each covers (tables.SameCoverage), and warns of each committed pattern that covers
-// none of them.
 func (c *checker) lists(committed, written []string) {
 	differences, err := tables.SameCoverage(c.repo.root, committed, written)
 	if err != nil {
@@ -212,7 +178,6 @@ func (c *checker) lists(committed, written []string) {
 	}
 }
 
-// decide compiles write's rules and matches each to the files, as depguard's fileMatch does.
 func (c *checker) decide(rules []rule, files []string) []*decided {
 	var out []*decided
 	for _, r := range rules {
@@ -232,18 +197,13 @@ func (c *checker) decide(rules []rule, files []string) []*decided {
 	return out
 }
 
-// lintSections holds the committed lint file to what lint needs: each of its two sections holds
-// nothing but blank lines, since lint fills them in the copy it lints with, and that fill of the
-// file with write's model succeeds (lintConfigOf), which fails on a marker line that is absent,
-// repeated or out of order and on a fill that does not read back. It returns the fill, nil where
-// it fails.
 func (c *checker) lintSections(m *model) []byte {
 	data, err := os.ReadFile(filepath.Join(c.repo.envoy, lintFile))
 	if err != nil {
 		c.fail("%v", err)
 		return nil
 	}
-	texts, _ := sectionTexts(lintFile, data) // Its error is lintConfigOf's, which fails below.
+	texts, _ := sectionTexts(lintFile, data)
 	for _, s := range []section{rulesSection, exclusionsSection} {
 		if strings.TrimSpace(texts[s.name]) != "" {
 			c.fail("%s: %s holds a line, and `go run ./cmd/dispatch-modules lint` fills that section in the copy it lints with: commit the file with nothing between its markers", lintFile, s.name)
@@ -257,13 +217,8 @@ func (c *checker) lintSections(m *model) []byte {
 	return filled
 }
 
-// refusedPair is one refused import of a package: the importing package as its path under
-// packages/envoy, the import path and the rule.
 type refusedPair struct{ importer, imported, rule string }
 
-// baseline compares the refused imports that write's rules make over the files of the second step
-// with baseline.txt: a refused import with no line fails, and a line that no import needs is a
-// warning, which names its rule where write makes no such rule.
 func (c *checker) baseline(m *model, rules []*decided, files []string, imports map[string][]string) {
 	refused := map[refusedPair][]string{}
 	var order []refusedPair
@@ -311,8 +266,6 @@ func (c *checker) baseline(m *model, rules []*decided, files []string, imports m
 	}
 }
 
-// bytes is check --exact's comparison of the bytes of each marker and of the sorted baseline with
-// write's, and its refusal of each marker that write does not write.
 func (c *checker) bytes(m *model) {
 	outputs, err := outputsOf(m)
 	if err != nil {
@@ -351,10 +304,6 @@ func (c *checker) bytes(m *model) {
 	}
 }
 
-// sourceFiles gives the non-test Go files that check reads, sorted: each of every package of
-// tables.Set.Packages' walk and of every package at or under one of roots, and each existing
-// non-test Go file under packages/envoy that a file claim names or a glob claim matches, whatever
-// its build constraint.
 func sourceFiles(set *tables.Set, fsys fs.FS, roots []string) ([]string, error) {
 	pkgs, err := set.Packages()
 	if err != nil {
@@ -402,7 +351,6 @@ func sourceFiles(set *tables.Set, fsys fs.FS, roots []string) ([]string, error) 
 	return slices.Compact(files), nil
 }
 
-// fileImports reads the import paths of a Go file with go/parser, reading its imports only.
 func fileImports(fsys fs.FS, file string) ([]string, error) {
 	data, err := fs.ReadFile(fsys, file)
 	if err != nil {
@@ -421,7 +369,6 @@ func fileImports(fsys fs.FS, file string) ([]string, error) {
 	return imports, nil
 }
 
-// patternRoots gives the directory, under packages/envoy, at which each pattern of a list starts.
 func patternRoots(patterns []string) []string {
 	var roots []string
 	for _, pattern := range patterns {
@@ -439,8 +386,6 @@ func patternRoots(patterns []string) []string {
 	return roots
 }
 
-// dispatchFile says whether file is under internal/dispatch, a cmd/dispatch* or dispatchwire, where
-// a module holds every file.
 func dispatchFile(file string) bool {
 	rel, _ := tables.EnvoyRel(file)
 	first, rest, _ := strings.Cut(rel, "/")
@@ -449,8 +394,6 @@ func dispatchFile(file string) bool {
 		first == "cmd" && nested && strings.HasPrefix(second, "dispatch")
 }
 
-// baselineName writes an import as a baseline line does: a package of this Go module as its path
-// under packages/envoy, any other as its import path.
 func baselineName(modulePath, imp string) string {
 	if rel, ok := strings.CutPrefix(imp, modulePath+"/"); ok {
 		return rel

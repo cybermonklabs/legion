@@ -1,8 +1,9 @@
 package docs
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
-	"time"
 )
 
 // The per-socket bound holds on a real websocket upgrade, not only on a connection a test hands
@@ -27,7 +28,18 @@ func TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade(t *testing.T) 
 			t.Fatalf("announce client %d: %v", client, err)
 		}
 	}
-	time.Sleep(2 * time.Second)
+	if err := mallory.SetAwareness(500_000, map[string]any{"user": map[string]any{"name": "mallory, last"}}); err != nil {
+		t.Fatalf("announce client 500000's last state: %v", err)
+	}
+	last := func(states map[uint64]json.RawMessage) bool {
+		return strings.Contains(string(states[500_000]), "mallory, last")
+	}
+	if err := carol.WaitForAwareness(roomWait(t), last); err != nil {
+		t.Fatalf("carol on task A never saw the socket's last state: %v", err)
+	}
+	if err := bob.WaitForAwareness(roomWait(t), last); err != nil {
+		t.Fatalf("bob on task B never saw the socket's last state: %v", err)
+	}
 	onA, onB := 0, 0
 	for client := range carol.AwarenessStates() {
 		if client >= 500_000 && client < 500_000+announced {

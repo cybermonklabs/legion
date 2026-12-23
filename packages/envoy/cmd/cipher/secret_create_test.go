@@ -52,6 +52,7 @@ func (h hungCreate) CreateSecret(ctx context.Context, in *secretsmanager.CreateS
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline: a store call of the create that the
 // store never answers - GCP's AddSecretVersion, AWS's one CreateSecret, the memory store's one
 // create (memory.Writer.HangNext) - ends at the deadline on each such call, and the create fails as
@@ -128,8 +129,6 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 				_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")
 				done <- result{stderr, code}
 			}()
-			// The store never answers until the test ends (releaseOnce, a cleanup), so the create
-			// ends by its deadline or not at all; endsByItsDeadline fails a deadline that came late.
 			got := endsByItsDeadline(t, meter, "the create whose store call the store never answers", start, 300*time.Millisecond, done)
 			if got.code != 1 {
 				t.Fatalf("exit %d after %s, stderr %q; want 1", got.code, time.Since(start), got.stderr)
@@ -195,7 +194,6 @@ func TestAWSSecretCreateReadsEveryAttemptTheSDKMade(t *testing.T) {
 				}
 				_, _ = io.ReadAll(r.Body)
 				if attempts.Add(1) == 1 && row.dropFirst {
-					// The store carries the create out, and its answer is lost on the way.
 					conn, _, err := w.(http.Hijacker).Hijack()
 					if err == nil {
 						_ = conn.Close()
@@ -257,8 +255,6 @@ func (f failedCreate) CreateSecret(ctx context.Context, in *secretsmanager.Creat
 //
 //nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestAWSSecretCreateSaysWhetherAFailedCreateMayHaveStoredTheValue(t *testing.T) {
-	// The two facts the refusal tells apart: a definite refusal says nothing was stored; any other
-	// says the store may hold the secret and names the command that tells.
 	const nothing = "nothing was stored"
 	const mayHold = "may hold NEW_TEST"
 	for _, row := range []struct {

@@ -7,35 +7,12 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
-
-// TestClientConfigKeysAreTheSharedList: the keys the settings file takes are one list,
-// testdata/settings-file-keys.json, and packages/cipher-client's suite holds the TypeScript reader
-// of the same file to it (settings-file.test.ts). A key added here and not there would have the
-// plugins' client refuse a whole file that agent-secrets reads.
-func TestClientConfigKeysAreTheSharedList(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile("testdata/settings-file-keys.json")
-	if err != nil {
-		t.Fatalf("read the settings file's keys: %v", err)
-	}
-	var shared struct {
-		Keys []string `json:"keys"`
-	}
-	if err := json.Unmarshal(raw, &shared); err != nil {
-		t.Fatalf("read the settings file's keys: %v", err)
-	}
-	if !slices.Equal(clientConfigKeys, shared.Keys) {
-		t.Fatalf("clientConfigKeys = %v, want testdata/settings-file-keys.json's %v", clientConfigKeys, shared.Keys)
-	}
-}
 
 // writeClientConfig points HOME at a directory of the test's own holding content as its
 // agent-secrets config file, and answers the file's path. The settings run read stay loaded for

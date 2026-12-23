@@ -1,62 +1,13 @@
 #!/usr/bin/env bash
-# The live proof of INFRA-5491's checks c-l-served, c-l-record, c-l-proxy, the API half of c-l-refs
-# and c-l-cli (Verification v16): Dispatch serves a list of addresses, reads links at former ones,
-# logs each request's Host, reads a trusted proxy's client address, and the `dispatch` command reads
-# links at served and former addresses. It runs TestServedAddressesLive and TestTrustedProxyLive of
-# packages/envoy/cmd/dispatch/served_addresses_e2e_test.go (build tag e2e), which start the real
-# envoy-dispatch on a Postgres database of their own behind a TLS front door the test serves for
-# the example hosts (a.example.test canonical, b.example.test served, old.example.test former),
-# sign a person in through dev-oidc-issuer, check broker tokens against the stub broker of
-# internal/ciphertoken/ciphertokentest, run `envoy-dispatch rebuild-refs`, and run this checkout's
-# `dispatch` command with Bun. Each step of each check is one subtest, named after it.
-#
-#   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     [DISPATCH_BIN=<envoy-dispatch>] [BASE_BIN=<envoy-dispatch>] [BASE_COMMIT=<commit>] \
-#     [ISSUER_BIN=<dev-oidc-issuer>] [DISPATCH_CLI=<bin/dispatch.ts>] \
-#     bash scripts/e2e/dispatch-served-addresses.sh
-#
-# LEGION_TEST_PG_DSN is required and must name a loopback host (lib/loopback-dsn.sh): the tests
-# make a database of their own for each server on that server, from a template they migrate, and
-# drop them when they end. It needs the vector extension in the databases it makes, as every
-# Postgres-backed Dispatch test does.
-# The guard reads the DSN by name. The test child receives it only through its environment.
-# Only the export suppresses xtrace. The test command and the rest of the script keep the
-# caller's tracing setting.
-# DISPATCH_BIN names the envoy-dispatch every server but c-l-served (6)'s base one runs; unset, the
-# script builds ./cmd/dispatch from this checkout. The negative control names here the build of the
-# commit before INFRA-5491 that scripts/e2e/docs/dispatch-served-addresses.md names.
-# BASE_BIN names the base commit's envoy-dispatch, the build c-l-served (6) holds this build's
-# answers with no list equal to; unset, the script builds it from the base commit, whose tree it
-# takes with `git archive` into its work directory, so the checkout is never touched.
-# BASE_COMMIT names that commit, which must be in this checkout's history. Unset, it is the merge
-# base of main and the checkout's commit, the main commit the branch's latest merge of main took:
-# lib/merge-base.sh reads it from origin, and the script fetches it into the checkout's repository
-# where it lacks it, as dispatch-openapi-document.sh does. c-l-served (6) then holds this build's
-# answers with no list equal to those of that main commit, the code ORIGIN_REFUSED
-# among them. A fixed commit would fall behind: once main edits a migration that commit's build
-# applied as another text, that build refuses the database this build migrates. A checkout whose
-# commit is not on origin, or that is its own merge base with main, is refused: set BASE_COMMIT
-# or BASE_BIN there. main already serves the address lists, so the negative control builds the
-# earlier commit that scripts/e2e/docs/dispatch-served-addresses.md names.
-# ISSUER_BIN names dev-oidc-issuer; unset, the script builds ./cmd/dev-oidc-issuer.
-# DISPATCH_CLI names the bin/dispatch.ts c-l-cli runs, in a tree whose Bun dependencies are
-# installed; unset, it is this checkout's packages/envoy-client/bin/dispatch.ts. The command's
-# negative control names here the command of the commit before INFRA-5491.
-#
-# Needs go, bun, python3 (lib/loopback-dsn.py) and, to build the base, git and tar; it starts no
-# container. The work directory, under TMPDIR, holds the binaries, the base commit's tree, the
-# tests' temporary files and go test's output: removed when the run passes, kept without the
-# binaries and the base tree, and printed, when it fails. The last line is the verdict, read from
-# the tests' own `--- PASS`, `--- FAIL` and `--- SKIP` lines and never from go test's exit status
-# alone: PASS names how many subtests passed, FAIL names every subtest that failed or was skipped,
-# since a skipped subtest is a step this run did not prove. lib/go-tests-passed.sh reads the two
-# tests' own `--- PASS` lines, so a run where either printed none fails.
+
+
+
+
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 started=$SECONDS
 check=setup
-# The two tests this proof runs, and go test's -run for them.
 tests=(TestServedAddressesLive TestTrustedProxyLive)
 run="^($(IFS='|'; echo "${tests[*]}"))\$"
 
@@ -79,18 +30,12 @@ fail() {
 # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
 . "$root/scripts/e2e/lib/merge-base.sh"
 
-# The script's inputs, read before the sweep below drops every DISPATCH_* variable.
 dispatch_bin=${DISPATCH_BIN:-}
 base_bin=${BASE_BIN:-}
 base_commit=${BASE_COMMIT:-}
 issuer_bin=${ISSUER_BIN:-}
 dispatch_cli=${DISPATCH_CLI:-}
 
-# A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
-# DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it,
-# nor a SERVED_ADDRESSES_E2E_* value the script did not set. PGHOSTADDR, PGSERVICE and
-# PGSERVICEFILE go with them: require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the
-# loopback guard clears the three.
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -99,15 +44,9 @@ for name in "${inherited[@]}"; do
 done
 
 work=''
-# failed is every subtest the run failed, and skipped every one it skipped, set once go test's
-# output is read.
 failed=''
 skipped=''
 
-# cleanup prints the run's last line through lib/run-verdict.sh, which exits with rc: the
-# script's own status for EXIT, 128 plus the signal's number for INT and TERM. PASS needs rc 0 and
-# run_end, the script's last statement, so a run a signal ended reads FAIL. The work directory goes
-# with a pass; a failed run keeps it without the binaries and the base commit's tree.
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
@@ -136,7 +75,6 @@ tools=(go bun python3)
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
-# require_loopback_env assigns db_host the host libpq reads, or its refusal (printf -v).
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "the tests make and drop databases there" || fail "$db_host"
 for input in DISPATCH_BIN:"$dispatch_bin" BASE_BIN:"$base_bin" ISSUER_BIN:"$issuer_bin"; do
@@ -185,8 +123,6 @@ else
   note "dev-oidc-issuer is ISSUER_BIN=$issuer_bin"
 fi
 if [ -z "$base_bin" ]; then
-  # The base tree is the commit's own, taken out of the repository rather than checked out, so this
-  # working copy is never touched.
   mkdir -p "$work/base"
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" || fail "could not take the tree of $base_sha"
   base_bin=$work/bin/envoy-dispatch-base
@@ -205,8 +141,6 @@ pass
 begin tests
 log=$work/go-test.log
 status=0
-# TMPDIR is the work directory's, so every temporary file of the tests (the servers' homes, the
-# issuer's secret files, the CA the dispatch command trusts) goes with it.
 (
   export_test_database_url() {
     local -
@@ -221,11 +155,8 @@ status=0
     TMPDIR="$work/tmp" \
     go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "$run" ./cmd/dispatch
 ) 2>&1 | tee "$log" || status=$?
-# The verdict is the tests' own lines: a subtest that failed or was skipped is named, and a run
-# whose two tests did not each print `--- PASS` fails whatever go test exited with.
 failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
 skipped=$(sed -n 's/^ *--- SKIP: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
-# A subtest's line is indented under its test's; the two tests' own lines are not.
 passed_count=$(grep -c '^  *--- PASS: ' "$log" || true)
 [ -z "$failed" ] || fail "the tests failed (go test exited $status)"
 [ -z "$skipped" ] || fail "subtests were skipped, so their steps were not run"

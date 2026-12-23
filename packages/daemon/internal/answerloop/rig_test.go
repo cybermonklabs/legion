@@ -311,12 +311,13 @@ type rig struct {
 	requests []answer.Request
 	// ask is what GET /api/v1/asks/{id} answers, thread what GET /api/v1/comments/{id} does, and
 	// unreadable the paths whose GET answers 503 instead; held makes a role publish 404 unclaimed,
-	// and unknown are the sessions a direct send to which the listener refuses 404, as it does a
-	// session it knows nothing of.
+	// holder is the session a role publish's 200 names, and unknown are the sessions a direct send
+	// to which the listener refuses 404, as it does a session it knows nothing of.
 	ask        map[string]any
 	thread     map[string]any
 	unreadable map[string]bool
 	held       bool
+	holder     string
 	unknown    map[string]bool
 	// tick moves the clock a millisecond each time it is read, so questions are received in order.
 	tick atomic.Int64
@@ -381,7 +382,7 @@ func newRig(t *testing.T) *rig {
 	})
 	r.listener = newStandIn(t, func(w http.ResponseWriter, req request) {
 		r.mu.Lock()
-		held := r.held
+		held, holder := r.held, r.holder
 		unknown := req.Path == "/v1/messages/send" && r.unknown[fmt.Sprint(req.Body["target_session"])]
 		r.mu.Unlock()
 		switch {
@@ -395,6 +396,10 @@ func newRig(t *testing.T) *rig {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
+		if req.Path == "/v1/messages/publish" && holder != "" {
+			_, _ = w.Write([]byte(`{"holder":"` + holder + `"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{}`))
 	})
 	r.cfg = Config{

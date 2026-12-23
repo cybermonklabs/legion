@@ -13,7 +13,6 @@ const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d
 const READ_CUT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 const ACCESS_TOKEN = /^[!-~]+$/;
 
-/** Reads the runtime's current credential without keeping a token or contacting the broker. */
 export class TokenFileClient {
   readonly #path: string;
   readonly #name: string;
@@ -58,7 +57,6 @@ export class TokenFileClient {
     return this.#parse(text);
   }
 
-  // nats.js requests the CONNECT credential synchronously for each socket.
   tokenSync(): BrokerToken {
     let text: string;
     try {

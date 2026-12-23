@@ -654,8 +654,9 @@ const narrowedTheState = "api: narrowed the state to the caller's plugin contrac
 
 // leftAClaimOut is the message of the line the daemon writes for each claim a band leaves out of
 // the body (stateNarrowing.left): a stranded claim, a waiting wake, a pause stop or a worker of a
-// role the deployment defines, which a caller below deploymentRolesContract cannot parse.
-const leftAClaimOut = "api: left a claim of a role of the deployment out of the state for the caller's plugin contract"
+// role outside Legion's six, such as one the issue's plan defines, which a caller below
+// deploymentRolesContract cannot parse.
+const leftAClaimOut = "api: left a claim of a role outside Legion's six out of the state for the caller's plugin contract"
 
 // stateNarrowing is one band of the serving-down: the contract that added its keys to this
 // route, what that band takes off the state's own keys, what it takes off each issue of the
@@ -1253,8 +1254,9 @@ const repositoryAppsContract = 152
 // after strips the key instead, so each band keeps the body its own contract's record describes.
 // The pause's codes are values of the refusal's `code`, which no reader enumerates. The one
 // enumerated field it added is `paused.waitsOn.*.role`, which a reader below
-// deploymentRolesContract reads with an enumeration of Legion's six roles, so a stop of a role of
-// the deployment is left out of the body served it (withoutDeploymentRoleClaims).
+// deploymentRolesContract reads with an enumeration of Legion's six roles, so a stop of a role
+// outside the six, one the issue's plan defines, is left out of the body served it
+// (withoutDeploymentRoleClaims).
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
 // that constant, and the contract the keys arrived at stays where it is.
@@ -1300,10 +1302,7 @@ const repositoriesLiveContract = 202
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
 // that constant, and the contract the word arrived at stays where it is. It moves only with the
 // number of the entry that added the word (version.go's 213), which is why answers.go's
-// frozenContracts names it rather than its number:
-// TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp holds that list to version.go's entry
-// headers, so a renumber that moves that entry and leaves this constant behind names a contract
-// no entry declares and fails there.
+// frozenContracts names it rather than its number.
 const cachesSourceContract = 213
 
 // assignmentPlanContract is the daemon contract that added each assignment's `plan`, the group an
@@ -1445,7 +1444,7 @@ func withoutRanksAndSlotStates(issue Issue) (Issue, bool) {
 // task at step as one at implementing, and `stepRole` is cleared. Its `workers` holds no worker of
 // a role outside floorRoles (deploymentRoleWorkers): a plugin below memoryContract reads `workers`
 // with a key enumeration of Legion's six, which refuses the whole state for any other key, and no
-// caller below the entry is served a claim of a role of the deployment anywhere in the state. The
+// caller below the entry is served a claim of a role outside Legion's six anywhere in the state. The
 // worker map and the views it changes are copied (withEachClaimView), so the state the source
 // answered is left as it was.
 func withoutDeploymentRoles(issue Issue) (Issue, bool) {
@@ -1536,7 +1535,7 @@ func floorRole(role claim.Role) bool { return slices.Contains(floorRoles, role) 
 
 // ofFloorRoles is list split by the role of each entry (floorRole): kept, the entries of a role of
 // floorRoles, and left, every other entry, each in list's order. kept is list itself where left is
-// empty, so a list that names no role of the deployment is served as the source answered it, and
+// empty, so a list that names no role outside floorRoles is served as the source answered it, and
 // a new list otherwise, never nil, as `strandedClaims`, `wakesWaiting` and a pause's `waitsOn` are
 // never null on the wire. The band keeps what it keeps and the log names what it leaves, so the
 // two read one decision.
@@ -2270,10 +2269,7 @@ type fieldArrivals struct {
 	// field is the earliest arrival of the field's list, which is the field's own: the table
 	// records each value at the later of the value's own arrival and its field's (answers.go's
 	// EnumeratedFields). A field older than the floor reads as ServingFloor. That holds while the
-	// list still declares a value the field arrived with, which
-	// TestEveryEnumeratedFieldsEarliestValueArrivedWithItsKey holds each list to, reading the
-	// key's arrival from the recorded shapes; that test says what a list that lost every such
-	// value would let through.
+	// list still declares a value the field arrived with.
 	field int
 	// values is each declared value's arrival.
 	values map[string]int
@@ -2327,8 +2323,7 @@ func arrivalsAt(keyPath string) fieldArrivals {
 }
 
 // arrivalsOf is one list of the declared table as the arrivals of its field: each value under
-// its own arrival, and the earliest of them as the field's. Every list holds at least one value,
-// which TestEveryEnumeratedFieldsEarliestValueArrivedWithItsKey holds it to.
+// its own arrival, and the earliest of them as the field's. Every list holds at least one value.
 func arrivalsOf(values []EnumeratedValue) fieldArrivals {
 	arrivals := fieldArrivals{values: make(map[string]int, len(values))}
 	for i, value := range values {

@@ -791,6 +791,7 @@ func TestConnectErrorOfASpilledDSNPrintsNoPartOfThePassword(t *testing.T) {
 // or a space after it, print. The error still unwraps to the *pgconn.ParseConfigError. A password
 // of several words is refused before pgx reads it (printedShapes): its second word is a key no
 // keyword has.
+// If this test fails because it is brittle, delete it.
 func TestConnectErrorOfAKeywordDSNPgxCannotParsePrintsNothingOfIt(t *testing.T) {
 	for name, dsn := range map[string]string{
 		"spaces around the =": "host=db.invalid user=legion password = zqtailsecret0123 dbname=legion sslmode=requir",

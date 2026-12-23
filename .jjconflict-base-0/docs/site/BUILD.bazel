@@ -1,0 +1,146 @@
+load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:static_binaries.bzl", "static_binaries")
+load("//bazel/sh:defs.bzl", "step_test")
+load(":cipher_reference.bzl", "cipher_reference")
+
+# Job test-x86_64: the site's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
+# tsconfig.tools.json's scripts, generators and media scripts). The site's build and its screenshots
+# are a target of their own, :build below.
+bun_script_test(
+    name = "typecheck",
+    data = glob(
+        ["**"],
+        exclude = [
+            ".astro/**",
+            "dist/**",
+            "media/.work/**",
+        ],
+    ) + [
+        "//packages/contracts:api_documents",
+        "//packages/contracts:srcs",
+        "//packages/dispatch:e2e_files",
+        "//packages/envoy-client:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    tags = ["x86_64"],
+)
+
+# The screenshots run the prebuilt Dispatch server against the job's PostgreSQL and Chromium.
+# The site uses the same binaries as its CLI reference and takes the broker pages from refgen's
+# build action. The other data cover the site, dashboard build, and screenshot harness; they run
+# from the checkout to use the job's Bun install and leave dist/ and the screenshots for upload.
+# resources:memory: its processes held 3,395 MB at once (run 50601219288's test-x86_64 (2), its
+# leg's `ci-leg: machine` line at 08:29:27Z), with a tenth more (INFRA-6469).
+step_test(
+    name = "build",
+    timeout = "eternal",
+    command = [
+        "bash",
+        "-c",
+        "(cd packages/dispatch && bun run build:web) && " +
+        "DISPATCH_E2E_SERVER_BIN=\"$$TEST_SRCDIR/$$DOCS_BIN_RUNFILE/envoy-dispatch\" bun run docs:media && " +
+        "DOCS_REFERENCE_BINARIES=\"$$TEST_SRCDIR/$$DOCS_BIN_RUNFILE\" " +
+        "DOCS_BROKER_REFERENCE=\"$$TEST_SRCDIR/$$DOCS_REFERENCE_RUNFILE\" bun run docs:build && " +
+        "ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt",
+    ],
+    data = glob(
+        ["**"],
+        exclude = [
+            ".astro/**",
+            "dist/**",
+            "media/.work/**",
+        ],
+    ) + [
+        ":broker_reference",
+        ":reference_binaries",
+        "//:bun_install_inputs",
+        "//:deploy_kubernetes",
+        "//.github/scripts:repo-paths.sh",
+        "//packages/contracts:api_documents",
+        "//packages/dispatch:build_inputs",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:held-port.py",
+        # generators/legion-skills.ts reads each skill's SKILL.md, and no other file of skills/.
+        "//skills:skill_files",
+    ],
+    deadline = 3600,
+    env = {
+        "DOCS_BIN_RUNFILE": "$(rlocationpath :reference_binaries)",
+        "DOCS_REFERENCE_RUNFILE": "$(rlocationpath :broker_reference)",
+    },
+    env_inherit = [
+        "HOME",
+        "LEGION_TEST_PG_DSN",
+    ],
+    tags = [
+        "leg-prepare:docs-chromium",
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:3800",
+        "x86_64",
+    ],
+)
+
+static_binaries(
+    name = "reference_binaries",
+    binaries = {
+        "//packages/daemon/cmd/legion": "legion",
+        "//packages/envoy/cmd/cipher": "agent-secrets",
+        "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
+        "//packages/envoy/cmd/cipherd": "envoy-broker",
+        "//packages/envoy/cmd/dispatch": "envoy-dispatch",
+    },
+)
+
+cipher_reference(
+    name = "broker_reference",
+    # Refgen walks the secretstore directory, including these packages no release binary imports.
+    srcs = [
+        "//packages/envoy/internal/cipher/secretstore/aws/awstest:go_files",
+        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:go_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest:go_files",
+        "//packages/envoy/internal/cipher/secretstore/secretstoretest:go_files",
+    ],
+    deps = [
+        "//packages/envoy/cmd/cipher",
+        "//packages/envoy/cmd/cipher-helper",
+        "//packages/envoy/cmd/cipherd",
+    ],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
+exports_files(
+    ["package.json"],
+    visibility = ["//visibility:public"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "src/content/docs/dispatch/for-agents.md",
+    ],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+    ],
+)
+
+# The broker screenshots' rig, which a suite of //scripts/e2e/lib reads.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = ["media/broker/rig.sh"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# The Dispatch server guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
+filegroup(
+    name = "reads_scripts_guides",
+    srcs = glob(["src/content/docs/dispatch/server/*.md"]),
+    visibility = ["//scripts:__pkg__"],
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

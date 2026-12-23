@@ -30,7 +30,6 @@ func gitIn(t *testing.T, dir, stdin string, env []string, args ...string) string
 	return strings.TrimSpace(string(out))
 }
 
-// commit writes a commit of one file on parent ("" for a root) in the bare repository dir.
 func commit(t *testing.T, dir, parent, path, content string) string {
 	t.Helper()
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(t.TempDir(), "index")}

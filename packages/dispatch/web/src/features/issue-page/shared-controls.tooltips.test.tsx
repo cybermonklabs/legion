@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import { isRawColorUtility } from "@legion/design/checks";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -22,7 +23,6 @@ import { SearchBox } from "../../components/SearchBox";
 import { withoutEllipsis } from "../../components/tooltips";
 import * as classes from "../../theme/classes";
 import { PAGE_COLORS, pageStateText, pageWaitingChip } from "../../theme/classes";
-import { isRawColorUtility } from "../../theme/raw-color-pattern";
 import * as shellClasses from "../../theme/shell-classes";
 import {
   calloutWarningBg,

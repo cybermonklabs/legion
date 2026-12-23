@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  When a tree's design gate closes, the merger at work is told that its phase goes on, and it
+  merges. Every other phase holder and the root's architect are told that their phase goes on and
+  that a merger that has not started waits until every gated step stands open again. Before, every
+  holder was told that the merge waits, which a merger at work read as an order to stop.
+time: 2026-12-04T19:48:07Z
+custom:
+    Issue: pr7332

@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "linearhistory",
+    srcs = ["linearhistory.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/commitid",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)
+
+go_test(
+    name = "linearhistory_test",
+    srcs = ["linearhistory_test.go"],
+    embed = [":linearhistory"],
+)

@@ -10,8 +10,6 @@ import (
 	"strings"
 )
 
-// variantNames are the values of capture-ws/variant.bzl, in its order, and baselineValues the
-// baseline's (the file as the repository holds it).
 var (
 	variantNames   = []string{"ARGS", "LINK_TARGET", "SYMLINK_TARGET", "TREE_FILES", "EMPTY_DIRECTORY", "EMPTY_FILE", "EXEC_PROPERTIES"}
 	baselineValues = map[string]string{
@@ -25,19 +23,13 @@ var (
 	}
 )
 
-// inputsVariant is one run of //:inputs_test: the baseline, a cached or audit-mode run of it, or a
-// run that changes one input.
 type inputsVariant struct {
 	name, header string
-	// values replace the baseline's in variant.bzl.
-	values map[string]string
-	// source is a line added to inputs_test.sh.
-	source string
-	// env is --test_env=CAPTURE_VARIANT's value ("a" when empty).
-	env string
-	// clean runs bazel clean first.
-	clean bool
-	flags []string
+	values       map[string]string
+	source       string
+	env          string
+	clean        bool
+	flags        []string
 }
 
 var inputsVariants = []inputsVariant{
@@ -55,11 +47,7 @@ var inputsVariants = []inputsVariant{
 	{name: "platform", header: "Another exec_properties value, the test spawn's platform property.", values: map[string]string{"EXEC_PROPERTIES": `{"capture-variant": "b"}`}},
 }
 
-// captureVariants runs //:inputs_test in a copy of capture-ws (and capture-ext) once per
-// variant, each changing one input of the baseline, and keeps each run's compact log in
-// bazel/variants/<name>.
 func (o *options) captureVariants(ctx context.Context, session *recorder, stderr io.Writer, out, scratch string) (err error) {
-	// One Bazel server at a time: the variants' workspace has its own.
 	if err := session.expect(ctx, o.bazelCommand("shutdown"), 0); err != nil {
 		return err
 	}

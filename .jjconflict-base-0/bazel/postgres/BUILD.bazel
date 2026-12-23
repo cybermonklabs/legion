@@ -1,0 +1,122 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":defs.bzl", "postgres_server")
+
+alias(
+    name = "postgres",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_postgres",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:bin/postgres",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:bin/postgres",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "locale",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:locale",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:locale",
+    }),
+    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+)
+
+alias(
+    name = "locale_ctype",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:share/locale/C.utf8/LC_CTYPE",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:share/locale/C.utf8/LC_CTYPE",
+    }),
+    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
+)
+
+alias(
+    name = "bin_pg_isready",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql_aarch64//:bin/pg_isready",
+        "@platforms//cpu:x86_64": "@postgresql_x86_64//:bin/pg_isready",
+    }),
+)
+
+alias(
+    name = "postgres16",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql16_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@postgresql16_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_postgres16",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql16_aarch64//:bin/postgres",
+        "@platforms//cpu:x86_64": "@postgresql16_x86_64//:bin/postgres",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "pgbouncer",
+    actual = select({
+        "@platforms//cpu:aarch64": "@pgbouncer_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@pgbouncer_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_pgbouncer",
+    actual = select({
+        "@platforms//cpu:aarch64": "@pgbouncer_aarch64//:bin/pgbouncer",
+        "@platforms//cpu:x86_64": "@pgbouncer_x86_64//:bin/pgbouncer",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "pg_server",
+    srcs = ["pg_server.sh"],
+    data = [
+        ":locale",
+        ":postgres",
+    ],
+)
+
+sh_binary(
+    name = "pg_ready",
+    srcs = ["pg_ready.sh"],
+    data = [":postgres"],
+)
+
+postgres_server(
+    name = "server",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_pg_stat",
+    args = [
+        "-c",
+        "shared_preload_libraries=pg_stat_statements,pg_textsearch",
+        "-c",
+        "max_connections=200",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_bun",
+    scram_iterations = 4096,
+    visibility = ["//visibility:public"],
+)
+
+all_files()

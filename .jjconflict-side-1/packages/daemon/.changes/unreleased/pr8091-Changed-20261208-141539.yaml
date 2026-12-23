@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Removed `TestEveryCreatedDatabaseIsAFileCopy` from the daemon module's `internal/textcheck`,
+  the test that failed on a Go line that opened a database's creation without `strategy file_copy`.
+  Nothing the daemon does changed.
+time: 2026-12-08T14:15:39Z
+custom:
+  Issue: pr8091

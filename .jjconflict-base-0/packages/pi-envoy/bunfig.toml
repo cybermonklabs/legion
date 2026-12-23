@@ -1,0 +1,6 @@
+[test]
+# Each test starts with no secret held (`@legion/contracts/held-secrets`) and takes the row-deadline
+# marks (`@legion/test-fixtures/row-deadline`), so a bare `bun test <file>` run in this directory
+# counts each wait from its row's start, as the package's commands do, and a row's `useRowGuard`
+# holds for that row alone.
+preload = ["../contracts/src/held-secrets-test-preload.ts", "@legion/test-fixtures/row-deadline"]

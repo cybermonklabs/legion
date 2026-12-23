@@ -432,6 +432,9 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 		}
 	}
 	f.cfg.Projects = map[string]config.Project{f.cfg.Project: {ProductionCheck: claim.RoleTester}}
+	// The agent runs in this process. Exercise the real send timer and observe
+	// three full retry windows without paying the remote worker's network budget.
+	f.cfg.WorkerRPCTimeout = time.Second
 	f.cfg.ProductionCheckBound = 336 * time.Hour
 	// A root's close lingers its tree for the shipped 72 hours, inside which a person's todo
 	// re-admits the root (the package's test configuration lingers none).

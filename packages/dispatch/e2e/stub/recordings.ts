@@ -1,6 +1,6 @@
 /** Where the stubbed layer's recordings live, and how one row's files are named. One module,
  *  because four read this layout - the fixture that replays and records
- *  (`e2e/stub/stub-test.ts`), the contract test (`e2e/__tests__/stub-recordings.test.ts`), the
+ *  (`e2e/stub/stub-test.ts`), the contract test (`e2e/stub/recordings-contract.test.ts`), the
  *  drift comparator (`e2e/tools/compare-recordings.ts`) and the row map
  *  (`e2e/tools/row-map.ts`) - and four copies of a path are four chances for one of them to go
  *  on reading a directory the others have left.

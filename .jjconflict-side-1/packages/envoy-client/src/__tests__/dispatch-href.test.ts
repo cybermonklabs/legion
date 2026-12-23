@@ -1,0 +1,122 @@
+import { expect, test } from "bun:test";
+import { DISPATCH_DASHBOARD_PAGES, DISPATCH_HREF_REFERENCES } from "@legion/contracts";
+
+import { dispatchRefFromUrl } from "../dispatch-execute";
+import { parseDispatchRef } from "../dispatch-owner";
+import { parseAgentArtifactRef } from "../dispatch-picture-tools";
+
+const server = "http://dispatch.test";
+
+test.each(DISPATCH_HREF_REFERENCES.map((row) => [row.href, row.ref] as const))(
+  "%s resolves to %s",
+  (href, ref) => {
+    expect(dispatchRefFromUrl(`${server}${href}`, server)).toBe(ref);
+  }
+);
+
+test("a dashboard URL from another server is not a reference", () => {
+  expect(dispatchRefFromUrl("http://elsewhere.test/issues/CORE-1", server)).toBeUndefined();
+});
+
+test.each([
+  ["/issues/CORE-1/log", "dispatch://CORE-1/log"],
+  ["/issues/CORE-1/settings", undefined],
+  ["/issues/CORE-1/artifactz/notes-md", undefined],
+])("the page %s resolves to %s", (href, ref) => {
+  expect(dispatchRefFromUrl(`${server}${href}`, server)).toBe(ref);
+});
+
+test("an issue document URL carrying both item parameters is refused", () => {
+  expect(
+    dispatchRefFromUrl(`${server}/issues/CORE-1/spec?comment=c1&ask=a1`, server)
+  ).toBeUndefined();
+});
+
+test.each([
+  ["/issues/CORE-1/spec#b-ship_it", "dispatch://CORE-1/spec#b-ship%5Fit"],
+  [
+    "/issues/CORE-1/spec?comment=44444444-4444-4444-8444-444444444444#b-ship-it",
+    "dispatch://CORE-1/comment/44444444-4444-4444-8444-444444444444",
+  ],
+  [
+    "/issues/CORE-1/artifacts/notes-md?v=2&comment=44444444-4444-4444-8444-444444444444#b-b2",
+    "dispatch://CORE-1/comment/44444444-4444-4444-8444-444444444444",
+  ],
+  [
+    "/projects/CORE/documents/handbook-md?version=3&comment=88888888-8888-4888-8888-888888888888#b-b2",
+    "dispatch://CORE/artifact/handbook-md/comment/88888888-8888-4888-8888-888888888888",
+  ],
+  [
+    "/issues/CORE-1/spec?ask=66666666-6666-4666-8666-666666666666#b-ship-it",
+    "dispatch://CORE-1/ask/66666666-6666-4666-8666-666666666666",
+  ],
+  [
+    "/issues/CORE-1/asks/66666666-6666-4666-8666-666666666666#b-b3",
+    "dispatch://CORE-1/ask/66666666-6666-4666-8666-666666666666#b-b3",
+  ],
+  [
+    "/issues/CORE-1/asks/66666666-6666-4666-8666-666666666666#b-b3@v2",
+    "dispatch://CORE-1/ask/66666666-6666-4666-8666-666666666666",
+  ],
+  [
+    "/issues/CORE-1/comments/11111111-1111-4111-8111-111111111111#b-b2@v1",
+    "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111",
+  ],
+  ["/issues/CORE-1/spec#b-ship-it@v2", "dispatch://CORE-1/spec"],
+  ["/issues/CORE-1/spec#b-%ZZ", "dispatch://CORE-1/spec"],
+  ["/issues/CORE-1/spec#b-", "dispatch://CORE-1/spec"],
+])("%s resolves to %s", (href, ref) => {
+  expect(dispatchRefFromUrl(`${server}${href}`, server)).toBe(ref);
+});
+
+test.each([
+  ["CORE-1", "/issues/CORE-1/artifacts/", "dispatch://CORE-1/artifact/"],
+  ["CORE", "/projects/CORE/documents/", "dispatch://CORE/artifact/"],
+])("a long-named %s document's page is its reference", (_owner, page, document) => {
+  const slug = "a".repeat(2683);
+  const whole = dispatchRefFromUrl(`${server}${page}${slug}`, server);
+  expect(whole).toBe(`${document}${slug}`);
+  expect(parseDispatchRef(whole ?? "")).toMatchObject({ kind: "artifact", id: slug });
+  const block = dispatchRefFromUrl(`${server}${page}${slug}#b-%C3%A9`, server);
+  expect(block).toBe(`${document}${slug}#b-%C3%A9`);
+  expect(parseDispatchRef(block ?? "")).toMatchObject({ kind: "block", id: slug, block: "é" });
+});
+
+test.each([
+  ...new Set([
+    ...DISPATCH_HREF_REFERENCES.map((row) => row.href),
+    ...DISPATCH_DASHBOARD_PAGES.tabs.map(({ page }) => `/issues/CORE-1/${page}`),
+    ...DISPATCH_DASHBOARD_PAGES.document_segments.map(
+      (segment) => `/issues/CORE-1/${segment}/notes-md`
+    ),
+    "/issues/CORE-1",
+    "/issues/CORE-1/spec",
+    "/issues/CORE-1/decisions",
+    "/issues/CORE-1/log",
+    "/issues/CORE-1/asks/66666666-6666-4666-8666-666666666666",
+    "/issues/CORE-1/comments/11111111-1111-4111-8111-111111111111",
+    "/issues/CORE-1/messages/22222222-2222-4222-8222-222222222222",
+  ]),
+])("the reference the client writes for the page %s is one it reads", (href) => {
+  const ref = dispatchRefFromUrl(`${server}${href}`, server);
+  expect(ref).toBeDefined();
+  const read = ref?.startsWith("dispatch://agent/")
+    ? parseAgentArtifactRef(ref)
+    : parseDispatchRef(ref ?? "");
+  expect(read).not.toBeNull();
+});
+
+test.each(DISPATCH_DASHBOARD_PAGES.tabs.map(({ reference }) => reference))(
+  "the tab reference dispatch://CORE-1/%s names the issue",
+  (reference) => {
+    const read = parseDispatchRef(`dispatch://CORE-1/${reference}`);
+    expect(read?.owner).toEqual({ kind: "issue", issue: "CORE-1" });
+    expect(read?.kind).toBe(
+      reference === "log" || reference === "activity"
+        ? "log"
+        : reference === "children"
+          ? "children"
+          : "tab"
+    );
+  }
+);

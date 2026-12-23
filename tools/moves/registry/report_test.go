@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// asksMoveID names the scratch move: internal/asks renamed to internal/modules/asks, with the
-// import of its one caller, api/api.go, rewritten.
 const asksMoveID = "20261201120000-asks"
 
 func asksMove() manifest.Manifest {
@@ -61,23 +59,17 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 
 	move := testrepo.MoveCommit(t, r, mainTip, asksMove())
 	unrelated := commitOn(move, map[string]string{"README.md": "another pull request\n"}, "an unrelated entry")
-	// One commit that holds the move and an edit of README.md: the move's tree staged on main's
-	// tip, and the edit committed with it.
 	testrepo.Git(t, dir, "checkout", "-q", "--detach", move)
 	testrepo.Git(t, dir, "reset", "-q", "--soft", mainTip)
 	mixed := testrepo.Commit(t, dir, map[string]string{"README.md": "edited with the move\n"}, nil, "a move with an unrelated edit")
 	mapText := testrepo.Show(t, dir, move, registry+"/manifest.json") + "\n"
 	editsMerged := commitOn(move, map[string]string{registry + "/manifest.json": mapText + "\n"}, "an edit of a merged map")
 	malformed := commitOn(mainTip, map[string]string{manifest.RegistryDir + "/20261201130000-broken/manifest.json": "{\n"}, "a malformed map")
-	// A move branch made as tools/moves/README.md says: the map committed alone, then the files
-	// the map makes.
 	mapAlone := commitOn(mainTip, map[string]string{registry + "/manifest.json": mapText}, "the map alone")
 	branch := testrepo.MoveCommit(t, r, mapAlone, asksMove())
 	before := commitOn(mainTip, map[string]string{"README.md": "before the move\n"}, "an entry before the move")
 	moveAfter := testrepo.MoveCommit(t, r, before, asksMove())
 	around := commitOn(moveAfter, map[string]string{"README.md": "after the move\n"}, "an entry after the move")
-	// Both maps land in one merge. They were added separately on its second parent, in
-	// the opposite order from their directory names. Each map fails because it excludes only itself.
 	const earlierID = "20261201110000-asks-copy"
 	both := commitOn(branch, map[string]string{
 		manifest.RegistryDir + "/" + earlierID + "/manifest.json": strings.ReplaceAll(mapText, asksMoveID, earlierID),
@@ -94,11 +86,11 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 	asks := []string{asksMoveID}
 	for _, tc := range []struct {
 		name, mode       string
-		originMain, head string   // the range: the base and the commit HEAD names
-		moves            []string // the maps the run checks
-		problem          string   // a path the run's one problem names, or none
-		refusal          string   // the kind of the refusal the run returns instead, or none
-		problems         int      // override the default count of one for problem
+		originMain, head string
+		moves            []string
+		problem          string
+		refusal          string
+		problems         int
 	}{
 		{name: "a merge group of the move's entry and then another pull request's", mode: "merged-range", originMain: mainTip, head: unrelated, moves: asks},
 		{name: "a merge group with unrelated entries before and after the move", mode: "merged-range", originMain: mainTip, head: around, moves: asks},
@@ -161,8 +153,6 @@ func TestRegistryReportPreservesRangeHistoryAndReadFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The supplied base is an ancestor only through the second parent, not on the range's
-	// first-parent line. Head validation alone would accept this history with no moves.
 	head, err := r.CommitTree(ctx, nil, mainTip+"^{tree}", []string{mainTip, side}, "a merge\n")
 	if err != nil {
 		t.Fatal(err)
@@ -241,8 +231,6 @@ func TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo(t *testing.T) {
 	}
 }
 
-// setRange gives a native report fixture its mode and endpoints. With no mode it configures
-// an ordinary native run, which takes its endpoints from the checkout.
 func setRange(t *testing.T, mode, base, head string) {
 	t.Helper()
 	for name, value := range map[string]string{"REGISTRY_MODE": mode, "REGISTRY_BASE_SHA": base, "REGISTRY_HEAD_SHA": head} {
@@ -319,8 +307,6 @@ func matchDeclared(t *testing.T, projector []string, dir, mode, base, head strin
 		actual := got.Problems[i]
 		var mismatch, declaredMismatch *check.RegenerationMismatch
 		if errors.As(want, &mismatch) && errors.As(actual, &declaredMismatch) {
-			// The report on declared data applies maps to tree IDs rather than commit IDs.
-			// Compare the path diagnostics and their order, not the differing headline.
 			_, wantPaths, _ := strings.Cut(mismatch.Error(), ":\n")
 			_, gotPaths, _ := strings.Cut(declaredMismatch.Error(), ":\n")
 			if wantPaths != "" && gotPaths == wantPaths {
@@ -333,8 +319,6 @@ func matchDeclared(t *testing.T, projector []string, dir, mode, base, head strin
 	}
 }
 
-// childTest runs the tests run names in a child of this binary, with none of this run's no-base
-// fact or range inputs and with the variables given, and returns its verbose output.
 func childTest(t *testing.T, run string, env ...string) (string, error) {
 	t.Helper()
 	self, err := os.Executable()

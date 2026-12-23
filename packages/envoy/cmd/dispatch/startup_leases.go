@@ -2,7 +2,6 @@ package main
 
 import (
 	"log/slog"
-	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -18,7 +17,7 @@ func (startup *startupState) openLeasePool() {
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	startup.leaseCallers = leaseCallers
 }
@@ -40,7 +39,7 @@ func (startup *startupState) reserveLeases() {
 		leases, err := leaseCallers.For(name)
 		if err != nil {
 			slog.Error("dispatch: reserve a connection of the lease pool", "caller", name, "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		return leases
 	}
@@ -78,8 +77,8 @@ func (startup *startupState) reserveLeases() {
 	leases.architectureImport = reserve("architecture import")
 	leases.deliveryReconcile = reserve("delivery reconcile")
 	leases.maintenanceSweep = reserve("maintenance sweep")
-	// The registry's prune (processes.RunPrune), which the registration in serve starts: reserved
-	// here so that this process's count is the same whether or not the registry admits it.
+	// The registry's prune (processes.RunPrune): reserved here so that this process's count is the
+	// same whether or not the registry admits it.
 	leases.registryPrune = reserve("process registry prune")
 	// The embeddings project_key fill (api.RunEmbeddingProjectKeyFill): it is leased like any
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
@@ -99,6 +98,10 @@ func (startup *startupState) reserveLeases() {
 	// The check states settler (Background.RunCheckStates): each settle holds its issue's lease on
 	// this connection while it computes through the shared pool, so it reserves one like a loop.
 	leases.checkStates = reserve("check states")
+	// The four sequential one-shot boot repairs (startBootRepairs) take their leases on one
+	// caller: each runs only once the one before it has returned, so no two hold a connection at
+	// once.
+	leases.bootRepairs = reserve("boot repairs")
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.
 	leases.legionFacts = reserve("Legion facts")
@@ -107,26 +110,26 @@ func (startup *startupState) reserveLeases() {
 	var err error
 	if leases.intake, err = delivery.ReserveIntakeLeases(leaseCallers); err != nil {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	// The CI intake's two callers - its hold and the hold's renewal - whether or not this
 	// configuration starts it (delivery.ReserveCIIntakeLeases). It takes no consumer lease: it
 	// creates its durable when the hub holds none, and never deletes or changes it.
 	if leases.ciIntake, err = delivery.ReserveCIIntakeLeases(leaseCallers); err != nil {
 		slog.Error("dispatch: reserve the lease pool for the CI intake", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	// The Legion state intake's three callers - its durable's consumer lease, its hold and the
 	// hold's renewal - whether or not this configuration starts it (legion.ReserveLeases).
 	if leases.legionIntake, err = legion.ReserveLeases(leaseCallers); err != nil {
 		slog.Error("dispatch: reserve the lease pool for the Legion state intake", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	// The keyword fill's two callers - its own goroutine's hold statements, batches and reads, and
 	// its hold's renewal (textversions.ReserveLeases).
 	if leases.textVersions, err = textversions.ReserveLeases(leaseCallers); err != nil {
 		slog.Error("dispatch: reserve the lease pool for the keyword fill", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	// Every caller of the lease pool has reserved its connection now, so the count is this
 	// process's real one: a caller short of a connection would wait for one for as long as the
@@ -136,7 +139,7 @@ func (startup *startupState) reserveLeases() {
 	// No lease-using loop or intake has started yet.
 	if err := leaseCallers.Complete(); err != nil {
 		slog.Error("dispatch: the lease pool's callers are not its connections", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	startup.leases = leases
 }

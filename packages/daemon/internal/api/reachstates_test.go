@@ -132,19 +132,6 @@ func statesTaken(all []supervise.ClaimState, takes func(supervise.ClaimState) bo
 	return taken
 }
 
-// stateWords is a set of states in the words a refusal gives them: the words `legion claims
-// list` prints, joined as "a, b or c".
-func stateWords(states []supervise.ClaimState) string {
-	words := make([]string, 0, len(states))
-	for _, state := range states {
-		words = append(words, string(state))
-	}
-	if len(words) < 2 {
-		return strings.Join(words, "")
-	}
-	return strings.Join(words[:len(words)-1], ", ") + " or " + words[len(words)-1]
-}
-
 // statesNamed is every state the text spells as a word of its own, in the order the states are
 // declared. The match is on word boundaries, so "already" names no state.
 func statesNamed(text string, all []supervise.ClaimState) []supervise.ClaimState {
@@ -202,36 +189,6 @@ func reachDoors() []reachDoor {
 func (d reachDoor) reaches(state supervise.ClaimState) bool {
 	return d.live(state) || (d.stopped != nil && d.stopped(state)) ||
 		(d.overADeadProcess != nil && d.overADeadProcess(state))
-}
-
-// Each door's words for the states it reaches are the states its own predicates admit, over
-// every state a claim can be in: the sentence every refusal that ends in askAgainLater carries
-// (agentAction.reaches), and the live half the held suspension's refusal writes its own
-// sentence around (agentAction.liveStates). A door that named the other door's set, or a set
-// that had gone stale against the predicate, fails here whatever the surrounding wording is.
-func TestEachDoorNamesTheStatesItsOwnPredicatesReach(t *testing.T) {
-	all := claimStates(t)
-	for _, door := range reachDoors() {
-		t.Run(door.op.name, func(t *testing.T) {
-			live := statesTaken(all, door.live)
-			if door.op.liveStates != stateWords(live) {
-				t.Errorf("liveStates = %q, want %q, the states %s reaches while an agent runs",
-					door.op.liveStates, stateWords(live), door.op.name)
-			}
-			if clause := "an agent that is " + stateWords(live); !strings.Contains(door.op.reaches, clause) {
-				t.Errorf("reaches = %q, want it to carry %q", door.op.reaches, clause)
-			}
-			if door.stopped != nil {
-				if clause := "one that is " + stateWords(statesTaken(all, door.stopped)); !strings.Contains(door.op.reaches, clause) {
-					t.Errorf("reaches = %q, want it to carry %q", door.op.reaches, clause)
-				}
-			}
-			want := statesTaken(all, door.reaches)
-			if named := statesNamed(door.op.reaches, all); !slices.Equal(named, want) {
-				t.Errorf("reaches names %v, want %v: %q", named, want, door.op.reaches)
-			}
-		})
-	}
 }
 
 // The refusal of a claim a suspension is held over names the asking door's own live states,

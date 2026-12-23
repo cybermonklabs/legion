@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The fault states that TestEachKeptFaultSeedReachesTheStateOfItsFault checks.
+// The fault states of the kept-decision model that keptFaultMarkers counts.
 const (
 	keptFaultToldAgainAfterAFailedWrite   = "a decision told again after a catch-up whose telling write failed"
 	keptFaultDropBesideADeliveringTelling = "a drop of the root's catch-ups while a row of a kept telling is inside a publish that delivers and an unclaimed, untold copy of that telling stands"

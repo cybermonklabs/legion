@@ -29,9 +29,6 @@ type layoutCaptureFile struct {
 
 func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(f.Dir, "checker.md"), []byte(layoutCheckerPrompt), 0o600); err != nil {
-		t.Fatalf("write the configured checker's prompt: %v", err)
-	}
 	// Quote the opaque script: yaml.v3's literal form drops its initial newline even at indent 2.
 	setupScript := &yaml.Node{
 		Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: layoutCaptureSetup,
@@ -42,17 +39,14 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 		"daemon_url": f.DaemonURL, "envoy_url": f.EnvoyURL, "envoy_token_file": f.EnvoyTokenFile,
 		"operator_token_file": f.OperatorTokenFile, "dispatch_url": f.DispatchURL, "dispatch_token_broker": true,
 		"nats_urls": f.NatsURLs, "worker_boot_timeout_seconds": 600, "worker_wakes_per_minute": 0,
-		"projects": map[string]any{f.Project: map[string]any{"default_steps": []string{"implementer", "checker"}}}, "admission_cap": 10,
+		"projects": map[string]any{f.Project: map[string]any{}}, "admission_cap": 10,
 		// overrides.workflowTokens stands in for both Apps, so neither key signs anything.
 		"github_apps": map[string]any{
 			"implement": map[string]string{"app_id": "1", "private_key": "implement-test-key"},
 			"review":    map[string]string{"app_id": "2", "private_key": "review-test-key"},
 		},
-		"roles": map[string]any{"checker": map[string]string{"type": "testing", "prompt_file": "checker.md"}},
-		"worker_backends": map[string]string{
-			string(claim.RoleImplementer): string(runtime.BackendClaude), string(deploymentChecker): string(runtime.BackendClaude),
-		},
-		"provider_keys": f.ProviderKeys,
+		"worker_backends": map[string]string{string(claim.RoleImplementer): string(runtime.BackendClaude)},
+		"provider_keys":   f.ProviderKeys,
 		"runtime": map[string]any{"kubernetes": map[string]any{
 			"namespace": roleProfileNamespace, "image": f.Image, "storage_class": "standard", "kubeconfig": f.Kubeconfig, "context": f.Context,
 			"session_store": "postgres", "session_dsn_secret": "SESSION_DSN", "setup": []any{"/bin/sh", "-ceu", setupScript},
@@ -78,7 +72,6 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 	return path
 }
 
-const layoutCheckerPrompt = "You are the configured checker. Read the task and end your turn with one line saying you wait on the capture driver. Call no tool.\n"
 const layoutCaptureRoot = "/legion/scratch/claude-plugin-layout"
 
 // A generation-local explicit debug file keeps startup and resumed-session logging together

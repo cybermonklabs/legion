@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  Replies to direct messages appear in the sender's Inbox when the session took the message as a turn, except for messages starting with `/` or `!`, whose command output appears in the live conversation. The reply's write answer names the sender as an Inbox recipient, including when a replacement session replies.
+time: 2026-12-20T21:45:43Z

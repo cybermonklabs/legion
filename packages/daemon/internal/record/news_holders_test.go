@@ -348,7 +348,7 @@ func (s *holderPlanReads) Plan(context.Context, pgx.Tx, string, uint64) (*Stored
 // as the read of the running steps gives that place (RunningOf). Here that is the reviewer's step 3
 // of `implementer tester reviewer`, joined to the tester's, which stands at the tester's place 2 in
 // testing, and whose run at its own place 3 is on a claim of its own (reviewer-7); and the checker's
-// step 2 of `implementer checker`, a role the deployment defines, which runs as step, whose run is
+// step 2 of `implementer checker`, a role the issue's plan defines, which runs as step, whose run is
 // on checker-7. Each holder is the claim of that step's own run. The control: where the checker's
 // own run does not stand, its holder is the claim of its plan step's name (checker-2).
 //
@@ -403,9 +403,9 @@ func TestAStepIsHeldByTheRunAtItsOwnPlace(t *testing.T) {
 			agent: "reviewer-7", role: claim.RoleReviewer, token: ownReviewer, entry: 3, task: "a"},
 		{name: "the first step of a join whose own run stands", member: joined, runs: joinedRuns,
 			agent: "tester", role: claim.RoleTester, token: tester, entry: 2, task: "a"},
-		{name: "a step of a role the deployment defines whose own run stands", member: checking, runs: checkerRuns,
+		{name: "a step of a role the issue's plan defines whose own run stands", member: checking, runs: checkerRuns,
 			agent: "checker-7", role: "checker", token: ownChecker, entry: 4, task: "a"},
-		{name: "the control: a step of a role the deployment defines whose own run does not stand", member: checking,
+		{name: "the control: a step of a role the issue's plan defines whose own run does not stand", member: checking,
 			agent: "checker-2", role: "checker", token: token(checkingKey, "checker-2")},
 	} {
 		records := &holderPlanReads{owedHoldersStore: owedHoldersStore{phaseRowsStore: phaseRowsStore{runs: tc.runs}, member: tc.member}}

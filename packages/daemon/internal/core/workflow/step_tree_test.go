@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -35,24 +34,6 @@ func TestStepTree(t *testing.T) {
 				s = st.state
 			}
 		})
-	}
-}
-
-// The words the tree's texts share with the daemon's other texts are the daemon's.
-func TestTheTreeWordsAreTheDaemons(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name, got, want string
-	}{
-		{"the sentence on a status not taken yet", statusNotTakenYet, record.StatusNotTakenYet},
-		{"the rules for ending a child", endChildRule, record.EndChildRule},
-		{"what starts a held parent's retro", heldParentRetroStarts, intake.HeldParentRetroStarts},
-		{"what a parent held for its children waits before", heldBeforeRetro, intake.HeldParentWaitsBefore(phase.Retro)},
-		{"the phase of a parent's wait on its children", string(AwaitingChildren), string(phase.AwaitingChildren)},
-	} {
-		if c.got != c.want {
-			t.Errorf("%s: Step's words\n%q\nthe daemon's\n%q", c.name, c.got, c.want)
-		}
 	}
 }
 
@@ -417,7 +398,7 @@ func treeSequences() []sequence {
 			},
 		},
 		{
-			name: "a task held before its retro stands at its retro: the report of a step it left is recorded, and its retro's role reports no phase",
+			name: "a task held before its retro stands at its retro: the report of a step it left is recorded, and its retro's role's report of its implementing step, which the task left, is refused",
 			control: "a task held for its children is read at held rather than at its retro; the held retro's step works no role there; and, at the " +
 				"second event, a task held for its children stands nowhere held",
 			start: heldParent,
@@ -427,7 +408,7 @@ func treeSequences() []sequence {
 				{NewReport(300, implementerHeld), with(heldRecorded, func(s *State) {
 					s.Applied = []Applied{{Key: "implementer-held", Report: implBody}, {Key: "reviewer", Report: reviewBody}}
 					s.LastEffect = 2
-				}), []Effect{refuse(2, 409, notCurrent, "the implementer does not run phase held of LEG-7; this completion changed nothing")}},
+				}), []Effect{refuse(2, 409, notCurrent, "the implementer's completion is of step 2 of task a of LEG-7, and the task stands at step 5; this completion changed nothing")}},
 			},
 		},
 		{

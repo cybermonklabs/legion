@@ -1,0 +1,25 @@
+{
+  "code": 422,
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "body": {
+    "kind": "Status",
+    "apiVersion": "v1",
+    "metadata": {},
+    "status": "Failure",
+    "message": "sandboxes.agents.x-k8s.io \"legion-legion-legion-208\" is forbidden: ValidatingAdmissionPolicy 'legion-patch-answers-gateway-class' with binding 'legion-patch-answers-gateway-class' denied request: the pod template's legion.dev/gateway-class label may not change",
+    "reason": "Invalid",
+    "details": {
+      "name": "legion-legion-legion-208",
+      "group": "agents.x-k8s.io",
+      "kind": "sandboxes",
+      "causes": [
+        {
+          "message": "ValidatingAdmissionPolicy 'legion-patch-answers-gateway-class' with binding 'legion-patch-answers-gateway-class' denied request: the pod template's legion.dev/gateway-class label may not change"
+        }
+      ]
+    },
+    "code": 422
+  }
+}

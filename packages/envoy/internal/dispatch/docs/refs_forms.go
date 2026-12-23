@@ -27,29 +27,14 @@ const RefsFormsLease = "refs-forms-result"
 
 // RefsFormsTick is what one pass of the forms drain did (ReconcileRefsForms).
 type RefsFormsTick struct {
-	// Texts is how many owed comments, asks and issue messages it re-indexed, and Documents how
-	// many owed documents it indexed itself, each row settled in the transaction that indexed it.
 	Texts     int
 	Documents int
-	// Gone is how many rows it settled for a document that is gone, holds no markdown version or
-	// is retired, which owes no text.
-	Gone int
-	// LiveAhead is how many owed documents it left owed because their live text is ahead of
-	// their latest version and differs from it (indexOwedDocument), those an earlier pass found
-	// so and that are still as it found them included, and Unindexed how many it left owed
-	// because its own index did not run: another process indexed the document first, or a write
-	// moved the document's latest version or the row's enqueued_at meanwhile.
+	Gone      int
 	LiveAhead int
 	Unindexed int
-	// OwedTexts is what the pass's queue holds after the pass.
 	OwedTexts int
-	// Cursor is the row the next pass lists after (refs.ListOwedAfter): the last row this pass
-	// took while its listing was full or it left documents for the next pass, and the start
-	// again, the zero row, once a listing reaches the end of the queue.
-	Cursor refs.Owed
-	// Full reports a listed batch that was full, or documents the pass left for the next one, so
-	// more may be waiting.
-	Full bool
+	Cursor    refs.Owed
+	Full      bool
 }
 
 // RunRefsFormsReconciliation drains refs_forms_owed (refs.RefsFormsOwed, migrations
@@ -98,17 +83,11 @@ func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Le
 	})
 }
 
-// formsDrain is one queue's state across the passes of the forms duty: the queue, the cursor its
-// next pass lists after, the documents its passes found live ahead, and the last pass it logged.
 type formsDrain struct {
 	queue     refs.OwedQueue
 	cursor    refs.Owed
 	liveAhead formsLiveAhead
-	// logged is the last pass this drain logged: a pass that drained nothing and leaves the same
-	// counts (a document whose live text stays ahead, left owed every pass) logs nothing.
-	logged RefsFormsTick
-	// oneShot says nothing writes the queue after its migration, so a pass that finds it empty is
-	// the last: done is then set, and the tick reads the queue no more.
+	logged    RefsFormsTick
 	// kept for one release: decisions-ref-repair
 	oneShot bool
 	done    bool
@@ -118,10 +97,6 @@ func newFormsDrain(queue refs.OwedQueue) *formsDrain {
 	return &formsDrain{queue: queue, liveAhead: newFormsLiveAhead()}
 }
 
-// newFormsDrains is the drains of the forms duty, in the order a tick runs them: the forms queue,
-// the live queue of the Decisions page's reading, the store forms queue, the result forms queue,
-// and the Decisions page's bootstrap queue, which only the seed migration writes and which the
-// duty stops reading once a pass finds it empty.
 func newFormsDrains() []*formsDrain {
 	// kept for one release: decisions-ref-repair
 	seed := newFormsDrain(refs.RefsDecisionsFormsSeedOwed)
@@ -139,10 +114,6 @@ func newFormsDrains() []*formsDrain {
 	}
 }
 
-// refsFormsTick runs one pass of each drain that is not done, in order, and returns how long to
-// wait before the next tick: blockIndexStep when any pass reported a full batch,
-// BlockIndexReconcileInterval otherwise. A pass that fails or is full never keeps the passes after
-// it from running; only the end of ctx does.
 func (s *Service) refsFormsTick(ctx context.Context, drains []*formsDrain) time.Duration {
 	wait := BlockIndexReconcileInterval
 	for _, drain := range drains {
@@ -160,10 +131,6 @@ func (s *Service) refsFormsTick(ctx context.Context, drains []*formsDrain) time.
 	return wait
 }
 
-// formsDrainPass runs one pass of drain from its cursor, logs what it did unless it drained
-// nothing and left the counts drain.logged holds, moves the drain's cursor, and reports whether
-// the pass left more waiting (RefsFormsTick.Full). A one-shot drain whose pass ran without an error
-// and left its queue empty is done, and logs that once.
 func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 	tick, err := s.ReconcileRefsForms(ctx, drain.queue, drain.cursor, drain.liveAhead)
 	if ctx.Err() != nil {
@@ -212,8 +179,6 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 // document an earlier pass remembered live ahead goes to drainFormsDocument, which settles its row
 // as gone and forgets it.
 func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {
-	// A caller outside the loop can pass a zero memo, as the block index's can pass none: a
-	// throwaway one costs no more than reading again the documents this one pass finds live ahead.
 	if liveAhead.documents == nil {
 		liveAhead = newFormsLiveAhead()
 	}
@@ -251,7 +216,6 @@ rows:
 				tick.LiveAhead++
 				liveAhead.rows[document.id] = source
 			case documents == blockIndexDocumentBatch:
-				// This document and the rows after it wait for the next pass, which starts here.
 				taken, tick.Full = owed[:index], true
 				break rows
 			default:
@@ -261,8 +225,6 @@ rows:
 				case ctx.Err() != nil:
 					return tick, ctx.Err()
 				case errors.Is(err, ErrDocNewerContent):
-					// Another build wrote an element this build does not know, during a release;
-					// a build that reads it indexes the document, which stays owed until then.
 					s.log().Warn("dispatch: refs forms index skipped a document holding an element this build cannot read",
 						"queue", queue.Table(), "artifact", source.ID, "error", LoggedError(err))
 				case err != nil:
@@ -288,13 +250,6 @@ rows:
 	return tick, nil
 }
 
-// formsLiveAhead is the forms drain's memo of the owed documents its passes found live ahead
-// (indexOwedDocument), kept as the block index keeps its own (liveAheadDocuments) and for its
-// reasons. documents holds each such document as it was listed then, which stillLiveAhead reads as
-// the block index reads its memo: a document listed again with its version and its pending
-// settlement's marked_at unchanged still holds the stored live text a pass found ahead, so it is
-// counted live ahead without being read, locked or owed a block index. rows is the queue row each
-// was listed under, which says where in the queue's order forgetUnlisted looks for it.
 type formsLiveAhead struct {
 	documents liveAheadDocuments
 	rows      map[string]refs.Owed
@@ -314,10 +269,6 @@ func (memo formsLiveAhead) forget(artifactID string) {
 	delete(memo.rows, artifactID)
 }
 
-// forgetUnlisted drops each document whose row sorts past after, up to the last of taken while the
-// pass was full, that taken does not hold: its row is settled, or a write owed it again under a
-// later enqueued_at, which moved its version or its settlement's mark too, so the walk reads it
-// afresh where it now sorts.
 func (memo formsLiveAhead) forgetUnlisted(after refs.Owed, taken []refs.Owed, full bool) {
 	listed := make(map[string]struct{}, len(taken))
 	for _, row := range taken {
@@ -341,17 +292,11 @@ type formsDocumentDrain int
 
 const (
 	formsDocumentIndexed formsDocumentDrain = iota
-	// formsDocumentGone: the document is gone, holds no markdown version or is retired, and its
-	// row was settled.
 	formsDocumentGone
-	// formsDocumentLiveAhead: the document's live text is ahead of its latest version, and its
-	// row is left owed.
 	formsDocumentLiveAhead
-	// formsDocumentUnindexed: this drain's index did not run, and the row is left owed.
 	formsDocumentUnindexed
 )
 
-// count adds what one document's drain did to tick.
 func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 	switch drained {
 	case formsDocumentIndexed:
@@ -365,53 +310,6 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 	}
 }
 
-// drainFormsDocument drains one `artifact` row of a forms queue (refs_forms_owed,
-// refs_decisions_forms_owed, refs_store_forms_owed, refs_result_forms_owed or
-// refs_decisions_forms_seed_owed), source, by indexing the document itself, at document's latest
-// version (latestDocumentVersion), through the index the block index writes a document with
-// (indexOwedDocument, indexRenderedVersion): its own mentions, the mentions its blocks hold and the
-// excerpt each shows, read with this build's grammar and recorded by the record rule (refs.RecordExcerpts).
-//
-// The row is settled by this drain only through its own index of the document, in that index's
-// transaction (indexOwedDocument's settle, which clears the document's row of each queue it is
-// in), and only while it holds the enqueued_at it was listed with. It is not settled by owing the
-// document a block index, as refs_grammar_owed's drain settles its own (drainOwedDocument): any
-// build's block-index pass may take a document owed one, and a build that predates these forms would
-// index it without them and leave nothing owed. So the document is owed a block index here
-// (oweDocumentIndex), which indexOwedDocument requires of what it indexes, and indexed in the
-// same pass. Whoever indexes it between the two leaves indexOwedDocument finding it no longer
-// owed: an older build's block index leaves the row owed until this build's own index of the
-// document commits, in a later pass, and a process of this build settles the row with its own
-// index (refs.replaceRefs). A document whose live text is ahead of its latest version is left
-// owed as the block index leaves it, for the settlement that writes its next version, and
-// remembered in liveAhead as the block index remembers one; a version an older build writes then
-// owes the row again (migration 20261117025904, and the relays of migrations 20261126040100,
-// 20261206140100 and 20261211023100 once that build settles it), and one this build writes indexes
-// the document and settles it.
-//
-// A document that is gone, or holds no markdown version, owes no text and is owed no block index:
-// its row is settled while it holds the enqueued_at it was listed with. An older build's removal
-// of a document deletes its edges, which owes the first queue the document (migration
-// 20261117025906), and its settle of that queue relays the row into the live Decisions, store forms
-// and result forms queues only while the document's own row stands, so a removal leaves at worst a
-// row this settles as gone.
-//
-// So is a retired document (retired, artifact_retirements, read by latestDocumentVersion), counted
-// as gone, whatever its read would be, in whichever of the five queues its row stands, and
-// whatever liveAhead remembers of it (ReconcileRefsForms reads the retirement before the memo): the
-// block index's owed-document pass leaves a retired document out and writes nothing for it
-// (owedDocuments, indexOwedDocument), so it is neither owed a block index here (oweDocumentIndex)
-// nor indexed, and its row is settled with no index (refs.SettleOwed). The window pass windows a
-// retired document that holds block rows or an indexed version, from its latest version, and
-// settles the window marker of one with neither, writing nothing else for it (windowDocument).
-// The settle of a refs_forms_owed row relays it into refs_decisions_forms_owed,
-// refs_store_forms_owed and refs_result_forms_owed, and the passes over those queues, which the
-// duty runs after this one in the same tick (refsFormsTick), settle the relayed rows here again,
-// and relay nothing. A retirement that commits after latestDocumentVersion's read
-// goes on to indexOwedDocument, whose check under the owner's lock writes nothing, so the row stays
-// owed for a later pass, which reads the retirement and settles it here; the debt
-// oweDocumentIndex marked on the document's row then stays, and no reader of the block index's
-// backlog counts it.
 func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, document owedDocument, retired bool, liveAhead formsLiveAhead) (formsDocumentDrain, error) {
 	liveAhead.forget(document.id)
 	if document.version == 0 || retired {
@@ -440,9 +338,6 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 	return formsDocumentUnindexed, nil
 }
 
-// latestDocumentVersionRead is latestDocumentVersion's read of document $1: the number of its
-// latest version that holds document text (versions.IsDocument), 0 where it holds none, and its
-// pending settlement's marked_at.
 var latestDocumentVersionRead = `
 		select coalesce((select max(v.number) from artifact_versions v
 		                 where v.artifact_id = $1::uuid and ` + versions.IsDocument("v") + `), 0),
@@ -450,13 +345,6 @@ var latestDocumentVersionRead = `
 		       exists (select 1 from artifact_retirements r where r.artifact_id = $1::uuid)
 	`
 
-// latestDocumentVersion is document artifactID as indexOwedDocument takes it and the block index
-// lists it (owedDocuments): its latest markdown version, 0 for a document that holds none or is
-// gone, which has no text to index, and its pending settlement's marked_at, zero when it owes
-// none; and whether it is retired (artifact_retirements, one probe of its primary key), which
-// drainFormsDocument settles with no index. indexOwedDocument reads that version again under the
-// document's owner row, so a version written after this read leaves the document unindexed and
-// its row owed, and reads the retirement there too (artifactOwner.Retired).
 func (s *Service) latestDocumentVersion(ctx context.Context, artifactID string) (document owedDocument, retired bool, err error) {
 	document = owedDocument{id: artifactID}
 	var markedAt *time.Time

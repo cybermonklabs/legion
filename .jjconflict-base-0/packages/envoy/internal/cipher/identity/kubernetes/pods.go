@@ -1,0 +1,390 @@
+package kubernetes
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/go-jose/go-jose/v4/jwt"
+
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/oidc"
+)
+
+// podVerifier verifies a projected service-account token with the shared internal/oidc verifier
+// of the issuer its iss names (issuer, audience, signature, expiry, subject) and reads the pod UID
+// claim from the payload that verification's signature covers (oidc.Verifier.VerifyClaims), never
+// from the token's text — the check Hawk's token broker makes (_is_pod_bound). A pod's enrollment
+// needs the token bound to its pod (Verify); a service's token login reads the account and, when
+// the token has one, its pod (VerifyAccount).
+type podVerifier struct{ issuers issuerVerifiers }
+
+// PodVerifier verifies the projected tokens of any audience audiences lists, each against the
+// issuer it names, over that issuer's one key set; nil on a provider that trusts no cluster and on
+// an empty list, since a verifier of no audience takes no token. A pod presents a token of one
+// listed audience and is judged as at a verifier of that audience alone (oidc.NewWithKeysFor).
+func (p *Provider) PodVerifier(audiences []string) identity.PodVerifier {
+	issuers := p.verifier(audiences)
+	if issuers == nil {
+		return nil
+	}
+	return podVerifier{issuers: issuers}
+}
+
+// VerifyAccount verifies raw as Verify does but accepts a token bound to no pod. Every error wraps
+// one of the oidc sentinels (oidc.ErrExpired for an expired token), or is a malformed private claim.
+func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.AccountClaims, error) {
+	var registered jwt.Claims
+	var private struct {
+		Kubernetes struct {
+			Pod struct {
+				UID string `json:"uid"`
+			} `json:"pod"`
+		} `json:"kubernetes.io"`
+	}
+	claims, issuer, err := v.issuers.VerifyClaims(ctx, raw, &registered, &private)
+	if err != nil {
+		return identity.AccountClaims{}, err
+	}
+	var issuedAt time.Time
+	if registered.IssuedAt != nil {
+		issuedAt = registered.IssuedAt.Time()
+	}
+	return identity.AccountClaims{
+		Subject: claims.Subject, PodUID: private.Kubernetes.Pod.UID, Issuer: issuer.Name,
+		Expiry: claims.Expiry, IssuedAt: issuedAt,
+	}, nil
+}
+
+// Verify verifies a pod's own token, which must be bound to its pod.
+func (v podVerifier) Verify(ctx context.Context, raw string) (identity.PodClaims, error) {
+	claims, err := v.VerifyAccount(ctx, raw)
+	if err != nil {
+		return identity.PodClaims{}, err
+	}
+	if claims.PodUID == "" {
+		return identity.PodClaims{}, fmt.Errorf("projected token is not bound to a pod")
+	}
+	return identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer}, nil
+}
+
+// callerVerifier is the pod verifier as an API or NATS caller's: the account is the token's
+// subject, bound to a pod or not.
+type callerVerifier struct{ pods podVerifier }
+
+// CallerVerifier verifies a service's projected token of any audience audiences lists, each
+// against the issuer it names; nil on a provider that trusts no cluster and on an empty list.
+func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
+	issuers := p.verifier(audiences)
+	if issuers == nil {
+		return nil
+	}
+	return callerVerifier{pods: podVerifier{issuers: issuers}}
+}
+
+func (v callerVerifier) Kind() identity.Kind { return Kind }
+
+// TakesIssuer reports whether iss is the URL of an issuer BROKER_K8S_OIDC_ISSUER names.
+func (v callerVerifier) TakesIssuer(iss string) bool {
+	return slices.ContainsFunc(v.pods.issuers, func(entry issuerVerifier) bool { return entry.issuer.URL == iss })
+}
+
+func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.Caller, error) {
+	claims, err := v.pods.VerifyAccount(ctx, raw)
+	if err != nil {
+		return identity.Caller{}, err
+	}
+	return identity.Caller{
+		Account: identity.Account{Kind: Kind, Address: claims.Subject}, Subject: claims.Subject,
+		Issuer: claims.Issuer, IssuedAt: claims.IssuedAt, Expiry: claims.Expiry,
+	}, nil
+}
+
+// pod answers the claims for a pod's Kubernetes service-account token. The token's own shape is
+// read first — the account it was minted for, and the pod it is bound to — and the entry for that
+// account second, so an operator reading the refusal learns which of the two to fix. The entry
+// must name the issuer that signed the token (tradeIssuer): the same account name in another
+// cluster is another ServiceAccount, so a token of an issuer the entry does not name is refused
+// (exchange.ErrIssuerNotNamed).
+//
+// A token carrying no pod uid is refused however the account is listed: Kubernetes mints such a
+// token to anyone holding the account's credentials, and it proves only that the account exists,
+// where a bound one proves Kubernetes minted it for one pod of its cluster. It does not prove
+// that pod still runs: the broker's exchange verifies the token offline against the issuer's
+// published keys and asks the cluster nothing, so a token whose pod has been deleted is exchanged
+// until its own expiry, which tolerance allows up to 24 hours ahead. What bounds the reach that
+// follows is the access token each exchange mints, which lives BROKER_ACCESS_TOKEN_SECONDS (15
+// minutes by default). That trades immediate revocation of a pod's token for needing no access to
+// a cluster's own interface.
+//
+// The principal is the account, not the pod: every pod of one account is one holder, so the
+// replacement pod of a rolling update, or a Legion session resumed in a relaunched pod, keeps
+// writing under the name the pod before it held. What keeps the pods of one account apart from
+// one another is therefore not the claim on the name but Instance, the pod uid, which this
+// answers for an entry that fixes no session: the exchange mints nothing under that name unless a
+// registration its deployment made says that pod uid may use it, and a relaunch is a second pod
+// uid registered for the same name rather than a refusal. An entry that fixes a session answers
+// no Instance and needs no registration, because the name its tokens carry is the
+// configuration's, the same for every pod of the account.
+//
+// An account entry that names no person names no project either (exchange.CheckGrant), and its
+// token acts as the account itself: ProjectScopeNamed with no project and no person, and the
+// account as its Service, which a resource server reads in place of a person and Dispatch records
+// the token's writes under. A request of its pod naming a project is refused as under any entry
+// naming none (exchange.ErrProjectsFixed).
+//
+// A read entry always fixes its session, so its pods are answered the same way, with the claims
+// of a token that writes nothing: the entry's service and session, ProjectScopeNone, and no
+// person, no project and no Instance. Its token names no person, so a request of its pod naming
+// a project is refused (exchange.ErrProjectsNoPerson), as a machine's whose entry names no person
+// is.
+//
+// A job entry's pods are answered with a token that names the account as its service and no
+// person, with the entry's scope and whole list whatever the request names
+// (exchange.Claims.Grant), and Instance as any entry's: the pod uid where the entry fixes no
+// session, so a job pod registers as a person's pod does, and none where it fixes one.
+//
+// It answers LegionStatus for a Legion daemon's own entry alone (isLegionDaemon), and IssueCreate
+// for a token bound to the one pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for the account
+// (entry.IssueCreatePod, read against the token's signed pod name), whose entry never fixes a
+// session and keeps its pod uid as Instance.
+//
+// An account no entry lists is a person's pod's where the broker's decision says so (personPod):
+// ctx is the request's and raw the token as the request carried it, which that decision has the
+// pod's cluster review.
+func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, session string, projects []string) (exchange.Claims, error) {
+	account, err := exchange.ClaimString(token, "sub")
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	kubernetes, _ := token["kubernetes.io"].(map[string]any)
+	boundPod, _ := kubernetes["pod"].(map[string]any)
+	uid, _ := boundPod["uid"].(string)
+	listing, err := p.podEntry(account, uid)
+	if errors.Is(err, exchange.ErrNoEntry) {
+		return p.personPod(ctx, raw, token, account, uid, session, projects, err)
+	}
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	issuer, taken := p.tradeIssuer(token)
+	if err := listing.namesIssuer(account, issuer, taken); err != nil {
+		return exchange.Claims{}, err
+	}
+	name, err := exchange.ResolveSession(listing.fixed(), session, account)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	if listing.readOnly {
+		if len(projects) > 0 {
+			return exchange.Claims{}, fmt.Errorf("%w: %s reads as the service %s and names no person, and the request named %s",
+				exchange.ErrProjectsNoPerson, account, listing.read.Service, oauthwire.JoinProjects(projects))
+		}
+		return exchange.Claims{Session: name, Service: listing.read.Service, Scope: exchange.ProjectScopeNone, Principal: Principal(account)}, nil
+	}
+	entry := listing.account
+	claims := exchange.Claims{Session: name, Principal: Principal(account)}
+	if err := claims.Grant(account, account, entry.Person, entry.Project, entry.Job, projects); err != nil {
+		return exchange.Claims{}, err
+	}
+	claims.LegionStatus = isLegionDaemon(entry)
+	if entry.IssueCreatePod != "" {
+		// The API server binds the signed pod name to its UID and account.
+		podName, _ := boundPod["name"].(string)
+		claims.IssueCreate = podName == entry.IssueCreatePod
+	}
+	if entry.Session == "" {
+		claims.Instance = uid
+	}
+	return claims, nil
+}
+
+// personPod answers the trade of a pod that no entry lists, unlisted being podEntry's refusal of
+// it, where the broker's decision of whom a person's pod acts for (Config.PersonPods) calls its
+// account, of the issuer that signed its token, a person's pod's: a role namespace's shared
+// account that no setting names. The token acts as the person the pod's cluster says the pod acts
+// for (PersonOfPod: a review of the very token traded, a read of the pod it is bound to, its owner
+// label and its namespace's roster group), as a token of the person's own machine login does: the
+// person scope, the projects the trade names, none or more, which the exchange holds to what
+// Dispatch says the person sees, and the session the trade names. That name is held under the
+// person's own principal (exchange.PersonPrincipal), which holds the person's machine logins'
+// names too, and needs no registration (no Instance). Envoy reads the token as the person's own
+// (person:<email>), the principal it reads the person's dev box token as. So a session resumed in
+// another of the person's pods, or moved from the person's dev box into a pod, keeps its Dispatch
+// name and its Envoy principal, and with it the listener's message handover and Dispatch's
+// routing of its replies, which compare that principal; no other principal's name is taken. The
+// claims are marked PersonPod, for which the exchange asks Dispatch the person's member kind and
+// refuses a restricted member's, whose token never acts as its person.
+//
+// podEntry has already refused a token bound to no pod. A token of an issuer the exchange does not
+// take, and an account the decision calls no person's pod's, are refused as podEntry refused them.
+// A trade naming no session is refused naming the account as a person's pod's, since no entry
+// lists it, and a session that is not one is refused as a machine login's is; neither asks the
+// cluster. The decision's own refusal is the trade's.
+func (p *Provider) personPod(ctx context.Context, raw string, token map[string]any, account, uid, session string, projects []string, unlisted error) (exchange.Claims, error) {
+	issuer, taken := p.tradeIssuer(token)
+	if !taken || p.config.PersonPods == nil || !p.config.PersonPods.Rostered(issuer, account) {
+		return exchange.Claims{}, unlisted
+	}
+	if session == "" {
+		return exchange.Claims{}, fmt.Errorf("%w: %s is the account of a person's pod, whose token writes under the session its trade names, and this trade names none",
+			exchange.ErrSessionRequired, account)
+	}
+	name, err := exchange.ResolveSession("", session, account)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	person, err := p.config.PersonPods.PersonOfPod(ctx, raw, identity.PodClaims{Subject: account, PodUID: uid, Issuer: issuer})
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	return exchange.Claims{
+		Session: name, Person: person, Scope: exchange.ProjectScopePerson, Projects: slices.Clone(projects),
+		Principal: exchange.PersonPrincipal(person), PersonPod: true,
+	}, nil
+}
+
+// tradeIssuer is the name of the exchange's issuer that signed token, a subject token the exchange
+// has checked, and true: its one issuer, whose URL the library held the token's iss to, or, of two
+// or more, the one whose URL the token's iss is, whose keys checked its signature (TokenTypes). A
+// provider whose exchange takes no issuer decides no trade the library lets through, and answers
+// the issuer of no name. A token whose iss no exchange issuer has answers that iss, and false.
+func (p *Provider) tradeIssuer(token map[string]any) (string, bool) {
+	issuers := p.config.ExchangeIssuers
+	switch len(issuers) {
+	case 0:
+		return "", true
+	case 1:
+		return issuers[0].Name, true
+	}
+	iss, _ := token["iss"].(string)
+	if name, ok := oidc.IssuerName(issuers, &iss); ok {
+		return name, true
+	}
+	return iss, false
+}
+
+// isLegionDaemon reports whether entry is a Legion daemon's own entry
+// (exchange.Claims.LegionStatus): an account entry that names a project and fixes the session
+// oauthwire.LegionDaemonSessionPrefix + that project, compared exactly. It reads the session the
+// entry fixes, never the one a request names, and a job entry names no Project, so it is never
+// one.
+func isLegionDaemon(entry AccountEntry) bool {
+	project, fixesDaemonSession := strings.CutPrefix(entry.Session, oauthwire.LegionDaemonSessionPrefix)
+	return fixesDaemonSession && entry.Project != "" && project == entry.Project
+}
+
+// podListing is the entry that lists a pod's account: its AccountEntry, or, when readOnly is set,
+// its ReadEntry. New refuses an account both lists name, so exactly one of them answers.
+type podListing struct {
+	account  AccountEntry
+	read     ReadEntry
+	readOnly bool
+}
+
+// fixed is the session name the listing fixes: a read entry's always, an account entry's when it
+// fixes one, and empty for an account entry that leaves the name to the request.
+func (l podListing) fixed() string {
+	if l.readOnly {
+		return l.read.Session
+	}
+	return l.account.Session
+}
+
+// issuers is the names of the issuers whose tokens the listing's entry takes.
+func (l podListing) issuers() []string {
+	if l.readOnly {
+		return l.read.Issuers
+	}
+	return l.account.Issuers
+}
+
+// namesIssuer refuses, as exchange.ErrIssuerNotNamed, a token of the issuer named issuer that the
+// listing's entry does not take (oidc.NamesIssuer), and a token of no issuer the broker takes
+// (taken false, issuer then being the URL it names): the same account name in another cluster is
+// another ServiceAccount. pod and IssuerNamed share it, so a delegation holds a registered pod to
+// the rule its own trade is held to.
+func (l podListing) namesIssuer(account, issuer string, taken bool) error {
+	if issuers := l.issuers(); !taken || !oidc.NamesIssuer(issuers, issuer) {
+		return fmt.Errorf("%w: the entry of %s names the issuers %q, and its token is of %q", exchange.ErrIssuerNotNamed, account, issuers, issuer)
+	}
+	return nil
+}
+
+// IssuerNamed refuses a pod of account whose token the issuer at the URL issuer signed, as pod
+// refuses that pod's own token for its issuer (namesIssuer): an account no entry lists
+// (exchange.ErrNoEntry), and an issuer the entry does not name (exchange.ErrIssuerNotNamed),
+// which an issuer BROKER_K8S_OIDC_ISSUER no longer holds never is. issuer is the URL a
+// registration recorded of the token it verified (oauthstore.PodEvidence), read as that issuer's
+// current name (oidc.IssuerName), so a renamed issuer keeps the registrations it proved and a
+// name moved to another URL takes none of them.
+func (p *Provider) IssuerNamed(account, issuer string) error {
+	listing, err := p.listing(account)
+	if err != nil {
+		return err
+	}
+	name, held := oidc.IssuerName(p.config.Issuers, &issuer)
+	if !held {
+		name = issuer
+	}
+	return listing.namesIssuer(account, name, held)
+}
+
+// podEntry is the reading of a pod's identity that pod and Registration both begin with: the
+// pod uid the token must carry, refused first because a token bound to no pod proves only that
+// the account exists, and then the entry that lists the account (listing). Both refuse in this
+// order, in these words, because they are this one helper: a registrar and the exchange that
+// reads its row refuse the same pods for the same reasons, which Registration's doc promises.
+func (p *Provider) podEntry(account, uid string) (podListing, error) {
+	if uid == "" {
+		return podListing{}, fmt.Errorf("%w: %s presented a token bound to no pod, which proves only that the account exists", exchange.ErrNoPodBinding, account)
+	}
+	return p.listing(account)
+}
+
+// listing is the entry that lists account, an account entry or a read entry, and
+// exchange.ErrNoEntry where none does.
+func (p *Provider) listing(account string) (podListing, error) {
+	if entry, listed := p.accounts[account]; listed {
+		return podListing{account: entry}, nil
+	}
+	if entry, listed := p.reads[account]; listed {
+		return podListing{read: entry, readOnly: true}, nil
+	}
+	return podListing{}, fmt.Errorf("%w: no entry lists the service account %s", exchange.ErrNoEntry, account)
+}
+
+// Registration refuses what a pod-session registration must refuse before it is written: a token
+// bound to no pod, an account no entry lists, an entry that fixes a session, which needs no
+// registration because its name is the configuration's, and a Legion daemon's session, which only
+// that daemon's own entry fixes (exchange.DaemonNamed). A read entry is always the third: it
+// fixes the session its token names. The first two refusals are podEntry, the one reading of a
+// pod's identity the exchange's decision makes too, so a registrar and the exchange that reads
+// its row refuse the same pods for the same reasons. What it does not decide is whether the name
+// belongs to the account, which only the claim on the name answers (oauthstore.Store.BindSession),
+// and whether the entry names the issuer of a token: pod decides that on the token the pod
+// exchanges, and IssuerNamed on the registered token's issuer when a daemon delegates for it.
+func (p *Provider) Registration(account, podUID, session string) error {
+	listing, err := p.podEntry(account, podUID)
+	if err != nil {
+		return err
+	}
+	if fixed := listing.fixed(); fixed != "" {
+		return fmt.Errorf("%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", exchange.ErrSessionFixed, account, fixed)
+	}
+	if !exchange.ValidSession(session) {
+		return fmt.Errorf("%w: the registration of %s names a session of %d bytes; %s", exchange.ErrSessionInvalid, account, len(session), exchange.SessionRule)
+	}
+	if exchange.DaemonNamed(session) {
+		return fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, account, exchange.DaemonSessionRule)
+	}
+	if exchange.PersonPodNamed(session) {
+		return fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, account, exchange.PersonPodSessionRule)
+	}
+	return nil
+}

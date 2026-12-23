@@ -147,7 +147,6 @@ begin() {
   printf '== %s\n' "$step"
 }
 manifest=""
-# fail REASON: the step fails, and the manifest, once there is one, records which and why.
 fail() {
   printf 'FAIL %s: %s\n' "$step" "$1"
   if [[ -n "$manifest" && -f "$manifest" ]]; then
@@ -159,7 +158,6 @@ usage() {
   sed -n '/^# Usage:$/,/^#$/p' "$0" | sed -e '1d' -e '$d' -e 's/^# \{0,3\}//'
 }
 
-# ---- arguments and inputs ---------------------------------------------------------------------
 capture_dir=""
 check_dir=""
 evidence_dir=""
@@ -167,8 +165,6 @@ build_from=""
 plugins_from=""
 sessions_given=""
 driver_argv=("$0" "$@")
-# Each option's value must be given and not empty: an empty value names nothing, and reading it as
-# no option would run another mode than the command line asked for.
 while (($#)); do
   case $1 in
   --capture-fixtures) [[ -n "${2:-}" ]] || refuse "--capture-fixtures needs a directory"; capture_dir=$2; shift 2 ;;
@@ -183,20 +179,13 @@ while (($#)); do
 done
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 readonly repo_root
-# lib/select-sessions.sh for select_sessions and selected: the harness's own --sessions grammar,
-# which this run's list goes on to as the harness's --sessions.
 # shellcheck source-path=SCRIPTDIR source=lib/select-sessions.sh
 . "$repo_root/scripts/e2e/lib/select-sessions.sh"
-# The sessions the run requests: --sessions, in the harness's grammar (pi, cc and codex, each named
-# once, separated by commas), or all three. selected_sessions holds them in the order the harness
-# starts them, which every step below takes them in, and sessions_option is that list as the
-# harness takes it.
 readonly default_sessions=pi,cc,codex
 sessions_list=${sessions_given:-$default_sessions}
 select_sessions "$sessions_list" refuse
 sessions_option=$(IFS=,; printf '%s' "${selected_sessions[*]}")
 readonly sessions_given selected_sessions sessions_option
-# The fixture check reads committed files and starts nothing: no stack, Postgres or model key.
 if [[ -n "$check_dir" ]]; then
   [[ -z "$capture_dir$evidence_dir$build_from$plugins_from$sessions_given" ]] ||
     refuse "--check-fixtures runs alone: it reads committed fixtures and starts nothing, so it takes no other argument"
@@ -222,9 +211,6 @@ readonly mode
 [[ -z "$plugins_from" || "$plugins_from" =~ ^[0-9a-f]{40}$ ]] ||
   refuse "--plugins-from takes a full 40-character commit SHA, so the manifest names one source, not '$plugins_from'"
 
-# natscli reads its server and context from NATS_* and its own configuration: the run's calls name
-# their server and run under a home of the run's own, so neither a caller's variable nor its
-# contexts reach them. The harness clears its own children's.
 while IFS= read -r variable; do
   case $variable in NATS_*) unset "$variable" ;; esac
 done < <(compgen -e)
@@ -234,10 +220,6 @@ done < <(compgen -e)
   refuse "SESSION_DELIVERY_MODEL_KEY_FILE is required: the file holding the key the sessions' model gateway takes"
 [[ -f "$SESSION_DELIVERY_MODEL_KEY_FILE" && -r "$SESSION_DELIVERY_MODEL_KEY_FILE" && -s "$SESSION_DELIVERY_MODEL_KEY_FILE" ]] ||
   refuse "SESSION_DELIVERY_MODEL_KEY_FILE=$SESSION_DELIVERY_MODEL_KEY_FILE is not a readable, non-empty file"
-# The Oh My Pi and Claude Code sessions reach their model through ANTHROPIC_BASE_URL, and the Codex
-# session through the Responses endpoint the harness takes from SESSION_DELIVERY_CODEX_BASE_URL,
-# with SESSION_DELIVERY_CODEX_MODEL; the harness reads them from this run's environment, which it
-# inherits, and the manifest records the Codex endpoint and model (inputs_env), never the key.
 if selected pi || selected cc; then
   [ -n "${ANTHROPIC_BASE_URL:+set}" ] ||
     refuse "ANTHROPIC_BASE_URL is required with --sessions naming pi or cc: the model gateway the key in SESSION_DELIVERY_MODEL_KEY_FILE is for"
@@ -248,9 +230,6 @@ if selected codex; then
   [ -n "${SESSION_DELIVERY_CODEX_MODEL:-}" ] ||
     refuse "SESSION_DELIVERY_CODEX_MODEL is required with --sessions naming codex: the model the Codex session runs"
 fi
-# The manifest names the commit each part of the stack is built from (sources), so the harness
-# builds every part itself: a prebuilt part is its caller's build, from a commit this run cannot
-# tell. The harness reads an empty one as none.
 prebuilt_reason="this run takes no prebuilt part, since its manifest names the commit each part is built from, and a prebuilt one names none; unset it"
 [ -z "${SESSION_DELIVERY_NATSD_BIN:-}" ] || refuse "SESSION_DELIVERY_NATSD_BIN is set: $prebuilt_reason"
 [ -z "${SESSION_DELIVERY_DISPATCH_BIN:-}" ] || refuse "SESSION_DELIVERY_DISPATCH_BIN is set: $prebuilt_reason"
@@ -258,10 +237,6 @@ prebuilt_reason="this run takes no prebuilt part, since its manifest names the c
 [ -z "${SESSION_DELIVERY_LISTENER_BIN:-}" ] || refuse "SESSION_DELIVERY_LISTENER_BIN is set: $prebuilt_reason"
 [ -z "${SESSION_DELIVERY_LEGION_BIN:-}" ] || refuse "SESSION_DELIVERY_LEGION_BIN is set: $prebuilt_reason"
 [ -z "${SESSION_DELIVERY_WEB_DIST:-}" ] || refuse "SESSION_DELIVERY_WEB_DIST is set: $prebuilt_reason"
-# The listeners take ENVOY_CONSUMER_NAMES from the harness, which reads it from its caller, so the
-# run gives the harness fixed (command.harness.env), whatever the run's own caller set: the sizes
-# helper names each session's consumer s-<session> (bus.SessionConsumerName), the fixed mode's
-# name, and in the fresh mode the listeners name it session~<random> instead.
 readonly consumer_names=fixed
 serve_s=${RELAY_CAPTURE_SERVE_S:-3600}
 settle_s=${RELAY_CAPTURE_SETTLE_S:-300}
@@ -275,11 +250,6 @@ for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "$tool is required and is not on PATH"
 done
 
-# lib/rig.sh for report_address (natsd's reported addresses, the reading the harness makes of them)
-# and listening_holders (the one socket listening on HOST:PORT and the processes holding it),
-# and, through it, lib/port-file.sh's read_port_file, the wait the harness's own await_port_file
-# makes, and lib/process-tree.sh's proc_start (harness_alive). It reads root at its sourcing;
-# evidence and timeout_hook are its other inputs, which only helpers this run does not call read.
 root=$repo_root
 # shellcheck disable=SC2034 # inputs lib/rig.sh names for its callers
 evidence=""
@@ -293,7 +263,6 @@ tracked_changes=$(git -C "$repo_root" status --porcelain --untracked-files=no) |
   refuse "git status failed in $repo_root"
 [ -z "$tracked_changes" ] ||
   refuse "the checkout has changes to tracked files (git status names them), so $head_sha is not the source it would run"
-# held_commit OPTION COMMIT: the checkout holds COMMIT, in full, when the option was given.
 held_commit() {
   local resolved
   [ -n "$2" ] || return 0
@@ -312,7 +281,6 @@ else
 fi
 readonly variant role listener_tree plugins_tree
 
-# The run's directory: --capture-fixtures', --evidence's, or, for a live proof given none, a new one.
 if [[ "$mode" == capture-fixtures ]]; then
   run_dir=$capture_dir
 elif [[ -n "$evidence_dir" ]]; then
@@ -322,8 +290,6 @@ else
     refuse "mktemp could not make the run's directory under ${TMPDIR:-/tmp}"
 fi
 case $run_dir in /*) ;; *) run_dir="$PWD/$run_dir" ;; esac
-# A symlink to a directory is that directory: [[ -d ]] follows it, and find -H follows its starting
-# point, so the guard lists the entries of the directory the link names, not the link alone.
 if [[ -e "$run_dir" || -L "$run_dir" ]]; then
   [[ -d "$run_dir" ]] || refuse "$run_dir is not a directory"
   [[ -z "$(find -H "$run_dir" -mindepth 1 -maxdepth 1 -print -quit)" ]] ||
@@ -346,12 +312,7 @@ readonly calibration_letters=512
 run=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 readonly run
 
-# ---- the manifest -----------------------------------------------------------------------------
-# One JSON document, written as the run goes, so each input is in it before it is sent and a run
-# that fails shows how far it came. Paths in it are relative to the run's directory, except the
-# harness's own (the banner's), which are as the banner prints them.
 manifest="$out/manifest.json"
-# mset PATH VALUE sets the JSON VALUE at PATH, a JSON array of keys; mpath KEY... prints that array.
 mset() {
   jq --argjson path "$1" --argjson value "$2" 'setpath($path; $value)' "$manifest" >"$manifest.tmp" &&
     mv -f -- "$manifest.tmp" "$manifest"
@@ -367,8 +328,6 @@ if [[ "$mode" == capture-fixtures ]]; then
 else
   mode_note="Live proof: the probes follow c-real-sessions' stop rule, and once the run is complete, verdict is the judge's (verdict.json, from scripts/e2e/lib/relay-too-large-parser.ts --judge); complete: true says the run reached its end, not that it passed."
 fi
-# The model inputs the run's sessions take: ANTHROPIC_BASE_URL for Oh My Pi and Claude Code, the
-# Codex endpoint and model for Codex, each recorded only where a requested session takes it.
 anthropic_used=false
 if selected pi || selected cc; then anthropic_used=true; fi
 codex_base_url="" codex_model=""
@@ -413,15 +372,10 @@ jq -n --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg out "$out" --arg vari
   }' >"$manifest"
 mset '["command"]' "$(jq -nc --arg cwd "$PWD" '{driver: $ARGS.positional, cwd: $cwd}' --args -- "${driver_argv[@]}")"
 
-# ---- teardown ---------------------------------------------------------------------------------
 serve_pid=""
-# harness_alive: the harness this run started is still running: lib/process-tree.sh's proc_start
-# prints its start time, and nothing for a reaped pid or a zombie.
 harness_alive() {
   [[ -n "$serve_pid" && -n "$(proc_start "$serve_pid")" ]]
 }
-# stop_harness: SIGTERM to the harness and a wait for it: its EXIT trap stops every process it
-# started, by its own pids, and drops its database. It is never sent SIGKILL, which would skip that.
 stop_harness() {
   local status=0
   [[ -n "$serve_pid" ]] || return 0
@@ -431,7 +385,6 @@ stop_harness() {
   mset '["harness","exit_status"]' "$status" || true
   note "envoy-session-delivery.sh --serve stopped with status $status"
 }
-# judged: the judge's exit status, once the live proof ran it.
 judged=""
 cleanup() {
   local status=$?
@@ -440,8 +393,6 @@ cleanup() {
   stop_harness
   [[ ! -f "$manifest" ]] || mset '["run","ended"]' "$(jq -nc --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '$t')"
   if [[ "$mode" == live ]]; then
-    # A live proof passes on its judge's word alone: a run that ends with status 0 before the
-    # judge passed it, as one a signal ends may, does not.
     [[ "$status" -ne 0 || "$judged" == 0 ]] || status=1
     if ((status == 0)); then
       printf '%s: the judge found every criterion met; its verdict is %s\n' "$me" "$out/verdict.json"
@@ -459,18 +410,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# ---- tools ------------------------------------------------------------------------------------
 begin tools
 readonly natscli_module=github.com/nats-io/natscli/nats@v0.5.2
 (cd "$out/build" && GOWORK=off GOBIN="$out/bin" go install "$natscli_module") >"$out/logs/build-natscli.log" 2>&1 ||
   fail "natscli did not build ($natscli_module); see $out/logs/build-natscli.log"
 readonly nats_bin="$out/bin/nats"
 nats_version=$("$nats_bin" --version 2>&1) || fail "$nats_bin --version failed: $nats_version"
-# The helper is the listener's own code: it is built as a main inside packages/envoy, where the
-# listener's internal packages can be imported from, through an overlay, so nothing is written into
-# the checkout (packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts runs its program so).
-# Strip the ignore tag into the build scratch copy so `go build -overlay` compiles
-# ./cmd/relay-capture-sizes as a package while the committed file stays ignored by Gazelle.
 readonly sizes_source="$repo_root/scripts/e2e/lib/relay-capture-sizes.go"
 readonly sizes_overlay_source="$out/build/relay-capture-sizes.go"
 readonly sizes_virtual="$repo_root/packages/envoy/cmd/relay-capture-sizes/main.go"
@@ -488,7 +433,6 @@ mset '["tools"]' "$(jq -nc --arg module "$natscli_module" --arg version "$nats_v
       build: {cwd: $cwd, command: $ARGS.positional, overlay: "build/sizes-overlay.json"}}}' --args -- "${sizes_build[@]}")"
 note "natscli: $nats_version; sizes helper built from lib/relay-capture-sizes.go"
 
-# ---- the stack --------------------------------------------------------------------------------
 begin serve
 harness_options=(--serve --sessions "$sessions_option")
 [[ -z "$build_from" ]] || harness_options+=(--build-from "$build_from")
@@ -517,14 +461,9 @@ until grep -qF -- "$serving_line" "$out/serve.stdout"; do
 done
 note "the harness serves"
 
-# ---- discovery --------------------------------------------------------------------------------
 begin discovery
-# The banner is the block the harness prints between `== serve` and its serving line. Each label
-# below is the harness's own printf text, so a field is the rest of the one line that starts with
-# it; each transcript line is told apart by the line before it, the last of its session's lines.
 banner=$(awk -v line="$serving_line" '/^== serve$/ { on = 1; next } on && index($0, line) { exit } on' "$out/serve.stdout")
 readonly banner
-# banner_field VAR LABEL: VAR is the rest of the one banner line that starts with LABEL.
 banner_field() {
   local _values _count=0
   _values=$(awk -v p="$2" 'index($0, p) == 1 { print substr($0, length(p) + 1) }' <<<"$banner")
@@ -533,8 +472,6 @@ banner_field() {
   [[ -n "$_values" ]] || fail "the serve banner's '$2' line is empty"
   printf -v "$1" '%s' "$_values"
 }
-# banner_after VAR BEFORE LABEL: VAR is the rest of the LABEL line that comes right after the line
-# that starts with BEFORE.
 banner_after() {
   local _value _count=0
   _value=$(awk -v b="$2" -v p="$3" 'after && index($0, p) == 1 { print substr($0, length(p) + 1) } { after = (index($0, b) == 1) }' <<<"$banner")
@@ -543,35 +480,24 @@ banner_after() {
     fail "the serve banner has no single '$3' line right after its '$2' line"
   printf -v "$1" '%s' "$_value"
 }
-# banner_count LABEL: how many banner lines start with LABEL.
 banner_count() { awk -v p="$1" 'index($0, p) == 1 { n++ } END { print n + 0 }' <<<"$banner"; }
-# Each session's banner lines: its own, the line under it naming the directory its transcript lies
-# under, where it has one, and its transcript line after those; and where the harness keeps that
-# directory. The harness's pid is the one its `stop it with` line names, which every run prints;
-# the Claude Code restart line, printed only with cc, names the same pid.
 declare -A session_line=([pi]='Oh My Pi session     ' [cc]='Claude Code session  ' [codex]='Codex session        ')
 declare -A home_line=([cc]='  CLAUDE_CONFIG_DIR  ' [codex]='  CODEX_HOME         ')
 declare -A home_path=([cc]="$stack/sessions/cc/config" [codex]="$stack/sessions/codex/codex-home")
 readonly transcript_line='  transcript         '
 readonly restart_line='restart Claude Code  kill -USR1 '
-# The rest of the `stop it with` line opens with this text, then the harness's pid, then `: `.
 readonly stop_prefix='Ctrl-C, or kill '
 dispatch_url="" banner_evidence="" banner_stop="" banner_pid="" restart_pid="" value="" home_after=""
 declare -A sid=() transcript=() home=()
 banner_field dispatch_url 'Dispatch             '
 banner_field banner_evidence 'evidence             '
 banner_field banner_stop 'stop it with         '
-# The pid is the text between stop_prefix and the first `: `, and must be a positive decimal
-# number, so the line is held to `^Ctrl-C, or kill ([1-9][0-9]*): `. It is cut out by literal
-# prefix and suffix removal, not read from BASH_REMATCH, whose words lib/start-settings.test.ts's
-# scan of every start cannot read.
 banner_pid=${banner_stop#"$stop_prefix"}
 banner_pid=${banner_pid%%: *}
 [[ "$banner_stop" == "$stop_prefix$banner_pid: "* && "$banner_pid" =~ ^[1-9][0-9]*$ ]] ||
   fail "the serve banner's 'stop it with' line names no process id: '$banner_stop'"
 for label in pi cc codex; do
   if ! selected "$label"; then
-    # A session the run did not request has no line in the banner.
     lines=$(banner_count "${session_line[$label]}")
     [[ -z "${home_line[$label]:-}" ]] || lines=$((lines + $(banner_count "${home_line[$label]}")))
     ((lines == 0)) ||
@@ -610,9 +536,6 @@ fi
   fail "the banner's evidence directory is $banner_evidence, not $stack, the SESSION_DELIVERY_EVIDENCE_DIR this run gave"
 [[ "$banner_pid" == "$serve_pid" ]] ||
   fail "the banner's harness pid is $banner_pid, not $serve_pid, the process this run started"
-# Each transcript is the file the harness keeps it in: Oh My Pi's a regular file under its sessions
-# directory, Claude Code's the one <CLAUDE_CONFIG_DIR>/projects/*/<session>.jsonl, and Codex's
-# rollout a regular file under <CODEX_HOME>/sessions whose name holds the session id.
 if selected pi; then
   [[ "${transcript[pi]}" == "$stack/sessions/pi/sessions/"* && -f "${transcript[pi]}" && ! -L "${transcript[pi]}" ]] ||
     fail "the banner's Oh My Pi transcript ${transcript[pi]} is no regular file under $stack/sessions/pi/sessions"
@@ -632,9 +555,6 @@ banner_named=""
 for label in "${selected_sessions[@]}"; do banner_named+="$label ${sid[$label]}, "; done
 note "banner: ${banner_named}Dispatch $dispatch_url"
 
-# read_kept_port LABEL VAR: VAR is the port in stack/ports/LABEL.port, waited for as the harness
-# waits for it (read_port_file, while the harness lives), kept raw, and held to one decimal port in
-# 1..65535 on one newline-ended line, the form held-port.py writes.
 read_kept_port() {
   local _label=$1 _file="$stack/ports/$1.port" _value="" _status=0 _lines
   read_port_file "$_file" "$serve_pid" _value || _status=$?
@@ -649,9 +569,6 @@ read_kept_port() {
     fail "$_file holds '$(head -c 80 "$_file" | tr '\n' ' ')', not one decimal port in 1..65535 on one line"
   printf -v "$2" '%s' "$_value"
 }
-# holders_json PORT NAME [HOST]: prints the processes holding the one socket listening on
-# HOST:PORT (HOST defaults to 127.0.0.1), each with its command line: [{pid, cmdline}].
-# Its complaint, when it has one, is kept in discovery/sockets/NAME.err.
 holders_json() {
   local port=$1 name=$2 host=${3:-127.0.0.1} holders pid status=0
   local -a args
@@ -677,14 +594,7 @@ read_kept_port keep-dispatch dispatch_port
 listener_url="http://127.0.0.1:${listener_port}"
 [[ "$dispatch_url" == "http://127.0.0.1:${dispatch_port}" ]] ||
   fail "the banner's Dispatch URL is $dispatch_url, and ports/keep-dispatch.port names $dispatch_port"
-# The ready answers the harness itself waits on: listener /healthz .status "healthy", Dispatch
-# /healthz .ok and .nats, natsd's /healthz .status "ok".
 http_status="" http_record=""
-# http_call NAME URL [BODY]: one request to URL, a POST of the file BODY as JSON when given (with no
-# Expect: 100-continue, so the headers kept are the answer's own), else a GET, and its answer kept
-# raw under NAME: NAME.headers (curl -D: the status line and each header as it came), NAME.body,
-# NAME.status (curl's %{http_code}, 000 where nothing answered) and NAME.curl.err. Sets http_status,
-# and http_record to the call as the manifest keeps it.
 http_call() {
   local name=$1 url=$2 body=${3:-} code=""
   : >"$out/$name.headers"
@@ -714,8 +624,6 @@ if [[ "$http_status" != 200 ]] || ! jq -e '.ok and .nats' "$out/discovery/dispat
 fi
 listener_holders=$(holders_json "$listener_port" keep-listener-shared) || fail "$listener_holders"
 dispatch_holders=$(holders_json "$dispatch_port" keep-dispatch) || fail "$dispatch_holders"
-# port_entry LABEL PORT HOLDERS READY: prints the manifest's entry of a port file, or an error and
-# returns 1 when no holder of its socket is the held-port.py keeper whose --port-file is that file.
 port_entry() {
   local label=$1 file="$stack/ports/$1.port" entry
   entry=$(jq -nc --arg label "$label" --arg file "discovery/ports/$label.port" --arg read "$file" --argjson port "$2" \
@@ -760,8 +668,6 @@ nats_url="nats://${nats_address}"
 nats_monitor="http://${monitor_address}"
 nats_holders=$(holders_json "$nats_port" natsd-client "$nats_host") || fail "$nats_holders"
 monitor_holders=$(holders_json "$monitor_port" natsd-monitor "$monitor_host") || fail "$monitor_holders"
-# natsd's launch as the harness writes it: `<natsd> -p -1 -m -1 -js -store_dir <evidence>/nats-store`,
-# the binary its prebuilt input or its own build names.
 natsd_expected_args=(-p -1 -m -1 -js -store_dir "$stack/nats-store")
 natsd=$(jq -nc --argjson client "$nats_holders" --argjson monitor "$monitor_holders" \
   '{client_holders: $client, monitor_holders: $monitor, expected_args: $ARGS.positional}
@@ -778,8 +684,6 @@ fi
 http_call discovery/natsd-varz "$nats_monitor/varz"
 natsd_varz=$http_record
 [[ "$http_status" == 200 ]] || fail "natsd's monitor answered /varz $http_status"
-# nats-server leaves /varz .http_port at its configured -1 when bound with -m -1, while .port is
-# the bound client port; the monitor address is checked above by socket ownership and answering HTTP.
 jq -e --argjson m "$max_payload" --argjson p "$nats_port" \
   '.max_payload == $m and .port == $p' "$out/discovery/natsd-varz.body" >/dev/null ||
   fail "natsd's /varz names max_payload $(jq -r .max_payload "$out/discovery/natsd-varz.body") and port $(jq -r .port "$out/discovery/natsd-varz.body"): this capture sizes its envelope to max payload $max_payload on client port $nats_port"
@@ -810,7 +714,6 @@ for label in "${selected_sessions[@]}"; do
   consumer[$label]=$(jq -r .consumer "$out/discovery/sizes-$label.json")
   relay_header[$label]=$(jq -r .relay_frame_header_bytes "$out/discovery/sizes-$label.json")
   stream=$(jq -r .stream "$out/discovery/sizes-$label.json")
-  # The subject the check names for the injection.
   [[ "${subject[$label]}" == "notifications.agent.${sid[$label]}" ]] ||
     fail "the listener's agent subject of ${sid[$label]} is ${subject[$label]}, not notifications.agent.${sid[$label]}"
   [[ "${relay_header[$label]}" =~ ^[1-9][0-9]*$ && -n "${consumer[$label]}" && -n "$stream" ]] ||
@@ -852,12 +755,7 @@ done
 note "listener shared $listener_url, Dispatch $dispatch_url, natsd $nats_url (monitor $nats_monitor), stream $stream"
 
 readonly nats_argv=("$nats_bin" --server "$nats_url")
-# natscli ARG...: the run's natscli on natsd's client port, under a home and configuration of the
-# run's own.
 natscli() { HOME="$out/natscli-home" XDG_CONFIG_HOME="$out/natscli-home/config" "${nats_argv[@]}" "$@"; }
-# consumer_read LABEL NAME: `nats consumer info` of LABEL's session consumer, its JSON in
-# LABEL/NAME.json and natscli's stderr in LABEL/NAME.stderr, read while the stack runs (a session
-# that deregisters at the teardown takes its consumer with it).
 consumer_read() {
   local -a args=(consumer info "$stream" "${consumer[$1]}" --json)
   natscli "${args[@]}" >"$out/$1/$2.json" 2>"$out/$1/$2.stderr" ||
@@ -868,9 +766,6 @@ consumer_read() {
     '{json: $json, stderr: $err, command: $ARGS.positional}' --args -- "${nats_argv[@]}" "${args[@]}")"
 }
 stored_seq="" stored_data_bytes="" stored_header_bytes=""
-# stored_read LABEL NAME: the stream's last message on LABEL's agent subject (`nats stream get
-# --last-for --json`), its JSON in LABEL/NAME.json, its headers decoded into LABEL/NAME.hdrs and
-# its data into build/LABEL-NAME.data. Sets stored_seq, stored_data_bytes and stored_header_bytes.
 stored_read() {
   local label=$1 name=$2
   local -a args=(stream get "$stream" --last-for "${subject[$1]}" --json)
@@ -891,16 +786,10 @@ stored_read() {
     '{json: $json, stderr: $err, hdrs_decoded: $hdrs, seq: $seq, data_bytes: $data, data_sha256: $sha, header_bytes: $headers,
       command: $ARGS.positional}' --args -- "${nats_argv[@]}" "${args[@]}")"
 }
-# The run's first and last word on the stack: it is up whenever the run reads from it.
 harness_up() {
   harness_alive || fail "envoy-session-delivery.sh --serve stopped during the capture: $(tail -n 8 "$out/serve.stdout" | tr '\n' ' ')"
 }
 
-# ---- the expected values ----------------------------------------------------------------------
-# Fixed before anything is sent, from the check's own text and the inputs below, never from an
-# answer: the reading of these captures is held to them. A sequence named here is the one read back
-# from the stream for that client (clients.<label>.stored), and k is the count of band probes
-# answered 2xx (clients.<label>.k), from curl's status alone.
 if [[ "$role" == head ]]; then
   expected='{
     "role": "head",
@@ -934,8 +823,6 @@ else
       "band": {"status": 200, "admitted": true, "counts_in": "k"}}
   }'
 fi
-# The records of each requested session's transcript the reading counts, each one message the
-# session was shown; for Codex, the canonical record of each route the plugin delivers by.
 transcript_records='{
   "pi": "envoy-message cards and user messages",
   "cc": "non-meta user messages and prompts queued mid-turn",
@@ -945,7 +832,6 @@ mset '["expected"]' "$(jq -c --argjson records "$transcript_records" \
   '. + {transcript_records: ($records | with_entries(select(.key | IN($ARGS.positional[]))))}' \
   --args -- "${selected_sessions[@]}" <<<"$expected")"
 
-# ---- the inputs -------------------------------------------------------------------------------
 begin inputs
 declare -A event_id=() later_text=()
 for label in "${selected_sessions[@]}"; do
@@ -977,7 +863,6 @@ for label in "${selected_sessions[@]}"; do
 done
 note "inputs written: an envelope of $inject_bytes bytes and a later message for each session"
 
-# ---- steps 1 and 2 ----------------------------------------------------------------------------
 begin "inject and later"
 declare -A settle_seq=()
 for label in "${selected_sessions[@]}"; do
@@ -1023,10 +908,6 @@ for label in "${selected_sessions[@]}"; do
   note "$label: the later send was answered $http_status"
 done
 
-# settle PHASE: up to settle_s per session for its consumer to hold nothing pending or
-# unacknowledged with its ack floor at settle_seq[label] or past it, then hold_s more. A consumer
-# that does not settle is recorded so and the capture goes on: the wait orders the run, it judges
-# nothing.
 settle() {
   local phase=$1 label began deadline settled info
   for label in "${selected_sessions[@]}"; do
@@ -1051,8 +932,6 @@ settle() {
   done
   sleep "$hold_s"
 }
-# keep PHASE: listener shared's log, and each requested session's transcript and consumer, as they
-# are now.
 keep() {
   local phase=$1 label lines
   harness_up
@@ -1072,13 +951,7 @@ keep() {
 settle after-later
 keep after-later
 
-# ---- step 3 -----------------------------------------------------------------------------------
-# The words a relay-room 413's body holds, and a physical 413's does not: the live proof's stop.
 readonly relay_frame_words='which reaches a session in a relay frame of'
-# lay_probe: LABEL's probe probe_index, laid down from the calibration's sizes alone: an envelope of
-# M + 1 bytes less ladder_step for each probe before it, its text the probe line, a newline and
-# letters, written with its request under inputs/ and its record appended to probes. Sets data,
-# and probe_class (band once its envelope and headers are within M).
 lay_probe() {
   local letters name probe_expected
   data=$((max_payload + 1 - probe_index * ladder_step))
@@ -1116,8 +989,6 @@ lay_probe() {
       request_bytes: $request_bytes, data_bytes: $data, physical_bytes: $physical, relay_frame_bytes: $frame, class: $class,
       expected: $expected, answer_prefix: $answer}]' <<<"$probes")
 }
-# probe_builder_sizes: the builder's own envelope size of each laid-down probe text (the sizes
-# helper), beside its data_bytes, in probes.
 probe_builder_sizes() {
   "$sizes_bin" "${sid[$label]}" "${probe_texts[@]}" >"$out/$label/probe-sizes.json" 2>"$out/$label/probe-sizes.err" ||
     fail "relay-capture-sizes failed on the probes: $(tr '\n' ' ' <"$out/$label/probe-sizes.err")"
@@ -1125,8 +996,6 @@ probe_builder_sizes() {
     '[.[] as $p | $p + {builder_envelope_bytes: $sizes[0].messages[$p.index].envelope_bytes}
       | .builder_agrees = (.builder_envelope_bytes == .data_bytes)]' <<<"$probes")
 }
-# send_probe: LABEL's probe probe_index sent to listener shared, its answer kept raw, in the
-# manifest and in probes; a band probe answered 2xx counts in admitted.
 send_probe() {
   local name
   name=$(printf 'probe-%02d' "$probe_index")
@@ -1142,9 +1011,6 @@ begin probes
 declare -A k_planned=()
 for label in "${selected_sessions[@]}"; do
   harness_up
-  # The calibration and the probes share a first line of one length, and each is that line, a
-  # newline and letters, so the route builds one envelope shape for all of them (summary the first
-  # line, payload the whole text), and the summaries alone tell a probe from the calibration.
   calibration_line="relay capture calib ${run}-${label}"
   probe_line="relay capture probe ${run}-${label}"
   ((${#calibration_line} == ${#probe_line})) || fail "the calibration and probe first lines differ in length"
@@ -1196,9 +1062,6 @@ for label in "${selected_sessions[@]}"; do
   probe_index=0
   admitted=0
   if [[ "$mode" == capture-fixtures ]]; then
-    # The probes, laid down from those numbers alone before the first is sent: M + 1 bytes of
-    # envelope, then ladder_step fewer each, down to the first whose envelope and headers are within
-    # M, which lies in the relay band; each text is the probe line, a newline and letters.
     while :; do
       lay_probe
       [[ "$probe_class" == band ]] && break
@@ -1210,10 +1073,6 @@ for label in "${selected_sessions[@]}"; do
     plan_ends="at the first probe whose data_bytes + calibration header bytes are within max_payload (class band), inclusive"
     plan_laid="from calibration.sizes before the first probe was sent"
   else
-    # The live proof's step 3: each probe laid down as above just before it is sent, from M + 1
-    # bytes of envelope down ladder_step at a time, until the first answer that is not 413 or the
-    # first 413 whose body names a relay frame, after which no shorter text is sent. A ladder that
-    # reaches the head's relay room with neither stops there: the judge fails it.
     stop=""
     while [[ -z "$stop" ]]; do
       lay_probe
@@ -1258,13 +1117,9 @@ keep after-probes
 http_call snapshots/sessions-after-probes "$listener_url/v1/sessions"
 mset '["snapshots","sessions_after_probes"]' "$http_record"
 
-# ---- the teardown -----------------------------------------------------------------------------
 begin teardown
 harness_up
 stop_harness
-# The inventory is written to a file and read into the manifest from there: its text holds single
-# quotes, which not every bash parses inside "$( … )", and the start scan
-# (lib/start-settings.test.ts) refuses a function whose arguments carry a here-document's text.
 formats=$manifest.formats
 cat >"$formats" <<'EOF'
 [
@@ -1302,8 +1157,6 @@ if [[ "$mode" == capture-fixtures ]]; then
   exit 0
 fi
 
-# ---- the verdict ------------------------------------------------------------------------------
-# The judge reads what the run kept, writes verdict.json, and its status is the run's.
 begin judge
 judged=0
 bun "$repo_root/scripts/e2e/lib/relay-too-large-parser.ts" --judge "$out" || judged=$?

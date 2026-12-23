@@ -110,11 +110,12 @@ type listenerDeps struct {
 	// (request_record.go). The route never reads that dedupeCache, since the handlers write it
 	// for deliveries of their own, which are not the route's forwards.
 	delivery *listenerDeliveryHandlerConfig
-	// confirmed is the publish route's own record of each (dedupe key, session) the route stored a
-	// forward for, which only the route writes. A send skips a holder or recipient recorded there,
-	// so envoy-client's retry of a send does not forward again to one the first attempt already
-	// had the stream store the message for.
-	confirmed *dedupe.Cache
+	// confirmed is the publish route's own record of each (message key, session) the route stored
+	// a forward for, which only the route writes, keyed by the key the stream names the stored copy
+	// by (bus.MsgIDKey). A send skips a holder or recipient recorded there, so envoy-client's retry
+	// of a send does not forward again to one the first attempt already had the stream store the
+	// message for.
+	confirmed *dedupe.Cache[bus.MsgKey]
 	// sendsToUnresponsive counts the sends POST /v1/messages/send took for a recipient past the
 	// live window and stored for it (sendHandler). It is how a box's operator sees that a growing
 	// share of its traffic is going to sessions that have stopped answering, before any of them
@@ -567,7 +568,7 @@ func rebuildListenerDependencies(
 // after the stall.
 const disconnectedFailureThreshold = 20
 
-// attemptCacheTTL is how long the attempt cache (below) remembers a (dedupe_key, session_id)
+// attemptCacheTTL is how long the attempt cache (below) remembers a (message key, session_id)
 // pair it recorded before a delivery.
 const attemptCacheTTL = 5 * time.Minute
 
@@ -1333,6 +1334,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithReplicas(cfg.NATSReplicas),
 		bus.WithStreamMaxBytes(cfg.StreamMaxBytes),
+		bus.WithStreamMessageTTL(cfg.NotificationsAllowMsgTTL),
 		bus.WithInterestRetention(cfg.InterestRetention),
 		bus.WithKeptBuckets(bus.ListenerBuckets()...),
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
@@ -1549,6 +1551,12 @@ var processStart = time.Now()
 // listenerCredentialWait (newNATSStart, Phase 5;
 // TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits reads its start in the source).
 func main() {
+	// The binary's one command besides serving, read off its first argument before anything of
+	// the listener's own start, config.Load included: envoy-listener raise-holder-epochs
+	// (runRaiseHolderEpochs).
+	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
+		os.Exit(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	instance, err := listenerInstance()
 	if err != nil {
 		log.Fatal(err)
@@ -2270,14 +2278,16 @@ func main() {
 	go absence.Run(censusCtx, sessions, known)
 	client.AddDrainHook(func(context.Context) { stopCensus() })
 
-	dedupeCache := dedupe.New(10 * time.Minute)
+	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
 
-	// attemptCache tracks (dedupe_key, session_id) pairs BEFORE a delivery is reported, so a
+	// attemptCache tracks (message key, session_id) pairs BEFORE a delivery is reported, so a
 	// second copy of the same event read while the first is still being placed is a skip rather
-	// than a second delivery. Keyed by DedupeKey (not EventID) because fan-out normalization can
-	// produce multiple envelopes with the same EventID but distinct DedupeKeys. The existing
-	// dedupeCache records only successful deliveries (post-delivery) and cannot catch that case.
-	attemptCache := dedupe.New(attemptCacheTTL)
+	// than a second delivery. Keyed by the message key (bus.MsgIDKey: the dedupe key, and for a
+	// Legion daemon outbox key that key with a hash of its content), not EventID, because fan-out
+	// normalization can produce multiple envelopes with the same EventID but distinct DedupeKeys.
+	// The existing dedupeCache records only successful deliveries (post-delivery) and cannot catch
+	// that case.
+	attemptCache := dedupe.New[bus.MsgKey](attemptCacheTTL)
 
 	// The one wait a message on the agent subject of a session with no record takes before this
 	// listener reports the session's wake (unplaceable_delivery.go). Zero is a value an operator
@@ -2578,7 +2588,7 @@ func main() {
 		streamName:    bus.Stream,
 		wakes:         wakes,
 		delivery:      &deliveryConfig,
-		confirmed:     dedupe.New(10 * time.Minute),
+		confirmed:     dedupe.New[bus.MsgKey](10 * time.Minute),
 
 		sendsToUnresponsive: sendsToUnresponsive,
 		wakesWithoutProject: wakesWithoutProject,

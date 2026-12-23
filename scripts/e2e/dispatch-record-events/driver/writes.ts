@@ -1,5 +1,3 @@
-// The writes the phases make: a project and an issue as alice, and the step and plan writes of the
-// daemon, with recordWrite checking the record each one must append.
 import { frames, framesOf } from "./bus";
 import { sleep } from "./clock";
 import { asDaemon, daemon, type Json, must, req } from "./http";
@@ -58,11 +56,6 @@ export interface Expect {
   node: string;
 }
 
-// recordWrite makes one step or plan write as the daemon and checks the record it must append: one
-// row of the events log that no issue owns, its payload the route's answer and (for a step) the steps
-// read's record plus changed, but for plan_document, which the steps read fills from the plan in
-// force and the event carries as null, published once on the record family and on no issue subject,
-// and the issue's sequence unmoved. A write that sets nothing appends no row and publishes nothing.
 export async function recordWrite(
   label: string,
   key: string,
@@ -123,8 +116,6 @@ export async function recordWrite(
   );
   if (expect.type === "step.recorded") {
     const read = await stepRecord(key, expect.node);
-    // The steps read states the run's plan in force (plan_document); the write reads no plan, so the
-    // event carries null there, and the record is compared without that field.
     const { plan_document: published, ...payload } = withoutChanged(row.payload);
     const { plan_document: _planInForce, ...record } = read ?? {};
     check(

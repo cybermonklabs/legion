@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// removedRestoreAsk is an ask block of the fixture of TestTheRestoreTakesBackOnlyWhatNoPersonRemoved.
 func removedRestoreAsk(id, question string) string {
 	return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n\n"
 }
@@ -37,6 +36,7 @@ func removedRestoreAsk(id, question string) string {
 // No pass after the first writes anything. The section that cites the first ask is deleted by R9's
 // rule for it: its heading's one moved_to reaches the ask's own node, and its words are written
 // nowhere in the spec; the decisions document is retired, and the step owes nothing more.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -67,8 +67,6 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 		name[ask] = id
 	}
 
-	// The three drops of the release before, each a version of its own recorded as that release
-	// recorded it, and the person's drop through this build's own write.
 	carol := model.Actor{Kind: "user", ID: "carol"}
 	owner := "dave"
 	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Owner: &owner, Proven: true,
@@ -76,10 +74,6 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 	versionEvents := map[string]int64{}
 	dropAs := func(id string, authors *model.Actor, kept ...string) {
 		t.Helper()
-		// The drop is the version the upload writes, the one after the latest before it: an
-		// upload resets the server-owned attributes of the asks it keeps, so the settlement after
-		// it writes back what a version keeps of each answered ask (keptAskState) as a version of
-		// its own, which is no drop.
 		number := latestVersionNumber(t, issue.service, issue.spec) + 1
 		issue.replace(issue.spec, spec(kept...))
 		if authors != nil {
@@ -103,8 +97,6 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 		t.Fatalf("the person's own drop of q-marked left the removals %+v, want one asserted to alice", marked)
 	}
 
-	// The decisions document: a section that cites the first ask and nothing else, and an ask block
-	// an agent's session put in it.
 	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
 		"# Decisions\n\n## Which store holds the corpus\n\nThe person chose the database. Decided in dispatch://DOC-1/ask/"+asked["q-person"]+".\n")
 	issue.replace(decisions, "# Decisions\n\n## Which store holds the corpus\n\nThe person chose the database. Decided in dispatch://DOC-1/ask/"+asked["q-person"]+".\n\n"+
@@ -117,10 +109,6 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 	}
 	heading := refs.BlockAddress(issue.refKey(decisions), sections[0].headingID())
 
-	// The store census's dangling counter reads its returning set by the restore's own test of a
-	// person's removal (ReturnDeclined): over the restore's work before the step runs, it declines
-	// the returns of q-person and q-scoped, which the restore declines below, and not q-agent's,
-	// which it writes back. q-marked's node holds its removal already, so it is no return.
 	work, err := graphcensus.ReadRestoreWork(ctx, issue.database.Pool)
 	if err != nil {
 		t.Fatalf("read the restore's work: %v", err)
@@ -239,7 +227,6 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 	}
 }
 
-// heldRemovalsOf is every removed_by tuple of ask's node, in the order they were appended.
 func heldRemovalsOf(t *testing.T, issue *restoreIssue, ask string) []graphstore.Tuple {
 	t.Helper()
 	held, err := graphstore.History(context.Background(), issue.database.Pool, graphstore.KindAsk, ask, graphstore.TupleRemovedBy)
@@ -406,8 +393,6 @@ func TestAPersonsUnsettledBrowserDeletionOfAnAnsweredAskStaysThroughAnAgentsVers
 					t.Errorf("the finder reads %+v as the restore's work, want none for the ask alice removed", item)
 				}
 			}
-			// A pass that read the ask as its work before the agent's version, as the existing
-			// browser test drives it, writes nothing back either.
 			result := issue.restoreWith([]graphcensus.RestoreWork{{
 				Shape: graphcensus.RestoreReturns, Issue: "DOC-1", Ask: ask, BlockID: "q-own",
 				Address: refs.BlockAddress(issue.refKey(issue.spec), "q-own"), Spec: issue.refKey(issue.spec),
@@ -422,7 +407,6 @@ func TestAPersonsUnsettledBrowserDeletionOfAnAnsweredAskStaysThroughAnAgentsVers
 	}
 }
 
-// actorJSON is actor as a stored actor's JSON.
 func actorJSON(t *testing.T, actor model.Actor) string {
 	t.Helper()
 	encoded, err := json.Marshal(actor)

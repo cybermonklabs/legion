@@ -1,0 +1,188 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "store",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),  # keep
+    # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
+    # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
+    embedsrcs = glob(["migrations/**"]),  # keep
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/oplimit",
+        "//packages/envoy/pgdsn",
+        "//packages/envoy/poolguard",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "store_test",
+    timeout = "eternal",  # keep
+    srcs = glob(["*_test.go"]),  # keep
+    data = glob(["testdata/**"]) + [
+        "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
+        # version_text_inventory_test.go reads the module's non-test Go source and module path.
+        "//packages/envoy:go.mod",  # keep
+        "//packages/envoy:go_tree",  # keep
+        "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
+        "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        # stored_order_export_delta_test.go sources cluster.sh and its common scripts.
+        "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
+        "//packages/envoy/loadtest:common_scripts",  # keep
+        "@dispatch_migrations_base//:base",  # keep
+    ],
+    deadline = 1800,  # keep
+    embed = [":store"],
+    # The apply-order test pairs the migrations this binary embeds with the change base's, which
+    # @dispatch_migrations_base holds as bytes (bazel/change_base.bzl): the key holds both sets and
+    # not the base's commit id, so a new base with the same migrations leaves the result cached.
+    env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
+    race = "on",  # keep
+    services = ["postgres"],
+    shards = 6,  # keep
+    # The apply-order and down-file tests dump each schema with the postgresql tool's pg_dump, of
+    # the test server's major version.
+    tools = ["postgresql"],  # keep
+    deps = [
+        "//packages/envoy/commitid",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/cireconcile",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/eventidtest",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubauthority",
+        "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/goingplan",
+        "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/legion/metrics",
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/prclose",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/searchorigin",
+        "//packages/envoy/internal/dispatch/specresults",
+        "//packages/envoy/internal/dispatch/store/commitfaulttest",
+        "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/dispatch/store/searchtest",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/pgmigrate/gitfs",
+        "//packages/envoy/internal/pgmigrate/pgmigratetest",
+        "//packages/envoy/internal/testbaseline",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/lockwaittest",
+        "//packages/envoy/migrationid",
+        "//packages/envoy/poolguard",
+        "//packages/envoy/testcheckout",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@com_github_wasilibs_go_pgquery//parser",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+# keep
+filegroup(
+    name = "files_migrations_any",
+    srcs = glob(["migrations/*"]),
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch-migrate:__pkg__",
+        "//packages/envoy/cmd/dispatch-seed:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/asof:__pkg__",
+        "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
+        "//packages/envoy/internal/dispatch/graphcensus:__pkg__",
+        "//packages/envoy/internal/dispatch/graphstore:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/legionbench:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/metrics:__pkg__",
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
+        "//packages/envoy/internal/dispatch/startup:__pkg__",
+        "//packages/envoy/internal/dispatch/textversions:__pkg__",
+        "//packages/envoy/internal/dispatch/versions:__pkg__",
+        "//packages/envoy/internal/pgmigrate:__pkg__",
+    ],
+)
+
+# Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that
+# mutate this package's migrations, each applied to a copy of the package and the copy compiled
+# (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_issue_create_clients_old_constraint",
+    driver = "//scripts:e2e/issue-create-clients.sh",
+    library = ":store",
+    patch = "//scripts:e2e/testdata/issue-create-clients-old-constraint.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_backfill",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":store",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
+)

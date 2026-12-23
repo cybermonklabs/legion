@@ -3,7 +3,6 @@ package fake
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -19,12 +18,12 @@ var (
 )
 
 // Prompt is one prompt frame the daemon sent, recorded whether the agent took it or refused it:
-// a refused send is still a send, and the budget that counts them has to see it. Request is the
-// request id the frame went out under (Conn.Prompt).
+// a refused send is still a send, and the budget that counts them has to see it. SendID is the
+// send's own id (runtime.Send), the request id the frame went out under (Conn.Prompt).
 type Prompt struct {
 	DeliveryID string
+	SendID     string
 	Message    string
-	Request    string
 }
 
 // WorkspaceWorkRead is one workspace read the daemon asked the agent's side to make, with the
@@ -85,19 +84,18 @@ func (c *Conn) registered(seq uint64) {
 	c.seq = seq
 }
 
-// Prompt records the prompt and answers the request id it went out under: the delivery id, the
-// stream's separator and the prompt's number on this connection, so each send of one delivery is
-// told from the others as the stream's random suffix tells them.
-func (c *Conn) Prompt(_ context.Context, deliveryID, message string) (string, error) {
+// Prompt records the prompt under the send's own id (runtime.Send), which the daemon chose: each
+// send of one delivery is told from the others by it, as the stream tells them.
+func (c *Conn) Prompt(_ context.Context, send runtime.Send, message string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	request := fmt.Sprintf("%s.request-%d", deliveryID, len(c.prompts)+1)
-	c.prompts = append(c.prompts, Prompt{DeliveryID: deliveryID, Message: message, Request: request})
+	deliveryID := send.Delivery
+	c.prompts = append(c.prompts, Prompt{DeliveryID: deliveryID, SendID: send.ID, Message: message})
 	if err := c.failures["Prompt"]; err != nil {
-		return request, err
+		return err
 	}
 	c.unresulted = deliveryID
-	return request, nil
+	return nil
 }
 
 // TakePromptResult is the agent reporting how one prompt's work ended, which Oh My Pi writes as a

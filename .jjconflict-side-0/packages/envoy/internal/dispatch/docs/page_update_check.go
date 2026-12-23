@@ -1,0 +1,464 @@
+package docs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"weak"
+
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/provider/websocket"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+func (s *Service) judgedOrigin(origin any) bool {
+	if isGuardedLanding(origin) {
+		return true
+	}
+	_, page := s.pageApplies.Load(origin)
+	return page
+}
+
+func isGuardedLanding(origin any) bool {
+	_, landing := origin.(*crdt.GuardedLanding)
+	return landing
+}
+
+func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
+	fragment := doc.GetXmlFragment(fragmentName)
+	holds := heldSizesOf(doc, fragment)
+	doc.SetJudgedOrigins(s.judgedOrigin)
+	doc.SetGuardedParking(true)
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged))
+	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
+	return holds
+}
+
+type heldSizes struct {
+	mu     sync.Mutex
+	counts map[heldBlock]map[string][]float64
+}
+
+type heldBlock struct{ id, typ string }
+
+func heldSizesOf(doc *crdt.Doc, fragment *crdt.YXmlFragment) *heldSizes {
+	holds := &heldSizes{counts: map[heldBlock]map[string][]float64{}}
+	doc.View(func(view *crdt.ApplyView) {
+		eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+			for name, value := range view.XMLAttributes(element) {
+				count, outside := pmdoc.SetOutsideBound(element.NodeName, name, value)
+				if !outside {
+					continue
+				}
+				block := heldBlock{id: id, typ: element.NodeName}
+				if holds.counts[block] == nil {
+					holds.counts[block] = map[string][]float64{}
+				}
+				if !slices.Contains(holds.counts[block][name], count) {
+					holds.counts[block][name] = append(holds.counts[block][name], count)
+				}
+			}
+		})
+	})
+	return holds
+}
+
+func (h *heldSizes) holds(id, typ, name string, count float64) bool {
+	if h == nil || id == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Contains(h.counts[heldBlock{id: id, typ: typ}][name], count)
+}
+
+func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.counts) == 0 {
+		return
+	}
+	eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+		block := heldBlock{id: id, typ: element.NodeName}
+		names := h.counts[block]
+		for name := range names {
+			value, _ := view.XMLAttribute(element, name)
+			if _, outside := pmdoc.SetOutsideBound(block.typ, name, value); !outside {
+				delete(names, name)
+			}
+		}
+		if len(names) == 0 {
+			delete(h.counts, block)
+		}
+	})
+}
+
+func eachTypedElement(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fn func(*crdt.YXmlElement, string)) {
+	pending := []*crdt.YXmlFragment{fragment}
+	for len(pending) > 0 {
+		parent := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		parent.EachChild(func(_ int, child crdt.XMLNode) bool {
+			element, ok := child.(*crdt.YXmlElement)
+			if !ok {
+				return true
+			}
+			if pmdoc.IsTypedBlock(element.NodeName) {
+				if id := blockIDOf(view, element); id != "" {
+					fn(element, id)
+				}
+			}
+			pending = append(pending, &element.YXmlFragment)
+			return true
+		})
+	}
+}
+
+func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
+	value, ok := s.roomLoads.Load(room)
+	if !ok {
+		return
+	}
+	guarded := value.(*roomLoad).takeGuarded()
+	if len(guarded) == 0 {
+		return
+	}
+	if err := doc.ApplyGuardedUpdateV1(guarded); err != nil {
+		s.failRoom(room, fmt.Errorf("restore the document's guarded part: %w", err))
+	}
+}
+
+func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) error {
+	var refused *crdt.RefusedItemsError
+	if !errors.As(err, &refused) || len(refused.Items) == 0 {
+		return err
+	}
+	pairs := refusedClientClocks(refused.Items)
+	payload, _ := json.Marshal(pairs)
+	var connection uint64
+	var actor any
+	if info.Context != nil {
+		if state, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && state != nil {
+			connection, actor = state.id, state.caller.Actor
+		}
+	}
+	block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
+	s.log().Warn("dispatch: refuse a page's document update that inserts what the Proof schema never admits",
+		"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0],
+		"block", block, "type", typ, "inserted", inserted, "rule", rule, "error", LoggedError(err))
+	return &websocket.PeerClose{
+		Code:      contracts.DocumentTooLargeCloseCode,
+		Reason:    contracts.DocumentUpdateRefusedCloseReason,
+		Stateless: contracts.DocumentUpdateRefusedMessagePrefix + string(payload),
+	}
+}
+
+func refusedClientClocks(items []crdt.ID) [][2]uint64 {
+	clocks := refusedClocks(items)
+	pairs := make([][2]uint64, 0, len(clocks))
+	for _, client := range slices.Sorted(maps.Keys(clocks)) {
+		pairs = append(pairs, [2]uint64{uint64(client), clocks[client]})
+	}
+	return pairs
+}
+
+func refusalLogFields(err error, client uint64) (block, typ, inserted, rule string) {
+	var cause *pageUpdateRefusal
+	if !errors.As(err, &cause) {
+		return "", "", "", ""
+	}
+	for _, failure := range cause.failures {
+		if uint64(failure.id.Client) != client {
+			continue
+		}
+		if errors.Is(failure.rule, pmdoc.ErrAttributeValue) {
+			return failure.block, failure.typ, failure.inserted, RefusalClass(failure.rule)
+		}
+		return failure.block, failure.typ, failure.inserted, failure.rule.Error()
+	}
+	return "", "", "", ""
+}
+
+func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) {
+	if !s.admit(&s.refusals) {
+		return
+	}
+	items = slices.Clone(items)
+	go func() {
+		defer s.refusals.Done()
+		won, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, cause)
+		if err != nil {
+			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
+		}
+		for _, id := range won {
+			block, typ, inserted, rule := refusalLogFields(cause, uint64(id.Client))
+			s.log().Warn("dispatch: refuse a parked part of a page's document update that inserts what the Proof schema never admits",
+				"room", room, "client", uint64(id.Client), "clock", id.Clock, "block", block, "type", typ,
+				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
+		}
+		if s.afterGuardedRefusal != nil {
+			s.afterGuardedRefusal(room, won, err)
+		}
+	}()
+}
+
+type pageUpdateRefusal struct {
+	failures []pageItemRefusal
+}
+
+type pageItemRefusal struct {
+	id       crdt.ID
+	block    string
+	typ      string
+	inserted string
+	rule     error
+}
+
+func (r *pageUpdateRefusal) Error() string {
+	var out strings.Builder
+	for index, failure := range r.failures {
+		if index > 0 {
+			out.WriteString("; ")
+		}
+		fmt.Fprintf(&out, "block %q type %q item %d:%d inserts %s: %v", failure.block,
+			failure.typ, failure.id.Client, failure.id.Clock, failure.inserted, failure.rule)
+	}
+	return out.String()
+}
+
+func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
+	return func(_ any, view *crdt.ApplyView) error {
+		if view.Drained() {
+			return nil
+		}
+		locations := membershipLocations{view: view, root: fragment, memo: make(map[crdt.SharedType]membershipLocation)}
+		var refusal pageUpdateRefusal
+		seen := make(map[crdt.SharedType]bool)
+		parents := view.ChangedTypes()
+		for at := 0; at < len(parents); at++ {
+			parent := parents[at]
+			if seen[parent] {
+				continue
+			}
+			seen[parent] = true
+			place := locations.of(parent)
+			if !place.live {
+				continue
+			}
+			for _, item := range view.Inserted(parent) {
+				if arrivesDeleted(view, parent, item) {
+					continue
+				}
+				if judged != nil {
+					judged(item)
+				}
+				var rule error
+				var inserted string
+				switch node := parent.(type) {
+				case *crdt.YXmlElement:
+					if item.Key != "" {
+						rule = pmdoc.CheckAttribute(node.NodeName, item.Key, item.Content)
+						if count, outside := pmdoc.SetOutsideBound(node.NodeName, item.Key, item.Content); rule == nil && outside && !holds.holds(blockIDOf(view, node), node.NodeName, item.Key, count) {
+							rule = pmdoc.SetOutsideBoundRefusal(node.NodeName, item.Key)
+						}
+						if rule != nil {
+							inserted = fmt.Sprintf("attribute %q", item.Key)
+						}
+						break
+					}
+					inserted, rule = checkInsertedChild(node.NodeName, place.depth, item)
+				case *crdt.YXmlFragment:
+					inserted, rule = checkInsertedChild("", place.depth, item)
+				case *crdt.YXmlText:
+					if item.Key != "" {
+						continue
+					}
+					switch content := item.Content.(type) {
+					case *crdt.ContentFormat:
+						if content.Val == nil {
+							continue
+						}
+						if rule = pmdoc.CheckMark(place.typ, content.Key, content.Val); rule != nil {
+							inserted = fmt.Sprintf("mark %q", content.Key)
+						}
+					case *crdt.ContentString:
+						if content.Str == "" {
+							continue
+						}
+						inserted, rule = "text", checkInsertedText(place.typ, place.depth)
+					case *crdt.ContentEmbed:
+						if _, text := content.Val.(string); text {
+							rule = checkInsertedText(place.typ, place.depth)
+						} else {
+							rule = fmt.Errorf("%w: unsupported yjs text embed %T", pmdoc.ErrSchema, content.Val)
+						}
+						if rule != nil {
+							inserted = fmt.Sprintf("text embed %T", content.Val)
+						}
+					default:
+						continue
+					}
+				default:
+					continue
+				}
+				if rule != nil {
+					refusal.failures = append(refusal.failures, pageItemRefusal{
+						id: item.ID, block: place.block, typ: place.typ, inserted: inserted, rule: rule,
+					})
+				}
+				if item.Type != nil && item.Key == "" {
+					parents = append(parents, item.Type)
+				}
+			}
+		}
+		if len(refusal.failures) == 0 {
+			return nil
+		}
+		ids := make([]crdt.ID, len(refusal.failures))
+		for index, failure := range refusal.failures {
+			ids[index] = failure.id
+		}
+		return &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
+	}
+}
+
+func arrivesDeleted(view *crdt.ApplyView, parent crdt.SharedType, item crdt.InsertedItem) bool {
+	if _, deleted := item.Content.(*crdt.ContentDeleted); deleted {
+		return true
+	}
+	if item.Type != nil {
+		return view.Deleted(item.Type)
+	}
+	element, ok := parent.(*crdt.YXmlElement)
+	if !ok || item.Key == "" {
+		return false
+	}
+	if _, wrapped := item.Content.(crdt.Content); wrapped {
+		return false
+	}
+	value, live := view.XMLAttribute(element, item.Key)
+	return !live || !sameAttributeValue(value, item.Content)
+}
+
+func sameAttributeValue(a, b any) bool {
+	if reflect.DeepEqual(a, b) {
+		return true
+	}
+	switch x := a.(type) {
+	case float64:
+		y, ok := b.(float64)
+		return ok && math.IsNaN(x) && math.IsNaN(y)
+	case float32:
+		y, ok := b.(float32)
+		return ok && math.IsNaN(float64(x)) && math.IsNaN(float64(y))
+	}
+	return false
+}
+
+func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (string, error) {
+	var child string
+	switch node := item.Type.(type) {
+	case *crdt.YXmlElement:
+		child = node.NodeName
+	case *crdt.YXmlText:
+		child = "text"
+	default:
+		return fmt.Sprintf("child %T", item.Content), fmt.Errorf("%w: unexpected yjs child %T", pmdoc.ErrSchema, item.Type)
+	}
+	if !pmdoc.AdmitsChild(parent, child) {
+		return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q never admits child %q", pmdoc.ErrSchema, parent, child)
+	}
+	if err := pmdoc.DepthError(depth + 1); err != nil {
+		return fmt.Sprintf("child %q", child), err
+	}
+	return "", nil
+}
+
+func checkInsertedText(parent string, depth int) error {
+	if !pmdoc.AdmitsChild(parent, "text") {
+		return fmt.Errorf("%w: node %q never admits text", pmdoc.ErrSchema, parent)
+	}
+	return pmdoc.DepthError(depth)
+}
+
+type membershipLocation struct {
+	live  bool
+	depth int
+	typ   string
+	block string
+}
+
+type membershipLocations struct {
+	view *crdt.ApplyView
+	root crdt.SharedType
+	memo map[crdt.SharedType]membershipLocation
+}
+
+func (m *membershipLocations) of(node crdt.SharedType) membershipLocation {
+	var chain []crdt.SharedType
+	var place membershipLocation
+	for node != nil {
+		if node == m.root {
+			place.live = true
+			break
+		}
+		if known, ok := m.memo[node]; ok {
+			place = known
+			break
+		}
+		chain = append(chain, node)
+		if m.view.Deleted(node) {
+			break
+		}
+		node = node.Parent()
+	}
+	for index := len(chain) - 1; index >= 0; index-- {
+		node := chain[index]
+		place.depth++
+		if element, ok := node.(*crdt.YXmlElement); ok {
+			place.typ = element.NodeName
+			if id, ok := m.view.XMLAttribute(element, pmdoc.BlockIDAttr); ok {
+				if block, ok := id.(string); ok {
+					place.block = block
+				}
+			}
+		}
+		m.memo[node] = place
+	}
+	return place
+}
+
+var scratchSizes sync.Map
+
+func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
+	if len(guarded) == 0 {
+		return nil
+	}
+	fragment := doc.GetXmlFragment(fragmentName)
+	var holds *heldSizes
+	if listed, ok := scratchSizes.Load(weak.Make(doc)); ok {
+		holds = listed.(*heldSizes)
+	} else {
+		holds = heldSizesOf(doc, fragment)
+		doc.SetCommitNote(func(_ *crdt.Transaction, view *crdt.ApplyView) any {
+			holds.noteCommit(view, fragment)
+			return nil
+		})
+		listResident(&scratchSizes, doc, holds)
+	}
+	doc.SetJudgedOrigins(isGuardedLanding)
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil))
+	return doc.ApplyGuardedUpdateV1(guarded)
+}

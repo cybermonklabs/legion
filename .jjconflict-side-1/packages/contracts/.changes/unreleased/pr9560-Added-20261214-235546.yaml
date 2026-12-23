@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The shared GitHub goldens carry `fixtures/github-envelopes/pull-request-dequeued.json`: a pull
+  request that left the merge queue, on its `pr.<n>` topic, with the `reason` the Envoy listener
+  now sends for it. The README's row for the `pr.{number}` topic says that a `dequeued` payload
+  has an optional `reason`.
+time: 2026-12-14T23:55:46Z
+custom:
+    Issue: pr9560

@@ -26,8 +26,7 @@
 // grow.go's lines that make a length as a fact, and that pass reports an absence of any at
 // close.go's package clause; a store.go that closes no row is reported at its own package clause,
 // and a package api with no fields of server at its type, or at its first file's package clause
-// where the type is gone. A file of ReadPathFiles that is gone is reported by this package's
-// TestEveryEntryNamesAFileOfTheModule.
+// where the type is gone.
 package boardreadpath
 
 import (
@@ -57,18 +56,13 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// module is the prefix of every import path of this module.
-	module = report.ModulePath + "/"
-	// The packages whose files the rule reads.
+	module             = report.ModulePath + "/"
 	apiPackage         = routes.APIPackage
 	legionPackage      = module + "internal/dispatch/legion"
 	legionfactsPackage = module + "internal/dispatch/legionfacts"
 	metricsPackage     = module + "internal/dispatch/legion/metrics"
-	// storeFile holds the board's two reads of the stored rows, which close each row at the read's
-	// clock.
-	storeFile = "internal/dispatch/legionfacts/store.go"
-	// serverType is api's type whose fields are what the process keeps between requests.
-	serverType = "server"
+	storeFile          = "internal/dispatch/legionfacts/store.go"
+	serverType         = "server"
 )
 
 // ReadPathFiles are the files of the board's read path in packages legionfacts and legion/metrics,
@@ -90,27 +84,14 @@ var CloseFiles = []string{
 	"internal/dispatch/legion/metrics/grow.go",
 }
 
-// The lines the rule reads, as the read path's files write them.
 var (
-	// computesAFact matches a call into the one computation of the Legion facts: an exported
-	// function of the metrics package, or legionfacts' own Compute or ComputeProject.
 	computesAFact = regexp.MustCompile(`\bmetrics\.[A-Z]\w*\(|\blegionfacts\.Compute\w*\(|(?:^|[^.\w])Compute(?:Project)?\(`)
-	// elapsedTime matches a line that turns the clock into a length: what an open issue's hours
-	// are made of.
-	elapsedTime = regexp.MustCompile(`time\.Since\(|\.Sub\(|\.Hours\(\)|\.Minutes\(\)|\.Seconds\(\)`)
-	// storedValue matches a line that names one of the stored facts, by the wire's name or the
-	// computation's. A line that matches both this and elapsedTime adds elapsed time to a stored
-	// value.
-	storedValue = regexp.MustCompile(`WorkHours|HoursByPhase|PhaseHours|SlotHours|ReviewRounds|TreeDepth|RootKey|work_hours|hours_by_phase|slot_hours`)
-	// closesARow matches the close of a read row at the read's clock.
-	closesARow = regexp.MustCompile(`\.At\(at\)`)
-	// cachedFacts matches a type that holds the stored facts or the population they are computed
-	// from.
-	cachedFacts = regexp.MustCompile(`legionfacts\.Row|metrics\.Population|\[\]Row\b|map\[string\]Row\b`)
+	elapsedTime   = regexp.MustCompile(`time\.Since\(|\.Sub\(|\.Hours\(\)|\.Minutes\(\)|\.Seconds\(\)`)
+	storedValue   = regexp.MustCompile(`WorkHours|HoursByPhase|PhaseHours|SlotHours|ReviewRounds|TreeDepth|RootKey|work_hours|hours_by_phase|slot_hours`)
+	closesARow    = regexp.MustCompile(`\.At\(at\)`)
+	cachedFacts   = regexp.MustCompile(`legionfacts\.Row|metrics\.Population|\[\]Row\b|map\[string\]Row\b`)
 )
 
-// closeLengths is the fact package legion/metrics exports where grow.go, a file of the close,
-// makes a length of time: how many of its lines do.
 type closeLengths struct {
 	Lines int
 }
@@ -154,11 +135,8 @@ func run(pass *analysis.Pass) (any, error) {
 		lines := pass.Fset.File(file.Pos())
 		for index, line := range strings.Split(string(content), "\n") {
 			at := func(column int) token.Pos { return lines.LineStart(index+1) + token.Pos(column) }
-			// Each pattern's every match holds one of the texts its test reads first, so a line
-			// without them is not searched.
 			if strings.Contains(line, "metrics.") || strings.Contains(line, "Compute") {
 				if found := computesAFact.FindStringIndex(line); found != nil {
-					// The bare form's match starts at the character before the name.
 					start := found[0] + strings.IndexFunc(line[found[0]:found[1]], unicode.IsLetter)
 					report.Reportf(pass, at(start), "the board's read path computes a fact (a call of %s): the board reads the facts the consumer stored (legionfacts.ReadOpen, ReadShownClosed) and closes each open part at the read's own clock, and computes none on the request path",
 						strings.TrimSuffix(line[start:found[1]], "("))
@@ -204,8 +182,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// packageClause is the package clause of the file of the pass at file, a path from the module, or
-// token.NoPos where the pass holds no such file.
 func packageClause(files map[string]*ast.File, file string) token.Pos {
 	if found, ok := files[file]; ok {
 		return found.Package
@@ -213,12 +189,6 @@ func packageClause(files map[string]*ast.File, file string) token.Pos {
 	return token.NoPos
 }
 
-// judgeServer reports each field of api's type server whose type holds the facts or their
-// population, and a server with no field to read. Each field that server's value holds through
-// embedded structs, at any depth, promoted or not, counts as server's own (the process still keeps
-// those fields) and is named by the first path from server the walk finds, the embedded fields'
-// names joined by dots. A field whose type holds the facts is reported and not read into; each
-// embedded struct of any package is read once, so a cycle of embedded structs ends.
 func judgeServer(pass *analysis.Pass) {
 	named, _ := pass.Pkg.Scope().Lookup(serverType).(*types.TypeName)
 	var fields *types.Struct

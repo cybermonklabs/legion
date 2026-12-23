@@ -1,0 +1,308 @@
+package boot_test
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// countingKeys reads each issuer's keys through oidc.NewKeys and counts the reads per issuer.
+type countingKeys struct {
+	mu    sync.Mutex
+	reads map[string]int
+	arm   oidc.WaitArm
+}
+
+func (k *countingKeys) keys(ctx context.Context, issuer string) (*oidc.Keys, error) {
+	k.mu.Lock()
+	k.reads[issuer]++
+	k.mu.Unlock()
+	return oidc.NewKeys(ctx, issuer, oidc.WithWaitArm(k.arm))
+}
+
+// newCountingKeys is a countingKeys whose reads wait at the test's give-up.
+func newCountingKeys(t *testing.T) *countingKeys {
+	return &countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}
+}
+
+// settingsOf is every provider's settings read from env, as the broker reads them from its
+// environment (Load); a variable env does not name is unset.
+func settingsOf(t *testing.T, env map[string]string) boot.Settings {
+	t.Helper()
+	settings, err := boot.Load(func(name string) string { return env[name] })
+	if err != nil {
+		t.Fatalf("boot.Load: %v", err)
+	}
+	return settings
+}
+
+// everyIssuer is the environment naming every issuer and every audience the providers read.
+func everyIssuer(i issuers) map[string]string {
+	return map[string]string{
+		"BROKER_K8S_OIDC_ISSUER": i.cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE": "broker",
+		"BROKER_EXCHANGE_K8S_AUDIENCE": "broker-exchange",
+		"BROKER_GOOGLE_OIDC_ISSUER":    i.google.URL(), "BROKER_GOOGLE_OIDC_AUDIENCE": "broker-machines",
+		"BROKER_SIGNIN_DEVICE_AUDIENCE":   "broker-signin",
+		"BROKER_VM_SERVICES":              "example-fleet=example-fleet@example-project.iam.gserviceaccount.com",
+		"BROKER_EXCHANGE_GITHUB_ISSUER":   i.github.URL(),
+		"BROKER_EXCHANGE_GITHUB_AUDIENCE": "broker-ci",
+	}
+}
+
+// TestOpenReadsNoIssuerItIsNotTold: a broker told about no issuer reads no key set, registers
+// every type unconfigured, has no pod verifier and authenticates no API or NATS caller.
+func TestOpenReadsNoIssuerItIsNotTold(t *testing.T) {
+	reads := newCountingKeys(t)
+	b, err := boot.Open(context.Background(), settingsOf(t, nil), reads.keys)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if len(reads.reads) != 0 || len(b.Registry.TokenTypes()) != 0 || b.Pods != nil ||
+		len(b.Registry.Callers(identity.UseAPI)) != 0 || len(b.Registry.Callers(identity.UseNATS)) != 0 {
+		t.Errorf("Open(no issuer) read %v, registered %v, pods %v, callers %v/%v; want nothing",
+			reads.reads, b.Registry.TokenTypes(), b.Pods, b.Registry.Callers(identity.UseAPI), b.Registry.Callers(identity.UseNATS))
+	}
+	subject, actor := b.Registry.TokenTypeNames()
+	if len(subject) != 4 || len(actor) != 1 {
+		t.Errorf("TokenTypeNames() = %v, %v; want every registered type, configured or not", subject, actor)
+	}
+}
+
+// TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed: the google provider adds
+// google_exchange_audience to GET /v1/settings, BROKER_GOOGLE_OIDC_AUDIENCE where an entry lists a
+// machine the exchange may mint a credential for, and nothing where the audience is set for an API
+// caller alone: a client that read it then would mint a token the exchange refuses.
+func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testing.T) {
+	i := newIssuers(t)
+	listed := everyIssuer(i)
+	callerOnly := withEnv(everyIssuer(i), map[string]string{"BROKER_VM_SERVICES": "", "BROKER_SIGNIN_DEVICE_AUDIENCE": ""})
+	for _, c := range []struct {
+		name string
+		env  map[string]string
+		want map[string]string
+	}{
+		{name: "a listed machine", env: listed, want: map[string]string{"google_exchange_audience": "broker-machines"}},
+		{name: "an API caller's audience alone", env: callerOnly, want: map[string]string{}},
+		{name: "no Google issuer", env: nil, want: map[string]string{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, err := boot.Open(context.Background(), settingsOf(t, c.env), newCountingKeys(t).keys)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			if !maps.Equal(b.SettingsFields, c.want) || b.SettingsFields == nil {
+				t.Errorf("SettingsFields = %v, want %v (and a map, never nil)", b.SettingsFields, c.want)
+			}
+		})
+	}
+}
+
+// exampleVMAccount is the one VM service account the discovery rows bind, a placeholder: no real
+// account, project or instance name appears in a test.
+const exampleVMAccount = "example-fleet@example-project.iam.gserviceaccount.com"
+
+// vmEnv is the broker's environment with cluster as its one cluster issuer, a bare URL, and, when
+// audience is set, one VM service: example-fleet, run by exampleVMAccount in example-project as
+// example-vm-*, with Google's own issuer, which the google provider reads for
+// BROKER_GOOGLE_OIDC_ISSUER unset.
+func vmEnv(cluster, audience string) map[string]string {
+	env := map[string]string{
+		"BROKER_K8S_OIDC_ISSUER": cluster, "BROKER_K8S_OIDC_AUDIENCE": "example-broker-pod",
+		"BROKER_EXCHANGE_K8S_AUDIENCE": "example-broker-exchange",
+	}
+	if audience != "" {
+		env["BROKER_GOOGLE_OIDC_AUDIENCE"] = audience
+		env["BROKER_VM_SERVICES"] = "example-fleet=" + exampleVMAccount
+		env["BROKER_VM_PROJECTS"] = exampleVMAccount + "=example-project"
+		env["BROKER_VM_INSTANCES"] = exampleVMAccount + "=example-vm-*"
+	}
+	return env
+}
+
+// localCluster is a cluster issuer this process serves, for a row whose boot reads the clusters'
+// issuers over HTTP: a placeholder host would leave that read waiting on a name no resolver holds.
+func localCluster(t *testing.T) (*oidctest.Issuer, *oidctest.Key) {
+	t.Helper()
+	cluster := oidctest.New(t)
+	return cluster, cluster.PublishKey(t, "cluster-key")
+}
+
+// localClusterURL is the URL of a localCluster, for a row that mints none of its tokens.
+func localClusterURL(t *testing.T) string {
+	t.Helper()
+	cluster, _ := localCluster(t)
+	return cluster.URL()
+}
+
+// discovery is a KeysFunc that records each issuer whose keys are asked for and answers a key
+// source of its own for each, reading nothing.
+type discovery struct {
+	asked []string
+	keys  map[string]*oidc.Keys
+}
+
+func (d *discovery) keysFor(_ context.Context, issuer string) (*oidc.Keys, error) {
+	d.asked = append(d.asked, issuer)
+	if d.keys == nil {
+		d.keys = map[string]*oidc.Keys{}
+	}
+	d.keys[issuer] = &oidc.Keys{}
+	return d.keys[issuer], nil
+}
+
+// recordingArm is an oidc.WaitArm that counts its calls and then waits as inner does, so a read
+// it arms ends where inner ends it.
+type recordingArm struct {
+	inner oidc.WaitArm
+	calls atomic.Int64
+}
+
+func (r *recordingArm) arm(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	r.calls.Add(1)
+	return r.inner(ctx, bound)
+}
+
+// TestOpenGivesTheSettingsWaitArmToTheClusterIssuers: an arm the settings carry
+// (Settings.WithWaitArm) reaches the kubernetes provider Open builds, which reads its cluster's
+// issuer itself at boot. keysFor reads nothing, so every call of the arm is the provider's; which
+// of its reads ask the arm, and in what order, is oidc.IssuerSet's to answer, so the test asks
+// only that one does.
+func TestOpenGivesTheSettingsWaitArmToTheClusterIssuers(t *testing.T) {
+	arm := &recordingArm{inner: testwait.BoundArm(t)}
+	if _, err := boot.Open(t.Context(), settingsOf(t, vmEnv(localClusterURL(t), "")).WithWaitArm(arm.arm), (&discovery{}).keysFor); err != nil {
+		t.Fatal(err)
+	}
+	if arm.calls.Load() == 0 {
+		t.Fatal("Open read the cluster's issuer and never asked the arm the settings carry: Settings.WithWaitArm's arm does not reach the kubernetes provider")
+	}
+}
+
+// TestOpenWiresEachNATSAudienceToItsKind: the NATS auth service's callers are each kind's verifier
+// at its NATS audience, and the pod registration verifier is the cluster's at its own audience.
+func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
+	i := newIssuers(t)
+	env := withEnv(everyIssuer(i), map[string]string{
+		"BROKER_NATS_K8S_AUDIENCE": "nats-cluster", "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
+		"BROKER_POD_REGISTRATION_AUDIENCE": "broker-registration",
+	})
+	b, err := boot.Open(context.Background(), settingsOf(t, env), newCountingKeys(t).keys)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	var issuersOf []string
+	for _, caller := range b.Registry.Callers(identity.UseNATS) {
+		for _, url := range []string{i.cluster.URL(), i.google.URL()} {
+			if caller.TakesIssuer(url) {
+				issuersOf = append(issuersOf, string(caller.Kind())+"="+url)
+			}
+		}
+	}
+	if want := []string{"kubernetes=" + i.cluster.URL(), "google=" + i.google.URL()}; !slices.Equal(issuersOf, want) {
+		t.Errorf("Callers(UseNATS) = %v, want %v", issuersOf, want)
+	}
+	if b.PodRegistration == nil {
+		t.Error("PodRegistration = nil with BROKER_POD_REGISTRATION_AUDIENCE set")
+	}
+}
+
+// TestOpenReadsGooglesKeysForANATSAudienceAlone: a broker whose exchange takes no machine's Google
+// token still reads Google's keys for the NATS auth service's Google audience, and registers the
+// machine type unconfigured.
+func TestOpenReadsGooglesKeysForANATSAudienceAlone(t *testing.T) {
+	i := newIssuers(t)
+	reads := newCountingKeys(t)
+	b, err := boot.Open(context.Background(), settingsOf(t, map[string]string{
+		"BROKER_GOOGLE_OIDC_ISSUER": i.google.URL(), "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
+	}), reads.keys)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if reads.reads[i.google.URL()] != 1 || len(b.Registry.TokenTypes()) != 0 || len(b.Registry.Callers(identity.UseNATS)) != 1 {
+		t.Errorf("Open(a NATS Google audience alone) read %v, registered %v, NATS callers %v; want Google's keys once, no type, one caller",
+			reads.reads, b.Registry.TokenTypes(), b.Registry.Callers(identity.UseNATS))
+	}
+}
+
+// TestOpenListsEveryProvidersEntries: the policy holds every provider's entries, so a reader of
+// the listed identities reads one set.
+func TestOpenListsEveryProvidersEntries(t *testing.T) {
+	i := newIssuers(t)
+	env := withEnv(everyIssuer(i), map[string]string{
+		"BROKER_EXCHANGE_ACCOUNTS":  "system:serviceaccount:example-ns:example-worker=ACME=ada@example.com",
+		"BROKER_EXCHANGE_WORKFLOWS": "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com",
+	})
+	b, err := boot.Open(context.Background(), settingsOf(t, env), newCountingKeys(t).keys)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	for _, principal := range []string{
+		"account:system:serviceaccount:example-ns:example-worker",
+		"workflow:example-org/example-repo/.github/workflows/release.yaml@refs/heads/main",
+		"google:example-fleet@example-project.iam.gserviceaccount.com",
+	} {
+		if _, ok := b.Registry.Policy().Listed(principal); !ok {
+			t.Errorf("Policy().Listed(%s) = false, want the provider's entry", principal)
+		}
+	}
+	if got := b.Registry.PodPrincipal("system:serviceaccount:a:b"); got != "account:system:serviceaccount:a:b" {
+		t.Errorf("PodPrincipal = %q, want the kubernetes provider's spelling", got)
+	}
+}
+
+// TestOpenListsTheJobEntries: the job settings reach their providers beside the settings that
+// name a person (BROKER_EXCHANGE_JOB_ACCOUNTS after BROKER_EXCHANGE_ACCOUNTS,
+// BROKER_EXCHANGE_JOB_WORKFLOWS after BROKER_EXCHANGE_WORKFLOWS, and
+// BROKER_VM_EXCHANGE_JOB_ACCOUNTS among the Google entries), so the policy answers each job
+// entry's principal with no person and its whole list, and an account both a person's setting
+// and a job setting list is refused as one identity listed twice, naming the job entry after the
+// person's.
+func TestOpenListsTheJobEntries(t *testing.T) {
+	i := newIssuers(t)
+	const (
+		worker     = "system:serviceaccount:example-ns:example-worker"
+		jobAccount = "system:serviceaccount:example-ns:example-job"
+		jobFleet   = "example-job@example-project.iam.gserviceaccount.com"
+		repo       = "example-org/example-repo"
+	)
+	env := withEnv(everyIssuer(i), map[string]string{
+		"BROKER_EXCHANGE_ACCOUNTS":        worker + "=ACME=ada@example.com",
+		"BROKER_EXCHANGE_JOB_ACCOUNTS":    jobAccount + "=ACME",
+		"BROKER_EXCHANGE_WORKFLOWS":       repo + "=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com",
+		"BROKER_EXCHANGE_JOB_WORKFLOWS":   repo + "=.github/workflows/sweep.yaml=refs/heads/main=public,PRIVB,PRIVA",
+		"BROKER_VM_SERVICES":              "example-jobs=" + jobFleet,
+		"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": jobFleet + "=PRIVA",
+	})
+	b, err := boot.Open(context.Background(), settingsOf(t, env), newCountingKeys(t).keys)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	for _, c := range []struct {
+		principal string
+		projects  []string
+	}{
+		{"account:" + jobAccount, []string{"ACME"}},
+		{"workflow:" + repo + "/.github/workflows/sweep.yaml@refs/heads/main", []string{"PRIVA", "PRIVB"}},
+		{"google:" + jobFleet, []string{"PRIVA"}},
+	} {
+		person, projects, ok := b.Registry.Policy().MappedProjects(c.principal)
+		if !ok || person != "" || !slices.Equal(projects, c.projects) {
+			t.Errorf("Policy().MappedProjects(%s) = %q, %v, %t; want no person and the job list %v", c.principal, person, projects, ok, c.projects)
+		}
+	}
+	twice := withEnv(env, map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": worker + "=ACME"})
+	_, err = boot.Load(func(name string) string { return twice[name] })
+	if err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_JOB_ACCOUNTS and BROKER_EXCHANGE_ACCOUNTS both name the service account "+worker) {
+		t.Fatalf("Load with %s in BROKER_EXCHANGE_ACCOUNTS and BROKER_EXCHANGE_JOB_ACCOUNTS = %v; want a refusal naming both settings and the account", worker, err)
+	}
+}

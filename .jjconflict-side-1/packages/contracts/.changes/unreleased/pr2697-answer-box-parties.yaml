@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `DISPATCH_WRITING_BOXES`' row of the ask card's `ask-answer` write has `delivers: true`, since an
+  answer goes to each agent and role its text names, so the answer box lists the agents and the
+  roles that a draft names. The answer box's picker says of a role that is not running that an
+  answer waits for it and Ask back does not tell it.
+time: 2026-11-29T16:17:43Z
+custom:
+    Issue: pr2697

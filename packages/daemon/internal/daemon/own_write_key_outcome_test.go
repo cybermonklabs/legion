@@ -605,24 +605,25 @@ func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
 
 func newAdmittedCloseRootRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, seq int64) *causalRig {
 	t.Helper()
+	root := d.root.Key
 	r := newMNWRigOn(t, isolatedOutboxPool(t), client, "")
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := recordtest.SeedAt(ctx, tx, r.records, mnwIssue(mnwRoot, mnwRoot, nil, phase.Admitted, "in_progress", seq), phase.Admitted); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, r.records, mnwIssue(root, root, nil, phase.Admitted, "in_progress", seq), phase.Admitted); err != nil {
 			return err
 		}
-		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: mnwRoot, Index: 0, AdmittedAt: r.clock()}); err != nil {
+		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: r.clock()}); err != nil {
 			return err
 		}
-		_, err := r.records.OpenTreeLifecycle(ctx, tx, mnwToken, mnwRoot, treelifecycle.AuthorityWorkflow)
+		_, err := r.records.OpenTreeLifecycle(ctx, tx, mnwToken, root, treelifecycle.AuthorityWorkflow)
 		return err
 	})
-	owner, err := claim.NewToken(mnwToken, mnwRoot, claim.RoleArchitect)
+	owner, err := claim.NewToken(mnwToken, root, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedSessionClaim(t, r.pool, string(owner), mnwToken, mnwRoot, mnwRoot, "ses-key-committed-owner")
+	seedSessionClaim(t, r.pool, string(owner), mnwToken, root, root, "ses-key-committed-owner")
 	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
-	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
+	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: root, Issue: root,
 		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-key-committed-owner",
 		CapabilityHash: []byte("key-committed-owner-capability"), PluginContract: api.DaemonAPIVersion()}, "")
 	if err != nil {
@@ -671,8 +672,19 @@ func (d *lateCloseRefusal) SetStatusAtKeyed(ctx context.Context, read dispatch.I
 // keeps no row of its own status write that the child's next event would take as the daemon's.
 func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 	t.Parallel()
+	// The rule is read at boot, after its project exists. All four rows use that same
+	// server and rule, but each has its own pair of Dispatch issues and daemon database.
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Refused close"}, nil)
+	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]string{"repo": liveRepo}, nil)
+	if !board.stop() {
+		t.Fatal("stop the scratch Dispatch before enabling the parent status rule")
+	}
+	board.env = append(board.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+mnwProject)
+	board.start()
 	for _, c := range []struct {
-		name string
+		name                    string
+		childTitle, parentTitle string
 		// direct has the route's write back reach Dispatch. Without it the stand-in fails that write
 		// in transport, and the outbox's queued set-back makes the undo.
 		direct bool
@@ -680,26 +692,17 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 		// undo: Dispatch keeps both closes, and the undo writes nothing.
 		personClosesParent bool
 	}{
-		{name: "direct undo", direct: true},
-		{name: "queued set-back"},
-		{name: "person closes parent before direct undo", direct: true, personClosesParent: true},
-		{name: "person closes parent before set-back", personClosesParent: true},
+		{name: "direct undo", direct: true, childTitle: "Export invoice receipts", parentTitle: "Improve monthly billing"},
+		{name: "queued set-back", childTitle: "Move expired logs", parentTitle: "Reduce storage use"},
+		{name: "person closes parent before direct undo", direct: true, personClosesParent: true, childTitle: "Show payment dates", parentTitle: "Revise account history"},
+		{name: "person closes parent before set-back", personClosesParent: true, childTitle: "Check requests for gaps", parentTitle: "Inspect daily orders"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			board := startScratchDispatchOn(t, scratchDispatchOptions{})
-			dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Refused close"}, nil)
-			dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]string{"repo": liveRepo}, nil)
 			var parent, child scratchIssue
-			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": "A Legion root"}, &child)
-			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": "A Dispatch parent"}, &parent)
+			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": c.childTitle}, &child)
+			dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": mnwProject, "title": c.parentTitle}, &parent)
 			dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"parent": parent.Key}, nil, asPerson)
-			if child.Key != mnwRoot {
-				t.Fatalf("created %s, want the test root %s", child.Key, mnwRoot)
-			}
 			opened := movedByPerson(t, board.base, child.Key, "in_progress")
-			board.stop()
-			board.env = append(board.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+mnwProject)
-			board.start()
 
 			cfg := config.Config{Project: mnwProject, DispatchURL: board.base, DispatchTokenBroker: true}
 			environ := sharedScratchBroker().withDaemonIdentity(nil)

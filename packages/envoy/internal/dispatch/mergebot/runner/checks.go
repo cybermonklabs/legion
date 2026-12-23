@@ -1,20 +1,17 @@
-// Package runner holds what the merge bot's runner owes a staging in place of a GitHub group run
-// of .github/workflows/ci.yaml (INFRA-6469 R18): RequiredChecks, one entry for each step of each
-// job that the group route (a push to automation/merge-bot/** and a merge_group) can run, with the
-// runner's equivalent or the reason it needs none, and CompareGroup, which holds a runner run's
-// evidence against a GitHub group run's.
+// Package runner compares runner evidence with GitHub's evidence for the same
+// staging. A comparison can cover only the facts both routes record.
 package runner
 
 import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"gopkg.in/yaml.v3"
 )
 
-// Check is one step of ci.yaml's group route and what the runner owes for it. Exactly one of
-// Runner and NotNeeded is set: Runner reads the runner's outcome for the check from its evidence,
-// and NotNeeded says why the runner owes nothing for it.
+// Check pairs a workflow step with a runner outcome or a reason not to compare
+// the step.
 type Check struct {
 	// ID names the check as the runner's verdict and CompareGroup name it; steps of one kind share
 	// it (each job's checkout is `setup`).
@@ -23,8 +20,7 @@ type Check struct {
 	Job string
 	// Step is the step's label (stepLabel): its name, or for a step with none, its action.
 	Step string
-	// FailsGroup says a failure of the step fails a group run. Evidence steps (failed-targets,
-	// untouched) run only on a run already failed, and say false.
+	// FailsGroup excludes steps that continue on error or run only after failure.
 	FailsGroup bool
 	Runner     func(RunnerEvidence) Outcome
 	NotNeeded  string
@@ -44,26 +40,22 @@ const (
 		"installs or keeps, and a failure of the runner's own setup is `unavailable`, never green."
 	heldReason = "Not needed: the bot cancels its own staging's runner run (Cancel), so no runner " +
 		"run outlives the queue's hold."
-	rerunReason = "Not needed: a runner run has one attempt, and the bot reads only it."
-	// R8 (spec v88) deletes the whole-repository private-names job.
-	privateNamesReason = "Not needed: R8 (INFRA-6469 spec v88) deletes the whole-repository " +
-		"private-names job, so the runner owes nothing for it; this entry stays until that " +
-		"deletion lands on main."
-	prTitleReason = "Not needed: pr-title's if: refuses the merge bot's staging push, so the " +
+	rerunReason        = "Not needed: a runner run has one attempt, and the bot reads only it."
+	privateNamesReason = "The runner does not run private-names; the legacy GitHub verdict still reads it."
+	prTitleReason      = "Not needed: pr-title's if: refuses the merge bot's staging push, so the " +
 		"GitHub group run the runner replaces never runs it; the queue's merge_group run keeps it."
 	dispatchOnlyReason = "Not needed: its if: admits only a workflow_dispatch of a force-march " +
 		"branch, never a group run."
 	pullRequestOnlyReason = "Not needed: its if: admits only a pull request, and it has " +
 		"continue-on-error, so no group run owes it."
 	pullRequestLintReason = "Not needed: its if: admits only a pull request that is not a draft, " +
-		"so no group run runs it; the pull request's own run decides it (INFRA-6469 R4), and the " +
-		"group runs the same check as its Bazel target among the selection's tests."
+		"so no group run runs it; a group runs the same check as its Bazel target."
 	otherRouteGraphReason = "Not needed: its if: admits only the release and named routes; on " +
 		"the group route test-arm64 leg 1 runs the graph checks (the graph-checks entry)."
-	dailyReason = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never " +
-		"on a group run; the runner's daily pair is plan task t-re-daily's."
+	dailyReason          = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never on a group run."
 	workerTarCacheReason = "Not needed as a check: a native runner without the GitHub archive " +
 		"builds and checks the same worker image from source."
+	singleJobReason = "Only the overall job verdict is comparable: the runner does not record this workflow's individual steps."
 )
 
 // recorded is the runner's own record of a check it runs as a script or as part of its run: a
@@ -137,9 +129,7 @@ func legSetup(job string) []Check {
 	}
 }
 
-// RequiredChecks is the table: each step of each job of ci.yaml that the group route can run, in
-// ci.yaml's order, with the runner's equivalent or why it needs none. checks_inventory_test holds
-// it to ci.yaml step for step.
+// RequiredChecks keeps each layout's group-route steps in workflow order.
 var RequiredChecks = func() []Check {
 	checks := []Check{
 		setup("targets", "uses actions/checkout"),
@@ -246,16 +236,21 @@ var RequiredChecks = func() []Check {
 	checks = append(checks, legChecks("test-browser", false)...)
 
 	return append(checks,
-		notNeeded("rerun", "ci-ok", "Refuse a re-run attempt of a merge-bot staging run", rerunReason, true),
-		setup("ci-ok", "uses actions/checkout"),
-		setup("ci-ok", "uses ./.github/actions/setup-bun"),
-		// The runner runs packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts over its
-		// browser-expected.json and its browser legs' evidence, as ci-ok-browser-rows.sh does, and
-		// records exit 0 as passed and exit 1 as failed; any other exit, or no record, is missing.
-		owed("browser-rows", "ci-ok", "Account for every browser target's rows", true, recorded("browser-rows")),
-		owed("untouched", "ci-ok", "Judge the failed test legs against the group's change", false, recorded("untouched")),
-		notNeeded("held", "ci-ok", "Withhold the verdict of a group the queue no longer holds", heldReason, true),
-		owed("judge", "ci-ok", "Judge every job of this run", true, runnerJudge))
+		notNeeded("rerun", contracts.CIOKJob, "Refuse a re-run attempt of a merge-bot staging run", rerunReason, true),
+		setup(contracts.CIOKJob, "uses actions/checkout"),
+		setup(contracts.CIOKJob, "uses ./.github/actions/setup-bun"),
+		owed("browser-rows", contracts.CIOKJob, "Account for every browser target's rows", true, recorded("browser-rows")),
+		owed("untouched", contracts.CIOKJob, "Judge the failed test legs against the group's change", false, recorded("untouched")),
+		notNeeded("held", contracts.CIOKJob, "Withhold the verdict of a group the queue no longer holds", heldReason, true),
+		owed("judge", contracts.CIOKJob, "Judge every job of this run", true, runnerJudge),
+
+		notNeeded("setup", contracts.CIJob, "uses actions/checkout", singleJobReason, true),
+		notNeeded("base", contracts.CIJob, "Find the comparison base", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "uses ./.github/actions/setup-bazel", singleJobReason, true),
+		notNeeded("selection", contracts.CIJob, "Select affected targets with bazel-diff", singleJobReason, true),
+		notNeeded("build-and-test", contracts.CIJob, BazelBuildStep, singleJobReason, true),
+		notNeeded("failed-targets", contracts.CIJob, "Collect failed test reports", singleJobReason, true),
+		notNeeded("evidence", contracts.CIJob, "uses actions/upload-artifact", singleJobReason, true))
 }()
 
 // Workflow is ci.yaml's jobs in file order, each with its steps labelled.

@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  A project names the repositories whose approved spec of The Spec it holds: its spec sources
+  (`GET /api/v1/projects/{key}/spec-sources`, and `PUT` and `DELETE` of
+  `/api/v1/projects/{key}/spec-sources/{owner}/{repo}`), each read from a branch, several per
+  project, as architecture sources are. A source stays on until it is removed. A `PUT` proves
+  that the GitHub App reads the repository and that the branch is one of its branches (`409
+  SOURCE_ACCESS` otherwise), as an architecture source's save does. A `DELETE`, and a `PUT` that
+  moves a source to another branch, need the person scope. Each write appends
+  `settings.spec_source.updated`. Migration `20261130044848_spec_sources` adds the
+  `spec_sources` table. Nothing reads the setting yet: a later change reads it, when the approval
+  of a change request of an issue of a source writes that repository's approved spec.
+time: 2026-11-30T06:15:51Z
+custom:
+    Issue: pr6380

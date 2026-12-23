@@ -1,0 +1,10 @@
+diff --git a/packages/daemon/internal/intake/consume.go b/packages/daemon/internal/intake/consume.go
+--- a/packages/daemon/internal/intake/consume.go
++++ b/packages/daemon/internal/intake/consume.go
+@@ -1800,5 +1800,6 @@ func ackMessage(logger *slog.Logger, message jetstream.Msg) bool {
+ 		logMessage(logger, slog.LevelError, "ack intake message", message, "error", err)
+ 		return false
+ 	}
++	logMessage(logger, slog.LevelInfo, "intake: rig acknowledgement", message)
+ 	return true
+ }

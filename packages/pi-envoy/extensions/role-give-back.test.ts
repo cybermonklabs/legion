@@ -1,8 +1,3 @@
-// The rows on how a session gives back a role: the warning when a role's notice subjects are not
-// taken out of the registry, and the release of the role claim at `session_shutdown`. They have a
-// file of their own, which holds the rows of this subject and stays under 1,000 lines. Their
-// `describe` is "envoy OMP extension", the one `envoy.test.ts` uses, so a row's full name is the
-// same in every file. Both files share one harness (`../test/extension-harness`).
 import { describe, expect, test } from "bun:test";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { settled } from "@legion/test-fixtures/wait";
@@ -63,7 +58,6 @@ describe("envoy OMP extension", () => {
           }
         });
         try {
-          // Load after the harness reset, with a fresh module singleton for this case.
           const { default: envoyExtension }: EnvoyModule = await import(
             `./envoy.ts?notice-removal-${encodeURIComponent(name)}`
           );
@@ -94,11 +88,6 @@ describe("envoy OMP extension", () => {
     );
   }
 
-  // A clean stop gives back the role claim this process holds before it deletes the session's
-  // record, so the session's next process claims the role at once rather than being refused it
-  // for the stopped process's live window. The release names this process, so the listener frees
-  // only the claim this process made. The SIGTERM rows, in which Oh My Pi's RPC mode emits no
-  // `session_shutdown`, are `stopping-session.test.ts`.
   test(
     "session_shutdown gives back the role this process holds before it deletes the session's record",
     inRow(async () => {
@@ -140,7 +129,6 @@ describe("envoy OMP extension", () => {
         "POST /v1/interests/unsubscribe",
         "DELETE /v1/sessions/ses_shutdown",
       ]);
-      // The DELETE names the same process the release does.
       const instance = new URLSearchParams(deletions[0]).get("client_instance_id");
       expect(instance).toEqual(ANY_CLIENT_INSTANCE);
       expect(releases).toEqual([
@@ -195,7 +183,6 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, []);
       };
-      // Each row needs a fresh extension instance after the harness resets its host state.
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-alias");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
@@ -238,7 +225,6 @@ describe("envoy OMP extension", () => {
           }
           return responseWithRegistration(input, init, []);
         };
-        // Load after the harness reset, with a fresh module singleton for this holder.
         const { default: envoyExtension }: EnvoyModule = await import(
           `./envoy.ts?refused-role-${holder}`
         );

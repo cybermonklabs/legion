@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "case": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "line": {
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "result": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "pass",
+        "fail",
+        "no_result",
+        "unread"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "run",
+    "state",
+    "case",
+    "detail",
+    "line"
+  ],
+  "type": "object"
+}

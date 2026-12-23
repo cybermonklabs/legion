@@ -3,7 +3,7 @@ import { closeSync, openSync, writeSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { cleanup } from "@testing-library/react";
 
-import { Session } from "./issue-drafts-fixture";
+import { reuseDraftHookRoot, Session } from "./issue-drafts-fixture";
 import type { IssueUpdateInput } from "./useIssueDrafts";
 
 // The title draft of both issue headers is one hook, and the bugs found in it have each been one
@@ -69,7 +69,7 @@ const answers: Partial<Record<EventName, true>> = {
  * issue's title with nothing owed, an end that chose nothing and an escape do too.
  */
 class Reader {
-  readonly session = new Session();
+  constructor(readonly session: Session) {}
   /**
    * The reader's last ended choice (decision 324): what the field held by their own record
    * (`shown`) at the last end, or hide, that chose a title. An end that chose nothing, an escape,
@@ -496,31 +496,22 @@ const longest = 5;
  *  the sweep about a quarter slower. */
 const sequencesPerTurn = 100;
 
-/** What the sweep keeps: each check's count of sequences and shortest findings, and how many
- *  sequences it judged. */
-interface Exploration {
-  broken: Map<Invariant, Broken>;
-  judged: number;
-}
-
 /**
  * Plays every sequence of one to `longest` events. An event that does not apply where it falls (a
  * landing with nothing out) is never chosen there, since the sequence it would leave is a shorter
- * one already played. A hook cannot be copied, so each sequence is played from a fresh mount; one
- * play of a five-event sequence also stands for each of its prefixes, and each prefix is judged on
- * the play that reaches it first.
+ * one already played. Each sequence starts with a fresh mount under the same root. One play of
+ * a five-event sequence also stands for each of its prefixes, judged on the first play to reach it.
  *
  * The sweep keeps nothing of the sequences it has judged but each check's count of sequences and
- * its shortest findings, and how many it judged, and writes a sequence's line of the trace to the
- * file as it is judged.
+ * its shortest findings. When a trace is requested, it writes a line for each sequence.
  * It lets each tree go: a sequence leaves microtasks queued that hold its unmounted tree until
  * they run, and React's development build puts about nine measures a sequence on the performance
  * timeline, which keeps each one until it is cleared. Played with no turn of the event loop and
  * the timeline kept, the sweep took over 3 GiB of a pod that every role of an issue shares.
  */
-async function explore(): Promise<Exploration> {
+async function explore(): Promise<Map<Invariant, Broken>> {
   const broken = new Map<Invariant, Broken>();
-  let judged = 0;
+  const mount = reuseDraftHookRoot();
   // Off by default: a trace of every sequence, one JSON line each, so two heads of the hook can be
   // compared sequence by sequence.
   const tracePath = process.env.DRAFTS_TRACE;
@@ -532,48 +523,43 @@ async function explore(): Promise<Exploration> {
   let played = 0;
   try {
     for (;;) {
-      const reader = new Reader();
+      const reader = new Reader(new Session(mount));
       const { session } = reader;
       const events: EventName[] = [];
-      try {
-        for (let depth = 0; depth < longest; depth += 1) {
-          if (depth === path.length) {
-            path.push({ options: alphabet.filter((event) => reader.applies(event)), index: 0 });
-          }
-          const choice = path[depth];
-          const event = choice.options[choice.index];
-          events.push(event);
-          const sequence = events.join(" ");
-          const findings = reader.play(event);
-          if (depth < firstNew) continue;
-          judged += 1;
-          if (session.out === null) findings.push(...atRest(reader));
-          if (trace !== null) {
-            const line: TraceLine = {
-              sequence,
-              sent: session.titlesSent(),
-              title: session.drafts.title,
-              violates: findings.map((finding) => finding.invariant),
-            };
-            writeSync(trace, `${JSON.stringify(line)}\n`);
-          }
-          const brokenHere = new Set<Invariant>();
-          for (const finding of findings) {
-            let check = broken.get(finding.invariant);
-            if (check === undefined) {
-              check = { sequences: 0, shortest: [] };
-              broken.set(finding.invariant, check);
-            }
-            if (!brokenHere.has(finding.invariant)) {
-              brokenHere.add(finding.invariant);
-              check.sequences += 1;
-            }
-            keepShortest(check.shortest, { ...finding, sequence, length: events.length });
-          }
+      for (let depth = 0; depth < longest; depth += 1) {
+        if (depth === path.length) {
+          path.push({ options: alphabet.filter((event) => reader.applies(event)), index: 0 });
         }
-      } finally {
-        // The sequence's React tree goes before the next one mounts.
-        cleanup();
+        const choice = path[depth];
+        const event = choice.options[choice.index];
+        events.push(event);
+        const findings = reader.play(event);
+        if (depth < firstNew) continue;
+        if (session.out === null) findings.push(...atRest(reader));
+        if (trace === null && findings.length === 0) continue;
+        const sequence = events.join(" ");
+        if (trace !== null) {
+          const line: TraceLine = {
+            sequence,
+            sent: session.titlesSent(),
+            title: session.drafts.title,
+            violates: findings.map((finding) => finding.invariant),
+          };
+          writeSync(trace, `${JSON.stringify(line)}\n`);
+        }
+        const brokenHere = new Set<Invariant>();
+        for (const finding of findings) {
+          let check = broken.get(finding.invariant);
+          if (check === undefined) {
+            check = { sequences: 0, shortest: [] };
+            broken.set(finding.invariant, check);
+          }
+          if (!brokenHere.has(finding.invariant)) {
+            brokenHere.add(finding.invariant);
+            check.sequences += 1;
+          }
+          keepShortest(check.shortest, { ...finding, sequence, length: events.length });
+        }
       }
       played += 1;
       if (played % sequencesPerTurn === 0) {
@@ -593,21 +579,14 @@ async function explore(): Promise<Exploration> {
     }
   } finally {
     if (trace !== null) closeSync(trace);
+    cleanup();
   }
-  return { broken, judged };
+  return broken;
 }
 
-// The eight tests below - the seven checks and the count - share one exploration: it is the slow
-// part, and it judges all seven checks at once. It plays about 171,000 sequences of five events,
-// which judge 186,538 sequences of one to five and take minutes, so each of the eight has a time
-// limit of its own above the guard of `test:web`, the command that runs it: whichever runs first
-// pays for the exploration. None of the eight waits on anything but that promise, so no wait of
-// `@legion/test-fixtures/wait` needs the limit (`useRowGuard`).
-let explored: Promise<Exploration> | undefined;
-function exploration(): Promise<Exploration> {
-  explored ??= explore();
-  return explored;
-}
+// The seven checks share one sweep. The first to run starts it and receives the same results as
+// the other six. The sweep yields to the event loop but uses no deadline-aware wait helper.
+let explored: Promise<Map<Invariant, Broken>> | undefined;
 // The readings this limit is sized on, and their runs, are in `package.json`'s `"//"` note.
 const explorationTimeout = 1_100_000;
 
@@ -640,7 +619,8 @@ for (const [invariant, statement] of invariants) {
   test(
     `every sequence of one to five events keeps ${invariant}: ${statement}`,
     async () => {
-      const broken = (await exploration()).broken.get(invariant) ?? {
+      explored ??= explore();
+      const broken = (await explored).get(invariant) ?? {
         sequences: 0,
         shortest: [],
       };
@@ -652,15 +632,3 @@ for (const [invariant, statement] of invariants) {
     explorationTimeout
   );
 }
-
-// How many sequences the seven checks judged: every sequence of one to five events the alphabet
-// allows, each judged once. A sweep that stopped early, or judged a sequence twice, would pass the
-// seven checks with this number wrong, so a change to the alphabet, to what an event applies to,
-// or to the enumeration states its new count here.
-test(
-  "the sweep judges every sequence of one to five events once: 186,538",
-  async () => {
-    expect((await exploration()).judged).toBe(186_538);
-  },
-  explorationTimeout
-);

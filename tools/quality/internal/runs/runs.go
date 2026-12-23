@@ -35,14 +35,13 @@ import (
 // nothing while the last answer said this many or fewer remain.
 const Floor = 5000
 
-// parallel is the most artifact downloads at once.
 const parallel = 4
 
 // Options is one reading of a window.
 type Options struct {
-	Repo  string    // owner/name
-	Since time.Time // the window's start
-	Store string    // the directory of stored reports, one <run id>.json each
+	Repo  string
+	Since time.Time
+	Store string
 	GH    string
 	Out   io.Writer
 }
@@ -52,7 +51,6 @@ type listed struct {
 	created time.Time
 }
 
-// budget is what the last answer said of the hour's API calls.
 type budget struct {
 	mu        sync.Mutex
 	remaining int
@@ -65,7 +63,7 @@ func (b *budget) spend() bool {
 		return false
 	}
 	if b.remaining > 0 {
-		b.remaining-- // an answer that carries no count (a redirected download) still spent a call
+		b.remaining--
 	}
 	return true
 }
@@ -193,7 +191,6 @@ func Run(ctx context.Context, opts Options) error {
 					continue
 				}
 				switch row.Status {
-				// A PARTIAL row ran and read some of the change: it counts with ran.
 				case run.StatusRan, run.StatusPartial, run.StatusFailed:
 					selected = append(selected, prLabel(pr))
 					times = append(times, row.Elapsed)
@@ -222,8 +219,6 @@ func Run(ctx context.Context, opts Options) error {
 	return nil
 }
 
-// download fetches each artifact of fetch into the store, at most parallel at once, and stops
-// fetching once the budget's floor is reached.
 func download(ctx context.Context, opts Options, b *budget, fetch []listed) (fetched, notFetched int, err error) {
 	var (
 		mu    sync.Mutex
@@ -292,10 +287,6 @@ func fetchOne(ctx context.Context, opts Options, b *budget, a listed) error {
 	return fmt.Errorf("UNKNOWN: %s holds no report.json", path)
 }
 
-// call runs `gh api -i path` and returns the answer's headers (lower-cased keys) and body. An
-// answer of 400 or more is an UNKNOWN error naming its status, whatever its body: a refusal is
-// never read as an empty list.
-// Cancellation, cleanup and I/O errors take precedence over any partial response.
 func call(ctx context.Context, gh, path string) (map[string]string, []byte, error) {
 	cmd := process.CommandContext(ctx, gh, "api", "-i", path)
 	var stdout, stderr bytes.Buffer
@@ -303,7 +294,6 @@ func call(ctx context.Context, gh, path string) (map[string]string, []byte, erro
 	cmd.Stderr = &stderr
 	runErr := cmd.Run()
 	if runErr != nil {
-		// gh uses ordinary nonzero exits for HTTP refusals, whose status is read below.
 		exitErr, ok := runErr.(*exec.ExitError)
 		if ctx.Err() != nil || !ok || exitErr.ExitCode() < 0 {
 			return nil, nil, fmt.Errorf("UNKNOWN: gh api %s: %w: %s", path, runErr, strings.TrimSpace(stderr.String()))

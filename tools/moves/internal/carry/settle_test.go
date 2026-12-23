@@ -20,7 +20,6 @@ const (
 	alphaEntry    = "# Alpha's reason.\nentry alpha\n  value 1\n\n"
 )
 
-// splitGuideWithoutAlpha is the guide with entry alpha's lines taken out.
 func splitGuideWithoutAlpha(t *testing.T) string {
 	t.Helper()
 	if !strings.Contains(splitGuide, alphaEntry) {
@@ -29,7 +28,6 @@ func splitGuideWithoutAlpha(t *testing.T) string {
 	return strings.Replace(splitGuide, alphaEntry, "", 1)
 }
 
-// splitShow is path at rev, byte for byte, or "" with ok false where rev's tree holds no path.
 func splitShow(r *gitx.Repo, rev, path string) (string, bool) {
 	out, err := r.Run(context.Background(), nil, "cat-file", "blob", rev+":"+path)
 	return string(out), err == nil
@@ -52,9 +50,8 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 		onBranch     map[string]string
 		rule         string
 		path         string
-		// want is the path's content after the carry; gone means the carry removed it.
-		want string
-		gone bool
+		want         string
+		gone         bool
 	}{
 		{
 			name:   "removed: main removed the entry, the branch changed only its comment",
@@ -91,8 +88,6 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 			rule:     "reason", path: entryPath("delta"), want: "# Delta's reason.\nentry delta\n  value 4\n",
 		},
 		{
-			// A mid-file entry ends with the blank line before the next one, which main's copy,
-			// written by hand, does not have: a trailing blank line is no part of the body.
 			name:   "reason: both added the entry mid-file, and only the branch wrote a comment",
 			settle: all,
 			onMain: map[string]string{
@@ -126,8 +121,6 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 			path:     entryPath("beta"),
 		},
 		{
-			// The branch added no line at all, so appended, which keeps the other side's copy with
-			// the lines a side added, does not apply.
 			name:     "no rule: the branch only dropped the final newline, main changed the entry's value",
 			settle:   all,
 			onMain:   map[string]string{entryPath("gamma"): "# Gamma's reason.\nentry gamma\n  value 3 on main\n"},
@@ -146,6 +139,7 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newSplit(t, splitGuideMap(tc.settle...), tc.onMain, tc.removeOnMain, tc.onBranch)
 			o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 			if tc.rule == "" {
@@ -179,8 +173,6 @@ func TestTransformedBaseCarrySettleRules(t *testing.T) {
 		})
 	}
 
-	// One entry settled and one conflict left, in git and in jj: the settled entry is written and
-	// is no unmerged path, and only the other is left in conflict.
 	onMain := map[string]string{
 		entryPath("beta"): "entry beta\n  value 2 on main\n\n",
 		splitShared:       strings.Replace(splitSkeleton, "@entry docs/guide/entry-alpha\n", "", 1),

@@ -181,7 +181,7 @@ type CloseWait struct {
 }
 
 // UnmergedHead is a task of the issue's plan in force whose passed head no merged head of the
-// issue's set holds: the task's id and that head (Close.Rules.UnmergedHead).
+// issue's set holds: the task's id and that head.
 type UnmergedHead struct {
 	Task string `json:"task"`
 	Head string `json:"head"`
@@ -310,8 +310,7 @@ const (
 )
 
 // CloseWaitOf is the one predicate of an issue's close: what the close waits for, from the facts
-// the workflow read. It is the close core's ruled judge (Cores/Close/Rules.lean,
-// Close.Rules.closeWaitOf), over which guarantee 7b is proved. Each term is read as follows.
+// the workflow read. Each term is read as follows.
 //
 //   - Beneath, OpenChildren and PullRequests are taken as the facts give them.
 //   - The read counts only where it answered, its answer decodes and is no JSON null, an

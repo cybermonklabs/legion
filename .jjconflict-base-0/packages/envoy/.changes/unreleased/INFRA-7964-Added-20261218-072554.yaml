@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `DISPATCH_MERGE_BOT_STACKS`, and the infrastructure component's
+  `mergeBotStacks`, name the repositories whose stack route is proven. Until a
+  repository is named, land mode leaves every layer of a GitHub stack, its
+  bottom layer included, out of its groups with the reason `stack_not_proven`;
+  print and stage take stacks as before. Each entry is one of
+  `DISPATCH_MERGE_WINDOW_REPOS`, named once
+  without regard to case; any other entry refuses startup. Empty by default.
+time: 2026-12-18T07:25:54Z
+custom:
+  Issue: INFRA-7964

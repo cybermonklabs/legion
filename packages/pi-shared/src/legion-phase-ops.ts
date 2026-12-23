@@ -34,7 +34,7 @@ import { type HandoffReporter, type StepCopy, stepCopy } from "./handoff-record"
 
 /** The claim a session registered, as the phase ops need it, and as the claim boot
  * (`legion-claim-core`) records it: its own id, the daemon's answer for tree, issue and role (one
- * of Legion's six or a role of the deployment, as the registration's schema reads it), the secret
+ * of Legion's six or a role of the issue's plan, as the registration's schema reads it), the secret
  * every grant is minted with, and the claim token and launch generation the routes that name the
  * claim itself rather than a grant — `claims/ready`, `claims/turn-outcome`,
  * `claims/ready-for-update` — carry. The token and the secret are the pair the claim routes
@@ -563,9 +563,7 @@ export const PHASE_OP_SENTENCES = {
  * What a worker whose completion is refused HANDOFF_STALE_ENTRY does, word for word the text the
  * daemon ends that refusal with (`StaleEntryInstruction` in
  * `packages/daemon/internal/intake/facts.go`), so the worker reads one instruction in its tool and
- * in the refusal. The daemon's golden test writes its constant to
- * `packages/contracts/fixtures/daemon-api/stale-entry.json`, and `legion-phase-ops.test.ts` holds
- * the description below to that file.
+ * in the refusal; a change on either side changes the other.
  */
 export const STALE_ENTRY_INSTRUCTION =
   "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. " +
@@ -575,18 +573,14 @@ export const STALE_ENTRY_INSTRUCTION =
 /**
  * What a worker whose completion is refused HANDOFF_RUN_SUPERSEDED does, word for word the text the
  * daemon ends that refusal with (`RunSupersededInstruction` in
- * `packages/daemon/internal/core/workflow/words.go`). The daemon's golden test writes its constant
- * to `packages/contracts/fixtures/daemon-api/run-superseded.json`, and `legion-phase-ops.test.ts`
- * holds the description below to that file.
+ * `packages/daemon/internal/core/workflow/words.go`); a change on either side changes the other.
  */
 export const RUN_SUPERSEDED_INSTRUCTION = "end this turn without completing and tell the architect";
 
 /**
  * What a worker whose completion is refused PLAN_SINKS_HELD does, word for word the text the
  * daemon ends that refusal with (`PlanSinksHeldInstruction` in
- * `packages/daemon/internal/record/record_holds.go`). The daemon's golden test writes its constant
- * to `packages/contracts/fixtures/daemon-api/plan-sinks-held.json`, and `legion-phase-ops.test.ts`
- * holds the description below to that file.
+ * `packages/daemon/internal/record/record_holds.go`); a change on either side changes the other.
  */
 export const PLAN_SINKS_HELD_INSTRUCTION =
   "do not give up and keep your work: end this turn without completing, and send this same completion again once the " +
@@ -595,9 +589,7 @@ export const PLAN_SINKS_HELD_INSTRUCTION =
 /**
  * What a worker whose completion is refused HANDOFF_NOT_CURRENT_STEP does, word for word the text
  * the daemon ends that refusal with (`NotCurrentStepInstruction` in
- * `packages/daemon/internal/core/workflow/words.go`). The daemon's golden test writes its constant
- * to `packages/contracts/fixtures/daemon-api/not-current-step.json`, and `legion-phase-ops.test.ts`
- * holds the description below to that file.
+ * `packages/daemon/internal/core/workflow/words.go`); a change on either side changes the other.
  */
 export const NOT_CURRENT_STEP_INSTRUCTION =
   "end this turn without completing; the daemon sends you any next task itself";
@@ -622,10 +614,10 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the role working the current step of its task, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester, a role of the deployment or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
-    "any other role there: only a tester, a role of the deployment or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
+    "architect), `verdict` pass|fail from the tester or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
+    "any other role there: only a tester or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
-    "A fail, the tester's, a role of the deployment's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
+    "A fail, the tester's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
     "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
@@ -639,7 +631,7 @@ export function legionToolDescription(host: {
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
-    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. A step of a role of the deployment or of the issue's plan, and a phase retro before the merge, send the commit the working copy stands on. They carry no `report` (HANDOFF_REPORT_UNEXPECTED). A phase you left, completed with no report, sends its working copy commit too. The tool " +
+    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. A step of a role of the issue's plan, and a phase retro before the merge, send the commit the working copy stands on. They carry no `report` (HANDOFF_REPORT_UNEXPECTED). A phase you left, completed with no report, sends its working copy commit too. The tool " +
     `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
     "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
@@ -678,7 +670,7 @@ export function legionToolDescription(host: {
     "completing), " +
     "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), ` +
-    "HANDOFF_RUN_SUPERSEDED (a later start of your step, whose role or model the deployment no longer defines, supersedes the run this " +
+    "HANDOFF_RUN_SUPERSEDED (a later refused start of your step supersedes the run this " +
     `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
     "PLAN_SINKS_HELD (the issue's plan has two or more tasks and records no needs among them, and not one of them stands at its " +
     "merge with every other done, so Legion holds the issue and steps none of " +
@@ -761,15 +753,15 @@ export interface PhaseOpRuntime {
    * the issue and the report the call gave (`findHandoffReport` with the pane's environment): the
    * report with the head it names as the commit, for the phase the daemon names for the claim's
    * completion (`completionPhase`), or `@-` and any report given where that phase writes none (a
-   * role of the deployment or the issue's plan included), and `@-` alone where the claim's run has
-   * left it and the call gave no report. A record that names the plan's tasks hands it the
-   * claim's step (`claimStep`), whose working copy and branch it reads. Throws naming the remedy
-   * when the record names no `completionPhase` (a daemon before that key, a claim other than an
-   * architect's that runs no run, or a claim of no task of the plan), when the issue still stands
-   * in the completion's phase and the call gave no report, and when the implementer's report names
-   * no head. While the issue stands in implementing, it also throws when the commit the
-   * implementer's working copy stands on is not pushed to its task's branch (save at the merged
-   * head of a branch GitHub deleted, `HandoffReporter`), or its report's head is not that commit. */
+   * role of the issue's plan included), and `@-` alone where the claim's run has left it and the
+   * call gave no report. A record that names the plan's tasks hands it the claim's step
+   * (`claimStep`), whose working copy and branch it reads. Throws naming the remedy when the
+   * record names no `completionPhase` (a daemon before that key, a claim other than an architect's
+   * that runs no run, or a claim of no task of the plan), when the issue still stands in the
+   * completion's phase and the call gave no report, and when the implementer's report names no
+   * head. While the issue stands in implementing, it also throws when the commit the implementer's
+   * working copy stands on is not pushed to its task's branch (save at the merged head of a branch
+   * GitHub deleted, `HandoffReporter`), or its report's head is not that commit. */
   readonly handoffReport: HandoffReporter;
   /** The head of the step's branch at origin the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A

@@ -21,14 +21,9 @@ import (
 //go:embed testdata/split.go
 var Splitter string
 
-// programs holds the tests' splitters and joiner by file name: split.go (Map's splitter),
-// pysplit.go (PythonMap's), gosplit.go (GoMap's) and join.go (the joiner of each).
-//
 //go:embed testdata/*.go
 var programs embed.FS
 
-// fileSplit is a file_split map of the shared file to per-entry files under dir, split by
-// splitter. It reads the shared file and writes the shared file and dir.
 func fileSplit(id, shared, dir string, splitter []string) manifest.Manifest {
 	return manifest.Manifest{
 		ID: id, Kind: manifest.FileSplit,
@@ -119,7 +114,6 @@ func WithRegistry(t testing.TB, r *gitx.Repo, tree string, m manifest.Manifest) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// <tree>:<dir> names the directory's tree; Repo.Tree would add ^{tree} to the path itself.
 	if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", "--end-of-options", out+":"+dir); err != nil {
 		t.Fatal(err)
 	}

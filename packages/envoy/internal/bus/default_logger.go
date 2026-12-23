@@ -6,15 +6,8 @@ import (
 	"slices"
 )
 
-// followsDefault is the logger of a client built without WithLogger, and of a bucket call made on
-// a connection no client owns (loggerOwning). It writes each record to the handler slog.Default()
-// has at the moment the record is written, as every line of the package went before a client took
-// a logger: a program that sets the default after it built a client still finds that client's
-// lines where it set them, in the same form.
 var followsDefault = slog.New(defaultHandler{})
 
-// defaultHandler sends each record to slog.Default()'s handler as it is when the record is
-// written, with the attributes and groups a With or WithGroup on the logger added, in their order.
 type defaultHandler struct {
 	steps []func(slog.Handler) slog.Handler
 }

@@ -1,0 +1,760 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# This rig's NATS is a throwaway server with no users. nats.go refuses an nkey when the server sends
+# no nonce ("nats: nkeys not supported by the server"), so no process here inherits an operator's
+# NATS_NKEY_SEED or NATS_NKEY_SEED_FILE.
+unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
+
+# The server is a test fixture. It must not inherit a service endpoint,
+# credential, data file or configuration from the shell that starts Playwright:
+# a Legion pane exports ENVOY_URL (the real listener), DISPATCH_URL and
+# DISPATCH_TOKEN_FILE, and a developer's shell can retain a GitHub App, a
+# cookie signing key, an Envoy token or a dashboard origin from other work.
+# Dispatch presents e2e/fake-listener-account-token as its identity at the fake
+# listener, which checks no bearer: a Dispatch with no identity refuses every
+# send before it calls the listener.
+#
+# DATABASE_URL is the one required caller input. The harness has no fake
+# Postgres and e2e/reset.ts truncates the named database before every scenario,
+# so silently selecting a shared default would make the destructive write
+# target ambiguous. FAKE_ENVOY_PORT and FAKE_GITHUB_PORT (and FAKE_BROKER_PORT
+# for the default broker switch below) name the fakes the caller started, whose
+# ports e2e/harness-start.ts reads from their reports.
+#
+# One server (DISPATCH_E2E_PROCESSES unset or 1): DISPATCH_E2E_PORT unset (or
+# empty), the server serves on a port the kernel chooses, held from that moment
+# until the server serves on it: scripts/e2e/lib/held-port.py opens a listening
+# socket on 127.0.0.1:0 and the server inherits it (DISPATCH_LISTEN_FD). The
+# server's own line reports it,
+#   ... msg="dispatch: listening" addr=127.0.0.1:<port>
+# on stderr, the line a caller waits for and reads the port from. Set, the
+# server binds exactly that port, and an occupied one fails with "address
+# already in use". DISPATCH_E2E_LISTEN_FROM instead names the unix socket of a
+# `held-port.py keep` process, for a caller that needs the port before the
+# server starts: the server serves on that keeper's port. The server's dashboard origin is its own,
+# http://127.0.0.1:<port>, unless DISPATCH_E2E_SERVER_URL names another: a caller that stands a
+# front door of its own before the server (e2e/served-addresses.e2e.ts, whose TLS proxy answers
+# https://a.example.test) hands the server that origin as its DISPATCH_SERVER_URL, and reaches the
+# server through that front door.
+#
+# Two processes (DISPATCH_E2E_PROCESSES=2, e2e/harness-processes.ts): the
+# harness runs this script twice, Dispatch A and B, behind the round-robin proxy
+# (e2e/round-robin-proxy.ts) on DISPATCH_E2E_PORT, whose origin both serve as
+# their dashboard origin. Each run's own port is DISPATCH_E2E_SERVER_PORT when
+# its DISPATCH_E2E_PORT_A or _B is set, and otherwise the port of the keeper
+# DISPATCH_E2E_LISTEN_FROM names, which e2e/harness-start.ts holds before it
+# starts the proxy, so the proxy can name it. B gets a web dist of its own in
+# DISPATCH_E2E_SERVER_WEB_DIST (a path from packages/envoy, where the server
+# runs), and both one DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY, required here under dev
+# sign-in: with a key apiece, a person signed in on one process is signed out by
+# the first request the other answers.
+#
+# Sign-in (DISPATCH_E2E_SIGNIN, e2e/harness-signin.ts): unset (or empty), the
+# server mounts its dev sign-in route (DISPATCH_DEV_SIGNIN=1, below). `oidc` is
+# the production sign-in instead, at the dev OIDC issuer the harness started
+# (e2e/run-signin-issuer.sh) on DISPATCH_E2E_SIGNIN_ISSUER_PORT: the server takes
+# it as DISPATCH_SIGNIN_ISSUER, with DISPATCH_E2E_SIGNIN_CLIENT_ID,
+# DISPATCH_E2E_SIGNIN_CLIENT_SECRET and DISPATCH_E2E_SIGNIN_GROUP as its client
+# and the group it admits, and DISPATCH_E2E_SIGNING_KEY as DISPATCH_SIGNING_KEY,
+# one key for every process of the run, all required, and no dev sign-in.
+#
+# Identity (DISPATCH_E2E_IDENTITY): unset or `cookie` is the cookie identity above. `iap` is the
+# signed Identity-Aware Proxy identity of the isolated pair e2e/iap-pair.ts starts for the account
+# rows: two processes (DISPATCH_E2E_PROCESSES=2) behind e2e/iap-fixture-proxy.ts on
+# DISPATCH_E2E_PORT, which signs each request's assertion with a throwaway ES256 key and serves its
+# key set at /_iap/keys. The server is the test-only process entry DISPATCH_E2E_IAP_SERVER_BIN
+# names, the cmd/dispatch test binary run in its IAP fixture role
+# (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go), which starts the real application with
+# that key set as bootConfig.IAPKeySetURL and changes no other check: IAP's issuer, the
+# DISPATCH_E2E_IAP_AUDIENCE audience, ES256 and the expiry stay production's. It takes
+# DISPATCH_SIGNIN_DOMAIN=example.com, one DISPATCH_E2E_SIGNING_KEY for both processes, and no
+# DISPATCH_E2E_SIGNIN, which is the cookie identity's.
+#
+# GitHub linking: the server takes the fake GitHub's web flow at DISPATCH_GITHUB_WEB_ORIGIN, which
+# is http://localhost:<FAKE_GITHUB_PORT> so it is another site than the dashboard origin, the App's
+# existing client id (DISPATCH_APP_CLIENT_ID, below), the run's throwaway client secret from
+# DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET as DISPATCH_GITHUB_LINK_CLIENT_SECRET, and ONE callback,
+# DISPATCH_GITHUB_LINK_CALLBACK_URL, the dashboard origin's /auth/github/callback, whichever origin
+# a browser starts from. Two processes under DISPATCH_E2E_SIGNIN=oidc or DISPATCH_E2E_IDENTITY=iap
+# also serve their origin under a second host name, http://localhost:<DISPATCH_E2E_PORT>
+# (DISPATCH_SERVED_ORIGINS), as a deployment serves its second hostname through that one callback.
+# DISPATCH_E2E_SERVER_LOG_DIR, when set, gets a copy of the server's log as
+# dispatch-<DISPATCH_E2E_PROCESS_NAME>.log, which the account rows read for token values.
+#
+# The CI reconcile: DISPATCH_TEST_CI_RECONCILE_INTERVAL and DISPATCH_TEST_CI_RECONCILE_AT_START pass
+# through, under DISPATCH_TEST_HOOKS=1, to a server whose caller sets them. Unset is the server's
+# own five minutes and a first pass five minutes after startup; a driver of the CI reconcile
+# (acceptance/ci-reconcile-reads.sh) sets both.
+case "${DISPATCH_E2E_PROCESSES:-1}" in
+  1)
+    own_port_variable=DISPATCH_E2E_PORT
+    own_port="${DISPATCH_E2E_PORT:-}"
+    dashboard_origin="${DISPATCH_E2E_SERVER_URL:-}"
+    ;;
+  2)
+    if [ -z "${DISPATCH_E2E_SIGNIN:-}" ] && [ "${DISPATCH_E2E_IDENTITY:-cookie}" != iap ]; then
+      : "${DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY:?DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY must give both processes of DISPATCH_E2E_PROCESSES=2 one cookie key}"
+    fi
+    : "${DISPATCH_E2E_PORT:?DISPATCH_E2E_PORT must name the round-robin proxy (e2e/round-robin-proxy.ts) both processes of DISPATCH_E2E_PROCESSES=2 serve behind}"
+    if [ -n "${DISPATCH_E2E_SERVER_URL:-}" ]; then
+      echo "run-server.sh: DISPATCH_E2E_SERVER_URL names one server's front door; both processes of DISPATCH_E2E_PROCESSES=2 serve the round-robin proxy's origin" >&2
+      exit 2
+    fi
+    own_port_variable=DISPATCH_E2E_SERVER_PORT
+    own_port="${DISPATCH_E2E_SERVER_PORT:-}"
+    dashboard_origin="http://127.0.0.1:$DISPATCH_E2E_PORT"
+    ;;
+  *)
+    echo "DISPATCH_E2E_PROCESSES must be 1, 2 or unset, not '$DISPATCH_E2E_PROCESSES'" >&2
+    exit 1
+    ;;
+esac
+: "${DATABASE_URL:?DATABASE_URL must name an isolated Dispatch e2e database}"
+: "${FAKE_ENVOY_PORT:?FAKE_ENVOY_PORT must name the fake Envoy (e2e/fake-envoy.ts) this server reads}"
+: "${FAKE_GITHUB_PORT:?FAKE_GITHUB_PORT must name the fake GitHub (e2e/fake-github.ts) this server reads}"
+database_url="$DATABASE_URL"
+# A DISPATCH_E2E_GITHUB_EVENTS=1 run starts the Postgres notification relay before this server
+# (e2e/pg-notify-relay.ts) and exports its port: the server reaches Postgres through it, the same
+# database by the same credentials, so a row can withhold notifications from it while it serves.
+if [ -n "${DISPATCH_E2E_PG_RELAY_PORT:-}" ]; then
+  case "$DISPATCH_E2E_PG_RELAY_PORT" in
+    *[!0-9]*)
+      echo "run-server.sh: DISPATCH_E2E_PG_RELAY_PORT must be a port number, not '$DISPATCH_E2E_PG_RELAY_PORT'" >&2
+      exit 2
+      ;;
+  esac
+  # libpq and pgx read query host/port in place of the authority; libpq also reads hostaddr.
+  # Remove each (escaped names and duplicates too), without normalizing credentials or options.
+  # The URL stays in the environment, never an argument, as it does at the exec below.
+  database_url="$(RELAY_PORT="$DISPATCH_E2E_PG_RELAY_PORT" bun -e '
+try {
+  const { withTcpAddress } = await import(process.argv.at(-1));
+  console.log(withTcpAddress(process.env.DATABASE_URL, "127.0.0.1", Number(process.env.RELAY_PORT)));
+} catch (error) {
+  console.error("run-server.sh: " + error.message);
+  process.exit(2);
+}
+' "$(cd "$(dirname "$0")" && pwd)/pg-url.ts")"
+fi
+fake_envoy_port="$FAKE_ENVOY_PORT"
+fake_github_port="$FAKE_GITHUB_PORT"
+held_port="$(cd "$(dirname "$0")/../../.." && pwd)/scripts/e2e/lib/held-port.py"
+if [ -n "$own_port" ] && [ -n "${DISPATCH_E2E_LISTEN_FROM:-}" ]; then
+  echo "run-server.sh: set $own_port_variable or DISPATCH_E2E_LISTEN_FROM, not both" >&2
+  exit 2
+fi
+if [ -n "$own_port" ]; then
+  listen=()
+  port_env=(DISPATCH_PORT="$own_port" DISPATCH_SERVER_URL="${dashboard_origin:-http://127.0.0.1:$own_port}"
+    DISPATCH_GITHUB_LINK_CALLBACK_URL="${dashboard_origin:-http://127.0.0.1:$own_port}/auth/github/callback")
+else
+  listen=(python3 -S "$held_port" exec)
+  if [ -n "${DISPATCH_E2E_LISTEN_FROM:-}" ]; then
+    listen+=(--from "$DISPATCH_E2E_LISTEN_FROM")
+  fi
+  # held-port.py writes the port it holds in for {port}.
+  own_origin='http://127.0.0.1:{port}'
+  listen+=(--fd-env DISPATCH_LISTEN_FD
+    --env 'DISPATCH_PORT={port}' --env "DISPATCH_SERVER_URL=${dashboard_origin:-$own_origin}"
+    --env "DISPATCH_GITHUB_LINK_CALLBACK_URL=${dashboard_origin:-$own_origin}/auth/github/callback" --)
+  port_env=()
+fi
+
+# This process's own web dist, sign-in and embedder, read before the sweep below: this tree's dist
+# and dev sign-in with a cookie key of its own unless two-process mode or DISPATCH_E2E_SIGNIN gave
+# it others (above). The dev embedder is the development embedder of the server, which hashes a
+# text's words into a vector in the process, so meaning search answers with no AWS or Azure
+# account. It is off unless DISPATCH_E2E_EMBEDDER=1 asks for it, and it goes only with dev
+# sign-in, the one shape the server reads it in: a suite whose assertions count search hits
+# counts the keyword answers Dispatch gives a deployment with no embedder, which is what every
+# spec but the ones that drive meaning search is written against. The acceptance driver and the
+# two-process run ask for it (packages/dispatch/e2e/acceptance/README.md, "Acceptance drivers", and
+# the package script e2e:multiprocess:run). No row of the two-process run reads a vector, so that
+# run asks for it for the work ahead of it rather than for a row it has, and the dev embedder
+# calls no model service, so leaving it on costs that run nothing.
+# DISPATCH_E2E_EMBEDDER=fake is the other embedder a harness can have, the fake below, which this
+# block leaves alone: the server reads it as Bedrock, not as a dev-only setting, so it goes with
+# either sign-in.
+# This tree's web dist is DISPATCH_E2E_WEB_DIST where a Bazel browser target names the dist it
+# built, and the web/dist a local run builds otherwise.
+web_dist="${DISPATCH_E2E_SERVER_WEB_DIST:-${DISPATCH_E2E_WEB_DIST:-../dispatch/web/dist}}"
+dev_embedder=0
+# signin_secret_env holds the sign-in settings that are secrets (the shared cookie key, the
+# client's secret, the signing key); the exec below exports them rather than naming them to env.
+signin_secret_env=()
+identity="${DISPATCH_E2E_IDENTITY:-cookie}"
+iap_env=()
+case "$identity" in
+  cookie) ;;
+  iap)
+    if [ "${DISPATCH_E2E_PROCESSES:-1}" != 2 ] || [ -n "${DISPATCH_E2E_SIGNIN:-}" ]; then
+      echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
+      exit 2
+    fi
+    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c -tags testhooks ./cmd/dispatch)}"
+    : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
+    : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
+    # GO_TEST_WRAP=0: a test binary rules_go built (the Bazel-built dispatch-iap-e2e) that finds
+    # XML_OUTPUT_FILE, which `bazel test` gives the browser target and every process it starts,
+    # runs itself again as a child under a reporting wrapper that writes its own report over the
+    # target's, and under CI's GO_TEST_WRAP_TESTV=1 hands that child -test.v=test2json, which the
+    # server refuses as an unknown subcommand. Unwrapped, the server is the process the exec below
+    # starts, as with `go test -c`'s binary.
+    iap_env=(
+      DISPATCH_E2E_IAP_FIXTURE_SERVE=1
+      DISPATCH_E2E_IAP_KEY_SET_URL="http://127.0.0.1:$DISPATCH_E2E_PORT/_iap/keys"
+      GO_TEST_WRAP=0
+    )
+    ;;
+  *)
+    echo "DISPATCH_E2E_IDENTITY must be cookie, iap or unset, not '$identity'" >&2
+    exit 1
+    ;;
+esac
+case "$identity:${DISPATCH_E2E_SIGNIN:-}" in
+  iap:)
+    signin_env=(DISPATCH_IAP_AUDIENCE="$DISPATCH_E2E_IAP_AUDIENCE" DISPATCH_SIGNIN_DOMAIN=example.com)
+    signin_secret_env=(DISPATCH_SIGNING_KEY="$DISPATCH_E2E_SIGNING_KEY")
+    ;;
+  cookie:)
+    signin_env=(DISPATCH_DEV_SIGNIN=1)
+    if [ "${DISPATCH_E2E_EMBEDDER:-}" = "1" ]; then
+      signin_env+=(DISPATCH_DEV_EMBEDDER=1)
+      dev_embedder=1
+    fi
+    if [ -n "${DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY:-}" ]; then
+      signin_secret_env+=(DISPATCH_DEV_SIGNIN_SHARED_KEY="$DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY")
+    fi
+    ;;
+  cookie:oidc)
+    : "${DISPATCH_E2E_SIGNIN_ISSUER_PORT:?DISPATCH_E2E_SIGNIN_ISSUER_PORT must name the dev OIDC issuer (e2e/run-signin-issuer.sh) DISPATCH_E2E_SIGNIN=oidc signs in at}"
+    : "${DISPATCH_E2E_SIGNIN_CLIENT_ID:?DISPATCH_E2E_SIGNIN_CLIENT_ID must name the Dispatch client at the dev OIDC issuer}"
+    : "${DISPATCH_E2E_SIGNIN_CLIENT_SECRET:?DISPATCH_E2E_SIGNIN_CLIENT_SECRET must give the secret of that client}"
+    : "${DISPATCH_E2E_SIGNIN_GROUP:?DISPATCH_E2E_SIGNIN_GROUP must name the sign-in pool group the server admits}"
+    : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give every process of DISPATCH_E2E_SIGNIN=oidc one cookie key}"
+    signin_env=(
+      DISPATCH_SIGNIN_ISSUER="http://127.0.0.1:$DISPATCH_E2E_SIGNIN_ISSUER_PORT"
+      DISPATCH_SIGNIN_CLIENT_ID="$DISPATCH_E2E_SIGNIN_CLIENT_ID"
+      DISPATCH_SIGNIN_GROUP="$DISPATCH_E2E_SIGNIN_GROUP"
+    )
+    signin_secret_env=(
+      DISPATCH_SIGNIN_CLIENT_SECRET="$DISPATCH_E2E_SIGNIN_CLIENT_SECRET"
+      DISPATCH_SIGNING_KEY="$DISPATCH_E2E_SIGNING_KEY"
+    )
+    ;;
+  *)
+    echo "DISPATCH_E2E_SIGNIN must be oidc or unset, not '$DISPATCH_E2E_SIGNIN'" >&2
+    exit 1
+    ;;
+esac
+
+# Only the two-build dev-sign-in fixture sets these values. Use its existing loopback proxy
+# as the intake; do not read any caller-supplied DISPATCH_RUM_* settings.
+rum_env=()
+rum_application_id=''
+rum_client_token=''
+if [ "${DISPATCH_E2E_RUM_FIXTURE:-}" = "1" ] && [ "${DISPATCH_E2E_PROCESSES:-1}" = "2" ] && [ -z "${DISPATCH_E2E_SIGNIN:-}" ]; then
+  rum_application_id=$(bun -e 'process.stdout.write(crypto.randomUUID())')
+  rum_client_token="pub$(openssl rand -hex 16)"
+  rum_env=(
+    DISPATCH_RUM_SITE=us3.datadoghq.com
+    DISPATCH_RUM_ENV=rolling-release-e2e
+    DISPATCH_TEST_RUM_INTAKE_ORIGIN="$dashboard_origin"
+  )
+fi
+
+# The secrets broker the server relays credential requests to, read before
+# the sweep below drops every DISPATCH_* variable. DISPATCH_E2E_AGENT_SECRETS_URL
+# is the harness's one switch, which e2e/harness-broker.ts reads the same way
+# (no colon, so empty and unset differ): unset is e2e/fake-broker.ts, which
+# verifies no caller, so the server presents the throwaway token in
+# e2e/fake-broker-account-token; empty is no broker, the credential feature
+# off, as in a deployment that configures none; a URL is a broker the caller
+# runs, which verifies the ServiceAccount token in
+# DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE against its issuer and lists
+# that account in its BROKER_API_ACCOUNTS. The server reads the file itself, on
+# each call, so no argv carries the token and a rewrite reaches it.
+broker_env=()
+if [ -z "${DISPATCH_E2E_AGENT_SECRETS_URL+set}" ]; then
+  : "${FAKE_BROKER_PORT:?FAKE_BROKER_PORT must name the fake secrets broker (e2e/fake-broker.ts) this server reads}"
+  broker_env=(
+    DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$(cd "$(dirname "$0")" && pwd)/fake-broker-account-token"
+    DISPATCH_AGENT_SECRETS_URL="http://127.0.0.1:$FAKE_BROKER_PORT"
+  )
+elif [ -n "$DISPATCH_E2E_AGENT_SECRETS_URL" ]; then
+  : "${DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE:?DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE must accompany DISPATCH_E2E_AGENT_SECRETS_URL}"
+  # The server reads the file from packages/envoy, where this script changes directory below, so a
+  # path relative to the caller's directory is made absolute first.
+  token_file="$DISPATCH_E2E_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
+  [[ "$token_file" == /* ]] || token_file="$PWD/$token_file"
+  broker_env=(
+    DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$token_file"
+    DISPATCH_AGENT_SECRETS_URL="$DISPATCH_E2E_AGENT_SECRETS_URL"
+  )
+fi
+
+# The file store, read before the sweep below: DISPATCH_E2E_FILE_STORE_ENDPOINT names an
+# S3-compatible server the caller started (CI starts one; a developer may), and
+# DISPATCH_E2E_FILE_STORE_BUCKET the bucket it holds, so every upload and download the dashboard
+# makes goes through the store as production's does. Unset, uploads stay in Postgres. The SDK's
+# own variables point it at the server: an IP-literal endpoint (with `localhost` the SDK addresses
+# the bucket as a subdomain), a region, static keys the server ignores, and no metadata service.
+file_store_env=()
+if [ -n "${DISPATCH_E2E_FILE_STORE_ENDPOINT:-}" ]; then
+  : "${DISPATCH_E2E_FILE_STORE_BUCKET:?DISPATCH_E2E_FILE_STORE_BUCKET must accompany DISPATCH_E2E_FILE_STORE_ENDPOINT}"
+  file_store_env=(
+    DISPATCH_FILE_STORE_BUCKET="$DISPATCH_E2E_FILE_STORE_BUCKET"
+    AWS_ENDPOINT_URL_S3="$DISPATCH_E2E_FILE_STORE_ENDPOINT"
+    AWS_REGION=us-east-1
+    AWS_ACCESS_KEY_ID=e2e
+    AWS_SECRET_ACCESS_KEY=e2e
+    AWS_EC2_METADATA_DISABLED=true
+  )
+fi
+
+# The fake embedder, read before the sweep below: DISPATCH_E2E_EMBEDDER=fake points this server
+# at e2e/fake-embedder.ts on FAKE_EMBEDDER_PORT, which the harness started
+# (e2e/harness-embedder.ts, e2e/harness-listeners.ts). The server reads it as Bedrock - the
+# default place, which the SDK addresses wherever AWS_ENDPOINT_URL_BEDROCK_RUNTIME names - so
+# nothing in the server knows it is a fake, and the calls it makes are the calls a deployment
+# makes. The fake verifies no signature, and the static keys below are what the SDK signs with;
+# the region is the one it builds the (unused) regional endpoint from, and no metadata service
+# is asked for a role. They repeat the file store's four above, which are the same values, so
+# each block reads on its own and a server with both gets one set of them.
+fake_embedder=0
+fake_embedder_env=()
+if [ "${DISPATCH_E2E_EMBEDDER:-}" = "fake" ]; then
+  : "${FAKE_EMBEDDER_PORT:?FAKE_EMBEDDER_PORT must name the fake embedder (e2e/fake-embedder.ts) that DISPATCH_E2E_EMBEDDER=fake embeds at}"
+  fake_embedder=1
+  fake_embedder_env=(
+    AWS_ENDPOINT_URL_BEDROCK_RUNTIME="http://127.0.0.1:$FAKE_EMBEDDER_PORT"
+    AWS_REGION=us-east-1
+    AWS_ACCESS_KEY_ID=e2e
+    AWS_SECRET_ACCESS_KEY=e2e
+    AWS_EC2_METADATA_DISABLED=true
+  )
+fi
+
+# Rewrite and Define's model group, read before the sweep below. A caller that sets
+# DISPATCH_REWRITE_DEFINE_MODEL_KIND gives the server its own group: every
+# DISPATCH_REWRITE_DEFINE_MODEL_* variable it set reaches the server as it set it (a relative
+# DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE made absolute against the caller's directory, since this
+# script changes directory below), and the server gets no stand-in, so Rewrite and Define call the
+# caller's model. That holds for an anthropic group, whose key file is its credential; an azure
+# group also needs the keyless Azure sign-in (DISPATCH_AZURE_*), which the sweep removes, so the
+# server refuses it at boot. Otherwise the group is the stand-in's: FAKE_MODEL_PORT names
+# e2e/fake-model.ts, which the harness starts beside the fake Envoy (e2e/harness-listeners.ts),
+# and the server takes it as DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so
+# every model group a run sets calls it, over plain HTTP and with no credential. The one group set
+# then is Rewrite and Define's, which a person chooses to use and which answers 503 with no group:
+# its calls name the deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts
+# script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
+# Define. A caller that sets neither (an acceptance script, the skill-scenarios rig) gives its
+# server no group, so it calls no model.
+#
+# With the stand-in, the server also ends a Define at 10s (DISPATCH_TEST_DEFINE_BOUND, under the
+# same DISPATCH_TEST_HOOKS=1) in place of its own 150 s (api.DefineBound,
+# internal/dispatch/api/definitions.go), and with a model of the caller's it keeps its own, since a
+# real model can take longer. The rows of e2e/ask-card-define-ends.e2e.ts hold a Define in the
+# database until Dispatch ends it, and move the page's clock (page.clock) through the page's own
+# 145-second bound, which a deployment sets 5 s under the server's so the page's reason comes
+# first; the server's bound is the one wait of theirs no page clock moves, so they wait it out.
+# Their page must answer before that bound ends the Define, two real-time events no order of
+# events can fix: Postgres arms the bound as the Define's transaction begins
+# (boundDefineStatements), and the insert must already be held when the page answers. Rows (a), (d)
+# and (i) hold their Define until the row lets it go, which must come before the bound too. So the
+# bound is the least whole second five times the slowest real time from the first press to the
+# answer of any of these rows, which each reports as the annotation define-answer-after-real-ms:
+# the slowest of 470 recorded in CI's browser lane and on four workers was 1,817 ms, so 10 s. A CI
+# run whose slowest such time passes a fifth of the bound sets it anew.
+# No other row's Define comes near the bound: the stand-in answers every Define at once unless a
+# row holds it. A caller that set the variable itself keeps its own value, as it does for the
+# settle delay below.
+model_env=()
+if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
+  mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
+  for name in "${model_names[@]}"; do
+    value="${!name}"
+    if [ "$name" = DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE ] && [ -n "$value" ] && [[ "$value" != /* ]]; then
+      value="$PWD/$value"
+    fi
+    model_env+=("$name=$value")
+  done
+elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
+  model_env=(
+    DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
+    DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
+    DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT=stand-in-rewrite-define
+    DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE=1000000
+    DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-10s}"
+  )
+fi
+
+# The server binary, read before the sweep below: DISPATCH_E2E_SERVER_BIN names a prebuilt
+# envoy-dispatch this run executes instead of building one from this checkout
+# (scripts/e2e/dispatch-claimant-delivery.sh's DISPATCH_BIN is the precedent), which
+# scripts/e2e/dispatch-two-builds.sh gives the build of an older commit so a base build and this
+# one run against one database, and which the browser harness gives B from DISPATCH_E2E_BINARY_B,
+# a previous release's build (packages/envoy/scripts/build-dispatch-build.sh), so a browser drives
+# two builds at once. That build gets the same environment: a release ignores a setting it does
+# not know and refuses only the ones it removed, none of which is set here. A build the harness
+# gives must be legion-envoy-v30.11.0 or later (build-dispatch-build.sh refuses an older one):
+# that release adopts the held socket (DISPATCH_LISTEN_FD) and knows
+# DISPATCH_DEV_SIGNIN_SHARED_KEY, so it starts on the port the caller holds for it and signs
+# cookies with the run's shared key, exactly as a build from this tree does. Unset, the build
+# below is this checkout's, as it always was. The path is made absolute here, against the
+# caller's directory, since this script changes to packages/envoy before it runs it.
+server_variable=DISPATCH_E2E_SERVER_BIN
+server_bin="${DISPATCH_E2E_SERVER_BIN:-}"
+if [ "$identity" = iap ]; then
+  server_variable=DISPATCH_E2E_IAP_SERVER_BIN
+  server_bin="$DISPATCH_E2E_IAP_SERVER_BIN"
+fi
+if [ -n "$server_bin" ]; then
+  [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
+  if [ ! -x "$server_bin" ]; then
+    echo "run-server.sh: $server_variable=$server_bin is not an executable file" >&2
+    exit 2
+  fi
+fi
+
+# The harness sets this for each server in a two-process run. Only the candidate in a mixed-build
+# run gets 1, after the earlier server is healthy.
+migrate_step="${DISPATCH_E2E_MIGRATE_STEP:-}"
+
+# The roots of The Spec, read before the sweep below: DISPATCH_E2E_SPEC_ROOTS names the issue
+# keys, separated by commas, that the server takes as DISPATCH_SPEC_ROOTS, so Dispatch refuses an
+# approval request of a document under one of them that breaks the form of The Spec
+# (internal/dispatch/api/spec_form.go). Unset, the root is STE-1, the root e2e/spec-form.e2e.ts
+# seeds; no other spec makes the project STE, so the documents of every other row are outside it.
+# Empty names no root, the server's own default. `bun run dispatch:local` hands it on, so a person
+# names a root of the instance with it. No colon, so empty and unset differ, as for
+# DISPATCH_E2E_AGENT_SECRETS_URL above.
+spec_roots="${DISPATCH_E2E_SPEC_ROOTS-STE-1}"
+
+# How long a document room waits after its last live update before it settles, read before the
+# sweep below: a settlement is when an `:::ask` block becomes an ask row and when live typing is
+# written as a version, so it is what every row that waits for one waits for. 250ms in place of
+# the document service's own 2 s default (internal/dispatch/docs/service.go), passed as
+# DISPATCH_TEST_SETTLE_DELAY under the DISPATCH_TEST_HOOKS=1 below, which the server requires with
+# it. The one class of row it changes is a row that proves a settlement did NOT happen inside a
+# window: that window must now be shorter than this delay, which the slow-row work owns. A caller
+# that set the variable itself keeps its own value, as it does for DISPATCH_E2E_SERVER_WEB_DIST.
+settle_delay="${DISPATCH_TEST_SETTLE_DELAY:-250ms}"
+
+# The two waits a provisional comment, ask or suggestion mark lives by, read before the sweep
+# below and passed under the same DISPATCH_TEST_HOOKS=1. A mark no row records is swept one
+# unrecorded-mark TTL after the settlement that first saw it: 4s in place of the document
+# service's own minute (internal/dispatch/docs/service.go), which is the shortest value that
+# still lets a row tell that sweep from a socket reconnect - a reconnect takes about two seconds
+# here, and the mark has to outlive it, since a mark its author's browser is back on is kept.
+# A mark the browser says it wrote is waited for before the server answers that the document does
+# not hold it: 250ms in place of its own 1 s, which is the whole cost of every Send whose mark is
+# already gone, and ample for one document update to arrive over the loopback. A caller that set
+# either variable itself keeps its own value, as it does for the settle delay above.
+mark_wait="${DISPATCH_TEST_MARK_WAIT:-250ms}"
+unrecorded_mark_ttl="${DISPATCH_TEST_UNRECORDED_MARK_TTL:-4s}"
+
+# How long a sender keeps trying a listener that is being replaced before a send settles failed,
+# read before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1. 500ms in place of
+# the server's own 12 s (listenerTakeoverWindow, internal/dispatch/api/envoy_resolve.go), which a
+# production sender spends so a send made as a listener hands over still reaches the session. No
+# row here proves that hand-off - the Go tests of internal/dispatch/api do - while a row whose
+# session is really gone waits the whole window out before the failure it reads appears, twice
+# over where it also retries. 500ms leaves such a sender its first try and one backed-off retry
+# (takeoverFirstBackoff, 250ms) under one idempotency key, which is the behaviour those rows read.
+# A caller that set the variable itself keeps its own value, as it does for the settle delay
+# above.
+listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
+
+# How long an idle Postgres connection stays open in the server's pools before pgxpool closes it,
+# read before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1. 15s in place of
+# DATABASE_URL's idle time, else pgxpool's 30 minutes, retires idle backends across a long browser
+# shard while leaving active connections pooled and pool sizes unchanged. No colon, as for
+# DISPATCH_E2E_SPEC_ROOTS above, so empty and unset differ: a caller that set the variable keeps
+# its value, and an empty value keeps DATABASE_URL's idle time and health-check period, else
+# pgxpool's 30m and 1m.
+pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
+
+# How many Postgres connections the server's pools open in all, read before the sweep below and
+# passed under the same DISPATCH_TEST_HOOKS=1: each pool is scaled down toward, never below, the
+# smallest size that still serves its callers (store.ScaledPoolSizes), so at 30 the shared pool
+# holds 7 connections in place of production's 64 and the lease pool 7 in place of 36. Postgres
+# plans a statement once for each connection it runs on, and a prepared statement again on each
+# of its first five runs there, so a server that spreads a shard's statements over more
+# connections plans them more often. Medians of five runs of shard 20 (INFRA-8839): in
+# ask-body-today at production's sizes a stack kept about 19 request connections, and its server
+# planned 44k of its 150k statements in 14.6 s; at 30 it planned 36k in 12.9 s. The shard's rows
+# took 714.5 s in place of 725.5 s, and no spec of it took more than 0.3 s longer. No colon, as
+# for DISPATCH_TEST_POOL_IDLE above: a caller that set the variable
+# keeps its value, and an empty value keeps production's pool sizes.
+pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
+
+# How often the delivery reconcile pass runs, read before the sweep below and passed under the
+# same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
+# (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
+# caller that does not ask. A caller that sets it (a run proving a row survives a pass landing
+# inside its window) gets passes at that interval instead. Beside it, and the same way,
+# DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY: how long a pass leaves an open pull request of a
+# fork's parent after its last read before it reads it again, unset the server's own hour
+# (delivery.ParentPullRequestReadEvery), which e2e/acceptance/parent-pull-requests.sh shortens to
+# read such a row within its polls.
+delivery_reconcile_env=()
+if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
+  delivery_reconcile_env=(DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="$DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL")
+fi
+if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
+  delivery_reconcile_env+=(DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY="$DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY")
+fi
+
+# How often the CI reconcile pass runs, and whether its loop ticks at startup, read before the sweep
+# below and passed under the same DISPATCH_TEST_HOOKS=1.
+ci_reconcile_env=()
+for name in DISPATCH_TEST_CI_RECONCILE_INTERVAL DISPATCH_TEST_CI_RECONCILE_AT_START; do
+  if [ -n "${!name:-}" ]; then
+    ci_reconcile_env+=("$name=${!name}")
+  fi
+done
+
+# How often the server stamps its row in the registry of live processes, read before the sweep
+# below and passed under the same DISPATCH_TEST_HOOKS=1. Unset is the server's own five seconds
+# (processes.HeartbeatInterval), and the live window, which paces the schema-admission re-check
+# (docs.Service.RunSchemaAdmission), stays three beats of it (cmd/dispatch/startup_preflight.go).
+# The concurrent-edit witness's targets set it (packages/dispatch/BUILD.bazel), since each of their
+# rows waits for one re-check to run (e2e/witness/recheck.ts).
+process_heartbeat_env=()
+if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
+  process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
+fi
+
+# Read the project list before the environment sweep so the close-rule stack can pass the
+# project it created on its first boot (e2e/acceptance/writer-refusals.sh). The ordinary stack
+# passes no project because its fixtures create projects only after boot.
+parent_status_rule_env=()
+if [ -n "${DISPATCH_PARENT_STATUS_RULE_PROJECTS+set}" ]; then
+  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE_PROJECTS="$DISPATCH_PARENT_STATUS_RULE_PROJECTS")
+fi
+
+# The addresses the server answers at beside its dashboard origin (DISPATCH_SERVED_ORIGINS) and the
+# ones it answered at before (DISPATCH_FORMER_ORIGINS), read before the sweep below. Unset is the
+# server's own none, which every run keeps but e2e/served-addresses.e2e.ts's, whose servers stand
+# behind that spec's own TLS proxy with DISPATCH_E2E_SERVER_URL. A caller that sets either gets
+# it passed on as it set it, and the server refuses a list it cannot serve.
+served_origins_env=()
+for name in DISPATCH_SERVED_ORIGINS DISPATCH_FORMER_ORIGINS; do
+  if [ -n "${!name+set}" ]; then
+    served_origins_env+=("$name=${!name}")
+  fi
+done
+
+# GitHub linking's settings, read before the sweep below (the header above says what each is).
+github_link_env=(DISPATCH_GITHUB_WEB_ORIGIN="http://localhost:$fake_github_port")
+github_link_secret_env=()
+if [ -n "${DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET:-}" ]; then
+  github_link_secret_env=(DISPATCH_GITHUB_LINK_CLIENT_SECRET="$DISPATCH_E2E_GITHUB_LINK_CLIENT_SECRET")
+fi
+if [ "${#served_origins_env[@]}" -eq 0 ] && [ "${DISPATCH_E2E_PROCESSES:-1}" = 2 ] &&
+  { [ "${DISPATCH_E2E_SIGNIN:-}" = oidc ] || [ "$identity" = iap ]; }; then
+  served_origins_env=(DISPATCH_SERVED_ORIGINS="http://localhost:$DISPATCH_E2E_PORT")
+fi
+server_log=""
+if [ -n "${DISPATCH_E2E_SERVER_LOG_DIR:-}" ]; then
+  server_log="$DISPATCH_E2E_SERVER_LOG_DIR/dispatch-${DISPATCH_E2E_PROCESS_NAME:-server}.log"
+fi
+
+# Meaning search's embedder, read before the sweep below. The file-store block above gives this
+# process the AWS SDK's own variables so it can reach the stack's S3 server, and Bedrock - the
+# default place DISPATCH_EMBEDDER names - takes those same static keys as its credentials and the
+# region as a real region: every text the embedding queue picks up, and every search query, then
+# makes a real call to bedrock-runtime.<region>.amazonaws.com that AWS refuses 403, retries it,
+# and logs it (merge-base run 41085647285 did that 1,522 times with the canary alone). Almost no
+# row reads a meaning-search result - the suite has no model service, so search answers
+# keyword-only whether the call is made and refused or never made at all - so
+# DISPATCH_TEST_EMBEDDER_OFF=1, under the DISPATCH_TEST_HOOKS=1 below, builds no embedder: the
+# queue's Run returns at once and no query is embedded. A caller that set the variable itself
+# keeps its own value, as it does for the settle delay above.
+#
+# The runs that do prove the embed path are the ones this harness builds an embedder for: the
+# dev embedder (DISPATCH_DEV_EMBEDDER above, which calls no model service), which the acceptance
+# driver's meaning rows read vectors from and can pass no other way, and the fake embedder above
+# (DISPATCH_E2E_EMBEDDER=fake), whose own rows read back the calls the server made. The default
+# follows that build rather than making each of them say it twice, and for the dev embedder it
+# follows the build rather than the request for it, since the server reads that one beside dev
+# sign-in alone: a run that asks for it under DISPATCH_E2E_SIGNIN=oidc gets no embedder, and
+# defaulting on the request there would leave it building Bedrock's client on the file store's
+# static keys, which is the one thing this setting exists to stop.
+if [ "$dev_embedder" = "1" ] || [ "$fake_embedder" = "1" ]; then
+  embedder_off="${DISPATCH_TEST_EMBEDDER_OFF:-0}"
+else
+  embedder_off="${DISPATCH_TEST_EMBEDDER_OFF:-1}"
+fi
+
+# The Go runtime's view of the machine, read before the sweep below. Go sizes GOMAXPROCS, and with
+# it the scheduler's threads and the garbage collector's parallelism, from every CPU it can see,
+# and a stack's server sees all of them however many stacks share them: four servers on a four-vCPU
+# runner each run a four-way collector. One core each instead, by integer division with a floor of
+# one. The stacks are DISPATCH_E2E_STACK_COUNT, which e2e/harness-pool.ts puts in each stack's own
+# variables before it starts that stack's processes, so a stack's own server is reached by it. The
+# pool starts one stack per Playwright worker, so the count is this run's worker count; a caller
+# that starts no pool sets nothing and is one.
+#
+# One stack passes no GOMAXPROCS at all, which is not the same as passing nproc: the module is on
+# Go 1.27 (packages/envoy/go.mod), which sizes its own default from the cgroup CPU limit, any
+# explicit GOMAXPROCS turns that sizing off, and nproc reads CPU affinity rather than the limit.
+# So in a container with a CPU limit, passing nproc would give every one-stack caller - `bun run
+# dispatch:local`, the docs media harness, the broker and skill-scenario rigs, a one-stack suite -
+# a scheduler and a collector sized to the node instead of to its limit. Two-process mode runs
+# one stack, so its two servers are among them.
+stacks="${DISPATCH_E2E_STACK_COUNT:-1}"
+gomaxprocs_env=()
+if [ "$stacks" -gt 1 ]; then
+  gomaxprocs=$(( $(nproc) / stacks ))
+  [ "$gomaxprocs" -ge 1 ] || gomaxprocs=1
+  gomaxprocs_env=(GOMAXPROCS="$gomaxprocs")
+fi
+
+# The events outbox publishes through NATS, which this script starts none of, so the server runs
+# with DISPATCH_NATS_DISABLED=1 unless it is named one: a server that kept trying to reach a bus
+# would log a reconnect loop for every run. The publisher is the only writer of what a delivery
+# states in the node and tuple store - `delivered_to`, a role's `held_by`, a session's and a
+# page's `part_of`, and the role, session and page nodes themselves (outbox.recordBatch) - and
+# the only sender of what it publishes to each session's subject, so a run that proves those
+# starts a NATS and names it in DISPATCH_E2E_NATS_URLS, which this script hands the server as its
+# NATS_URLS and which turns the publisher on: the `chromium-bus` project's stacks each run a natsd
+# of their own for it (e2e/harness-bus.ts), and a driver of its own names a bus that already holds
+# ENVOY_NOTIFICATIONS, since the server exits 1 on a bus that answers without it.
+# A fixture whose private-projects writer must run also provisions the private-projects topology
+# row, as natsd's -private-projects does before it reports ENVOY_NOTIFICATIONS ready.
+# It is a variable of this rig's own rather than NATS_URLS itself because a developer's shell
+# exports NATS_URLS for the Envoy listener, and a server that took it would publish test
+# notifications to the bus that listener delivers to real sessions. Every NATS_* variable a shell
+# exported is still swept below, and a caller that names none gets exactly the server every spec
+# but the bus project's has always run against.
+nats_urls="${DISPATCH_E2E_NATS_URLS:-}"
+if [ -n "$nats_urls" ]; then
+  nats_env=(NATS_URLS="$nats_urls")
+else
+  nats_env=(DISPATCH_NATS_DISABLED=1)
+fi
+
+mapfile -t inherited < <(compgen -e)
+for name in "${inherited[@]}"; do
+  case "$name" in
+    DISPATCH_* | ENVOY_* | NATS_*) unset "$name" ;;
+  esac
+done
+
+# Architecture-source access checks run against the fake GitHub listener with
+# throwaway App credentials: a fresh RSA key per run (nothing secret to
+# commit) beside a fake client id. Identity is the production cookie: the server
+# mints it for the email a test names at its dev sign-in route
+# (DISPATCH_DEV_SIGNIN=1) with a signing key it generates for this process
+# alone, or in two-process mode derives from the shared key above, so no
+# signing key is passed and nothing reaches the caller's persistent data dir;
+# under DISPATCH_E2E_SIGNIN=oidc it mints it at /auth/callback, signed with the
+# run's DISPATCH_SIGNING_KEY, which keeps the data dir out of it too.
+# DISPATCH_INSECURE_COOKIE=1 keeps the cookie usable over plain HTTP in every
+# engine. DISPATCH_SERVER_URL is the dashboard origin above,
+# http://127.0.0.1:<port> of the port the server serves on, DISPATCH_E2E_SERVER_URL where a caller
+# that stands a front door before it names one, or in two-process
+# mode the round-robin proxy's: it is the origin the CSRF guard compares writes
+# against, the only Host the router serves under dev sign-in, the origin of the
+# sign-in's /auth/callback, and the Playwright config's baseURL. Dev sign-in
+# also refuses a DATABASE_URL whose host is not loopback or a unix socket, and
+# any DISPATCH_SIGNIN_* setting.
+app_pem="$(openssl genrsa 2048 2>/dev/null)"
+
+cd "$(dirname "$0")/../../envoy"
+# Build first, in the caller's toolchain environment, and exec the binary itself - or exec the
+# one DISPATCH_E2E_SERVER_BIN named, which is already built and is not this checkout's. A server
+# started as `go run` is the go command's child; the go command ignores only SIGINT and SIGQUIT,
+# so a SIGTERM to it ends the go command and leaves the server listening. Playwright kills the
+# whole process group and the skill-scenarios rig the whole process tree, but a caller that
+# signals the one pid it started (`kill $!`) needs that pid to be the server. One binary per
+# checkout, built under a lock so two harnesses, or two-process mode's two servers, starting at
+# once serialise: Go rewrites it only when the source changed, and a running server keeps the
+# inode it started from. The port is chosen only after the build, and held-port.py execs `env`,
+# which execs the server, so the pid a caller started is still the server's.
+if [ -z "$server_bin" ]; then
+  flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
+  server_bin=./dispatch-e2e
+fi
+migrate_env=()
+if [ "$migrate_step" = "1" ]; then
+  if ! env -i "$server_bin" migrate --help >/dev/null; then
+    echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
+    exit 1
+  fi
+  # Publish the same web dist the serving process will use. The release step needs
+  # neither the browser's cookie identity nor the fixture endpoints.
+  (
+    export DATABASE_URL="$database_url" DISPATCH_WEB_DIST="$web_dist"
+    export DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User
+    export DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
+    export HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
+    [ "${#parent_status_rule_env[@]}" -eq 0 ] || export "${parent_status_rule_env[@]}"
+    exec "$server_bin" migrate
+  )
+  migrate_env=(DISPATCH_MIGRATE_STEP=on)
+fi
+
+# The server inherits the database URL, App key and sign-in keys through its
+# process environment, not through command arguments. The two-build fixture
+# also exports its public browser monitoring application ID and client token.
+# The server inherits both, and neither appears in the argument list.
+# The other settings stay as arguments to `env`.
+export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
+[ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
+[ "${#github_link_secret_env[@]}" -eq 0 ] || export "${github_link_secret_env[@]}"
+if [ -n "$rum_application_id" ]; then
+  export DISPATCH_RUM_APPLICATION_ID="$rum_application_id"
+  export DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token"
+fi
+# The copy of the log goes through tee, which writes every line on to this script's own stderr as
+# well, so the harness reads the server's listening line as before, and the exec below keeps the
+# server's pid the one the caller started.
+if [ -n "$server_log" ]; then
+  exec 2> >(tee -a "$server_log" >&2)
+fi
+exec "${listen[@]}" env \
+  "${broker_env[@]}" \
+  "${file_store_env[@]}" \
+  "${fake_embedder_env[@]}" \
+  "${model_env[@]}" \
+  "${signin_env[@]}" \
+  "${rum_env[@]}" \
+  DISPATCH_AGENT_TOKEN=e2e-token \
+  DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
+  DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$fake_github_port" \
+  "${github_link_env[@]}" \
+  "${iap_env[@]}" \
+  DISPATCH_IDENTITY="$identity" \
+  DISPATCH_INSECURE_COOKIE=1 \
+  DISPATCH_LISTEN_HOST=127.0.0.1 \
+  "${nats_env[@]}" \
+  "${port_env[@]}" \
+  "${delivery_reconcile_env[@]}" \
+  "${ci_reconcile_env[@]}" \
+  "${process_heartbeat_env[@]}" \
+  "${parent_status_rule_env[@]}" \
+  "${served_origins_env[@]}" \
+  "${migrate_env[@]}" \
+  DISPATCH_SPEC_ROOTS="$spec_roots" \
+  DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
+  DISPATCH_TEST_HOOKS=1 \
+  DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
+  DISPATCH_TEST_MARK_WAIT="$mark_wait" \
+  DISPATCH_TEST_POOL_IDLE="$pool_idle" \
+  DISPATCH_TEST_POOL_BUDGET="$pool_budget" \
+  DISPATCH_TEST_ROSTER_UNCACHED=1 \
+  DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
+  DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
+  DISPATCH_WEB_DIST="$web_dist" \
+  ENVOY_URL="http://127.0.0.1:$fake_envoy_port" \
+  ENVOY_ACCOUNT_TOKEN_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fake-listener-account-token" \
+  "${gomaxprocs_env[@]}" \
+  HOME=/nonexistent \
+  XDG_CACHE_HOME=/nonexistent \
+  XDG_CONFIG_HOME=/nonexistent \
+  XDG_DATA_HOME=/nonexistent \
+  "$server_bin"

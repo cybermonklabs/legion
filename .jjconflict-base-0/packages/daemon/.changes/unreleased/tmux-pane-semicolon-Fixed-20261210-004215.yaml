@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  On tmux, a pane variable whose value ends in `;` no longer ends the command that opens the pane.
+time: 2026-12-10T00:42:15Z
+custom:
+    Issue: tmux-pane-semicolon

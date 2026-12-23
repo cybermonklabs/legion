@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/refresh_test.go
 //go:build linux
 
 package helper
@@ -142,11 +141,6 @@ func TestARefreshThatDoesNotReachTheBrokerKeepsTheLogin(t *testing.T) {
 		t.Fatalf("the machine file after a failed refresh: %+v %v; want the held login unchanged", kept, err)
 	}
 
-	// The loop's retry is armed on the broker's own clock at the production retry, and each
-	// one is fired here: two retries after the loop's own first refresh, all three refused. The
-	// row counts the three from the refreshes before the loop (the one above), and waits for
-	// the third to reach the broker before the broker answers again, so the third is refused
-	// too and the loop arms its retry rather than the next hour's refresh.
 	f.mu.Lock()
 	before := f.refreshes
 	f.mu.Unlock()
@@ -227,7 +221,6 @@ func TestARefreshTheBrokerDidNotAnswerIsRetriedEvery15sForAsLongAsItLasts(t *tes
 	}
 	for name, err := range noAnswer {
 		s := (&Broker{}).newRetrySchedule()
-		// An hour of attempts, each failing at once: 240 retries, far past the five-minute grace.
 		for i := range 240 {
 			if wait := s.next(err); wait != defaultRefreshRetry {
 				t.Fatalf("%s: wait after attempt %d = %s; want the fixed %s", name, i+1, wait, defaultRefreshRetry)
@@ -311,7 +304,6 @@ func TestARefreshMovesTheExpiryAndSilencesTheOldWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	fireArmedAt(t, timers.fake, old.expiresAt.Add(-time.Hour), "the warning of the expiry the refresh moved")
-	// The old credential's watch has said all it will once it ends; another watch may end first.
 	for testwait.Receive(t, "the expiry watch of the credential the refresh replaced to end", watchEnded) != old {
 	}
 	now := b.cred.Load()
@@ -384,9 +376,6 @@ func TestAnExpiryDuringARefreshNeverUndoesIt(t *testing.T) {
 	}
 	fireFirstPoll(t, b)
 	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
-	// The held credential, as one whose stored expiry has just passed by the Broker's clock, which
-	// its watch reads; its watch is started below, once the refresh is in flight, so the order of
-	// the two is the test's, not the timer's.
 	login := b.cred.Load()
 	lapsing := &machineCredential{key: login.key, id: login.id, expiresAt: b.Clock.Now().Add(-time.Second), refreshToken: login.refreshToken, gone: make(chan struct{})}
 	b.stateMu.Lock()
@@ -394,9 +383,6 @@ func TestAnExpiryDuringARefreshNeverUndoesIt(t *testing.T) {
 	b.stateMu.Unlock()
 	close(login.gone)
 
-	// The fake names the refreshed credential's expiry on a clock the row holds still, so the
-	// verdict below reads that expiry against the moment the fake named it from, never the wall
-	// clock.
 	expiries := clocktest.New(time.Now())
 	f.mu.Lock()
 	f.clock = expiries.Now
@@ -524,8 +510,6 @@ func TestAStartWhoseRefreshFailsResumesTheLogin(t *testing.T) {
 	f.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// A retry an hour out: this row reads Start's own refresh, and no retry of the loop's may
-	// land under it.
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: path, HTTP: f.srv.Client(), refreshRetry: time.Hour}
 	t.Cleanup(b.Close)
 	if err := b.Start(ctx); err != nil {
@@ -659,9 +643,6 @@ func TestAStartWhoseSaveFailsRetriesWithinTheRetryInterval(t *testing.T) {
 		t.Fatal("the helper must hold the rotated login whose save failed")
 	}
 	restore()
-	// The retry is armed at the production retry interval, not at the next day's refresh, and
-	// firing it saves the held login. A loop that armed the next day's refresh instead never
-	// arms this one, and the wait names every timer it did arm.
 	fireArmedAt(t, fake, fake.Now().Add(b.refreshRetryOrDefault()), "the refresh loop's retry of the failed save, at the retry interval rather than the next day's refresh")
 	waitFor(t, func() bool { return fileHoldsTheHeldLogin(b, kept.RefreshToken) })
 }
@@ -695,15 +676,6 @@ func TestALauncherRefusalWhoseSettlementSaveFailsIsRetried(t *testing.T) {
 		t.Fatalf("an enroll the broker refused: %v; want errNoCredential", err)
 	}
 	waitFor(t, b.HasCredential)
-	// Several retries against the unwritable directory, each the loop's own wait fired here,
-	// then one once the disk takes writes again. The loop re-arms its one timer for the retry
-	// only once the save it fired has failed, and the credential's expiry watch stays armed a
-	// week out meanwhile, so each move waits for the retry itself, at the retry interval after
-	// the moment the fake stands at, rather than taking whichever timer is earliest: moving to
-	// the watch would end the credential. A move only sends on the loop's timer, and the loop
-	// saves afterwards, so the retry armed again after the third move is the proof that the third
-	// save met the unwritable directory: the row waits for it before the disk takes writes, or
-	// that save could land after the restore and leave the loop at its next day's refresh.
 	for range 3 {
 		fireArmedAt(t, fake, fake.Now().Add(b.refreshRetryOrDefault()), "the refresh loop's retry of the settlement's save")
 	}
@@ -742,7 +714,6 @@ func TestARateLimitedRefreshKeepsTheLoginAndWaitsItsRetryAfter(t *testing.T) {
 		t.Fatalf("the machine file after a rate-limited refresh: %+v %v; want it unchanged", kept, err)
 	}
 
-	// A 429 waits its Retry-After (1 s here), however short the fixed retry.
 	b.refreshEvery, b.refreshRetry = time.Hour, 10*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -755,10 +726,6 @@ func TestARateLimitedRefreshKeepsTheLoginAndWaitsItsRetryAfter(t *testing.T) {
 		defer f.mu.Unlock()
 		return f.refreshes >= before+1
 	})
-	// The wait the loop armed after that 429, read on the clock it armed it on: a loop that
-	// took its own 10 ms retry instead would be armed for that. The credential's expiry watch
-	// stands armed a week out beside it, so the row reads the loop's wait once one inside the
-	// hour is armed, rather than whichever timer is earliest when it first reads.
 	hour := fake.Now().Add(time.Hour)
 	retry := testwait.Until(t, "the wait the refresh loop takes after a 429", func() (time.Time, bool) {
 		for _, at := range fake.Armed() {
@@ -792,8 +759,6 @@ func TestAStartWhoseRefreshHangsResumesTheLoginWithinItsBound(t *testing.T) {
 	defer cancel()
 	fake := clocktest.New(time.Now())
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: path, HTTP: f.srv.Client(), Clock: fake}
-	// One cleanup, gate first: Close waits on credMu, which a Start that ignored its bound would
-	// hold until the gate opens.
 	t.Cleanup(func() { close(gate); b.Close() })
 	done := make(chan error, 1)
 	go func() { done <- b.Start(ctx) }()
@@ -950,8 +915,6 @@ func TestARefreshThatRacesALoginKeepsItsRetryAfterALostAnswer(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	b := loggedInBroker(t, f, "ada@example.com", func(b *Broker) { b.Clock = fake })
 	b.refreshEvery = time.Hour
-	// A refresh before the loop takes the first login's reschedule, as Start takes its own
-	// install's, so the loop starts with no reschedule pending.
 	if err := b.refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -1001,13 +964,9 @@ func TestARefreshThatRacesALoginStartsTheLoginsBackoff(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	b := loggedInBroker(t, f, "ada@example.com", func(b *Broker) { b.Clock = fake })
 	b.refreshEvery = time.Hour
-	// The broker refuses each refresh with an answer that ends no grant (invalid_grant at 403,
-	// oauthrefusal.EndsGrant), so the loop backs off.
 	f.mu.Lock()
 	f.refreshOutcome, f.oauthErrorStatus = "invalid_grant", http.StatusForbidden
 	f.mu.Unlock()
-	// A refresh before the loop takes the first login's reschedule, as Start takes its own
-	// install's, so the loop starts with no reschedule pending.
 	if err := b.refresh(context.Background()); err == nil {
 		t.Fatal("a refresh the broker answered 403 invalid_grant settled; want it refused")
 	}

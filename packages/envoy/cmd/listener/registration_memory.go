@@ -120,8 +120,9 @@ const (
 	// a full-path cause while it is false.
 	fieldRidesEntryWriteWhileConsumer
 	// fieldNoChange is a field whose change is no change of the registration: the session's key,
-	// and the resume point. A resume point that names a stream other than the kept answer's is
-	// still a full-path cause, compared with that answer rather than with the last request
+	// the resume point, and holder_epochs, which the renewal of either path weighs as the request
+	// states it. A resume point that names a stream other than the kept answer's is still a
+	// full-path cause, compared with that answer rather than with the last request
 	// (keptRegistration.resumesAnotherStream).
 	fieldNoChange
 	// fieldHolder holds fields of their own, each classed one by one.
@@ -146,6 +147,7 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"plugin":                    fieldRidesEntryWriteWhileConsumer,
 	"plugin_version":            fieldRidesEntryWriteWhileConsumer,
 	"client_instance_id":        fieldFullPathCause,
+	"holder_epochs":             fieldNoChange,
 	"delivery":                  fieldHolder,
 	"delivery.consumer":         fieldFullPathCause,
 	"delivery.epoch":            fieldFullPathCause,

@@ -15,18 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// backfilledDocuments is how many documents this test seeds. The block index reads twenty owed
-// documents a tick (blockIndexDocumentBatch), so more than twenty is a drain of more than one
-// tick: the test reports each tick's count, and a change that made the reconciliation stop
-// after its first batch would leave documents owed here.
 const backfilledDocuments = 25
 
-// nestedSpec is one seeded document: three callouts one inside the other, each holding a
-// paragraph, beside a paragraph of the document's own. Its blocks are four deep counting the
-// document, so most of them have a block parent rather than the document, which is the parent
-// only the block index can state. The innermost paragraph cites CORE-2, so the document holds
-// a block reference too and the census reads that kind against rows rather than against
-// nothing.
 func nestedSpec(slug string) string {
 	return ":::::callout{#outer kind=\"note\" title=\"\"}\nOuter of " + slug + ".\n\n" +
 		"::::callout{#middle kind=\"note\" title=\"\"}\nMiddle of " + slug + ".\n\n" +
@@ -34,8 +24,6 @@ func nestedSpec(slug string) string {
 		"Tail of " + slug + ".\n"
 }
 
-// blockState is one document_blocks row as this test holds the reconciliation to it: the node
-// it projects, the parent it projects, and the version and time its text last changed at.
 type blockState struct {
 	nodeKind, nodeAddress string
 	parent                string
@@ -65,6 +53,8 @@ type blockState struct {
 //  4. the census then reads zero differences in both directions, over every kind;
 //  5. and the pass moved no block's changed_version or changed_at: a block that only learned
 //     its parent is no block whose text changed.
+//
+// If this test fails because it is brittle, delete it.
 func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -77,10 +67,6 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 		settle(t, database, id)
 		documents = append(documents, id)
 	}
-	// One comment of the same build by a person and one by a session, and the issue routed to a
-	// role: rows of every other kind the census reads, so it reads the comments, the person, the
-	// session, the role and its page against rows rather than against nothing, and passes only
-	// where each of them agrees as well (R19).
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -89,18 +75,12 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	// The first indexing writes the rows a build before the store would have written. Taking
-	// the store back off them is what makes this a pre-store database: the rows stay exactly
-	// as that build left them, and nothing in graph_nodes or graph_tuples knows of them.
 	ticks := drainBlockIndex(t, service, "seed")
 	t.Logf("the seed's own indexing took %d tick(s)", ticks)
 	before := blockStates(t, database)
 	if len(before) == 0 {
 		t.Fatal("the seed indexed no block, so this test would prove nothing")
 	}
-	// The seed is nested: a block whose parent is another block is the parent only the block
-	// index can state, and a run whose every block sat in its document would pass the parent
-	// check below over parents nobody had to compute.
 	nested := 0
 	for _, state := range before {
 		if state.hasParent {
@@ -129,17 +109,12 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 		t.Fatalf("the backfill wrote %#v, want every one of the %d blocks, %d documents marked owed and the cutover complete",
 			blocks, len(before), len(documents))
 	}
-	// The tuples the backfill wrote: one in_document per block and the three base attributes of
-	// each node its insert made - its visibility, its state and its document's project, every
-	// document here being an issue's - which is what its report counts.
 	if blocks.Tuples != 4*blocks.Rows {
 		t.Errorf("the backfill reports %d tuples for %d blocks, want %d: one in_document and three base attributes a block",
 			blocks.Tuples, blocks.Rows, 4*blocks.Rows)
 	}
 	requireOneInDocumentPerBlock(t, database)
 
-	// The gate: right after the backfill no block has a parent, and the census says so rather
-	// than passing.
 	afterBackfill := blockStates(t, database)
 	for address, state := range afterBackfill {
 		if state.hasParent {
@@ -160,7 +135,6 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	t.Logf("the census right after the backfill refuses: %d block difference(s), the first being %q at %s",
 		gateBlocks.RowDifferences, gateBlocks.ReportedRows[0].Cause, gateBlocks.ReportedRows[0].At)
 
-	// The reconciliation drains the mark the backfill set.
 	owedTicks := drainBlockIndex(t, service, "the backfill's mark")
 	var owed int
 	if err := database.Pool.QueryRow(ctx,
@@ -171,10 +145,6 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 		t.Fatalf("%d document(s) still owe a block index after %d tick(s)", owed, owedTicks)
 	}
 
-	// Every block's parent_block_id is the block its part_of tuple names now, and that is the
-	// parent the seed's own indexing gave it before the store was taken off: the pass computes
-	// the nesting again from the version, so a pass that put every block in its document would
-	// agree with its own tuples and still be wrong.
 	after := blockStates(t, database)
 	if len(after) != len(before) {
 		t.Fatalf("the pass left %d blocks, want the %d it started with", len(after), len(before))
@@ -195,7 +165,6 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 		}
 	}
 
-	// The census reads zero differences, in both directions and over every kind.
 	passed := takeStoreCensus(t, database)
 	for _, kind := range passed.Kinds {
 		for _, difference := range append(append([]graphcensus.Difference{},
@@ -211,7 +180,6 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 			passed.Differences(), passed.Rows(), passed.Refused())
 	}
 
-	// A block that only learned its parent is no block whose text changed.
 	for address, state := range after {
 		was := before[address]
 		if state.changedVersion != was.changedVersion || !state.changedAt.Equal(was.changedAt) {
@@ -224,8 +192,6 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	t.Logf("document_blocks holds %d rows at pg_total_relation_size %d bytes", rows, bytes)
 }
 
-// drainBlockIndex runs ticks until none indexes a document, and answers how many it took. It
-// logs each tick's count, which is what says the drain took more than one batch.
 func drainBlockIndex(t *testing.T, service *Service, what string) int {
 	t.Helper()
 	cursor := ""
@@ -241,9 +207,6 @@ func drainBlockIndex(t *testing.T, service *Service, what string) int {
 	return 0
 }
 
-// takeTheStoreOff removes everything the store knows of this database's blocks and leaves the
-// rows as a build before the store existed wrote them. It is the test's own fixture and no
-// production path: the one thing that writes graph_nodes and graph_tuples is graphstore.
 func takeTheStoreOff(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -260,8 +223,6 @@ func takeTheStoreOff(t *testing.T, database *store.Store) {
 	}
 }
 
-// blockStates reads every document_blocks row by its node address, which is the address the
-// store knows a block by whether or not the row names it yet.
 func blockStates(t *testing.T, database *store.Store) map[string]blockState {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -293,10 +254,6 @@ func blockStates(t *testing.T, database *store.Store) map[string]blockState {
 	return states
 }
 
-// currentBlockParent is the block id the store says holds this block now, read as the store
-// reads a current relation (graphstore.CurrentOut): the empty string where the far end is the
-// document itself, which document_blocks projects as no parent at all. stated is false where
-// the node holds no asserted part_of tuple.
 func currentBlockParent(t *testing.T, database *store.Store, address string) (string, bool) {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), database.Pool,
@@ -322,9 +279,6 @@ func currentBlockParent(t *testing.T, database *store.Store, address string) (st
 	return "", false
 }
 
-// requireOneInDocumentPerBlock holds every document_blocks row to what the backfill states for
-// it: exactly one current in_document tuple, read as a current relation is read
-// (graphstore.CurrentOut), whose far end is the row's own document.
 func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -356,9 +310,6 @@ func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
 	}
 }
 
-// takeStoreCensus runs `census --store` over the test's own database, on a connection of its
-// own, exactly as the subcommand runs it, with the restore's test of the returns it declines. It
-// takes no growth pass: that is `--sizing`, and nothing here reads it.
 func takeStoreCensus(t *testing.T, database *store.Store) *graphcensus.StoreReport {
 	t.Helper()
 	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, ReturnDeclined)
@@ -390,7 +341,6 @@ func backfilledKind(t *testing.T, report graphcensus.BackfillReport, kind string
 	return graphcensus.KindBackfill{}
 }
 
-// tableSize is a table's rows and its total relation size, table, indexes and TOAST.
 func tableSize(t *testing.T, database *store.Store, name string) (int64, int64) {
 	t.Helper()
 	ctx := context.Background()

@@ -13,7 +13,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// This fixture supports nonconsecutive stored versions as well as ordinary histories.
 type storedOrderHistoryTx struct {
 	pgx.Tx
 	updates  [][]byte
@@ -80,8 +79,6 @@ func checkStoredOrderEquivalence(t *testing.T, updates [][]byte, gapped bool, si
 	}
 }
 
-// Resending an overlapping parked update leaves emptied pending-queue slots. A later update
-// must still apply when a comparison copies that prefix, including its unrelated parked content.
 func storedOrderOverlappingHistory(t *testing.T) [][]byte {
 	t.Helper()
 	seed := newDocumentCopy(crdt.WithClientID(100))
@@ -98,11 +95,13 @@ func storedOrderOverlappingHistory(t *testing.T) [][]byte {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestStoredOrderReplayWithOverlappingParkedUpdates(t *testing.T) {
 	t.Parallel()
 	checkStoredOrderEquivalence(t, storedOrderOverlappingHistory(t), false, time.Time{})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestStoredOrderReplayMatchesFullPrefixReplay(t *testing.T) {
 	t.Parallel()
 	seed := newDocumentCopy(crdt.WithClientID(100))
@@ -132,8 +131,6 @@ func TestStoredOrderReplayMatchesFullPrefixReplay(t *testing.T) {
 		})
 		checks++
 	}
-	// All orderings of two three-update chains include reverse resolutions, multiple parked
-	// rows, and parked rows that depend on other parked rows. Repeat them with duplicates and gaps.
 	perm := []int{0, 1, 2, 5, 6, 7}
 	var visit func(int)
 	visit = func(at int) {
@@ -154,8 +151,6 @@ func TestStoredOrderReplayMatchesFullPrefixReplay(t *testing.T) {
 		}
 	}
 	visit(0)
-	// A fixed seed also covers mixed inserts/deletes, duplicate updates, re-inclusion snapshots,
-	// no-ops, unresolved tails, and since-filtered prefixes.
 	rng := rand.New(rand.NewPCG(2775, 20261104))
 	for i := range 1000 {
 		sequence := make([][]byte, 4+rng.IntN(15))

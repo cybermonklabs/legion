@@ -16,60 +16,16 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// Room sync is how the envoy-dispatch processes on one Postgres learn of each other's document
-// work. Postgres is the only channel between them (the message bus can be down while
-// the server serves), so each process holds two connections of its own beside its pools:
-//
-//   - the process's one shared LISTEN connection (a pglisten.Hub that cmd/dispatch builds; the
-//     delivery hub and the event stream relay keep listeners of their own), on which the
-//     room-sync channels below are registered (Service.RegisterRoomSync). It is named in
-//     pg_stat_activity as ListenerApplicationPrefix and the process's id (Service.ProcessID).
-//     Holding it is what makes a process a member (roomSyncMembers): a process that dies drops
-//     it with its socket, so membership needs no heartbeat and nothing to collect.
-//   - one NOTIFY connection (roomSyncSender), which sends what a process announces outside a
-//     transaction of its own. It is not a connection of the shared pool, so a request holding one
-//     of that pool's transactions sends through it without taking a second (poolguard.ErrNestedAcquire).
-//
-// A document's durable change is still announced inside the transaction that made it
-// (announceDocumentChange, appendUpdateTxClass, Ledger.announceAppends), not through the sender:
-// Postgres delivers it only if that transaction commits, which is the guarantee a listener
-// reading the stored rows relies on. What a process does with it is catch its own room of the
-// document up to the stored head (roomCatchUps), so a room another process's write left behind
-// takes that write in and stays open; only a room whose stored history was replaced under it is
-// closed and reloaded.
-
-// documentHeadChannel carries each stored change of a document to every envoy-dispatch process,
-// as JSON: {"r": artifact id, "v": the head the change left, "p": the sending process's id
-// (Service.ProcessID)} (announceDocumentHead). A process drops its own and catches its room of
-// that document up when the head is past what the room holds (roomCatchUps.headNotified).
 const documentHeadChannel = "dispatch_doc_head"
 
-// documentChangedChannel carries the bare artifact id of a document whose stored history has just
-// changed, which is what the builds before documentHeadChannel send and read; every change is
-// still announced on it too, beside its documentHeadChannel twin, so those builds keep hearing
-// this one's during a roll. A bare notification that is not the twin of this process's own head
-// announcement wakes a catch-up (roomCatchUps.changed).
 const documentChangedChannel = "dispatch_doc_changed"
 
 const (
-	// documentAwarenessChannel carries a room's awareness (cursors, presence) between processes,
-	// and the queries for it; awareness_relay.go has its wire format.
 	documentAwarenessChannel = "dispatch_doc_awareness"
-	// issueOpenChangedChannel carries the key of an issue that was closed or reopened, sent by the
-	// trigger migration 20261101181500 puts on issues.closed_at (Service.issueOpenChanged).
-	issueOpenChangedChannel = "dispatch_issue_open_changed"
-	// documentRemovedChannel carries the bare id of a document whose row a removal has just
-	// deleted (api's removeArtifact), whose retirement has just retired it, or whose delete by an
-	// earlier build has just marked it, sent inside that write's own transaction
-	// (AnnounceDocumentRemoved), so every process closes its room of it (Service.documentRemoved).
-	// It is a close, not a change: none of the three stores a version, so no head announcement
-	// (documentHeadChannel) would reach a catch-up, and a catch-up of a room already at the stored
-	// head closes nothing.
-	documentRemovedChannel = "dispatch_doc_removed"
-	// documentQueryChannel carries one process's question about a room to every other member,
-	// and documentAnswerChannel each member's answer to it; room_query.go has their wire format.
-	documentQueryChannel  = "dispatch_doc_query"
-	documentAnswerChannel = "dispatch_doc_answer"
+	issueOpenChangedChannel  = "dispatch_issue_open_changed"
+	documentRemovedChannel   = "dispatch_doc_removed"
+	documentQueryChannel     = "dispatch_doc_query"
+	documentAnswerChannel    = "dispatch_doc_answer"
 )
 
 // ListenerApplicationPrefix and roomSyncSenderApplicationPrefix begin the application_name of a
@@ -83,9 +39,6 @@ const (
 	roomSyncSenderApplicationPrefix = "dispatch-sender "
 )
 
-// roomSyncMembership is the from and where of every read of the members: each connection to this
-// database that holds a process's shared LISTEN connection. Every Dispatch process connects as one
-// database role, so each sees the others' application_name.
 const roomSyncMembership = `from pg_stat_activity
 	where datname = current_database() and application_name like '` + ListenerApplicationPrefix + `%'`
 
@@ -93,11 +46,6 @@ const roomSyncMembersStatement = `
 	select application_name ` + roomSyncMembership + `
 	order by application_name`
 
-// roomSyncMembers returns the ids (Service.ProcessID) of the processes whose shared listener
-// holds a connection right now, this process's own included while its hub does. It reads
-// through q, so a caller inside a transaction passes that transaction and takes no second
-// connection of the pool. A process whose hub is redialing is not a member until its next
-// LISTEN stands.
 func roomSyncMembers(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, roomSyncMembersStatement)
 	if err != nil {
@@ -118,23 +66,12 @@ func roomSyncMemberIDs(names []string) []string {
 	return members
 }
 
-// roomSyncHandler is one lane's room-sync channels and what runs their notifications. Every func
-// runs on the handler's own goroutine (roomSyncLane), never on the hub's, so a handler that waits
-// - on a lock, on the database - delays only its own lane's notifications, and the hub keeps
-// reading and pinging the process's listener connection for every subsystem registered on it.
 type roomSyncHandler struct {
-	channels []roomSyncChannel
-	// connected runs after each LISTEN stands, ahead of every notification that connection
-	// carries; nil for a lane with nothing to catch up.
+	channels  []roomSyncChannel
 	connected func(ctx context.Context)
-	// nextWake and woke are a clock on the lane's goroutine: nextWake is how long until the
-	// handler next wants woke run when no notification comes first, zero for never. Both or
-	// neither.
-	nextWake func() time.Duration
-	woke     func(ctx context.Context)
-	// attach, when set, is handed the lane once it exists, for a handler that queues work of its
-	// own on it (roomCatchUps.request).
-	attach func(lane *roomSyncLane)
+	nextWake  func() time.Duration
+	woke      func(ctx context.Context)
+	attach    func(lane *roomSyncLane)
 }
 
 type roomSyncChannel struct {
@@ -143,15 +80,8 @@ type roomSyncChannel struct {
 }
 
 type roomSync struct {
-	service *Service
-	// awareness handles documentAwarenessChannel: the service's awareness relay
-	// (awarenessRelay.received). The other handlers are the service's own methods, called where
-	// the channel names them (handlers); this one is a field because the awareness tests wrap it
-	// to see what the relay has handled.
+	service   *Service
 	awareness func(ctx context.Context, payload string)
-	// listening runs after each LISTEN's connected work has run (connected). Nil outside tests: a
-	// test waits on it before the write whose notification it expects, since a notification sent
-	// before the LISTEN reaches nobody.
 	listening func()
 }
 
@@ -177,17 +107,6 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 	return newRoomSync(s).register(hub)
 }
 
-// handlers is every channel room sync LISTENs on and what runs each one's notifications: the one
-// place a channel is tied to its handler. documentHeadChannel and documentChangedChannel share
-// the catch-up's lane, because the follower tells a write's bare announcement from an old build's
-// by the head announcement right before it (roomCatchUps.changed). The issue-open lane re-reads
-// the issue of every resident room after each LISTEN (Service.recheckResidentIssues), since a
-// close or a reopen notified while the hub had no connection reached nobody. The removal lane is
-// its own, because closing a room of a row that has gone (Service.documentRemoved) must not wait
-// behind a catch-up reading another document's stored history; it reads the rows of this
-// process's rooms after each LISTEN too (Service.recheckRemovedRooms), since a removal or a
-// retirement notified while the hub had no connection reached nobody and nothing announces it
-// again.
 func (r *roomSync) handlers() []roomSyncHandler {
 	catchUps := r.service.catchUps
 	return []roomSyncHandler{
@@ -215,10 +134,6 @@ func (r *roomSync) handlers() []roomSyncHandler {
 	}
 }
 
-// connected is what runs after each LISTEN stands, on the catch-up's lane: every notification sent
-// while the hub had no connection reached nobody and is never sent again, so each room this
-// process has loaded is caught up (roomCatchUps.sweep). The test hook runs after it, so a test
-// that waits on the hook waits for the sweep too.
 func (r *roomSync) connected(ctx context.Context) {
 	r.service.catchUps.sweep(ctx)
 	if r.listening != nil {
@@ -226,17 +141,6 @@ func (r *roomSync) connected(ctx context.Context) {
 	}
 }
 
-// register registers every handler's channels on hub and returns what runs the lanes. Each handler
-// gets a lane of its own, and what the hub calls - on its own goroutine, which must not block -
-// only queues work there.
-//
-// Each lane runs on a context with a pool hold mark of its own (poolguard.ForConcurrentWorker). The
-// pool's one-connection guard is per mark, so lanes sharing one would refuse each other: while
-// the catch-up lane held a transaction or an open cursor, the issue-open lane's read of the
-// issue would be taken for the same caller's second connection and refused, and the close or
-// reopen it was handling would reach no room here. The caller runs this off the process's
-// lifetime, outside any transaction of the shared pool, which is what a fresh mark per lane
-// needs.
 func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 	handlers := r.handlers()
 	lanes := make([]*roomSyncLane, 0, len(handlers))
@@ -270,16 +174,11 @@ func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 	}
 }
 
-// roomSyncLane runs one handler's work in arrival order on a goroutine of its own. Its queue has
-// no bound, so the hub never waits on a handler: it is as long as the notifications the handler
-// has yet to reach. The catch-up's timed wake (roomSyncHandler.nextWake, woke) is this lane's own
-// timer too, so no part of the catch-up runs on the hub's goroutine.
 type roomSyncLane struct {
 	handler roomSyncHandler
 	mu      sync.Mutex
 	queue   []func(context.Context)
-	// ready holds a token while queue may be non-empty; push never blocks on it.
-	ready chan struct{}
+	ready   chan struct{}
 }
 
 func newRoomSyncLane(handler roomSyncHandler) *roomSyncLane {
@@ -337,25 +236,12 @@ func (l *roomSyncLane) run(ctx context.Context) {
 var errRoomSyncSenderClosed = errors.New("the room-sync sender is closed")
 
 const (
-	// roomSyncPayloadLimit bounds one notification's payload sent through the sender (an
-	// awareness batch, a room query's answer), under Postgres's 8000-byte NOTIFY limit with room
-	// for the sender's framing.
 	roomSyncPayloadLimit = 7_900
-	// roomSyncSendTimeout bounds one batch's or one answer's sends, so a sender that cannot reach
-	// Postgres holds neither the goroutine sending them, nor the lane answering, nor Shutdown for
-	// longer.
-	roomSyncSendTimeout = 2 * time.Second
+	roomSyncSendTimeout  = 2 * time.Second
 )
 
-// roomSyncSender is the process's NOTIFY connection: a dedicated connection of its own, opened at
-// the first send and opened again after one fails. Sends go one at a time, in the order they take
-// their turn. It never touches the shared pool, so a request inside one of that pool's
-// transactions can send through it, and what it sends is delivered at once rather than at that
-// transaction's commit.
 type roomSyncSender struct {
-	dial func(ctx context.Context) (*pgx.Conn, error)
-	// turn holds a token while a send or the close owns conn; waiting for it honours the
-	// caller's ctx, which a mutex would not.
+	dial   func(ctx context.Context) (*pgx.Conn, error)
 	turn   chan struct{}
 	conn   *pgx.Conn
 	closed bool
@@ -388,15 +274,11 @@ func (s *roomSyncSender) Notify(ctx context.Context, channel, payload string) er
 	reused := s.conn != nil
 	err := s.send(ctx, channel, payload)
 	if err != nil && reused && s.conn == nil && ctx.Err() == nil {
-		// The connection failed rather than Postgres refusing the send (send keeps the
-		// connection for a refusal), so this is the first anyone heard of its death.
 		err = s.send(ctx, channel, payload)
 	}
 	return err
 }
 
-// send is one attempt, on the turn's holder. A connection that fails for any reason but a refusal
-// of this one statement is closed and forgotten, so the next attempt dials.
 func (s *roomSyncSender) send(ctx context.Context, channel, payload string) error {
 	if s.conn == nil {
 		conn, err := s.dial(ctx)
@@ -414,16 +296,11 @@ func (s *roomSyncSender) send(ctx context.Context, channel, payload string) erro
 	return nil
 }
 
-// statementRefused is whether err is Postgres refusing one statement on conn, which stays usable:
-// an ERROR the server sent, on a connection still open. A FATAL or PANIC is the server ending the
-// session (an administrator's pg_terminate_backend, a restart), and anything else is the socket.
 func statementRefused(conn *pgx.Conn, err error) bool {
 	var refused *pgconn.PgError
 	return errors.As(err, &refused) && refused.Severity == "ERROR" && !conn.IsClosed()
 }
 
-// drop closes the connection within pglisten's ping timeout, so a half-open socket's Terminate
-// cannot hold the turn.
 func (s *roomSyncSender) drop() {
 	if s.conn == nil {
 		return
@@ -434,8 +311,6 @@ func (s *roomSyncSender) drop() {
 	s.conn = nil
 }
 
-// close closes the connection and refuses every later send. Service.Shutdown calls it once the
-// rooms are drained, the last point the document service sends anything.
 func (s *roomSyncSender) close() {
 	s.turn <- struct{}{}
 	defer func() { <-s.turn }()
@@ -443,52 +318,14 @@ func (s *roomSyncSender) close() {
 	s.drop()
 }
 
-// announceDocumentHead is the select list that announces a document's stored change to every
-// envoy-dispatch process, given the SQL expressions of the document's id (text), the head the
-// change leaves (bigint) and the sending process's id (text): a documentHeadChannel notification
-// whose payload is {"r": room, "v": head, "p": process}, then the bare id on
-// documentChangedChannel, which is what the builds before documentHeadChannel read. Head first and
-// bare second, in one select list, so a listener hears the two one after the other (Postgres
-// delivers one transaction's notifications together, in the order they were sent): that is how
-// room sync tells the bare twin of its own process's announcement from an old build's bare
-// announcement (roomCatchUps.changed).
-//
-// The channels are named in the statement, not passed, so the statement reads as what it is.
 func announceDocumentHead(room, head, process string) string {
 	return `pg_notify('` + documentHeadChannel + `', json_build_object('r', ` + room + `, 'v', ` + head + `, 'p', ` + process + `)::text), ` +
 		`pg_notify('` + documentChangedChannel + `', ` + room + `)`
 }
 
-// announceDocumentChangeStatement announces room ($2, as text) at the head its history stands at
-// now in the transaction ($1 is the same id as the uuid the rows are keyed by), for the sender $3.
 var announceDocumentChangeStatement = `select ` + announceDocumentHead(
 	"$2::text", "(select coalesce(max(version), 0) from doc_updates where artifact_id = $1)", "$3::text")
 
-// announceDocumentChange announces room's durable change inside tx, the transaction that made it,
-// which holds the document's advisory lock (lockDocumentRoom), with the head that transaction
-// leaves and processID, the sending process. It is a rebuild's, a prune's and a deletion's
-// announcement, one per transaction; an append folds the same announcement into its own insert
-// rather than spending a second statement on it under that lock (appendUpdateTxClass), and a
-// transaction a caller joined announces once at its commit (Ledger.announceAppends). A compaction
-// announces nothing: it changes neither the document's state nor its head.
-//
-// It goes through write, so a transaction whose writes are queued announces in its write phase,
-// after the writes it announces, and any other announces at once; a caller building that phase's
-// batch itself queues the statement on it (queueAnnounceDocumentChange). The head is read in the
-// statement, not handed to it, so it is the head the statements before it leave.
-//
-// Inside that transaction for two reasons. Postgres delivers a notification only if the
-// transaction that sent it commits, so an append the gate refused (ErrRoomBehindHead), or one
-// whose commit failed, wakes nobody's catch-up: nothing announces a change the store does not
-// hold. And the lock orders the announcement with the history it announces - a listener that
-// hears this and reads the stored rows (catchUpRoom) reads a head at or past the version this
-// transaction wrote, never one before it.
-//
-// It is a statement, not a trigger on doc_updates, and there is no queue table: a trigger or a
-// table would need a migration that locks doc_updates, a table at or above 1 GiB. Nothing durable
-// is wanted either. What a process
-// does with this - catch up the room it holds - is worth nothing once that process is gone, so
-// rows nobody would ever read back are the whole cost of a table.
 func announceDocumentChange(ctx context.Context, tx pgx.Tx, room, processID string) error {
 	return write(ctx, tx, func(b *store.WriteBatch) error {
 		queueAnnounceDocumentChange(b, room, processID)
@@ -496,15 +333,10 @@ func announceDocumentChange(ctx context.Context, tx pgx.Tx, room, processID stri
 	})
 }
 
-// queueAnnounceDocumentChange puts announceDocumentChange's statement on b, the write phase's
-// batch of the transaction that made the change, after the writes it announces.
 func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
 	b.Queue("announce the document's change", announceDocumentChangeStatement, room, room, processID)
 }
 
-// announceDocumentRemovedStatement announces the removal of the document $1 (text) on
-// documentRemovedChannel. The channel is named in the statement, not passed, so the statement
-// reads as what it is, as announceDocumentHead's does.
 const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
 // AnnounceDocumentRemoved tells every envoy-dispatch process to close its room of artifactID, the

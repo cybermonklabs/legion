@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/approvalload/approvalload.go
-
 // Package approvalload counts the person decisions of a period, and the waits that asked for
 // them, from the broker's grant-log lines (store.LogGrantEvent) as Cloud Logging keeps them: a
 // JSON array of log entries as `gcloud logging read --format=json` writes them, each entry's

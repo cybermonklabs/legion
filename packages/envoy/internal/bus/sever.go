@@ -11,32 +11,16 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// errSevered is the answer to every dial of a connection Sever has ended.
 var errSevered = errors.New("bus: the connection was severed")
 
-// severableDialer is the nats.CustomDialer of every connection the bus dials (connectTrying).
-// It dials as that connection would otherwise, directly or through the SOCKS5 proxy, and keeps a
-// weak reference to the socket of each net.Conn it hands nats.go, so that sever can end the
-// connection without nats.go's connection lock (Client.Sever). It keeps every socket it handed out
-// that something still holds, not only the last: nats.go dials from its reconnect goroutine, and
-// natscred's probe dials through this same dialer, since it copies the connection's CustomDialer.
-// The references are weak because nats.go does not close every socket it drops: a reconnect whose
-// handshake fails leaves its socket to the garbage collector, whose finalizer closes it, and a
-// strong reference here would keep that socket, and its descriptor, for the life of the process.
 type severableDialer struct {
-	dial func(ctx context.Context, network, address string) (net.Conn, error)
-	// severing is the context of every dial, and sever cancels it, so a dial in progress -- one a
-	// reconnect attempt makes holding nats.go's lock -- ends with it.
+	dial     func(ctx context.Context, network, address string) (net.Conn, error)
 	severing context.Context
 	cancel   context.CancelFunc
 
-	mu      sync.Mutex
-	open    []weak.Pointer[severableConn]
-	severed bool
-	// marks counts the writes callers marked (mark), unwritten those of them not yet handed to
-	// nats.go, and marking is set from a mark until a flush confirms every marked write
-	// (confirmMarks). Every socket the dialer holds or hands out while marking is set is marked
-	// (severableConn.marked), so it is reset rather than closed.
+	mu        sync.Mutex
+	open      []weak.Pointer[severableConn]
+	severed   bool
 	marks     uint64
 	unwritten int
 	marking   bool
@@ -47,8 +31,6 @@ func newSeverableDialer(dial func(ctx context.Context, network, address string) 
 	return &severableDialer{dial: dial, severing: severing, cancel: cancel}
 }
 
-// socketSlot is the context key under which a dial records the TCP socket it made, for a dialer
-// whose net.Conn wraps that socket: the SOCKS5 proxy's (socks5Proxy).
 type socketSlot struct{}
 
 // Dial dials address and keeps the socket of the net.Conn it returns, unless the connection has
@@ -80,8 +62,6 @@ func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
 	return kept, nil
 }
 
-// sever resets every socket the dialer handed out that is still held (reset), ends a dial in
-// progress, and refuses every later dial.
 func (d *severableDialer) sever() {
 	d.mu.Lock()
 	d.severed = true
@@ -96,9 +76,6 @@ func (d *severableDialer) sever() {
 	}
 }
 
-// mark marks every socket the dialer holds, and every one it hands out until a flush confirms the
-// mark (confirmMarks), as carrying a write the server has not confirmed. written records that the
-// marked write has been handed to nats.go, or has failed.
 func (d *severableDialer) mark() (written func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -117,7 +94,6 @@ func (d *severableDialer) mark() (written func()) {
 	})
 }
 
-// markState is what a flush that confirms the marks (confirmMarks) read before it began.
 type markState struct {
 	marks     uint64
 	unwritten int
@@ -129,11 +105,6 @@ func (d *severableDialer) markState() markState {
 	return markState{marks: d.marks, unwritten: d.unwritten}
 }
 
-// confirmMarks clears the marks once a flush that began at before has answered, when every marked
-// write had been handed to nats.go by then and no write has been marked since: each was then
-// written ahead of the flush's PING, on the socket the flush answered on or on one closed before
-// it, which its mark reset. A write marked since, or one still to be written, keeps them. It reports
-// whether no mark is left.
 func (d *severableDialer) confirmMarks(before markState) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -149,21 +120,12 @@ func (d *severableDialer) confirmMarks(before markState) bool {
 	return true
 }
 
-// marked reports whether a mark is left (mark, confirmMarks).
 func (d *severableDialer) marked() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.marking
 }
 
-// severableConn is a net.Conn severableDialer handed nats.go, with the TCP socket under it. Its close
-// is a reset (reset) when its write failed or while it is marked as carrying a write the server has
-// not confirmed (severableDialer.mark): what the kernel still holds of it would otherwise go on being
-// sent once the link moves, after nats.go had given the connection up. nats.go gives up a connection
-// whose write failed, and one it declares stale, closing its socket with no failed write
-// (processOpErr), as it closes its socket at Close after its final flush. A close of a socket with
-// no failed write and no mark is a normal close, so every client that marks nothing closes as it
-// always did.
 type severableConn struct {
 	net.Conn
 	socket net.Conn
@@ -199,9 +161,6 @@ func (c *severableConn) Close() error {
 	return c.Conn.Close()
 }
 
-// reset closes socket with SO_LINGER at 0, so the close is a TCP reset: whatever the kernel still
-// holds unsent is discarded, where an ordinary close would go on sending it, after the write that
-// was blocked on it, for as long as TCP retransmits. A socket that has no linger setting is closed.
 func reset(socket net.Conn) {
 	if lingering, ok := socket.(interface{ SetLinger(sec int) error }); ok {
 		_ = lingering.SetLinger(0)
@@ -209,16 +168,11 @@ func reset(socket net.Conn) {
 	_ = socket.Close()
 }
 
-// severableConnection is a client's connection with its dialer (Client.severable).
 type severableConnection struct {
 	conn   *nats.Conn
 	dialer *severableDialer
 }
 
-// noteSeverable records nc, which the caller is making c.Conn under c.mu, as the connection Sever
-// ends and the one clientOwning finds c by (Client.severable). CustomDialer is set before the
-// connection is made and never written after (natscred's probe reads it the same way), so the read
-// takes no lock of nats.go's.
 func (c *Client) noteSeverable(nc *nats.Conn) {
 	dialer, _ := nc.Opts.CustomDialer.(*severableDialer)
 	c.severable.Store(&severableConnection{conn: nc, dialer: dialer})

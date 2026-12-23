@@ -77,14 +77,23 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeComment":  itemRowNoOwnerLock,
 		"writeMessages": itemRowNoOwnerLock,
 	},
-	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
-	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},
+	"internal/dispatch/api/broadcasts.go":          {"writeBroadcast": itemRowNoOwnerLock},
+	"internal/dispatch/docs/decided_wording.go":    {"restoreWordings": itemRowCallersTransaction},
+	"internal/dispatch/api/relay_intent.go":        {"intentClaimMirrorSQL": itemRowNoOwnerLock},
+	"internal/dispatch/outbox/intents_adoption.go": {"adoptAttempt": itemRowNoOwnerLock},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": itemRowNoOwnerLock,
 		"Move":         itemRowNoOwnerLock,
 		"PutCutover":   itemRowNoOwnerLock,
 		"PutRecord":    itemRowNoOwnerLock,
 		"Restore":      itemRowNoOwnerLock,
+	},
+	"internal/dispatch/store/cmd/baseline/cut.go": {
+		"freezeVarying":    itemRowNoOwnerLock,
+		"recomputeVarying": itemRowNoOwnerLock,
+	},
+	"internal/pgmigrate/baseline.go": {
+		"RecordBaseline": itemRowNoOwnerLock,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     itemRowNoOwnerLock,

@@ -204,8 +204,9 @@ async function seedPhoneInbox(): Promise<{
   const short = await createAsk(lease.key, { question: shortQuestion }, session);
   const replay = await createIssue({ project: "CORE", title: "Replay budget" });
   const longFirstLine = "How far back does a replay go, and what does it read first?";
+  // Keep enough separate paragraphs to scroll without exceeding the question limit.
   const notes = Array.from(
-    { length: 12 },
+    { length: 9 },
     (_, index) =>
       `Note ${index + 1}: the replay reads the ledger, then the mirror, and each keeps a clock of its own that drifts.`
   );

@@ -89,7 +89,7 @@ func (l *liveBroker) approvedMachineLogin(t *testing.T, key *ecdsa.PrivateKey, b
 // TestTheBinaryRevokesAReplacedAccountBySubject is the live proof of the revoke by account. The
 // replaced account's sign-in and machine login, made before the move, end with their tokens; its
 // still-valid identity token, minted before the move, trades nothing on a box key it never traded;
-// the holder's sign-in made two seconds after the move, before the revoke landed, survives it and
+// the holder's sign-in made after the move, before the revoke landed, survives it and
 // keeps trading, and so does one made after it; and a repeat revoke answers zeros.
 //
 // Controls, each in enroll.Service.RevokePersonSubject: end the person's rows created before the
@@ -112,8 +112,6 @@ func TestTheBinaryRevokesAReplacedAccountBySubject(t *testing.T) {
 	machineToken := func() string {
 		return mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName)
 	}
-	// The replaced account's own identity token, minted before the move and valid for its hour:
-	// what a departing account still holds once the address is another's.
 	replacedToken := personTokenOf(t, google, googleKey, replacedSub, person)
 
 	replacedBox := newLiveBroker(broker.Addr, proofKey(t))
@@ -122,9 +120,6 @@ func TestTheBinaryRevokesAReplacedAccountBySubject(t *testing.T) {
 	replacedMachine := newLiveBroker(broker.Addr, machineKey)
 	replacedLogin := replacedMachine.approvedMachineLogin(t, machineKey, apiToken, google.URL(), replacedSub)
 
-	// The move, and the holder's first sign-in two seconds after it, before Dispatch's revoke
-	// reaches the broker.
-	time.Sleep(2 * time.Second)
 	holderBox := newLiveBroker(broker.Addr, proofKey(t))
 	holderSignIn := holderBox.exchanged(t, signInForm(personTokenOf(t, google, googleKey, holderSub, person), machineToken(), "ada-holder-box"))
 
@@ -167,7 +162,7 @@ func TestTheBinaryRevokesAReplacedAccountBySubject(t *testing.T) {
 	})
 
 	t.Run("the holder's sign-in made before the revoke landed survives it and trades on", func(t *testing.T) {
-		plain.requireActive(t, holderSignIn, apiToken, true, "the holder's sign-in is the holder's, made two seconds after the move")
+		plain.requireActive(t, holderSignIn, apiToken, true, "the holder's sign-in is the holder's, made after the move")
 		holderBox.exchanged(t, signInForm(personTokenOf(t, google, googleKey, holderSub, person), machineToken(), "ada-holder-box"))
 	})
 

@@ -36,24 +36,15 @@ func sameProducer(files *sourceFiles, a, b inputRef) bool {
 	return x.Key != "" && y.Key != "" && x.RunID == y.RunID && x.Attempt == y.Attempt && x.JobID == y.JobID && x.HeadSHA == y.HeadSHA
 }
 
-// An sh_test may be a Go test's public wrapper: the tools, tagged, checked and deadline
-// wrappers in bazel/go/defs.bzl, or a two-build scenario in packages/envoy/scripts/defs.bzl.
-// Its own test.log contains the inner binary's output under the public label; no inner result
-// is required in the BEP. A shell harness is also an sh_test, so this rule kind alone establishes
-// no Go test: prepareReports accepts it only through its own log with Go test-level results.
 const (
 	goTestKind  = "go_test rule"
 	wrapperKind = "sh_test rule"
 )
 
-// incompleteInvocation says the build events are no complete invocation: they have no start, no
-// finish with an exit code, or no last message.
 func incompleteInvocation(s *bep.Stream) bool {
 	return s.Started == nil || s.Finished == nil || !s.Finished.HasExitCode || !s.LastMessage
 }
 
-// executedResult finds the result of a complete invocation that ran in this invocation, not one
-// missing, aborted or reused, with a status the profiles read.
 func executedResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
 	if incompleteInvocation(stream) {
 		return nil, fmt.Errorf("BEP invocation is incomplete")
@@ -81,8 +72,6 @@ func executedResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error
 	return r, nil
 }
 
-// targetKinds says whether the result's label is configured as a go_test and as an sh_test, and
-// whether its target completed in the result's configuration.
 func targetKinds(stream *bep.Stream, id bep.ResultID) (goTest, shTest, completed bool) {
 	for _, c := range stream.Configured {
 		if c.Label == id.Label && c.TargetKind == goTestKind {
@@ -100,7 +89,6 @@ func targetKinds(stream *bep.Stream, id bep.ResultID) (goTest, shTest, completed
 	return goTest, shTest, completed
 }
 
-// findResult returns the bound executed result and whether it needs wrapper-log conversion.
 func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, bool, error) {
 	r, err := executedResult(stream, id)
 	if err != nil {
@@ -113,14 +101,10 @@ func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, bool, err
 	return r, shTest && !goTest, nil
 }
 
-// verifyOutputBinding binds an archive member to the result's testActionOutput of that name: the
-// member and the stream are of one producer, its path is the producer's testlogs layout of the
-// output's URI, and its digest and length are those Bazel supplies.
 func verifyOutputBinding(files *sourceFiles, stream, member inputRef, result *bep.TestResult, output string) error {
 	if !sameProducer(files, stream, member) {
 		what := output
 		if output == "test.log" {
-			// The Go profiles name their bound test.log the log.
 			what = "log"
 		}
 		return fmt.Errorf("BEP and %s have different source producers", what)
@@ -163,8 +147,6 @@ func verifyOutputBinding(files *sourceFiles, stream, member inputRef, result *be
 	return nil
 }
 
-// The producer copies the original proto ID into executed.jsonl, including its configuration
-// object. This is an association file, not another build-event parser.
 func verifyEventsMapping(files *sourceFiles, r reportInput) error {
 	b := r.BEP
 	if !sameProducer(files, b.Stream, r.Data) || !sameProducer(files, b.Stream, *b.Executed) {
@@ -236,7 +218,6 @@ func convertLog(ctx context.Context, log, dst, pkg string, duration time.Duratio
 	if err := errors.Join(err, in.Close(), out.Close()); err != nil {
 		return err
 	}
-	// Convert once per result; only conversion-time fields and package duration change.
 	in, err = os.Open(dst)
 	if err != nil {
 		return err
@@ -274,8 +255,6 @@ func convertLog(ctx context.Context, log, dst, pkg string, duration time.Duratio
 	return os.Rename(normalized, dst)
 }
 
-// inspectEvents reads a report's test2json events: their count, the package's terminal action,
-// and of the tests' own results how many there are and how many failed.
 func inspectEvents(name, pkg string, timed bool) (events int, terminal string, tests, failedTests int, err error) {
 	f, err := os.Open(name)
 	if err != nil {
@@ -300,8 +279,6 @@ func inspectEvents(name, pkg string, timed bool) (events int, terminal string, t
 		if err != nil {
 			return
 		}
-		// go test -json reports the build of the package's test binary under its ImportPath, with
-		// no Package. Such an event is no test event; a failed build still fails the package below.
 		if e.Package == "" && (e.Action == "build-output" || e.Action == "build-fail") {
 			if e.ImportPath != pkg && e.ImportPath != pkg+".test" && e.ImportPath != pkg+" ["+pkg+".test]" {
 				err = fmt.Errorf("events contain a build of another package %q", e.ImportPath)
@@ -344,7 +321,6 @@ func inspectEvents(name, pkg string, timed bool) (events int, terminal string, t
 	return
 }
 
-// goModules is the provider's known workspace module layout, most specific directory first.
 var goModules = []struct{ directory, importPath string }{
 	{"packages/daemon", "github.com/sjawhar/legion/daemon"},
 	{"packages/envoy/infra", "github.com/sjawhar/envoy/infra"},
@@ -352,7 +328,6 @@ var goModules = []struct{ directory, importPath string }{
 	{"tools", "github.com/sjawhar/legion/tools"},
 }
 
-// envoyPrefix is the module prefix kept.py strips: an Envoy package is named relative to it.
 const envoyPrefix = "github.com/sjawhar/envoy/"
 
 func packageForLabel(label string) (string, error) {
@@ -383,8 +358,6 @@ func labelDirectory(label string) (string, error) {
 	return directory, nil
 }
 
-// packageDirectory is the repository directory of a comparator package name: an Envoy package
-// relative to envoyPrefix, any other package by its full import path in goModules.
 func packageDirectory(pkg string) (string, error) {
 	if !strings.HasPrefix(pkg, "github.com/") {
 		pkg = envoyPrefix + pkg
@@ -406,11 +379,6 @@ func packageDirectory(pkg string) (string, error) {
 	return "", fmt.Errorf("package %s is outside the provider's known workspace module layout", pkg)
 }
 
-// raceAPILeg says the source is the BEP artifact of a leg of ci.yaml's test-arm64 job, the legs
-// that run the Dispatch API's race tests (api_test and its parts, race = "on", no class tag): the
-// job is named `test-arm64 (<leg>)`, as GitHub names a leg of its matrix, and the artifact is the
-// one that leg uploads, `bazel-bep-test-arm64-<leg>` (ci.yaml's step "Keep this leg's evidence").
-// acquireSource holds the job to the run and the artifact to the job.
 func raceAPILeg(s sourceInput) bool {
 	rest, ok := strings.CutPrefix(s.JobName, "test-arm64 (")
 	if !ok {
@@ -433,8 +401,6 @@ type reportDataKey struct {
 	member string
 }
 
-// preparedReport is one validated executed report: its manifest entry, its source, the events
-// file the readers consume and, for a BEP binding, its stream.
 type preparedReport struct {
 	input  reportInput
 	source sourceInput
@@ -442,8 +408,6 @@ type preparedReport struct {
 	stream *bep.Stream
 }
 
-// comparisonPackage is a report's package as the comparators name it: Envoy-relative, any other
-// package by its full import path.
 func comparisonPackage(r reportInput) string {
 	return strings.TrimPrefix(r.Package, envoyPrefix)
 }
@@ -607,9 +571,6 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 	return prepared, nil
 }
 
-// verifyMeasurement reads the bound measurement commit itself: a measurement report stands on the
-// base side only for a commit whose sole parent is the exact merge base, base_sha, and whose every
-// changed file is a BUILD file that only adds the `external` tag to test rules.
 func verifyMeasurement(ctx context.Context, m *proofManifest, src *sourceRepo) error {
 	b := m.Binding
 	if b.OriginalBaseSHA != m.BaseSHA {
@@ -632,17 +593,12 @@ func verifyMeasurement(ctx context.Context, m *proofManifest, src *sourceRepo) e
 	return nil
 }
 
-// absenceObservation is a changed package that has no base report because the provider found no
-// test target for it at the bound base commits.
 type absenceObservation struct {
 	Package   string   `json:"package"`
 	Directory string   `json:"directory"`
 	Commits   []string `json:"commits"`
 }
 
-// keptPopulation checks that the reports cover the complete changed-package list and returns the
-// comparator's base and head paths. A package with no base report stands only where the base
-// commit's own tree shows no test target for it: kept.py then prints its UNKNOWN base line.
 func keptPopulation(ctx context.Context, m *proofManifest, reports []preparedReport, src *sourceRepo, record *invocation) (base, head []string, err error) {
 	populations := map[string]map[string]bool{"base": {}, "head": {}}
 	for _, p := range reports {

@@ -145,7 +145,8 @@ type StackPlace struct {
 }
 
 // PullRequest is one pull request as the window judges it. Head is its head row's head and
-// FactsHead the head its recorded facts were read at. Approvals are the approval evidence of a
+// FactsHead the head its recorded facts were read at. StoredHeadRef is the actual head branch;
+// HeadRef names only the selected stack layer. Approvals are the approval evidence of a
 // repository in review mode; ApprovalCheck is that of one in check mode (Ready): GitHub's newest
 // run of the configured approval check by the trusted App at Head, the head row's head, as the
 // loader's last read there found it. It is nil where that read found none, and also where the
@@ -193,6 +194,7 @@ type StackPlace struct {
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
+	StoredHeadRef                     string
 	Draft, Queued                     bool
 	QueueHead                         string
 	Approvals                         []Approval

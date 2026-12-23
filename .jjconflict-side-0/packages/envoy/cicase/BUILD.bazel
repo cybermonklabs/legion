@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# This test runs only as cicase_check_states_test.
+# gazelle:exclude cicase_test.go
+
+go_library(
+    name = "cicase",
+    srcs = ["cicase.go"],
+    importpath = "github.com/sjawhar/envoy/cicase",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/internal/contracts",
+    ],
+)
+
+# keep
+go_test(
+    name = "cicase_check_states_test",
+    size = "small",
+    srcs = ["cicase_test.go"],
+    # The check-state contract changes which inputs the classifier must accept.
+    data = ["//packages/contracts:check_state_contract"],  # keep
+    embed = [":cicase"],
+)

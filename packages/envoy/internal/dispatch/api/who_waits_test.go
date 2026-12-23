@@ -8,14 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// One expression decides whose list an ask is in: askedOfPersonExpression, the person somebody
-// handed the ask to, else the assignee of its issue, else the default assignee of its project,
+// One expression decides whose list an ask is in: inboxsql.AskedOfPersonExpression, the person
+// somebody handed the ask to, else the assignee of its issue, else the default assignee of its project,
 // which every project names. The Go half of dispatch://INFRA-1576's c-one-expression-decides is
 // this file's TestOneExpressionDecidesWhoWaits, which reads every answer for the same ask and the
 // same person, beside the code-rule analyzer askedofexpr (internal/lint/askedofexpr), which holds
-// the seven reads to the one constant and the rule to one spelling in the module's Go, and
-// TestNoMigrationSpellsWhoWaits in one_expression_guard_test.go, which holds the module's .sql
-// files to none. The check's `run` names TestOneExpressionDecidesWhoWaits and anchors nothing;
+// the seven reads to the one constant and the rule to one spelling in the module's Go. The
+// check's `run` names TestOneExpressionDecidesWhoWaits and anchors nothing;
 // that is why the test and the file here carry that name rather than the package's
 // sentence-style one.
 

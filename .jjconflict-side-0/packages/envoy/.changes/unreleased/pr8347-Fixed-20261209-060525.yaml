@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Listener shutdown stops admitting role handovers, cancels the kept, taken and swept handovers still running, and waits for them to return before it drains the NATS connections they write through, within the stop budget it already had.
+  A handover start that shutdown refuses gives back what it had taken for the handover: the role's count of started handovers, or the sweep's hold on the role and its sweep slot.
+  A handover that returns just as that wait runs out counts as finished, so shutdown does not report it as still running.
+time: 2026-12-09T06:05:25Z
+custom:
+    Issue: pr8347

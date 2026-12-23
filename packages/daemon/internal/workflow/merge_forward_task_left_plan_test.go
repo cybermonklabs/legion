@@ -47,7 +47,7 @@ func taskLeftPlan(t *testing.T, pool *pgxpool.Pool) (*Engine, claim.Token) {
 		return record.NewStore().DeleteTasks(t.Context(), tx, root.Key, root.Generation, []string{"gone"})
 	})
 	standAsRows(t, pool, root.Key)
-	return withDeployment(returnEngine()), gone
+	return returnEngine(), gone
 }
 
 // The ready of a launch of impl-gone applies, asks and holds nothing, and tells nobody; the

@@ -1,0 +1,15 @@
+-- 20261210061216_pull_request_window_mergeable_read_at.up.sql — provenance for a mergeability read.
+--
+-- A head/base-branch pair alone is not safe across mixed binaries. An older writer does not
+-- clear the affirmative pair on UNKNOWN. Unrelated facts writes advance updated_at, so that
+-- row-wide time does not prove a mergeability read. Only writeWindowMergeableRead writes this
+-- nullable column, with the query's own database-clock start, in the pair's write statement.
+--
+-- A print-enabled process captures its start from the database clock once at boot and accepts
+-- MERGEABLE only from a read begun at or after that time. writeWindowMergeableRead stamps this
+-- column in every mode.
+--
+-- No default, backfill or constraint: the ALTER rewrites and refuses no rows.
+-- The runner bounds the table-lock wait; the lock lasts through commit. Old builds ignore this
+-- column, and rollback leaves it in place. Keep the separate off-first rollout order.
+alter table pull_request_window_facts add column mergeable_read_at timestamptz;

@@ -1,0 +1,268 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# Job test-arm64: the package's test script (`bun run test`: src/tests and tests).
+# tests/entries.test.ts draws the dashboard's display-tree fixture.
+# Give the live editor, long Markdown parses and the hard-break grid separate test actions.
+# resources:memory: its processes held 1,032 MB at once (run 50601219288's test-arm64 (6), its
+# leg's `ci-leg: machine` line at 08:31:09Z), with a tenth more (INFRA-6469).
+_HARD_BREAK_TEST = "tests/hard-break-before-html.test.ts"
+
+_HARD_BREAK_GRID_TAIL_TEST = "tests/hard-break-before-html-grid-tail.test.ts"
+
+_HARD_BREAK_GRID = "tests/hard-break-before-html-grid.ts"
+
+_LIVE_EDITING_TESTS = glob(["tests/table-*.test.ts"]) + [
+    "tests/cell-line-widths.test.ts",
+    "tests/copy-selected-cells.test.ts",
+    "tests/empty-list-paragraph.test.ts",
+    "tests/file-insertion.test.ts",
+    "tests/insert-menu-items.test.ts",
+    "tests/insert-menu.test.ts",
+    "tests/outliner-generated.test.ts",
+    "tests/outliner.test.ts",
+    "tests/progressive-build-host.test.ts",
+    "tests/progressive-build.test.ts",
+    "tests/shared-undo.test.ts",
+    "tests/whole-text-input.test.ts",
+]
+
+_LONG_MARKDOWN_TESTS = [
+    "tests/heavy-bodies.test.ts",
+    "tests/nested-directive.test.ts",
+]
+
+_MARKDOWN_TESTS = [
+    "tests/live-headless-parity.test.ts",
+    "tests/parse-order.test.ts",
+    "tests/parser-patches-cost.test.ts",
+    "tests/paste-matrix.test.ts",
+    "tests/task-form-paste.test.ts",
+    "tests/typed-block-parity.test.ts",
+]
+
+_EDITOR_TEST_DATA = glob(
+    ["src/**"],
+    exclude = [
+        "**/*.test.ts",
+        "src/tests/**",
+    ],
+) + [
+    "//packages/contracts:srcs",
+    "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
+    "//packages/test-fixtures:srcs",
+]
+
+_MARKS_EDITOR_TEST_DATA = [
+    "tests/block-schema-fixture.ts",
+    "tests/dom-window.ts",
+    "tests/marks-editor.ts",
+    "tests/paste.ts",
+]
+
+_MARKDOWN_ONLY_HELPERS = [
+    "tests/live-paste.ts",
+    "tests/paste-matrix-cases.ts",
+]
+
+bun_test(
+    name = "bun_test_main",
+    size = "small",
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = [
+            _HARD_BREAK_GRID_TAIL_TEST,
+            _HARD_BREAK_TEST,
+        ] + _LIVE_EDITING_TESTS + _LONG_MARKDOWN_TESTS + _MARKDOWN_TESTS,
+    ),
+    data = _EDITOR_TEST_DATA + glob(
+        ["tests/**/*.ts"],
+        exclude = [
+            "**/*.test.ts",
+            _HARD_BREAK_GRID,
+        ] + _MARKDOWN_ONLY_HELPERS,
+    ) + [
+        "src/tests/harness.ts",
+        ":sdk_tarballs",
+        "//packages/contracts:fixtures/minutes-attribute-values.json",
+        "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
+        "//packages/envoy/cmd/dispatch:reads_proof_editor",
+        "//packages/envoy/going:reads_proof_editor",
+    ],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_live_editing",
+    size = "small",
+    srcs = _LIVE_EDITING_TESTS,
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [
+        "tests/held-clock.ts",
+        "tests/list-key-carets.ts",
+        "tests/menu-dom.ts",
+        "tests/progressive-build-fixture.ts",
+        "tests/table-actions.ts",
+        "tests/table-alignment-room.ts",
+        "tests/two-editors.ts",
+    ],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_hard_break_before_html",
+    size = "small",
+    srcs = [_HARD_BREAK_TEST],
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_hard_break_before_html_grid_tail",
+    size = "small",
+    srcs = [_HARD_BREAK_GRID_TAIL_TEST],
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_long_markdown",
+    size = "small",
+    srcs = _LONG_MARKDOWN_TESTS,
+    data = _EDITOR_TEST_DATA + [
+        "tests/block-schema-fixture.ts",
+        "tests/cpu-time.ts",
+    ],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_markdown",
+    size = "small",
+    srcs = _MARKDOWN_TESTS,
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + _MARKDOWN_ONLY_HELPERS + [
+        "tests/cpu-time.ts",
+    ],
+    tags = ["resources:memory:1200"],
+)
+
+test_suite(
+    name = "bun_test",
+    tests = [
+        ":bun_test_hard_break_before_html",
+        ":bun_test_hard_break_before_html_grid_tail",
+        ":bun_test_live_editing",
+        ":bun_test_long_markdown",
+        ":bun_test_main",
+        ":bun_test_markdown",
+    ],
+)
+
+# Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
+# tsconfig.json, which takes src/, tests/ and scripts/).
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    data = glob([
+        "scripts/**/*.ts",
+        "src/**/*.mjs",
+        "src/**/*.ts",
+        "tests/**/*.ts",
+    ]) + [
+        "tsconfig.json",
+        "//packages/contracts:api_documents",
+        "//packages/contracts:fixtures/minutes-attribute-values.json",
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+)
+
+# The sources a package that imports @legion/proof-editor reads: the modules its exports map
+# names (src/), tests/pending-fixture.ts, whose helpers the `./testing` entry (src/testing.ts)
+# re-exports, and tests/pending-raw.ts, which that fixture imports, the manifest, its
+# tsconfig.json, and @legion/contracts, which they import. The upstream modules the tarball beside
+# the manifest installs are the install's (//:bun_install_inputs holds the tarball).
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tests/pending-fixture.ts",
+        "tests/pending-raw.ts",
+        "tsconfig.json",
+        "//packages/contracts:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The editor's TypeScript, every scroll site of which the reader's-place check's harness holds to
+# its module in its last case (//.github/scripts:check_readers_place_test). The check reads .tsx
+# too, and the editor has none yet: the glob may match none, so a .tsx added later is in it.
+filegroup(
+    name = "reads_github_scripts",
+    srcs = glob(
+        [
+            "src/**/*.ts",
+            "src/**/*.tsx",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The helpers of tests/ that pmdoc's fixture generator runs (gen/gen.ts and gen/capture-main-live.ts
+# in packages/envoy/internal/dispatch/pmdoc): tests/live-paste.ts, the live editor's own parse and
+# its plain-text paste, step by step, and the helpers it builds that editor and pastes with,
+# tests/block-schema-fixture.ts among them, which tests/marks-editor.ts imports
+# (//packages/envoy/internal/dispatch/pmdoc/gen:check and :typecheck).
+filegroup(
+    name = "reads_pmdoc_gen",
+    srcs = [
+        "tests/block-schema-fixture.ts",
+        "tests/dom-window.ts",
+        "tests/live-paste.ts",
+        "tests/marks-editor.ts",
+        "tests/paste.ts",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
+)
+
+# The modules the e2e drivers' typecheck compiles (scripts/e2e/typed-block-parity.ts imports the
+# strict reader from src/ and the server's block schema and the reading digest from
+# tests/block-schema-fixture.ts), for //scripts/e2e/lib:typecheck.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "tests/block-schema-fixture.ts",
+        ":srcs",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
+exports_files(
+    [
+        "ARCHITECTURE.md",
+        "package.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The license the Dispatch web app's build copies into its dist/THIRD_PARTY_NOTICES.txt, since the
+# app bundles the editor (scripts/third-party-notices.ts reads each bundled package's license).
+exports_files(
+    ["LICENSE"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# The file: tarball the manifest installs, which //:bun_install_inputs holds.
+filegroup(
+    name = "sdk_tarballs",
+    srcs = glob(["proof-sdk-*.tgz"]),
+    visibility = ["//:__pkg__"],
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

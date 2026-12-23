@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Unsubscribe and the admin `DELETE /v1/interests/{session_id}` preserve a consumer filter request's connection-loss error through the write fence and route, returning HTTP 503 instead of discarding the error.
+time: 2026-12-09T00:44:55Z
+custom:
+    Issue: pr8267

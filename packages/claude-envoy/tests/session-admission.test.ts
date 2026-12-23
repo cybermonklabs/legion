@@ -1,5 +1,3 @@
-// Which id the channel server's connection is admitted as, under a broker token that admits one
-// session at a time: what the live view waits on before it takes a `/clear`'s control subject.
 import { expect, test } from "bun:test"
 import { sessionAdmission } from "../src/channel-connection"
 

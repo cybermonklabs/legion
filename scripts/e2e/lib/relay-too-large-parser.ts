@@ -5,34 +5,11 @@ import { judgeRun } from "./relay-too-large-judge";
 import { mutationOutcome } from "./relay-too-large-mutation";
 import { MUTATIONS } from "./relay-too-large-mutations";
 
-// The command line of the live check of a message too large to relay that
-// scripts/e2e/relay-too-large-sessions.sh drives against the real sessions it starts (Oh My Pi,
-// Claude Code and Codex, as its --sessions requests), and of the check of its reading against
-// captures of every output it reads (scripts/e2e/testdata/relay-too-large/).
-//
-//   bun scripts/e2e/lib/relay-too-large-parser.ts --check-fixtures <dir>
-//   bun scripts/e2e/lib/relay-too-large-parser.ts --judge <run-dir>
-//
-// --check-fixtures reads the fixtures of every row of FIXTURE_ROWS, each of which must be in <dir>
-// with its source and, for each of EXPECTED_KEYS, its expected value in <dir>/manifest.json
-// (relay-too-large-fixtures.ts). The head's fixtures must read as manifest.json expects and pass
-// every criterion of relay-too-large-criteria.ts. The baseline's must read as manifest.json expects
-// and fail those criteria for the reasons main's code gives them: no notice, its
-// silent-acknowledgement WARN line (one after step 1, then 1 + k), and a 200 for the band probe.
-// Then each of MUTATIONS (relay-too-large-mutations.ts), a copy of the fixtures with one fault,
-// must fail with its own diagnostic. Exit 0 when all of that holds, 1 when any of it does not.
-//
-// --judge reads a run directory the driver wrote, its manifest.json and the raw outputs beside it,
-// holds every session the run requested to every criterion (judgeRun, relay-too-large-judge.ts),
-// writes <run-dir>/verdict.json ({pass, failures, summary}) and exits 0 on a pass, 1 on a fail.
-// Exit 2 for a wrong command line.
-
 export interface FixtureCheck {
   failures: string[];
   lines: string[];
 }
 
-/** The fixture check of DIR: its failures (none for a pass) and what it found. */
 export function checkFixtures(dir: string): FixtureCheck {
   const files = loadFixtureSet(dir);
   const { failures, rejection } = judgeFixtures(files);

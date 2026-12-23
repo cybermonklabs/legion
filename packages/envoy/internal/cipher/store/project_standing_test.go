@@ -30,7 +30,6 @@ func TestProjectStandingKeepsTheLaterAnswer(t *testing.T) {
 	}
 	t1 := time.Date(2026, 11, 22, 0, 0, 1, 0, time.UTC)
 	t2, t3, t4 := t1.Add(time.Second), t1.Add(2*time.Second), t1.Add(3*time.Second)
-	// A read whose at is zero wants nothing kept.
 	type read struct {
 		person, visibility string
 		visible            bool
@@ -88,7 +87,6 @@ func TestProjectStandingNoSuchProjectEndsAtAnAnswerThatItExists(t *testing.T) {
 	const ada, bob, carol, dave = "ada@example.com", "bob@example.com", "carol@example.com", "dave@example.com"
 	t0 := time.Date(2026, 11, 22, 0, 0, 1, 0, time.UTC)
 	t1, t2, t3 := t0.Add(time.Second), t0.Add(2*time.Second), t0.Add(3*time.Second)
-	// A read whose at is zero wants nothing kept.
 	type read struct {
 		person, visibility string
 		visible            bool
@@ -171,7 +169,6 @@ func TestProjectStandingPublicEndsAtAnAnswerThatItIsPrivate(t *testing.T) {
 	const ada, bob, carol, dave = "ada@example.com", "bob@example.com", "carol@example.com", "dave@example.com"
 	t0 := time.Date(2026, 11, 22, 0, 0, 1, 0, time.UTC)
 	t1, t2, t3, t4 := t0.Add(time.Second), t0.Add(2*time.Second), t0.Add(3*time.Second), t0.Add(4*time.Second)
-	// A read whose at is zero wants nothing kept.
 	type read struct {
 		person, visibility string
 		visible            bool
@@ -281,8 +278,6 @@ func TestTheBrokerKeepsAtMostMaxKeptMissingProjectsNoSuchProjectAnswers(t *testi
 	ctx := t.Context()
 	const ada, carol = "ada@example.com", "carol@example.com"
 	t0 := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
-	// K1 to K<cap>, one a second from t0, each no project; HIDES no project as of t0, beside
-	// ada's answer that she may see it as of the second before.
 	if _, err := st.Pool.Exec(ctx, `insert into project_standing (person, project, visibility, visible, asked_at)
 		select '', 'K' || i, null, false, $1::timestamptz + make_interval(secs => i) from generate_series(1, $2::int) i
 		union all select '', 'HIDES', null, false, $1::timestamptz

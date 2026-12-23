@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+exports_files(
+    [
+        "build.sh",
+        "finalize-cyclic-bins.mjs",
+        "install-key.ts",
+        "output.sh",
+        "runner.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "typescript",
+    srcs = ["@bun_checkout//:install.tar"],
+    outs = ["typescript.js"],
+    cmd = """
+work=$$(mktemp -d)
+trap 'rm -rf "$$work"' EXIT
+tar -xf $< -C "$$work" --occurrence=1 node_modules/typescript
+if [ -L "$$work/node_modules/typescript" ]; then
+  tar -xf $< -C "$$work" --occurrence=1 "node_modules/$$(readlink "$$work/node_modules/typescript")/lib/typescript.js"
+fi
+cp -L "$$work/node_modules/typescript/lib/typescript.js" $@
+""",
+    visibility = ["//visibility:public"],
+)
+
+all_files()

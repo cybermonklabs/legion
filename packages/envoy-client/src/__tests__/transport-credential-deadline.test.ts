@@ -1,13 +1,3 @@
-// packages/envoy-client/src/__tests__/transport-credential-deadline.test.ts
-//
-// An Envoy call hands its credential the call's own deadline, so a credential that is still
-// waiting (a pod whose session's registration has not landed) fails the call at that deadline
-// instead of holding it. broker-credential-registration.test.ts covers what the broker credential
-// does with the deadline; this covers that the transport gives it one, that a real broker
-// credential fails fast where its broker cannot answer, so a listener that asks for no credential
-// keeps its calls, and that a trade still under way holds back every attempt of a call but its
-// last (`transport.ts`, `attemptOnce`).
-
 import { afterEach, expect, jest, mock, setSystemTime, test } from "bun:test";
 import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -20,28 +10,19 @@ import { brokerStandIns } from "./broker-stand-ins";
 
 const { podEnvironment, servers } = brokerStandIns("transport-credential-deadline");
 
-// A spy a row left, or a system time a row moved, a failed one's included, reaches no next row.
 afterEach(() => {
   jest.useRealTimers();
   mock.restore();
   setSystemTime();
 });
 
-/** The session the credential's refusal names. */
 const POD_SESSION = "implementer-g1";
 
-/** The credential's share of an attempt whose deadline is `deadlineMs` (`credentialDeadline`):
- *  the deadline less the request's reserve, 1 s or half the deadline. A listener call's attempt
- *  has `LISTENER_CALL_TIMEOUT_MS`, 5 s, of which the credential's share is 4 s. */
 function shareOf(deadlineMs: number): number {
   return Math.ceil(deadlineMs - Math.min(1_000, deadlineMs / 2));
 }
 
 test("an Envoy call gives its credential the attempt less the request's reserve, and goes without the credential that did not come", async () => {
-  // The credential waits the attempt less the request's reserve (`credentialDeadline`); one still
-  // waiting then stops, and the request goes without it in the reserve. A listener that wants a
-  // credential answers 401, and the call's error names both halves: that answer, and what the
-  // credential said when its wait ended.
   const fetched: (string | null)[] = [];
   const given: (AbortSignal | undefined)[] = [];
   const client = createEnvoyClient({
@@ -72,21 +53,15 @@ test("an Envoy call gives its credential the attempt less the request's reserve,
   const call = client.getRole("implementer");
   await until("the credential handed its signal", () => given.length === 1);
   expect(given[0], "the call handed its credential no deadline").toBeInstanceOf(AbortSignal);
-  // The transport's own deadline timer ends the signal; the transport takes no clock of a test's.
   const waited = given[0] as AbortSignal;
   expect(waited.aborted).toBe(false);
   await expect(call).rejects.toThrow(
     `answered 401, and this machine's Envoy credential could not be minted: pending: ${POD_SESSION}`
   );
   expect(waited.aborted).toBe(true);
-  // The call asked the listener once, without the credential that did not come.
   expect(fetched).toEqual([null]);
 });
 
-// The listener refuses a request without the credential it wants at its auth gate, before any
-// route runs (`apiauth.go`), so a send it answered so stored nothing: the call says the send was
-// refused, in both halves' words, and never that it may have arrived with a resend to make. A send
-// whose earlier attempt went unanswered stays unconfirmed, since that attempt may have stored it.
 test("a send the auth gate refused for want of the credential that could not be minted is refused, not unconfirmed", async () => {
   const pending = {
     scheme: "DPoP" as const,
@@ -122,11 +97,9 @@ test("a send the auth gate refused for want of the credential that could not be 
   expect((refused as Error).message).toBe(
     `POST http://listener.test/v1/messages/send answered 401, and this machine's Envoy credential could not be minted: pending: ${POD_SESSION}`
   );
-  // Both attempts went, under one key: the broker may have come back for the second.
   expect(sent).toHaveLength(2);
   expect(sent[0]).toBe(sent[1] as string);
 
-  // A first attempt the listener may have acted on (a 503) keeps the send unconfirmed.
   sent.length = 0;
   answers.push(Response.json({ error: "restarting" }, { status: 503 }));
   expect(await send().catch((error: unknown) => error)).toBeInstanceOf(EnvoySendUnconfirmedError);
@@ -149,11 +122,6 @@ test.each([
 ])(
   "a listener that asks for no credential keeps its calls while the broker %s",
   async (_, broker) => {
-    // A pod with no Envoy bearer presents its broker credential on every listener call. The
-    // credential fails fast where the broker cannot answer, so the call goes without it and stands
-    // on the listener's own answer, at once, rather than waiting out its 5 s attempt: the row holds
-    // the credential's share of the attempt (`holdDeadlines`) and never ends it, so a call that
-    // waited on its share would never be answered.
     holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
     const fetched: { readonly url: string; readonly authorization: string | null }[] = [];
     const client = createEnvoyClient({
@@ -182,14 +150,12 @@ test.each([
   }
 );
 
-/** A broker at a port of its own that answers each trade as `answer` does. */
 function brokerAt(answer: () => Promise<Response>): string {
   const broker = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: answer });
   servers.push(broker);
   return `http://127.0.0.1:${broker.port}`;
 }
 
-/** A token the broker grants, good for ten minutes. */
 function granted(): Response {
   return Response.json({
     access_token: fixtureSecret("granted"),
@@ -217,11 +183,6 @@ test.each([
 ])(
   "a listener that asks for no credential keeps its calls while the broker %s",
   async (_, broker) => {
-    // The credential waits the attempt less the request's reserve (4 s of the listener's 5), then
-    // stops, and the call goes without it in that last second and stands on the listener's own
-    // answer. The row holds that share (`holdDeadlines`): until it ends, the call sends nothing.
-    // Its one attempt is the call's last (`retry: false`); with a retry left, a trade still
-    // unanswered would send nothing on the first.
     const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
     const fetched: (string | null)[] = [];
     const client = createEnvoyClient({
@@ -248,8 +209,6 @@ test.each([
   }
 );
 
-/** A listener that answers a request without a credential as `bare` says, and one with it as a
- *  role's live holder; it records each request's `Authorization`. */
 function listener(bare: "401" | "open") {
   const fetched: (string | null)[] = [];
   const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -263,7 +222,6 @@ function listener(bare: "401" | "open") {
   return { fetched, fetch };
 }
 
-/** The reasons `withoutCredential` was told, as each request left, and the notices given. */
 function notices() {
   const asked: string[] = [];
   const told: string[] = [];
@@ -282,13 +240,6 @@ test.each([
 ] as const)(
   "a first trade that outlasts the first attempt's share: the attempt sends nothing, and the retry carries the token to a listener that %s",
   async (_, bare) => {
-    // A process's first listener call waits on its first trade, and so does a worker's whose
-    // token lapsed. Each attempt's credential waits 4 s of the attempt's 5. The first share ends
-    // with the trade still out, so that attempt sends nothing, and the next attempt's credential
-    // waits on the same trade, which lands inside its share. No request goes without the
-    // credential, to a listener that would take one as to one that would refuse it. The row
-    // holds each share (`holdDeadlines`) and the broker's answer (`release`); only the retry's own
-    // wait passes in real time.
     const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
     const release = Promise.withResolvers<void>();
     let trades = 0;
@@ -326,8 +277,6 @@ test.each([
 );
 
 test("a trade that never answers holds back every attempt but the call's last, which goes without the credential and says why", async () => {
-  // A broker that hangs for the whole call must not take a listener that asks for no credential
-  // down: the last attempt goes without the credential, and its notice names the trade still out.
   const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
   let trades = 0;
   const broker = brokerAt(() => {
@@ -361,7 +310,6 @@ test("a trade that never answers holds back every attempt but the call's last, w
   expect(told).toEqual(asked);
 });
 
-/** A listener that grants every role claim, recording each claim's `Authorization`. */
 function claimListener() {
   const claimed: (string | null)[] = [];
   const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -373,8 +321,6 @@ function claimListener() {
 }
 
 test("a conditional role claim whose trade outlasts a round's share sends nothing in that round, and claims with the token in the next", async () => {
-  // Each round of the claim is one attempt (`retry: false`), and the claim makes the next round
-  // itself: a round held for a trade still unanswered sends nothing, and the next waits on it.
   const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
   const release = Promise.withResolvers<void>();
   let trades = 0;
@@ -483,8 +429,6 @@ test("a conditional role claim against a broker that never answers holds its rou
 });
 
 test("a conditional role claim whose trade failed sends its first round without the credential, at once", async () => {
-  // Control: a failed trade holds no round back; the row never ends the credential's share, and
-  // reads how many rounds armed one.
   const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
   const broker = brokerAt(async () => new Response("the broker is away", { status: 503 }));
   const { claimed, fetch } = claimListener();
@@ -507,9 +451,6 @@ test("a conditional role claim whose trade failed sends its first round without 
 });
 
 test("a trade that failed still sends the call's first attempt without the credential, at once", async () => {
-  // Control: a broker that answered with a failure is no credential on its way, so the first
-  // attempt goes without it at once; the row never ends the credential's share, and counts the
-  // retries (`retryDraw` is drawn only before one).
   holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
   const broker = brokerAt(async () => new Response("the broker is away", { status: 503 }));
   const { fetched, fetch } = listener("open");
@@ -533,7 +474,6 @@ test("a trade that failed still sends the call's first attempt without the crede
 });
 
 test("a machine with no broker route sends the call's first attempt without a credential, and says why", async () => {
-  // Control: a machine with no credential at all sends the first attempt at once.
   const why = "AGENT_SECRETS_URL names no secrets broker to trade it at";
   const { fetched, fetch } = listener("open");
   const { asked, told, withoutCredential } = notices();
@@ -556,11 +496,6 @@ test("a machine with no broker route sends the call's first attempt without a cr
 });
 
 test("inside the renewal window, a broker that hangs leaves the call its live token and the time to send it", async () => {
-  // The token in hand is past its renewal, its half life (`renewalAt`), so the call waits for the
-  // renewal the credential starts, and the broker never answers it. At the end of the
-  // credential's share of the attempt the credential answers with the live token
-  // (`BrokerTokenClient.token`), and the request goes out with it in the time left, rather than
-  // on a deadline already spent.
   let trades = 0;
   const broker = Bun.serve({
     port: 0,
@@ -568,8 +503,6 @@ test("inside the renewal window, a broker that hangs leaves the call its live to
     fetch: async () => {
       trades += 1;
       if (trades > 1) return await new Promise<Response>(() => {});
-      // Good for 200 s, so renewed at 100 s: the row moves the clock to 150 s before the second
-      // call, while the token is still live.
       return Response.json({
         access_token: fixtureSecret("live"),
         issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
@@ -585,7 +518,6 @@ test("inside the renewal window, a broker that hangs leaves the call its live to
     retry: false,
     timeoutMs: 1_000,
     fetch: async (_url, init) => {
-      // As the runtime's fetch does: a request sent on a spent signal is never sent.
       if (init?.signal?.aborted) throw init.signal.reason;
       fetched.push(new Headers(init?.headers).get("Authorization"));
       return Response.json({
@@ -614,9 +546,6 @@ test("inside the renewal window, a broker that hangs leaves the call its live to
 });
 
 test("an open listener's 403 to a call that went without its credential stands as the listener's answer", async () => {
-  // A listener that requires a credential answers a request without one 401 and nothing else
-  // (`apiauth.go`); a 403 is the listener's own refusal of what the call asked, such as a send's
-  // capability, and its reason is the call's answer, not a credential that could not be minted.
   const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
   let trading = false;
   const broker = brokerAt(() => {
@@ -648,11 +577,6 @@ test("an open listener's 403 to a call that went without its credential stands a
 });
 
 test("a deregistration given a shutdown's remaining time goes out in it, without a credential still waiting", async () => {
-  // pi-envoy's shutdown has 1 s for its DELETE (`SHUTDOWN_DEADLINE_MS`). Given that time, the
-  // call makes one attempt whose credential waits on half of it, so the DELETE goes without the
-  // credential a silent broker holds back, inside the shutdown's second. The row holds that share
-  // of the 750 ms it gives (`holdDeadlines`): a credential given any longer share is never held,
-  // and the row's wait for it to be armed fails at its deadline.
   const share = holdDeadlines(shareOf(750));
   const deleted: (string | null)[] = [];
   const client = createEnvoyClient({

@@ -8,6 +8,9 @@
 # a testcase of the test.xml rules_go wrote for this run (XML_OUTPUT_FILE), spelt as rules_go spells
 # it (a subtest's spaces as underscores), with no failure, error or skip in it. So a required case
 # that was renamed, removed, skipped or failed fails the target.
+# A go_test with shards declares its cases once, under the first shard's label. Each shard
+# checks that all required parent tests still exist in the binary and that its own required
+# cases passed, even when a missing subtest would no longer appear in this shard's test.xml.
 # It refuses a run that a test-name filter narrowed (a -test.run or -test.skip among the test's
 # arguments, or TESTBRIDGE_TEST_ONLY, which --test_filter sets), and a run with a variable it
 # refuses (--refuse-env) set.
@@ -79,14 +82,53 @@ report=${XML_OUTPUT_FILE:?Bazel sets XML_OUTPUT_FILE to the report rules_go writ
 
 python3 - "$name" "$declared" "$label" "$report" <<'PY'
 import json
+import os
+from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 
 name, declared, label, report = sys.argv[1:5]
-required = json.load(open(declared)).get(label)
+
+def refuse(message, status=2):
+    print(f"{name}: {label}: {message}", file=sys.stderr)
+    sys.exit(status)
+
+def top_level(case):
+    return case.split("/", 1)[0]
+
+declaration_label = label
+shard_list = os.getenv("GO_TEST_SHARD_TESTS")
+declared_list = os.getenv("GO_TEST_DECLARED_TESTS")
+shard_tests = None
+if shard_list or declared_list:
+    try:
+        index = int(os.environ["TEST_SHARD_INDEX"])
+        count = int(os.environ["TEST_TOTAL_SHARDS"])
+    except (KeyError, ValueError):
+        refuse("missing or invalid shard index or count")
+    if not shard_list or not declared_list or count < 2 or not 0 <= index < count:
+        refuse("invalid shard or missing test inventory")
+    if index:
+        declaration_label = label.removesuffix(f"_shard_{index + 1}")
+        if declaration_label == label:
+            refuse(f"target label does not name shard {index + 1}")
+    try:
+        shard_tests = set(Path(shard_list).read_text().splitlines())
+        binary_tests = set(Path(declared_list).read_text().splitlines())
+    except OSError as error:
+        refuse(f"cannot read the binary's test inventories: {error}")
+    if not shard_tests or not shard_tests <= binary_tests:
+        refuse("the shard's test list is empty or names tests absent from the binary")
+
+required = json.load(open(declared)).get(declaration_label)
 if not required:
-    print(f"{name}: {declared} names no required case of {label}", file=sys.stderr)
+    print(f"{name}: {declared} names no required case of {declaration_label}", file=sys.stderr)
     sys.exit(2)
+if shard_tests is not None:
+    absent = sorted({top_level(case) for case in required} - binary_tests)
+    if absent:
+        refuse("required tests missing from the binary: " + ", ".join(absent), 1)
+    required = [case for case in required if top_level(case) in shard_tests]
 try:
     root = ET.parse(report).getroot()
 except (OSError, ET.ParseError) as error:
@@ -102,6 +144,11 @@ for case in root.iter("testcase"):
         print(f"{name}: {report} has an unnamed or repeated testcase {case_name!r}", file=sys.stderr)
         sys.exit(2)
     cases[case_name] = not any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))
+if shard_tests is not None:
+    observed = {case for case in cases if "/" not in case}
+    if observed != shard_tests:
+        refuse("test.xml does not match the shard's test list"
+               f" (missing: {sorted(shard_tests - observed)}; unexpected: {sorted(observed - shard_tests)})", 1)
 failed = sorted(case for case in required if case in cases and not cases[case])
 missing = sorted(case for case in required if case not in cases)
 if failed:

@@ -18,26 +18,14 @@ import (
 	"time"
 )
 
-// cgroupIdleBefore is how far before window_start cgroup-merge keeps samples, so the replay's
-// idle_cores_before, over the replayIdleSpan before window_start, has samples that bracket it.
 const cgroupIdleBefore = 60 * time.Second
 
-// replayIdleSpan is the span before window_start whose Dispatch cores are the replay's
-// idle_cores_before (the warm-up's heartbeats and streams, no replay request).
 const replayIdleSpan = 30 * time.Second
 
-// replayDrainMax is the longest span after window_end that the replay's drain_cpu_s covers: up to
-// meta.json's end, at most this long.
 const replayDrainMax = 300 * time.Second
 
-// cgroupMaxGap is the longest time in the window a role may go without a good sample; a longer
-// gap marks the step failed (kind sampler_gap in step-failed.json).
 const cgroupMaxGap = 30 * time.Second
 
-// cgroupSample is one line of the cluster sampler's cgroup.jsonl: one container's cgroup v2
-// counters at one 5 s sample, on the sampler's clock. A read that failed is a line with Error set
-// and no number. MemoryMax is the text of memory.max: digits, or "max" for no limit; it is "" on a
-// failed read and on a line without the key, and a sample written with it empty has no such key.
 type cgroupSample struct {
 	At            time.Time `json:"at"`
 	Role          string    `json:"role"`
@@ -52,32 +40,21 @@ type cgroupSample struct {
 	Error         string    `json:"error"`
 }
 
-// good is true for a sample that holds every number and no error; any other line is a failed read,
-// never a zero. memory.max is not one of them: a line without it is good.
 func (s *cgroupSample) good() bool {
 	return s.Error == "" && s.UsageUsec != nil && s.ThrottledUsec != nil && s.MemoryCurrent != nil && s.InactiveFile != nil
 }
 
-// workingSet is memory.current less memory.stat inactive_file, as the kubelet counts it, never
-// below 0.
 func (s *cgroupSample) workingSet() int64 { return max(0, *s.MemoryCurrent-*s.InactiveFile) }
 
 func usageUsec(s *cgroupSample) int64     { return *s.UsageUsec }
 func throttledUsec(s *cgroupSample) int64 { return *s.ThrottledUsec }
 
-// roleSamples are one role's samples that a step needs, out of the whole run's file.
 type roleSamples struct {
-	// seen is true when the role has any line at or before the window end: it was sampled during
-	// the step, so it must have good samples in its window.
-	seen bool
-	// before is the latest good sample before the kept span, after the earliest good sample after
-	// it; in is every sample in the span, good or failed.
+	seen          bool
 	before, after *cgroupSample
 	in            []cgroupSample
 }
 
-// series is the role's kept samples in time order (in), its good samples with the bracketing ones
-// (good), and the restart cuts of good (restartCuts).
 func (rs *roleSamples) series() (in, good []cgroupSample, cut []bool) {
 	in = slices.Clone(rs.in)
 	slices.SortStableFunc(in, func(a, b cgroupSample) int { return a.At.Compare(b.At) })
@@ -95,24 +72,17 @@ func (rs *roleSamples) series() (in, good []cgroupSample, cut []bool) {
 	return in, good, restartCuts(good)
 }
 
-// roleSeries is a role's samples as its figures read them over a step's window: in, good and cut
-// (series) and the 5 s cores (intervalCores).
 type roleSeries struct {
 	in, good []cgroupSample
 	cut      []bool
 	cores    []float64
 }
 
-// window is the role's roleSeries over the window from ws to we.
 func (rs *roleSamples) window(ws, we time.Time) roleSeries {
 	in, good, cut := rs.series()
 	return roleSeries{in: in, good: good, cut: cut, cores: intervalCores(good, cut, ws, we)}
 }
 
-// readCgroupSamples streams the samples file at path and keeps, per role, the samples from `from`
-// to `to` and the good samples that bracket that span; a role is seen when it has a line at or
-// before windowEnd. A line that is not a sample is an error naming the file and line, except an
-// unterminated last line, which the sampler may still be writing: it is skipped.
 func readCgroupSamples(path string, from, windowEnd, to time.Time) (map[string]*roleSamples, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -146,8 +116,6 @@ func readCgroupSamples(path string, from, windowEnd, to time.Time) (map[string]*
 	}
 }
 
-// keepCgroupSample files s under its role when the step needs it: in the span from `from` to `to`,
-// or as the nearest good sample on either side of it.
 func keepCgroupSample(roles map[string]*roleSamples, s cgroupSample, from, windowEnd, to time.Time) {
 	rs := roles[s.Role]
 	if rs == nil {
@@ -169,9 +137,6 @@ func keepCgroupSample(roles map[string]*roleSamples, s cgroupSample, from, windo
 	}
 }
 
-// cgroupFile is a step's cgroup.json: each role's CPU and memory over the step's window, from the
-// cluster sampler's cgroup v2 counters. Failed is set when a role went over cgroupMaxGap without a
-// good sample in the window, or had none; Failures says which and why.
 type cgroupFile struct {
 	WindowStart time.Time             `json:"window_start"`
 	WindowEnd   time.Time             `json:"window_end"`
@@ -181,49 +146,34 @@ type cgroupFile struct {
 	Roles       map[string]cgroupRole `json:"roles"`
 }
 
-// cgroupFailure is why a role marks the step failed.
 type cgroupFailure struct {
 	Role   string `json:"role"`
 	Reason string `json:"reason"`
 }
 
-// cgroupRole is one role's figures over the window. A figure that the samples cannot give is null,
-// never 0: cores_mean, cpu_s and throttled_s need a good sample at or before window_start and one
-// at or after window_end; cores_peak_5s two good samples in the window; the working set one.
 type cgroupRole struct {
-	Pods        []string `json:"pods"`
-	Container   string   `json:"container"`
-	Samples     int      `json:"samples"`
-	FailedReads int      `json:"failed_reads"`
-	// Restarts are the container restarts the series shows in the window: usage or throttled time
-	// going down, or another pod or container. A pair of samples across one adds nothing, so the
-	// figures undercount the time around it and never go negative.
-	Restarts            int      `json:"restarts"`
-	CPUMax              string   `json:"cpu_max"`
-	LimitCores          *float64 `json:"limit_cores"`
-	CoresMean           *float64 `json:"cores_mean"`
-	CoresPeak5s         *float64 `json:"cores_peak_5s"`
-	CPUS                *float64 `json:"cpu_s"`
-	ThrottledS          *float64 `json:"throttled_s"`
-	WorkingSetBytesMean *float64 `json:"working_set_bytes_mean"`
-	WorkingSetBytesMax  *int64   `json:"working_set_bytes_max"`
-	MaxGapS             float64  `json:"max_gap_s"`
-	// Minutes are the role's figures for each whole minute from window_start, in order (cgroupMinutes);
-	// a minute is null when it has a gap over cgroupMaxGap.
-	Minutes []*cgroupMinute `json:"minutes"`
+	Pods                []string        `json:"pods"`
+	Container           string          `json:"container"`
+	Samples             int             `json:"samples"`
+	FailedReads         int             `json:"failed_reads"`
+	Restarts            int             `json:"restarts"`
+	CPUMax              string          `json:"cpu_max"`
+	LimitCores          *float64        `json:"limit_cores"`
+	CoresMean           *float64        `json:"cores_mean"`
+	CoresPeak5s         *float64        `json:"cores_peak_5s"`
+	CPUS                *float64        `json:"cpu_s"`
+	ThrottledS          *float64        `json:"throttled_s"`
+	WorkingSetBytesMean *float64        `json:"working_set_bytes_mean"`
+	WorkingSetBytesMax  *int64          `json:"working_set_bytes_max"`
+	MaxGapS             float64         `json:"max_gap_s"`
+	Minutes             []*cgroupMinute `json:"minutes"`
 }
 
-// cgroupMinute is one whole minute of a role's window: its cores (the usage counter's rise over the
-// minute, its ends interpolated as cores_mean's are, over 60 s) and the mean working set of its good
-// samples.
 type cgroupMinute struct {
 	Cores               float64 `json:"cores"`
 	WorkingSetBytesMean float64 `json:"working_set_bytes_mean"`
 }
 
-// mergeCgroup reduces every sampled role's samples to its figures over the window from ws to we.
-// dispatch is the dispatch role's series, which the replay block's CPU fields read too; nil when
-// the role has no samples.
 func mergeCgroup(roles map[string]*roleSamples, ws, we time.Time) (cf cgroupFile, dispatch *roleSeries) {
 	cf = cgroupFile{WindowStart: ws, WindowEnd: we, WindowS: we.Sub(ws).Seconds(), Roles: map[string]cgroupRole{}}
 	names := make([]string, 0, len(roles))
@@ -250,15 +200,12 @@ func mergeCgroup(roles map[string]*roleSamples, ws, we time.Time) (cf cgroupFile
 	}
 	cf.Failed = len(cf.Failures) > 0
 	if rs := roles["dispatch"]; rs != nil && dispatch == nil {
-		// Not seen in the window, so not summarized; its samples still bracket the replay's spans.
 		s := rs.window(ws, we)
 		dispatch = &s
 	}
 	return cf, dispatch
 }
 
-// summarizeCgroupRole is one role's figures over the window from ws to we, from its series w;
-// samples kept outside the window count only as the counters' brackets.
 func summarizeCgroupRole(rs *roleSamples, w roleSeries, ws, we time.Time) cgroupRole {
 	in, good, cut := w.in, w.good, w.cut
 
@@ -324,8 +271,6 @@ func summarizeCgroupRole(rs *roleSamples, w roleSeries, ws, we time.Time) cgroup
 	return r
 }
 
-// intervalCores is the cores of each interval between consecutive good samples that both lie in
-// the window from ws to we and have no restart between them: the 5 s cores.
 func intervalCores(good []cgroupSample, cut []bool, ws, we time.Time) []float64 {
 	var out []float64
 	for i := 1; i < len(good); i++ {
@@ -339,10 +284,6 @@ func intervalCores(good []cgroupSample, cut []bool, ws, we time.Time) []float64 
 	return out
 }
 
-// gapFreeSpan is the indexes lo and hi of the good samples that span from `from` to `to`: the
-// last one at or before from and the first at or after to. ok is false when no good sample
-// brackets one of the ends, or when two consecutive ones in the span are over cgroupMaxGap apart:
-// a figure over the span would rest on the samples around a gap, not on samples in it.
 func gapFreeSpan(good []cgroupSample, from, to time.Time) (lo, hi int, ok bool) {
 	lo = sort.Search(len(good), func(i int) bool { return good[i].At.After(from) }) - 1
 	hi = sort.Search(len(good), func(i int) bool { return !good[i].At.Before(to) })
@@ -357,8 +298,6 @@ func gapFreeSpan(good []cgroupSample, from, to time.Time) (lo, hi int, ok bool) 
 	return lo, hi, true
 }
 
-// spanCPUSeconds is the CPU-seconds of the usage counter's rise from `from` to `to`, over a
-// gap-free span of the good samples (gapFreeSpan); ok is false without one.
 func spanCPUSeconds(good []cgroupSample, cut []bool, from, to time.Time) (cpuS float64, ok bool) {
 	lo, hi, ok := gapFreeSpan(good, from, to)
 	if !ok {
@@ -368,9 +307,6 @@ func spanCPUSeconds(good []cgroupSample, cut []bool, from, to time.Time) (cpuS f
 	return usec / 1e6, true
 }
 
-// cgroupMinutes is the figures of each whole minute from ws to we over the good samples (cut marks
-// the restarts, as restartCuts does). A minute is null when the good samples do not span it
-// without a gap (gapFreeSpan).
 func cgroupMinutes(good []cgroupSample, cut []bool, ws, we time.Time) []*cgroupMinute {
 	out := make([]*cgroupMinute, int(we.Sub(ws)/time.Minute))
 	for m := range out {
@@ -380,8 +316,6 @@ func cgroupMinutes(good []cgroupSample, cut []bool, ws, we time.Time) []*cgroupM
 		if !ok {
 			continue
 		}
-		// With both ends bracketed and no gap over cgroupMaxGap, at least one good sample lies in the
-		// minute (from its start, inclusive, to its end), so the working-set mean has a sample.
 		var wsSum float64
 		n := 0
 		for _, s := range good[lo : hi+1] {
@@ -396,8 +330,6 @@ func cgroupMinutes(good []cgroupSample, cut []bool, ws, we time.Time) []*cgroupM
 	return out
 }
 
-// restartCuts marks, for each good sample after the first, whether a restart lies between it and
-// the one before: usage or throttled time went down, or the pod or container changed.
 func restartCuts(good []cgroupSample) []bool {
 	cut := make([]bool, len(good))
 	for i := 1; i < len(good); i++ {
@@ -407,9 +339,6 @@ func restartCuts(good []cgroupSample) []bool {
 	return cut
 }
 
-// counterBetween is how much a counter (value) rose from `from` to `to` over the good samples, each
-// pair of consecutive samples interpolated linearly; a pair across a restart (cut) adds nothing.
-// ok is false unless a good sample at or before from and one at or after to bracket the span.
 func counterBetween(good []cgroupSample, cut []bool, from, to time.Time, value func(*cgroupSample) int64) (rise float64, ok bool) {
 	if len(good) == 0 || good[0].At.After(from) || good[len(good)-1].At.Before(to) {
 		return 0, false
@@ -434,8 +363,6 @@ func counterBetween(good []cgroupSample, cut []bool, from, to time.Time, value f
 	return rise, true
 }
 
-// cpuMaxCores is the CPU limit that cgroup v2 cpu.max ("<quota> <period>") sets, in cores; nil
-// for "max" (no limit) or a text that is not a quota and a period.
 func cpuMaxCores(text string) *float64 {
 	f := strings.Fields(text)
 	if len(f) != 2 || f[0] == "max" {
@@ -450,11 +377,8 @@ func cpuMaxCores(text string) *float64 {
 	return &cores
 }
 
-// stepFailedKindSamplerGap is the kind of the step-failed.json reasons that cgroup-merge writes;
-// the shell writes the others (restart, for example).
 const stepFailedKindSamplerGap = "sampler_gap"
 
-// stepFailedReason is one reason in step-failed.json.
 type stepFailedReason struct {
 	Kind   string `json:"kind"`
 	Role   string `json:"role,omitempty"`
@@ -478,8 +402,6 @@ func runCgroupMerge(args []string) error {
 	if err != nil {
 		return err
 	}
-	// The replay's drain runs from window_end to meta.json's end, at most replayDrainMax; samples
-	// past window_end bracket the counters only, so they change no figure of cgroup.json.
 	var drainEnd time.Time
 	to := we
 	if end.After(we) {
@@ -520,8 +442,6 @@ func runCgroupMerge(args []string) error {
 	return nil
 }
 
-// readStepWindow is the window of the step directory's meta.json, and its end (zero when meta.json
-// has none).
 func readStepWindow(dir string) (ws, we, end time.Time, err error) {
 	path := filepath.Join(dir, "meta.json")
 	b, err := os.ReadFile(path)
@@ -539,10 +459,6 @@ func readStepWindow(dir string) (ws, we, end time.Time, err error) {
 	return m.WindowStart, m.WindowEnd, m.End, nil
 }
 
-// recordSamplerGaps makes the step directory's step-failed.json hold one sampler_gap reason per
-// failure, and keeps every reason of another kind and every other key the file holds. A re-run
-// replaces the sampler_gap reasons, so none is duplicated; when that leaves no reason, a file that
-// held only sampler_gap reasons is removed. With no failure and no file it writes nothing.
 func recordSamplerGaps(dir string, failures []cgroupFailure) error {
 	path := filepath.Join(dir, "step-failed.json")
 	doc := map[string]json.RawMessage{}
@@ -600,19 +516,6 @@ func recordSamplerGaps(dir string, failures []cgroupFailure) error {
 	return os.WriteFile(path, append(out, '\n'), 0o644)
 }
 
-// fillReplayCPU fills the CPU fields of the step's summary.json replay block from the Dispatch
-// role's cgroup samples (w, their series, nil without samples; role, its cgroup.json figures), for
-// a run that read no /proc (cpu_source "none", -allow-foreign): cpu_source "cgroup", dispatch_cpu_s
-// (the window's, role's cpu_s), idle_cores_before (the replayIdleSpan before ws), cores_full_rate
-// and cores_full_rate_idle_corrected (replayCoresFullRate and replayIdleCorrected with the inputs'
-// rate factor, over the window ws to we, which window_s then holds), and drain_cpu_s (we to
-// drainEnd; none when drainEnd is zero). A figure the samples cannot give stays null, never 0:
-// the window's needs the role's cpu_s, the idle and drain spans a gap-free span (gapFreeSpan).
-// saturated_reasons keep the timeouts and inflight_at_end reasons loadgen gave, and gain
-// dispatch_cpu when the 5 s cores (intervalCores) reach 0.9 × the container's CPU limit
-// (role.limit_cores) in at least 10% of the window's intervals. Every field is computed from the
-// samples again, so a re-run gives the same block. Everything else in summary.json keeps its bytes.
-// It returns what it did, "" when summary.json has no replay block.
 func fillReplayCPU(dir string, w *roleSeries, role cgroupRole, ws, we, drainEnd time.Time) (string, error) {
 	path := filepath.Join(dir, "summary.json")
 	doc, err := os.ReadFile(path)
@@ -649,7 +552,6 @@ func fillReplayCPU(dir string, w *roleSeries, role cgroupRole, ws, we, drainEnd 
 		path, rec.CPUSource, fmtFloatPtr(rec.DispatchCPUS), fmtFloatPtr(rec.IdleCoresBefore), fmtFloatPtr(rec.DrainCPUS), rec.Saturated, rec.SaturatedReasons), nil
 }
 
-// fillReplayRecord is fillReplayCPU's computation on the decoded block.
 func fillReplayRecord(rec *replayRecord, w *roleSeries, role cgroupRole, ws, we, drainEnd time.Time) {
 	rec.CPUSource = "none"
 	rec.DispatchCPUS, rec.CoresFullRate, rec.IdleCoresBefore, rec.CoresFullRateIdleCorrected, rec.DrainCPUS = nil, nil, nil, nil, nil
@@ -702,8 +604,6 @@ func fillReplayRecord(rec *replayRecord, w *roleSeries, role cgroupRole, ws, we,
 	rec.Saturated, rec.SaturatedReasons = len(reasons) > 0, reasons
 }
 
-// topLevelValue is where key's value lies in the JSON object doc, as the byte offsets [start, end);
-// found is false when the object has no such key.
 func topLevelValue(doc []byte, key string) (start, end int, found bool, err error) {
 	dec := json.NewDecoder(bytes.NewReader(doc))
 	tok, err := dec.Token()
@@ -729,7 +629,6 @@ func topLevelValue(doc []byte, key string) (start, end int, found bool, err erro
 	return 0, 0, false, nil
 }
 
-// fmtFloatPtr is *p with three decimals, or null.
 func fmtFloatPtr(p *float64) string {
 	if p == nil {
 		return "null"

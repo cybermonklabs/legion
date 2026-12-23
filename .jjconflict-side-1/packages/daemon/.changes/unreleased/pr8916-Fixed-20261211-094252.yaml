@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  Measure the graceful-stop lock-cleanup test on its per-command grace clock,
+  excluding scheduler latency, process reaping and pipe draining from the
+  early-completion assertion. Keep the real shell fixture, the one-second grace
+  and the real-clock SIGTERM escalation tests.
+time: 2026-12-11T09:42:52Z
+custom:
+    Issue: pr8916

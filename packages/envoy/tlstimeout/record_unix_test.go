@@ -3,9 +3,11 @@
 package tlstimeout
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +16,67 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type probeDeadline struct {
+	context.Context
+	expired <-chan struct{}
+}
+
+func (d probeDeadline) Done() <-chan struct{} { return d.expired }
+
+func (d probeDeadline) Err() error {
+	select {
+	case <-d.expired:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func TestARecordEndsAtItsProbeBounds(t *testing.T) {
+	t.Parallel()
+	rig := newStalledRecord(t)
+	type timeout struct {
+		bound  time.Duration
+		expire func()
+	}
+	timers := make(chan timeout, 2)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	withTimeout := func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		expired := make(chan struct{})
+		expire := sync.OnceFunc(func() { close(expired) })
+		stop := context.AfterFunc(parent, expire)
+		timers <- timeout{bound, expire}
+		return probeDeadline{context.Background(), expired}, func() {
+			stop()
+			expire()
+		}
+	}
+	ended := startRecord(func() { rig.r.recordContext(ctx, rig.host, HandshakeTimeout, withTimeout) })
+	rig.awaitBothProbes(t)
+
+	expire := make(map[time.Duration]func(), 2)
+	for range 2 {
+		timer := testwait.Receive(t, "the recorder to set a probe deadline", timers)
+		expire[timer.bound] = timer.expire
+	}
+	const goBound, curlBound = time.Second, 1500 * time.Millisecond
+	if expire[goBound] == nil || expire[curlBound] == nil {
+		t.Fatalf("probe deadlines did not include %v for Go and %v for curl", goBound, curlBound)
+	}
+	expire[goBound]()
+	testwait.Receive(t, "the Go probe's connection to close at its deadline", rig.goClosed)
+	expire[curlBound]()
+	testwait.Receive(t, "the record to finish at its own probe deadlines", ended)
+	rig.requireCurlReaped(t)
+	_, _, values := parseRecord(t, rig.stderr.String())
+	for key, want := range map[string]string{"host": rig.host, "go_error": "context deadline exceeded", "curl_total_s": "-", "curl_exit": "-"} {
+		if values[key] != want {
+			t.Errorf("%s=%q, want %q", key, values[key], want)
+		}
+	}
+}
 
 // A record is bounded in time, and every role of an issue pod shares the stamp: $TMPDIR is on the
 // issue's volume and every role is one user. A record whose stamp another holder has locked,

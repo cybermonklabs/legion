@@ -86,7 +86,7 @@ func (h *heldStop) commit() {
 func (r *podUpdateRig) awaitRecordWaitsOnTheStop() {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the record of the replacement to wait on the issue's pause lock the held stop holds", func() bool {
-		return waitingOnThePauseLock(r.t, r.pool, podUpdateIssue)
+		return pauseLockWaiters(r.t, r.pool, podUpdateIssue) > 0
 	})
 }
 

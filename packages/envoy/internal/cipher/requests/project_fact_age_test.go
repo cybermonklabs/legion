@@ -40,7 +40,7 @@ type slowFront struct {
 }
 
 func (f *slowFront) RoundTrip(r *http.Request) (*http.Response, error) {
-	project := strings.TrimPrefix(r.URL.Path, "/api/v1/access/projects/")
+	project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/membership")
 	if f.slow(project, r.URL.Query().Get("person")) && f.first(project+" "+r.URL.Query().Get("person")) {
 		if f.flipped.CompareAndSwap(false, true) {
 			f.dispatch.SetRow(teamProject, privateTeam(fixtureOperator))

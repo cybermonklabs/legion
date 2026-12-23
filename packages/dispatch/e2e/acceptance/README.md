@@ -27,8 +27,9 @@ reads `changed`, then `removed` (A15). It also reads the bounds the server owns 
 carries: a comment and a message of 48,000 characters taken and read back whole, a paragraph of
 32,001 characters refused by name, and `dispatch limits` (A8); a passage only at the end of a block
 longer than 32,000 characters found by meaning and a one-line ask option found by its text, each
-hit naming the block (A9, skipped with one `SKIP:` line on a server with no embedder); and a
-question of 2,001 characters stored through the server's ask route and a document's ask block (A14).
+hit naming the block (A9, skipped with one `SKIP:` line on a server with no embedder).
+The server's ask route stores a 1,000-character question and refuses a 2,001-character question.
+A document's ask block still stores the full 2,001-character question (A14).
 Each passing check prints `PASS: <section> <what>`; the first
 failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
 
@@ -43,7 +44,9 @@ failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
     `bun run dispatch:local`) with a two-component model in `acme/r12-arch` (`web`, part of
     `platform`), replacing every repository the fake served, adds that repository as an
     architecture source of `PROJECT`, syncs it, and removes the source on exit, also when a check
-    fails;
+    fails. An architecture source is a setting, which needs the `settings` scope, so the person
+    `DEV_SIGNIN_LOGIN` signs in adds and removes it: `fixture` without `DEV_SIGNIN_LOGIN` is a
+    `FAIL` saying so;
   - `existing` reads the first project whose architecture holds a component with a parent, and
     writes nothing to it; a server with none is a `FAIL`;
   - `none` proves `GET /api/v1/settings/architecture-sources` is `[]` and prints
@@ -122,7 +125,9 @@ optional ones:
   `DISPATCH_GITHUB_API_BASE`. The run gives it one repository holding one pull request whose
   title names the issue and one further commit beside that pull request's head, replacing every
   repository the fake served. Where `PROJECT` has no default repository, the reading section
-  seeds a repository of its own, sets it as `PROJECT`'s default and clears that default on exit.
+  seeds a repository of its own, sets it as `PROJECT`'s default and clears that default on exit,
+  as the person `DEV_SIGNIN_LOGIN` signs in, since the default is a setting and needs the
+  `settings` scope; without `DEV_SIGNIN_LOGIN` the section prints one `SKIP: reading …` line.
   Where `PROJECT` has one, the setup seeds that repository and sets nothing. The results of the
   check are then compared with that pull request's head, a result at the further commit — whose
   first twelve characters are the head's — stands at none of them, and a result at a commit the
@@ -256,7 +261,7 @@ DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=dis
 
 Its rows are:
 
-- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 12 to 24 hours (the row reads a span of 11 h 50 min to 24 h), the fork's answers and the one naming another repository's pull request keep an hour or five minutes, and every result stands `other_commit`.
+- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 12 to 24 hours where it hears head changes (the row reads a span of 11 h 50 min to 24 h). The fork's retained pull request keeps the one-hour settlement; an unrelated repository's pull request writes no head and leaves only the five-minute claim. Every result stands `other_commit`.
 
 - `other-process-asks-nothing`: process B's read asks nothing.
 
@@ -400,62 +405,6 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
   bash packages/dispatch/e2e/acceptance/priority-list-production.sh
 ```
 
-`cd packages/dispatch && bun test e2e/__tests__/priority-list-production.test.ts` runs it against
-stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
-
-`e2e/acceptance/priority-page-lab.sh` is the driver of the check `c-paged-page`:
-on R1's corpus of production's counts it holds that each load of the priority page sends a first
-page of at most 200 rows, and measures the reads the page draws its first rows from, which must
-answer within 75 ms at p90, the lab's stand-in for production's 200 ms. It runs where Postgres,
-Go, Bun and Playwright's Chromium are installed, a build Job, with `DISPATCH_TEST_DATABASE_URL`
-naming a loopback Postgres server, from `packages/dispatch`:
-
-1. `TestWriteTheListCorpusForABrowser` (`packages/envoy/internal/dispatch/api`) writes the corpus
-   and fills `priority_members` into a database of the run's own and leaves it there;
-2. `e2e/harness-up.ts` serves it through `e2e/run-server.sh`, over the web app the script builds,
-   with the server's access log in a file of the run, and the last open issue of `priority-01` in
-   the server's order is given an assignee no other issue has;
-3. `e2e/priority-page-lab.e2e.ts` loads `/priorities/priority-01` in 20 fresh contexts, each with
-   the User-Agent `priority-page-lab/<n>`, lets the page's first page and the whole read beside it
-   both reach the server, each under its own user agent (`priority-page-lab/<n>/<place>`), records
-   the read the first rows come from (the first to answer among the reads whose rows hold them:
-   the first page, unless the whole read answered first), and reads the whole result once every
-   issue is in: the Assignee filter and the Key sort, descending. It then opens
-   the page with that sort, and with the sort and that filter, already set, holds each load's
-   whole read in the browser until it has read the table drawn from the first page alone, and
-   reads it again once the whole read is in: the table must draw no part of the result as the
-   whole. It counts the whole reads it held for each of those two loads and writes the counts to
-   its JSON; without `READS_WHOLE` a load that held none cannot be measured (exit 2), unless an
-   earlier line already missed, which keeps exit 1;
-4. the script sends the priorities page's two fault lists 20 times each: the parked list whole,
-   and the in-flight list as the web app reads it, its first page and one whole read together.
-   It then times `listAll` 20 times where the app calls it: the checkout's own client sends each
-   read through a `fetch` that passes it on to the server, and a read's span runs from its first
-   request to the end of its last answer, on that one process's clock. Each run first sends
-   `main`'s single read of the listing alone, then the checkout's own `listAll`
-   (`everyAdvancesIssue`, which the issues table actions call) beside its own first page. The
-   verdict on `listAll` is that it sends exactly `main`'s one request in each of those runs: the
-   timer records every request it sends, and a `listAll` that sends anything else - pages in
-   sequence, or a first page and then every later page at once - fails the check. Its time is
-   printed as information and decides nothing: its p90, its ratio to the single read's p90 in the
-   same Job, both reads' server times, the first page's p90 and the node the run is on
-   (`NODE_NAME`, which the build Job sets). A `listAll split` line splits each of the three spans
-   into the server's time for that request and the client and connection overhead.
-
-The form of step 4 is the run's input, taken before the seed. Without `READS_WHOLE` the script
-cannot measure (exit 2) a checkout that does not export `ISSUE_PAGE_ROWS`, whatever made the
-import fail; `READS_WHOLE=1`, which only the check's control at the merge base sets, names the
-whole form, and the script cannot measure a checkout that exports the count under it.
-
-It prints the form it reads in and the check's verdict lines, and exits 0 when each holds,
-1 when one misses, and 2 when it cannot measure. A load must send a first-page read that answered
-200, whichever read its first rows came from: where the whole read answers first, a person sees
-the whole list at once, and a line no grep reads counts those loads. Any read of a load that
-answered other than 200 fails the run. Under `READS_WHOLE=1`, `listAll` times `main`'s single read
-alone, as information.
-`cd packages/dispatch && bun test e2e/__tests__/priority-page-lab.test.ts` runs the form's choice
-against stand-ins of every tool the steps after it start.
-
 The paged work table starts its first page and one whole read together. It draws the first page
 as soon as it answers, and swaps to the whole list when the whole read answers; what waits for the
 whole read is written once, on `AllInContext` (`web/src/features/project/issues-table-columns.tsx`).
@@ -475,15 +424,12 @@ package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture e
 `ISSUE_PAGE_ROWS` and to the request `advancesIssuePage` sends. It sends that request 200 times, one
 at a time, each with the User-Agent `priority-page-production/<probe id>`, and reads back from the
 container logs the `elapsed_ms` of each read. It opens no browser: production signs in no agent's
-browser, and the page itself, its first rows, paging, filters and sort, is `c-paged-page`'s in the
-lab. It takes the inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe
+browser. It takes the inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe
 steps it shares through `lib.sh`: it stops after 21 reads took over 1,000 ms by `curl`'s clock
 (`PROBE_STOPPED=reads:<n>`), prints `the first rows: p90 N ms over M reads, at most 200 ms` or
 `…, over 200 ms`, and exits as that driver does, and 2 where the fixture holds no first-page
 request. `BEFORE_DEPLOY=1` sends in place of the fixture's path the one `main`'s page sends first,
 the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's headers.
-`cd packages/dispatch && bun test e2e/__tests__/priority-page-production.test.ts` runs it against
-stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
@@ -582,9 +528,6 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
   bash packages/dispatch/e2e/acceptance/priorities-production.sh
 ```
 
-`cd packages/dispatch && bun test e2e/__tests__/priorities-production.test.ts` runs it against
-stand-ins of `curl`, `gh`, `gcloud`, `sleep` and `date` that reach nothing past the host.
-
 `e2e/acceptance/model-aid-timing.sh` reads in production how soon Rewrite and Define showed people their words, by build, for each aid a file of `e2e/acceptance/model-aid-timing.d/` names (`<aid>.env`: the aid's value in the page's RUM action and in the server's run record, the run record's outcome of a run whose words were stored, and how many shown presses make an after window ready, 10 for Rewrite and 5 for Define).
 Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the lines `msg="dispatch: model aid run"` of Dispatch's container logs, with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
 `AFTER_BUILD` names the after window's builds and `BEFORE_BUILD` the before window's, each one build or several split by commas, and `BEFORE_BUILD` may be `none`; each read covers the last `DAYS` days (30 unless set), and `AID` reads one aid alone.
@@ -599,7 +542,7 @@ LOGGING_PROJECT=<project> AFTER_BUILD=<server commit> BEFORE_BUILD=none AID=rewr
   bash packages/dispatch/e2e/acceptance/model-aid-timing.sh server
 ```
 
-`FIXTURE`, where set, names a directory of saved answers it reads in place of the network; `cd packages/dispatch && bun test e2e/__tests__/model-aid-timing.test.ts` runs it over the five of `e2e/acceptance/model-aid-timing.fixture/`, whose figures are worked out by hand.
+`FIXTURE`, where set, names a directory of saved answers it reads in place of the network.
 
 `e2e/acceptance/page-weight-rum.sh` reads in production on which pages people's browsers fetched a JavaScript file whose name matches `FILES`, for each view path group of `VIEWS`, with `pup rum aggregate` over `FROM` to `TO`; `packages/dispatch/README.md`, "Page weight", gives its inputs and exit codes.
 From the repository root:
@@ -811,6 +754,96 @@ assertion prints `PASS: <n> <what>` on stderr, the first failure prints `FAIL:` 
 a run that reaches the end writes `all <n> assertions passed` as the one line on stdout, so a run
 cut short fails a reader that reads that line.
 
+`e2e/acceptance/parent-pull-requests.sh` drives the pull request of a fork's parent through one
+whole Dispatch process (dispatch://INFRA-3663, W2-F): a real `envoy-dispatch` learns the parent's
+pull request from the fork's commit, keeps it under the parent's own repository with the fork it
+was read through (`read_via`), shows a pass recorded at the fork's commit standing at it, reads it
+on a timer with the fork's installation token, closes it once GitHub says it merged, and moves a
+row stored under the fork, as the release before stored such rows, to the parent's key. As
+`lens-schema.sh` does, it starts its own server over an empty database of the run's own and the two
+fakes `run-server.sh` needs (`lib-processes.sh`), here with
+`DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s` and `DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s`,
+which `run-server.sh` passes on: a reconcile pass every 3 s, which reads an open parent's pull
+request once 10 s have passed since its last read. The fake GitHub serves `acme/fork`, installed
+(installation 1) and public, which the issue resolves to and which holds the commit `H1`, and its
+parent `acme-upstream/widgets`, public and with no installation of the App, whose pull request #7
+has its head at `H1` on a branch of the fork; the fork's commit read names that pull request
+(`commit_pulls: {H1: ["acme-upstream/widgets#7"]}`), as GitHub names a fork's parent's pull
+request. The setup makes the project `PPR`, the issue `PPR-1` resolving to `acme/fork`, its
+`verification.md` holding one `before_merge` check `c1`, and the tester role of `PPR-1` for the
+run's session. Each row runs whatever the rows before it showed:
+
+- `read-through-keys-parent`: `dispatch result` records a pass of `c1` at `H1`, and `psql` reads
+  pull request 7 under `acme-upstream/widgets` alone, read via `acme/fork`, open and attributed to
+  `PPR-1`.
+- `pass-stands-at-parent`: `dispatch api --path /api/v1/issues/PPR-1/results` compares `c1` with
+  `{kind: "pull_request", repo: "acme-upstream/widgets", pull_request: 7, commit: H1}` and answers
+  `pass_stands.answer` `yes`, and `dispatch results --issue PPR-1` names `acme-upstream/widgets#7`
+  on the line of that head.
+- `timer-reads-with-fork-token`: within 30 s the fake serves `pull` `acme-upstream/widgets#7` at
+  least once, and each such request carries installation 1's token, the fork's; this is also the
+  control that the request log sees a read.
+- `metrics-caller`: `GET /metrics` counts at least one `envoy_dispatch_github_requests_total` call
+  under `caller="parent_pull_requests"`, `installation="1"`.
+- `merged-upstream-closes`: the fake answers pull request 7 merged at `M1`; within 30 s its row is
+  merged at `M1`, still read via `acme/fork` and attributed to `PPR-1`, `branch_commits` holds `M1`
+  on `acme-upstream/widgets`'s `main`, and the results read names the head merged.
+- `no-read-after-close`: the fake served pull request 7 once since it merged, the read that closed
+  it, and still once 30 s, three periods, later.
+- `move-of-a-stored-fork-row`: `psql` stores pull request 8 under `acme/fork`, open, its `url` the
+  parent's, read two days ago, at the attribution rule this checkout's `AttributionRuleVersion`
+  names, so the head pass leaves it to the step under test, and the fake answers it merged with its
+  head on the fork; within 30 s no row is under `acme/fork`, the one under `acme-upstream/widgets`
+  is merged and read via `acme/fork`, and the server's log holds `a parent's pull request moved to
+  its own repository` with `number=8`.
+
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
+drop) and optionally `DISPATCH_E2E_SERVER_BIN` (the binary it serves, default
+`$TMPDIR/bin/envoy-dispatch`, this head's build), `DEV_SIGNIN_LOGIN` (the project's owner, default
+`alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes its evidence to: the
+server's log (`server.log`), each answer of `GET /__fixture/requests` it read with the row that read
+it (`fixture-requests.jsonl`), each `psql` answer with its SQL (`psql-answers.txt`), the scrape of
+`/metrics` (`metrics.txt`) and each results read. Each passing check prints `PASS: <row> <what>`;
+a row's first failing check prints `FAIL: <row> <what>: <observed>` and ends that row, and the run
+exits 1 after the last row where any failed. Its negative control is a server built from
+`70d2847f`, which keys the parent's pull request under the fork it was read through and has no
+`read_via`, no timer and no move: there every row fails, `read-through-keys-parent` reading
+`acme/fork#7 read_via= state=open`, `pass-stands-at-parent` a head that names no repository and
+`no-read-after-close` no read that closed the row.
+
+```bash
+createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests
+DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests?sslmode=disable \
+  PARENT_PULL_REQUESTS_EVIDENCE_DIR="$(mktemp -d)" \
+  bash packages/dispatch/e2e/acceptance/parent-pull-requests.sh
+```
+
+`e2e/acceptance/parent-pull-requests-roll.sh` drives the same move through a roll: two real
+`envoy-dispatch` processes of two builds over one database of the run's own, each built with its
+own commit stamped (`-X main.buildCommit=<sha>`), as the image build stamps it, and one dev
+sign-in key between them, as `lib-baseline.sh`'s upgrade checks boot an old and a new server. The
+new server (`NEW_SERVER_BIN`) learns `acme-upstream/widgets#7` read via `acme/fork`; the old server
+(`OLD_SERVER_BIN`, the release before) starts beside it; `psql` stores pull request 8 under
+`acme/fork` as the release before stores such a row. Row `guard`: for 15 s the row stays under the
+fork and the new server logs `the parent pull requests move waits for the fleet to serve one
+build`. Row `control`: once the old server stops, the row moves to `acme-upstream/widgets` within
+90 s, read via `acme/fork`. It checks the startup's wiring of the fleet rule as well as the rule
+(`processes.EveryLiveServes`, `delivery.Reconcile.ServesBuild`), which no Go test of the delivery
+package can: its negative control, a new server built from this head with
+`cmd/dispatch/startup_delivery.go`'s `.ServesBuild(buildCommit)` dropped, compares an empty commit
+with its own stamped process, never moves the row, and fails row `control`. Its inputs are
+`DATABASE_URL`, `NEW_SERVER_BIN`,
+`OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
+
+```bash
+(cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
+# OLD: the same build of the release before, from its own checkout, stamped with its commit.
+createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests_roll
+DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests_roll?sslmode=disable \
+  NEW_SERVER_BIN="$TMPDIR/new" OLD_SERVER_BIN="$TMPDIR/old" \
+  bash packages/dispatch/e2e/acceptance/parent-pull-requests-roll.sh
+```
+
 `e2e/acceptance/with-harness.sh` runs one command against a stack of its own, for a driver that
 has no server to speak to: it starts `e2e/harness-up.ts`, waits for the stack's exports, applies
 them, runs the command with `DISPATCH_E2E_PORT` and the rest in its environment, and stops the
@@ -902,14 +935,12 @@ that reads a probe's lines again until they are all there or the window ends; `p
 probe of forms read through it; `probe_verdicts`, each form's p90 by the server's
 clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when the next look
 comes where the lines decided nothing yet, with the span a lost line names.
-It holds the steps `priority-page-lab.sh` judges its browser run's loads with:
-`navigation_line`, `first_page_read`, `paged_line`, `load_reads`, `read_issue_page_rows`,
-`listall_check`, `listall_spans`, `listall_line` and `held_whole_read_line`.
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
 `restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh`,
-`node-visibility-census.sh`, `results-commit-pulls.sh`, and `ci-reconcile-reads.sh` source it through `lib-processes.sh`,
+`ci-reconcile-reads.sh`, `node-visibility-census.sh`, `parent-pull-requests.sh`,
+`parent-pull-requests-roll.sh` and `results-commit-pulls.sh` source it through `lib-processes.sh`,
 which sources `lib-baseline.sh`, which sources `lib.sh`.
 These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
@@ -936,8 +967,8 @@ has, such as a tunnel, that is the device itself, not a VM, a container or a rem
 network is another one; for a public path, any host on the public internet will do, since a public
 load balancer answers every address alike. It is handed to that person as the one file with its
 target list, so it sources nothing and needs only bash (3.2, as macOS ships it, or later), curl
-7.40 or later and sleep, all three on a stock macOS or Linux; curl's own `--connect-timeout` and
-`--max-time` bound every
+7.40 or later on a libcurl of 7.40 or later, and sleep, all three on a stock macOS or Linux;
+curl's own `--connect-timeout` and `--max-time` bound every
 probe, so it needs no GNU `timeout`. A run takes about 29 seconds. Started by a shell that is not
 bash, such as dash, busybox `sh` or zsh, it prints `UNKNOWN: run this with bash` and stops; the
 `sh` of macOS is bash, and runs it. Its inputs:
@@ -966,16 +997,16 @@ bash, such as dash, busybox `sh` or zsh, it prints `UNKNOWN: run this with bash`
   the device's `TMOUT` unset, since bash's `read` takes it as a timeout; a read that stops before
   the end refuses the run.
 
-Two settings bound the two reads of the origin, each as curl's `--connect-timeout` and
-`--max-time`: `OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS` (3 s when unset or empty) and
-`OUTSIDE_PATH_ORIGIN_READ_SECONDS` (10 s). Each must be a whole number of seconds from 2 to
-999999, in digits; any other value refuses the run, naming the setting. A curl built with the
+Two settings bound each read of the origin, its probe in each round included, each as curl's
+`--connect-timeout` and `--max-time`: `OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS` (3 s when unset or
+empty) and `OUTSIDE_PATH_ORIGIN_READ_SECONDS` (10 s). Each must be a whole number of seconds from 2
+to 999999, in digits; any other value refuses the run, naming the setting. A curl built with the
 synchronous resolver (neither threaded nor c-ares) gives up before it resolves a name, 127.0.0.1
 included, with under 1000 ms of the bound left, which a 1 s bound reaches once 1 ms has passed;
 curl reads 0 as no bound; and curl 7.55 and later refuse a bound past 2147483 s where a long has 32
-bits. They do not bound the probes, whose 3 s to connect and 5 s in all the classifier's rules
-count on. The script's tests set both to twice their longest row's timeout, so a fake Dispatch that
-a loaded host keeps off the CPU makes a read late, never a verdict wrong.
+bits. A target's probes keep 3 s to connect and 5 s in all, which the classifier's rules count on.
+The script's tests set both to twice their longest row's timeout, so a fake Dispatch that a loaded
+host keeps off the CPU makes a read or a probe of the origin late, never a verdict wrong.
 
 ```bash
 OUTSIDE_ORIGIN=https://dispatch-outside.example OUTSIDE_PATH_TARGETS=targets.txt \
@@ -983,8 +1014,15 @@ OUTSIDE_ORIGIN=https://dispatch-outside.example OUTSIDE_PATH_TARGETS=targets.txt
 ```
 
 It asks the origin for `/healthz` (200) and for `/api/v1/projects` with no credential (401, with
-Dispatch's own `NO_IDENTITY` refusal), then probes the origin's own host and port and every target
-in five rounds started 6 s apart (0, 6, 12, 18 and 24 s), every host of a round at once. The
+Dispatch's own `NO_IDENTITY` refusal), then probes the origin and every target in five rounds
+started 6 s apart (0, 6, 12, 18 and 24 s), every host of a round at once. The origin's probe is
+another read of `/healthz`, which ends when the answer comes, where a TCP connect to an HTTP server
+is held until curl's `--max-time`; a target's probe is a TCP connect to its host and port. The
+origin's connect bound covers TLS too, and curl 7.88 and later print `time_connect` 0.000000 for a
+TCP connect whose handshake was still running when that bound ended, so where curl runs on a
+libcurl of 7.70 or later the probe also asks for `num_connects`, the TCP connects it completed
+(before 7.70 libcurl counts a connect as it starts, and the count is the library's whatever version
+the curl tool was built at; the script's `count_connects` names curl's source). The
 rounds are 6 s apart because a tunnel whose first handshake packet was lost stays down until
 WireGuard sends it again, after its `RekeyTimeout` of 5 s plus up to 334 ms; probes started
 together would all fall inside that.
@@ -996,7 +1034,7 @@ the client:
 
 | curl's answer | Class |
 |---|---|
-| a completed connect (`time_connect` above zero), whatever the exit | `REACHED` |
+| a completed connect (`time_connect` above zero, or a `num_connects` of 1 or more), whatever the exit | `REACHED` |
 | no connect, in a round in which the origin did not connect either | `uncounted` |
 | exit 7, refused | `unreachable` |
 | exit 28, timed out, with no lookup completed | `unresolved (lookup timed out)` |
@@ -1017,21 +1055,11 @@ in 240. Heavier or longer loss can still miss all five. `PASS` (exit 0) needs Di
 answers, a connect to the origin itself in every round and every target unreachable; `FAIL`
 (exit 1) names each target reached, or an origin that served a read with no credential; every
 run that proved nothing is `UNKNOWN` (exit 2), never a pass. Its classify mode,
-`OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect>"`, classifies one recorded probe, and five
-of them separated by `;` are judged as one target's rounds in order; that mode exits 4, never
-`PASS`'s 0. The script's own header has every rule. A path that puts a sign-in of its own in front
-of Dispatch, such as an identity-aware proxy, answers a request with no credential with that
-sign-in, not Dispatch's, so the run reads `UNKNOWN` there.
-`cd packages/dispatch && bun test e2e/__tests__/outside-path-reach` drives it against real
-listeners, from four files: `outside-path-reach-input.test.ts` for what it decides before any
-probe (the inputs it refuses, the origin's two answers and its classifier),
-`outside-path-reach.test.ts` for the runs that probe, `outside-path-reach-blackhole.test.ts` for
-the two runs that need a network dropping TEST-NET-1, which skip with the reason printed where the
-network refuses that address at once, and `outside-path-reach-tmout.test.ts` for a list on a pipe,
-a named pipe or a process substitution under an inherited `TMOUT`. Each row carries its own
-timeout. The row of `outside-path-reach-input.test.ts` that runs the script under zsh skips where
-zsh is missing, so a local run needs zsh for that row; ci.yaml's test-arm64 legs, which run that
-file in //packages/dispatch:bun_test_harness_cached, install it.
+`OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect> [<num_connects>]"`, classifies one recorded
+probe, and five of them separated by `;` are judged as one target's rounds in order; that mode
+exits 4, never `PASS`'s 0. The script's own header has every rule. A path that puts a sign-in of
+its own in front of Dispatch, such as an identity-aware proxy, answers a request with no credential
+with that sign-in, not Dispatch's, so the run reads `UNKNOWN` there.
 
 `e2e/acceptance/outside-edge-refusals.sh` is the HTTPS refusal check of an outside edge: it asks the
 edge's one IPv4 address, on 443, for each path and Host the edge must not forward, and reads
@@ -1046,8 +1074,7 @@ OUTSIDE_EDGE_ADDRESS=192.0.2.10 OUTSIDE_EDGE_ROUTED=routed.txt \
 ```
 
 [`e2e/acceptance/outside-edge-refusals.md`](outside-edge-refusals.md) says what its
-inputs are, how it reads an answer, when a signal ends it, and what its three test files hold;
-`cd packages/dispatch && bun test e2e/__tests__/outside-edge-refusals` runs them.
+inputs are, how it reads an answer and when a signal ends it.
 
 `e2e/acceptance/outside-agent-tailnet.sh` and `e2e/acceptance/outside-agent-public.sh` are the two
 legs of the outside agent's acceptance: what a person from outside the sign-in domain gets when
@@ -1056,18 +1083,3 @@ origins, and the gate both legs make before a real person from outside is named 
 list. The tailnet leg is the one command and runs on a developer box; it starts the public leg
 on a runner on the public internet. `e2e/acceptance/outside-agent-acceptance.md` says how to run
 them, what each row reads, and the controls.
-`cd packages/dispatch && bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs eight credential-protection cases against stand-ins, three of them families of rows.
-The credential-protection cases keep workflow inputs on stdin in private or internal repositories.
-They check revocation of the full member's agent token and helper login on the normal path, helper-login revocation on TERM, and failed-preparation cleanup.
-In the browser gate's owner-command run, invitation links stay out of `workflow-args` (argv).
-They stay out of stdout and stderr in all three browser runs: owner-command, already-listed address and the owner's browser session.
-The grants probe is read only from an existing service holder's own metadata, before and after the run, and no run reads a full member's list of credential grants.
-Three holder-contract families carry the mixed grants case: they reject every unsafe or changed holder read and keep each driver row's verdict.
-When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
-One more case runs the tailnet leg under a `TMPDIR` of 120 bytes or more: the stand-in helper, as the Go helper does, refuses a socket path past 107 bytes, and the leg's helper rows still pass, since the leg makes its scratch directory under `/tmp` when its sockets would not fit under `TMPDIR`.
-That file gives every leg it runs a `HOME` and a `TMPDIR` under its scratch root.
-`memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
-It checks free space without reserving it.
-The credential-protection file keeps a 32 MiB free-space threshold.
-The leg's `TMPDIR` is a `tmp` leaf under its `HOME`.
-It adds each listed character once, in this order, if the caller's `TMPDIR` contains it: space, `'`, `"`, `?`, `\`.

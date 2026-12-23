@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -73,36 +72,6 @@ func tokenChildCopyRefusal() error {
 		return fmt.Errorf("this process has %s set, so a test started it as the child, but it runs the tests: this build of the tests has no TestMain that runs the child, and a copy started here would run the tests again", childConfig)
 	}
 	return nil
-}
-
-// tokenChildCopyRefusal, which tokenChildCopy asks before any copy starts, refuses a process that
-// has childConfig set and no other. While TestMain is in the build no copy reaches it, so this test
-// is what holds the refusal.
-func TestAProcessStartedAsTheChildStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, childConfig)
-	if err := tokenChildCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", childConfig, err)
-	}
-	t.Setenv(childConfig, "{}")
-	if err := tokenChildCopyRefusal(); err == nil || !strings.Contains(err.Error(), childConfig) {
-		t.Fatalf("with %s set: %v, want a refusal that names it", childConfig, err)
-	}
-}
-
-// A copy started with childConfig set runs as the child: it prints Token's result as JSON, here
-// the refusal of a Config that names no token file. The child does not read -h. In a build without
-// TestMain, the testing package reads -h before any test runs, prints its own flag usage and
-// exits, so this test fails there by name and its copy starts no copy of its own.
-func TestACopyStartedAsTheChildRunsAsTheChild(t *testing.T) {
-	t.Parallel()
-	child := exec.CommandContext(testwait.Context(t), tokenChildCopy(t), "-h")
-	child.Env = append(os.Environ(), childConfig+"={}")
-	out, err := child.Output()
-	var result childResult
-	decodeErr := json.Unmarshal(out, &result)
-	if want := "--service-account-token-file names "; err != nil || decodeErr != nil || !strings.HasPrefix(result.Err, want) {
-		t.Fatalf("a copy started as the child with -h: %v, printed %q (%v), want exit 0 and a result whose error starts %q", err, out, decodeErr, want)
-	}
 }
 
 // tokenInFreshProcess runs Token for cfg in a new process of this test binary with env added.

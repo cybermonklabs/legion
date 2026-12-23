@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "current": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected": {
+      "type": "string"
+    },
+    "scope": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "scope",
+    "expected",
+    "current"
+  ],
+  "type": "object"
+}

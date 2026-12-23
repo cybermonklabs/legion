@@ -19,18 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// assertAsksNameTheirNodes holds the seeded asks and their followers to the nodes their rows name.
-// graphcensus.AsksOwed, the probe on which a server's boot runs the asks backfill before it serves
-// (docs' DecisionStep.Boot), answers false. Every asks row names its own node (node_kind ask,
-// node_address its id), which graph_nodes holds, and that node states the answer state the row
-// holds - open where it states none, as every read of a marked ask lays the node over the row
-// (api's askNodeStateOf) - the words of an answered ask's answer, and a resolved ask's resolution.
-// Every ask_followers row names its ask's node too, which graph_nodes holds, and each ask's node
-// holds a current followed_by to each session its follower rows name, and to no other. The data
-// set must hold asks open, answered, resolved, withdrawn and declined - the seed writes the first
-// three, withdraws the asks its cycle leaves open on a closed issue (planAsks), and its deliveries
-// answer some more and decline others - and followers, or the check reads nothing of one of them,
-// and fails.
 func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -162,9 +150,6 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 	}
 }
 
-// resolutionText is resolution as the one writer of an ask's answer state states it on the ask's
-// node (asks.ResolutionValue), so the node's value, decoded, and the row's jsonb, which keeps its
-// keys in its own order, read as one text where they hold one resolution.
 func resolutionText(t *testing.T, resolution model.AskResolution) string {
 	t.Helper()
 	encoded, err := asks.ResolutionValue(resolution)
@@ -174,14 +159,6 @@ func resolutionText(t *testing.T, resolution model.AskResolution) string {
 	return encoded
 }
 
-// assertNoClosedIssueHoldsAnOpenAsk holds the seeded asks of the issues to what a close and a
-// reopen leave them. The repair's own probe (api.IssueAsksOwed), which counts the issues whose asks
-// api.RepairIssueAsks would withdraw or restore, counts none of either kind: no closed issue holds
-// an open ask, and no open issue a withdrawn one. The asks of the closed issues hold every state a
-// close leaves - answered, resolved and withdrawn - so the plan placed asks of each state on them
-// and this reads something of each. And every withdrawn ask is on a closed issue and holds the
-// reason that issue's close records (api.WithdrawnReason). That each ask's node states what its
-// row holds is assertAsksNameTheirNodes's to hold.
 func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -190,7 +167,7 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 		t.Fatalf("ask api.IssueAsksOwed over the seeded database: %v", err)
 	}
 	if closedWithOpen != 0 || openWithWithdrawn != 0 {
-		t.Errorf("api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's boot runs api.RepairIssueAsks over them",
+		t.Errorf("api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask over the seeded database, so a server's ask repair (api.RunIssueAskRepair) acts on them",
 			closedWithOpen, openWithWithdrawn)
 	}
 
@@ -250,16 +227,6 @@ func assertNoClosedIssueHoldsAnOpenAsk(t *testing.T, database *store.Store) {
 	}
 }
 
-// assertSettleRefusesAnUnmarkedAsk holds the seed's settle step (settleOwedWork) to refusing a data
-// set on which a server's boot would run the asks backfill. It runs the step once on run's database
-// as the seed left it, where it passes, then clears the node columns of one ask, as a writer of the
-// seed that left an ask without its node would leave it, runs it again and puts the columns back:
-// the step must have refused, and named the probe it asked (graphcensus.AsksOwed). The database is
-// run's own, which the seed's own run of the step settled, so the step's other writes find nothing
-// left to write: the document_search fill reads its record done (store.FillDocumentSearch), and
-// the search table's drain finds its queue empty, since 20261201082432's trigger on asks names no
-// node column.
-//
 // kept for one release: decisions-step
 func assertSettleRefusesAnUnmarkedAsk(t *testing.T, run *seedRun) {
 	t.Helper()
@@ -289,16 +256,6 @@ func assertSettleRefusesAnUnmarkedAsk(t *testing.T, run *seedRun) {
 	}
 }
 
-// assertSettleRefusesAnAskTheRepairOwes holds the seed's settle step (settleOwedWork) to refusing a
-// data set holding an issue whose asks a server's repair would withdraw or restore
-// (api.RepairIssueAsks). It runs the step once on run's database as the seed left it, where it
-// passes, and then makes one issue of each such kind in turn: it sets a withdrawn ask of a closed
-// issue open, and opens a closed issue holding a withdrawn ask. After each change it runs the step
-// and puts the row back as it was, and the step must have refused, naming the probe it asked
-// (api.IssueAsksOwed). A change writes only the columns that probe reads - an ask's state and
-// resolution, an issue's closed_at - on which no trigger owes an index, a grammar pass or a search
-// table row, so no check the step makes before that probe refuses first. The database is run's
-// own, which the seed's own run of the step settled, as assertSettleRefusesAnUnmarkedAsk's is.
 func assertSettleRefusesAnAskTheRepairOwes(t *testing.T, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()

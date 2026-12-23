@@ -235,6 +235,39 @@ func TestStateUnmarshalJSONAcceptsLegacyAndNumericCheckRunIDs(t *testing.T) {
 	}
 }
 
+func TestDecodeStateSeparatesRetiredHeadsFromCommitRecords(t *testing.T) {
+	const identity = `"owner":"example-org","repo":"example-repo","number":"42","sha":"abc"`
+	const checks = `"checks":{"build":{"check_run_id":"900","updated_at":"2026-09-07T03:00:00Z"}}`
+	for _, tc := range []struct {
+		name, fields string
+		keep, bad    bool
+	}{
+		{name: "ordinary legacy fields", fields: checks + `,"resettled":true`, keep: true},
+		{name: "unknown kind", fields: checks + `,"kind":{"extension":true},"resettled":true`, keep: true},
+		{name: "mistyped kind before head", fields: checks + `,"kind":7,"kind":"head","resettled":true`, keep: true},
+		{name: "retired head with no state shape", fields: `"checks":[],"KiNd":"head"`},
+		{name: "retired head before null", fields: `"checks":[],"kind":"head","kind":null`},
+		{name: "malformed commit", fields: `"checks":[]`, bad: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := kvwatch.Entry{
+				Key:   Key("example-org", "example-repo", "42", "abc"),
+				Value: []byte(`{` + identity + `,` + tc.fields + `}`),
+			}
+			got, keep, err := DecodeState(entry)
+			if keep != tc.keep || (err != nil) != tc.bad {
+				t.Fatalf("DecodeState kept = %t, error = %v; want kept = %t, error present = %t", keep, err, tc.keep, tc.bad)
+			}
+			if keep {
+				if check := got.Checks["build"]; check.CheckRunID != 900 || check.ObservedAt != "2026-09-07T03:00:00Z" || got.EmittedCount != 1 {
+					t.Fatalf("decoded check ID = %d, observed at = %q, emitted count = %d; want 900, 2026-09-07T03:00:00Z, 1",
+						check.CheckRunID, check.ObservedAt, got.EmittedCount)
+				}
+			}
+		})
+	}
+}
+
 func TestStateUnmarshalJSONKeepsChecksWithoutRunIDs(t *testing.T) {
 	legacy := `{"owner":"example-org","repo":"example-repo","number":"42","sha":"abcdef1234567890abcdef1234567890abcdef12",` +
 		`"checks":{"build":{"status":"completed","conclusion":"failure","updated_at":"2026-09-01T00:00:00Z"},` +

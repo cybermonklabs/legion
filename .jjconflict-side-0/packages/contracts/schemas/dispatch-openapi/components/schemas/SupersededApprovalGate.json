@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "issue": {
+      "type": "string"
+    },
+    "step": {
+      "enum": [
+        "decisions",
+        "criteria",
+        "spec"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "step"
+  ],
+  "type": "object"
+}

@@ -50,8 +50,8 @@ const (
 	// read-only token (ReadToken), and empty otherwise.
 	TokenCommandReadOnly = "LEGION_GITHUB_READ_ONLY"
 	// TokenCommandRole names, in a token_command's environment, the role whose lease the daemon
-	// wants (LeaseRoleFor): a role of Legion's by its name, and a role the deployment or an
-	// issue's plan defines as implementer or architect by its type. It is empty for a call that is
+	// wants (LeaseRoleFor): a role of Legion's by its name, and a role an issue's plan defines as
+	// implementer or architect by its type. It is empty for a call that is
 	// no role's: a read lease (ReadToken), the release of every installation (InstalledOwners,
 	// AppLogin) and a write lease the daemon asks for itself (Token without leaseRoleOf).
 	TokenCommandRole = "LEGION_GITHUB_ROLE"
@@ -334,7 +334,8 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 		}
 		return nil, failed
 	}
-	installations, err := parseRelease(stdout.buf.Bytes(), field, m.now())
+	read := m.now()
+	installations, err := parseRelease(stdout.buf.Bytes(), field, read)
 	if err != nil {
 		return nil, err
 	}
@@ -342,6 +343,15 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 	// of, whichever of them a caller goes on to use (Options.Counter).
 	for _, released := range installations {
 		m.register(released.token, released.id)
+	}
+	// And every installation it names is one the daemon's github_rate messages read as this
+	// App's (Options.Released).
+	if m.released != nil && len(installations) > 0 {
+		releases := make([]Release, 0, len(installations))
+		for _, released := range installations {
+			releases = append(releases, Release{AppID: strings.TrimSpace(app.AppID), Installation: released.id, Account: released.owner, At: read})
+		}
+		m.released(ctx, releases)
 	}
 	return installations, nil
 }
@@ -611,16 +621,17 @@ func (m *Manager) forgetLoginRelease(role AppRole) {
 	m.mu.Unlock()
 }
 
-// tokenIdentityCaller is the caller kind of tokenIdentity's reads (githubrate.WithCaller), which
-// the daemon's rate reading counts token mode's checks of a released token by.
-const tokenIdentityCaller = "token_identity"
+// TokenIdentityCaller is the caller kind of tokenIdentity's reads (githubrate.WithCaller), which
+// the daemon's rate reading and its github_rate messages count token mode's checks of a released
+// token by.
+const TokenIdentityCaller = "token_identity"
 
 // tokenIdentity is the bot identity of the App whose installation token token is, with no JWT:
 // verifyTokenApp checks the token is appID's App's and names its bot login, run for every token,
 // and GET /users/<login> gives the bot user's id for its noreply email, read once per App. Its
-// three reads, the GraphQL viewer among them, are counted as tokenIdentityCaller's.
+// three reads, the GraphQL viewer among them, are counted as TokenIdentityCaller's.
 func (m *Manager) tokenIdentity(ctx context.Context, role AppRole, appID, token string) (GitIdentity, error) {
-	ctx = githubrate.WithCaller(ctx, tokenIdentityCaller)
+	ctx = githubrate.WithCaller(ctx, TokenIdentityCaller)
 	login, err := m.verifyTokenApp(ctx, role, appID, token)
 	if err != nil {
 		return GitIdentity{}, err

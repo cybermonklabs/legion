@@ -1,42 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/backend-count.sh
-#
-# Counts, for each test it names, the runs that passed on each store backend: the test's own
-# subtest of each store the registry holds (onEachStore, cmd/cipher/store_rig_test.go), so a
-# store or use change cannot pass on one backend alone. The stores are the base names of the
-# registry's files, internal/cipher/secretstore/backends/*.go other than backends.go and the
-# tests (BACKEND_COUNT_REGISTRY names another directory, for this script's own test); with none
-# it prints `UNKNOWN: no registry file` and exits 1. It takes either the packages to run first,
-# then `--`, then the tests:
-#
-#   backend-count.sh PACKAGE... -- TEST...
-#
-# which runs, from packages/envoy, only the named tests in only those packages:
-#
-#   go test -json -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|...)$' [-skip "$GO_TEST_SKIP"] PACKAGE...
-#
-# or `--report FILE -- TEST...`, which reads a go test -json event stream from FILE (for example
-# Bazel's test.log converted by the Go SDK's `test2json -p ...`, as backend-count-check.sh converts
-# it) instead of running go test.
-#
-# It prints one line per named test, `TEST aws=N gcp=M memory=K`, each count the `pass` events
-# of `TEST/<store>` in any of the packages, then `go_test_exit=E` (for a run of its own). It
-# counts only the tests it is given, so another test's store subtests cannot stand in for a named
-# test's, and a named test that lives in none of the packages reads 0 on every store. The database
-# broker suites' skips are database-skips.sh's count, not this one's.
-#
-# Where RUNNER_TEMP is set, tee keeps the same report in
-# $RUNNER_TEMP/go-test-events/backend-count-*.jsonl. Locally only the temporary report is written,
-# and it is removed on exit.
-#
-# It exits 1 when no package or no test is named (without --report), when --report is given with
-# a package or names a missing or empty file, when a package is not a ./ path, when a name is
-# not a Go test name, when the registry holds no store, when a named test has no passing run on
-# some store, when a report holds a failed test, or when go test failed or tee could not write
-# the test events; 0 otherwise.
-# GO_TEST_SKIP is go test's -skip pattern, which a negative control sets to take one store's
-# subtests away ('^(TestA|TestB)$/^memory$'). GO_TEST_TIMEOUT is go test's -timeout, 5m unless
-# set: the named tests take seconds, and CI's job budget counts this step at that bound.
 set -euo pipefail
 
 usage="usage: backend-count.sh PACKAGE... -- TEST... (or --report FILE -- TEST...)"

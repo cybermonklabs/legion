@@ -1,5 +1,3 @@
-// run.sh's roll mode: the release before holds the outbox while this build serves beside it and
-// writes records, and once the release before stops this build holds it and is announced.
 import { frames, framesOf } from "../driver/bus";
 import { iso, sleep } from "../driver/clock";
 import { outboxHolder, recordRows, sql, sqlJson } from "../driver/db";
@@ -119,8 +117,6 @@ export async function rollNew(): Promise<void> {
       subjects: copies.map((frame) => frame.subject),
     }
   );
-  // This build announces only once the release before has left the live set, and every record
-  // the release before settled was written before that announcement.
   let announced: Json | undefined;
   for (let i = 0; i < 90 && announced?.published_at == null; i++) {
     const rowsNow = await sqlJson(`select * from server_build_announcements order by seq`);

@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "clitest",
+    srcs = [
+        "clitest.go",
+        "group_other.go",
+        "group_unix.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/clitest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+    ],
+)

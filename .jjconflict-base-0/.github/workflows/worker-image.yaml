@@ -1,0 +1,288 @@
+name: Worker Image
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title. A dispatch with
+# `publish: false` is titled `Worker Image probe`, which dispatch-worker-image.sh reads to leave it
+# out.
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
+run-name: ${{ inputs.publish == false && format('{0} probe{1}', github.workflow, inputs.request_id && format(' · {0}', inputs.request_id) || '') || (inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '') }}
+
+on:
+  # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
+  workflow_call:
+    inputs:
+      release_sha:
+        description: Verified main commit for the production build or attestation
+        type: string
+        required: false
+      publish:
+        description: Push the image and permit its digest record and attestation
+        type: boolean
+        required: false
+        default: true
+      legion_version:
+        description: The legion version this run's release decided (legion_build's version), which becomes the image's org.opencontainers.image.version label on main; empty when legion releases nothing
+        type: string
+        required: false
+        default: ""
+      pi_legion_version:
+        description: Resolved @sjawhar/pi-legion version for this build (empty when neither published nor known)
+        type: string
+        required: false
+        default: ""
+      pi_envoy_version:
+        description: Resolved @sjawhar/pi-envoy version for this build (empty when neither published nor known)
+        type: string
+        required: false
+        default: ""
+      skip_attest:
+        description: Attest nothing in this call (release.yaml's build-only call, and its attest-only call when the plugin pair did not publish or the build call kept an image)
+        type: boolean
+        required: false
+        default: false
+      attest_digest:
+        description: Attest only this digest the caller built and pushed earlier in the same run; the build job skips
+        type: string
+        required: false
+        default: ""
+      image:
+        description: The image repository an attest-only call attests under, which the caller read from the `image` output of its earlier build call; empty in every other call, where the build job derives it for itself
+        type: string
+        required: false
+        default: ""
+    outputs:
+      ref:
+        description: The pushed or kept image, pinned by digest (the `image` output below, then @sha256:…)
+        value: ${{ jobs.build.outputs.ref }}
+      image:
+        description: The pushed or kept image's repository, which the build job derives from $GITHUB_REPOSITORY with .github/scripts/repo-paths.sh
+        value: ${{ jobs.build.outputs.image }}
+      digest:
+        description: The pushed or kept image's digest (sha256:…)
+        value: ${{ jobs.build.outputs.digest }}
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+      kept:
+        description: Whether this call kept an existing image instead of building and pushing it
+        value: ${{ jobs.build.outputs.kept }}
+  # Post-merge only: GitHub dispatches a workflow only once it exists on the default branch.
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Push the image and permit its digest record and attestation
+        type: boolean
+        required: false
+        default: true
+      pi_legion_version:
+        description: Optional resolved @sjawhar/pi-legion version to link into the smoke-tested binary and to set as /opt/legion/pi-legion's manifest version in the image; a dispatch whose commit's sha- tag already names an image keeps that image and links nothing it passed
+        type: string
+        required: false
+        default: ""
+      pi_envoy_version:
+        description: Optional resolved @sjawhar/pi-envoy version to link into the smoke-tested binary and to set as /opt/legion/pi-envoy's manifest version in the image; a dispatch whose commit's sha- tag already names an image keeps that image and links nothing it passed
+        type: string
+        required: false
+        default: ""
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
+
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-declares-these-permissions
+permissions:
+  contents: read
+  packages: write # ghcr.io push
+  attestations: read # the release build's kept step reads the tagged image's attestations
+
+jobs:
+  build:
+    # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
+    if: ${{ inputs.attest_digest == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
+    concurrency:
+      group: ${{ inputs.publish && format('worker-image-{0}', inputs.release_sha || github.sha) || format('worker-image-probe-{0}', github.run_id) }}
+      cancel-in-progress: false
+    env:
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
+      BUILT_SHA: ${{ inputs.release_sha || github.sha }}
+    outputs:
+      ref: ${{ steps.record.outputs.ref }}
+      image: ${{ steps.record.outputs.image }}
+      digest: ${{ steps.record.outputs.digest }}
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+      kept: ${{ steps.kept.outputs.kept }}
+    steps:
+      - name: Match the release pin to the run's source
+        run: test "$BUILT_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILT_SHA }}
+          # This job never pushes with git.
+          persist-credentials: false
+
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-derives-the-image-repository
+      - name: Derive the image repository
+        # The id is BUILD_PLUMBING_STEPS's key in
+        # .github/scripts/check-image-trigger-paths.sh, which pins this step as the image
+        # build's own plumbing.
+        id: image
+        run: |
+          # Assigned first, never `echo "IMAGE=$(…)"`: a command substitution inside echo's
+          # arguments cannot fail the step, since echo exits 0 whatever the substitution did, so
+          # a refusal from the script would write an empty IMAGE and the job would go on until
+          # some later step failed on an empty image name, far from the cause.
+          image=$(.github/scripts/repo-paths.sh worker_image)
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+
+      # The sha- tag alone: release.yaml's worker_image_release adds the legion version tag to this
+      # image's digest once publish has released that version, so a version tag still means
+      # "released". The version label names the legion version legion_build decided (legion_version,
+      # on main only; sha-<short> otherwise), so a released image carries it as before: a deployment
+      # that builds its own image FROM this one reads that label as the Legion release it carries.
+      # release_version is that version where the label carries it, on a release build, and empty
+      # on every other run; the kept step reads it.
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+      - name: Compute tags
+        id: meta
+        env:
+          LEGION_VERSION: ${{ inputs.legion_version }}
+        run: |
+          short="${BUILT_SHA::12}"
+          version_label="sha-$short"
+          release_version=""
+          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then
+            version_label="$LEGION_VERSION"
+            release_version="$LEGION_VERSION"
+          fi
+          {
+            echo "built_sha=$BUILT_SHA"
+            echo "version_label=$version_label"
+            echo "release_version=$release_version"
+            echo "tags=${IMAGE}:sha-${short}"
+          } >> "$GITHUB_OUTPUT"
+
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-contract-order-step-keeps-its-pre-cutover-branch
+      - name: Read the contract entries' merge order
+        id: contract_order
+        run: |
+          if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then
+            echo "stamp=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")
+          if [ -z "$stamp" ]; then
+            echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"
+            exit 1
+          fi
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # why: .github/ci-notes/ci-job-worker-image.md#why-the-builder-skips-its-teardown
+          cleanup: false
+          # provenance-add-gha (true by default on the docker-container driver) stages
+          # $GITHUB_EVENT_PATH's full JSON into any provenance predicate a build below computes —
+          # the mechanism behind the job-log leak the env block below already guards against.
+          # provenance: false keeps this build's own attestation empty, but not that; false here
+          # too is what actually stops the event payload reaching a predicate at all. image= is the
+          # driver's own default BuildKit image: ghcr.io/cybermonklabs/legion/ci, the copy of
+          # moby/buildkit:buildx-stable-1 (.github/ci-images.yaml).
+          driver-opts: |
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+      - name: Keep the image the commit's tag already names
+        id: kept
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tags }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.release_version }}
+        run: .github/scripts/worker-image-keep-tag.sh
+
+      - name: Build and push
+        id: build
+        # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
+        if: steps.kept.outputs.digest == ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          # why: .github/ci-notes/ci-job-worker-image.md#why-build-metadata-omits-the-event-payload
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/daemon/docker/worker.Dockerfile
+          # The OMP fork release ships linux-x64 (and darwin-arm64) only.
+          platforms: linux/amd64
+          provenance: false
+          push: ${{ inputs.publish }}
+          # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
+          cache-from: type=gha,scope=worker-image
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).
+          labels: |
+            org.opencontainers.image.revision=${{ steps.meta.outputs.built_sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version_label }}
+          # The Go `legion` links the built commit (`legion version` names it) and its contract
+          # entries' merge order; the build refuses without either.
+          build-args: |
+            LEGION_REVISION=${{ steps.meta.outputs.built_sha }}
+            LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
+            PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
+            PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
+
+      - name: Record digest
+        id: record
+        if: inputs.publish
+        env:
+          DIGEST: ${{ steps.kept.outputs.digest || steps.build.outputs.digest }}
+          TAG: ${{ steps.meta.outputs.tags }}
+        run: |
+          test -n "$DIGEST"
+          REF="${IMAGE}@${DIGEST}"
+          {
+            echo "image=$IMAGE"
+            echo "digest=$DIGEST"
+            echo "ref=$REF"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Worker image"
+            echo
+            echo "\`$REF\`"
+            echo
+            echo "Tag: \`$TAG\`"
+            echo
+            echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
+  attest:
+    needs: build
+    if: ${{ !cancelled() && inputs.publish && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:
+    # write stores the attestation with GitHub.
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Match the release pin to the attestation's source
+        env:
+          BUILT_SHA: ${{ inputs.release_sha || github.sha }}
+        run: test "$BUILT_SHA" = "$GITHUB_SHA"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ inputs.image || needs.build.outputs.image }}
+          subject-digest: ${{ inputs.attest_digest || needs.build.outputs.digest }}

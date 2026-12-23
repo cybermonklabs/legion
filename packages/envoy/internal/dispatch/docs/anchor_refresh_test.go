@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// ownerLockedTrips is how many round trips the first connection to take an event owner's row lock
-// since mark (a `for no key update` read of the issue, artifact or project row, which an event
-// append's write phase takes (events.lockEventOwner), or the document's owner row a version
-// write locks first) made from that lock statement to its transaction's commit, both included,
-// and whether it was seen to commit. Every writer of an event of that owner waits for that row
-// lock until the transaction ends.
 func (t *statementTracer) ownerLockedTrips(since int) (int, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -49,11 +43,8 @@ func (t *statementTracer) ownerLockedTrips(since int) (int, bool) {
 	return trips, false
 }
 
-// anchorRefreshMarks is how many open anchors each document of the test carries: one ask and the
-// rest comments.
 const anchorRefreshMarks = 20
 
-// anchoredRow is one open ask or comment anchored on a mark of the test's document.
 type anchoredRow struct {
 	id, quote string
 	ask       bool
@@ -73,12 +64,6 @@ func (row anchoredRow) eventType() string {
 	return "comment.anchor_refreshed"
 }
 
-// versionAnchorRefreshTrips writes a named version of a fresh document carrying anchorRefreshMarks
-// open anchors, the first changed of which have stored quotes that no longer match their marks, and
-// returns how many round trips the version's transaction made holding its owner's row lock.
-// It requires what the version leaves to be what it is today: every anchor's row carries its mark's
-// quote, and each changed anchor, and no other, has one refresh event of its kind, whose payload
-// names that quote, at the next sequences of the issue's events.
 func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 	t.Helper()
 	ctx := context.Background()

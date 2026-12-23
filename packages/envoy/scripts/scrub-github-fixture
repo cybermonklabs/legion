@@ -1,123 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/scrub-github-fixture
-#
-# Scrubs one recorded GitHub webhook body (JSON) for the load corpus: it writes the same body with
-# every host, login, email and numeric or node id it holds replaced by a fixed test value, and
-# every other value as it came. It refuses a body it cannot scrub whole.
-#
-#   scrub-github-fixture [<body.json> | -]
-#
-# It reads the body from the path, or from standard input with no argument or `-`, and writes
-# the scrubbed body to standard output.
-#
-# What it rewrites:
-#
-#   - Logins: the value of each `login` and `username` key becomes `scrubbed-login-<n>`, with a
-#     `[bot]` suffix kept. The same login, in any letter case, takes the same <n> everywhere in
-#     the body, numbered in the order of the body's `login` and `username` values, then of its
-#     emails' local parts (below). Every occurrence of such a login
-#     as a word of its own in any other string (a URL's path, query or fragment, a `full_name`,
-#     a `label`, a comment's text, but not a URL's scheme or authority, nor the `git@` user of a
-#     `git@<host>:<path>` address, nor GitHub's fragment prefixes `#issuecomment-`,
-#     `#discussion_r` and `#pullrequestreview-`, which name no user) is rewritten to the same
-#     value, a `[bot]` after it kept.
-#     A URL's authority, after its userinfo (below), ends where the generator's scan ends one: at
-#     its path, query or fragment, at whitespace, a quote, an angle bracket, `[`, `]`, a
-#     backtick, `{`, `}`, `|`, `\` or `^`, or after an IPv6 address in brackets and an optional
-#     `:<port>`, so the `<login>` of `[https://github.com](<login>/repo)` is a login's word.
-#     A word of its own is one with no letter,
-#     digit or `-` before it, no `.` right before it, and no letter, digit, `-` or `.`-and-a-letter
-#     or digit after it but a `.git` that ends there, so `example.invalid`, `octocoders-linter`
-#     or `api.github.com` is never taken for a login's word, and the `<login>` of a clone URL's
-#     `<login>.git` is.
-#   - Hosts: the host of each URL (`<scheme>://<host>`, and `ssh://git@<host>` with its `git@`
-#     kept) in any string becomes `example.invalid`, with its scheme and port kept, and so
-#     does the host of a `git@<host>:<path>` or `org-<digits>@<host>:<path>` address.
-#     Ids in the path, query and organization's user follow the id rules below.
-#   - Emails: an email address in any string, a whole `email` value or a word in a text, becomes
-#     `<scrubbed login>@example.invalid`. Its login is the one the body already maps the local
-#     part to (less a `<digits>+` prefix and `[bot]` suffix, as in
-#     `<id>+<login>[bot]@users.noreply.github.com`), or a new `scrubbed-login-<n>` that the local
-#     part then takes everywhere in the body.
-#   - Ids: each number under an `id` key, or a key ending `_id`, becomes 1000000 + <n>, and each
-#     string under a `node_id` key, or a key ending `_node_id`, becomes `SCRUBBED_NODE_ID_<n>`,
-#     each numbered by the distinct values in the order the body first holds them. A string
-#     under another `*_id` key (a commit's `id` and `tree_id`, `gravatar_id`, `external_id`) is a
-#     text like any other. An id also maps in a string as a run of digits with no ASCII letter
-#     or digit beside it; a whole string equal to a node id takes that node id's value. URL id
-#     paths, queries and fragments and git or noreply address users without an id field get
-#     new values after the field ids, in text order. Issue, pull request, milestone and attempt
-#     URL numbers, avatar versions, ports, diff hunk headers and SPDX version numbers in a
-#     repository's license URL stay, so a small id does not change those numbers.
-#     The id rewrite reads the text as it came in, as the id checks do.
-#     It writes each login's word as the login's value and keeps each email whole, in a text or
-#     inside a URL, so an id never changes a login's or email's digits.
-#     The host and email rewrites that follow replace a whole host or email, and no login is
-#     rewritten after the id rewrite, so no later rewrite turns a number it wrote into another.
-#     SHA letter-and-digit runs and the hex references of a compare URL, even an all-digit
-#     reference, keep their bytes.
-#     A run of sentence or markdown punctuation (`.` `,` `)` `]` `'` `` ` `` `*` `!` `?` `;` `:`)
-#     that ends a URL is no part of the URL.
-#     A workflow job's whole `GitHub Actions <n>` runner name maps <n> when it equals that
-#     job's runner_id; another numeric collision in a field a consumer reads refuses the body.
-#
-# Every other value is the same JSON value it was. The output is jq's own form of the body: two
-# spaces of indentation, the keys in their input order, and each string escaped as jq writes it.
-#
-# What it refuses, naming each field (its jq path) on standard error and writing nothing:
-#
-#   - a URL that carries userinfo (`https://user@host`, `https://user:password@host`), which
-#     runs to the last `@` of the URL's authority, but for the `git@` of an `ssh://git@<host>`
-#     URL; a URL glued to the character before it (`-https://user@host`) is read as a URL here
-#     too, and its `git@` is refused, since the host rewrite leaves a glued URL's host as it is;
-#   - an IP address anywhere, a URL's host included;
-#   - a `<user>@<host>:<path>` address whose user is neither `git` nor `org-<digits>`;
-#   - what the generator's scan finds in the body the scrub would write: the scrub writes that
-#     body to its work directory, runs the generator's `scan` command on it, and refuses each
-#     finding, named by its field as the scan names it: a host other than `example.invalid` by the
-#     scan's rule, a string shaped as a credential, or a login it did not write. The scan's host
-#     rule reads a dotted name left outside a URL's scheme and authority, an email or a git address
-#     as a host when its last label is a top-level domain in the public suffix list's ICANN section,
-#     or .internal or .local, so `github.com/octocat`, `mycompany.de` and `notes.md` in a text are
-#     refused, as is the `github.com` of `<name>@github.com`, after an `@` that begins no email.
-#     Such a name is found wherever it starts, after a `.`, a backtick or a `]` too, and its labels
-#     may be parted by `\.` (a backslash, then a period) as well as by `.`, so the rest of a host
-#     that a URL's rewritten host leaves (``https://example.invalid`.corp.mycompany.com``,
-#     `https://example.invalid\.corp-internal\.mycompany\.com`) is refused. A label may hold
-#     letters of any script, and `。` (U+3002), `．` (U+FF0E) and `｡` (U+FF61) part labels as `.`
-#     does. The scan converts the name with golang.org/x/net/idna before the public-suffix
-#     lookup, so `evil.рф` is looked up as `evil.xn--p1ai` and refused as `evil.рф`, as are
-#     `evil.中国` and `evil。de`, and it refuses a name that cannot be converted, such as
-#     `ab--cd.zz`, whose label has `--` in its third and fourth places. The host rule reads a
-#     URL's path, query and fragment as it reads any other text, so the `notes.md` of
-#     `https://github.com/o/r/blob/main/notes.md` is refused. The scrub rewrites a host only
-#     where it stands as a URL's authority, an email's host or a git address's host, so the scan
-#     is the only guard against a host written inside a path, as in
-#     `https://example.invalid/redirect/evil.de/x`. A name that equals a file-name token of the
-#     scan's exemption list, whole and as written (`README.md`), is no host, and a file name that
-#     a recorded body needs, in a URL's path as in any other text, passes only as such a token.
-#     The rule and the list live in packages/envoy/loadtest/cmd/webhook-corpus/scan.go, so one
-#     rule refuses a host in the scrub and in the generator. The scan reads only a body that
-#     passes every other rule here;
-#   - a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), or an
-#     email in a text whose user, as the email rewrite reads it (less a `<digits>+` prefix and a
-#     `[bot]` suffix), is made only of digits: the scrub cannot tell its word from a number.
-#     The refusal prints no email;
-#   - a digits-only URL path segment or query value outside a known id or non-id context:
-#     the scrub cannot tell whether that number is an id;
-#   - a number in a field a consumer reads that equals an id outside a recognized id form;
-#   - an email that the host rewrite makes and the body did not hold: only a URL's userinfo
-#     makes one, so this refusal comes with the userinfo refusal.
-#
-# A refusal never prints a URL's userinfo: the rules after the first read each URL's userinfo, up
-# to its last `@`, as `git@`, so a user or password before `@<host>:<port>` is not taken for an
-# address.
-#
-# It exits 0 with the scrubbed body, 1 on a refusal, on an input that is not exactly one JSON
-# value or when it could not run the generator's scan, writing nothing then too, and 2 on a usage
-# error. It needs jq 1.7 or later, and the generator's scan: the built generator binary that
-# WEBHOOK_CORPUS names when it is set (its Bazel test target sets it from data), or else Go, to
-# `go run ./loadtest/cmd/webhook-corpus scan` from packages/envoy, this script's directory's parent.
 set -euo pipefail
 
 me=scrub-github-fixture
@@ -148,8 +29,6 @@ fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/scrub-github-fixture.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-# The program reads the whole input as one array (--slurp), answers {"refusals": [...]} when a
-# value cannot be scrubbed whole, and {"body": <the scrubbed body>} otherwise.
 read -r -d '' program <<'JQ' || true
 def key_of($p): $p[-1] | if type == "string" then . else "" end;
 def field_of($p): $p | map(if type == "number" then "[\(.)]" else ".\(.)" end) | join("") | if . == "" then "." else . end;
@@ -395,10 +274,6 @@ if jq -e 'has("refusals")' "$work/result.json" >/dev/null; then
 fi
 jq '.body' "$work/result.json" >"$work/body.json"
 
-# The generator's scan of the body this scrub would write (packages/envoy/loadtest/cmd/webhook-corpus/scan.go)
-# prints each finding as <field>: <what> and exits 1 when it found any. go run answers 1 for a
-# build error and for every exit of the program but 0, so exit 1 is a finding only when the scan
-# printed one; any other answer refuses the body as a scan that could not run.
 status=0
 if [[ -n ${WEBHOOK_CORPUS:-} ]]; then
   "$WEBHOOK_CORPUS" scan "$work/body.json" >"$work/scan.out" 2>"$work/scan.err" || status=$?

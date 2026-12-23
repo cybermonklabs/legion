@@ -1,3 +1,0 @@
-{"id":{"progress":{"opaqueCount":1}},"progress":{"stderr":""}}
-{"id":{"testResult":{"label":"//packages/dispatch:e2e_full_shard_2","run":1,"shard":1,"attempt":1,"configuration":{"id":"c0ffee"}}},"testResult":{"status":"PASSED","testAttemptStartMillisEpoch":"1797500040000","testAttemptDurationMillis":"6000","testAttemptStart":"2026-12-17T09:34:00.000Z","testAttemptDuration":"6.000s"}}
-{"id":{"testResult":{"label":"//packages/dispatch:e2e_chromium_alone","run":1,"shard":1,"attempt":1,"configuration":{"id":"c0ffee"}}},"testResult":{"status":"PASSED","testAttemptStartMillisEpoch":"1797500050000","testAttemptDurationMillis":"10000","testAttemptStart":"2026-12-17T09:34:10.000Z","testAttemptDuration":"10.000s"}}

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A read from a bucket stream's leader that the connection's grant refuses now ends with the
+  server's refusal as soon as the refusal reaches the client, naming the refused
+  `$JS.API.STREAM.MSG.GET.KV_<bucket>`. This covers `GetFromLeader`, `LastRevisionFromLeader`
+  and the other reads through `leaderMessage`, every key read of a handle that reads by stream
+  message gets (an edge listener's, and `ReadingFromLeader`'s), and `GetLatest`'s marker read on
+  such a client. Before, each named the refusal only at the end of its own wait, ten seconds
+  (`RequestTimeout`) by default. On such a handle, a `Create` whose read of the key's marker the
+  grant refuses now answers that refusal, where it answered `nats.ErrKeyExists`. The wait of a
+  stream message read is now armed on the client's clock rather than as nats.go's `MaxWait`.
+time: 2026-12-22T09:34:21Z
+custom:
+    Issue: INFRA-8444

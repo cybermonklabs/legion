@@ -96,7 +96,7 @@ func writeProfileRefusal(w http.ResponseWriter, err error) bool {
 
 // projectAccessUnavailable is the one sentence a session reads for a 503
 // PROJECT_ACCESS_UNAVAILABLE. It names no project: what the K3 client answered names the tag's
-// project key ("dispatch answered /api/v1/access/projects/PRIV 503"), and the broker names no
+// project key ("dispatch answered /api/v1/projects/PRIV/membership 503"), and the broker names no
 // project to a session, so that text goes to the broker's log alone
 // (writeProjectAccessUnavailable).
 const projectAccessUnavailable = "the broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released; ask again once Dispatch answers"

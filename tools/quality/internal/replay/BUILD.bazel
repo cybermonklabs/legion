@@ -15,11 +15,12 @@ go_library(
 
 go_test(
     name = "replay_test",
+    size = "small",  # keep
     srcs = [
         "replay_test.go",
         "testmain_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":replay"],
     deps = [
         "//tools/quality/internal/diag",

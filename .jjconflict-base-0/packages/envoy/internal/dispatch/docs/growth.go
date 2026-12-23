@@ -1,0 +1,245 @@
+package docs
+
+import (
+	"fmt"
+	"sync"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+type growth struct {
+	before, after string
+	unchanged     bool
+	margin        *marginWatch
+	anchors       anchorWatch
+	serverState   func() bool
+}
+
+func refuseGrowth(g growth) error {
+	if g.margin != nil {
+		if err := g.margin.refusal(); err != nil {
+			return err
+		}
+	}
+	if g.anchors.after != nil {
+		if err := g.anchors.refusal(); err != nil {
+			return err
+		}
+	}
+	if !g.unchanged && !g.serverState() {
+		if err := weighRendering(g.before, g.after); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func weighRendering(before, after string) error {
+	return weigh(renderingOf(before), renderingOf(after))
+}
+
+type rendering struct {
+	bytes    int
+	measured func() pmdoc.DocumentSize
+}
+
+func renderingOf(markdown string) rendering {
+	return rendering{bytes: len(markdown), measured: sync.OnceValue(func() pmdoc.DocumentSize { return pmdoc.MeasureDocument(markdown) })}
+}
+
+func (r rendering) size() pmdoc.DocumentSize {
+	size := r.measured()
+	size.Bytes = r.bytes
+	return size
+}
+
+func weigh(before, after rendering) error {
+	if after.bytes > pmdoc.MaxDocumentBytes && after.bytes > before.bytes {
+		return fmt.Errorf("%w: a markdown document is at most %s (%d bytes), and this change would make the document's markdown %d bytes (it was %d); shorten the change, or split the document",
+			ErrDocumentTooLarge, binarySize(pmdoc.MaxDocumentBytes), pmdoc.MaxDocumentBytes, after.bytes, before.bytes)
+	}
+	size := after.size()
+	if size.TooHeavy() && heavier(before.size(), size) {
+		return fmt.Errorf("%w: this change would make the document's markdown make %s elements, past the %d one document may hold (it made %s); shorten the change, or split the document",
+			ErrDocumentTooLarge, elements(size), pmdoc.MaxDocumentElements, elements(before.size()))
+	}
+	return nil
+}
+
+const maxMarginBytes = pmdoc.MaxDocumentBytes
+
+// MaxMarginSizeText formats the document-wide limit on comment and suggestion text.
+func MaxMarginSizeText() string { return binarySize(maxMarginBytes) }
+
+const maxMarginRecordBytes = 256 << 10
+
+// MaxMarginRecordSizeText formats the text limit for one comment or suggestion record.
+func MaxMarginRecordSizeText() string { return binarySize(maxMarginRecordBytes) }
+
+type marginWatch struct {
+	marks *crdt.YMap
+	was   map[string]any
+}
+
+func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
+	watch = &marginWatch{marks: fork.GetMap(marksMapName)}
+	stop = watch.marks.Observe(func(event crdt.YMapEvent) {
+		for key, change := range event.Keys {
+			if _, seen := watch.was[key]; seen {
+				continue
+			}
+			if watch.was == nil {
+				watch.was = map[string]any{}
+			}
+			watch.was[key] = change.OldValue
+		}
+	})
+	return watch, stop
+}
+
+func (w *marginWatch) refusal() error {
+	grew := 0
+	for key, was := range w.was {
+		now, _ := w.marks.Get(key)
+		text, wasText := marginText(now), marginText(was)
+		if text > maxMarginRecordBytes && text > wasText {
+			return fmt.Errorf("%w: a comment's margin record - its body, its replies and its suggestion's replacement - holds at most %s (%d bytes) of text, and this change would make one hold %d bytes (it held %d); shorten the comment or the suggestion, or start a new thread",
+				ErrDocumentTooLarge, binarySize(maxMarginRecordBytes), maxMarginRecordBytes, text, wasText)
+		}
+		grew += text - wasText
+	}
+	if grew <= 0 {
+		return nil
+	}
+	held := 0
+	w.marks.ForEach(func(_ string, record any) { held += marginText(record) })
+	if held > maxMarginBytes {
+		return fmt.Errorf("%w: a document's margin holds at most %s (%d bytes) of comment and suggestion text, and this change would make it hold %d bytes (it held %d); shorten the comment or the suggestion. A document keeps every comment it has had, so one whose margin is full takes more once it is split",
+			ErrDocumentTooLarge, binarySize(maxMarginBytes), maxMarginBytes, held, held-grew)
+	}
+	return nil
+}
+
+const maxAnchorBytes = maxMarginBytes
+
+// MaxAnchorSizeText formats the document-wide limit on anchor mark IDs and authors.
+func MaxAnchorSizeText() string { return binarySize(maxAnchorBytes) }
+
+type anchorWatch struct{ before, after *pmdoc.Node }
+
+func (w anchorWatch) refusal() error {
+	held := anchorText(w.after)
+	if held <= maxAnchorBytes {
+		return nil
+	}
+	was := anchorText(w.before)
+	if held <= was {
+		return nil
+	}
+	return fmt.Errorf("%w: the marks a document's comments, suggestions and asks hold on its text carry at most %s (%d bytes) of ids and authors, and this change would make them carry %d bytes (they carried %d); anchor fewer, or split the document",
+		ErrDocumentTooLarge, binarySize(maxAnchorBytes), maxAnchorBytes, held, was)
+}
+
+func anchorText(tree *pmdoc.Node) int {
+	seen := map[string]bool{}
+	text := 0
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		for _, mark := range node.Marks {
+			switch MarkKind(mark.Type) {
+			case MarkAsk, MarkComment, MarkSuggestion:
+			default:
+				continue
+			}
+			id := mark.Attrs.ID().Value()
+			if key := mark.Type + "\x00" + id; !seen[key] {
+				seen[key] = true
+				for value := range mark.Strings() {
+					text += len(value)
+				}
+			}
+		}
+		return true
+	})
+	return text
+}
+
+func binarySize(bytes int) string {
+	switch {
+	case bytes%(1<<20) == 0:
+		return fmt.Sprintf("%d MiB", bytes>>20)
+	case bytes%(1<<10) == 0:
+		return fmt.Sprintf("%d KiB", bytes>>10)
+	}
+	return fmt.Sprintf("%d bytes", bytes)
+}
+
+func marginText(record any) int {
+	fields, ok := record.(map[string]any)
+	if !ok {
+		return textIn(record)
+	}
+	text := 0
+	for name, value := range fields {
+		switch name {
+		case "kind", "createdAt", "status":
+		default:
+			text += textIn(value)
+		}
+	}
+	return text
+}
+
+func textIn(value any) int {
+	text := 0
+	switch value := value.(type) {
+	case string:
+		text = len(value)
+	case []any:
+		for _, item := range value {
+			text += textIn(item)
+		}
+	case map[string]any:
+		for _, item := range value {
+			text += textIn(item)
+		}
+	}
+	return text
+}
+
+func heavier(before, after pmdoc.DocumentSize) bool {
+	switch {
+	case after.Counted && before.Counted:
+		return after.Elements > before.Elements
+	case after.Counted:
+		return false
+	case before.Counted:
+		return true
+	default:
+		return after.Bytes > before.Bytes
+	}
+}
+
+func elements(size pmdoc.DocumentSize) string {
+	if size.Counted {
+		return fmt.Sprint(size.Elements)
+	}
+	return fmt.Sprintf("more than %d", pmdoc.MaxDocumentElements)
+}
+
+func refuseUndecodable(fork *crdt.Doc) error {
+	var clocks uint64
+	for _, clock := range fork.StateVector() {
+		clocks += clock
+	}
+	if clocks <= maxUpdateItems {
+		return nil
+	}
+	state := crdt.EncodeStateAsUpdateV1(fork, nil)
+	if err := crdt.ApplyUpdateV1(newDocumentCopy(), state, nil); err != nil {
+		return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",
+			ErrDocumentTooLarge, maxUpdateItems)
+	}
+	return nil
+}

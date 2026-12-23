@@ -26,7 +26,6 @@ const artifact = (id: string, slug: string, name: string, primary = false) => ({
   versions: [{ number: 1 }],
 });
 
-/** DSP-1 holds its spec and three documents: plan.md's slug, `plan`, is plan's filename. */
 const issue = {
   key: "DSP-1",
   primary_artifact_id: "doc-spec",
@@ -48,9 +47,7 @@ const block = (id: string, type: string, from: number, to: number) => ({
   references: { comments: 0, asks: 0 },
 });
 
-/** Each document's live text, and its blocks by UTF-8 byte range in that text. */
 const documents: Record<string, { markdown: string; blocks: ArtifactBlock[] }> = {
-  // "# Café" is 7 bytes (é takes 2), "Über den Fluss." 16 (Ü takes 2).
   "doc-spec": {
     markdown: "# Café\n\nÜber den Fluss.\n\n:::ask{#window}\nWhich window?\n:::\n",
     blocks: [
@@ -65,12 +62,8 @@ const documents: Record<string, { markdown: string; blocks: ArtifactBlock[] }> =
   "doc-plan-file": { markdown: "A file.\n", blocks: [block("file-1", "paragraph", 0, 7)] },
 };
 
-/** The client's read of DSP-1, which asks Dispatch for no backlink count. */
 const ISSUE_READ = "/api/v1/issues/DSP-1?referenced_by_count=none";
 
-/** A fake Dispatch serving DSP-1 and its documents, recording each request's path with its query.
- *  The text route carries the document's blocks when the request asks for them, as Dispatch does;
- *  the blocks route still answers the bare array. */
 function dispatch(
   override: (path: string) => Response | Promise<Response> | undefined = () => undefined
 ) {
@@ -82,8 +75,6 @@ function dispatch(
     const answer = await override(path);
     if (answer !== undefined) return answer;
     if (path === ISSUE_READ) return json(issue);
-    // The list with DSP-1's deleted documents too, of which it has none: a reference that names
-    // no live document is looked for there.
     if (path === "/api/v1/issues/DSP-1/artifacts?include_deleted=true")
       return json(issue.artifacts);
     const document = /^\/api\/v1\/artifacts\/([^/]+)\/(text|blocks)$/.exec(url.pathname);
@@ -120,8 +111,6 @@ describe("readDocumentBlocks", () => {
         ],
       }
     );
-    // One read: the markdown and the blocks it indexes come from the same answer, so no write
-    // between two reads can leave the offsets slicing text they were not computed over.
     expect(requests).toEqual([ISSUE_READ, "/api/v1/artifacts/doc-spec/text?blocks=true"]);
   });
 
@@ -129,7 +118,6 @@ describe("readDocumentBlocks", () => {
     const markdown = `${"x".repeat(70_000)}\n\nThe far block, read whole.\n`;
     const { fetchImpl } = dispatch((path) => {
       if (path !== "/api/v1/artifacts/doc-spec/text?blocks=true") return undefined;
-      // "The far block, read whole." is 26 bytes.
       return json({
         markdown,
         version: 1,
@@ -188,8 +176,6 @@ describe("readDocumentBlocks", () => {
     ).rejects.toThrow();
   });
 
-  // plan.md's slug, `plan`, is the filename of the document an older Dispatch stored as plan-2:
-  // the reference is the slug's document, as Dispatch's own routes resolve it.
   test("a reference that is one document's slug and another's filename reads the slug's document", async () => {
     const { fetchImpl } = dispatch();
     const client = new DispatchClient(SERVER, CREDENTIAL, fetchImpl);
@@ -201,7 +187,6 @@ describe("readDocumentBlocks", () => {
     ]);
   });
 
-  // Each target, the document's own name as Dispatch stores it, and its first block.
   for (const [name, target, document, first] of [
     ["an id", { issue: "DSP-1", artifact: "doc-brief" }, "brief.md", "b-1"],
     ["a filename", { issue: "DSP-1", artifact: "brief.md" }, "brief.md", "b-1"],

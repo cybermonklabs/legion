@@ -3,19 +3,8 @@ import type { Artifact } from "@legion/contracts";
 import { artifactKindConflictRule } from "@legion/contracts";
 import { artifactNameExistsProblem } from "../dispatch-commands/upload-checks";
 
-// Dispatch takes a Markdown upload under the name of an issue's plan or Verification document
-// that an earlier upload stored as a file or a picture as that artifact's next version, and makes
-// it the document (R15, storeArtifact in
-// packages/envoy/internal/dispatch/api/artifacts.go). So `dispatch artifact`'s refusal of such an
-// upload advises the replacement, never another name. The upload that makes the document names no
-// token: Dispatch refuses one 409 PRECONDITION_FAILED, since no document stands there yet, so the
-// refusal advises --force alone, whatever the file's version states. Every other change of kind
-// Dispatch refuses under the name, and so is still told to take another name.
-
 const OWNER = "issue DSP-1";
 
-/** An artifact `slug` (named `name`) of kind `kind`, owned by issue DSP-1 or, for `issueKey` null,
- *  by project DSP, at version 1, whose version states `token` where one is given. */
 function heldArtifact(
   slug: string,
   name: string,

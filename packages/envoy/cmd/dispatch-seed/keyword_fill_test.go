@@ -14,27 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
-// assertKeywordFillCaughtUp holds the keyword fill the seed ran (settleKeywordFill) to the rows and
-// the cursor a server's own fill leaves, and the seed's settle step (settleOwedWork) to refusing a
-// fill left behind. The database is run's own, which the seed's own run of the step settled, as
-// assertSettleRefusesAnUnmarkedAsk's is: the seed fails where the step refuses. So of the data set
-// the seed left, the check reads only what the step's refusal below rests on, the fill's cursor
-// (search_text_versions_fill) at the newest seeded event. It then reads every row of the keyword
-// table (search_text_versions) whole, empties the table and the cursor as the migrations leave
-// them, runs the fill once to its horizon with no rest between its batches
-// (textversions.FillToHorizonUnpaced), and must read the same rows, more than none, and the cursor
-// at the newest event again. That refill runs the same batches as a server's fill, so the rows it
-// writes are a server's fill's rows, and the seed's table, which holds the same rows, is what a
-// server's fill writes of the seeded log; and a server started on the seeded database, whose fill
-// reads the events above its cursor (textversions.Run), finds none and writes no row. Last it
-// moves the cursor back one event, runs the step and puts the cursor back, and the step must have
-// refused, naming the table its last check reads (checkKeywordFillCaughtUp). The step returns at
-// the first check that refuses, so that refusal says each check before the last passed, and that
-// the last refused the cursor moved back. It leaves the table refilled and the cursor where the
-// seed left it, so a check after it reads a settled data set.
-//
-// Negative control: with the keyword fill's step taken out of the seed's steps (seedRun.do), the
-// seed fails at its own settle step, which refuses naming search_text_versions_fill.
 func assertKeywordFillCaughtUp(t *testing.T, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()
@@ -94,9 +73,6 @@ func assertKeywordFillCaughtUp(t *testing.T, run *seedRun) {
 	}
 }
 
-// keywordRows is every row of the keyword table whole, each as its row's text, in the order of its
-// primary key (kind, id, event_seq), so two reads compare every column of every row, a column a
-// later migration adds among them.
 func keywordRows(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	ctx := context.Background()

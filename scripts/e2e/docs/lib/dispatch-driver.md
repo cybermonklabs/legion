@@ -40,8 +40,3 @@ The task-form caller intersects its fixed row pattern with the user's pattern be
 A failed creation of `DEST` or a failed copy returns nonzero, which the caller records.
 The task-form driver chooses `results/<name>/`; the witness driver chooses `results/`.
 Each caller runs it before another Playwright run can replace the results.
-`dispatch-driver.test.ts` runs it as the drivers' check function does, on the left of `||`, over a temporary package's results, a `DEST` path through a regular file and a `DEST/e2e` that is a regular file.
-
-Every function has a driver-specific or helper-specific prefix so the settings reader's single shell namespace does not combine it with another proof's function.
-The settings reader's exception at `scripts/e2e/lib/start-settings.test.ts` describes the check runner's literal programs and the absence of secret-named settings in their arguments.
-It reads the in-directory runner through its callers' literal `bun`, `bunx`, `go` and `env` programs, so that site needs no exception.

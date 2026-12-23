@@ -9,8 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The subscription record binds its ID to the App and installation that created it across pods.
-
 // GitHubEventSubscriptionsKept is how long a subscription's row is kept from the write that made
 // it: a day past GitHub's own expiry of a subscription, 24 hours. Each write deletes the rows older
 // than this.

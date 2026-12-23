@@ -1,0 +1,3 @@
+kind: Removed
+body: 'Every project now runs one role catalog. The legacy prompt implementation is deleted, and the loader refuses projects.<KEY>.role_profile as an unknown key. Remove that key before upgrading. Launch history remains immutable: new launches record rebuilt, an older controller restarts after its turn, and a Claude Code worker whose old session used legacy starts fresh at its next launch. Repository overlay/replace files, configured job prompts and controller repository skill references remain supported.'
+time: 2026-12-06T18:00:00Z

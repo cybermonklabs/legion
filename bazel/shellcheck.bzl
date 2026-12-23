@@ -24,9 +24,6 @@ path of every file of tree, one a line: the test asks git which of them are of t
 fails on one that has no result, so srcs must keep at least each file of that class.
 """
 
-# $1 ShellCheck, $2 the file, $3 the result. Extended analysis stays on although it is most of
-# ShellCheck's time and memory: SC2218, an error, needs its control flow (checkUseBeforeDefinition
-# in ShellCheck 0.11.0's src/ShellCheck/Analytics.hs).
 _COMMAND = """\
 ulimit -v 4194304
 "$1" --norc --severity=error --format=gcc -- "$2" > "$3" 2>&1
@@ -39,8 +36,6 @@ fi
 echo "exit $status" >> "$3"
 """
 
-# The lint baseline supplies the pinned tool's flags one argument per line.
-# Keep stderr with a non-result so the comparison can explain the refusal.
 _JSON_COMMAND = """\
 ulimit -v 4194304
 mapfile -t flags < "$4" || exit 2
@@ -56,7 +51,6 @@ fi
 printf '\\nexit %s\\n' "$status" >> "$3"
 """
 
-# The local resources of one ShellCheck action: one CPU, and the largest peak measured above.
 def _shellcheck_resources(_os, _inputs):
     return {"cpu": 1, "memory": 1500}
 

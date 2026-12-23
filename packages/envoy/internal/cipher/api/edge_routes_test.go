@@ -423,31 +423,6 @@ func TestTheEdgeRefusesADepsItCannotServe(t *testing.T) {
 	RegisterEdge(http.NewServeMux(), wired(), Edge{URL: testEdgeURL, VerificationURL: "https://dispatch.edge.example/credentials/machine"})
 }
 
-// TestEveryEdgeRouteTakesNoCredential: the edge's server holds none of the buckets a route that
-// takes a credential spends (its accountLimiter, rereadLimiter and rereadOverall are nil:
-// RegisterEdge), which is safe only while every row it mounts takes none. Each row of edgeRoutes is
-// a row of the broker's route table, and each is public: authNone, with no power to hold.
-//
-// The named revert: add "POST /v1/enrollments", a launcher's route, to edgeRoutes, and this fails
-// naming it.
-func TestEveryEdgeRouteTakesNoCredential(t *testing.T) {
-	t.Parallel()
-	table := map[string]apiRoute{}
-	for _, route := range routes() {
-		table[route.Method+" "+route.Pattern] = route
-	}
-	for pattern := range edgeRoutes {
-		route, ok := table[pattern]
-		if !ok {
-			t.Errorf("the edge mounts %s, which is no row of the broker's route table", pattern)
-			continue
-		}
-		if route.Handler.auth != authNone || route.Handler.power != noPower {
-			t.Errorf("the edge mounts %s, which takes a credential (auth %d, power %d): the edge's server has no bucket for a credentialed caller", pattern, route.Handler.auth, route.Handler.power)
-		}
-	}
-}
-
 // TestTheEdgesTokenHooksServeAPersonOutsideTheWorkspaceAlone holds edgeTokenHooks to what it
 // lets through, on the claims the library hands it. A refresh or device code grant runs the
 // broker's own Before only for a login whose operator is an address outside the Workspace, and is

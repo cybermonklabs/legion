@@ -1,0 +1,5 @@
+kind: Fixed
+body: Activity, secret turn outcomes, and owed requests no longer reveal whether a claim retired or failed to callers without the last launch's secret. A worker whose claim retired before the upgrade can log an unknown-claim refusal once.
+time: 2026-12-22T21:31:47Z
+custom:
+    Issue: INFRA-9152

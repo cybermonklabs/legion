@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/reason_projects_linux_test.go
 //go:build linux
 
 // Round 4's B9 on cybermonklabs/legion#4135 through the CLI: the real agent-secrets, a real helper

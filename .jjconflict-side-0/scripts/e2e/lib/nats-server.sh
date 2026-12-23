@@ -1,0 +1,36 @@
+# shellcheck shell=bash
+
+build_nats_server() {
+  local envoy=$1 version=$2 out=$3 goroot pinned
+  goroot=$(go -C "$envoy" env GOROOT) || return 1
+  pinned=$(GOWORK=off GOROOT=$goroot "$goroot/bin/go" -C "$envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) || return 1
+  if [ "$pinned" != "$version" ]; then
+    echo "$envoy/go.mod pins nats-server $pinned, and this run asks for $version" >&2
+    return 1
+  fi
+  case $out in /*) ;; *) out=$PWD/$out ;; esac
+  GOWORK=off GOFLAGS=-mod=readonly GOROOT=$goroot "$goroot/bin/go" -C "$envoy" build -o "$out" github.com/nats-io/nats-server/v2
+}
+
+# require_nats_server is the nats-server's part of a run's prerequisites: it sets the caller's
+# nats_bin to LEGION_E2E_NATS_BIN, or, when that names none, to the nats-server nats_envoy's go.mod
+# links, built into the run's own $work/bin (build_nats_server), refused where that module requires
+# another version than nats_version. It fails (exit 1) through the caller's fail when it can put
+# none in place or nats_bin names no executable, and notes the server's version through the
+# caller's note. It reads the caller's work, nats_envoy and nats_version.
+require_nats_server() {
+  nats_bin=${LEGION_E2E_NATS_BIN:-}
+  # Some proofs need the declared broker before their driver starts.
+  case $nats_bin in
+    ''|/*) ;;
+    *) nats_bin=${TEST_SRCDIR:+$TEST_SRCDIR/}$nats_bin ;;
+  esac
+  if [ -z "$nats_bin" ]; then
+    note "LEGION_E2E_NATS_BIN names none; building nats-server $nats_version into $work/bin"
+    nats_bin=$work/bin/nats-server
+    build_nats_server "$nats_envoy" "$nats_version" "$nats_bin" ||
+      fail "could not build nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
+  fi
+  [ -x "$nats_bin" ] || fail "no executable nats-server at $nats_bin"
+  note "nats-server $("$nats_bin" --version)"
+}

@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/machine_linux_test.go
 //go:build linux
 
 // The machine and grant commands act under this machine's login: the CLI asks the helper for a
@@ -89,7 +88,7 @@ func TestMachineListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	laptop, laptopID := loggedInElsewhere(t, rig, "example-host-laptop")
 
 	stdout, stderr, exit := machine("list")
-	if exit != 0 || !strings.Contains(stdout, "testhost") { // serveRealHelperWith's Hostname is the HOST column
+	if exit != 0 || !strings.Contains(stdout, "testhost") {
 		t.Fatalf("machine list: %d %q %q", exit, stdout, stderr)
 	}
 	header, rows := tableRows(t, stdout)
@@ -110,8 +109,6 @@ func TestMachineListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 		t.Fatalf("machine list --json: exit %d, stdout %q, stderr %q; want Dispatch's page's body %q", exit, stdout, stderr, page)
 	}
 
-	// Every line names the broker it acted at, so no answer of this CLI's reads as another
-	// secrets CLI's (source.go).
 	at := " at " + brokerSource(cipheraddr.New(rig.URL)).String() + "\n"
 	if stdout, stderr, exit := machine("revoke", laptopID); exit != 0 || stdout != "revoked "+laptopID+at || stderr != "" {
 		t.Fatalf("machine revoke the laptop: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
@@ -234,7 +231,6 @@ func TestMachineAndGrantCommandsRefusedInsideASession(t *testing.T) {
 func TestMachineAndGrantCommandsOnAMachineNotLoggedIn(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
-	// broker is a port this test holds that refuses each dial.
 	broker := "http://" + testport.Refused(t)
 	_, sock := serveRealHelper(t, broker, "ada@example.com")
 	for _, args := range [][]string{{"machine", "list"}, {"machine", "revoke", uuid.NewString()}, {"grant", "list"}, {"grant", "revoke", uuid.NewString()}} {

@@ -1,0 +1,238 @@
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { runDispatchCli } from "../dispatch-cli";
+import { resetAdviceMemory } from "../dispatch-execute";
+
+const makeDirectory = temporaryDirectories("dispatch-issue-p0");
+
+const TOKEN = fixtureSecret("dsp");
+
+const P0_REFUSAL =
+  "this request's credential does not hold the p0 scope, which a priority of 0 needs: a person sets P0 at a browser, gives p0 to a personal token in Settings, Agent tokens, or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)";
+
+const P0_CHALLENGE = 'Bearer error="insufficient_scope", scope="p0"';
+
+const P0_PARENT = "DSP-9";
+
+const MOVE_REFUSAL = `this request's credential does not hold the p0 scope, which a move that makes work P0 needs: under ${P0_PARENT}, which reads P0, DSP-1 would take priority 0, and so would each issue under it that takes its priority from it. Give DSP-1 a priority from 1 to 3 before the move, or ask a person with p0: a person moves it at a browser, gives p0 to a personal token in Settings, Agent tokens, or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)`;
+
+const CLEAR_REFUSAL = `this request's credential does not hold the p0 scope, which a clear that makes work P0 needs: with no priority of its own, DSP-1 would take priority 0 from ${P0_PARENT}, and so would each issue under it that takes its priority from it. Set a priority from 1 to 3 in place of the clear, or ask a person with p0: a person clears it at a browser, gives p0 to a personal token in Settings, Agent tokens, or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)`;
+
+const NEW_CHILD_REFUSAL = `this request's credential does not hold the p0 scope, which a new issue with no priority under a P0 issue needs: ${P0_PARENT} reads P0, so the new issue would take priority 0 from it. Give it a priority from 1 to 3, file it as the architect of ${P0_PARENT}, or ask a person with p0: a person files it at a browser, gives p0 to a personal token in Settings, Agent tokens, or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)`;
+
+function refusalWords(method: string, body: Record<string, unknown>): string {
+  if (body.priority === 0) return P0_REFUSAL;
+  if (method === "POST") return NEW_CHILD_REFUSAL;
+  return body.priority === null ? CLEAR_REFUSAL : MOVE_REFUSAL;
+}
+
+const MOVES = /\bmov(?:e|es|ing)\b/i;
+const CLEARS = /\bclear(?:s|ing|ed)?\b/i;
+const NEEDS_P0 = /\bneeds? (?:the )?p0\b/i;
+const NEW_CHILD = [/\bparent\b/i, /\bP0\b|\b[Pp]riority (?:of )?0\b/, NEEDS_P0, /\barchitect\b/i];
+
+interface Recorded {
+  readonly method: string;
+  readonly path: string;
+  readonly body: unknown;
+}
+
+const requests: Recorded[] = [];
+
+const ISSUE = {
+  key: "DSP-1",
+  title: "Native workspace",
+  status: "in_progress",
+  labels: [],
+  priority: 2,
+  assignee: null,
+  route: null,
+  parent: null,
+  blocked_by: [],
+  components: [],
+  repo: null,
+  resolved_repo: null,
+  due_date: null,
+  closed_at: null,
+  external_links: [],
+  artifacts: [],
+};
+
+const server = Bun.serve({
+  port: 0,
+  async fetch(request) {
+    const { pathname } = new URL(request.url);
+    const text = await request.text();
+    const body: unknown = text === "" ? undefined : JSON.parse(text);
+    requests.push({ method: request.method, path: pathname, body });
+    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+      return Response.json(ISSUE);
+    }
+    if (pathname === `/api/v1/issues/${P0_PARENT}` && request.method === "GET") {
+      return Response.json({ ...ISSUE, key: P0_PARENT, title: "Rotate every key", priority: 0 });
+    }
+    const write =
+      (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") ||
+      (pathname === "/api/v1/issues" && request.method === "POST");
+    if (write) {
+      return Response.json(
+        {
+          code: "OAUTH_SCOPE_REQUIRED",
+          error: refusalWords(request.method, (body ?? {}) as Record<string, unknown>),
+        },
+        { status: 403, headers: { "WWW-Authenticate": P0_CHALLENGE } }
+      );
+    }
+    return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
+  },
+});
+
+afterAll(() => server.stop(true));
+
+let stateDir = "";
+beforeEach(() => {
+  requests.length = 0;
+  stateDir = makeDirectory();
+  resetAdviceMemory();
+});
+
+async function run(argv: readonly string[]): Promise<{
+  code: number;
+  stdout: string;
+  stderr: string;
+}> {
+  let stdout = "";
+  let stderr = "";
+  const code = await runDispatchCli(
+    argv,
+    {
+      HOME: stateDir,
+      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_TOKEN: TOKEN,
+      DISPATCH_STATE_DIR: stateDir,
+      DISPATCH_HOST: "omp",
+      DISPATCH_SESSION_ID: "ses-1",
+    },
+    {
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+      readText: () => "",
+      cwd: stateDir,
+    }
+  );
+  return { code, stdout, stderr };
+}
+
+function flagLines(help: string, flag: string): string[] {
+  const lines = help.split("\n");
+  const start = lines.findIndex((line) => line === `  ${flag}` || line.startsWith(`  ${flag} `));
+  if (start === -1) throw new Error(`the help has no ${flag} row:\n${help}`);
+  const next = lines.findIndex((line, index) => index > start && /^ {2}--/.test(line));
+  return lines.slice(start, next === -1 ? undefined : next);
+}
+
+describe("a priority of 0 needs the p0 scope", () => {
+  test("a P0 write refused for want of p0 prints the code and the scope, and exits 1", async () => {
+    for (const [argv, sent] of [
+      [
+        ["issue-update", "--issue", "DSP-1", "--priority", "0"],
+        { method: "PATCH", path: "/api/v1/issues/DSP-1" },
+      ],
+      [
+        ["issue", "--project", "DSP", "--title", "Rotate the signing key", "--priority", "0"],
+        { method: "POST", path: "/api/v1/issues" },
+      ],
+    ] as const) {
+      requests.length = 0;
+      const what = argv.join(" ");
+
+      const result = await run(argv);
+
+      expect(result.code, what).toBe(1);
+      expect(result.stdout, what).toBe(`OAUTH_SCOPE_REQUIRED: ${P0_REFUSAL}\n`);
+      expect(
+        requests.filter((recorded) => recorded.method !== "GET"),
+        what
+      ).toEqual([{ ...sent, body: expect.objectContaining({ priority: 0 }) }]);
+    }
+  });
+
+  test("the help of issue and issue-update says a priority of 0 needs p0", async () => {
+    for (const command of ["issue", "issue-update"]) {
+      const { code, stdout, stderr } = await run([command, "--help"]);
+
+      expect(stderr, command).toBe("");
+      expect(code, command).toBe(0);
+      expect(flagLines(stdout, "--priority").join("\n"), command).toMatch(/\bp0\b/);
+    }
+    expect(requests).toEqual([]);
+  });
+});
+
+describe("a move, a clear or a new child that makes work P0 needs the p0 scope", () => {
+  test("a move, a clear and a new child refused for want of p0 print the code and the scope, and exit 1", async () => {
+    for (const [argv, sent, words] of [
+      [
+        ["issue-update", "--issue", "DSP-1", "--parent", P0_PARENT],
+        { method: "PATCH", path: "/api/v1/issues/DSP-1", body: { parent: P0_PARENT } },
+        MOVE_REFUSAL,
+      ],
+      [
+        ["issue-update", "--issue", "DSP-1", "--clear-priority"],
+        { method: "PATCH", path: "/api/v1/issues/DSP-1", body: { priority: null } },
+        CLEAR_REFUSAL,
+      ],
+      [
+        ["issue", "--project", "DSP", "--title", "Rotate the signing key", "--parent", P0_PARENT],
+        { method: "POST", path: "/api/v1/issues", body: { parent: P0_PARENT } },
+        NEW_CHILD_REFUSAL,
+      ],
+    ] as const) {
+      requests.length = 0;
+      const what = argv.join(" ");
+
+      const result = await run(argv);
+
+      expect(result.code, what).toBe(1);
+      expect(result.stdout, what).toBe(`OAUTH_SCOPE_REQUIRED: ${words}\n`);
+      expect(
+        requests.filter((recorded) => recorded.method !== "GET"),
+        what
+      ).toEqual([{ ...sent, body: expect.objectContaining(sent.body) }]);
+    }
+  });
+
+  test.each([
+    ["issue-update", "--parent", "a move under it needs p0", [MOVES, NEEDS_P0]],
+    ["issue-update", "--priority and --clear-priority", "a clear needs p0", [CLEARS, NEEDS_P0]],
+    ["issue", "--parent", "a new child of a P0 issue needs p0, but from its architect", NEW_CHILD],
+    [
+      "issue",
+      "--priority",
+      "a new child of a P0 issue needs p0, but from its architect",
+      NEW_CHILD,
+    ],
+  ] as const)("the help of %s, under %s, says that %s", async (command, flags, says, words) => {
+    const { code, stdout, stderr } = await run([command, "--help"]);
+    expect(stderr, command).toBe("");
+    expect(code, command).toBe(0);
+    const described = flags
+      .split(" and ")
+      .flatMap((flag) => flagLines(stdout, flag).slice(1))
+      .map((line) => line.trim())
+      .join(" ");
+    const sentences = described.split(/[.!?](?:\s+|$)/);
+
+    expect(
+      sentences.filter((sentence) => words.every((word) => word.test(sentence))),
+      `dispatch ${command} --help, under ${flags}: a sentence that says ${says} ` +
+        `(one matching each of ${words.map(String).join(", ")}), among ${JSON.stringify(sentences)}`
+    ).not.toEqual([]);
+    expect(requests).toEqual([]);
+  });
+});

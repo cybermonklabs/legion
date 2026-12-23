@@ -7,8 +7,7 @@
 #
 # No browser runs here. Production's page signs in a person alone: /auth/whoami answers an agent
 # bearer 401 NO_IDENTITY. This script measures the page's request without changing sign-in or
-# using a person's session. The browser's first rows, paging, filters and sort over the whole
-# result are checked in the lab by priority-page-lab.sh.
+# using a person's session.
 #
 # The request is the one the page at this checkout sends first for its table's rows, its first page
 # (`useListingRead` in PriorityPage.tsx, `advancesIssuePage` in

@@ -36,7 +36,7 @@ const PHASE_READINGS: Readonly<Record<string, string>> = {
   implementing: "Implementing",
   testing: "Testing",
   reviewing: "Reviewing",
-  step: "At a deployment role's step",
+  step: "At a plan role's step",
   accepting: "Accepting",
   retro: "Retro",
   merging: "Merging",

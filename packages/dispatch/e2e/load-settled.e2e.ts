@@ -25,8 +25,7 @@
  * that is never answered, so the helper fails the notification row with its own message at its
  * timeout; `missing-fact.patch` names a fact the page never draws, which fails the query row at
  * that fact before the helper reads any activity. Each row first requires the activity reading
- * itself, so neither can pass on the fallback of a build made without `DISPATCH_TEST_HOOKS=1`,
- * which `traffic.e2e.ts` tests on its own hand-written pages.
+ * itself, so neither can pass on the fallback of a build made without `DISPATCH_TEST_HOOKS=1`.
  *
  * The refreshes the app owes have their control in the row of `issue-page-threads.e2e.ts` that
  * opens two threads, whose second window would otherwise hold the reads the first read mark's

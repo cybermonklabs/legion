@@ -102,8 +102,6 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 	if keyErr != nil {
 		return Subject{}, fmt.Errorf("%w: thumbprint", ErrInvalid)
 	}
-	// Only this package can attach the thumbprint, after the signature was verified. A lookup can
-	// compare it against its stored key before asking an authorization dependency.
 	lookupCtx := context.WithValue(ctx, presentedKey{}, presented)
 	var thumbprint string
 	var live bool
@@ -113,9 +111,6 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 		thumbprint, live, err = v.LookupLauncher(lookupCtx, c.LauncherID)
 	}
 	if err != nil {
-		// A lookup may answer its enrolled thumbprint beside its error, as the broker's does for a
-		// person's pod its roster refuses: the key is compared first, so a caller holding only an
-		// enrollment id draws ErrInvalid, and never the error's answer or the log line it writes.
 		if thumbprint != "" && presented != thumbprint {
 			return Subject{}, fmt.Errorf("%w: key is not the enrolled key", ErrInvalid)
 		}
@@ -127,9 +122,6 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 	if presented != thumbprint {
 		return Subject{}, fmt.Errorf("%w: key is not the enrolled key", ErrInvalid)
 	}
-	// The jti is remembered for as long as a proof carrying it can still pass the iat check above
-	// (until issued+Skew), plus a margin for the clock skew between this process and the database
-	// that prunes expired jtis.
 	fresh, err := v.Replay(ctx, c.JTI, issued.Add(v.Skew+jtiRetentionMargin))
 	if err != nil {
 		return Subject{}, err

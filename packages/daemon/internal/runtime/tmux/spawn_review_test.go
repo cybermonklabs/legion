@@ -35,9 +35,9 @@ func TestAReviewerPaneUsesTheIssueWorkspace(t *testing.T) {
 	}
 }
 
-// A pane of each review role the deployment defines starts in the issue workspace, as the
+// A pane of each review role an issue's plan defines starts in the issue workspace, as the
 // reviewer's pane and every other role's do: no role has a directory of its own.
-func TestDeploymentReviewPanesUseTheIssueWorkspace(t *testing.T) {
+func TestAPlansReviewPanesUseTheIssueWorkspace(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	r := &Runtime{stateDir: stateDir}

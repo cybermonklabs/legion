@@ -1,8 +1,3 @@
-/**
- * The mod's half of the link (`../hooks/mod.ts`), for a test that drives a whole channel-server
- * process: it polls the socket the server bound, answers the calls the server makes, and sends
- * the events a real session would. What the real mod adds beyond this is Claude Code itself.
- */
 import { until } from "@legion/test-fixtures/wait"
 import {
   MOD_ROUTE_EVENTS,
@@ -29,24 +24,12 @@ export type ModAnswers = {
 export interface FakeMod {
   readonly calls: readonly ModCall[]
   madeOf<N extends ModCallName>(call: N): readonly ModCallArguments[N][]
-  /** Where the caller passed `exited`, ends once the server has exited, naming that exit. */
   send(event: ModEvent): Promise<void>
-  /** Stops polling; the server's link stays up. */
   stop(): Promise<void>
 }
 
-/** A row id for each prompt Claude Code takes, which is a row of its own. */
 let prompts = 0
 
-/**
- * The row Claude Code writes for a prompt the mod submitted, as 2.1.310 writes it: by the
- * `prompt` door, under the plugin's origin, carrying `asUser` where the submit did and Claude
- * Code's own framing in front of the text where it did not
- * (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q7-int.jsonl:52-53`). The mod stamps the row
- * it wrote, which is what the server claims it by (`ModEvent`'s `wrote`); it answers the
- * server with the prompt alone, since that row is the prompt's own
- * (`../hooks/mod-protocol.ts`, `ModCallResults["session.message"]`).
- */
 function promptRow(
   args: ModCallArguments["session.message"],
 ): Extract<ModEvent, { kind: "append" }> {
@@ -70,25 +53,14 @@ export async function startFakeMod(
   options: {
     readonly sessionId: string
     readonly answers?: ModAnswers
-    /** Sent as the first event, as a real mod's `session.start` does; true by default. */
     readonly hello?: boolean
-    /** The server's exit, where the caller started it: the probe for its socket, and each `send`,
-     *  throws naming that exit and what the server wrote (`wrote`), once the server has exited. */
     readonly exited?: Promise<unknown>
-    /** What the server has written so far, which the probe and each `send` name once the server has
-     *  exited. */
     readonly wrote?: () => string
-    /** Aborted once the caller's row has ended, at its guard included: the probe for the socket
-     *  stops, naming that, and so does the polling after it, as `stop` stops it. A caller that
-     *  holds the server process passes `exited`; one that does not passes this, and one may pass
-     *  both. With neither, the probe runs until the socket answers or the row's deadline passes. */
     readonly signal?: AbortSignal
   },
 ): Promise<FakeMod> {
   const calls: ModCall[] = []
   let stopped = false
-  // A call, not a test of `stopped` and `signal` in place: a test in place would narrow both
-  // for the code after it, which reads them again after each await.
   const pollEnded = (): boolean => stopped || options.signal?.aborted === true
 
   const post = async (route: string, body: unknown, signal?: AbortSignal): Promise<unknown> => {
@@ -108,9 +80,6 @@ export async function startFakeMod(
       case "session.message": {
         const own = answers["session.message"]
         if (own !== undefined) return await own(request.args)
-        // What the real mod does with a session that has no turn running: the message is the
-        // prompt, Claude Code writes its row before the submit resolves, and the mod answers
-        // the server with the prompt and no row (`../hooks/mod-writer.ts`, `writeMessage`).
         await send(promptRow(request.args))
         return { as: "prompt" }
       }
@@ -173,8 +142,6 @@ export async function startFakeMod(
     }
   }
 
-  // The poll stops once the mod is stopped or its caller's row has ended, at its next turn and
-  // after each await, so a row its guard abandoned answers nothing more of its server's.
   const poll = async (): Promise<void> => {
     while (!pollEnded()) {
       let requests: readonly ModRequest[] = []
@@ -182,7 +149,6 @@ export async function startFakeMod(
         const body = (await post(MOD_ROUTE_REQUESTS, {})) as { requests?: readonly ModRequest[] }
         requests = body.requests ?? []
       } catch {
-        // The server went away; a real mod backs off and gives up, and so does this.
         return
       }
       for (const request of requests) {
@@ -206,8 +172,6 @@ export async function startFakeMod(
     await post(MOD_ROUTE_EVENTS, { events: [event] }, signal)
   }
 
-  // Where the caller passed the server's exit, that exit ends a call the server would otherwise
-  // never answer, naming the exit and what the server wrote.
   const abortOnExit = (controller: AbortController, before: string, during: string): void => {
     void options.exited?.then(
       (code) => {
@@ -230,9 +194,6 @@ export async function startFakeMod(
     await send(event, exit.signal)
   }
 
-  // The server binds its socket while its MCP transport starts. Retry the hello until the
-  // socket answers; an exit aborts even an in-flight hello, and the shared wait ends a probe
-  // that never gets an answer.
   if (options.hello !== false) {
     const probe = new AbortController()
     const signal =

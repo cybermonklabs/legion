@@ -34,7 +34,7 @@ func promptSignalIgnored(sig syscall.Signal) (bool, error) {
 	if _, _, errno := unix.Syscall(unix.SYS_SIGACTION, uintptr(sig), 0, uintptr(unsafe.Pointer(&old))); errno != 0 {
 		return false, fmt.Errorf("read the handler of %s: %w", sig, errno)
 	}
-	return old.handler == 1, nil // SIG_IGN
+	return old.handler == 1, nil
 }
 
 // setDefaultAction sets sig to its default action.

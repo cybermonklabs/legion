@@ -50,6 +50,8 @@ func (r versionTextRoute) returnsText() bool {
 var versionTextRoutes = []versionTextRoute{
 	// /api/v1 routes.
 	{route: "GET /api/v1", class: noVersion, handler: "(*server).getRouteIndex"},
+	// Reads people and the project access rows for the secrets broker's answer; no artifact or version.
+	{route: "GET /api/v1/access/person", class: noVersion, handler: "(*server).getPersonAccessAnswer"},
 	{route: "GET /api/v1/agents", class: noVersion, handler: "(*server).listAgents"},
 	{route: "GET /api/v1/agents/known", class: noVersion, handler: "(*server).listKnownSessions"},
 	{route: "GET /api/v1/agents/states", class: noVersion, handler: "(*server).listAgentStates"},
@@ -84,6 +86,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/asks/open", class: noVersion, handler: "(*server).listOpenAsks"},
 	{route: "GET /api/v1/asks/{id}", class: noVersion, handler: "(*server).getAsk"},
 	{route: "GET /api/v1/asks/{id}/followers", class: noVersion, handler: "(*server).listAskFollowers"},
+	// Reads the ask's project (askProject) and its run's draft in ask_rewrites (askRewriteDraftStatement).
+	{route: "GET /api/v1/asks/{id}/rewrites/stream", class: noVersion, handler: "(*server).streamAskRewrite"},
 	// Calls refs.Node("artifact") and refs.BlockLinks -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
 	{route: "GET /api/v1/block-links", class: versionMetadata, handler: "(*server).getBlockLinks"},
 	{route: "GET /api/v1/broadcasts", class: noVersion, handler: "(*server).listBroadcasts"},
@@ -168,6 +172,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/me/replies", class: noVersion, handler: "(*server).listMyReplies"},
 	{route: "GET /api/v1/me/reviews", class: noVersion, handler: "(*server).listMyReviews"},
 	{route: "GET /api/v1/me/state", class: noVersion, handler: "(*server).getUserState"},
+	{route: "GET /api/v1/members", class: noVersion, handler: "(*server).listMembers"},
 	// getMergeWindowTail reads the merge window's queue facts alone (delivery.ReadWindowTail), no artifact or version.
 	{route: "GET /api/v1/merge-window/repos/{owner}/{name}/tail", class: noVersion, handler: "(*server).getMergeWindowTail"},
 	{route: "GET /api/v1/messages/{id}", class: noVersion, handler: "(*server).getMessageThread"},
@@ -180,6 +185,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/priorities", class: noVersion, handler: "(*server).listPriorities"},
 	{route: "GET /api/v1/priorities/{id}/history", class: noVersion, handler: "(*server).priorityHistory"},
 	{route: "GET /api/v1/projects", class: noVersion, handler: "(*server).listProjects"},
+	// Reads the project's owner, visibility, list and Slack channels (access.ReadProject); no artifact or version.
+	{route: "GET /api/v1/projects/{key}/access", class: noVersion, handler: "(*server).getProjectAccess"},
 	{route: "GET /api/v1/projects/{key}/architecture", class: noVersion, handler: "(*server).getArchitectureTree"},
 	{route: "GET /api/v1/projects/{key}/architecture-source", class: noVersion, handler: "(*server).getArchitectureSource"},
 	{route: "GET /api/v1/projects/{key}/architecture-sources", class: noVersion, handler: "(*server).listProjectArchitectureSources"},
@@ -197,6 +204,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/projects/{key}/legion/daemon", class: noVersion, handler: "(*server).getLegionSetting"},
 	// Reads legion_observations alone (LegionObservationsCountQuery, LegionObservationsPageQuery), after legionProject's read of projects.
 	{route: "GET /api/v1/projects/{key}/legion/observations", class: noVersion, handler: "(*server).listLegionObservations"},
+	// Reads the project access rows for the secrets broker's answer; no artifact or version.
+	{route: "GET /api/v1/projects/{key}/membership", class: noVersion, handler: "(*server).getProjectAccessAnswer"},
 	{route: "GET /api/v1/projects/{key}/plans", class: noVersion, handler: "(*server).listProjectPlans"},
 	{route: "GET /api/v1/projects/{key}/related", class: returnsVersionText, handler: "(*server).getRelated"},
 	{route: "GET /api/v1/projects/{key}/results", class: noVersion, handler: "(*server).listSpecCheckResults"},
@@ -228,6 +237,7 @@ var versionTextRoutes = []versionTextRoute{
 
 	// /api/v2 routes.
 	{route: "GET /api/v2", class: noVersion, handler: "(*server).getRouteIndexV2"},
+	{route: "GET /api/v2/access/person", class: noVersion, handler: "(*server).getPersonAccessAnswer"},
 	{route: "GET /api/v2/access/projects/{key}/repositories", class: noVersion, handler: "(*server).getProjectRepositories"},
 	{route: "GET /api/v2/agents", class: noVersion, handler: "(*server).listAgentsV2"},
 	{route: "GET /api/v2/agents/states", class: noVersion, handler: "(*server).listAgentStates"},
@@ -255,6 +265,8 @@ var versionTextRoutes = []versionTextRoute{
 	// With ?source= it calls readQuestionMap -> refs.QuestionMap -> documentQuestions (versions.TextOf), the /api/v2 successor of GET /api/v1/references/questions.
 	{route: "GET /api/v2/asks", class: returnsVersionText, handler: "(*server).listAsksV2"},
 	{route: "GET /api/v2/asks/{id}", class: noVersion, handler: "(*server).getAskV2"},
+	// Reads the ask's project (askProject) and its run's draft in ask_rewrites (askRewriteDraftStatement).
+	{route: "GET /api/v2/asks/{id}/rewrites/stream", class: noVersion, handler: "(*server).streamAskRewrite"},
 	// Calls refs.Node("artifact") and refs.BlockLinks -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
 	{route: "GET /api/v2/block-links", class: versionMetadata, handler: "(*server).getBlockLinksV2"},
 	// getBlockSchemaBytes writes the pre-rendered pmdoc.SchemaJSON bytes and reads no table.
@@ -286,6 +298,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/going-requests/{id}/stream", class: noVersion, handler: "(*server).streamGoingAnswer"},
 	{route: "GET /api/v2/going-runs/{id}", class: noVersion, handler: "(*server).getGoingRun"},
 	{route: "GET /api/v2/going-runs/{id}/events", class: noVersion, handler: "(*server).streamGoingRunEvents"},
+	{route: "GET /api/v2/going-runs/{id}/plan", class: noVersion, handler: "(*server).getGoingPlan"},
 	{route: "GET /api/v2/handoffs/{id}", class: noVersion, handler: "(*server).getHandoffV2"},
 	// Shares readIssueListing, but Read.AsOf is asOfNoHistory (v2AsOf), so tasksAtTheCut is unreachable.
 	{route: "GET /api/v2/issues", class: noVersion, handler: "(*server).listIssuesV2"},
@@ -334,6 +347,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/me/marks/{kind}/{id}", class: noVersion, handler: "(*server).getMarkV2"},
 	{route: "GET /api/v2/me/signins", class: noVersion, handler: "(*server).listSignInsV2"},
 	{route: "GET /api/v2/me/threads", class: noVersion, handler: "(*server).listMyThreadsV2"},
+	{route: "GET /api/v2/members", class: noVersion, handler: "(*server).listMembers"},
 	{route: "GET /api/v2/merge-bot/groups", class: noVersion, handler: "(*server).getMergeBotGroups"},
 	{route: "GET /api/v2/merge-bot/journal", class: noVersion, handler: "(*server).getMergeBotJournal"},
 	{route: "GET /api/v2/merge-bot/shadow", class: noVersion, handler: "(*server).getMergeBotShadow"},
@@ -349,12 +363,15 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/priorities", class: noVersion, handler: "(*server).listPrioritiesV2"},
 	{route: "GET /api/v2/priorities/{id}/acts", class: noVersion, handler: "(*server).listPriorityActsV2"},
 	{route: "GET /api/v2/projects", class: noVersion, handler: "(*server).listProjectsV2"},
+	{route: "GET /api/v2/projects/{key}/access", class: noVersion, handler: "(*server).getProjectAccess"},
 	{route: "GET /api/v2/projects/{key}/architecture", class: noVersion, handler: "(*server).getArchitectureTreeV2"},
 	{route: "GET /api/v2/projects/{key}/architecture-sources", class: noVersion, handler: "(*server).listProjectArchitectureSourcesV2"},
 	// Returns latest_version_size, as the artifact reads do, and with include=text reaches documentText -> storedText/versionOfText + storedAskedText; refuses as_of so VersionAskedText is unreachable.
 	{route: "GET /api/v2/projects/{key}/artifacts", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listProjectArtifactsV2"},
 	{route: "GET /api/v2/projects/{key}/asks/waiting-count", class: noVersion, handler: "(*server).getProjectAsksWaitingCount"},
 	{route: "GET /api/v2/projects/{key}/controller", class: noVersion, handler: "(*server).getProjectController"},
+	// Reads the event store's views alone (telemetry.Reader), which carry no version text.
+	{route: "GET /api/v2/projects/{key}/delivery", class: noVersion, handler: "(*server).getProjectDelivery"},
 	// Reads projects, project_access, access_group_members and people (projectExclusionRosterSQL).
 	{route: "GET /api/v2/projects/{key}/exclusion-roster", class: noVersion, handler: "(*server).getProjectExclusionRoster"},
 	// Shares readIssueListing, but Read.AsOf is asOfNoHistory (v2AsOf), so tasksAtTheCut is unreachable.
@@ -363,7 +380,10 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/projects/{key}/legion/daemon", class: noVersion, handler: "(*server).getLegionSetting"},
 	// Reads legion_observations alone (LegionObservationsCountQuery, LegionObservationsPageQuery), after legionProject's read of projects.
 	{route: "GET /api/v2/projects/{key}/legion/observations", class: noVersion, handler: "(*server).listLegionObservations"},
+	{route: "GET /api/v2/projects/{key}/membership", class: noVersion, handler: "(*server).getProjectAccessAnswer"},
 	{route: "GET /api/v2/projects/{key}/near-copy-checks", class: noVersion, handler: "(*server).listNearCopyChecksV2"},
+	// Reads the event store's views alone (telemetry.Reader), which carry no version text.
+	{route: "GET /api/v2/projects/{key}/pipeline", class: noVersion, handler: "(*server).getProjectPipeline"},
 	{route: "GET /api/v2/projects/{key}/plans", class: noVersion, handler: "(*server).listProjectPlansV2"},
 	// The v1 read of several records under the v2 mount: each member is its single read's own answer (referenceRead).
 	{route: "GET /api/v2/reference-reads", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listReferenceReads"},

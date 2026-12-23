@@ -1,0 +1,216 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+// engineWorkspaceDir chooses the directory used while composing a task. The live pod's workspace
+// can differ from the current configuration, so workingCopy checks that pod again before delivery.
+// Task copies always live on the issue disk.
+func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
+	place := func(repo ghrepo.Repository, issue string) (string, error) {
+		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
+	}
+	if cfg.Runtime.Name == "kubernetes" {
+		place = sandbox.WorkspaceDir
+		if k := cfg.Runtime.Kubernetes; k != nil && k.Sandbox.Virtual != nil {
+			place = func(repo ghrepo.Repository, name string) (string, error) {
+				issue, _, task := strings.Cut(name, ".")
+				if !task && k.Sandbox.VirtualWorkspace(issue, repo.String()) {
+					return sandbox.VirtualWorkspaceDir(repo, name)
+				}
+				return sandbox.WorkspaceDir(repo, name)
+			}
+		}
+	}
+	return func(key string, repo ghrepo.Repository) string {
+		dir, err := place(repo, key)
+		if err != nil {
+			return ""
+		}
+		return dir
+	}
+}
+
+// workingCopy answers supervise's Deps.WorkingCopy: a worker's held task, a phase's or a retro's of
+// no phase, after the close or beside the merge (workflow's retroTask opens with the same line),
+// with its working copy line written again at the moment it is about to be sent, from the
+// repository the process it goes to works (supervise.Claim.WorkingRepository), which the launch
+// that started that process recorded: the repository its pod was built from, or that of its spec
+// where its place names none.
+// The engine composed the line from the issue's record when the start was written, and the task
+// is kept as composed (record.PhaseRow.EntryTask, the claim's pending delivery, an outbox row
+// waiting for its lane) until a send. A correction of the issue's repository
+// (record.Store.CorrectIssueRepository) moves that record at once, before or after the composing,
+// and the process only at its next launch: a tmux pane goes on in the workspace of the repository
+// the issue left until it is launched again, and nothing makes the new repository's workspace
+// before that launch; a pod goes on in its clone until its update round replaces it. So the line
+// names the workspace the agent that reads it is in, and a relaunch moves it. The agent is told
+// the work moved by the correction sentences in the addressing of each launch after the
+// correction (addressingFragment), not by this line: a process launched before the correction
+// gets neither until its next launch. The line is the engine's, written under the directory the
+// runtime gives that repository (workflow.Engine.WorkingCopyAtSend, engineWorkspaceDir), and for a
+// launch that named none under the directory it gives the zero Repository: a tmux pane's
+// `<state_dir>/workspaces/<issue>`, and none under Kubernetes, whose line names the branch alone.
+//
+// A task that carries news of the approved design (supervise.Delivery.News) holds the start's own
+// text twice: in its text and in the news, which every send renders the text from again
+// (designNews, record.DeliveryNews.Task). Both are written again, so the next render says what
+// this send does. Where the line already names that workspace, the bytes the delivery carries
+// are answered unchanged.
+//
+// A claim that records no working repository keeps the task as it is: one that records no
+// process, and one whose process an earlier release launched, which recorded none, so the line
+// stays as the task was composed until this release launches that claim. A held news the answer
+// cannot decode returns its error: the machine sends nothing then, and a later trigger that asks
+// of the same held news gets the same error, since nothing here reads a record that could change.
+func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
+	if c.WorkingRepository == nil {
+		return d.Task, d.News, nil
+	}
+	rewrite := func(task string) string { return w.engine.WorkingCopyAtSend(task, c.Issue, *c.WorkingRepository) }
+	if c.Locator != nil && c.Locator.Sandbox != nil && w.virtualWorkspaceOf != nil {
+		virtual, err := w.virtualWorkspaceOf(*c.Locator)
+		if err != nil {
+			return "", nil, fmt.Errorf("read the receiving pod's workspace: %w", err)
+		}
+		dir := func(name string, repo ghrepo.Repository) string {
+			_, _, task := strings.Cut(name, ".")
+			place := sandbox.WorkspaceDir
+			if virtual && !task {
+				place = sandbox.VirtualWorkspaceDir
+			}
+			path, _ := place(repo, name)
+			return path
+		}
+		rewrite = func(task string) string {
+			return w.engine.WorkingCopyAtSendIn(task, c.Issue, *c.WorkingRepository, dir)
+		}
+	}
+	task := rewrite(d.Task)
+	if len(d.News) == 0 {
+		return task, d.News, nil
+	}
+	carried, err := heldNews(c, d.News)
+	if err != nil {
+		return "", nil, err
+	}
+	own := rewrite(carried.Task)
+	if own == carried.Task {
+		return task, d.News, nil
+	}
+	carried.Task = own
+	news, err := json.Marshal(carried)
+	if err != nil {
+		return "", nil, fmt.Errorf("encode the news the task held for %s carries: %w", c.Token, err)
+	}
+	return task, news, nil
+}
+
+// identityAs is the bot of app, the App role acts as, from the lease the token source mints for
+// the owner whose installation holds the repository the role works (the identity is fetched once
+// per App and cached).
+//
+// recorded is the repository the issue's record names, and the mint is made for the owner GitHub
+// serves it under now (repositories.serving): the record keeps the name it was written under
+// until the one-time rename pass writes the pair's `to` over it (renamePass), while after a
+// transfer the installation that covers the repository is the owner it moved to's. Taking the
+// repository rather than an owner keeps that rule here, in the place a launch's spec reaches
+// (specs.SpawnSpec), so no launch of a tree open at the transfer mints on an owner the repository
+// has left and fails.
+func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
+	served := w.repositories.serving(recorded)
+	lease, err := w.tokens.Token(ctx, app, served.Owner())
+	if err != nil {
+		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", app, role, served, err)
+	}
+	return lease.Identity, nil
+}
+
+// knownIdentity is the bot identity app commits as where the token source already holds it
+// (appauth.KnownIdentities: the identity a lease of that App fetched), read with no mint and no
+// call to GitHub; false before that App's first lease, and for a token source that answers no
+// such read, a test's fake among them. A bot identity is the App's own and no owner's, so it
+// needs no repository. A launch's table of every role's identity reads it for the other App than
+// the one the claim's role acts as on its issue (specs.knownIdentity), so it costs that App no
+// mint while the daemon knows its identity. The caller names the App, since the App of a role of
+// an issue's plan is that issue's (appauth.RoleApps.Of).
+func (w *workflowRuntime) knownIdentity(app appauth.AppRole) (runtime.GitIdentity, bool) {
+	known, ok := w.tokens.(appauth.KnownIdentities)
+	if !ok {
+		return runtime.GitIdentity{}, false
+	}
+	return known.KnownIdentity(app)
+}
+
+// ensureWorkspace provisions an issue's workspace on the daemon's host when a launch finds it
+// missing, not checked out, or still carrying a checkout marker (outbox.ensureWorkspace), through
+// the outbox, which orders every provision of the shared clones (provisionLocks). The outbox exists
+// from attach on, and attach runs before supervision restores or launches any claim.
+func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error {
+	if w.outbox == nil {
+		return fmt.Errorf("provision the workspace of %s: the workflow's outbox is not attached yet", issue)
+	}
+	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
+}
+
+// ensureReviewObjects fills an issue workspace's shared object store with a tmux review role's
+// launch's two commits through the outbox (outbox.ensureReviewObjects), which orders it with every
+// other provision of the shared clone, as ensureWorkspace does.
+func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
+	if w.outbox == nil {
+		return fmt.Errorf("prepare review of %s: the workflow's outbox is not attached", issue)
+	}
+	return w.outbox.ensureReviewObjects(ctx, issue, repo, git, base, head)
+}
+
+// workspaceHeldBy is whether an issue holds its workspace under rt: its Sandbox, where rt keeps
+// one per issue (issuePods, the Kubernetes runtime's), and otherwise the workspace directory a
+// daemon on its own host provisions for the issue and repo under stateDir (workspace.Location).
+//
+// Its one reader, keptRepository, asks it of an issue the workflow does not record. IssueSandbox
+// answers a Sandbox its store holds absent only where a release kept it with the issue's volume
+// (ReleaseIssue) or where it is going: being deleted, or taken by the runtime's own delete. The
+// store authorizes neither the release nor the close of an issue it holds no row of
+// (store.IssueRelease, store.IssueSuspension). So such an issue's Sandbox answers present for as
+// long as it lives, until a delete takes it with the workspace on it.
+func workspaceHeldBy(rt runtime.Runtime, stateDir string) func(issue string, repo ghrepo.Repository) bool {
+	if pods, ok := rt.(issuePods); ok {
+		return func(issue string, _ ghrepo.Repository) bool {
+			_, present := pods.IssueSandbox(issue)
+			return present
+		}
+	}
+	return func(issue string, repo ghrepo.Repository) bool {
+		_, err := workspaceDir(stateDir, repo, issue)
+		return err == nil
+	}
+}
+
+// workspaceDir is the workspace directory a daemon on its own host provisions for issue and repo
+// under stateDir (workspace.Location), "" where Location names none, and what os.Stat answers for
+// it, Location's refusal where it names none. Each caller keeps its own rule for what that means:
+// a held workspace (workspaceHeldBy) and a rename the pass keeps an issue from (workspaceKeep).
+func workspaceDir(stateDir string, repo ghrepo.Repository, issue string) (string, error) {
+	location, err := workspace.Location(stateDir, repo, issue)
+	if err != nil {
+		return "", err
+	}
+	_, err = os.Stat(location.Dir)
+	return location.Dir, err
+}

@@ -1,0 +1,26 @@
+<clickhouse>
+    <listen_host from_env="CLICKHOUSE_HOST"/>
+    <interserver_http_host from_env="CLICKHOUSE_PEER_HOST"/>
+    <http_port from_env="CLICKHOUSE_HTTP_PORT"/>
+    <tcp_port from_env="CLICKHOUSE_NATIVE_PORT"/>
+    <interserver_http_port from_env="CLICKHOUSE_INTERSERVER_PORT"/>
+    <path from_env="CLICKHOUSE_DATA"/>
+    <users_config>users.xml</users_config>
+    <default_profile>default</default_profile>
+    <default_database>default</default_database>
+    <distributed_ddl>
+        <path>/clickhouse/task_queue/ddl</path>
+        <!-- Both replica addresses are local here. Match DDL tasks by address as well as port. -->
+        <host_name from_env="CLICKHOUSE_PEER_HOST"/>
+    </distributed_ddl>
+    <timezone>UTC</timezone>
+    <!-- The worker cgroup includes unrelated tests. Track this server's memory, not theirs. -->
+    <memory_worker_use_cgroup>0</memory_worker_use_cgroup>
+    <!-- Do not keep hundreds of idle threads between cases on a shared server. -->
+    <max_thread_pool_free_size>32</max_thread_pool_free_size>
+    <query_log>
+        <database>system</database>
+        <table>query_log</table>
+        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+    </query_log>
+</clickhouse>

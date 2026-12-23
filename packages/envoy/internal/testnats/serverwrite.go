@@ -10,15 +10,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// The server writes a KV record itself when a request names that record's subject as its reply
-// subject: the server publishes its answer there, and the bucket's stream stores whatever is
-// published to its subjects. A user who may send the request needs no grant to the bucket's
-// subjects to write one this way. These helpers make such a write for a test: a direct get's copy
-// of another key's record (ServerCopiesKey), a JetStream API answer, and a pull consumer's status
-// answer, which carries no data. Measured against nats:2.15.1-alpine, the hub image when this was
-// written, whose server was nats-server v2.15.1, the version packages/envoy/go.mod then built the
-// embedded test server from.
-
 // KVSubject is the subject key's records are stored under in the bucket named bucket.
 func KVSubject(bucket, key string) string { return "$KV." + bucket + "." + key }
 
@@ -175,10 +166,6 @@ func RepublishesKey(t testing.TB, conn *natsgo.Conn, bucket, key string, body []
 		conn, bucket, key, before)
 }
 
-// awaitStored waits, until the end of a wait on a server's own fact (until, testDeadline), until
-// bucket's stream holds a message on key's subject newer than before, read from the stream's leader
-// (LastSequence), and returns that message's stream sequence. what names the write the wait is for,
-// and its last reading is the newest sequence it read.
 func awaitStored(t testing.TB, what string, conn *natsgo.Conn, bucket, key string, before uint64) uint64 {
 	t.Helper()
 	return uint64(until(t, boundOf(t), what, func() (newestSequence, bool) {
@@ -187,7 +174,6 @@ func awaitStored(t testing.TB, what string, conn *natsgo.Conn, bucket, key strin
 	}))
 }
 
-// newestSequence is the newest stream sequence a wait read for a key, which its failure prints.
 type newestSequence uint64
 
 func (s newestSequence) String() string { return fmt.Sprintf("newest sequence %d", uint64(s)) }

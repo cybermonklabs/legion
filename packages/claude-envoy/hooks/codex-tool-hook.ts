@@ -1,16 +1,3 @@
-// The Codex CLI's `PostToolUse` hook for the Envoy plugin: `codex/hooks/hooks.json`
-// runs `dist/codex-tool-hook.js` after every tool call of a Codex session.
-//
-// It takes the messages waiting in the session's inbox (`../src/codex/codex-inbox`), oldest first
-// and as many as fit under Codex's cap on a hook's text (`HOOK_CONTEXT_MAX_BYTES`), and hands them
-// to Codex as the hook's `additionalContext`, which reaches the model in its very next request,
-// inside the running turn (measured on Codex CLI 0.154.0). A message that does not fit, and every
-// one behind it, waits for `codex queue` at the turn's end. With nothing waiting it prints nothing.
-// It runs after every tool call, so it is a bundle of its own and imports only the inbox, the take
-// markers (`../src/taken-messages`) and `pluginDataDirectory` (`../src/claude-session`), which
-// need nothing but the filesystem; and it exits 0 whatever happens, because a failure here must
-// never fail the tool call it follows.
-
 import { pluginDataDirectory } from "../src/claude-session"
 import {
   codexInboxDirectory,
@@ -28,7 +15,6 @@ async function postToolUse(text: string): Promise<void> {
       : undefined
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
-  // Only what fits under Codex's cap on a hook's text; a longer message waits for `codex queue`.
   const taken = await takeInbox(
     codexInboxDirectory(pluginData, sessionId),
     "hook",
@@ -44,11 +30,8 @@ async function postToolUse(text: string): Promise<void> {
       },
     }),
   )
-  // The rename only reserves the item. A take is durable only after the hook output flushed.
   await Promise.all(
     taken.map(async ({ item }) => {
-      // An item that names its Dispatch message but no take of its own is the person's message
-      // the inbox directory's session was sent, and this hook has just flushed it.
       const take =
         item.take ??
         (item.dispatchMessageId === undefined

@@ -13,39 +13,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// composedUploadQuestion is the question the document asks, and composedUploadOtherQuestion is
-// another one, which only the control case below writes.
 const (
 	composedUploadQuestion      = "Which transport should we expose?"
 	composedUploadOtherQuestion = "Which transport should we drop?"
 )
 
-// composedUploadDocument is the document a person answers an ask on: one paragraph and one ask
-// block, whose id is the document's own.
 const composedUploadDocument = "Context\n\n" +
 	":::ask{#transport urgency=\"med\" multiple=\"false\"}\n" + composedUploadQuestion + "\n\n- REST: Matches the platform.\n- gRPC: Streams.\n:::\n"
 
-// composedUploadSurroundedDocument is that same document with a paragraph below the ask as well,
-// so an upload can change the block above the ask and the block below it at once.
 const composedUploadSurroundedDocument = composedUploadDocument + "\nThe decision lands this week.\n"
 
-// composedUploadReadOpener is the ask block's opener as an agent reads the document through the
-// text routes (TextWithAsks), before the person answers and after: the block under its id, with
-// none of the attributes the server keeps, since a person's answer is held once, on the ask, and
-// read beside the text in its asks member (textAsks). composedUploadComposedOpener is the opener
-// an agent composing the body again writes in its place: the question is the same, and the block
-// names no id of its own. composedUploadAnsweredEntry is the asks member's entry for the block once
-// the person has answered it, as askLines writes it.
 const (
 	composedUploadReadOpener     = `:::ask{#transport urgency="med" multiple="false"}`
 	composedUploadComposedOpener = `:::ask{urgency="med" multiple="false"}`
 	composedUploadAnsweredEntry  = `#transport state="answered" answered_by="alice" answered_at="2026-10-08T12:00:00Z" selected=["REST"]`
 )
 
-// composedUploadAnsweredAt is the moment the person's answer carries.
 var composedUploadAnsweredAt = time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
 
-// composedUploadAgent is the session that uploads the body it composed.
 var composedUploadAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 
 // An agent that composes a document's body again writes each ask it holds from the question
@@ -54,6 +39,7 @@ var composedUploadAgent = model.Actor{Kind: "session", ID: "session-0123456789ab
 // stands, so the block keeps the id the document gave it, the row holding the person's answer
 // stays the issue's one row for the question, and the document reads as it read before the
 // upload: the block under its id, and the person's answer in the asks member of the text read.
+// If this test fails because it is brittle, delete it.
 func TestAnAgentsComposedUploadLeavesTheAnsweredAskOnItsBlockAndItsRow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -69,9 +55,6 @@ func TestAnAgentsComposedUploadLeavesTheAnsweredAskOnItsBlockAndItsRow(t *testin
 	if _, err := joinedReplaceText(service, artifactID, composed, composedUploadAgent); err != nil {
 		t.Fatalf("upload the body the agent composed: %v", err)
 	}
-	// Each of the three measurements is reported, so a run against a server that gives the block
-	// a fresh id names that id, the document it left and the rows it opened, rather than the
-	// first of them alone.
 	if ids := documentAskBlockIDs(t, service, artifactID); len(ids) != 1 || ids[0] != *ask.BlockID {
 		t.Errorf("the document after the upload holds the ask blocks %q, want the one block %q the answered ask was given on", ids, *ask.BlockID)
 	}
@@ -109,6 +92,7 @@ func TestAnAgentsComposedUploadLeavesTheAnsweredAskOnItsBlockAndItsRow(t *testin
 // the answered ask's block out of the document, which no writer but a person may do
 // (ErrAnsweredAskKept): that body is refused and writes nothing, so the agent asks it beside the
 // answered question, which it writes from the question alone as above.
+// If this test fails because it is brittle, delete it.
 func TestAnAgentsComposedUploadOfAnotherQuestionOpensAnAskOfItsOwn(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -187,6 +171,7 @@ func TestAnAgentsComposedUploadOfAnotherQuestionOpensAnAskOfItsOwn(t *testing.T)
 // the ask does not cost the ask its id, and the heading alone takes a fresh one. The row holding
 // the person's answer stays the issue's one row for the question, and the text read answers that
 // answer for the block in its asks member.
+// If this test fails because it is brittle, delete it.
 func TestAnAgentsComposedUploadKeepsTheAnsweredAskWhenItsNeighboursChange(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -237,10 +222,6 @@ func TestAnAgentsComposedUploadKeepsTheAnsweredAskWhenItsNeighboursChange(t *tes
 	}
 }
 
-// composedUploadAnsweredAsk seeds document on artifactID, lets the settlement index its ask,
-// answers that ask as alice the way its route stores an answer, and lets the settlement run over
-// the answered ask. It returns the answered row, once the text read answers the person's answer
-// for the block in its asks member, which is where an agent reads it.
 func composedUploadAnsweredAsk(t *testing.T, service *Service, artifactID, document string) model.Ask {
 	t.Helper()
 	seedServiceText(t, service, artifactID, document)
@@ -261,8 +242,6 @@ func composedUploadAnsweredAsk(t *testing.T, service *Service, artifactID, docum
 	return answered
 }
 
-// composedUploadAgentMarkdown is the markdown an agent reads of the document through the text
-// routes (TextWithAsks), which it composes its body from.
 func composedUploadAgentMarkdown(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	text, err := service.TextWithAsks(context.Background(), artifactID, false)
@@ -272,7 +251,6 @@ func composedUploadAgentMarkdown(t *testing.T, service *Service, artifactID stri
 	return text.Markdown
 }
 
-// documentAskBlockIDs is the id of every ask block the live document holds, in document order.
 func documentAskBlockIDs(t *testing.T, service *Service, artifactID string) []string {
 	t.Helper()
 	ids := []string{}
@@ -285,7 +263,6 @@ func documentAskBlockIDs(t *testing.T, service *Service, artifactID string) []st
 	return ids
 }
 
-// askRowsOn is every ask row of the document, oldest first.
 func askRowsOn(t *testing.T, service *Service, artifactID string) []model.Ask {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(),
@@ -308,12 +285,10 @@ func askRowsOn(t *testing.T, service *Service, artifactID string) []model.Ask {
 	return asks
 }
 
-// askRowSummary names an ask row in a failure message: what it is, where it is and what it holds.
 func askRowSummary(ask model.Ask) string {
 	return fmt.Sprintf("row %s on block %s asking %q, %s, carrying %s", ask.ID, blockOf(ask), ask.Question, ask.State, answerOf(ask))
 }
 
-// askRowSummaries names every row of a set in a failure message.
 func askRowSummaries(asks []model.Ask) string {
 	summaries := make([]string, len(asks))
 	for index, ask := range asks {

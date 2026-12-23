@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dedupe",
+    srcs = ["dedupe.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dedupe",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "dedupe_test",
+    srcs = ["dedupe_test.go"],
+    embed = [":dedupe"],
+)

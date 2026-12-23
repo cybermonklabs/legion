@@ -37,8 +37,9 @@ var errAlwaysFails = errors.New("the handler always fails")
 // A decoded message whose handler fails each time comes back at delays that double up to the cap,
 // and is given up only once JetStream has delivered it the count and its first failure is the hour
 // old: never at an earlier delivery, and never before the hour, however many deliveries come
-// first. It is then terminated and not delivered again. The nak lines and the give-up line carry
-// the delivery count.
+// first. It is then terminated, and the durable's acknowledgement floor passes it with nothing
+// pending, so it is not delivered again. The nak lines and the give-up line carry the delivery
+// count.
 func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -77,7 +78,6 @@ func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *test
 	dispatch := dispatchConsumerName(spec.Project)
 	given := waitGivenUp(t, pool, dispatch, sent.Sequence)
 	assertAcknowledgedThrough(t, stream, dispatch, sent)
-	time.Sleep(2 * spec.NakDelayCap)
 
 	mu.Lock()
 	defer mu.Unlock()

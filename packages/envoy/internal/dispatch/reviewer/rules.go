@@ -111,9 +111,12 @@ func applies(rules []RuleSet, kind Kind, define bool) []RuleSet {
 	return on
 }
 
-// prepared is a call's system prompt and its user message.
+// prepared is a call's system prompt and its user message, with the cut of the message
+// (Record.input): the call sends the part before it as the history, which the prompt cache holds
+// for the next call about the record, and the rest as the new message.
 type prepared struct {
 	system, input string
+	cut           int
 }
 
 // systemPrompt is the data of the system prompt for a text of kind by rules, with the rule sets
@@ -141,7 +144,8 @@ func prepare(prompt string, rules []RuleSet, record Record, x extra) (prepared, 
 	if err != nil {
 		return prepared{}, err
 	}
-	return prepared{system: system, input: record.input(x)}, nil
+	input, cut := record.input(x)
+	return prepared{system: system, input: input, cut: cut}, nil
 }
 
 // LeastSystemPromptRunes is how many characters the shortest system prompt has that a call of one

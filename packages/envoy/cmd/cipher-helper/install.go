@@ -21,19 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// unitVariables is every AGENT_SECRETS_* variable besides the broker URL that install writes
-// into the unit, in the order the unit lists them. path marks the ones whose value is a
-// filesystem path, which must be absolute because the unit's helper runs in another working
-// directory than install does; the rest are an identity's own words — a kind, an audience, a
-// pool, an account, an issuer, a client, a person, a session name — which have no directory to
-// be resolved from. Each is copied from install's own environment, except the sign-in directory,
-// which is resolved there (unitValue).
-//
-// The identity and sign-in half is not optional decoration: a helper started without
-// AGENT_SECRETS_MACHINE_IDENTITY proves no identity of its own and falls back to the
-// device-grant machine login, and one started without the key directory and the sign-in client
-// enrols every session under this machine rather than under the person who ran
-// `agent-secrets login` on it.
 var unitVariables = []struct {
 	name string
 	path bool
@@ -55,13 +42,6 @@ var unitVariables = []struct {
 	{name: cipherclient.SessionVar},
 }
 
-// unitValue is what the unit says `name` is: this process's own value for it, and for the
-// sign-in directory the directory this process's `agent-secrets login` would write to, resolved
-// here (cipherclient.SignIns) rather than copied. The store falls back to
-// $XDG_STATE_HOME/agent-secrets, and the unit carries neither this shell's
-// AGENT_SECRETS_SIGNIN_DIR nor its XDG_STATE_HOME, so a box whose XDG_STATE_HOME is not the
-// default would have `login` write one directory and the unit's helper read another — and every
-// session on it would silently enrol as the machine rather than as the person signed in.
 func unitValue(name string, getenv func(string) string) string {
 	if name == cipherclient.SignInDirVar {
 		return cipherclient.SignIns(getenv).Dir
@@ -69,26 +49,10 @@ func unitValue(name string, getenv func(string) string) string {
 	return getenv(name)
 }
 
-// unitEscapingRule is install's needsEscaping in words: the rule a value it refuses broke. A
-// refusal names the variable and this rule, never the value, since the value may be a secret a
-// person pasted in place of a path, an account or a URL.
 const unitEscapingRule = `a character a unit's Environment= line would need escaped (a space, a tab, a line break, ", ', \, %, $ or ;)`
 
-// needsEscaping is every character install refuses in a value it writes into the unit: the
-// broker URL, each Environment= value and the binary's path on its ExecStart line.
 const needsEscaping = " \t\r\n\"'\\%$;"
 
-// parseInstallFlags is fs.Parse(args) with nothing of args printed or returned. The flag package
-// writes a failure to the flag set's output before it returns it, and the failure's text holds
-// the argument it could not read (bad flag syntax: <arg>, flag provided but not defined:
-// -<name>, invalid value "<v>" for flag -<name>), where a --url's credential, or a secret
-// pasted where a flag goes, would print. So the flag set writes nothing, and a failure is this
-// function's own words: which of install's flags the argument was for, where it was for one, and
-// the flags install takes otherwise. Which flag that is comes from the parse itself and from
-// args, never from the failure's text, which an argument can make read as anything: a flag
-// whose Set refused its value is the one the parse records (failedSet), and a value-taking flag
-// that is the last argument the parse read is one that needs a value. -h and -help still print
-// the flags, whose texts and defaults hold nothing from args, and answer flag.ErrHelp.
 func parseInstallFlags(fs *flag.FlagSet, args []string) error {
 	fs.SetOutput(io.Discard)
 	var refused string
@@ -106,8 +70,6 @@ func parseInstallFlags(fs *flag.FlagSet, args []string) error {
 	case refused != "":
 		return fmt.Errorf("install --%s was given a value it does not take (the argument is not printed)", refused)
 	}
-	// The flag package stops at the first argument it cannot read, so a flag that needs a value
-	// failed only when it is the last argument (-url or --url) and the parse read every argument.
 	if last := len(args) - 1; last >= 0 && fs.NArg() == 0 && strings.HasPrefix(args[last], "-") {
 		name := strings.TrimPrefix(strings.TrimPrefix(args[last], "-"), "-")
 		if f := fs.Lookup(name); f != nil && !isBoolFlag(f.Value) {
@@ -117,9 +79,6 @@ func parseInstallFlags(fs *flag.FlagSet, args []string) error {
 	return errors.New("install takes only --url URL and --restart-with-sessions, and an argument is neither (it is not printed)")
 }
 
-// failedSet is a flag's value during parseInstallFlags' parse, recording in refused the name of
-// the flag whose Set refused the value it was given. It is a bool flag exactly when the value it
-// wraps is one, so `--restart-with-sessions` still takes no value.
 type failedSet struct {
 	flag.Value
 	name    string
@@ -145,43 +104,11 @@ func (f failedSet) String() string {
 	return f.Value.String()
 }
 
-// isBoolFlag reports whether value is a bool flag's, which the flag package sets with no value.
 func isBoolFlag(value flag.Value) bool {
 	b, ok := value.(interface{ IsBoolFlag() bool })
 	return ok && b.IsBoolFlag()
 }
 
-// install writes the helper's systemd user unit for the binary at exe (symlinks resolved), the
-// broker URL from --url or AGENT_SECRETS_URL, and every other AGENT_SECRETS_* variable of its
-// environment the unit's helper needs (unitVariables): the socket install probes, the operator
-// and machine files the caller named, the key directory, the sign-in directory whose records
-// say whose authority a session enrols under — always written, and resolved rather than copied
-// (unitValue) — and this machine's own identity at the broker's token exchange with
-// the sign-in client a person logs in with. Without those last the installed helper falls back
-// to the device-grant machine login, which a broker with BROKER_MACHINE_LOGIN_URL unset does
-// not serve, and ignores every `agent-secrets login` on the box. It works in
-// three steps. First the preflight: a helper
-// answering on its socket while the unit is not active was not started by it, and starting the
-// unit would put a second helper on that socket, so install refuses, listing that helper's
-// sessions, and writes and starts nothing, whether or not the unit file already matches. Then
-// it writes the unit when its bytes differ, and runs `systemctl --user daemon-reload` and
-// `enable --now` when it wrote it or the unit is not active. Last the restart: a helper that was
-// answering before is restarted when restartWithSessions is set, whether or not the unit
-// changed; otherwise only when the unit changed and `drain` finds it has no sessions (the
-// helper then refuses new ones). A restart ends the sessions' grants, so with sessions it prints
-// them and why it did not restart, and returns nil. The restart is bounded (restartTimeout).
-// After a drain install reads the unit's main process before and after the restart. When the
-// restart did not replace it (the same main process or none, as after a restart that failed or
-// outlived its bound), or install cannot tell because a read failed, install reads whether systemd
-// still holds a job for the unit. With no job, install attempts `undrain`, so the helper takes
-// sessions again; while a job is queued, or when that read fails, it leaves the drain in place,
-// since the job may yet stop the helper a session would register on. Either way it returns the
-// restart's error; after a restart systemd answered success it returns one naming the unchanged
-// process, or the read that failed and that install could not tell whether the restart replaced
-// the helper, and what it did with the drain. A helper older
-// than `drain` cannot refuse a register between the check and the restart, so without
-// restartWithSessions it is never restarted: install prints its sessions and that it predates
-// drain, and returns nil. An unchanged, active unit without restartWithSessions changes nothing.
 func install(args []string, getenv func(string) string, exe string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	url := fs.String("url", "", "the broker's base URL (default $AGENT_SECRETS_URL)")
@@ -193,9 +120,6 @@ func install(args []string, getenv func(string) string, exe string, stdout io.Wr
 	if *url == "" {
 		*url, urlSetting = getenv("AGENT_SECRETS_URL"), "AGENT_SECRETS_URL"
 	}
-	// Every trailing slash, the one rule the clients read the address by, and before the check
-	// below: a URL of nothing but slashes is no broker URL at all and is refused here rather
-	// than written into the unit as an empty value.
 	*url = cipherclient.WithoutTrailingSlashes(*url)
 	if *url == "" {
 		return errors.New("install needs the broker's URL: pass --url URL or set AGENT_SECRETS_URL")
@@ -212,7 +136,6 @@ func install(args []string, getenv func(string) string, exe string, stdout io.Wr
 		if strings.ContainsAny(value, needsEscaping) {
 			return fmt.Errorf("%s holds %s; its value is not printed", v.name, unitEscapingRule)
 		}
-		// The unit's helper runs in another working directory than install does.
 		if v.path && !filepath.IsAbs(value) {
 			return fmt.Errorf("%s is a relative path, which the unit's helper would resolve from another directory; set it to an absolute path (its value is not printed)", v.name)
 		}
@@ -222,7 +145,6 @@ func install(args []string, getenv func(string) string, exe string, stdout io.Wr
 	if err != nil {
 		return fmt.Errorf("resolve this binary's path: %w", err)
 	}
-	// ExecStart splits on whitespace and expands % specifiers and $ variables.
 	if strings.ContainsAny(resolved, needsEscaping) {
 		return fmt.Errorf("this binary's path %q holds characters ExecStart would split or expand; install it at a plain path", resolved)
 	}
@@ -261,7 +183,6 @@ WantedBy=default.target
 			return err
 		}
 	} else if err := os.Chmod(path, 0o600); err != nil {
-		// A unit an older install wrote 0644 holds the same URL, credential included.
 		return err
 	}
 	if changed || !active {
@@ -297,20 +218,9 @@ WantedBy=default.target
 	if !drained {
 		return restartHelper()
 	}
-	// The unit's main process before and after the restart says whether the restart replaced the
-	// helper install drained. When it did not, or install cannot tell, install undoes the drain:
-	// the helper would otherwise refuse every registration until its drain bound passes, and an
-	// undrain that reaches a new helper changes nothing. It does not while a job for the unit is
-	// still queued, as after a restart that outlived restartTimeout, whose job systemd keeps when
-	// its client is killed, nor when it cannot read whether one is: a session that registered
-	// after an undrain would lose its grants when that job stops the helper, which is what the
-	// drain is for. The drain then ends with that restart, or at the helper's own bound
-	// (helper.DefaultDrainBound).
 	before, beforeErr := mainPID()
 	restartErr := restartHelper()
 	after, afterErr := mainPID()
-	// unread is the read that failed, after which install cannot tell whether the restart replaced
-	// the helper; notReplaced is what a read that answered shows of a restart that did not.
 	var unread, notReplaced string
 	switch {
 	case beforeErr != nil:
@@ -324,9 +234,6 @@ WantedBy=default.target
 	default:
 		return restartErr
 	}
-	// outcome is what a read showed of the restart, or that install could not tell, after a
-	// restart systemd answered success: one text for the branch that leaves the drain and the one
-	// that undoes it.
 	outcome := notReplaced
 	if unread != "" {
 		outcome = "install could not tell whether the restart replaced the helper it drained, since " + unread
@@ -345,9 +252,6 @@ WantedBy=default.target
 		}
 		return fmt.Errorf("systemctl --user restart %s answered success, but %s; %s, so install did not undrain the helper", helper.UnitName, outcome, queued)
 	}
-	// undrained says what install did with the drain: a call that failed, its dial among the
-	// ways, may never have reached the helper, so it is an attempt and not a send. An undrain that
-	// reaches a new helper changes nothing, so it is sent whether or not a read answered.
 	undrained := "install sent it undrain"
 	if resp, uerr := helper.Call(cfg.Socket, helper.Request{Op: "undrain"}, 2*time.Second); uerr != nil || !resp.OK {
 		fmt.Fprintf(stdout, "the helper may still be draining (refusing new sessions): undrain failed: %v %s; it ends the drain itself within %s of the drain\n", uerr, resp.Error, helper.DefaultDrainBound)
@@ -357,46 +261,33 @@ WantedBy=default.target
 		return restartErr
 	}
 	if unread != "" {
-		// An error (main.go's fatal prints it and exits 2), not a note with exit 0: install does
-		// not know whether the helper now runs the unit it wrote, and a re-run, which finds that
-		// unit unchanged and active, restarts nothing.
 		return fmt.Errorf("systemctl --user restart %s answered success, but %s; %s", helper.UnitName, outcome, undrained)
 	}
 	return fmt.Errorf("systemctl --user restart %s answered success, but %s, so the helper install drained was not restarted; %s", helper.UnitName, notReplaced, undrained)
 }
 
-// restartTimeout bounds install's `systemctl --user restart` of the helper
-// (helper.InstallRestartTimeout, which says why 30 s). A variable only so a test can shorten it.
-var restartTimeout = helper.InstallRestartTimeout
+const restartTimeout = helper.InstallRestartTimeout
 
-// restartHelper runs `systemctl --user restart` on the helper's unit, and stops waiting for it at
-// restartTimeout.
+var boundedContext = context.WithTimeout
+
 func restartHelper() error {
-	ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+	ctx, cancel := boundedContext(context.Background(), restartTimeout)
 	defer cancel()
 	err := systemctlContext(ctx, "restart", helper.UnitName)
 	if err != nil && ctx.Err() != nil {
-		return fmt.Errorf("systemctl --user restart %s did not finish within %s", helper.UnitName, restartTimeout)
+		return fmt.Errorf("systemctl --user restart %s did not finish within %s: %w", helper.UnitName, restartTimeout, context.Cause(ctx))
 	}
 	return err
 }
 
-// systemctlReadTimeout bounds each read of the unit's state, one D-Bus property read that answers
-// at once from a working user manager. Three of them (the main process before and after the
-// restart, and its queued job) and the 2 s undrain fit, with InstallRestartTimeout, inside
-// helper.DefaultDrainBound. A variable only so a test can shorten it, as restartTimeout is; no
-// production code sets it, so every production read is bounded at 5 s.
-var systemctlReadTimeout = 5 * time.Second
+const systemctlReadTimeout = 5 * time.Second
 
-// unitProperty is the helper unit's property as `systemctl --user show --value` prints it,
-// trimmed. A read still running at systemctlReadTimeout is killed, and its error names that
-// bound rather than the kill.
 func unitProperty(property string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), systemctlReadTimeout)
+	ctx, cancel := boundedContext(context.Background(), systemctlReadTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "systemctl", "--user", "show", "--property="+property, "--value", helper.UnitName).Output()
 	if err != nil && ctx.Err() != nil {
-		return "", fmt.Errorf("systemctl --user show --property=%s %s did not answer within %s", property, helper.UnitName, systemctlReadTimeout)
+		return "", fmt.Errorf("systemctl --user show --property=%s %s did not answer within %s: %w", property, helper.UnitName, systemctlReadTimeout, context.Cause(ctx))
 	}
 	if err != nil {
 		return "", fmt.Errorf("systemctl --user show --property=%s %s: %w", property, helper.UnitName, err)
@@ -404,8 +295,6 @@ func unitProperty(property string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// mainPID is the helper unit's main process as `systemctl --user show` names it, 0 while the
-// unit runs none.
 func mainPID() (int, error) {
 	value, err := unitProperty("MainPID")
 	if err != nil {
@@ -418,9 +307,6 @@ func mainPID() (int, error) {
 	return pid, nil
 }
 
-// queuedJob is the id of the job systemd holds for the helper unit, a restart or any other, and
-// "" while it holds none: `systemctl --user show --property=Job --value` prints the job's id, or
-// nothing when there is no job.
 func queuedJob() (string, error) {
 	value, err := unitProperty("Job")
 	if err != nil {
@@ -432,17 +318,11 @@ func queuedJob() (string, error) {
 	return value, nil
 }
 
-// unitActive reports whether `systemctl --user is-active` names the helper's unit active.
 func unitActive() bool {
 	out, err := exec.Command("systemctl", "--user", "is-active", helper.UnitName).Output()
 	return err == nil && strings.TrimSpace(string(out)) == "active"
 }
 
-// drainHelper asks the helper at sock to drain: it answers its sessions and, with none, refuses
-// every later register until it exits, so none can start between the answer and the restart; a
-// helper of this release also ends that drain itself once helper.DefaultDrainBound passes with it
-// still running. A helper older than the drain op answers it as an unknown op; drainHelper then
-// answers that helper's `sessions` and drained false.
 func drainHelper(sock string) (sessions []helper.SessionInfo, drained bool, err error) {
 	resp, err := helper.Call(sock, helper.Request{Op: "drain"}, 2*time.Second)
 	drained = true
@@ -472,8 +352,6 @@ func writeFileAtomic(path string, data []byte) error {
 		tmp.Close()
 		return err
 	}
-	// 0600: the unit's Environment= line holds AGENT_SECRETS_URL, and with it any credential
-	// that URL carries.
 	if err := tmp.Chmod(0o600); err != nil {
 		tmp.Close()
 		return err
@@ -488,7 +366,6 @@ func systemctl(args ...string) error {
 	return systemctlContext(context.Background(), args...)
 }
 
-// systemctlContext runs `systemctl --user args...` until it exits or ctx ends, whichever is first.
 func systemctlContext(ctx context.Context, args ...string) error {
 	cmd := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr

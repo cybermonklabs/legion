@@ -330,27 +330,6 @@ func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, review
 	return facts
 }
 
-// attachApprovals fills Approval for every document in place, sending queueApprovals's two
-// statements as a batch of their own on q (as loadArtifactDetails sends the whole detail batch),
-// so a read that wants the approval alone costs one round trip. A list holding no document
-// queues nothing and reads nothing.
-func (s *server) attachApprovals(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
-	batch := &pgx.Batch{}
-	apply := queueApprovals(ctx, batch, artifacts, newestListedVersion)
-	if batch.Len() == 0 {
-		return nil
-	}
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return err
-	}
-	apply()
-	return nil
-}
-
-func (s *server) attachApproval(ctx context.Context, q queryer, artifact *model.Artifact) error {
-	return s.attachApprovals(ctx, q, []*model.Artifact{artifact})
-}
-
 // reviewFromAnswer maps an approval ask's answer to a review state and reason.
 func reviewFromAnswer(selected []string, text *string) (string, *string, error) {
 	if len(selected) != 1 {
@@ -653,7 +632,7 @@ func (s *server) queueApprovalReviews(
 // /api/v2/artifacts/{id}/approval-requests.
 type approvalRequestInput struct {
 	Actor   *model.Actor `json:"actor"`
-	Summary *string      `json:"summary"`
+	Summary *string      `json:"summary" description:"The summary, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to."`
 	// IncludeVerification asks the human to approve the issue's Verification document in the
 	// same request, each document at its own current settled version.
 	IncludeVerification bool `json:"include_verification"`
@@ -709,6 +688,10 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// reads it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
 	var summary string
 	if input.Summary != nil {
+		if err := validateAskInputLength(*input.Summary, "summary"); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		summary = strings.TrimSpace(pmdoc.LineFeeds(*input.Summary))
 		if summary == "" {
 			writeError(w, r, apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")
@@ -960,7 +943,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 }
 
 // approvalAfterRequest is the document's approval as this request's writes leave it: the approval
-// read before them (attachApprovals) with the request this route opened or handed back written
+// read before them (queueApprovals) with the request this route opened or handed back written
 // over it. Those writes are queued, so the rows hold none of it until Commit and no read of this
 // transaction can answer from them; the overlay applies the rule such a read would
 // (waitingOnExpression, approvalMoved). A request waits on its agent while a version it has not

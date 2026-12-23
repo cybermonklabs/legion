@@ -353,6 +353,7 @@ func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
 // after its prompt, that the list does not hold did not run, and speaks neither of the reply tool,
 // which records nothing, nor of what the agent did before the question. A question with no record
 // of an earlier run gets no list and no such sentence.
+// If this test fails because it is brittle, delete it.
 func TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord(t *testing.T) {
 	for _, want := range []string{"every gh, dispatch and web_search call", "A gh, dispatch or web_search call that you made while answering this message, after its prompt, and that this list does not hold did not run"} {
 		if !strings.Contains(recordedCallsIntro, want) {

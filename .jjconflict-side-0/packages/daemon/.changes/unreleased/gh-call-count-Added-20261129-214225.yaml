@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    `legion gh` in a pod writes JSON lines for each call on the `roles` container's log, `"msg":"legion_gh_calls"`, and none of them to the caller: the role, issue, agent session, App, credential owner, repository, command, request outcomes by route, guard reads, time and exit status.
+    The request relay counts actual upstream attempts and response statuses, including charged REST answers, 304 answers, local budget refusals and cache errors. Routes keep separate charged, revalidated and refused counts; overflow is combined under `(other)` without dropping counts.
+    gh receives no `GH_DEBUG`; its standard output and standard error remain the caller's own, including terminal and verbose calls. An answer from gh's own cache sends no request and counts nothing.
+    The credential helpers write a container line only when they make or are refused a fork read. The guard's reads join their enclosing call's counts or hand their unreported counts through the guard file.
+    A call that runs longer writes a line every 50 seconds while gh runs, each counting what no earlier successful line carried, so the sum counts each request once.
+time: 2026-11-29T21:42:25Z
+custom:
+    Issue: gh-call-count

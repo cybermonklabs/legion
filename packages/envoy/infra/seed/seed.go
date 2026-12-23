@@ -464,18 +464,20 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, store
 	fs.StringVar(&account, "expect-account", "", "refuse, before any other call, unless the credentials are this account's, "+
 		"for a store that has accounts (below)")
 	fs.StringVar(&publicKey, "public-key", "", "verify only: the U… public key the stored seed must derive")
+	// The usage, a problem with the arguments and the outcome go to stderr, where a failed write
+	// has nowhere left to be told; the exit code still says what happened.
 	printUsage := func() {
-		fmt.Fprint(stderr, usageText)
+		_, _ = fmt.Fprint(stderr, usageText)
 		fs.SetOutput(stderr)
 		fs.PrintDefaults()
 		fs.SetOutput(io.Discard)
-		fmt.Fprintln(stderr, "\nStores:")
+		_, _ = fmt.Fprintln(stderr, "\nStores:")
 		for _, n := range names {
-			fmt.Fprintf(stderr, "  %s\n    \t%s\n", n, stores[n].Help)
+			_, _ = fmt.Fprintf(stderr, "  %s\n    \t%s\n", n, stores[n].Help)
 		}
 	}
 	usage := func(problem string) int {
-		fmt.Fprintf(stderr, "envoy-infra seed: %s\n", problem)
+		_, _ = fmt.Fprintf(stderr, "envoy-infra seed: %s\n", problem)
 		printUsage()
 		return 2
 	}
@@ -571,7 +573,8 @@ func nullDevice(w io.Writer) bool {
 
 // exitCode writes err on stderr and returns the command's exit code: 0 for none; 1 for ErrMismatch,
 // whose line is already on stdout, so it writes nothing; 2 for a refusal; and 1 for any other error,
-// which comes after a write.
+// which comes after a write. A write to stderr that fails has nowhere left to be told, and the exit
+// code says what happened without it.
 func exitCode(stderr io.Writer, err error) int {
 	switch {
 	case err == nil:
@@ -579,9 +582,9 @@ func exitCode(stderr io.Writer, err error) int {
 	case errors.Is(err, ErrMismatch):
 		return 1
 	case errors.Is(err, ErrRefused):
-		fmt.Fprintf(stderr, "refused: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "refused: %v\n", err)
 		return 2
 	}
-	fmt.Fprintf(stderr, "error after writing: %v\n", err)
+	_, _ = fmt.Fprintf(stderr, "error after writing: %v\n", err)
 	return 1
 }

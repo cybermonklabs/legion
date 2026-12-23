@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// DeleteAtRead's deletes are DeleteAt's and DeleteWithin's, which go through the bucket's jetstream
-// handle under their caller's context, not its legacy one. So each wrapper below holds its fault
-// on the legacy handle and on a jetstream twin of it (watching) alike, over the wrapper's own
-// state, and a row installs the twin as the handle's jetstream handle.
-
-// writingOnDelete stores value under the key as the first delete of it reaches the bucket, and
-// then sends that delete: what a registration landing between DeleteAtRead's read and its delete
-// does. It writes once, and counts the deletes it was handed.
 type writingOnDelete struct {
 	nats.KeyValue
 	value   []byte
@@ -34,8 +26,6 @@ func (kv *writingOnDelete) Delete(key string, opts ...nats.DeleteOpt) error {
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// reached counts a delete of key through this handle or its jetstream twin, and stores value
-// under key as the first one reaches the bucket.
 func (kv *writingOnDelete) reached(key string) {
 	kv.deletes++
 	if kv.deletes == 1 {
@@ -43,7 +33,6 @@ func (kv *writingOnDelete) reached(key string) {
 	}
 }
 
-// watching is writingOnDelete's jetstream twin over inner, the bucket's jetstream handle.
 func (kv *writingOnDelete) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return writingOnDeleteJS{KeyValue: inner, kv: kv}
 }
@@ -58,10 +47,6 @@ func (j writingOnDeleteJS) Delete(ctx context.Context, key string, opts ...jetst
 	return j.KeyValue.Delete(ctx, key, opts...)
 }
 
-// copyingOnDelete has the server store a copy of source's record under the key as the first delete
-// of it reaches the bucket (testnats.ServerCopiesKey), and then sends that delete: a message the
-// server writes landing between DeleteAtRead's read of a writer's record and its delete. It copies
-// once, keeps the sequence the copy is stored at, and counts the deletes it was handed.
 type copyingOnDelete struct {
 	nats.KeyValue
 	t       *testing.T
@@ -77,8 +62,6 @@ func (kv *copyingOnDelete) Delete(key string, opts ...nats.DeleteOpt) error {
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// reached counts a delete of key through this handle or its jetstream twin, and has the server
-// copy source's record under key as the first one reaches the bucket.
 func (kv *copyingOnDelete) reached(key string) {
 	kv.deletes++
 	if kv.deletes == 1 {
@@ -86,7 +69,6 @@ func (kv *copyingOnDelete) reached(key string) {
 	}
 }
 
-// watching is copyingOnDelete's jetstream twin over inner, the bucket's jetstream handle.
 func (kv *copyingOnDelete) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return copyingOnDeleteJS{KeyValue: inner, kv: kv}
 }
@@ -101,12 +83,6 @@ func (j copyingOnDeleteJS) Delete(ctx context.Context, key string, opts ...jetst
 	return j.KeyValue.Delete(ctx, key, opts...)
 }
 
-// A delete fenced on a writer's record that a message the server wrote replaced between the read
-// and the delete is refused at that revision, and DeleteAt's fallback deletes the server's message
-// at the sequence the leader reports it stored at. DeleteAtRead answers that as LeaderServerWritten
-// at that sequence with no value: the writer's record it read is gone, and what it deleted names
-// nothing a caller removes. The control is the same delete with nothing landing in between, which
-// answers the writer's put it read, at its revision and with its value.
 func TestADeleteAtReadWhoseRecordTheServerReplacedAnswersTheServersMessage(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_delete_at_read_fallback"
@@ -145,12 +121,6 @@ func TestADeleteAtReadWhoseRecordTheServerReplacedAnswersTheServersMessage(t *te
 	}
 }
 
-// A delete whose read found the key absent sends no delete, so the row a write stores between that
-// read and the delete is kept. A delete at no revision would take it: nats.go sends no
-// expected-last-subject-sequence header for revision 0, so that delete carries no fence at all
-// and the bucket applies it over whatever it holds - a session's live registration, which the
-// delete read none of and judged nothing about. The handle writes the row as any delete reaches
-// it, so a delete at no revision would take that row and the row would fail.
 func TestADeleteAtReadKeepsTheRowWrittenAfterItsReadFoundNone(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
@@ -194,10 +164,6 @@ func TestADeleteAtReadKeepsTheRowWrittenAfterItsReadFoundNone(t *testing.T) {
 	}
 }
 
-// absentCopyKV is a bucket whose direct get of key answers that the bucket holds none, as a copy
-// of a replicated bucket that has not applied the key's newest write answers; it counts those
-// reads. Every other call is the bucket's own, and a read from the stream's leader does not go
-// through this handle.
 type absentCopyKV struct {
 	nats.KeyValue
 	key   string
@@ -212,12 +178,6 @@ func (kv *absentCopyKV) Get(key string) (nats.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// A delete takes the record the bucket holds even where a copy of the bucket that has not applied
-// that record answers the key's direct get: its read is the stream leader's. On a three-copy
-// bucket a direct get is answered by any copy near enough to current, and a stop made just after
-// a registration, answered "absent" by such a copy, deleted nothing; the session's record (or its
-// interest) then stayed until it expired. Control: over a key the bucket holds no record for, the
-// same delete deletes nothing and answers revision 0, so the row fails only for the record kept.
 func TestADeleteAtReadTakesTheRecordACopyBehindAnswersAbsent(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_delete_at_read_behind"
@@ -246,8 +206,6 @@ func TestADeleteAtReadTakesTheRecordACopyBehindAnswersAbsent(t *testing.T) {
 			if err != nil || deleted.Revision != stored {
 				t.Fatalf("DeleteAtRead(%s) = revision %d, %v; want revision %d", key, deleted.Revision, err, stored)
 			}
-			// A writer's record is answered as a put with its value, which a caller reads to remove
-			// what it names; a key the bucket holds no record for, as the zero entry.
 			want := LeaderEntry{}
 			if tc.held {
 				want = LeaderEntry{Kind: LeaderPut, Revision: stored, Value: []byte("registered")}
@@ -262,13 +220,6 @@ func TestADeleteAtReadTakesTheRecordACopyBehindAnswersAbsent(t *testing.T) {
 	}
 }
 
-// A record the server stored at a key as its answer to a direct get of another key's record
-// carries that record's Nats-Sequence header ahead of its own, so the revision a direct get
-// reports for it is the source's, and a delete fenced there is refused: the control. The delete
-// reads the key from the stream's leader, which reports the sequence the copy is stored at, and
-// deletes it there, and the source keeps its record. A delete refused because a writer stored the
-// key's record between the read and the delete still answers that refusal and keeps that writer's
-// record: the leader's answer is no message the server wrote.
 func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_delete_at_read_copy"
@@ -299,8 +250,6 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 		if err != nil || deleted.Revision != copied {
 			t.Fatalf("DeleteAtRead(%s) = revision %d, %v; want the copy deleted at %d, the sequence it is stored at", key, deleted.Revision, err, copied)
 		}
-		// A message the server wrote names nothing a caller removes: it is answered as such, with no
-		// value.
 		if deleted.Kind != LeaderServerWritten || deleted.Value != nil {
 			t.Fatalf("DeleteAtRead(%s) answered %+v, want a message the server wrote with no value", key, deleted)
 		}
@@ -324,11 +273,11 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 	}
 }
 
-// sentCount is a Sent that counts each send a handle counts on it.
 type sentCount struct{ count atomic.Int64 }
 
 func (c *sentCount) Inc(...[2]string) { c.count.Add(1) }
 
+// If this test fails because it is brittle, delete it.
 func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -342,13 +291,8 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 		{"server written fallback", 2},
 		{"delete bound refused key", 0},
 		{"key alphabet refused", 0},
-		// DeleteAt counts on the handle it is called through: a counting handle's DeleteAt counts
-		// its fenced delete, and, where the fallback deletes a record the server wrote, that delete
-		// too.
 		{"direct fenced delete", 1},
 		{"direct server written fallback", 2},
-		// DeleteAt's fenced delete, answered "no response from stream" once and sent again, counts
-		// the send no stream took and the send that lands.
 		{"fenced delete no stream took once", 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -390,8 +334,6 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 			}
 			var noStream *modernOpsNoStream
 			if row.name == "fenced delete no stream took once" {
-				// The fault answers the first fenced delete itself and sends nothing, and hands the
-				// delete DeleteAt sends again to the bucket.
 				deleting, noStream = modernNoStreamHandle(kv, "Delete")
 			}
 			observer := testnats.Connect(t, url)
@@ -427,14 +369,10 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 				t.Fatal(err)
 			}
 			testwait.Receive(t, "the server's delete observations to finish", delivered)
-			// A send the fault answered itself reached no server, and is counted all the same.
 			var unsent int64
 			if noStream != nil {
 				unsent = 1
 			}
-			// The server hands a publish to the stream and to the observer's subscription apart,
-			// so the stream's answer, and the answer to the observer's flush, can come before the
-			// publish reaches the observer. Wait for the deletes the row sent before counting them.
 			testwait.Eventually(t, "the observer to see the deletes that reached the server", func() bool {
 				return received.Load() >= row.want-unsent
 			})
@@ -459,8 +397,6 @@ func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
 	}
 }
 
-// failingLeaderReadKV fails every read from the stream's leader with leaderErr, and counts the
-// deletes it was handed, through this handle or its jetstream twin (watching).
 type failingLeaderReadKV struct {
 	nats.KeyValue
 	leaderErr     error
@@ -482,7 +418,6 @@ func (kv *failingLeaderReadKV) NewestFromLeader(_ context.Context, key string) (
 	return nil, kv.leaderErr
 }
 
-// watching is failingLeaderReadKV's jetstream twin over inner, the bucket's jetstream handle.
 func (kv *failingLeaderReadKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return failingLeaderReadJS{KeyValue: inner, kv: kv}
 }
@@ -497,10 +432,6 @@ func (j failingLeaderReadJS) Delete(ctx context.Context, key string, opts ...jet
 	return j.KeyValue.Delete(ctx, key, opts...)
 }
 
-// A fenced delete that hits a compare-and-swap conflict reads the key from the stream's leader to
-// see whether a server-written record sits there. When that fallback leader read fails, DeleteAt
-// returns the leader read's own error rather than the preceding compare-and-swap refusal, because
-// the caller cannot judge a conflict it could not read, and sends no further delete.
 func TestDeleteAtReturnsItsFailedLeaderReadAndDoesNotDelete(t *testing.T) {
 	t.Parallel()
 	const (

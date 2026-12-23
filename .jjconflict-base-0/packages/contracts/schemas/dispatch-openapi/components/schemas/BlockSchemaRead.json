@@ -1,0 +1,51 @@
+{
+  "properties": {
+    "lens_kinds": {
+      "items": {
+        "$ref": "#/components/schemas/LensKindRead"
+      },
+      "type": "array"
+    },
+    "marks": {
+      "description": "elements of the installed block schema, each as packages/contracts/schemas/block-schema.schema.json declares it: a node or a mark of the Proof schema, or a typed block",
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "nodes": {
+      "description": "elements of the installed block schema, each as packages/contracts/schemas/block-schema.schema.json declares it: a node or a mark of the Proof schema, or a typed block",
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "store_types": {
+      "items": {
+        "$ref": "#/components/schemas/StoreTypeRead"
+      },
+      "type": "array"
+    },
+    "types": {
+      "description": "elements of the installed block schema, each as packages/contracts/schemas/block-schema.schema.json declares it: a node or a mark of the Proof schema, or a typed block",
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "types"
+  ],
+  "type": "object"
+}

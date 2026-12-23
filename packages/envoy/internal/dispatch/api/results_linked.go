@@ -70,7 +70,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
 		return headRepositoryOther(heads[at], *repo), nil
 	}
-	held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, *repo, sha)
+	held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), *repo, sha)
 	if err == nil && held {
 		return nil, nil
 	}
@@ -88,7 +88,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	asked := []string{*repo}
 	for _, other := range otherHeadRepositories(heads, *repo) {
 		asked = append(asked, other)
-		held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, other, sha)
+		held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), other, sha)
 		switch {
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether the repository of a pull request of the issue holds a recorded result's commit",
@@ -172,12 +172,10 @@ func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []strin
 // Dispatch answers a GitHub read that failed with (getAppInstallation), naming the repository,
 // the commit and GitHub's error, and telling the caller to record the result again. Nothing is
 // stored, so the record is made again whole. The refusal uses the same GitHub error wording
-// as getAppInstallation (gitHubReason). Where the read that failed is the installation token
-// mint (delivery.ErrTokenMint), as for a suspended installation's 403, the sentence names the
-// mint, since GitHub was asked nothing about the repository itself. A rate limit names GitHub's
-// wait, in the sentence and in Retry-After, rounded up to whole seconds as every Retry-After
-// Dispatch writes is (ratelimit.RetryAfterSeconds); any other failed read names none, since
-// GitHub gave none.
+// as getAppInstallation (gitHubReason). If obtaining an installation token failed
+// (delivery.ErrTokenMint), the refusal names that failure rather than a failed commit read.
+// When GitHub names a positive wait, the refusal includes it in the sentence and in Retry-After.
+// Dispatch rounds Retry-After up to whole seconds (ratelimit.RetryAfterSeconds).
 func linkedReadRefusal(repo, sha string, err error) error {
 	reason := gitHubReason(err)
 	limited, rateLimited := githubapp.AsRateLimit(err)
@@ -189,7 +187,7 @@ func linkedReadRefusal(repo, sha string, err error) error {
 	}
 	failed := fmt.Sprintf("GitHub could not be read for whether %s, a repository the issue links a pull request in, holds commit %s", repo, sha)
 	if errors.Is(err, delivery.ErrTokenMint) {
-		failed = fmt.Sprintf("Dispatch's GitHub App could not mint an installation token for %s, a repository the issue links a pull request in, so GitHub could not be read for whether it holds commit %s", repo, sha)
+		failed = fmt.Sprintf("Dispatch could not obtain a GitHub installation token for %s, a repository the issue links a pull request in, so GitHub could not be read for whether it holds commit %s", repo, sha)
 	}
 	refusal := errorf(apicode.GitHubUnreadable, "%s: %s. Nothing was recorded: %s", failed, reason, again)
 	refusal.retryAfter = retryAfter
@@ -390,7 +388,7 @@ func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepositor
 			return false, false, err
 		}
 		reads.left--
-		open, readErr := delivery.PullRequestOpenOrMerged(ctx, s.deps.GitHub, link.repo, number)
+		open, readErr := delivery.PullRequestOpenOrMerged(ctx, s.deps.resultsGitHub(), link.repo, number)
 		switch {
 		case errors.Is(readErr, refs.ErrNotGitHubRepo):
 			reads.misnamedRepository(link)
@@ -405,7 +403,7 @@ func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepositor
 				err = readErr
 			}
 		case open:
-			held, err = delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, link.repo, sha)
+			held, err = delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), link.repo, sha)
 			if delivery.RepositoryUnreadable(err) {
 				reads.cannotReadCommit(link, number)
 				return false, false, nil
@@ -481,16 +479,48 @@ func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey st
 }
 
 // rowRepository is the linked repository commitRepo names as the result's row spells it, and ""
-// where it names none or names the repository the check's issue resolves to now.
+// where it names none or names the repository the check's issue resolves to now, or names a fork's
+// parent whose pull request the issue holds read through that repository (parentReadThroughOwn):
+// the name the release before gave the fork's commit at such a pull request's head, during a roll
+// or after a rollback, since it read the row under the parent's key as the head's repository. So
+// such a result is read as every result recorded at the fork's commit is, at the parent's head and
+// elsewhere, and no read of the parent, on which the App is installed nowhere, is made for it.
 func (c *comparisonReader) rowRepository(ctx context.Context, issueKey string, commitRepo *string) string {
 	if commitRepo == nil {
 		return ""
 	}
 	linked := *commitRepo
-	if own, answered := c.repositoryOf(ctx, issueKey); answered && own != nil && strings.EqualFold(linked, *own) {
+	own, answered := c.repositoryOf(ctx, issueKey)
+	if !answered || own == nil {
+		return linked
+	}
+	if strings.EqualFold(linked, *own) {
+		return ""
+	}
+	if heads, err := c.attributedHeads(ctx, issueKey); err == nil && parentReadThroughOwn(heads, *own, linked) {
 		return ""
 	}
 	return linked
+}
+
+// parentReadThroughOwn reports whether repo names, compared without case, the repository of a pull
+// request of a fork's parent that heads, the issue's heads (delivery.HeadsAttributedTo), hold read
+// through own, the repository the issue resolves to (delivery.AttributedHead.PullRepo with Repo
+// own), and no pull request of repo the issue links: a result's commit repository so named is the
+// release before's name for own's commit at that pull request's head (rowRepository, and the check
+// states settler's placement). A repository the issue links a pull request in is that repository's
+// own, as its link names it.
+func parentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) bool {
+	held := false
+	for _, head := range heads {
+		switch {
+		case head.LinkedRepo != "" && strings.EqualFold(head.LinkedRepo, repo):
+			return false
+		case head.PullRepo != "" && strings.EqualFold(head.PullRepo, repo) && strings.EqualFold(head.Repo, own):
+			held = true
+		}
+	}
+	return held
 }
 
 // spelledOnce is repo under the one spelling this read walks a linked repository by

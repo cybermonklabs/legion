@@ -79,8 +79,7 @@ export interface StackPoolOptions {
   /** Whether each stack runs a bus (`e2e/harness-bus.ts`): the run's projects are all bus
    *  projects (`busRunOf`, e2e/configurations.ts), which `e2e/global-setup.ts` reads. */
   readonly bus?: boolean;
-  /** Listener table forwarded to `startHarness`, for harness tests that run stand-in listeners
-   *  (`e2e/__tests__/harness-control.test.ts`). */
+  /** Listener table forwarded to `startHarness`, for a caller that runs stand-in listeners. */
   readonly listeners?: readonly HarnessListener[];
 }
 
@@ -393,7 +392,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
 /** The variable that names the stacks' buckets in the file store the caller started, joined by
  *  commas: entry `index` is stack `index`'s. A caller sets it only for buckets it made before the
  *  run, as the real-stack browser groups do (`.github/scripts/dispatch-browser-shard-suite.sh`). */
-export const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
+const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
 
 /** The stack's bucket in the file store the caller started. A bucket is mutable state every stack
  *  would otherwise share; a run of one stack keeps the caller's own.
@@ -404,7 +403,7 @@ export const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
  *  tag 3.97). Without that variable the stack makes a bucket of its own with one PutBucket, and
  *  every answer but success is a refusal, an existing bucket's among them: a bucket this run did
  *  not make can hold another run's objects. */
-export async function stackBucket(
+async function stackBucket(
   index: number,
   count: number,
   env: NodeJS.ProcessEnv

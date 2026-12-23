@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  `CHILD_UNDER_ACCEPTED_PARENT`, the refusal that `release_children` and `rerun_child` give for a
+  child beneath an ancestor in `retro` or `merging`, now names a remedy that works when that
+  ancestor is the tree's root. Before, it said only to call again once the ancestor had closed,
+  where the ancestor is not the root, so a root had no remedy: a root that closes lingers, and
+  `rerun_child` then refuses the lingering tree. The refusal now names what the ancestor's own
+  record allows. Where the ancestor stands in `retro` or `merging`, ask the implementer or the
+  merger that works it to move it back with `request_backward_move`, unless its pull request has
+  merged: the daemon refuses the architect's own move back outside `accepting`. Where its task was
+  stopped, a later version of its plan starts the task again. Where it is held from `retro` or
+  `merging`, an architect that owns it retries the hold with `retry_or_escalate` and asks in the
+  reason for the move back. The refusal still offers waiting for the ancestor to close where the
+  ancestor is not the tree's root. The code, the status and the response shape do not change.
+time: 2026-12-05T20:55:48Z
+custom:
+  Issue: pr7332

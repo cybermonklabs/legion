@@ -379,9 +379,9 @@ type start struct {
 // the release of the task held before its retro where s is that release (Engine.ReleaseHeldStep),
 // the start its wait for the step's agent kept where s is that start (Engine.StartWaitedStep), else
 // the start of the step where the task stands (Engine.StartStep), each naming the owe effect; then
-// the check that the run it opened holds the entry owed (raised), unless the engine refused the
-// start of a step whose role or model the deployment no longer defines, which opens no run and
-// leaves the obligation open. An owe_task the core made at once of a start the engine handed it
+// the check that the run it opened holds the entry owed (raised), unless the engine refused a
+// start because the step's model is not listed. It opens no run and leaves the obligation open.
+// An owe_task the core made at once of a start the engine handed it
 // (Events.Start) starts that start whole (Engine.StartHandedStep). An await_agent start owes
 // nothing: its carrier keeps the start whole on the task's row for the start after the wait
 // (KeepWaitedStart), opening no run.
@@ -742,7 +742,7 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 
 // Refused says whether the start of task's step at place of issue is one the engine refused and
 // the core still owes (refusedStarts): no release started it, and the boot hands it back
-// (HandBack) where the deployment defines its role or model again.
+// (HandBack) where the deployment lists the model again.
 func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error) {
 	if !claim.IsIssueKey(issue) {
 		return false, nil
@@ -880,11 +880,12 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	return c.flow.Enqueue(ctx, tx, subject, told)
 }
 
-// lateReview sends l's worker the report of the review whose request for changes returned its
-// input before the reviewer completed, as the engine tells a reviewer's row (Engine.AttestationReport):
-// the row of the report l carries (carriedRow) and the review's head and body. It reads no row back:
-// the step that emitted l may have joined the reviewed task again since (the core's rejoinAttester),
-// which leaves the reviewer's row its completion alone (rejoinedRow), and Save wrote that row.
+// lateReview sends l's worker the report l carries, as the engine tells a reviewer's row
+// (Engine.AttestationReport): the row of that report (carriedRow) and the review's head and body;
+// a report for an input under rework (l.ReworkHead) is shared with that rework (queueSharedReturn).
+// It reads no row back: the step that emitted l may have joined the reviewed task again since (the
+// core's rejoinAttester), which leaves the reviewer's row its completion alone (rejoinedRow), and
+// Save wrote that row.
 func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workflow.LateReview) error {
 	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
@@ -892,8 +893,21 @@ func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workf
 	}
 	row := carriedRow(issue.Key, l.Report)
 	row.Decision = &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: l.ReviewHead, Body: l.ReviewBody}
+	report := c.flow.AttestationReport(issue, row)
+	if l.ReworkHead != "" {
+		return c.queueSharedReturn(ctx, tx, issue, l, row, report)
+	}
 	return c.flow.Enqueue(ctx, tx, subject, record.CapPrompt{Role: claim.Role(l.Role), Claim: claim.Token(l.Claim),
-		Body: fmt.Sprintf("Task %s's rejected review now has its handoff report.%s", l.Reviewed, c.flow.AttestationReport(issue, row))})
+		Body: fmt.Sprintf("Task %s's rejected review now has its handoff report.%s", l.Reviewed, report)})
+}
+
+func (c Core) queueSharedReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, target workflow.LateReview, row record.PhaseRow, report string) error {
+	body := fmt.Sprintf("Task %s failed task %s at head %s and shares the return already under way.%s", target.Reviewed, target.Task, target.ReworkHead, report)
+	added, err := c.store.AddSharedReturnReport(ctx, tx, issue.Key, issue.Generation, target.Task, target.ReworkHead, target.ReworkPlace, row.HandoffRecord, row.HandoffVersion, body)
+	if err != nil || !added {
+		return err
+	}
+	return c.flow.Enqueue(ctx, tx, issue.Key, record.CapPrompt{Role: claim.Role(target.Role), Claim: claim.Token(target.Claim), Body: body})
 }
 
 // carriedRow is the phases row of issue that h, a report the core carried, came from, as far as the

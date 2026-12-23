@@ -1,0 +1,56 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "realhub_test",
+    # The timed admission cases need more than the medium timeout's five minutes in a slow run.
+    timeout = "long",  # keep
+    srcs = [
+        "commands_test.go",
+        "fixture_test.go",
+        "intake_test.go",
+    ],
+    args = [
+        "-nats-server=$(rootpath //bazel/tools:nats_server_2_15_4)",
+        "-envoy-infra=$(rootpath //packages/envoy/infra/cmd/envoy-infra)",
+        "-envoy-intake-receiver=$(rootpath //packages/envoy/cmd/intake-receiver)",
+        "-calloutd=$(rootpath //packages/envoy/internal/testnats/cmd/calloutd)",
+        "-test.v",
+    ],  # keep
+    data = [
+        "//bazel/tools:nats_server_2_15_4",
+        "//packages/envoy/cmd/intake-receiver",
+        "//packages/envoy/infra/cmd/envoy-infra",
+        "//packages/envoy/internal/testnats/cmd/calloutd",
+    ],  # keep
+    deadline = 600,  # keep
+    # Three servers and calloutd listen on the sandbox's own loopback (testport.LoopbackPorts).
+    # Admission timing is measured alone (exclusive-if-local), with no other test target running beside it.
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],  # keep
+    # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
+    target_compatible_with = ["@platforms//os:linux"],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)

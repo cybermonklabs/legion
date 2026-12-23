@@ -1,0 +1,61 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "agentloop",
+    srcs = [
+        "agentloop.go",
+        "convert.go",
+        "decide.go",
+        "doc.go",
+        "partial.go",
+        "refusal.go",
+        "run.go",
+        "sdks.go",
+        "strict.go",
+        "tools.go",
+        "transport.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agentloop",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/serverwait",
+        "@com_github_grafana_ai_sdk//:ai-sdk",
+        "@com_github_grafana_ai_sdk//output",
+        "@com_github_grafana_ai_sdk//provider",
+        "@com_github_grafana_ai_sdk//schema",
+        "@com_github_grafana_ai_sdk_providers_openai_compatible//:openai-compatible",
+    ],
+)
+
+go_test(
+    name = "agentloop_test",
+    size = "small",
+    srcs = [
+        "cache_test.go",
+        "convert_test.go",
+        "decide_test.go",
+        "kinds_test.go",
+        "partial_test.go",
+        "run_test.go",
+        "sdks_test.go",
+        "standin_test.go",
+        "strict_test.go",
+        "transport_test.go",
+    ],
+    data = ["testdata/gateway-claude-opus-5-5-messages.sse"],
+    embed = [":agentloop"],
+    deps = [
+        "//packages/envoy/agentloop/anthropicsdk",
+        "//packages/envoy/agentloop/responsessdk",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_grafana_ai_sdk//:ai-sdk",
+    ],
+)

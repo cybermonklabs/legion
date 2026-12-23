@@ -1435,6 +1435,7 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	}
 
 	t.Run("every suspension source", func(t *testing.T) {
+		t.Parallel()
 		wakes := map[supervise.SuspendSource]bool{
 			supervise.SuspendedByExit:           true,
 			supervise.SuspendedByReleased:       true,
@@ -1450,6 +1451,7 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 				t.Fatalf("suspension source %q has no row: say whether a role message wakes a root architect it suspended", source)
 			}
 			t.Run(string(source), func(t *testing.T) {
+				t.Parallel()
 				rig := newWakeRig(t)
 				claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(source))
 				rig.apply("role-message", roleMessage(t))
@@ -1476,6 +1478,7 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 		{"a message on a topic it follows", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-architect", Topic: "notifications.team.review", At: wakeAt, Report: "report-followed"}, pods.WakeFollowedTopic},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newWakeRig(t)
 			claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
 			rig.apply("report", tc.report)
@@ -1492,6 +1495,7 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 		{"its tree lingers", record.Issue{Status: "in_progress", Phase: phase.Done, LingerUntil: &lingerUntil}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newWakeRig(t)
 			issue := tc.issue
 			issue.Key, issue.Tree, issue.Project, issue.Title = "LEGION-208", "LEGION-208", "LEGION", "root"
@@ -1507,6 +1511,7 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	}
 
 	t.Run("a start already queued takes the wake", func(t *testing.T) {
+		t.Parallel()
 		rig := newWakeRig(t)
 		claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
 		queued, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
@@ -1525,6 +1530,7 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	})
 
 	t.Run("a pause holds the project", func(t *testing.T) {
+		t.Parallel()
 		rig := newWakeRig(t)
 		claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
 		pause := seedWakePause(t, rig.pool, wakeAt.Add(-time.Minute))
@@ -1577,6 +1583,7 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	}
 
 	t.Run("a retro after the tree's close, every suspension source", func(t *testing.T) {
+		t.Parallel()
 		wakes := map[supervise.SuspendSource]bool{
 			supervise.SuspendedByExit:           true,
 			supervise.SuspendedByDaemon:         true,

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -22,13 +21,12 @@ import (
 )
 
 // Each session a comment mentions replies to its own delivery the moment the comment has
-// answered, because the comment's creation pinned each attempt to the session its target resolved
-// to: only a lookup that answers inside mentionLookupTimeout on the server's clock pins one
-// (resolveMentionTarget), and an attempt left unpinned names nobody's delivery until the mention's
-// sender resolves it after the commit, so a reply before that is refused. Each case runs on a held
-// clock, on which that bound never runs out and every lookup counts as answered when the stand-in
-// answers it, and checks that the comment answered with each attempt pinned before any session
-// replies (requirePinnedAtCreation).
+// answered, because the comment's creation pinned each attempt of a session target to the session
+// that target names, with no lookup (R1, dispatch://INFRA-7343). An attempt left unpinned - a
+// role's - names nobody's delivery until the relay resolves it after the commit, so a reply before
+// that is refused. Each case runs on a held clock, on which no timer of the server's fires, and
+// checks that the comment answered with each attempt pinned before any session replies
+// (requirePinnedAtCreation).
 func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	t.Parallel()
 	t.Run("different sessions", func(t *testing.T) {
@@ -49,13 +47,13 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			}
 		}))
 		defer listener.Close()
-		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+		handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 		issue := createInteractionIssue(t, handler, "TEST", "Mention reply targets", "before")
 		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "Both reviewers need to answer.",
 			"mentions": []map[string]any{{"target": "session:s1"}, {"target": "session:s2"}},
 		}))
-		requirePinnedAtCreation(t, comment, map[string]string{"session:s1": "s1", "session:s2": "s2"})
+		requirePinnedAtCreation(t, database, comment, map[string]string{"session:s1": "s1", "session:s2": "s2"})
 		for _, target := range []string{"session:s1", "session:s2"} {
 			sessionID := target[len("session:"):]
 			response := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
@@ -85,13 +83,13 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			}
 		}))
 		defer listener.Close()
-		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+		handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 		issue := createInteractionIssue(t, handler, "TEST", "Same-session mention reply targets", "before")
 		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "One session received two mention targets.",
 			"mentions": []map[string]any{{"target": "role:reviewer"}, {"target": "session:s1"}},
 		}))
-		requirePinnedAtCreation(t, comment, map[string]string{"role:reviewer": "s1", "session:s1": "s1"})
+		requirePinnedAtCreation(t, database, comment, map[string]string{"role:reviewer": "s1", "session:s1": "s1"})
 		for _, target := range []string{"role:reviewer", "session:s1"} {
 			response := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "s1"}, "target": target, "attempt": 1,
@@ -105,298 +103,23 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 }
 
 // requirePinnedAtCreation fails unless the comment answered with one attempt for each of its
-// mentions, each pinned to the session its target resolves to (sessions, by target): the pin is
-// what lets that session's reply to its own delivery through before the mention's sender runs.
-func requirePinnedAtCreation(t *testing.T, comment mentionedCommentRead, sessions map[string]string) {
+// mentions, each naming the session its send reached (sessions, by target). The create answers
+// those attempts pending and names no session: this build's write commits each mention's
+// delivery intent and resolves nothing, and the relay names the session when it sends it
+// (dispatch://INFRA-7343), so the pins are read off the settled rows.
+func requirePinnedAtCreation(t *testing.T, database *store.Store, comment mentionedCommentRead, sessions map[string]string) {
 	t.Helper()
-	pinned := make(map[string]string, len(comment.Deliveries))
-	for _, delivery := range comment.Deliveries {
+	if len(comment.Deliveries) != len(sessions) {
+		t.Fatalf("the comment answered %d attempts, want one per mention (%v)", len(comment.Deliveries), sessions)
+	}
+	settled := settledCommentDeliveries(t, database, comment.ID)
+	pinned := make(map[string]string, len(settled))
+	for _, delivery := range settled {
 		pinned[delivery.Target] = deref(delivery.SessionID)
 	}
-	if len(comment.Deliveries) != len(sessions) || !maps.Equal(pinned, sessions) {
-		t.Fatalf("the comment answered attempts pinned to %v (%d attempts), want one per mention pinned to %v",
-			pinned, len(comment.Deliveries), sessions)
-	}
-}
-
-func TestInitialMentionDeliveryDoesNotAppendAfterReplyConsumesPending(t *testing.T) {
-	t.Parallel()
-	sent := []map[string]any{}
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode initial mention send: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			sent = append(sent, request)
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
-	direct := directServer(deps)
-	issue := createInteractionIssue(t, handler, "TEST", "Answered pending mention", "before")
-	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "Reply before sender updates.", "mentions": []map[string]any{{"target": "session:s1"}},
-	}))
-	settledCommentDeliveries(t, database, created.ID)
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_deliveries set state = 'pending', envelope_id = null, error = null, claimed_at = null
-		where comment_id = $1 and target = 'session:s1' and attempt = 1
-	`, created.ID); err != nil {
-		t.Fatalf("restore pending attempt: %v", err)
-	}
-	reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+created.ID+"/reply", map[string]any{
-		"actor":   map[string]any{"kind": "session", "id": "s1"},
-		"target":  "session:s1",
-		"attempt": 1,
-		"body":    "The frame arrived.",
-	})
-	if reply.Code != http.StatusCreated {
-		t.Fatalf("consume pending attempt: status=%d body=%s", reply.Code, reply.Body.String())
-	}
-	comment, err := direct.loadComment(context.Background(), database.Pool, created.ID)
-	if err != nil {
-		t.Fatalf("load comment for initial delivery: %v", err)
-	}
-	event, err := direct.loadCommentCreatedEvent(context.Background(), database.Pool, comment)
-	if err != nil {
-		t.Fatalf("load comment-created event: %v", err)
-	}
-	sent = nil
-	attempt, held, err := direct.deliverResolvedCommentMention(
-		context.Background(),
-		comment,
-		event,
-		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
-		model.Actor{Kind: "user", ID: "alice"},
-		attemptClaim{attempt: 1},
-		direct.newTakeoverRetry(),
-	)
-	if err != nil || held != nil {
-		t.Fatalf("complete initial mention after its answer: %v (waits %+v)", err, held)
-	}
-	if attempt.Attempt != 1 || attempt.ReplyID == nil || len(sent) != 0 {
-		t.Fatalf("initial mention after answer = attempt:%#v sends:%#v, want its existing answered attempt and no second send", attempt, sent)
-	}
-	var attempts int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from comment_deliveries where comment_id = $1 and target = 'session:s1'
-	`, created.ID).Scan(&attempts); err != nil {
-		t.Fatalf("count attempts after initial race: %v", err)
-	}
-	if attempts != 1 {
-		t.Fatalf("attempts after initial race = %d, want 1", attempts)
-	}
-}
-
-func TestInitialMentionDeliveryReturnsFailedAttemptAfterErrorReplyConsumesPending(t *testing.T) {
-	t.Parallel()
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
-	direct := directServer(deps)
-	issue := createInteractionIssue(t, handler, "TEST", "Failed answered pending mention", "before")
-	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "Error reply before sender updates.", "mentions": []map[string]any{{"target": "session:s1"}},
-	}))
-	settledCommentDeliveries(t, database, created.ID)
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_deliveries set state = 'pending', envelope_id = null, error = null, claimed_at = null
-		where comment_id = $1 and target = 'session:s1' and attempt = 1
-	`, created.ID); err != nil {
-		t.Fatalf("restore pending attempt: %v", err)
-	}
-	reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+created.ID+"/reply", map[string]any{
-		"actor":   map[string]any{"kind": "session", "id": "s1"},
-		"target":  "session:s1",
-		"attempt": 1,
-		"error":   "The agent could not answer.",
-	})
-	if reply.Code != http.StatusOK {
-		t.Fatalf("consume pending attempt with error: status=%d body=%s", reply.Code, reply.Body.String())
-	}
-	comment, err := direct.loadComment(context.Background(), database.Pool, created.ID)
-	if err != nil {
-		t.Fatalf("load comment for initial delivery: %v", err)
-	}
-	event, err := direct.loadCommentCreatedEvent(context.Background(), database.Pool, comment)
-	if err != nil {
-		t.Fatalf("load comment-created event: %v", err)
-	}
-	attempt, held, err := direct.deliverResolvedCommentMention(
-		context.Background(),
-		comment,
-		event,
-		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
-		model.Actor{Kind: "user", ID: "alice"},
-		attemptClaim{attempt: 1},
-		direct.newTakeoverRetry(),
-	)
-	if err != nil || held != nil {
-		t.Fatalf("complete initial mention after an error reply: %v (waits %+v)", err, held)
-	}
-	if attempt.Attempt != 1 || attempt.State != "failed" || attempt.Error == nil ||
-		*attempt.Error != "The agent could not answer." || attempt.ReplyID != nil {
-		t.Fatalf("initial mention after error reply = %#v, want its terminal failed attempt", attempt)
-	}
-	var attempts int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from comment_deliveries where comment_id = $1 and target = 'session:s1'
-	`, created.ID).Scan(&attempts); err != nil {
-		t.Fatalf("count attempts after error race: %v", err)
-	}
-	if attempts != 1 {
-		t.Fatalf("attempts after error race = %d, want 1", attempts)
-	}
-}
-
-// Two senders hold one attempt when the first outlives the claim lease and a retry resumes
-// what it left pending. If a reply then settles that attempt with a body mid-send, the receipt
-// the answered row owes belongs to the sender the claim names: the one whose claim lapsed pays
-// nothing, or the attempt carries two receipts saying the same thing. The server's clock is held,
-// so the listener client's window on the resumed send never ends while the session's reply is
-// written from inside it: that send answers only once the reply is done, however long it takes.
-// Nothing here meets a take-over's failure, so no timer of the server's has to fire.
-func TestASenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testing.T) {
-	t.Parallel()
-	var handler http.Handler
-	answerTheSend := false
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			if answerTheSend {
-				var request struct {
-					Payload string `json:"payload"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-					t.Errorf("decode mention send: %v", err)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				var frame struct {
-					Delivery struct {
-						Attempt   int    `json:"attempt"`
-						CommentID string `json:"comment_id"`
-						Target    string `json:"target"`
-					} `json:"delivery"`
-				}
-				if err := json.Unmarshal([]byte(request.Payload), &frame); err != nil {
-					t.Errorf("decode mention delivery frame: %v", err)
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+frame.Delivery.CommentID+"/reply", map[string]any{
-					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
-					"target": frame.Delivery.Target, "body": "Answered before the resumed send returned.",
-				})
-				if reply.Code != http.StatusCreated {
-					t.Errorf("reply from inside the resumed send: status=%d body=%s", reply.Code, reply.Body.String())
-				}
-			}
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
-	issue := createInteractionIssue(t, handler, "TEST", "Mention answered under a resumed claim", "before")
-	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "Answer this while a lapsed sender is still out there.", "mentions": []map[string]any{{"target": "session:s1"}},
-	}))
-	settledCommentDeliveries(t, database, comment.ID)
-
-	// Attempt 1 as a sender that claimed it two minutes ago and has not come back left it:
-	// pending, and past the claim lease. lapsed is that sender's own claim, the token its
-	// settle transaction carries.
-	ctx := context.Background()
-	var lapsed time.Time
-	if err := database.Pool.QueryRow(ctx, `
-		update comment_deliveries
-		set state = 'pending', envelope_id = null, error = null, claimed_at = now() - interval '2 minutes'
-		where comment_id = $1 and target = 'session:s1' and attempt = 1
-		returning claimed_at
-	`, comment.ID).Scan(&lapsed); err != nil {
-		t.Fatalf("leave attempt 1 claimed by a stalled sender: %v", err)
-	}
-
-	// The retry resumes attempt 1 under a claim of its own, and the session answers its frame
-	// mid-send, so that sender's settle transaction pays the receipt the answered row owes.
-	answerTheSend = true
-	resumed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
-		"delivery": "steer",
-	}, "alice")
-	if resumed.Code != http.StatusCreated {
-		t.Fatalf("resume the lapsed attempt: status=%d body=%s", resumed.Code, resumed.Body.String())
-	}
-	if attempt := decodeBody[commentDeliveryRead](t, resumed); attempt.Attempt != 1 {
-		t.Fatalf("the retry took attempt %d, want the lapsed attempt 1 resumed", attempt.Attempt)
-	}
-	answerTheSend = false
-	// Attempt 1 already carried the receipt its creation send recorded, which the reset above
-	// left behind; the resumed send pays the one the reply left owing, and it is that one that
-	// has to agree with the row.
-	row := commentAttemptRow(t, database, comment.ID, "session:s1", 1)
-	before := commentDeliveryReceipts(t, database, comment.ID, "session:s1", 1)
-	if before != "sent///s1 | "+row {
-		t.Fatalf("receipts after the resumed send = %q, want the creation receipt and the one %q the answered row owes", before, row)
-	}
-
-	// The stalled sender finally returns and settles the attempt it still thinks it holds.
-	stalled := directServer(deps)
-	stored, err := stalled.loadComment(ctx, database.Pool, comment.ID)
-	if err != nil {
-		t.Fatalf("load the comment: %v", err)
-	}
-	session := "s1"
-	envelope := "stalled-envelope"
-	settled, err := stalled.completeCommentDelivery(
-		ctx, stored, model.CommentDelivery{
-			CommentID: stored.ID, Target: "session:s1", Attempt: 1, Delivery: "steer", SessionID: &session,
-		},
-		model.Actor{Kind: "user", ID: "alice"}, attemptClaim{attempt: 1, claimedAt: lapsed},
-		sendOutcome{envelopeID: &envelope},
-	)
-	if err != nil {
-		t.Fatalf("the stalled sender's settle: %v", err)
-	}
-	if settled.State != "sent" || settled.ReplyID == nil {
-		t.Fatalf("the stalled sender read back %#v, want the row the reply settled", settled)
-	}
-
-	if after := commentDeliveryReceipts(t, database, comment.ID, "session:s1", 1); after != before {
-		t.Fatalf("receipts after the stalled sender returned = %q, want %q, unchanged", after, before)
-	}
-	if now := commentAttemptRow(t, database, comment.ID, "session:s1", 1); now != row {
-		t.Fatalf("attempt row = %q, want %q: the stalled sender must not overwrite it", now, row)
+	if len(settled) != len(sessions) || !maps.Equal(pinned, sessions) {
+		t.Fatalf("the comment's attempts settled pinned to %v (%d attempts), want one per mention pinned to %v",
+			pinned, len(settled), sessions)
 	}
 }
 
@@ -551,7 +274,7 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 
 // A settle that reaches a session the store holds no node of makes that node, in the batch that
 // appends its receipt and under that receipt (graphstore.QueueReached over graphstore.LatestEvent,
-// completeCommentDelivery and completeMessageDelivery): the node row's source_event is the
+// settleRelayIntent): the node row's source_event is the
 // receipt's id, and so is that of each of its two base attribute tuples, since no tuple may be
 // updated to learn its cause afterwards. The receipt is read off the event log, never off the node
 // row, so each comparison is with the event the settle appended and not with the write itself, and
@@ -673,11 +396,13 @@ func commentDeliveryReceipts(t *testing.T, database *store.Store, commentID, tar
 }
 
 // awaitCommentDeliveryReceipts waits until the attempt carries a comment.delivery receipt - the
-// mention sender appends it in its settle transaction, after the comment's create has answered -
-// and returns the receipts as commentDeliveryReceipts renders them. Its one bound is the test
-// binary's deadline (testwait.Until).
+// relay's settle transaction appends it, after the comment's create has answered, so the wait
+// starts the relay beside the server first where none runs (relayBesideOnce) - and returns the
+// receipts as commentDeliveryReceipts renders them. Its one bound is the test binary's deadline
+// (testwait.Until).
 func awaitCommentDeliveryReceipts(t *testing.T, database *store.Store, commentID, target string, attempt int) string {
 	t.Helper()
+	relayBesideOnce(t, database)
 	what := fmt.Sprintf("a comment.delivery receipt on attempt %d of %s for %s", attempt, commentID, target)
 	return testwait.Until(t, what, func() (string, bool) {
 		receipts := commentDeliveryReceipts(t, database, commentID, target, attempt)

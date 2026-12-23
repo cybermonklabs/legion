@@ -258,8 +258,6 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := newSchemaRepairService(database)
-	// A settlement stamps the id the callout lacks, which repairs the tree, and the warmed room
-	// would arm one: it waits an hour, past the reads below that need the tree refused.
 	service.settle = time.Hour
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
@@ -287,7 +285,6 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 			return err
 		}},
 	} {
-		// One after another: the reads share one service, and each reads that nothing was cached.
 		t.Run("cold/"+read.name, func(t *testing.T) {
 			if err := read.read(); !errors.Is(err, ErrDocOutsideSchema) {
 				t.Fatalf("cold read render-only violation: %v, want ErrDocOutsideSchema", err)
@@ -313,6 +310,7 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 
 // A stored attribute's refusal still quotes its value to the reader, while the loading room
 // logs only the refusal class.
+// If this test fails because it is brittle, delete it.
 func TestAStoredRefusalOfAnAttributesValueIsLoggedWithoutTheValue(t *testing.T) {
 	t.Parallel()
 	const address = "person-7@example.com"

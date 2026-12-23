@@ -701,15 +701,17 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 // A record's caller is the person its credential acts for, whatever the credential: a search made
 // through a person's own agent token names that person as its caller id, as the request's line
 // does (caller kind token), just as the person's search at a browser does (caller kind user). Dave,
-// a restricted member on no project, searches ROSTER both ways. Carol, a restricted member whom
-// ROSTER's access list names, may not see dave, so she reads neither record and a total of 0;
-// alice, an open member, reads both.
+// a restricted member whom only DAVE's access list names, searches ROSTER both ways; his token lists
+// DAVE, as a restricted member's token lists the projects it works in. Carol, a restricted member
+// whom ROSTER's access list names, shares no project with dave and may not see him, so she reads
+// neither record and a total of 0; alice, an open member, reads both.
 func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	const carol, dave = "carol@example.com", "dave@example.com"
 	createInteractionIssue(t, handler, "ROSTER", "Fennelgate roster", "Notes on the roster.")
+	createTestProject(t, handler, "DAVE")
 	seedExec(t, database, "carol and dave, restricted members",
 		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
 	tx, err := database.Pool.Begin(ctx)
@@ -717,13 +719,20 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 		t.Fatalf("begin the access writes: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "ROSTER", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("name carol on ROSTER's access list: %v", err)
+	for _, listed := range []struct{ project, person string }{{"ROSTER", carol}, {"DAVE", dave}} {
+		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, listed.project, access.PrincipalPerson, listed.person, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+			t.Fatalf("name %s on %s's access list: %v", listed.person, listed.project, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the access writes: %v", err)
 	}
-	token := mintPersonalToken(t, handler, dave, "dave's agent", nil)
+	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "dave's agent", "projects": []string{"DAVE"}}, dave)
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint dave's token listing DAVE: status=%d body=%s", minted.Code, minted.Body.String())
+	}
+	token := decodeBody[agentTokenResponse](t, minted)
 
 	const target = "/api/v1/search?q=fennelgate&project=ROSTER"
 	atBrowser := searchIDOf(t, "dave's search at his browser", serveSearch(handler, searchAs(target, dave, "")))

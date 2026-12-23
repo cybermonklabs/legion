@@ -1,0 +1,289 @@
+package bus
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js := client.JS()
+	publish := func(subject, body string) uint64 {
+		t.Helper()
+		ack, err := js.Publish(subject, []byte(body))
+		if err != nil {
+			t.Fatalf("publish on %s: %v", subject, err)
+		}
+		return ack.Sequence
+	}
+	publish("notifications.dispatch.issue.KEY-1.ask.opened", `{"n":1}`)
+	publish("notifications.agent.ses_a", `{"n":2}`)
+	third := publish("notifications.dispatch.issue.KEY-1.ask.answered", `{"n":3}`)
+	ctx := testwait.Context(t)
+
+	stored, err := client.NextStoredMessage(ctx, "notifications.dispatch.issue.KEY-1.>", 2)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if stored.Sequence != third || stored.Subject != "notifications.dispatch.issue.KEY-1.ask.answered" || string(stored.Data) != `{"n":3}` {
+		t.Fatalf("stored = %+v, want seq %d on the answered subject with its body", stored, third)
+	}
+	if time.Since(stored.Time) > time.Minute || stored.Time.After(time.Now()) {
+		t.Fatalf("stored time %s is not when it was stored", stored.Time)
+	}
+
+	if _, err := client.NextStoredMessage(ctx, "notifications.dispatch.issue.KEY-1.>", third+1); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("read past the last message = %v, want nats.ErrMsgNotFound", err)
+	}
+
+	if err := js.DeleteStream(Stream); err != nil {
+		t.Fatalf("delete the stream: %v", err)
+	}
+	if _, err := client.NextStoredMessage(ctx, "notifications.agent.ses_a", 1); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("read without the stream = %v, want nats.ErrStreamNotFound", err)
+	}
+}
+
+var probeHeader = nats.Header{"Envoy-Probe": []string{"1"}}
+
+func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
+	t.Helper()
+	uri := testnats.URL(t)
+	client, err := Connect([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	responder, err := Dial("request-core-responder", []string{uri}, os.LookupEnv)
+	if err != nil {
+		t.Fatalf("connect the responder: %v", err)
+	}
+	t.Cleanup(responder.Close)
+	return client, responder
+}
+
+func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
+	t.Parallel()
+	client, responder := requestCoreClient(t)
+	heard := make(chan *nats.Msg, 1)
+	if _, err := responder.Subscribe(DeliverSubject("ses_answers"), func(msg *nats.Msg) {
+		heard <- msg
+		_ = msg.Respond(nil)
+	}); err != nil {
+		t.Fatalf("subscribe the answering subject: %v", err)
+	}
+	if _, err := responder.SubscribeSync(DeliverSubject("ses_silent")); err != nil {
+		t.Fatalf("subscribe the silent subject: %v", err)
+	}
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscriptions: %v", err)
+	}
+
+	ctx := testwait.Context(t)
+	reply := SessionReplySubject(nats.NewInbox(), "ses_answers")
+	if _, err := client.RequestCore(ctx, DeliverSubject("ses_answers"), reply, probeHeader); err != nil {
+		t.Fatalf("request to a subscriber that answers = %v, want its reply", err)
+	}
+	select {
+	case msg := <-heard:
+		if msg.Header.Get("Envoy-Probe") != "1" || len(msg.Data) != 0 || msg.Reply != reply {
+			t.Fatalf("the subscriber heard header %v, %d body bytes and reply %q, want Envoy-Probe: 1, no body and reply %q", msg.Header, len(msg.Data), msg.Reply, reply)
+		}
+	default:
+		t.Fatal("the request was answered without reaching the subscriber")
+	}
+
+	if _, err := client.RequestCore(ctx, DeliverSubject("ses_nobody"), SessionReplySubject(nats.NewInbox(), "ses_nobody"), probeHeader); !errors.Is(err, nats.ErrNoResponders) {
+		t.Fatalf("request to a subject nobody subscribes = %v, want nats.ErrNoResponders", err)
+	}
+
+	silentCtx, silentCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer silentCancel()
+	if _, err := client.RequestCore(silentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("request to a subscriber that keeps silent = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+//nolint:paralleltest // it counts the bytes the process allocated per request (runtime.ReadMemStats around them), which a test beside it would be counted into.
+func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T) {
+	client, responder := requestCoreClient(t)
+	subject := DeliverSubject("ses_allocation")
+	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond(nil) }); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	const requests = 64
+	perRequest := func(request func(ctx context.Context) error) uint64 {
+		t.Helper()
+		ctx := testwait.Context(t)
+		if err := request(ctx); err != nil {
+			t.Fatalf("warm-up request: %v", err)
+		}
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		for range requests {
+			if err := request(ctx); err != nil {
+				t.Fatalf("request: %v", err)
+			}
+		}
+		runtime.ReadMemStats(&after)
+		return (after.TotalAlloc - before.TotalAlloc) / requests
+	}
+	probe := perRequest(func(ctx context.Context) error {
+		_, err := client.RequestCore(ctx, subject, SessionReplySubject(nats.NewInbox(), "ses_allocation"), probeHeader)
+		return err
+	})
+	confirmed := perRequest(func(ctx context.Context) error {
+		_, err := client.requestConfirmed(ctx, subject, nil)
+		return err
+	})
+	t.Logf("bytes allocated per request: RequestCore %d, requestConfirmed %d", probe, confirmed)
+	if confirmed < 512<<10 {
+		t.Fatalf("requestConfirmed allocated %d bytes per request, under its 512 KiB channel, so this measurement cannot see the channel", confirmed)
+	}
+	if probe > 64<<10 {
+		t.Fatalf("RequestCore allocated %d bytes per request, want at most 64 KiB", probe)
+	}
+}
+
+func TestSubjectContainsFollowsNATSWildcards(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		pattern, subject string
+		want             bool
+	}{
+		{"notifications.agent.>", "notifications.agent.ses_a", true},
+		{"notifications.agent.>", "notifications.agent.ses_a.more", true},
+		{"notifications.agent.>", "notifications.agent.*", true},
+		{"notifications.agent.>", "notifications.agent.>", true},
+		{"notifications.agent.>", "notifications.agent", false},
+		{"notifications.agent.>", "notifications.>", false},
+		{"notifications.dispatch.>", "notifications.dispatch.issue.KEY-1.>", true},
+		{"notifications.dispatch.>", "notifications.team.x.y", false},
+		{"notifications.*.x", "notifications.team.x", true},
+		{"notifications.*.x", "notifications.*.x", true},
+		{"notifications.*.x", "notifications.>", false},
+		{"notifications.*.x", "notifications.team.x.y", false},
+		{"notifications.team", "notifications.*", false},
+		{"notifications.team", "notifications.team", true},
+		{"notifications.team.x", "notifications.team", false},
+		{">", "anything.at.all", true},
+	} {
+		if got := SubjectContains(tc.pattern, tc.subject); got != tc.want {
+			t.Errorf("SubjectContains(%q, %q) = %v, want %v", tc.pattern, tc.subject, got, tc.want)
+		}
+	}
+}
+
+func TestCheckFilterSubjectRefusesWhatNATSCannotFilterOn(t *testing.T) {
+	t.Parallel()
+	for subject, refused := range map[string]bool{
+		"notifications.dispatch.issue.KEY-1.>": false,
+		"notifications.*.ses_a":                false,
+		"":                                     true,
+		"notifications..agent":                 true,
+		"notifications.agent.":                 true,
+		"notifications.>.agent":                true,
+		"notifications.agent.a b":              true,
+	} {
+		err := CheckFilterSubject(subject)
+		if refused != (err != nil) {
+			t.Errorf("CheckFilterSubject(%q) = %v, want refused %v", subject, err, refused)
+		}
+		if err != nil && !errors.Is(err, ErrInvalidSubject) {
+			t.Errorf("CheckFilterSubject(%q) = %v, want ErrInvalidSubject", subject, err)
+		}
+	}
+}
+
+func TestControllerNoticeRolePairsALaneWithItsRoleToken(t *testing.T) {
+	t.Parallel()
+	for topic, want := range map[string]string{
+		"notifications.legion.ACME.controller":      "legion-ACME-controller",
+		"notifications.legion.omp.controller":       "legion-omp-controller",
+		"notifications.legion.ACME.LEGION-208":      "",
+		"notifications.legion.*.controller":         "",
+		"notifications.legion.>":                    "",
+		"notifications.legion..controller":          "",
+		"notifications.legion.controller":           "",
+		"notifications.legion.ACME.x.controller":    "",
+		"notifications.agent.ses_a":                 "",
+		"notifications.role.legion-ACME-controller": "",
+	} {
+		role, lane := ControllerNoticeRole(topic)
+		if role != want || lane != (want != "") {
+			t.Errorf("ControllerNoticeRole(%q) = %q, %v; want %q, %v", topic, role, lane, want, want != "")
+		}
+	}
+}
+
+func TestReachesPrivateStreamSubjectBoundsInterests(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "private-stream-subjects.json"))
+	if err != nil {
+		t.Fatalf("read the shared cases: %v", err)
+	}
+	var cases []struct {
+		SessionID string   `json:"sessionID"`
+		Topic     string   `json:"topic"`
+		Roles     []string `json:"roles"`
+		Want      bool     `json:"want"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatalf("read the shared cases: %v", err)
+	}
+	if len(cases) < 37 {
+		t.Fatalf("the shared cases hold %d rows, want at least 37", len(cases))
+	}
+	for _, tc := range cases {
+		if got := ReachesPrivateStreamSubject(tc.SessionID, tc.Topic, tc.Roles); got != tc.Want {
+			t.Errorf("ReachesPrivateStreamSubject(%q, %q, %v) = %v, want %v", tc.SessionID, tc.Topic, tc.Roles, got, tc.Want)
+		}
+	}
+	t.Run("task subagent topics stay private to the parent", func(t *testing.T) {
+		const parent = "ses_v"
+		const agent = "notifications.agent."
+		const alias = "subagent~c2VzX3Y~child"
+		for _, tc := range []struct {
+			session string
+			topic   string
+			private bool
+		}{
+			{parent, agent + alias, false},
+			{parent, agent + "PRIV." + alias, false},
+			{"ses_w", agent + alias, true},
+			{"ses_w", agent + "PRIV." + alias, true},
+			{alias, agent + alias, true},
+			{parent, agent + "*." + alias, true},
+			{parent, agent + "PRIV.subagent~c2VzX3Y~*", true},
+			{parent, agent + "subagent~c2VzX3Y=~child", true},
+			{parent, agent + alias + ".lookalike", true},
+			{parent, agent + "ses_w", true},
+			{parent, "notifications.envoy.exceptions." + agent + alias, true},
+			{parent, "notifications.legion.priv.controller", true},
+		} {
+			if got := ReachesPrivateStreamSubject(tc.session, tc.topic, nil); got != tc.private {
+				t.Errorf("ReachesPrivateStreamSubject(%q, %q, nil) = %v, want %v", tc.session, tc.topic, got, tc.private)
+			}
+		}
+	})
+}

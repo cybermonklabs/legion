@@ -35,16 +35,11 @@ import (
 	"time"
 )
 
-// frontReport is the JSON one front writes to standard output once it is bound.
 type frontReport struct {
-	// Address is the host:port it listens on, with the port the system picked resolved.
 	Address string `json:"address"`
-	// URL is that address as a caller names it: the value BROKER_PUBLIC_URL or
-	// BROKER_AIRLOCK_PROXY_URL takes.
-	URL string `json:"url"`
+	URL     string `json:"url"`
 }
 
-// runFront is `dev-airlock-stands front`.
 func runFront(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dev-airlock-stands front", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -107,7 +102,6 @@ func runFront(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	}
 }
 
-// addressFlags is a repeated address flag: --backend.
 type addressFlags struct {
 	values []string
 }
@@ -122,22 +116,15 @@ func (f *addressFlags) Set(value string) error {
 	return nil
 }
 
-// backendList is the addresses one front sends connections to and whose turn it is. The file's
-// addresses are read again whenever its size or modification time has changed, so a stack that
-// binds its backends after the front may write them in.
 type backendList struct {
 	mu       sync.Mutex
 	static   []string
 	file     string
 	fromFile []string
-	// stamp is the file as it was when fromFile was read: its size and modification time, which
-	// is enough to find a rewrite of a file this one process is the only reader of.
-	stamp string
-	turn  int
+	stamp    string
+	turn     int
 }
 
-// next is the backend this connection goes to: the one after the last, over the static
-// addresses and the file's, in that order.
 func (b *backendList) next() (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -153,8 +140,6 @@ func (b *backendList) next() (string, error) {
 	return backend, nil
 }
 
-// reread reads the backends file again when it has changed. A file that is not there yet is no
-// error: the stack writes it once its brokers have bound.
 func (b *backendList) reread() error {
 	if b.file == "" {
 		return nil
@@ -190,9 +175,6 @@ func (b *backendList) reread() error {
 	return nil
 }
 
-// relay joins client to one backend and copies bytes until either side is done. Each direction
-// is closed for writing as its source ends, so a backend reading to end of file - a CONNECT
-// tunnel's far side, an HTTP body - sees that end.
 func relay(client net.Conn, backend string, stderr io.Writer) {
 	defer func() { _ = client.Close() }()
 	server, err := net.DialTimeout("tcp", backend, 10*time.Second)
@@ -208,7 +190,6 @@ func relay(client net.Conn, backend string, stderr io.Writer) {
 	wg.Wait()
 }
 
-// copyHalf copies one direction and half-closes the far side's write half when it ends.
 func copyHalf(wg *sync.WaitGroup, dst, src net.Conn) {
 	defer wg.Done()
 	_, _ = io.Copy(dst, src)

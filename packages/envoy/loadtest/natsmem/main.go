@@ -45,9 +45,6 @@ func main() {
 	os.Exit(code)
 }
 
-// run parses args, runs the rig and writes its result, and returns the process's exit status: 2
-// for flags it cannot run with, 1 for a run that failed, 0 otherwise. A run whose measurement
-// finished but whose deletes failed still writes its result, and exits 1.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	cfg, out, err := parseFlags(args, stderr)
 	if errors.Is(err, flag.ErrHelp) {
@@ -71,7 +68,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// parseFlags reads the run's Config and the result's file ("" for stdout) from args.
 func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 	flags := flag.NewFlagSet("natsmem", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -163,7 +159,6 @@ func parseFlags(args []string, stderr io.Writer) (Config, string, error) {
 	}, *out, nil
 }
 
-// list is the comma-separated items of s, each trimmed, the empty ones left out.
 func list(s string) []string {
 	var items []string
 	for item := range strings.SplitSeq(s, ",") {
@@ -174,7 +169,6 @@ func list(s string) []string {
 	return items
 }
 
-// counts is the comma-separated counts of the flag name's value s.
 func counts(name, s string) ([]int, error) {
 	var values []int
 	for _, item := range list(s) {
@@ -187,7 +181,6 @@ func counts(name, s string) ([]int, error) {
 	return values, nil
 }
 
-// writeResult writes result as indented JSON to the file out, or to stdout where out is "".
 func writeResult(result Result, out string, stdout io.Writer) error {
 	data, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {

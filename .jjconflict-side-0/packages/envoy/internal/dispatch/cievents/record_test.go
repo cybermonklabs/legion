@@ -1,0 +1,99 @@
+package cievents
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// insertRun stores run as a completed run first delivered at(seq), straight into the table, so a
+// test of what reads or marks a row needs no handler.
+func insertRun(t *testing.T, pool *store.Pool, run testRun, seq uint64) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name,
+		app_id, app_slug, check_suite_id, status, conclusion, html_url, first_stored_at, first_delivery_at,
+		last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values ($1, $2, $3, $4, 'build', $5, $6, $7, 'completed', 'success', 'https://github.com/octo-org/octo-repo/runs/1',
+		$8, $8, $8, $8, $9, $10, 'delivery')`,
+		run.id, testRepoID, run.repo, run.sha, testApp, testAppSlug, run.suite, at(seq), int64(seq), testEpoch); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// recordParked runs RecordParkedRead for answer, published at publishedAt, in a transaction of its
+// own.
+func recordParked(t *testing.T, pool *store.Pool, answer contracts.CIRepair, publishedAt time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := RecordParkedRead(ctx, tx, &answer, publishedAt); err != nil {
+		t.Fatalf("RecordParkedRead: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A repair answer the intake parked still counts as a read of the run it names, so the repair waits
+// as it does after any read (plan D6, D7): RecordParkedRead writes the run's read_at with the
+// answer's read time, read_status 0 and the answer's phase, and changes nothing else of the run. A
+// newer read already recorded stays; a replay reads nothing; a kind whose table this build lacks, and
+// a run the record does not hold, write nothing.
+func TestAParkedRepairAnswerIsRecordedAsAReadOfItsRun(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	run := newTestRun(7101)
+	insertRun(t, pool, run, 10)
+	before := mustStored(t, pool, run.id)
+	readTime := at(30)
+	answer := contracts.CIRepair{
+		Repair: true, Kind: contracts.GithubCheckRun, Repo: run.repo, ObjectID: run.id, Need: "4", HeadSHA: run.sha,
+		Reason: contracts.RepairUnresolved, Boundary: 25, BoundaryEpoch: testEpoch, ReadAt: readTime, Status: 200,
+		Phase: contracts.RepairPhaseObject,
+	}
+	recordParked(t, pool, answer, at(31))
+
+	after := mustStored(t, pool, run.id)
+	if !sameTime(after.ReadAt, readTime) || after.ReadStatus == nil || *after.ReadStatus != 0 ||
+		after.ReadPhase == nil || *after.ReadPhase != contracts.RepairPhaseObject {
+		t.Fatalf("after the parked answer the run's read is at %s, status %v, phase %v: want %s, 0, object",
+			timeText(after.ReadAt), deref(after.ReadStatus), deref(after.ReadPhase), readTime.Format(time.RFC3339))
+	}
+	if after.state() != before.state() || after.StreamSeq != before.StreamSeq || after.ReadBoundary != nil ||
+		!after.LastMessageAt.Equal(before.LastMessageAt) || !sameTime(after.LastDeliveryAt, *before.LastDeliveryAt) {
+		t.Errorf("the parked answer changed the run beyond its read:\nbefore %s seq %d\nafter  %s seq %d boundary %v",
+			before.state(), before.StreamSeq, after.state(), after.StreamSeq, deref(after.ReadBoundary))
+	}
+
+	older := answer
+	older.ReadAt = at(20)
+	recordParked(t, pool, older, at(32))
+	if got := mustStored(t, pool, run.id); !sameTime(got.ReadAt, readTime) {
+		t.Errorf("an older parked read moved the run's read to %s, want %s kept", timeText(got.ReadAt), readTime.Format(time.RFC3339))
+	}
+
+	replay := contracts.CIRepair{
+		Repair: true, Kind: contracts.GithubCheckRun, Repo: run.repo, Reason: contracts.RepairReplay, Delivery: "delivery-9",
+		ReplayOf: &contracts.ReplayOf{PublishedAt: at(9), StreamEpoch: testEpoch, StreamSeq: 9},
+	}
+	recordParked(t, pool, replay, at(40))
+	suite := answer
+	suite.Kind, suite.ReadAt = "check_suite", at(41)
+	recordParked(t, pool, suite, at(42))
+	if got := mustStored(t, pool, run.id); !sameTime(got.ReadAt, readTime) {
+		t.Errorf("a replay or another kind's answer moved the run's read to %s", timeText(got.ReadAt))
+	}
+
+	lacking := answer
+	lacking.ObjectID, lacking.ReadAt = 7199, at(50)
+	recordParked(t, pool, lacking, at(51))
+	if _, ok := stored(t, pool, 7199); ok {
+		t.Error("a parked answer of a run the record lacks stored a row of it")
+	}
+}

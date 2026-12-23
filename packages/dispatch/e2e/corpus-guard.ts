@@ -70,7 +70,7 @@ export function stringList(value: unknown): readonly string[] | undefined {
  *  `version` alone, the version the seed wrote. Any other field, reply or version is a write the
  *  seed never made: a lower version moves the read back (`putDocumentRead`), and an id the seed
  *  did not mark marks one more reply read. */
-export function isSeededReadMark(
+function isSeededReadMark(
   method: string,
   path: string,
   body: unknown,
@@ -186,7 +186,7 @@ export function documentWrite(
  *  refuses is `unlisted`, and anything else - another type, a frame that is no JSON object, a
  *  binary one - is a `write` the guard cannot place. The socket takes nothing but subscribe and
  *  unsubscribe (`liveSocketFrame`, packages/envoy/internal/dispatch/api/live_socket.go). */
-export function liveFrame(
+function liveFrame(
   frame: string | Buffer,
   listed: (kind: string) => boolean
 ):

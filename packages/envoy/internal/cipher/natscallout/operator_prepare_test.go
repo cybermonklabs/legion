@@ -40,7 +40,6 @@ func TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort(t *testing.T) {
 	info.Config["inactive_threshold"] = (2 * time.Hour).Nanoseconds()
 	raise := map[string]any{"stream_name": bus.Stream, "config": info.Config, "action": "update"}
 	subject := "$JS.API.CONSUMER.CREATE." + bus.Stream + ".session-a"
-	// The control: the same update under released is refused.
 	operator.refused(t, subject, raise)
 
 	r.setPhase(t, natsgrant.OperatorPhasePrepare)

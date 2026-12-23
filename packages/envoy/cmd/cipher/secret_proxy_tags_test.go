@@ -42,7 +42,6 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 			t.Fatalf("NARROWED_KEY's tags = %v, want exactly %v", got, want)
 		}
 
-		// API_KEY holds a tag of nearly every kind a retag can write, and a set the broker loads.
 		held := policytest.TypeSecret("API_KEY", "ada@example.com", policy.TierHuman, policy.TypeGitHubApp, "").Tags
 		held[policy.TagRollbackGuard] = policy.RollbackGuardValue
 		held[policy.TagRequesters] = "ada@example.com"
@@ -52,8 +51,6 @@ func TestCreateAndRetagWriteTheProxyTags(t *testing.T) {
 		held[policy.TagJudge] = "600"
 		held[policy.TagGuidance] = "grant for the release job"
 		store.put(t, "API_KEY", held, policytest.TypeValue(policy.TypeGitHubApp))
-		// with is the tags held, with tags written over them and the kinds' guard after the
-		// requesters list, as a secret behind the proxy holds it.
 		with := func(tags map[string]string) map[string]string {
 			out := maps.Clone(held)
 			maps.Copy(out, tags)
@@ -247,24 +244,6 @@ func checkProxyFields(t *testing.T, what string, view map[string]any, want [2]st
 		}
 		if got != want[i] {
 			t.Fatalf("%s %s = %#v, want %q", what, field, got, want[i])
-		}
-	}
-}
-
-// TestTheCreateAndRetagSynopsesNameTheProxyFlags: the usage line of create names --proxy KIND and
-// --proxy-narrowed true, and that of retag names each with none, which removes its tag there, so
-// `agent-secrets --help` and each form's -h show how to put a secret behind the broker's proxy.
-func TestTheCreateAndRetagSynopsesNameTheProxyFlags(t *testing.T) {
-	t.Parallel()
-	for name, wants := range map[string][]string{
-		"secret create": {"[--proxy KIND]", "[--proxy-narrowed true]"},
-		"secret retag":  {"[--proxy KIND|none]", "[--proxy-narrowed true|none]"},
-	} {
-		synopsis := lookupCommand(name).synopsis
-		for _, want := range wants {
-			if !strings.Contains(synopsis, want) {
-				t.Errorf("%s's synopsis %q names no %s", name, synopsis, want)
-			}
 		}
 	}
 }

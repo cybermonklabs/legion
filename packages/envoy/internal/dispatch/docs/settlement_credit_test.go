@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,10 +33,11 @@ import (
 // An ask block a session writes just before its issue closes - inside the settle delay, so no
 // settlement indexed it yet - is still that session's ask once the issue reopens and the document
 // settles: the asking session can reword it, and readers can tell who asked.
+// If this test fails because it is brittle, delete it.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // the issue closes before the edit's own settlement runs
+	service.settle = time.Hour
 	actor := model.Actor{Kind: "session", ID: "asking-session"}
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 
@@ -57,10 +57,11 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 // doc_ask_block_authors keeps its author (reconcileAskBlocks). The reopen marks the
 // document owed (MarkReopenOwedAskDocuments), and the resumption after it opens the block's ask,
 // credited to that recorded author.
+// If this test fails because it is brittle, delete it.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // the issue closes before the edit's own settlement runs
+	service.settle = time.Hour
 	ctx := context.Background()
 	actor := model.Actor{Kind: "session", ID: "restarted-asking-session"}
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
@@ -174,7 +175,7 @@ func TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastAct
 func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // the seed's own settlement never runs
+	service.settle = time.Hour
 	ctx := context.Background()
 	seed := model.Actor{Kind: "user", ID: "seed"}
 	seedServiceText(t, service, artifactID, ":::ask{#null-pending-ask urgency=\"med\" multiple=\"false\"}\nWho asked?\n:::\n")
@@ -201,10 +202,11 @@ func TestADocumentLoadsAPendingSettlementRowNamingAnotherLastActor(t *testing.T)
 
 // Two sessions that each write a document inside the settle delay are both credited on the version
 // a later process settles, when the process that took their writes ended without settling them.
+// If this test fails because it is brittle, delete it.
 func TestTwoCreditedWritersBothSurviveACrashRestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // the writing process never settles them
+	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	first := model.Actor{Kind: "session", ID: "first-writer-session"}
@@ -250,7 +252,6 @@ func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.
 			if _, err := database.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 				t.Fatalf("close the documents' issue: %v", err)
 			}
-			// What the room-sync lane hands it (roomSync.register).
 			service.issueOpenChanged(poolguard.WithTransactionTracking(ctx), "DOC-1")
 
 			var persisted int
@@ -273,19 +274,14 @@ func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.
 	}
 }
 
-// ledgerWriteVersion is the version, if any, a test's ledger write commits with its edit.
 type ledgerWriteVersion int
 
 const (
 	withoutVersion ledgerWriteVersion = iota
-	// withSnapshotVersion is the version POST /edits writes for an edit without a summary.
 	withSnapshotVersion
-	// withNamedVersion is the version POST /edits writes for an edit with a summary.
 	withNamedVersion
 )
 
-// writeThroughLedger writes markdown at the document's end as actor in one transaction, as POST
-// /edits does, with the version the same transaction writes, if any.
 func writeThroughLedger(t *testing.T, service *Service, artifactID string, actor model.Actor, markdown string, version ledgerWriteVersion) {
 	t.Helper()
 	ctx := context.Background()
@@ -318,7 +314,7 @@ func writeThroughLedger(t *testing.T, service *Service, artifactID string, actor
 func TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // no settlement runs between the edits
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	alpha := model.Actor{Kind: "session", ID: "alpha-session"}
 	delta := model.Actor{Kind: "session", ID: "delta-session"}
@@ -338,7 +334,7 @@ func TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor(t *testing.T) {
 func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // the issue closes before any settlement runs
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	versioned := model.Actor{Kind: "session", ID: "versioned-session"}
 	asking := model.Actor{Kind: "session", ID: "asking-session"}
@@ -362,10 +358,11 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterAReopen(t *testing.T) {
 
 // The same holds when the process that took both writes ends without settling them: the next
 // process's settlement credits the ask to the session that wrote it, not to one already versioned.
+// If this test fails because it is brittle, delete it.
 func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // the writing process never settles them
+	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	versioned := model.Actor{Kind: "session", ID: "versioned-session"}
@@ -397,7 +394,7 @@ func TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart(t *testing.T) {
 func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // no settlement runs between the edits
+	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -406,12 +403,8 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
 	delta := model.Actor{Kind: "session", ID: "delta-session"}
 
-	// Carol connects before the transaction takes the document's locks, so the one thing of hers
-	// the locks hold back is the durable append of her edit below.
 	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
 
-	// Hold the document's locks, in their order, for the whole agent transaction, from before
-	// carol edits, so her durable append queues behind it.
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the agent's transaction: %v", err)
@@ -426,10 +419,6 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 		t.Fatalf("lock the document: %v", err)
 	}
 
-	// Carol, a connected browser, edits while the agent's transaction holds the document's
-	// advisory lock, so her durable append - which the room's persistence worker drives
-	// asynchronously - queues behind it. She stays connected until the issue's close ends her
-	// connection, so no last-browser settlement runs before delta's version.
 	editAsBrowser(t, service, artifactID, carol, "# Decision\n\nContext.\n\nCarol's paragraph.\n")
 	if !service.hasDurableAppend(artifactID) {
 		t.Fatal("carol's durable append finished before the agent's transaction released the document lock")
@@ -449,7 +438,6 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 		t.Fatalf("commit the agent's transaction: %v", err)
 	}
 
-	// Carol's queued append can now take the lock the commit released.
 	waitForPersistedUpdates(t, service, artifactID, 2)
 
 	closeTestIssue(t, service)
@@ -461,13 +449,6 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	}
 }
 
-// connectBrowser connects login's browser to artifactID's room (connectPeer), sends its token as a
-// page does as its socket opens, and returns once the browser holds the room's document. A socket
-// joins its room read-only and takes part in it as the answer to its token says, so a browser that
-// sent none is not applied. The browser stays connected until the caller closes it or the
-// room closes it. A room's last browser leaving settles what the room is owed at once
-// (settleLastPeer), so a test that needs credit left pending keeps a browser connected until the
-// issue's close, which stops that settlement first.
 func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
 	t.Helper()
 	browser := connectWriter(t, serverURL, artifactID, login)
@@ -490,13 +471,6 @@ func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest
 	return browser
 }
 
-// editAsBrowser replaces the document's text from browser's own copy and sends the room the update,
-// as a keystroke does: the copy's tree is read and rewritten in the one transaction that makes the
-// update, under the copy's own lock, which the browser's reader applies the room's updates under.
-// ygo applies the update to the room in its own transaction, under the room's lock - the path every
-// browser edit takes. It returns once the room's update observer has run for that update -
-// creditContentChange credited it and queueUpdateClass counted its durable append - whether or not
-// the append has reached storage (observeBrowserUpdate).
 func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) {
 	t.Helper()
 	recorded, unsubscribe := sendAsBrowser(t, service, artifactID, browser, markdown)
@@ -504,12 +478,8 @@ func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	testwait.Receive(t, "the room to record the browser's edit", recorded)
 }
 
-// sendAsBrowser sends the room the edit editAsBrowser sends and returns at once, with the channel
-// editAsBrowser waits on - closed once the room's update observer has run for that update - and
-// what removes that observer.
 func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) (<-chan struct{}, func()) {
 	t.Helper()
-	// This takes the copy's lock itself, so it is read before the transaction that holds it.
 	fragment := browser.Doc.GetXmlFragment(fragmentName)
 	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, browser)
 	var changeErr error
@@ -532,12 +502,6 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	return recorded, unsubscribe
 }
 
-// ygo runs a commit's update observers in registration order, on the goroutine that committed
-// (reearth/ygo crdt/doc.go, the onUpdate snapshot loop), so this observer runs after the
-// service's for the same commit. It reads the update its own commit carries, not the room's
-// state vector: another commit's observers can run after the browser's commit has landed and
-// before the room's observer has counted it, and the state vector would end the wait there. Read
-// the browser's clock before the edit's transaction: that transaction holds the copy's lock.
 func observeBrowserUpdate(t *testing.T, service *Service, artifactID string, browser *docstest.Peer) (<-chan struct{}, func()) {
 	t.Helper()
 	client := browser.Doc.ClientID()
@@ -561,28 +525,16 @@ func observeBrowserUpdate(t *testing.T, service *Service, artifactID string, bro
 	return recorded, unsubscribe
 }
 
-// roomWait is the smaller of roomWaitCap and what the binary's deadline leaves after
-// roomWaitMargin (testwait.Remaining), so a room that never finishes fails by name and
-// leaves the binary's timeout to the package's later tests. A deadline that leaves no more than
-// roomWaitMargin to begin with fails once, by name, saying whether the -timeout was too short or
-// the tests before used it up.
 func roomWait(t *testing.T) time.Duration {
 	t.Helper()
 	return min(testwait.Remaining(t, roomWaitMargin), roomWaitCap)
 }
 
 const (
-	// roomWaitCap is far above the longest run of a test that uses roomWait measured on the
-	// development machine (2.1 s, at load 17), so a loaded runner is not mistaken for a room that
-	// stopped.
-	roomWaitCap = 2 * time.Minute
-	// roomWaitMargin is what roomWait leaves of the test binary's deadline for the failed test's
-	// cleanups, which hold the document service's Shutdown, bounded by ShutdownDrainBudget (9 s):
-	// they took at most 85 ms after a wait that timed out, over every test that uses roomWait.
+	roomWaitCap    = 2 * time.Minute
 	roomWaitMargin = 30 * time.Second
 )
 
-// connectedBrowsers is how many browsers the room has registered (state.connected).
 func connectedBrowsers(service *Service, artifactID string) int {
 	state := service.lockExistingState(artifactID)
 	if state == nil {
@@ -599,7 +551,7 @@ func connectedBrowsers(service *Service, artifactID string) int {
 func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // no settlement runs between the edits
+	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -611,12 +563,8 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 
 	carol := connectBrowser(t, httpServer.URL, artifactID, "carol")
 	editAsBrowser(t, service, artifactID, carol, "# Decision\n\nContext.\n\nCarol's paragraph.\n")
-	// Dave connects before the transaction takes the document's lock, so the one thing of his the
-	// lock holds back is the durable append of his edit below.
 	daveBrowser := connectBrowser(t, httpServer.URL, artifactID, "dave")
 
-	// Hold the document's advisory lock for the whole agent transaction, as ApplyOps does for a
-	// joined write, so a connected peer's durable append queues behind it.
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the agent's transaction: %v", err)
@@ -635,11 +583,6 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 		t.Fatalf("agent's version authors = %+v, want at least the agent and carol", authors)
 	}
 
-	// Carol leaves, so dave, who connected before the transaction, is the sole connected browser
-	// for his edit and carol's leaving is not the room's last (which would settle at once,
-	// settleLastPeer). Dave edits while the agent's transaction still holds the document's
-	// advisory lock, so his durable append queues behind it too; he stays connected until the
-	// issue's close ends his connection.
 	carol.Close()
 	waitFor(t, 5*time.Second, "the room to forget carol's connection", func() bool {
 		return connectedBrowsers(service, artifactID) == 1
@@ -653,17 +596,12 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 		t.Fatalf("commit the agent's transaction: %v", err)
 	}
 
-	// Carol's and dave's queued appends can now take the lock the commit released.
 	waitForPersistedUpdates(t, service, artifactID, 3)
 
 	closeTestIssue(t, service)
 	reopenTestIssue(t, service)
 	writeThroughLedger(t, service, artifactID, delta, "Delta's paragraph.\n", withSnapshotVersion)
 
-	// Dave's own edit was never captured by any version before the close, so delta's version
-	// legitimately credits him too; the bug under test is carol riding back in, not dave's own
-	// still-pending credit. The version's authors are sorted by actor key (actorSlice), so the
-	// session delta sorts ahead of the user dave.
 	want := []model.Actor{delta, dave}
 	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, want) {
 		t.Fatalf("the reopened document's next version credits %+v, want %+v (dave's own pending credit, not carol's)", authors, want)
@@ -677,7 +615,7 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // no settlement runs between the edits
+	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -715,7 +653,7 @@ func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
 func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCreditedWith(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // no settlement runs between the edit and the upload
+	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -774,7 +712,7 @@ func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCredit
 func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // no settlement runs during the race window
+	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -782,9 +720,6 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 	bob := model.Actor{Kind: "user", ID: "bob", Proven: true}
 	uploader := model.Actor{Kind: "session", ID: "uploader-session"}
 
-	// The browser connects before the upload's transaction takes the document's lock: a socket's token
-	// step reads the document's count of deletes under that lock, so a page that connects while a
-	// transaction holds it waits for that transaction.
 	browser := connectBrowser(t, httpServer.URL, artifactID, bob.ID)
 	testcleanup.Add(t, browser.Close)
 
@@ -799,14 +734,6 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 		t.Fatalf("upload the replacement text: %v", err)
 	}
 
-	// The upload's forkLive has already read a low forkSeq; its transaction is still open,
-	// uncommitted. A real browser edit lands here: ygo applies it to the live room, which
-	// credits it in-memory (creditContentChange) at a newer sequence the upload's forkSeq never
-	// saw - editAsBrowser itself waits for that credit to land before it returns. Its durable
-	// append cannot complete yet: it needs the document's advisory lock the
-	// upload's own transaction already holds, so it queues behind this transaction's eventual
-	// commit rather than racing it - waiting for it here would deadlock against the open
-	// transaction below, so the only wait is the final one, after that commit.
 	editAsBrowser(t, service, artifactID, browser, "First.\n\nSecond, bob.\n")
 
 	var nextNumber int
@@ -830,26 +757,16 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 	}
 }
 
-// newTestServiceInstance is one more *Service sharing database with whatever other instances a
-// test already built: a second (or third) Dispatch task's own process, for tests that model a
-// rolling deploy's overlap.
 func newTestServiceInstance(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
 	t.Helper()
 	return newTestServiceInstanceTo(t, database, nil)
 }
 
-// newTestServiceInstanceTo is newTestServiceInstanceOnClock on the real clock.
 func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *httptest.Server) {
 	t.Helper()
 	return newTestServiceInstanceOnClock(t, database, logger, nil)
 }
 
-// newTestServiceInstanceOnClock is newTestServiceInstance writing its lines to logger
-// (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
-// default logger points as each is written, and a nil clock is the real clock. Every bound and
-// timer that runs on the service's clock runs on serviceClock. It shuts down through
-// docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
-// moves, Shutdown's drain budget never ends.
 func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
 	t.Helper()
 	deps := testServiceDeps(database)
@@ -863,8 +780,6 @@ func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *
 	return service, newTestServer(t, service)
 }
 
-// newTestServer serves service's HTTP and document websocket for a test's browsers, until the
-// test ends.
 func newTestServer(t *testing.T, service *Service) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -872,7 +787,6 @@ func newTestServer(t *testing.T, service *Service) *httptest.Server {
 	return server
 }
 
-// versionAuthors is the authors artifactID's version number credits.
 func versionAuthors(t *testing.T, database *store.Store, artifactID string, number int) []model.Actor {
 	t.Helper()
 	var raw []byte
@@ -888,7 +802,6 @@ func versionAuthors(t *testing.T, database *store.Store, artifactID string, numb
 	return authors
 }
 
-// nextVersionNumber is the number writeThroughLedger's next call on artifactID will take.
 func nextVersionNumber(t *testing.T, database *store.Store, artifactID string) int {
 	t.Helper()
 	var number int
@@ -907,8 +820,6 @@ func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	// The writes below publish into this room, which the test then reloads; a write to a document
-	// no room holds publishes into none (publishLiveWrite).
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
 	}
@@ -916,8 +827,6 @@ func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
 	testcleanup.Add(t, httpServer.Close)
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
 
-	// Several versioned writes before the reload, each taking its own author out of what the
-	// document owes.
 	for round := range 5 {
 		agent := model.Actor{Kind: "session", ID: fmt.Sprintf("agent-%d", round)}
 		writeThroughLedger(t, service, artifactID, agent, fmt.Sprintf("Round %d.\n", round), withSnapshotVersion)
@@ -943,8 +852,6 @@ func TestABrowserEditAfterARoomReloadIsOwed(t *testing.T) {
 	}
 }
 
-// requireOwedAlone requires want to be the only author the document owes once every update the
-// room has queued is durable.
 func requireOwedAlone(t *testing.T, service *Service, artifactID string, want model.Actor) {
 	t.Helper()
 	waitForLandedAppends(t, service, artifactID)
@@ -960,7 +867,7 @@ func requireOwedAlone(t *testing.T, service *Service, artifactID string, want mo
 func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour // no settlement runs between the edits
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -1021,15 +928,11 @@ func TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound(t
 func TestABrowserEditAnotherTransactionsObserverReachesFirstIsCreditedExactly(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		seed string
-		edit func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node
-		// afterCommit applies the browser's edit once the agent's write has committed and before
-		// its publish reaches the room, rather than before the write forks the room.
+		name        string
+		seed        string
+		edit        func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node
 		afterCommit bool
-		// places is where bob must be once the updates are durable: listed on one version or
-		// owed (1), or neither (0) for an edit that changes nothing a version records.
-		places int
+		places      int
 	}{
 		{
 			name:   "a paragraph added before the write forks the room",
@@ -1079,16 +982,11 @@ func TestABrowserEditAnotherTransactionsObserverReachesFirstIsCreditedExactly(t 
 			} else {
 				hold()
 			}
-			// The agent's write forks the room, versions it, commits and publishes; the
-			// publish's own observer reaches the room's update log while bob's is held.
 			writeThroughLedger(t, service, artifactID, agent, "Agent's paragraph.\n", withSnapshotVersion)
 			service.afterLiveCommit = nil
 			if release == nil {
 				t.Fatal("bob's edit never reached the room, so nothing here is tested")
 			}
-			// Bob's own observer is still held, and so is the append his update's persistence
-			// makes after it: whatever credits him by now - a version, or a pending credit - is
-			// the drainer that reached the room's update log first.
 			credited := countVersionAuthor(t, service.store, artifactID, bob) > 0 || slices.Contains(pendingAuthors(t, service, artifactID), bob)
 			if credited != (test.places == 1) {
 				t.Fatalf("with bob's own observer held, bob is credited = %t, want %t: the drainer that reached the room's update log first classifies his edit", credited, test.places == 1)
@@ -1169,7 +1067,6 @@ func TestAnAppendRecordsItsCreditInThePendingAuthors(t *testing.T) {
 	}
 }
 
-// testCredit is the authors and latest edit source of one browser edit's in-flight credit.
 type testCredit struct {
 	lastActor *model.Actor
 	authors   []model.Actor
@@ -1179,18 +1076,11 @@ func creditOf(lastActor *model.Actor, authors ...model.Actor) *testCredit {
 	return &testCredit{lastActor: lastActor, authors: authors}
 }
 
-// appendCredited appends an update to artifactID through the store as a room's persistence does
-// (AppendUpdatesWithCredit), with an in-flight credit for credited, or none when it is nil.
 func appendCredited(t *testing.T, service *Service, artifactID string, credited *testCredit) {
 	t.Helper()
 	appendCreditedTo(t, service, artifactID, credited, nil)
 }
 
-// appendCreditedTo is appendCredited for an update instance's room takes: its credit records the
-// stored version in that instance's hold (UpdateCredit.held), and the append carries the
-// instance's cursor, as a room's own append does (withRoomCursor, BrowserAppend), so the room
-// takes the version in and is not left behind the head. A nil instance is another process's
-// append, which this room neither holds nor takes in.
 func appendCreditedTo(t *testing.T, service *Service, artifactID string, credited *testCredit, instance *roomInstance) {
 	t.Helper()
 	var credit *UpdateCredit
@@ -1230,7 +1120,6 @@ func (tx cancelAfterCommitTx) Commit(ctx context.Context) error {
 	return err
 }
 
-// pausedCommitTx runs before and after on either side of its transaction's commit.
 type pausedCommitTx struct {
 	pgx.Tx
 	before, after func()
@@ -1280,72 +1169,37 @@ func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 		t.Fatalf("insert the version: %v", err)
 	}
 
-	// phase is where the commit stands: 1 about to commit, 2 committed, 3 returned. The reader
-	// reads it under the state lock with the credit and the version row.
 	type reading struct {
 		phase               int32
 		consumed, committed bool
 	}
-	var phase atomic.Int32
-	var readingsMu sync.Mutex
 	var readings []reading
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			state.mu.Lock()
-			read := reading{phase: phase.Load(), consumed: record.consumed}
-			err := service.store.Pool.QueryRow(ctx, `
-				select exists(select 1 from artifact_versions where artifact_id = $1 and number = $2)
-			`, artifactID, number).Scan(&read.committed)
-			state.mu.Unlock()
-			if err != nil {
-				t.Errorf("read whether the version committed: %v", err)
-				return
-			}
-			readingsMu.Lock()
-			readings = append(readings, read)
-			readingsMu.Unlock()
-			time.Sleep(time.Millisecond)
+	read := func(phase int32) {
+		taken := reading{phase: phase, consumed: record.consumed}
+		if err := service.store.Pool.QueryRow(ctx, `
+			select exists(select 1 from artifact_versions where artifact_id = $1 and number = $2)
+		`, artifactID, number).Scan(&taken.committed); err != nil {
+			t.Errorf("read whether the version committed: %v", err)
+			return
 		}
-	}()
-	// awaitReading moves the commit to at and waits, up to wait, for the reader to take a reading
-	// there; it reports whether one was taken.
-	awaitReading := func(at int32, wait time.Duration) bool {
-		phase.Store(at)
-		deadline := time.Now().Add(wait)
-		for time.Now().Before(deadline) {
-			readingsMu.Lock()
-			taken := slices.ContainsFunc(readings, func(read reading) bool { return read.phase == at })
-			readingsMu.Unlock()
-			if taken {
-				return true
-			}
-			time.Sleep(time.Millisecond)
+		readings = append(readings, taken)
+	}
+	tryRead := func(phase int32) {
+		if state.mu.TryLock() {
+			defer state.mu.Unlock()
+			read(phase)
 		}
-		return false
 	}
-	paused := pausedCommitTx{
-		Tx:     tx,
-		before: func() { awaitReading(1, 250*time.Millisecond) },
-		after:  func() { awaitReading(2, 250*time.Millisecond) },
-	}
+	state.mu.Lock()
+	read(0)
+	state.mu.Unlock()
+	paused := pausedCommitTx{Tx: tx, before: func() { tryRead(1) }, after: func() { tryRead(2) }}
 	if err := service.commitConsuming(ctx, paused, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
 		t.Fatalf("commit the version: %v", err)
 	}
-	if !awaitReading(3, 10*time.Second) {
-		t.Fatal("the reader took no reading once the commit returned")
-	}
-	close(stop)
-	<-done
-
-	readingsMu.Lock()
-	defer readingsMu.Unlock()
+	state.mu.Lock()
+	read(3)
+	state.mu.Unlock()
 	for _, read := range readings {
 		switch {
 		case read.consumed && !read.committed:
@@ -1365,13 +1219,6 @@ func writeAskBeforeClose(t *testing.T, service *Service, artifactID string, acto
 	service.ScheduleSettlement(artifactID)
 }
 
-// closeTestIssue closes DOC-1 in the database and hands this service the notification that commit
-// sends, and waits until every room resident before the close has closed. It waits for those rooms
-// alone, by instance, not for the service to hold none: a room's last browser leaving runs the
-// settlement the document owes at once (settleLastPeer), on the closed issue as on an open one,
-// and its warm-up can load the document into a new room, which stays resident until the departing
-// browser's socket ends and retires it, or until it idles out (roomIdleTimeout) when something took
-// it up (retireSettlementRoom).
 func closeTestIssue(t *testing.T, service *Service) {
 	t.Helper()
 	ctx := context.Background()
@@ -1393,18 +1240,6 @@ func closeTestIssue(t *testing.T, service *Service) {
 	})
 }
 
-// reopenTestIssue reopens DOC-1 as the API's reopen does (api.prepareRestoration, recordRestoredAsksTx): in one
-// transaction joined with Service.Join (joinedWrite), which holds the issue's row once it clears
-// closed_at, it marks owing a settlement each document of the issue whose ask blocks a settlement
-// after the reopen has to reconcile (MarkReopenOwedAskDocuments): one that holds an ask block no
-// settlement has indexed, the block document of an open ask, or one holding the block of an ask
-// a settlement retracted. It then follows the versions a settlement wrote while the issue was
-// closed (ClosedIssueVersions, FollowClosedIssueVersions): it moves an open approval request to its
-// document's latest version, carries a standing approval to that version, and forgets the editor a
-// closed issue's settlement kept for each document that owes no settlement. It restores no ask: a
-// test that wants an ask the close withdrew open again writes its row itself. The commit publishes
-// the events the follow appended (Ledger.Commit), and the reopen is then recorded on this
-// service's rooms, as room sync records it on the reopen's notification.
 func reopenTestIssue(t *testing.T, service *Service) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {

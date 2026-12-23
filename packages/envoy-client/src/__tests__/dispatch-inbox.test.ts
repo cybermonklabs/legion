@@ -6,20 +6,13 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// `dispatch inbox` against a stub Dispatch: the one Inbox read, the credential list and whoami,
-// answered as the server answers them, so the test pins the lines the command prints rather than
-// the renderer's own idea of them.
-
 const makeDirectory = temporaryDirectories("dispatch-inbox");
 
-/** The Dispatch bearer the command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 const VIEWER = "alice@example.com";
 const SNOOZED_ID = "33333333-3333-4333-8333-333333333333";
 
-/** A row of `GET /api/v1/inbox`, with the fields the summary reads; the thread and the rest of an
- *  ask ride along in the real answer and are not read here. */
 function inboxRow(row: Record<string, unknown>): Record<string, unknown> {
   return {
     author: { kind: "session", id: "ses-9" },
@@ -40,8 +33,6 @@ function inboxRow(row: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-/** The rows the stub lists, in the server's order: two the person must answer, one an agent owes,
- *  one the person deferred, and one on a project document, which the renderer names by its slug. */
 const ROWS = [
   inboxRow({
     id: "11111111-1111-4111-8111-111111111111",
@@ -86,10 +77,6 @@ const ROWS = [
   }),
 ];
 
-/** The secrets broker's list as Dispatch relays it, pending rows first: one secret request with
- *  both session ids, its page on the broker and the state and deadline a current broker names;
- *  one machine login with no session, no page and no state, as an older broker sends it, which
- *  is pending; and one secret request whose deadline passed before anybody decided it. */
 const PENDING = [
   {
     record_id: "rec-1",
@@ -119,20 +106,13 @@ const PENDING = [
   },
 ];
 
-/** The line `rec-3` prints: the request time, then the mark and the deadline, and no page to
- *  decide it on, though the broker still names one. */
 const EXPIRED_LINE =
   "- agent_secret · stripe/key · 2026-11-01T08:00:00Z · expired 2026-11-01T08:30:00Z · session request=ses-7, enrollment=-";
 
-/** A time `ms` before `now`, as the server writes one. */
 function ago(now: number, ms: number): string {
   return new Date(now - ms).toISOString();
 }
 
-/** The rows of `GET /api/v1/me/replies?kind=reply,agent`, newest reply first: a comment thread
- *  on an issue someone answered, and an agent session's reply to a message the person sent it.
- *  Built when the stub answers, so their ages are read off the clock the command reads, and
- *  each offset sits between two steps so neither age falls to the step below as the test runs. */
 function threadRows(now: number): Record<string, unknown>[] {
   return [
     {
@@ -174,13 +154,10 @@ function threadRows(now: number): Record<string, unknown>[] {
   ];
 }
 
-/** The thread list's answer around `rows`, as the Inbox read's thread entries carry it. */
 function repliesBody(rows: Record<string, unknown>[], now: number): Record<string, unknown> {
   return { rows, total: rows.length, limit: 0, offset: 0, as_of: new Date(now).toISOString() };
 }
 
-/** `GET /api/v2/me/inbox`'s answer: an ask entry for each of `asks` and a thread entry for each
- *  of `threads`, in that order, which keeps each kind's own order as the server's merge does. */
 function meInboxBody(
   asks: readonly Record<string, unknown>[],
   threads: readonly Record<string, unknown>[]
@@ -206,7 +183,6 @@ function meInboxBody(
   };
 }
 
-/** The time of a thread row's newest reply, the moment its entry is ordered by. */
 function replyTime(thread: Record<string, unknown>): string {
   const reply = thread.reply;
   return reply !== null &&
@@ -217,13 +193,10 @@ function replyTime(thread: Record<string, unknown>): string {
     : "";
 }
 
-/** The Unread threads line `stdout` prints for the thread whose page is `ref`, which ends it. */
 function threadLine(stdout: string, ref: string): string | undefined {
   return stdout.split("\n").find((line) => line.startsWith("- ") && line.endsWith(` · ${ref}`));
 }
 
-/** How the stub answers one read: the rows it lists by default (`LISTED`), or a body and status
- *  of its own, a literal `null` body among them. */
 type Answer = typeof LISTED | { readonly status: number; readonly body: unknown };
 
 const LISTED = "listed" as const;
@@ -237,7 +210,6 @@ function refusal(code: string, error: string, status: number): Answer {
   return { status, body: { code, error } };
 }
 
-/** The refusal every one of these routes gives a credential that holds no `person` scope. */
 const SCOPE_REFUSED = refusal(
   "OAUTH_SCOPE_REQUIRED",
   "this request's credential does not hold the person scope, which this route requires",
@@ -261,8 +233,6 @@ const server = Bun.serve({
         scopes: ["person"],
       });
     }
-    // The one Inbox read: the asks `inboxAnswer` lists and the threads `repliesAnswer` lists, or
-    // the refusal either of them answers.
     if (pathname === "/api/v2/me/inbox") {
       const now = Date.now();
       for (const answer of [inboxAnswer, repliesAnswer]) {
@@ -298,9 +268,6 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-// A row that holds the clock releases it when its command settles. One that timed out before
-// then would leave it held for every later row and file of the process, so each row ends on the
-// real clock.
 afterEach(() => {
   setSystemTime();
 });
@@ -339,8 +306,6 @@ describe("dispatch inbox", () => {
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(stdout.trimEnd().split("\n")).toEqual([
-      // Needs you: the two asks waiting on the person, and the two credential requests still
-      // waiting on a decision; the expired one waits on nobody.
       "Needs you 4",
       "- DSP-1 · P1 · question · Which store do we keep? · dispatch://DSP-1/ask/11111111-1111-4111-8111-111111111111",
       `- DSP-2 · P2 · approval · Approve spec.md (version 3)? ${"x".repeat(51)}… · dispatch://DSP-2/ask/22222222-2222-4222-8222-222222222222`,
@@ -356,15 +321,11 @@ describe("dispatch inbox", () => {
       "- DSP-6 · comment · The staging box lost its disk again · user bob@example.com · 5m · /issues/DSP-6/comments/66666666-6666-4666-8666-666666666666",
       "- legion-implementer · agent · Can you take the migration next? · session ses-5 · 1h · /agents/ses-5/live",
       "",
-      // Every request the broker lists, the expired one included, in the broker's order. A
-      // pending row prints no deadline, even one the broker names.
       "Credential requests 3",
       "- agent_secret · github/token, aws/role · 2026-11-02T09:00:00Z · session request=ses-7, enrollment=ses-8 · https://broker.example.com/approve/rec-1",
       "- launcher_credential · runner-12 · 2026-11-02T10:00:00Z",
       EXPIRED_LINE,
     ]);
-    // The caller's own credential, on the one Inbox read, the credential list and whoami, and no
-    // other route: not GET /api/v1/inbox, nor GET /api/v1/me/replies.
     expect(requests.sort()).toEqual([
       "GET /api/v1/credential-requests?approver=me",
       "GET /api/v1/whoami",
@@ -383,13 +344,11 @@ describe("dispatch inbox", () => {
     );
     expect(stdout).toContain("Needs you 2\n");
     expect(stdout.trimEnd().endsWith("Credential requests 0")).toBe(true);
-    // The asks are the greater part of the Inbox, and one failed read does not cost them.
     expect(stdout).toContain("Waiting on agents 2\n");
     expect(stdout).toContain("Later 1\n");
   });
 
   test("a null credential-requests body counts 0 and lists nothing", async () => {
-    // A Dispatch with no secrets broker configured, which is an ordinary deployment.
     pendingAnswer = { status: 200, body: null };
 
     const { code, stdout, stderr } = await runInbox();
@@ -420,7 +379,6 @@ describe("dispatch inbox", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // The two asks waiting on the person, and no credential request.
     expect(stdout).toContain("Needs you 2\n");
     expect(
       stdout
@@ -431,14 +389,6 @@ describe("dispatch inbox", () => {
     ).toBe(true);
   });
 
-  // A row whose dispatch_scopes is a list is a Dispatch sign-in, as the web Inbox reads it
-  // (CredentialRequestsSection.tsx): its line names it as one, the scopes it asks for and the
-  // reason its request gave in place of the session it never names; "no scope" and "gives no
-  // reason" where it gives none. Anybody who reaches the broker's device route writes that
-  // reason and the named person's agents read it here, so the line marks it as the requester's
-  // own words, unchecked, and quotes it as JSON, so a line break stays on its line. The control:
-  // a current broker's machine login, whose dispatch_scopes is null, and a secret request beside
-  // it print as they did before sign-ins, byte for byte.
   test("a Dispatch sign-in's line names it, the scopes it asks for and its reason; a machine login's and a secret request's are unchanged", async () => {
     const noSession = { request: null, enrollment: null };
     pendingAnswer = {
@@ -504,8 +454,6 @@ describe("dispatch inbox", () => {
     ]);
   });
 
-  // The two reads a scope can refuse. GET /api/v1/whoami needs none — it answers every caller
-  // its own scopes — so a refusal from it is one the server cannot give and no test fakes.
   test("a scope refusal from either scoped read exits 1 naming the code and the scope", async () => {
     for (const refuse of [
       () => {
@@ -574,15 +522,11 @@ describe("dispatch inbox", () => {
       ),
     };
 
-    // The command dates each age by its own clock when it prints, after its four reads: the clock
-    // stands at `now` until then, so each age is the one written above, however long they take.
     setSystemTime(new Date(now));
     const { code, stdout, stderr } = await runInbox().finally(() => setSystemTime());
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // A thread on a document is named by its slug, an agent thread by the session's name, and a
-    // reply written in the last minute reads `<1m`.
     expect(stdout).toContain(
       [
         "Unread threads 2",
@@ -594,8 +538,6 @@ describe("dispatch inbox", () => {
 
   test("a thread whose root its author deleted prints the deleted line where its subject was", async () => {
     const now = Date.now();
-    // A comment thread whose root its author deleted, then the default rows: the delete cleared
-    // the root's body, which the subject is read from.
     const rows = threadRows(now);
     repliesAnswer = {
       status: 200,
@@ -619,8 +561,6 @@ describe("dispatch inbox", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // The deleted line stands where the root's subject was; the thread's author and age are the
-    // fixture's, which this row does not read.
     expect(
       threadLine(stdout, "/issues/DSP-6/comments/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
     ).toStartWith(
@@ -633,8 +573,6 @@ describe("dispatch inbox", () => {
 
   test("a thread whose root its author edited prints the edited mark after its subject", async () => {
     const now = Date.now();
-    // The subject is the head of the root's words as they stand, which an edit replaced: the line
-    // says the root was edited and when, beside them. The default rows carry no edit and no mark.
     const rows = threadRows(now);
     repliesAnswer = {
       status: 200,
@@ -657,8 +595,6 @@ describe("dispatch inbox", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // The edited mark follows the root's subject, and a root nobody edited carries none; the
-    // thread's author and age are the fixture's, which this row does not read.
     expect(
       threadLine(stdout, "/issues/DSP-6/comments/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
     ).toStartWith("- DSP-6 · comment · The staging box is back · edited 2026-11-02T08:00:00Z · ");
@@ -674,18 +610,14 @@ describe("dispatch inbox", () => {
     const { code } = await runInbox();
 
     expect(code).toBe(0);
-    // The counts are not printed; the command leaves them in the session's ledger line.
     const ledger = readFileSync(
       join(stateDir, "sessions", "ses-1", "results.jsonl"),
       "utf-8"
     ).trim();
     const entry = JSON.parse(ledger) as { details?: Record<string, unknown> };
-    // Every credential request the broker lists, the expired one included.
     expect(entry.details).toMatchObject({ asks: 5, unread_threads: 2, credential_requests: 3 });
   });
 
-  // The asks and the threads are one read now: a failure of it is a failure of the command, which
-  // names the refusal, rather than a band the command prints empty.
   test("a failed Inbox read exits 1 naming the code and prints no band", async () => {
     repliesAnswer = refusal("INTERNAL", "the Inbox could not be read", 502);
 

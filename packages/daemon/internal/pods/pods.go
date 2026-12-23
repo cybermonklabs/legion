@@ -5,7 +5,6 @@
 package pods
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -250,7 +249,7 @@ type PodWaitingStart struct {
 }
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
-// because the issue's pod was built before the deployment defined its role (the outbox's
+// because the issue's pod was built before its plan named the role (the outbox's
 // roleWaitsForItsPod), and operators read it there. Every daemon reader of the wait tests the
 // row's awaits_pod_since column (StartWaitsForPodSQL), never this text.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
@@ -472,49 +471,13 @@ func stepsColumn(key, generation, which, order string) string {
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }
 
-// ClaimRolesOf lists canonical role-claim identities from the deployment, including Legion's
-// standing roles, then the deployment's own in name order, so each reader built from one
-// deployment holds an equal catalogue. This catalogue reserves tokens; it never supplies an
-// agent's origin role.
-func ClaimRolesOf(deployment plan.Deployment) []claim.Role {
-	roles := make([]claim.Role, 0, len(claim.Roles)+len(deployment.Roles))
-	roles = append(roles, claim.Roles...)
-	for name := range deployment.Roles {
-		role := claim.Role(name)
-		if !slices.Contains(roles, role) {
-			roles = append(roles, role)
-		}
-	}
-	slices.Sort(roles[len(claim.Roles):])
-	return roles
-}
-
-type claimRolesKey struct{}
-
-// WithClaimRoles carries the configured canonical identities to plan and running-step reads.
-// Callers retain the immutable slice for their engine, server or runtime. A context that already
-// carries an equal catalogue is returned as it is, so each fact allocates no second value.
-func WithClaimRoles(ctx context.Context, roles []claim.Role) context.Context {
-	if len(roles) == 0 {
-		return ctx
-	}
-	if held, ok := ctx.Value(claimRolesKey{}).([]claim.Role); ok && slices.Equal(held, roles) {
-		return ctx
-	}
-	return context.WithValue(ctx, claimRolesKey{}, roles)
-}
-
-// ClaimNameReserved says whether name is another configured role's canonical claim identity.
-// Exact identity, not a prefix or numbered-name grammar, protects retained role-shaped names.
-func ClaimNameReserved(ctx context.Context, name claim.Agent, role claim.Role) bool {
+// ClaimNameReserved says whether name is another built-in role's canonical claim identity.
+// The exact name matters, not its prefix or the spelling of a numbered agent.
+func ClaimNameReserved(name claim.Agent, role claim.Role) bool {
 	if name == "" || name == claim.Agent(role) {
 		return false
 	}
-	roles, ok := ctx.Value(claimRolesKey{}).([]claim.Role)
-	if !ok {
-		roles = claim.Roles
-	}
-	return slices.Contains(roles, claim.Role(name))
+	return slices.Contains(claim.Roles, claim.Role(name))
 }
 
 // AgentRoleSQL is the own role of a named agent identified by issue, generation and agent.
@@ -567,7 +530,7 @@ func OfAnotherRoleSQL(step string) string {
 
 // DecodeRunning reads what RunningColumn, StoppedColumn and ActsColumn answer: planned is false
 // for NULL, a run with no plan rows, and rows is the array otherwise, in its order.
-func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned bool, err error) {
+func DecodeRunning(raw []byte) (rows []RunningRow, planned bool, err error) {
 	if raw == nil {
 		return nil, false, nil
 	}
@@ -577,7 +540,7 @@ func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned 
 	for i := range rows {
 		row := &rows[i]
 		row.OfAnotherRole = row.OfAnotherRole ||
-			ClaimNameReserved(ctx, plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
+			ClaimNameReserved(plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
 	}
 	return rows, true, nil
 }
@@ -634,7 +597,7 @@ type IdleView struct {
 	// reads only that.
 	Waiting bool
 	// WaitingStarts are the starts that wait for the issue's pod, each role and slot once, in the
-	// order their rows were queued (PodWaitingStart): built before the deployment defined their role
+	// order their rows were queued (PodWaitingStart): built before the issue's plan named the role
 	// or without their claim's slot (an outbox start row StartWaitsForPodSQL holds). Only the pod's
 	// update round or its release lets them start. The release of a pod no claim owns reads them for
 	// its notice of a held wait, which names what the pod lacks of each start, its role or its slot,

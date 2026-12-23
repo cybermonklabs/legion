@@ -32,7 +32,7 @@ import (
 //     has an open child of its own in Dispatch;
 //   - a member whose parent is done;
 //   - a member of a tree whose root is done;
-//   - a member at a step of a role the deployment defines, with that step's open run, whose
+//   - a member at a step of a role the issue's plan defines, with that step's open run, whose
 //     record computes its step role from the step-run rows (stepRoleSQL), so the judgement's
 //     read of it reads step_starts.
 //

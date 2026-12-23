@@ -5,19 +5,16 @@
  * construction. The exceptions are `daemon-pane.go`'s own copies of the daemon's tables of the
  * handoff words and role phases (`handoffWords`, `rolePhases`), its resolution of the real gh,
  * its write of the claim's gh bundle, its rule that the launcher directory leads a pane's PATH,
- * its join and write of a system prompt, the parts of a step of a role of the deployment
- * (`stepPromptPaths`), the sentence that tells an architect the roles of its deployment
- * (`deploymentRolesLine`), the sentence that tells it the models a role of its plan can name
- * (`modelsFragmentCopy`), the sentence of its production check (`productionCheckLine`), and its
- * rule of an owner's launch and its read and copy of a plan guidance. The program carries these
- * because one program runs against each label's checkout of the daemon module, and an older one
- * names them otherwise or lacks them; each one's comment says so. `daemon-pane_test.go` holds
- * the step parts, the role, models and production check sentences, the owner rule, the read, the
- * copy and the join to the daemon's at this checkout
- * (`goInDaemonModule` compiles it with the program under `go test -c`).
- * `workerPane` builds a phase worker's whole pane environment over it, `composeRolePrompt` the
- * prompt a launch of any role starts with, and `composeStepPrompt` the prompt a launch of a step
- * of a role of the rig's deployment starts with.
+ * its join and write of a system prompt, the sentence that tells an owner the roles a step of its
+ * plan may name (`deploymentRolesLine`), the sentence that tells it the models a role of its plan
+ * can name (`modelsFragmentCopy`), the sentence of its production check (`productionCheckLine`),
+ * and its rule of an owner's launch and its read and copy of a plan guidance. The program carries
+ * these because one program runs against each label's checkout of the daemon module, and an older
+ * one names them otherwise or lacks them; each one's comment says so. `daemon-pane_test.go` holds
+ * the role, models and production check sentences, the owner rule, the read, the copy and the join
+ * to the daemon's at this checkout (`goInDaemonModule` compiles it with the program under
+ * `go test -c`). `workerPane` builds a phase worker's whole pane environment over it, and
+ * `composeRolePrompt` the prompt a launch of any role starts with.
  */
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -26,6 +23,7 @@ import type { LegionRole } from "@legion/contracts";
 import { DEFAULT_ENVOY_URL } from "@legion/envoy-client/envoy-settings";
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { prebuiltProgram } from "../../test/prebuilt";
 import { withGoOverlay } from "./go-overlay";
 import { RIG_WORLD } from "./rig-world";
@@ -112,7 +110,7 @@ function prebuiltFor(
 
 /** Runs `./cmd/daemon-pane` in `module` and returns its stdout: for `run`, the program, `go run`,
  * with `args`; for `test`, its test binary, built by `go test -c`, with `args`, the binary's flags
- * (`-test.run`, `-test.v`). `input` is its stdin, the caller's own when there is none. Each key of
+ * (`-test.run`, `-test.v`). `input` is its stdin, which is none when there is no input. Each key of
  * `files` is a path of the module, and the overlay stands the rig's file its value names there:
  * `daemon-pane.go` as `cmd/daemon-pane/main.go`, for a test `daemon-pane_test.go` as
  * `cmd/daemon-pane/main_test.go` beside it, and a file of the module for a run against a daemon
@@ -141,17 +139,20 @@ export function goInDaemonModule(
     return withGoOverlay(
       replace,
       (overlay) => {
+        // A pane's standard error is part of what the rig reads of it (rig.test.ts reads the
+        // tester's empty), so go's own output, such as `go: downloading` lines on a cold module
+        // cache, stays off it and reaches only the error a failed go throws.
         if (command === "run") {
-          return spawnOrThrow(
-            ["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args],
-            module,
-            input
-          );
+          return goOutputSync(["run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {
+            cwd: module,
+            stdin: new TextEncoder().encode(input ?? ""),
+            quiet: true,
+          });
         }
         const binary = path.join(scratch, "daemon-pane.test");
-        const built = spawnOrThrow(
-          ["go", "test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],
-          module
+        const built = goOutputSync(
+          ["test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],
+          { cwd: module, quiet: true }
         );
         // `go test -c` exits 0 and writes no binary for a package with no test file.
         if (!existsSync(binary)) {
@@ -166,13 +167,13 @@ export function goInDaemonModule(
   }
 }
 
-/** Runs `argv` in `cwd`, `input` on its stdin (the caller's own when there is none), and
+/** Runs `argv` in `cwd`, `input` on its stdin (none when there is no input), and
  * returns its stdout, or throws with its stderr and its stdout, where a test binary reports a
  * failed test, when it exits other than 0. */
 function spawnOrThrow(argv: readonly string[], cwd: string, input?: string): string {
   const result = Bun.spawnSync([...argv], {
     cwd,
-    stdin: input === undefined ? "inherit" : new TextEncoder().encode(input),
+    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -185,23 +186,23 @@ function spawnOrThrow(argv: readonly string[], cwd: string, input?: string): str
   return result.stdout.toString();
 }
 
-/** Runs daemon-pane.go in `module` with `args`, `input` on its stdin (the caller's own stdin when
- * there is none), and returns its stdout. */
+/** Runs daemon-pane.go in `module` with `args`, `input` on its stdin (none when there is no
+ * input), and returns its stdout. */
 export function runDaemonPane(module: string, args: readonly string[], input?: string): string {
   return goInDaemonModule(module, { "cmd/daemon-pane/main.go": PROGRAM }, "run", args, input);
 }
 
 /** The prompt a launch of `role` starts with, as the daemon in `module` composes it (daemon-pane.go
  * `prompt`): the role's parts, a blank line, then its addressing, which for an architect goes on
- * with the roles of the rig's deployment where the module's daemon has the key `roles`, then with
- * the models sentence of a deployment that lists none where it has the key `models`, for the
- * architect of a tree's root then with the design gate steps, and for every architect ends with
- * the production check where the module's daemon has the key `production_check`, byte for byte as
- * the daemon writes the prompt file. The claim is the rig's: its issue is the root of its tree, or
- * a child under that root, in the world's repository (`RIG_WORLD`). `planGuidance` is the path of
- * a deployment's plan guidance file: an owner's prompt then ends with a blank line and the daemon's
- * copy of that file, and any other role's is unchanged; a checkout whose daemon has no key
- * `plan_guidance` refuses it. */
+ * with the roles a step of its plan may name, then with the models sentence of a deployment that
+ * lists none where the module's daemon has the key `models`, for the architect of a tree's root
+ * then with the design gate steps, and for every architect ends with the production check where
+ * the module's daemon has the key `production_check`, byte for byte as the daemon writes the
+ * prompt file. The claim is the rig's: its issue is the root of its tree, or a child under that
+ * root, in the world's repository (`RIG_WORLD`). `planGuidance` is the path of a deployment's plan
+ * guidance file: an owner's prompt then ends with a blank line and the daemon's copy of that file,
+ * and any other role's is unchanged; a checkout whose daemon has no key `plan_guidance` refuses
+ * it. */
 export function composeRolePrompt(
   module: string,
   role: LegionRole,
@@ -217,31 +218,6 @@ export function composeRolePrompt(
     RIG_WORLD.repository,
     RIG_WORLD.defaultBranch,
     ...guidance,
-  ]);
-}
-
-/** The two roles of the rig's deployment (daemon-pane.go's `rigRoles`): the checker, whose steps
- * are of the type testing, and the critic, of the type review. */
-export type RigRole = "checker" | "critic";
-
-/** The prompt a launch of a step of `role` starts with, as the daemon in `module` composes it
- * (daemon-pane.go `prompt step`): the headless part every phase worker is told, the role's own
- * prompt file, `promptFile`, then the daemon's part every phase worker ends with, a blank line, then
- * the addressing of the rig's claim of that role on a child issue in the world's repository
- * (`RIG_WORLD`), byte for byte as the daemon writes the prompt file. It throws where the module's
- * daemon has no key `roles`, since no launch of that daemon starts a role of a deployment. */
-export function composeStepPrompt(
-  module: string,
-  promptFile: string,
-  role: RigRole = "checker"
-): string {
-  return runDaemonPane(module, [
-    "prompt",
-    "step",
-    path.resolve(promptFile),
-    RIG_WORLD.repository,
-    RIG_WORLD.defaultBranch,
-    role,
   ]);
 }
 

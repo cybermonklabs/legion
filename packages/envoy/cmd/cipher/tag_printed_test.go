@@ -18,8 +18,6 @@ import (
 // and no part of the secret. Control: each rule still takes a value it accepts.
 func TestARefusedTagValueOrNameIsNotPrinted(t *testing.T) {
 	t.Parallel()
-	// The secret holds a '.', which no GitHub login holds, an upper-case letter, which no scope
-	// name or email entry holds, and lower case, which no secret NAME holds.
 	const secret = "hunter2pw-Tags.7c3e91"
 	refusals := []struct {
 		name  string
@@ -37,7 +35,6 @@ func TestARefusedTagValueOrNameIsNotPrinted(t *testing.T) {
 		{"--requesters, none beside an entry", func() error { _, err := checkRequesters("none "+secret, true); return err }, "--requesters: none removes the tag and is given alone"},
 		{"--requesters, none on create", func() error { _, err := checkRequesters("none "+secret, false); return err }, "--requesters: none names no person or service"},
 		{"--scopes, an entry that is no scope name", func() error { _, err := checkScopes(secret, false); return err }, "--scopes: scopes names the part of a Google scope"},
-		// The secret in lower case passes a scope name's pattern, so the list fails on its repeat.
 		{"--scopes, a scope given twice", func() error {
 			_, err := checkScopes("hunter2pw-tags.7c3e91 hunter2pw-tags.7c3e91", false)
 			return err

@@ -1,5 +1,3 @@
-// Credential and CLI half of issue_create_receiver_e2e_test.go. Credentials stay on stdin or
-// in private scratch. Stdout holds only structured evidence; no upstream diagnostic is printed.
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -34,16 +32,20 @@ const input = z
     controllerEnrollment: z.string(),
     controllerSubjectFile: z.string(),
     setting: z.string().optional(),
+    scopeCase: z.string().optional(),
   })
   .parse(await Bun.stdin.json());
 const cli = join(input.root, "packages/envoy-client/bin/dispatch.ts");
 const secretFile = join(input.private, "secrets.json");
-// A public project beside RCVR, which no credential of the proof names.
 const OTHER_PROJECT = "RCVO";
 const issueSchema = z.object({
   key: z.string(),
   title: z.string(),
   parent: z.string().nullable().optional(),
+  created_by: z
+    .object({ kind: z.string(), id: z.string(), proven: z.boolean().optional() })
+    .nullable()
+    .optional(),
 });
 const tokenSchema = z.object({ id: z.string(), name: z.string(), scopes: z.array(z.string()) });
 const objectSchema = z.object({
@@ -68,7 +70,8 @@ const wireSchema = z.object({
 type Wire = z.infer<typeof wireSchema>;
 type Env = Record<string, string>;
 const secrets = new Set<string>();
-if (process.argv[2] !== "seed") {
+const mode = process.argv[2];
+if (mode !== "seed" && mode !== "scope-seed") {
   for (const secret of z.array(z.string()).parse(JSON.parse(await readFile(secretFile, "utf8"))))
     secrets.add(secret);
 }
@@ -131,9 +134,6 @@ function personEnvironment(): Env {
     [DEVICE_LOGIN_FILE_VAR]: join(input.private, "person-login.json"),
   };
 }
-// The two pods of the project's one worker account: each pod's session, the token Kubernetes
-// projects for it for each audience, and the directory of its role's own key. Registration and
-// every trade of the pod read the same entry.
 type Pod = {
   label: string;
   session: string;
@@ -155,7 +155,11 @@ const controllerPod: Pod = {
   subjectFile: input.controllerSubjectFile,
   keyDirectory: "controller-key",
 };
-// A pod's role trades the token Kubernetes projects for its pod, proved with the role's own key.
+const replacementPod = {
+  ...controllerPod,
+  session: "receiver-controller-replacement",
+  keyDirectory: "replacement-key",
+};
 function podEnvironment(pod: Pod): Env {
   return {
     ...environment(pod.session),
@@ -238,8 +242,6 @@ async function authenticated(
     body
   );
 }
-// A pod's scopes are the behavior under test, not a precondition of the rest: a pod check records
-// its result with prerequisite false and the run goes on to the pod's creates.
 async function introspect(
   client: BrokerTokenClient,
   label: string,
@@ -319,14 +321,17 @@ async function listIssues(project = "RCVR") {
   const { response, data } = await browser("GET", `/api/v1/issues?project=${project}&limit=200`);
   const page = objectSchema.parse(data);
   need(
-    response.status === 200 && page.issues && page.total !== undefined && page.total <= 200,
+    response.status === 200 && page.issues && page.total === page.issues.length,
     "read-whole-issue-list-after-operation"
   );
-  return page.issues.map((issue) => ({
-    key: issue.key,
-    title: issue.title,
-    parent: issue.parent ?? null,
-  }));
+  return page.issues
+    .toSorted((a, b) => a.key.localeCompare(b.key))
+    .map((issue) => ({
+      key: issue.key,
+      title: issue.title,
+      parent: issue.parent ?? null,
+      actor: issue.created_by ?? null,
+    }));
 }
 async function unrelatedPublicProjectRead() {
   const { response, data } = await browser("GET", "/api/v1/projects");
@@ -354,8 +359,6 @@ async function cliCreates() {
 
 async function seed() {
   stage = "real-cli-sign-in";
-  // The Go fixture obtained the browser cookie through OIDC. The CLI gets its own consented
-  // credential: person+p0 alone, never the browser's implicitly complete model scope set.
   const login = await runCLI(
     [
       "login",
@@ -392,21 +395,34 @@ async function seed() {
   for (const value of [loginFile.key, loginFile.refresh_token, loginFile.access_token])
     if (value) await keepSecret(value);
   const person = await brokerClient(personEnvironment(), "receiver-person");
+  if (input.scopeCase) {
+    const minted = await browser("POST", "/api/v1/me/agent-tokens", {
+      name: "issue-create-only",
+      scopes: ["issue-create"],
+    });
+    const token = objectSchema.parse(minted.data);
+    need(minted.response.status === 201 && token.token, "real-api-mints-issue-create");
+    await keepSecret(token.token);
+    need(
+      JSON.stringify(token.scopes) === '["issue-create"]',
+      "real-api-mints-issue-create-without-person"
+    );
+    await writeFile(join(input.private, "issue-create-token"), token.token, { mode: 0o600 });
+  }
   await introspect(person, "person", ["person", "p0"]);
   await whoami("minting-browser");
   await whoami("consented-person", person, ["person", "p0"]);
 
   stage = "real-personal-token-mint";
-  // Mint as the same person's real OIDC browser session: the token API requires approve,
-  // which a consented Dispatch CLI sign-in intentionally cannot hold.
-  // All pre-migration rows are actual API mints, including a credential holding no scope.
-  for (const [name, scopes] of [
-    ["p0-only", ["p0"]],
-    ["person-only", ["person"]],
-    ["no-scopes", []],
-    ["person-approve", ["person", "approve"]],
-    ["all-old", ["person", "approve", "p0"]],
-  ] as const) {
+  for (const [name, scopes] of input.scopeCase
+    ? []
+    : ([
+        ["p0-only", ["p0"]],
+        ["person-only", ["person"]],
+        ["no-scopes", []],
+        ["person-approve", ["person", "approve"]],
+        ["all-old", ["person", "approve", "p0"]],
+      ] as const)) {
     const minted = await browser("POST", "/api/v1/me/agent-tokens", { name, scopes });
     const token = objectSchema.parse(minted.data);
     need(minted.response.status === 201 && token.token, `real-api-mint-${name}`);
@@ -429,7 +445,6 @@ async function seed() {
     default_assignee: input.person,
   });
   need(project.response.status === 201, "real-api-create-public-project");
-  // A second public project: the controller's token may write there, but not create.
   const other = await browser("POST", "/api/v1/projects", {
     key: OTHER_PROJECT,
     name: "Receiver proof, another project",
@@ -458,18 +473,22 @@ async function seed() {
 
   stage = "real-issue-pod-registration";
   await registerPod(issuePod);
-  const role = await brokerClient(podEnvironment(issuePod), issuePod.session);
-  await introspect(role, issuePod.label, [], false);
+  if (!input.scopeCase) {
+    const role = await brokerClient(podEnvironment(issuePod), issuePod.session);
+    await introspect(role, issuePod.label, [], false);
+  }
 
   stage = "real-controller-pod-registration";
   await registerPod(controllerPod);
-  const controller = await brokerClient(podEnvironment(controllerPod), controllerPod.session);
-  await introspect(controller, controllerPod.label, ["issue-create"], false);
+  if (input.scopeCase) {
+    await registerPod(replacementPod);
+  } else {
+    const controller = await brokerClient(podEnvironment(controllerPod), controllerPod.session);
+    await introspect(controller, controllerPod.label, ["issue-create"], false);
+  }
   await unrelatedPublicProjectRead();
 }
 
-// registerPod makes the pod's role key and registers the pod's session, bound to that key's
-// thumbprint, as the daemon registers each role it starts.
 async function registerPod(pod: Pod) {
   const directory = join(input.private, pod.keyDirectory);
   await mkdir(directory, { mode: 0o700 });
@@ -493,7 +512,6 @@ async function registerPod(pod: Pod) {
   );
 }
 
-// enforced is the status a row's own-project create must get with enforcement on.
 type Row = {
   name: string;
   client: BrokerTokenClient | string;
@@ -580,8 +598,6 @@ async function matrix() {
       }
     }
   }
-  // The controller's issue-create names RCVR alone: with enforcement on, it creates nowhere else,
-  // though its token may write in another public project.
   for (const path of createPaths) {
     await create(controllerRow, {
       project: OTHER_PROJECT,
@@ -595,9 +611,95 @@ async function matrix() {
   await unrelatedPublicProjectRead();
 }
 
-// create records one create as row. A 201 must add exactly that issue to the project; a 403 must
-// be ISSUE_CREATE_SCOPE_REQUIRED naming issue-create, with nothing written and, where refusal is
-// given, with those words in the reason.
+async function scopeMatrix() {
+  stage = "scope-matrix";
+  const role = async (pod: Pod, scopes: string[]) => {
+    const env = podEnvironment(pod);
+    const client = await brokerClient(env, pod.session);
+    await introspect(client, pod.keyDirectory, scopes, false);
+    return { client, session: pod.session };
+  };
+  const controlCases = ["1", "4", "5", "9-fresh"];
+  const wanted = input.scopeCase === "candidate" ? [...controlCases, "7", "8", "10"] : controlCases;
+  for (const number of wanted) {
+    const project = number === "5" ? OTHER_PROJECT : "RCVR";
+    const want = ["4", "7", "8", "9-fresh"].includes(number) ? 201 : 403;
+    let credentials: { client: BrokerTokenClient | string; session: string };
+    switch (number) {
+      case "7": {
+        const client = await brokerClient(personEnvironment(), "receiver-person");
+        await introspect(client, "scope-person", ["person", "p0"]);
+        credentials = { client, session: "receiver-person" };
+        break;
+      }
+      case "8": {
+        const client = await readFile(join(input.private, "issue-create-token"), "utf8");
+        await whoami("scope-agent-token", client, ["issue-create"]);
+        credentials = { client, session: "receiver-personal" };
+        break;
+      }
+      case "4":
+      case "5":
+        credentials = await role(controllerPod, ["issue-create"]);
+        break;
+      case "9-fresh":
+        credentials = await role(replacementPod, ["issue-create"]);
+        break;
+      default:
+        credentials = await role(issuePod, []);
+        break;
+    }
+    for (const path of ["v1", "v2"]) {
+      const assertion = `scope-create-${number}-${path}`;
+      const title = `Issue create scope ${number} ${path}`;
+      const before = await Promise.all([listIssues("RCVR"), listIssues(OTHER_PROJECT)]);
+      const { response, data } = await authenticated(
+        credentials.client,
+        "POST",
+        `/api/${path}/issues`,
+        {
+          project,
+          title,
+          force: true,
+          actor: { kind: "session", id: credentials.session },
+        }
+      );
+      const after = await Promise.all([listIssues("RCVR"), listIssues(OTHER_PROJECT)]);
+      const answer = objectSchema.parse(data);
+      const index = project === OTHER_PROJECT ? 1 : 0;
+      const created = after[index].find((issue) => issue.key === answer.key);
+      const same = (i: 0 | 1, except?: string) =>
+        JSON.stringify(before[i]) === JSON.stringify(after[i].filter((row) => row.key !== except));
+      const made =
+        response.status === 201 &&
+        !!created &&
+        created.title === title &&
+        created.actor?.kind === "session" &&
+        created.actor.id === credentials.session &&
+        same(index, created.key) &&
+        same(index === 0 ? 1 : 0);
+      const refused =
+        response.status === 403 &&
+        answer.code === "ISSUE_CREATE_SCOPE_REQUIRED" &&
+        ((response.headers.get("www-authenticate") ?? "").includes('scope="issue-create"') ||
+          String(answer.error ?? answer.detail ?? "").includes("issue-create scope")) &&
+        same(0) &&
+        same(1);
+      record(assertion, want === 201 ? made : refused, {
+        status: response.status,
+        made,
+        refused,
+        project,
+        session: credentials.session,
+        code: answer.code ?? "",
+        before,
+        after,
+      });
+    }
+  }
+  await unrelatedPublicProjectRead();
+}
+
 async function create(
   row: Row,
   options: {
@@ -659,7 +761,6 @@ async function create(
       names_scope: reason.includes("issue-create"),
     };
   }
-  // Always read after each operation, including unexpected success under a control.
   const [afterList, afterCounts] = await Promise.all([listIssues(project), counts()]);
   const created = afterList.filter(
     (issue) => !beforeList.some((before) => before.key === issue.key)
@@ -688,8 +789,9 @@ async function create(
 }
 
 try {
-  if (process.argv[2] === "seed") await seed();
-  else if (process.argv[2] === "matrix") await matrix();
+  if (mode === "seed" || mode === "scope-seed") await seed();
+  else if (mode === "matrix") await matrix();
+  else if (mode === "scope-matrix") await scopeMatrix();
   else need(false, "known-driver-mode");
 } catch {
   record(`${stage}-completed`, false);

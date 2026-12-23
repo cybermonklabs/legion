@@ -10,7 +10,8 @@ go_library(
 
 go_test(
     name = "jobstart_test",
+    size = "small",  # keep
     srcs = ["jobstart_test.go"],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":jobstart"],
 )

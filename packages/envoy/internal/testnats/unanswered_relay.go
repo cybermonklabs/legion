@@ -30,36 +30,20 @@ import (
 // until Restore, so no reconnect can come before the test lets the link back: a test then knows
 // that what it reads before Restore came before any reconnect.
 type UnansweredRelay struct {
-	subject  string
-	url      string
-	listener net.Listener
-	rewrite  func([]byte) ([]byte, bool) // Set before serve starts.
-	mu       sync.Mutex
-	pass     int
-	drops    int
-	sends    int
-	to       string
-	// links holds both ends of every link the relay has joined, under mu, for Drop.
-	links []net.Conn
-	// cut, under mu, has the relay close every link it accepts at once (Cut, Restore).
-	cut bool
-	// pings counts the PINGs the client sent and the relay passed on, pongs the PONGs the server
-	// answered and the relay handed the client, both under mu; pingsAtDrop is pings when the last
-	// drop was made. The server answers PINGs in order, so on a link where every PING passed on got
-	// its PONG, the PONG that takes pongs past pingsAtDrop answers the first PING sent after the
-	// dropped request (FlushedSinceDrop). That PING is the flush behind the request only when the
-	// client sends no periodic PING (nats.go's PingInterval) between the request and its flush;
-	// otherwise it can be that keepalive, and the flush may still be pending. Both counts run across
-	// every link and nothing resets them, so a PING a Drop cut off before its PONG came back leaves
-	// pongs one behind on every later link: after a later drop, the PONG that takes pongs past
-	// pingsAtDrop answers a later PING. The answer comes late then, never early.
+	subject                   string
+	url                       string
+	listener                  net.Listener
+	rewrite                   func([]byte) ([]byte, bool)
+	mu                        sync.Mutex
+	pass                      int
+	drops                     int
+	sends                     int
+	to                        string
+	links                     []net.Conn
+	cut                       bool
 	pings, pongs, pingsAtDrop int
-	// release, when not nil, holds the next send of the subject until it is closed (HoldNext),
-	// under mu.
-	release <-chan struct{}
-	// writes orders what the relay writes to the server: a held send is written from a goroutine
-	// of its own once released, beside the lines relayed after it.
-	writes sync.Mutex
+	release                   <-chan struct{}
+	writes                    sync.Mutex
 }
 
 // StartUnansweredRelayOn relays to the NATS server at target, a client URL such as URL returns, on
@@ -165,8 +149,6 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.release = release
 }
 
-// send records a send of the armed subject and decides whether to drop, redirect or hold it.
-// A send of another subject passes through unchanged and is not counted.
 func (r *UnansweredRelay) send(subject string) (dropped bool, to string, release <-chan struct{}) {
 	if subject != r.subject {
 		return false, "", nil
@@ -190,7 +172,6 @@ func (r *UnansweredRelay) send(subject string) (dropped bool, to string, release
 	return false, "", release
 }
 
-// write relays line and payload, which may be empty, to server, under writes.
 func (r *UnansweredRelay) write(server net.Conn, line string, payload []byte) error {
 	r.writes.Lock()
 	defer r.writes.Unlock()
@@ -242,7 +223,6 @@ func (r *UnansweredRelay) Restore() {
 	r.cut = false
 }
 
-// dropLocked closes both ends of every link the relay holds. The caller holds r.mu.
 func (r *UnansweredRelay) dropLocked() {
 	for _, link := range r.links {
 		_ = link.Close()
@@ -250,9 +230,6 @@ func (r *UnansweredRelay) dropLocked() {
 	r.links = nil
 }
 
-// serve joins each connection the relay accepts to the server until the listener closes, and
-// closes one it accepts while it is cut (Cut). The cut is read with the link's join, under one
-// hold of mu, so a Cut either closes the link with the others or finds it refused.
 func (r *UnansweredRelay) serve(target string) {
 	for {
 		client, err := r.listener.Accept()
@@ -278,8 +255,6 @@ func (r *UnansweredRelay) serve(target string) {
 	}
 }
 
-// filter relays what the client sends to the server. It can drop, redirect, or rewrite selected
-// publishes, or hold one until released. It passes every other message unchanged.
 func (r *UnansweredRelay) filter(server, client net.Conn) {
 	defer func() {
 		_ = client.Close()
@@ -292,9 +267,6 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 			return
 		}
 		fields := strings.Fields(line)
-		// `PUB <subject> [reply] <bytes>` and `HPUB <subject> [reply] <header bytes> <bytes>` are
-		// each followed by that many bytes and a CRLF. A line with fewer than three fields is
-		// neither, whatever its first word says.
 		if len(fields) < 3 || (!strings.EqualFold(fields[0], "PUB") && !strings.EqualFold(fields[0], "HPUB")) {
 			if err := r.write(server, line, nil); err != nil {
 				return
@@ -351,11 +323,6 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 	}
 }
 
-// toClient relays what the server sends to the client, a protocol message at a time, counting
-// each PONG once it is in the client's socket (FlushedSinceDrop). A message the server delivers,
-// `MSG <subject> <sid> [reply] <bytes>` or `HMSG <subject> <sid> [reply] <header bytes> <bytes>`,
-// is passed on with the payload its header counts, so no payload is read as a PONG; every other
-// line is passed on as it is.
 func (r *UnansweredRelay) toClient(client, server net.Conn) {
 	defer func() {
 		_ = client.Close()

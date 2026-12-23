@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// legacyOpsNoStream drops exactly the selected method's first operation without
-// calling the real handle. Later operations go to that real bucket with every
-// argument and option unchanged. Its counters establish the fault and resend;
-// only reads of the real bucket below establish the operation's result.
 type legacyOpsNoStream struct {
 	nats.KeyValue
 	method string
@@ -104,8 +100,6 @@ func legacyNoStreamSentinel(t *testing.T, base KeyValue) {
 	}
 }
 
-// A legacy PutString whose first send draws "no response from stream" is sent again, and the
-// bucket holds its string at the revision it returns.
 func TestALegacyPutStringNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
 	base, _ := legacyNoStreamBucket(t, "kv_legacy_no_stream_putstring")
@@ -121,9 +115,6 @@ func TestALegacyPutStringNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	legacyNoStreamSentinel(t, base)
 }
 
-// A legacy Create whose first send draws "no response from stream" is sent again and stored at
-// the revision it returns, and a Create over the live key it made, whose first send draws the same
-// answer, is still refused and leaves the key's value and revision.
 func TestALegacyCreateNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.T) {
 	t.Parallel()
 	base, _ := legacyNoStreamBucket(t, "kv_legacy_no_stream_create")
@@ -136,7 +127,6 @@ func TestALegacyCreateNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 		t.Fatalf("L1 Create: a no-stream create must store its value at the returned revision: revision %d, write %v, sends %d, entry %v, read %v", revision, writeErr, fault.sends, entry, readErr)
 	}
 
-	// The same retry path must not turn Create into an unconditional overwrite.
 	conflicting, conflictFault := legacyNoStreamHandle(base, "Create")
 	_, conflict := conflicting.Create(key, []byte("must not replace the created value"))
 	kept, keptErr := base.Legacy().Get(key)
@@ -146,9 +136,6 @@ func TestALegacyCreateNoStreamTookIsSentAgainAndStillRefusesALiveKey(t *testing.
 	legacyNoStreamSentinel(t, base)
 }
 
-// A legacy Update whose first send draws "no response from stream" is sent again with the last
-// revision it was given: at the key's current revision it stores its value, and at a stale one
-// the server refuses it and the key keeps its current value and revision.
 func TestALegacyUpdateNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) {
 	t.Parallel()
 	base, _ := legacyNoStreamBucket(t, "kv_legacy_no_stream_update")
@@ -163,8 +150,6 @@ func TestALegacyUpdateNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) {
 		t.Fatalf("L1 Update: a no-stream update must store its value at the returned revision: revision %d, write %v, sends %d, entry %v, read %v", revision, writeErr, fault.sends, entry, readErr)
 	}
 
-	// A stale, nonzero last argument must survive both sends, not become zero or
-	// an unconditional put. The server, not a forwarding record, judges it.
 	conflicting, conflictFault := legacyNoStreamHandle(base, "Update")
 	_, conflict := conflicting.Update(key, []byte("must not replace the updated value"), older)
 	kept, keptErr := base.Legacy().Get(key)
@@ -174,9 +159,6 @@ func TestALegacyUpdateNoStreamTookIsSentAgainWithItsLastRevision(t *testing.T) {
 	legacyNoStreamSentinel(t, base)
 }
 
-// A legacy Delete whose first send draws "no response from stream" is sent again: it writes a DEL
-// marker after the key's revisions and the stream keeps them, and a Delete at a stale
-// LastRevision is still refused (legacyNoStreamStaleDeleteOption).
 func TestALegacyDeleteNoStreamTookIsSentAgainAndKeepsHistory(t *testing.T) {
 	t.Parallel()
 	base, js := legacyNoStreamBucket(t, "kv_legacy_no_stream_delete")
@@ -199,9 +181,6 @@ func TestALegacyDeleteNoStreamTookIsSentAgainAndKeepsHistory(t *testing.T) {
 	legacyNoStreamSentinel(t, base)
 }
 
-// A legacy Purge whose first send draws "no response from stream" is sent again: it writes a
-// PURGE marker with a subject rollup that removes the key's earlier revisions, and a Purge at a
-// stale LastRevision is still refused (legacyNoStreamStaleDeleteOption).
 func TestALegacyPurgeNoStreamTookIsSentAgainAndRemovesHistory(t *testing.T) {
 	t.Parallel()
 	base, js := legacyNoStreamBucket(t, "kv_legacy_no_stream_purge")
@@ -223,11 +202,6 @@ func TestALegacyPurgeNoStreamTookIsSentAgainAndRemovesHistory(t *testing.T) {
 	legacyNoStreamSentinel(t, base)
 }
 
-// legacyNoStreamStaleDeleteOption sends method, Delete or Purge, at a stale LastRevision through a
-// handle whose first send draws "no response from stream". A valid fence alone cannot detect a
-// dropped option: an unfenced delete or purge would succeed too. Both real revisions of the key
-// stay intact only if the send after the fault still carries LastRevision, which the server
-// judges.
 func legacyNoStreamStaleDeleteOption(t *testing.T, base KeyValue, js nats.JetStreamContext, method string) {
 	t.Helper()
 	const key = "fenced.target"

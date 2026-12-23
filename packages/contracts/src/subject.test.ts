@@ -11,6 +11,7 @@ import {
   legionControllerNoticeSubject,
   legionStateSubject,
   legionWakeSubject,
+  legionWorkerSubject,
   mergeBotRunSubject,
   NO_PROJECT,
   roleSubject,
@@ -49,6 +50,7 @@ const builders: Record<string, (...args: string[]) => string> = {
   roleSubject: (project = "", role = "") => roleSubject(project, role),
   legionWakeSubject: (token = "") => legionWakeSubject(token),
   legionStateSubject: (token = "") => legionStateSubject(token),
+  legionWorkerSubject: (token = "") => legionWorkerSubject(token),
   mergeBotRunSubject: (token = "", event = "") => mergeBotRunSubject(token, event),
 };
 

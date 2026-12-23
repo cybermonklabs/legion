@@ -26,7 +26,8 @@ const agentTokenExpiryVersion = 20261222114300
 // the release rolls (previousBuildDatabase).
 //
 //   - The migration's row: the previous build mints a token of alice's naming no expiry, then this
-//     tree boots beside it and migrates. The token's expires_at is 90 days after the migration ran
+//     tree's migrate step migrates the database while the previous build serves, and this tree
+//     boots beside it. The token's expires_at is 90 days after the migration ran
 //     (its schema_migrations applied_at), by the database's arithmetic. Where the previous build
 //     already carries the migration, as CI's same-build job pairs, the database held the column
 //     before the mint, and the token's expires_at is 90 days after its own created_at instead; the
@@ -92,6 +93,7 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 	}
 
 	before := mintPrevious("minted by the previous build before the migration")
+	builds.migrateLane(t, builds.executable)
 	current := builds.startCurrent(t, nil)
 	var applied time.Time
 	if err := builds.database.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = $1`, agentTokenExpiryVersion).Scan(&applied); err != nil {

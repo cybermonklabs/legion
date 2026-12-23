@@ -1,0 +1,192 @@
+import {
+  DISPATCH_SETTINGS,
+  type DispatchApiMethod,
+  dispatchSettingWriteMethods,
+} from "@legion/contracts";
+import type { DispatchClient } from "../dispatch-http";
+import { ReadCut } from "./as-of";
+import {
+  type DispatchToolResult,
+  defined,
+  optionalString,
+  type SessionContext,
+  stringArg,
+  type ToolArguments,
+} from "./context";
+import { searchNotRun } from "./failures";
+import { withWriteRecipients } from "./results";
+
+export interface WriteRoute {
+  readonly method: DispatchApiMethod;
+  readonly pattern: string;
+  readonly commands: readonly string[];
+}
+
+const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
+  { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
+  {
+    method: "PATCH",
+    pattern: "/api/v1/issues/{key}",
+    commands: ["issue-update", "issue blocker add", "issue blocker remove"],
+  },
+  { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
+  { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/asks", commands: ["ask"] },
+  { method: "POST", pattern: "/api/v1/artifacts/{id}/asks", commands: ["ask"] },
+  { method: "PATCH", pattern: "/api/v1/asks/{id}", commands: ["edit-ask"] },
+  { method: "POST", pattern: "/api/v1/asks/{id}/resolve", commands: ["resolve-ask"] },
+  { method: "POST", pattern: "/api/v1/asks/{id}/answer", commands: ["answer"] },
+  { method: "PUT", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["follow"] },
+  { method: "DELETE", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["unfollow"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/comments", commands: ["comment", "suggest"] },
+  { method: "POST", pattern: "/api/v1/artifacts/{id}/comments", commands: ["comment", "suggest"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/resolve", commands: ["resolve-comment"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/reopen", commands: ["reopen-comment"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/accept", commands: ["accept-suggestion"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/reject", commands: ["reject-suggestion"] },
+  { method: "PUT", pattern: "/api/v1/comments/{id}/followers/{session}", commands: ["follow"] },
+  {
+    method: "DELETE",
+    pattern: "/api/v1/comments/{id}/followers/{session}",
+    commands: ["unfollow"],
+  },
+  { method: "PATCH", pattern: "/api/v1/comments/{id}", commands: ["edit-comment"] },
+  { method: "DELETE", pattern: "/api/v1/comments/{id}", commands: ["delete-comment"] },
+  { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-message"] },
+  { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/issues/{key}/messages",
+    commands: ["message", "issue-update"],
+  },
+  { method: "POST", pattern: "/api/v1/messages/{id}/reply", commands: ["message"] },
+  { method: "POST", pattern: "/api/v1/agents/{session}/artifacts", commands: ["message"] },
+  { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
+  { method: "POST", pattern: "/api/v1/artifacts/{id}/edits", commands: ["doc-edit"] },
+  { method: "PATCH", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-rename"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/artifacts/{id}/approval-requests",
+    commands: ["request-approval"],
+  },
+  { method: "POST", pattern: "/api/v1/artifacts/{id}/plan-reviews", commands: ["plan-approve"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/artifacts/{id}/versions/{number}/reviews",
+    commands: ["review"],
+  },
+  { method: "POST", pattern: "/api/v1/issues/{key}/results", commands: ["result"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/results/dry-run", commands: ["result"] },
+  { method: "POST", pattern: "/api/v1/results/{id}/retract", commands: ["result"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
+  { method: "POST", pattern: "/api/v1/deploys", commands: ["deploy"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/handoffs/{phase}", commands: ["handoff-write"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/lenses", commands: ["lens"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/constraints", commands: ["constraint"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/state", commands: ["state"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/settle", commands: ["settle"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+    commands: ["premortem-convert"],
+  },
+  { method: "POST", pattern: "/api/v1/issues/{key}/artifacts", commands: ["artifact"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/artifacts", commands: ["artifact"] },
+  { method: "DELETE", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-delete"] },
+  { method: "POST", pattern: "/api/v1/artifacts/{id}/restores", commands: ["artifact-restore"] },
+  { method: "POST", pattern: "/api/v1/markdown/round-trip", commands: ["artifact"] },
+  { method: "POST", pattern: "/api/v1/markdown/file-round-trip", commands: ["artifact"] },
+  { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/projects/{key}/architecture-sources/sync",
+    commands: ["architecture-sync"],
+  },
+  {
+    method: "POST",
+    pattern: "/api/v1/projects/{key}/architecture-source/sync",
+    commands: ["architecture-sync"],
+  },
+  {
+    method: "POST",
+    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
+    commands: ["architecture-sync"],
+  },
+];
+
+const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap(
+  (entry) => {
+    if (entry.shape === "readonly") return [];
+    const pattern = `/api/v1${entry.write}`;
+    return dispatchSettingWriteMethods(entry).map((method) => ({
+      method,
+      pattern,
+      commands: ["config"],
+    }));
+  }
+);
+
+export const WRITE_ROUTES: readonly WriteRoute[] = [...SETTING_WRITE_ROUTES, ...NAMED_WRITE_ROUTES];
+
+const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
+
+export function writeRoute(method: string, path: string): WriteRoute | undefined {
+  const segments = path.split("/");
+  return WRITE_ROUTE_SEGMENTS.find(
+    (route) =>
+      route.row.method === method &&
+      route.segments.length === segments.length &&
+      route.segments.every((part, at) =>
+        part.startsWith("{") ? segments[at] !== "" : part === segments[at]
+      )
+  )?.row;
+}
+
+export async function sendApiCall(
+  args: ToolArguments,
+  client: DispatchClient
+): Promise<DispatchToolResult> {
+  const path = stringArg(args, "path");
+  const method = optionalString(args, "method") as DispatchApiMethod | undefined;
+  const cuts: ReadCut[] = [];
+  const answer =
+    method === undefined
+      ? await client
+          .readRoute(path, {
+            answeredAt: (cut) => {
+              cuts.push(new ReadCut(cut));
+            },
+            absent: (pointers) => cuts[0]?.absent(pointers),
+          })
+          .catch((error: unknown) => {
+            throw searchNotRun(error);
+          })
+      : await client.sendRoute(method, path, optionalString(args, "body"));
+  const warnings = cuts.map((cut) => cut.line());
+  const details = { path, ...defined("method", method) };
+  const warned = warnings.length === 0 ? {} : { warnings };
+  if ("body" in answer) {
+    const { body, type } = answer;
+    return {
+      text: `the answer's body as it came: ${body.byteLength} bytes (${type ?? "no Content-Type"})`,
+      body,
+      details: { ...details, ...defined("content_type", type), bytes: body.byteLength },
+      ...warned,
+    };
+  }
+  const result = { text: JSON.stringify(answer.payload, null, 2), details, ...warned };
+  return method === undefined
+    ? result
+    : withWriteRecipients(result, answer.payload, { json: true });
+}
+
+export async function apiCommand(context: SessionContext): Promise<DispatchToolResult> {
+  return await sendApiCall(context.args, context.newClient());
+}

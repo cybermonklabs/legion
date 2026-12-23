@@ -19,8 +19,7 @@
  *
  *  `unchangedByTheMove` is what the map says of every other moved row, and it lives here
  *  beside the exceptions so that one file holds both halves of the claim: the generation
- *  writes it, and `e2e/__tests__/row-map.test.ts` holds a row with a note to carrying its note
- *  and not that sentence. `newInTheStubbedLayer` is what it says of every row of a spec file
+ *  writes it. `newInTheStubbedLayer` is what it says of every row of a spec file
  *  written in the stubbed layer from the start, keyed by that file: such a row never moved, so
  *  neither sentence about a move is true of it. */
 export const unchangedByTheMove =
@@ -38,7 +37,6 @@ const NEW_IN_THE_STUBBED_LAYER =
 /** The stubbed spec files whose rows were written there from the start, by file. */
 export const newInTheStubbedLayer: Readonly<Record<string, string>> = {
   "inbox-approval-layout.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
-  "issue-details.diagnostic.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "issue-header-layout.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "layout-measure.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,
   "layout-measure-column.stub.e2e.ts": NEW_IN_THE_STUBBED_LAYER,

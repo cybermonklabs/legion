@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  A `broker: answer refused` line of the airlock's proxy port for `407 GRANT_NOT_LIVE` now names the
+  ended grant whenever the broker still holds the row of the proxy password's placeholder: the
+  grant as `placeholder_grant`, the `session` and `runtime` of its enrollment, `not_live`, the first
+  end that came to it (`revoked`, `expired`, `enrollment-ended` or `lease-lapsed`), `ended_at`, when
+  that end came, and `revoked_by`, who revoked the grant, where someone did. A refusal on a
+  connection whose grant ended after it opened names `not_live`, `ended_at` and `revoked_by` beside
+  its caller. Before, such a refusal named only the start of the password's hash and the address of
+  the connection, which for a command behind a front door is the front door's. The `407` the
+  command reads is unchanged.
+
+  A `broker: answer refused` line of the token route's `invalid_grant` now names `reason`, the cause
+  in fixed words that name no value of the request (such as `the session name belongs to another
+  identity`), `session`, the session name the trade was decided under or named, and `subject`, who
+  it was decided for, each where the broker knows it. No other refusal of the API port names them.
+time: 2026-12-18T09:34:51Z
+custom:
+    Issue: INFRA-2773

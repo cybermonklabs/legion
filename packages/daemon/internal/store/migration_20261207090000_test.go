@@ -43,8 +43,9 @@ const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, pe
 // every row of defects, and drops the table own_write_askers and the column. Run a second time it
 // fails nothing, prints the first and the third list empty and the kept requests again, which it
 // keeps, and the server's notices that the table and the column are gone. The store then matches
-// the schema without the request-asker migration, its dependent tree fence, and the blocker merge
-// tables, whose acceptances' triggers call the fence.
+// the schema without the request-asker migration, its dependent tree fence, and the tables whose
+// triggers call the fence: shared_return_reports' fence, the blocker merge tables and the fence on
+// the worker events' tables.
 //
 // The negative controls are the migration absent, where the check's refusals are taken and the
 // test fails there, the way back without its delete of the merge reads, where the outbox still
@@ -60,7 +61,9 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 	migrateWithoutRequestAsker := func(t *testing.T, store *Store) {
 		t.Helper()
 		for _, migration := range all {
-			if migration.Version == requestAskerVersion || migration.Version == treeFenceVersion || migration.Version == blockerMergeReadsVersion {
+			if migration.Version == requestAskerVersion || migration.Version == treeFenceVersion ||
+				migration.Version == sharedReturnReportsFenceVersion || migration.Version == blockerMergeReadsVersion ||
+				migration.Version == workerEventsFenceVersion {
 				continue
 			}
 			if _, err := store.apply(t.Context(), migration); err != nil {
@@ -136,9 +139,11 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		if _, err := store.Migrate(t.Context()); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
-		// A release rollback removes the fence, after the tables whose triggers call it, before
-		// dropping the table it protects.
-		execAll(t, store, wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges"),
+		// A release rollback removes the fence, after the triggers that call it, before dropping
+		// the table it protects.
+		execAll(t, store, wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease),
+			wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges"),
+			wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports"),
 			wayBackOf(t, treeFenceVersion, "the tree write fence"))
 		notice := func(kind, noticeKind string) string {
 			return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)

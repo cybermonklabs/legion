@@ -39,13 +39,14 @@ import {
   dashboardOrigin,
   getArtifactText,
   getArtifactVersion,
+  getIssue,
   listIssueAsks,
   listPriorities,
 } from "./api";
 import { documentEditor } from "./editor";
 import { nextFrames } from "./frames";
 import { functionInPage } from "./function-in-page";
-import { pinFontFaces } from "./layout-check";
+import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutReading } from "./layout-measure";
 import { routeLegacyDist } from "./legacy-web-dist";
 import { type Bounded, settledValue, settlesWithin } from "./settled";
@@ -281,10 +282,26 @@ function treeOf(value: unknown): DocumentJSON | undefined {
 
 /** Stores `markdown` through the API for `view`: as a new issue's spec, whose live text the
  *  editable page draws and whose version 1 the version page draws, or as a new priority's
- *  description. */
-export function seedView(view: "version", markdown: string, title: string): Promise<SeededVersion>;
-export function seedView(view: View, markdown: string, title: string): Promise<SeededView>;
-export async function seedView(view: View, markdown: string, title: string): Promise<SeededView> {
+ *  description. A caller comparing an issue with a seeded question can require the persisted ask
+ *  in the issue detail before opening the page. */
+export function seedView(
+  view: "version",
+  markdown: string,
+  title: string,
+  options?: { readonly waitForOpenAsk?: boolean }
+): Promise<SeededVersion>;
+export function seedView(
+  view: View,
+  markdown: string,
+  title: string,
+  options?: { readonly waitForOpenAsk?: boolean }
+): Promise<SeededView>;
+export async function seedView(
+  view: View,
+  markdown: string,
+  title: string,
+  { waitForOpenAsk = false }: { readonly waitForOpenAsk?: boolean } = {}
+): Promise<SeededView> {
   if (view === "description") {
     const priority = await createPriority({ description: markdown, owner: "alice", title });
     return {
@@ -299,6 +316,17 @@ export async function seedView(view: View, markdown: string, title: string): Pro
   // Forced past the server's near-copy refusal: the rows store similar documents under similar
   // titles on purpose, such as a corpus document and the one-paragraph one titled after it.
   const issue = await createIssue({ force: true, project: PROJECT, spec: markdown, title });
+  if (waitForOpenAsk) {
+    await expect
+      .poll(
+        async () =>
+          ((await getIssue(issue.key)).open_asks ?? []).some(
+            (ask) => ask.state === "open" && ask.waiting_on !== undefined
+          ),
+        { message: `${issue.key}: settlement opened the seeded ask and the issue knows its turn` }
+      )
+      .toBe(true);
+  }
   const id = issue.primary_artifact_id;
   if (view === "editable") {
     return {
@@ -341,11 +369,12 @@ export async function openLayoutPage(
   return { context, page };
 }
 
-/** Opens `path` and draws its text in the pinned faces (`pinFontFaces`), so a width read off it is
- *  the same width on every machine and in both builds. */
+/** Opens `path` with its text drawn in the pinned faces from its first frame (`pinFontFaces`), so a
+ *  width read off it is the same width on every machine and in both builds. */
 export async function visit(page: Page, path: string): Promise<void> {
-  await page.goto(path);
   await pinFontFaces(page);
+  await page.goto(path);
+  await expectPinnedFaces(page);
 }
 
 /** The editor `view` draws its document in. */

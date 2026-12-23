@@ -1,0 +1,317 @@
+package docs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func parks(doc *crdt.Doc) bool {
+	parked := doc.PendingStats()
+	return parked.Items > 0 || parked.DeleteRanges > 0
+}
+
+func parksOrGuards(doc *crdt.Doc) bool {
+	pending := doc.PendingStats()
+	return pending.Items > 0 || pending.DeleteRanges > 0 || pending.Guarded > 0
+}
+
+func stateThrough(logger *slog.Logger, room string, version persistence.Version, updates updateSource, maxPending int) ([]byte, error) {
+	state, _, misread, err := fold(updates, maxPending)
+	if err != nil {
+		return nil, err
+	}
+	if misread == nil {
+		return state, nil
+	}
+	logTo(logger).Warn(misreadWarning+"; serving them merged",
+		"room", room, "version", int64(version), "error", misread)
+	return mergedThrough(updates)
+}
+
+func documentThrough(logger *slog.Logger, room string, version persistence.Version, updates updateSource, maxPending int) (*crdt.Doc, error) {
+	state, readBack, misread, err := fold(updates, maxPending)
+	switch {
+	case err != nil:
+		return nil, err
+	case misread != nil:
+		logTo(logger).Warn(misreadWarning+"; serving them merged",
+			"room", room, "version", int64(version), "error", misread)
+		if state, err = mergedThrough(updates); err != nil {
+			return nil, err
+		}
+	case readBack != nil:
+		return readBack, nil
+	}
+	if len(state) == 0 {
+		return nil, nil
+	}
+	doc := newCappedDocumentCopy(maxPending)
+	if err := decodeStoredState(doc, state); err != nil {
+		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
+	}
+	return doc, nil
+}
+
+func mergedThrough(updates updateSource) ([]byte, error) {
+	var stored [][]byte
+	if err := updates(func(update []byte) error {
+		stored = append(stored, update)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	merged, err := crdt.MergeUpdatesV1(stored...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: merge document updates: %w", ErrDocumentUnloadable, err)
+	}
+	return merged, nil
+}
+
+const foldBufferBytes = 32 << 20
+
+const bufferedFolds = store.RoomsPoolSize
+
+func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, version persistence.Version, rows int, bytes int64, what string, cuts *guardedCuts, use func(updateSource) error) error {
+	commit := func() error {
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit %s: %w", what, err)
+		}
+		return nil
+	}
+	if bytes > p.foldBuffer() {
+		if p.beforeFold != nil {
+			p.beforeFold(room)
+		}
+		if err := use(storedUpdates(ctx, tx, room, version, cuts)); err != nil {
+			return err
+		}
+		return commit()
+	}
+	select {
+	case p.foldSlots <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-p.foldSlots }()
+	updates := make([][]byte, 0, rows)
+	if err := eachUpdateThrough(ctx, tx, room, version, cuts, func(update []byte) error {
+		updates = append(updates, update)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := commit(); err != nil {
+		return err
+	}
+	if p.beforeFold != nil {
+		p.beforeFold(room)
+	}
+	return use(memoryUpdates(ctx, updates))
+}
+
+func (p *PgVersioned) foldBuffer() int64 {
+	if p.foldBufferLimit != 0 {
+		return p.foldBufferLimit
+	}
+	return foldBufferBytes
+}
+
+type storedLog struct {
+	stamp  DocumentStamp
+	rows   int
+	bytes  int64
+	marked bool
+}
+
+func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
+	var stored storedLog
+	if err := tx.QueryRow(ctx, `
+		select s.version, s.row_xmin, r.updates, r.bytes,
+			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version)
+		from (`+documentStampSQL+`
+		) s
+		cross join lateral (
+			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
+			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
+		) r
+	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.marked); err != nil {
+		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
+	}
+	return stored, nil
+}
+
+var errUnfoldable = errors.New("apply a stored document update")
+
+type updateSource func(use func([]byte) error) error
+
+func storedUpdates(ctx context.Context, q store.Queryer, room string, version persistence.Version, cuts *guardedCuts) updateSource {
+	return func(use func([]byte) error) error {
+		return eachUpdateThrough(ctx, q, room, version, cuts, use)
+	}
+}
+
+func memoryUpdates(ctx context.Context, updates [][]byte) updateSource {
+	return func(use func([]byte) error) error {
+		for _, update := range updates {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := use(update); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+func fold(updates updateSource, maxPending int) (state []byte, readBack *crdt.Doc, misread error, err error) {
+	var doc *crdt.Doc
+	apply := func(update []byte) error {
+		if doc == nil {
+			doc = newCappedDocumentCopy(maxPending)
+		}
+		if err := decodeStoredState(doc, update); err != nil {
+			return fmt.Errorf("%w: %w", errUnfoldable, err)
+		}
+		return nil
+	}
+	var first []byte
+	seen := 0
+	err = updates(func(update []byte) error {
+		seen++
+		switch seen {
+		case 1:
+			first = update
+			return nil
+		case 2:
+			if err := apply(first); err != nil {
+				return err
+			}
+			first = nil
+		}
+		return apply(update)
+	})
+	switch {
+	case errors.Is(err, errUnfoldable):
+		return nil, nil, err, nil
+	case err != nil:
+		return nil, nil, nil, err
+	case seen <= 1:
+		return first, nil, nil, nil
+	}
+	state = crdt.EncodeStateAsUpdateV1(doc, nil)
+	made := doc.StateVector()
+	if parks(doc) {
+		parts := [][]byte{state}
+		if err := updates(func(update []byte) error {
+			rest, err := crdt.DiffUpdateV1(update, made)
+			if err != nil {
+				return fmt.Errorf("read parked document update: %w", err)
+			}
+			parts = append(parts, rest)
+			return nil
+		}); err != nil {
+			return nil, nil, nil, err
+		}
+		if state, err = crdt.MergeUpdatesV1(parts...); err != nil {
+			return nil, nil, nil, fmt.Errorf("keep parked document updates: %w", err)
+		}
+	}
+	doc = nil
+	readBack, misread = readsBackOtherwise(state, made, maxPending)
+	return state, readBack, misread, nil
+}
+
+func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int) (*crdt.Doc, error) {
+	doc := newCappedDocumentCopy(maxPending)
+	if err := decodeStoredState(doc, state); err != nil {
+		return nil, fmt.Errorf("decode the folded state: %w", err)
+	}
+	read := doc.StateVector()
+	if maps.Equal(made, read) {
+		return doc, nil
+	}
+	for client, clock := range made {
+		if read[client] != clock {
+			return nil, fmt.Errorf("client %d reads back at clock %d, the stored updates make %d", client, read[client], clock)
+		}
+	}
+	for client, clock := range read {
+		if made[client] != clock {
+			return nil, fmt.Errorf("client %d reads back at clock %d, the stored updates make %d", client, clock, made[client])
+		}
+	}
+	return doc, nil
+}
+
+func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, version persistence.Version, cuts *guardedCuts, use func([]byte) error) error {
+	rows, err := q.Query(ctx, `
+		select version, update from doc_updates
+		where artifact_id = $1 and version <= $2
+		order by version asc
+	`, room, int64(version))
+	if err != nil {
+		return fmt.Errorf("read document updates: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rowVersion int64
+		var update []byte
+		if err := rows.Scan(&rowVersion, &update); err != nil {
+			return fmt.Errorf("scan document update: %w", err)
+		}
+		update, err = cuts.cut(rowVersion, update)
+		if err != nil {
+			return err
+		}
+		if err := use(update); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read document updates: %w", err)
+	}
+	return nil
+}
+
+// LoadedDocument is a room's document as of one stored state: Doc decoded from it, nil for a
+// document with no stored update, and Stamp naming it.
+type LoadedDocument struct {
+	Doc   *crdt.Doc
+	Stamp DocumentStamp
+}
+
+// LoadDocument is the room's document at its head, decoded once, and the stamp of the state it was
+// decoded from, read as Load reads (loadStored): in one repeatable-read transaction on the rooms
+// pool, folded once that transaction has ended when the rows at or below the head total at most
+// foldBufferBytes and while it streams them inside it otherwise (foldRead), and noted once it has
+// read more than one row. Its document is the one Load's state decodes into (documentThrough), so
+// a read of it shows what a room load would. A history that does not decode is
+// ErrDocumentUnloadable.
+func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
+	var doc *crdt.Doc
+	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
+		if err != nil || doc == nil {
+			return err
+		}
+		guarded, err := cuts.guarded()
+		if err != nil {
+			return err
+		}
+		return restoreGuardedScratch(doc, guarded)
+	})
+	if err != nil {
+		return LoadedDocument{}, err
+	}
+	return LoadedDocument{Doc: doc, Stamp: stamp}, nil
+}

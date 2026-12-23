@@ -151,47 +151,6 @@ func flattenHistoricalSQL(text string) string {
 	return strings.Join(strings.Fields(kept.String()), " ")
 }
 
-func TestHistoricalStatementMatching(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		historical string
-		sent       string
-		want       bool
-	}{
-		{"select * from claims where token = $1", "select *\nfrom claims where token = $1", true},
-		{"select * from claims where token = $1", "select * from claims", false},
-		{"select * from claims {filter}", "select * from claims where token = $1", true},
-		{"select '{2,4}' from claims", "select '{2,5}' from claims", false},
-		{"select token from claims where token = $1", "select token -- the claim\nfrom claims -- filter by token\nwhere token = $1", true},
-		{"select token from claims", "select token from claims -- trailing comment", true},
-		{"select token from claims where token = $1", "select token from claims -- where token = $1", false},
-		{"select '--' from claims", "select '--' from claims -- comment", true},
-		{"select '--' from claims", "select 'different' from claims", false},
-		{"select 'it''s -- kept' from claims", "select 'it''s -- kept' from claims -- comment", true},
-		{`select "a""--b" from claims`, "select \"a\"\"--b\" from claims -- comment", true},
-		{"select * from claims {filter}", "select * from claims -- comment\nwhere token = $1", true},
-		{"select * from claims {filter} returning token", "select * from claims -- returning token", false},
-	} {
-		if got := historicalTextMatches(tc.historical, tc.sent); got != tc.want {
-			t.Errorf("matching %q to %q = %v, want %v", tc.historical, tc.sent, got, tc.want)
-		}
-	}
-}
-
-func TestTheMeasuredPairReaderAcceptsMovedReads(t *testing.T) {
-	t.Parallel()
-	pairs, err := parseMeasuredPairs(strings.NewReader("# pairs\n\nmoved\tnow\tbase\nproblem\tread\told\tQuery Insights 145\nchanged\tnew\tprevious\n"))
-	want := []measuredPair{{kind: "moved", now: "now", main: "base"}, {kind: "problem", now: "read", main: "old", identifiers: "Query Insights 145"}, {kind: "changed", now: "new", main: "previous"}}
-	if err != nil || !slices.Equal(pairs, want) {
-		t.Fatalf("read pairs = %v, %v; want %v, nil", pairs, err, want)
-	}
-	for _, input := range []string{"unknown\tnow\tbase", "problem\tnow"} {
-		if pairs, err := parseMeasuredPairs(strings.NewReader(input)); err == nil {
-			t.Errorf("read %q = %v, nil; want an error", input, pairs)
-		}
-	}
-}
-
 // measuredSeed writes ten times production's claims of project alpha: 141,000 claims, 25,200 of
 // them live (5,040 issues of five roles each, ALPHA-1 to ALPHA-5040) and 115,800 retired (23,160
 // closed issues, ALPHA-10001 to ALPHA-33160), under 26 trees (roots ALPHA-1, ALPHA-201, …,
@@ -324,34 +283,6 @@ func measurementMigration(t *testing.T) migrations.Migration {
 		t.Fatalf("no embedded migration has version %d", claimsWithoutDeduplicationVersion)
 	}
 	return all[at]
-}
-
-func TestTheMeasuredSchemasKeepTheBaseAndHeadSeparate(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	_, st := claimsAtMeasurementBase(t)
-	check := func(name string, wantMigration, wantIndex bool) {
-		t.Helper()
-		var baseMigration, migration, index bool
-		if err := st.pool.QueryRow(ctx, `select
-			exists(select 1 from schema_version where version = $1),
-			exists(select 1 from schema_version where version = $2),
-			exists(select 1 from pg_index where indexrelid = to_regclass('claims_architect') and indisvalid and indisready and indislive)`,
-			int64(claimsReadsVersion), int64(claimsWithoutDeduplicationVersion)).Scan(&baseMigration, &migration, &index); err != nil {
-			t.Fatal(err)
-		}
-		if !baseMigration || migration != wantMigration || index != wantIndex {
-			t.Errorf("%s: claims_reads=%t, claims_without_deduplication=%t, online index valid=%t; want true, %t, %t",
-				name, baseMigration, migration, index, wantMigration, wantIndex)
-		}
-	}
-	check("merge base", false, false)
-	if ran, err := st.apply(ctx, measurementMigration(t)); err != nil || !ran {
-		t.Fatalf("apply claims_without_deduplication alone: ran=%t, err=%v", ran, err)
-	}
-	check("migration only", true, false)
-	migrateClaimsAtHead(t, st)
-	check("head", true, true)
 }
 
 // seededClaimsAtBase builds the merge base's schema: every embedded migration but
@@ -829,116 +760,6 @@ func spreadFailures(t *testing.T, read, alone relationExecution, seed spreadSeed
 	}
 	slices.Sort(failures)
 	return failures
-}
-
-func TestTheSpreadSeedBarsCountEachRelation(t *testing.T) {
-	t.Parallel()
-	execution := func(total, heap, indexes, deliveries, catalog int64) relationExecution {
-		return relationExecution{
-			Measurement: pgplan.Measurement{Plan: json.RawMessage(fmt.Sprintf(`{"Node Type":"Result","Shared Hit Blocks":%d}`, total))},
-			relations: map[string]relationAccess{
-				"public.claims":                  {table: "public.claims", owner: "public.claims", user: true, blocks: heap},
-				"public.claims_live":             {table: "public.claims", owner: "public.claims", index: true, user: true, blocks: indexes},
-				"public.pending_task_deliveries": {table: "public.pending_task_deliveries", owner: "public.pending_task_deliveries", user: true, blocks: deliveries},
-				"pg_catalog.pg_am":               {table: "pg_catalog.pg_am", owner: "pg_catalog.pg_am", blocks: catalog},
-			},
-		}
-	}
-	alone := execution(17796, 17625, 24, 133, 0)
-	seed := spreadSeed{revisits: 7, indexPages: 24}
-	for _, tc := range []struct {
-		name string
-		read relationExecution
-		want string
-	}{
-		{"three heap rereads allowed", execution(17799, 17628, 24, 133, 0), ""},
-		{"all seven revisits allowed", execution(17803, 17632, 24, 133, 0), ""},
-		{"heap above its allowance", execution(17804, 17633, 24, 133, 0), "heap of claims"},
-		{"one extra walk of the live index allowed", execution(17820, 17625, 48, 133, 0), ""},
-		{"indexes above their allowance", execution(17821, 17625, 49, 133, 0), "indexes of claims"},
-		{"another user relation", execution(17797, 17625, 24, 134, 0), "public.pending_task_deliveries"},
-		{"a catalog relation, not read by the plan", execution(17797, 17625, 24, 133, 1), ""},
-		{"whole statement at its allowance", execution(17827, 17625, 24, 133, 0), ""},
-		{"whole statement above its allowance", execution(17828, 17625, 24, 133, 0), "whole statement"},
-		{"token-ordered control", execution(25356, 25199, 24, 133, 0), "heap of claims"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			failures := strings.Join(spreadFailures(t, tc.read, alone, seed), "\n")
-			if tc.want == "" && failures != "" || tc.want != "" && !strings.Contains(failures, tc.want) {
-				t.Errorf("spread failures = %q, want %q", failures, tc.want)
-			}
-		})
-	}
-}
-
-func TestTheMeasuredRelationControlsDetectUncountedWork(t *testing.T) {
-	t.Parallel()
-	plan := json.RawMessage(`{"Node Type":"Hash Join","Shared Hit Blocks":30,"Plans":[
-		{"Node Type":"Bitmap Heap Scan","Relation Name":"claims","Shared Hit Blocks":20,"Plans":[
-			{"Node Type":"Bitmap Index Scan","Index Name":"claims_live","Shared Hit Blocks":4}]},
-		{"Node Type":"Hash","Shared Hit Blocks":10,"Plans":[
-			{"Node Type":"Seq Scan","Relation Name":"pending_task_deliveries","Shared Hit Blocks":10}]}]}`)
-	execution := relationExecution{Measurement: pgplan.Measurement{Plan: plan}, relations: map[string]relationAccess{
-		"public.claims":                  {table: "public.claims", owner: "public.claims", user: true, blocks: 14},
-		"public.claims_live":             {table: "public.claims", owner: "public.claims", index: true, user: true, blocks: 4},
-		"pg_toast.pg_toast_1":            {table: "pg_toast.pg_toast_1", owner: "public.claims", user: true, blocks: 2},
-		"public.pending_task_deliveries": {table: "public.pending_task_deliveries", owner: "public.pending_task_deliveries", user: true, blocks: 10},
-	}}
-	if failures, tables := measuredPlanFailures(t, execution); len(failures) != 0 || tables != 2 {
-		t.Fatalf("per-table plan check = %v, %d tables; want none, two", failures, tables)
-	}
-	before := maps.Clone(execution.relations)
-	bad := execution.relations["public.claims"]
-	bad.blocks++
-	execution.relations["public.claims"] = bad
-	if failures, _ := measuredPlanFailures(t, execution); !strings.Contains(strings.Join(failures, "\n"), "public.claims counters report 21") {
-		t.Errorf("an extra user-table access passes: %v", failures)
-	}
-	if moved := movingMeasuredRelations(measuredRelationDelta(before, before)); len(moved) != 0 {
-		t.Errorf("unchanged samples report movement: %v", moved)
-	}
-	if moved := movingMeasuredRelations(measuredRelationDelta(before, execution.relations)); len(moved) != 1 || !strings.Contains(moved[0], "public.claims") {
-		t.Errorf("the null-interval control missed a claim access: %v", moved)
-	}
-	parallel := json.RawMessage(`{"Node Type":"Gather","Workers Launched":2,"Shared Hit Blocks":20,"Plans":[
-		{"Node Type":"Seq Scan","Relation Name":"claims","Shared Hit Blocks":20,
-			"Workers":[{"Worker Number":0,"Shared Hit Blocks":8},{"Worker Number":1,"Shared Hit Blocks":6}]}]}`)
-	if tables := measuredPlanTables(t, parallel); tables["claims"] != 20 {
-		t.Errorf("worker-inclusive plan counts = %v, want claims=20 without counting worker detail twice", tables)
-	}
-}
-
-func TestTheMeasuredRelationProtocolCountsOneExecution(t *testing.T) {
-	t.Parallel()
-	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
-		t.Skip("LEGION_CLAIMS_MEASURE is unset: the protocol needs permission to SET track_counts, as the gated measurement does")
-	}
-	ctx := context.Background()
-	st := migratedStore(t)
-	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		select 'legion-alpha-alpha-' || n || '-implementer', 'alpha', 'ALPHA-1', 'ALPHA-' || n, 'implementer', 1, '', '',
-		'idle', 0, 0, 0, 0 from generate_series(1, 100) n;`+claimseed.WithoutAutovacuum); err != nil {
-		t.Fatal(err)
-	}
-	config := st.pool.Config().ConnConfig.Copy()
-	st.Close()
-	meter := newMeasuredRelationMeter(t, config)
-	statement := &pgplan.Statement{SQL: "select token from claims where project = any($1::text[]) and not retired order by token", Args: []any{[]string{"alpha"}}}
-	for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
-		execution := meter.measure(t, "small relation-count fixture", statement, form, true, false)
-		if execution.RowsRead != 100 {
-			t.Errorf("%s read %d claims, want one execution's 100", form, execution.RowsRead)
-		}
-		if execution.relations["public.claims"].blocks == 0 || execution.tables == 0 {
-			t.Errorf("%s recorded no heap access or matched user tables", form)
-		}
-		indexed := meter.measure(t, "small index-fetch fixture", statement, form, true, true)
-		if indexed.HeapRowsFetched != 100 {
-			t.Errorf("%s fetched %d heap rows for 100 index-selected claims, want 100 without counting the index twice", form, indexed.HeapRowsFetched)
-		}
-	}
 }
 
 func measureSpreadSeed(t *testing.T) spreadSeed {

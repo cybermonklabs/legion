@@ -1,10 +1,5 @@
 package main
 
-// The order of the results that state reads (R7: "Of several results that count, the latest
-// counts, and a later failure cancels an earlier pass"): Dispatch's record time, by its instant, then
-// its order of record, seq. How each result then reads is a rule of the library (specgraph's
-// TestCheckState); these tests read the form of the two members.
-
 import (
 	"fmt"
 	"path/filepath"
@@ -75,9 +70,9 @@ func TestTheReaderRefusesAResultThatTheOrderOfRecordCannotPlace(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name      string
-		records   func() []map[string]any // the records that the row adds, the last of them without the member
+		records   func() []map[string]any
 		member    string
-		bad, good any // the member's value in the row, nil to leave it out, and in the control
+		bad, good any
 		fault     string
 	}{
 		{"a failing run of the check of the code at c1 with no at, beside its pass there", func() []map[string]any {

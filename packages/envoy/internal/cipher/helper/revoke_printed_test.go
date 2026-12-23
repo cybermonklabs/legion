@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/revoke_printed_test.go
 //go:build linux
 
 package helper
@@ -219,8 +218,6 @@ func TestARefusalBesideAnAddressWithACredentialIsStillARefusal(t *testing.T) {
 		ErrorCode: "invalid_request", ErrorDescription: "LOGIN_PENDING: a login is already pending (echo " + secret + ")",
 	}
 	credentialed := cipheraddr.New("http://" + "tokuser9f3" + ":" + secret + "@broker.invalid")
-	// settled is settle of err for a request that was sent whole, where only a refusal the helper
-	// can read as the broker's 4xx is a known outcome.
 	settled := func(err error) error {
 		reach := &requestReach{}
 		reach.sent.Store(true)
@@ -242,8 +239,6 @@ func TestARefusalBesideAnAddressWithACredentialIsStillARefusal(t *testing.T) {
 	if got := settled(oauthBrokerError(refusal, clean)); !strings.HasPrefix(got.Error(), "broker 400 LOGIN_PENDING: a login is already pending") {
 		t.Errorf("the refusal beside a clean address = %q, want its code and words", got)
 	}
-	// An answer with an error_uri does not print whole even beside a clean address. It is still
-	// the broker's refusal, of its status alone, and it names no unclean address it does not have.
 	pointing := &oauth2.RetrieveError{
 		Response:  &http.Response{StatusCode: http.StatusBadRequest},
 		ErrorCode: "invalid_request", ErrorDescription: "see " + secret, ErrorURI: "https://broker.example/why?k=" + secret,

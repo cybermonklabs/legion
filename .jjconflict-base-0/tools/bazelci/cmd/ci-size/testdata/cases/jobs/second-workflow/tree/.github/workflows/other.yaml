@@ -1,0 +1,9 @@
+on: pull_request
+jobs:
+  c:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        leg: [1, 2, 3]
+    steps:
+      - run: echo c

@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/session_identity_test.go
 //go:build linux
 
 // A session's broker identity outliving its process (dispatch://INFRA-1167).
@@ -135,9 +134,6 @@ func TestTheEnrolmentOfANamedSessionStatesItsSessionID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := startRig(t, "")
-			// The peer is pinned by pid rather than read off the socket: a kernel without
-			// SO_PEERPIDFD (gVisor) identifies no peer at all, and what is under test here is
-			// the enrolment body, not how the helper learns who called it.
 			r.callerPID.Store(int64(os.Getpid()))
 			req := Request{Op: "register", WaitSeconds: 10}
 			if tc.sessionID != "" {
@@ -201,8 +197,6 @@ func TestARestartKeepsANamedSessionsEnrollment(t *testing.T) {
 	}
 	key := recordNamed(t, state, pid, ticks, testSessionID, "enr-before")
 
-	// Seeded between Recover and the login: the enroll loop cannot reach the broker before the
-	// credential lands, so the fake knows this key's enrollment by the time it tries.
 	r := newRig(t, state)
 	seedEnrollment(r.fake, "enr-before", thumbprintOf(t, key), SessionRuntimeID(testSessionID))
 	r.login(t)
@@ -227,7 +221,6 @@ func TestARestartKeepsANamedSessionsEnrollment(t *testing.T) {
 func TestARebootGivesTheResumedSessionItsIdentityBack(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
-	// A pid that cannot be live: recorded with start ticks no live process of it could match.
 	gone := sleeper(t)
 	gonePID := gone.Process.Pid
 	_ = gone.Process.Kill()
@@ -283,17 +276,13 @@ func TestASessionThatDoesNotComeBackLosesItsGrants(t *testing.T) {
 	if _, ok := r.srv.Registry.Dormant(testSessionID); !ok {
 		t.Fatal("the record must be parked first")
 	}
-	r.srv.SweepDormant(context.Background()) // inside the grace: nothing yet
+	r.srv.SweepDormant(context.Background())
 	if got := r.revokes(t); len(got) != 0 {
 		t.Fatalf("a session inside its grace was revoked: %v", got)
 	}
 
-	// The grace is the Server's field, not a package variable: a test writing a global that the
-	// Server's own goroutines read is a data race, which `go test -race` caught here.
 	r.srv.SetDormantGrace(time.Nanosecond)
 	r.srv.SweepDormant(context.Background())
-	// The sweep fires each revoke off rather than holding its own goroutine on one (SweepDormant),
-	// and forgets the record once the revoke has returned, so this waits for that.
 	r.srv.waitRevokes(t)
 	if got := r.revokes(t); len(got) != 1 || got[0] != "enr-before" {
 		t.Fatalf("the sweep revoked %v, want [enr-before]", got)
@@ -315,10 +304,6 @@ func TestASessionThatDoesNotComeBackLosesItsGrants(t *testing.T) {
 func TestASecondProcessMayNotTakeALiveSessionsIdentity(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
-	// The session root is a child process, and every other register here comes from a sibling
-	// of it: a register from there is a second root asking for the same name, not the session
-	// itself asking again. Not from this test process, which is the root's parent and so a root
-	// no register may take while that session lives (Registry.AdmitRoot), whatever its name.
 	child := sleeper(t)
 	r.callerPID.Store(int64(child.Process.Pid))
 	id := testSessionID
@@ -333,7 +318,6 @@ func TestASecondProcessMayNotTakeALiveSessionsIdentity(t *testing.T) {
 	if resp.OK || resp.Code != CodeBadRequest || resp.Error != held {
 		t.Fatalf("a second process taking a live session's identity: %+v, want BAD_REQUEST %q", resp, held)
 	}
-	// And the same refusal for a second root that registered unnamed and then asks for the name.
 	third := sleeper(t)
 	r.callerPID.Store(int64(third.Process.Pid))
 	unnamed := r.call(t, Request{Op: "register", WaitSeconds: 10})
@@ -358,9 +342,6 @@ func TestASessionNamedAfterItStartedEnrolsUnderThatName(t *testing.T) {
 		t.Fatalf("register: %+v", first)
 	}
 	id := testSessionID
-	// No WaitSeconds: naming the session revokes its old enrollment before it enrols under the
-	// new name, two broker round trips, and a register's wait is a span the helper ends by its own
-	// timer, which a loaded host can outlast. Poll instead.
 	named := r.call(t, Request{Op: "register", SessionID: &id})
 	if !named.OK || named.RuntimeID != SessionRuntimeID(testSessionID) {
 		t.Fatalf("naming the session: %+v", named)
@@ -369,14 +350,11 @@ func TestASessionNamedAfterItStartedEnrolsUnderThatName(t *testing.T) {
 	if sess == nil || sess.SessionID() != testSessionID {
 		t.Fatalf("the session did not take its name: %+v", sess)
 	}
-	// The enrollment it held for those few seconds is revoked, never carried over, and the
-	// session enrols afresh under its name.
 	waitFor(t, func() bool { return slices.Contains(r.revokes(t), first.EnrollmentID) })
 	waitFor(t, func() bool {
 		cur := sess.identity().EnrollmentID
 		return cur != "" && cur != first.EnrollmentID
 	})
-	// And a session that is already named is not another caller's to rename.
 	otherID := "99999999-2222-4333-8444-555555555555"
 	if resp := r.call(t, Request{Op: "register", SessionID: &otherID}); resp.OK || resp.Code != CodeBadRequest {
 		t.Fatalf("renaming a named session: %+v, want BAD_REQUEST", resp)
@@ -424,7 +402,6 @@ func TestANamedSessionThatEndsIsKeptForTheGraceThenRevoked(t *testing.T) {
 	}
 	r.srv.SetDormantGrace(time.Nanosecond)
 	r.srv.SweepDormant(context.Background())
-	// The sweep fires its revokes off (SweepDormant), so this waits for the one it must make.
 	waitFor(t, func() bool { return len(r.revokes(t)) > 0 })
 	if got := r.revokes(t); !slices.Contains(got, resp.EnrollmentID) {
 		t.Fatalf("the sweep revoked %v, want %s among them", got, resp.EnrollmentID)
@@ -553,8 +530,6 @@ func requireTheGraceRunsOnTheServersClock(t *testing.T, r *rig, fake *clocktest.
 	}
 	fake.Set(goneAt.Add(DefaultDormantGrace + time.Nanosecond))
 	r.srv.SweepDormant(ctx)
-	// SweepDormant counts each revoke it fires off before it returns, so waiting for the count to
-	// fall to zero waits for the DELETE too.
 	r.srv.waitRevokes(t)
 	if got := r.revokes(t); len(got) != 1 || got[0] != enrollmentID {
 		t.Fatalf("the sweep just past the grace revoked %v, want [%s]", got, enrollmentID)
@@ -625,7 +600,6 @@ func TestDormantSweepLoopRunsOnTheServersClock(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	start := tenDaysBehind()
 	goneAt := start.Add(-time.Hour)
-	// The record's process is nobody's: Recover keeps a record that is dormant already as it is.
 	recordNamed(t, state, 1<<22+1, 1, testSessionID, "enr-before")
 	recs, err := LoadRecords(state)
 	if err != nil {
@@ -643,8 +617,6 @@ func TestDormantSweepLoopRunsOnTheServersClock(t *testing.T) {
 	t0 := fake.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	// Registered after the rig, so it runs before the rig's own cleanups: the loop and the revoke
-	// it fired off end under ctx, and the loop has returned, before the rig stops the server.
 	t.Cleanup(func() {
 		cancel()
 		<-done
@@ -684,7 +656,6 @@ func expiredDormantRig(t *testing.T, log *slog.Logger) (*rig, *clocktest.Fake, s
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	start := tenDaysBehind()
 	goneAt := start.Add(-time.Hour)
-	// The record's process is nobody's: Recover keeps a record that is dormant already as it is.
 	recordNamed(t, state, 1<<22+1, 1, testSessionID, "enr-before")
 	recs, err := LoadRecords(state)
 	if err != nil {
@@ -726,7 +697,6 @@ func TestAStoppedSweepLoopSweepsNothing(t *testing.T) {
 	grace := r.srv.dormantGrace()
 	stoppedTrial := func(trial int) (swept, lost bool) {
 		t0 := fake.Now()
-		// The first record is past its grace at the loop's first tick, the second only at the next.
 		firstGone, secondGone := t0.Add(every-grace-time.Nanosecond), t0.Add(every-grace)
 		first := Record{RuntimeID: fmt.Sprintf("session-first-%d", trial), SessionID: fmt.Sprintf("first-%d", trial),
 			EnrollmentID: fmt.Sprintf("enr-first-%d", trial), Key: fmt.Sprintf("key-first-%d", trial), GoneAt: &firstGone}
@@ -745,8 +715,6 @@ func TestAStoppedSweepLoopSweepsNothing(t *testing.T) {
 			r.srv.SweepLoop(ctx, every)
 		}()
 		fireArmedAt(t, fake, t0.Add(every), "the sweep loop's first tick, an interval after it started")
-		// The broker's DELETE for the first record says the first sweep has read its cutoff, so the
-		// clock moved now leaves the second record to the next tick.
 		waitFor(t, func() bool { return slices.Contains(r.revokes(t), first.EnrollmentID) })
 		fake.Set(t0.Add(2 * every))
 		cancel()
@@ -756,7 +724,6 @@ func TestAStoppedSweepLoopSweepsNothing(t *testing.T) {
 		kept, ok := r.srv.Registry.Dormant(second.SessionID)
 		swept = !ok || kept.Key != second.Key || kept.EnrollmentID != second.EnrollmentID
 		lost = !slices.Contains(r.revokes(t), second.EnrollmentID) && !dormantNames(r.srv.Registry, second.SessionID, second.EnrollmentID)
-		// The next trial starts with neither record of this one left.
 		r.srv.SweepDormant(context.Background())
 		r.srv.waitRevokes(t)
 		return swept, lost
@@ -909,13 +876,11 @@ func TestAKeptRecordIsRetriedWithOneQuietTryASweep(t *testing.T) {
 	r.fake.mu.Lock()
 	attempts := r.fake.revokeAttempts
 	r.fake.mu.Unlock()
-	// Save writes a new file and renames it into place, so a write shows as another file.
 	before, err := os.Stat(state)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// A day on, past any lease the broker gives.
 	fake.Set(fake.Now().Add(24 * time.Hour))
 	r.srv.SweepDormant(ctx)
 	secondTry := fake.Now().Add(2 * time.Second)

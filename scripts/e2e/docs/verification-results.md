@@ -399,7 +399,7 @@ Read-only results use `ReadCommitPulls` or `ReadPullRequestHead` and request-loc
 
 ### Delivery-row paths that copy the head row's issue emit no attribution event
 
-`deliveryProof` enables delivery through `PUT /api/v2/settings/delivery`, using the separate sweep repository as `deploy_repo`, readable fake installation permissions and `octocat` as both envelope author and fetched `user.login`.
+`deliveryProof` enables delivery through `PUT /api/v2/settings/delivery`, written as the signed-in person because the route needs the `settings` scope and the shared agent token cannot hold it, using the separate sweep repository as `deploy_repo`, readable fake installation permissions and `octocat` as both envelope author and fetched `user.login`.
 It seeds merged time, merge SHA, labels and first-commit authored time.
 Each explicit/quoted shape exercises:
 

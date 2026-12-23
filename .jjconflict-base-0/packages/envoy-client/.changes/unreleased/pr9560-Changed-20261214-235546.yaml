@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The subscribe tool's topic guide names `dequeued` among a pull request's lifecycle events on
+  `pr.<n>`, and says that it carries `reason`, GitHub's word for why the pull request left the
+  merge queue.
+time: 2026-12-14T23:55:46Z
+custom:
+    Issue: pr9560

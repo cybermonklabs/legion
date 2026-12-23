@@ -24,8 +24,6 @@ type fileIdentity struct {
 	Bytes  int64  `json:"bytes"`
 }
 
-// Public observations retain execution identities, not branch names, commit titles or
-// runner labels: those free-text fields can contain private deployment identifiers.
 type runObservation struct {
 	ID           int64     `json:"id"`
 	RunAttempt   int       `json:"run_attempt"`
@@ -42,8 +40,6 @@ func observeRun(r *gh.Run) runObservation {
 	return runObservation{r.ID, r.RunAttempt, r.Path, r.Event, r.CreatedAt, r.HeadSHA, r.Status, r.Conclusion, r.Repository.ID}
 }
 
-// observeJob keeps a job's steps for the Bun profile alone, whose reader finds a job's wrapper
-// artifact by its step that uploads it.
 func observeJob(j *gh.Job, profile string) jobObservation {
 	o := jobObservation{j.ID, j.RunID, j.RunAttempt, j.HeadSHA, j.Name, j.Status, j.Conclusion, j.StartedAt, j.CompletedAt, nil}
 	if profile == "kept-bun-v1" {
@@ -52,7 +48,6 @@ func observeJob(j *gh.Job, profile string) jobObservation {
 	return o
 }
 
-// A job's steps are kept by name and conclusion; step names are the public workflow files' own.
 type jobObservation struct {
 	ID          int64     `json:"id"`
 	RunID       int64     `json:"run_id"`
@@ -66,7 +61,6 @@ type jobObservation struct {
 	Steps       []gh.Step `json:"steps,omitempty"`
 }
 
-// artifactObservation is an artifact as GitHub lists it, less its run's branch name.
 type artifactObservation struct {
 	ID          int64                  `json:"id"`
 	Name        string                 `json:"name"`
@@ -91,7 +85,6 @@ func observeArtifact(a *gh.Artifact) artifactObservation {
 		artifactRunObservation{w.ID, w.HeadSHA, w.RepositoryID, w.HeadRepositoryID}}
 }
 
-// artifact rebuilds the listing fields that the collection's reads use.
 func (o *artifactObservation) artifact() gh.Artifact {
 	a := gh.Artifact{ID: o.ID, Name: o.Name, SizeInBytes: o.SizeInBytes, Expired: o.Expired, CreatedAt: o.CreatedAt, ExpiresAt: o.ExpiresAt, Digest: o.Digest}
 	a.WorkflowRun.ID, a.WorkflowRun.HeadSHA = o.WorkflowRun.ID, o.WorkflowRun.HeadSHA
@@ -115,14 +108,11 @@ type runKey struct {
 }
 
 type sourceFiles struct {
-	paths map[inputRef]string
-	specs map[string]sourceInput
-	// archived names every entry of each artifact archive but its directories, declared or not;
-	// directories names each directory entry.
+	paths                 map[inputRef]string
+	specs                 map[string]sourceInput
 	archived, directories map[string][]string
-	// runs and jobs are the live API's attempt and its job listing; a diagnostic has neither.
-	runs map[runKey]runObservation
-	jobs map[runKey][]jobObservation
+	runs                  map[runKey]runObservation
+	jobs                  map[runKey][]jobObservation
 }
 
 func (f *sourceFiles) get(ref inputRef) (string, error) {
@@ -163,7 +153,6 @@ func (r *invocation) inventory(kind, source, member, name string) error {
 	return r.save()
 }
 
-// Live reads use the existing repository client. Diagnostics never construct a network client.
 func acquireSources(ctx context.Context, m *proofManifest, scratch string, captures map[string]string, record *invocation) (*sourceFiles, error) {
 	files := &sourceFiles{paths: make(map[inputRef]string), specs: make(map[string]sourceInput), archived: make(map[string][]string), directories: make(map[string][]string), runs: make(map[runKey]runObservation), jobs: make(map[runKey][]jobObservation)}
 	var client *gh.Client
@@ -300,7 +289,6 @@ func acquireSource(ctx context.Context, client *gh.Client, s sourceInput, index 
 	return errors.Join(readErr, z.Close())
 }
 
-// Only declared regular members are extracted, to generated names in private scratch.
 func extractMembers(z *zip.Reader, s sourceInput, index int, scratch string, files *sourceFiles, record *invocation) error {
 	members := make(map[string]*zip.File, len(z.File))
 	for _, f := range z.File {

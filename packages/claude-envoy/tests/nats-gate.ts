@@ -7,7 +7,6 @@ export interface GateLeg {
 
 export interface NatsGate {
   readonly url: string
-  /** Connections the gate has accepted, shut or open: one per dial the client made. */
   readonly attempts: number
   readonly legs: readonly GateLeg[]
   open(): void
@@ -15,14 +14,6 @@ export interface NatsGate {
   stop(): void
 }
 
-/**
- * A TCP gate in front of the broker at `brokerUrl`, a FakeNatsServer's url: while shut, it closes
- * each connection at once, which fails a NATS dial at once; once opened, it carries each new
- * connection to the broker. It starts shut. `carried` is told each connection it carries, as it
- * opens. It listens on the broker's own address, at a port of its own, so a client dialing
- * 127.0.0.1 never reaches it and never counts among its `attempts`
- * (fake-nats-server.ts's fakeHost).
- */
 export function natsGate(brokerUrl: string, carried?: (leg: GateLeg) => void): NatsGate {
   interface Leg {
     peer?: Socket<Leg>

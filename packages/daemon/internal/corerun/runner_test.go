@@ -101,6 +101,52 @@ func TestACrashBetweenTheStepAndTheCommitLeavesNothing(t *testing.T) {
 	}
 }
 
+// An apply under a judge (Runner.ApplyJudged) that keeps none of what its step emitted answers those
+// effects as judged and leaves nothing: no state, no queue row, no kept effect, no subject row and
+// no spent key, so the same event applied with no judge applies as if the judged apply never ran,
+// minting the same ids. An apply under a judge that keeps its step's effects applies as one with
+// no judge.
+func TestAJudgeThatKeepsNothingLeavesNothing(t *testing.T) {
+	t.Parallel()
+	pool := tallyPool(t)
+	r := newTally(pool, clocktest.New(epoch))
+	var judged [][]tallyEffect
+	none := func(effects []tallyEffect) bool {
+		judged = append(judged, effects)
+		return false
+	}
+	want := []tallyEffect{{ID: 1, Kind: "answer", Total: 2}, {ID: 2, Kind: "ask"}}
+	result, err := r.ApplyJudged(t.Context(), "s", "add-2", tallyEvent{Kind: "add", N: 2, Ask: true}, none)
+	if err != nil || !result.Judged || result.Spent || result.Repeat || !reflect.DeepEqual(result.Effects, want) {
+		t.Fatalf("the judged apply answered %+v, %v; want %+v judged, unspent", result, err, want)
+	}
+	if !reflect.DeepEqual(judged, [][]tallyEffect{want}) {
+		t.Fatalf("the judge read %+v, want the step's effects once", judged)
+	}
+	for what, query := range map[string]string{
+		"tallies":      `select count(*) from corerun_tallies`,
+		"queue rows":   `select count(*) from corerun_queue`,
+		"kept effects": `select count(*) from core_effects`,
+		"spent keys":   `select count(*) from core_events`,
+		"subject rows": `select count(*) from core_subjects`,
+	} {
+		if n := count(t, pool, query); n != 0 {
+			t.Errorf("%s after the judged apply = %d, want 0", what, n)
+		}
+	}
+	if applied := apply(t, r, "s", "add-2", tallyEvent{Kind: "add", N: 2, Ask: true}); applied.Judged || applied.Repeat || !reflect.DeepEqual(applied.Effects, want) {
+		t.Fatalf("the same event with no judge answered %+v, want %+v applied", applied, want)
+	}
+
+	kept, err := r.ApplyJudged(t.Context(), "s", "add-3", tallyEvent{Kind: "add", N: 3}, func([]tallyEffect) bool { return true })
+	if err != nil || kept.Judged || !kept.Spent || total(t, pool, "s") != 5 {
+		t.Fatalf("the apply its judge kept answered %+v, %v with the tally at %d; want it applied and spent at 5", kept, err, total(t, pool, "s"))
+	}
+	if again := apply(t, r, "s", "add-3", tallyEvent{Kind: "add", N: 3}); !again.Repeat {
+		t.Fatalf("the kept apply's event again answered %+v, want the repeat of its spent key", again)
+	}
+}
+
 // The ids a step mints are kept across a restart: a runner started after the first apply loads the
 // last id minted, so the next effect takes the id after it, and a kept effect is read back with the
 // id it was stored under.

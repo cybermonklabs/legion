@@ -49,7 +49,7 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
 	issue := createInteractionIssue(t, handler, "DOCS", "Document comments", "The issue's own spec.")
 
 	// upload writes a document as actor, a session's actor map or a person's login, and returns

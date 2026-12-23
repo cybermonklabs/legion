@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient/repeatprobe"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // TestACredentialThatRepeatsAKeyIsRefused: an X.509 credential that repeats a key, exactly or in
@@ -482,7 +483,7 @@ func googleAuthSource(t *testing.T) func(file string) string {
 	}
 	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/auth")
 	list.Dir = testcheckout.Dir(t)
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
 		t.Fatalf("go list -m cloud.google.com/go/auth: %v", err)
 	}

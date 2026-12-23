@@ -1,0 +1,604 @@
+import { expect, type Locator, type Page, test } from "@playwright/test";
+
+async function open(page: Page, width: number, surface = "") {
+  await page.setViewportSize({ width, height: 900 });
+  await page.goto(`/${surface === "" ? "" : `?card=${surface}`}#card-header`);
+  const card = page.getByRole("article", { name: "Example ask" });
+  await expect(card.locator("header"), "the consumer draws the package CardHeader").toBeVisible({
+    timeout: 1500,
+  });
+  return card;
+}
+
+async function pointerMedia(page: Page) {
+  return page.evaluate(() => ({
+    fine: matchMedia("(pointer: fine)").matches,
+    coarse: matchMedia("(pointer: coarse)").matches,
+    anyCoarse: matchMedia("(any-pointer: coarse)").matches,
+  }));
+}
+
+async function box(locator: Locator) {
+  const rect = await locator.boundingBox();
+  if (!rect) throw new Error(`No visible box for ${locator}`);
+  return { ...rect, right: rect.x + rect.width, bottom: rect.y + rect.height };
+}
+
+const place = (card: Locator, name: string) => card.locator(`[data-place="${name}"]`);
+const issueName =
+  "CORE-1 Review the plan and validate its evidence before opening the pull request";
+const actionResult = (page: Page) => page.getByTestId("card-action-result");
+
+async function expectPhoneHeadLine(card: Locator) {
+  const head = card.locator("[data-card-head-line]");
+  const layout = await head.evaluate((line) =>
+    [line, ...line.querySelectorAll("[data-place], button")].map((cell) => {
+      const { x, y, width, height } = cell.getBoundingClientRect();
+      const css = getComputedStyle(cell);
+      return {
+        name: cell.getAttribute("data-place") ?? cell.getAttribute("aria-label") ?? cell.tagName,
+        x,
+        y,
+        width,
+        height,
+        columnGap: css.columnGap,
+        paddingInline: css.paddingInline,
+      };
+    })
+  );
+  expect(layout[0]?.height, `Reading head geometry: ${JSON.stringify(layout)}`).toBe(36);
+  const actions = layout.find((cell) => cell.name === "actions");
+  const kind = layout.find((cell) => cell.name === "kind");
+  if (actions === undefined || kind === undefined) throw new Error("Missing reading head places");
+  expect(actions.x + actions.width, "actions fit before the kind").toBeLessThanOrEqual(kind.x);
+}
+
+for (const [width, cardWidth] of [[1440], [1440, 704], [1440, 705]] as const) {
+  test(`at ${width} px a ${cardWidth === undefined ? "wide" : `${cardWidth} px`} card keeps the 44 px head and 28 px controls`, async ({
+    page,
+  }) => {
+    const card = await open(page, width, `outside${cardWidth ? `&cardWidth=${cardWidth}` : ""}`);
+    const line = await box(card.locator("[data-card-head-line]"));
+    expect(line.width).toBeGreaterThanOrEqual(704);
+    if (cardWidth !== undefined) expect(line.width).toBe(cardWidth);
+    expect(line.height).toBe(44);
+    let right = line.x;
+    for (const name of ["issue", "urgency", "status", "actions", "kind"]) {
+      const rect = await box(place(card, name));
+      expect(rect.y).toBeGreaterThanOrEqual(line.y);
+      expect(rect.bottom).toBeLessThanOrEqual(line.bottom);
+      expect(rect.x, `${name} follows the preceding place`).toBeGreaterThanOrEqual(right);
+      right = rect.right;
+    }
+    const buttons = card.locator("[data-place=actions] button");
+    await expect(buttons).toHaveCount(2);
+    for (const control of await buttons.all()) expect((await box(control)).height).toBe(28);
+    expect((await box(place(card, "issue").getByRole("link"))).height).toBe(28);
+    const priority = await box(place(card, "urgency").getByText("P1", { exact: true }));
+    const urgency = await box(place(card, "urgency").getByText("High", { exact: true }));
+    expect(priority.right).toBeLessThanOrEqual(urgency.x);
+    expect(urgency.y + urgency.height / 2).toBeCloseTo(priority.y + priority.height / 2, 0);
+    const kind = place(card, "kind");
+    expect(line.right - right).toBeCloseTo(16, 0);
+    const mark = await box(kind.locator("[data-kind-mark]"));
+    expect(mark.y - line.y).toBeCloseTo(12, 0);
+    await expect(kind.locator("[data-kind-mark]")).toBeVisible();
+    const size = (locator: Locator) =>
+      locator.evaluate((node) => Number.parseFloat(getComputedStyle(node).fontSize));
+    expect(await size(kind)).toBeLessThanOrEqual(await size(place(card, "issue")));
+  });
+}
+
+for (const [width, surface] of [
+  [1440, "outside&cardWidth=703"],
+  [1024, "outside"],
+  [768, "outside"],
+] as const) {
+  test(`at ${width} px a narrow card splits the head but keeps 28 px controls`, async ({
+    page,
+  }) => {
+    const card = await open(page, width, surface);
+    const line = await box(card.locator("[data-card-head-line]"));
+    expect(line.width).toBeLessThan(704);
+    if (width === 1440) expect(line.width).toBe(703);
+    const issue = await box(place(card, "issue").getByRole("link"));
+    const kind = await box(place(card, "kind").locator("[data-kind-mark]"));
+    expect(kind.y).toBeGreaterThanOrEqual(issue.y);
+    expect(kind.bottom).toBeLessThanOrEqual(issue.bottom);
+    expect(kind.x).toBeGreaterThanOrEqual(issue.right);
+    let right = issue.x;
+    for (const name of ["urgency", "status", "actions"]) {
+      const control = await box(place(card, name));
+      expect(control.y, `${name} is on the second line`).toBeGreaterThanOrEqual(issue.bottom);
+      expect(control.x, `${name} follows the preceding place`).toBeGreaterThanOrEqual(right);
+      right = control.right;
+    }
+    await expect(card.getByRole("combobox")).toHaveCSS("height", "28px");
+    for (const button of await place(card, "actions").getByRole("button").all())
+      await expect(button).toHaveCSS("height", "28px");
+  });
+}
+
+test("an ordinary phone card keeps eight pixels of padding above and below its two lines", async ({
+  page,
+}) => {
+  const card = await open(page, 390, "outside");
+  await expect(card.getByRole("navigation")).toHaveCount(0);
+  const line = await box(card.locator("[data-card-head-line]"));
+  const issue = await box(place(card, "issue").getByRole("link", { name: issueName }));
+  const kind = await box(place(card, "kind").locator("[data-kind-mark]"));
+  const actions = await box(place(card, "actions"));
+  expect(actions.y).toBeGreaterThanOrEqual(issue.bottom);
+  expect(kind.bottom).toBeLessThanOrEqual(issue.bottom);
+  expect(issue.y - line.y, "outside phone top padding").toBe(8);
+  expect(line.bottom - actions.bottom, "outside phone bottom padding").toBe(8);
+});
+
+test("phone strip owns the issue and navigation; actions and attribution keep their port geometry", async ({
+  page,
+}) => {
+  const card = await open(page, 390);
+  const strip = card.getByRole("navigation", { name: "Inbox reading navigation" });
+  const line = await box(card.locator("[data-card-head-line]"));
+  const byline = await box(card.locator("[data-card-byline]"));
+  for (const name of ["who", "time"]) {
+    expect(
+      (await box(place(card, name))).y,
+      `${name} belongs below the phone head, not on either line`
+    ).toBeGreaterThanOrEqual(line.bottom);
+  }
+  await expect(strip.getByRole("link", { name: issueName })).toHaveCount(1);
+  await expect(card.getByRole("link", { name: issueName })).toHaveCount(1);
+  await expect(strip.getByRole("button")).toHaveCount(3);
+  await expect(strip.getByRole("button", { name: "More" })).toHaveCount(0);
+  const stripBox = await box(strip);
+  const body = await box(card.locator("[data-card-body-start]"));
+  expect(stripBox.height).toBe(44);
+  expect(await pointerMedia(page)).toEqual({ fine: true, coarse: false, anyCoarse: false });
+  await expect(place(card, "actions")).toHaveCSS("column-gap", "4px");
+  await expectPhoneHeadLine(card);
+  await expect(place(card, "kind").getByText("Question")).toHaveCSS("position", "static");
+  expect(line.y - stripBox.bottom).toBe(1);
+  expect(body.y - line.bottom, "reading body gap").toBe(8);
+  expect(body.y - stripBox.y).toBeLessThanOrEqual(92);
+  expect(byline.y - body.y).toBe(20);
+  expect(byline.height).toBe(36);
+  expect((await box(card.locator("[data-card-avatar]"))).width).toBe(20);
+  expect((await box(card.getByTestId("card-question"))).y).toBeGreaterThanOrEqual(byline.bottom);
+  for (const name of ["Snooze", "Dismiss", "More", "Pin"]) {
+    const action = await box(place(card, "actions").getByRole("button", { name }));
+    expect(action.y).toBe(line.y);
+    expect(action.bottom).toBe(line.bottom);
+    expect(action.right).toBeLessThanOrEqual(line.right);
+  }
+  await card.getByRole("button", { name: "Snooze" }).click();
+  await expect(card.getByText("Snoozed until you clear it")).toBeVisible();
+  expect((await box(card.locator("[data-card-byline]"))).y).toBe(byline.y);
+  await card.getByRole("button", { name: "Dismiss" }).click();
+  await expect(actionResult(page)).toHaveText("Dismissed");
+});
+
+test("the host chooses issue placement at 1024 px, not the package at 768 px", async ({ page }) => {
+  const card = await open(page, 768);
+  const strip = card.getByRole("navigation", { name: "Inbox reading navigation" });
+  for (const width of [768, 1023]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(strip.getByRole("link", { name: issueName })).toBeVisible();
+    await expect(card.locator("header").getByRole("link")).toHaveCount(0);
+  }
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await expect(strip).toHaveCount(0);
+  await expect(card.locator("header").getByRole("link", { name: issueName })).toBeVisible();
+  const outside = await open(page, 390, "outside");
+  await expect(outside.getByRole("navigation")).toHaveCount(0);
+  await expect(outside.locator("header").getByRole("link", { name: issueName })).toBeVisible();
+});
+
+test("issue title only cuts at a whole word, with its full accessible and hover name", async ({
+  page,
+}) => {
+  const card = await open(page, 390, "outside");
+  const link = card.locator("header").getByRole("link", { name: issueName });
+  const paintedTitle = link.locator("[data-card-issue-title]");
+  await expect(link).toHaveAttribute("title", issueName);
+  await expect(paintedTitle, "the painted title is a prefix of complete words").toHaveText(
+    /^Review(?: [a-z]+)*…$/u
+  );
+  const cut = await paintedTitle.textContent();
+  expect(
+    issueName.startsWith(`CORE-1 ${cut?.slice(0, -1)} `),
+    "the painted title is a prefix of complete words"
+  ).toBe(true);
+  const strip = (await open(page, 390)).getByRole("navigation");
+  await expect(strip.getByRole("link", { name: issueName })).toHaveAttribute("title", issueName);
+  await expect(strip.locator("[data-card-issue-title]")).toHaveText(/^Review(?: [a-z]+)*…$/u);
+});
+
+test("a clipped title without a link is read in full exactly once", async ({ page }) => {
+  const card = await open(page, 390, "item&cardWidth=250");
+  const issue = place(card, "issue");
+  await expect(issue.getByRole("link")).toHaveCount(0);
+  const painted = issue.locator("[data-card-issue-title]");
+  await expect(painted).toHaveText(/^Review(?: [a-z]+)*…$/u);
+  const title = issueName.slice("CORE-1 ".length);
+  const accessible = await issue.ariaSnapshot();
+  expect(accessible.split(title), "one full accessible title").toHaveLength(2);
+  expect(accessible).not.toContain(await painted.innerText());
+  await expect(issue.locator(`[title="${title}"]`)).toHaveCount(1);
+});
+
+test("the issue glyph is beside the record word and the head reserves no extra status width", async ({
+  page,
+}) => {
+  const card = await open(page, 1440);
+  const status = place(card, "status");
+  const glyph = status.getByRole("img", { name: "Todo" });
+  const word = status.getByText("Answered", { exact: true });
+  await expect(glyph).toBeVisible();
+  await expect(word).toBeVisible();
+  await expect(place(card, "issue").getByRole("img")).toHaveCount(0);
+  const [room, mark, text] = await Promise.all([box(status), box(glyph), box(word)]);
+  expect(text.x - mark.right).toBe(8);
+  expect(room.width, "record status uses its content width").toBeCloseTo(
+    mark.width + text.width + 8,
+    0
+  );
+});
+
+test("priority is pressable even on a closed card; urgency is the open card's named word", async ({
+  page,
+}) => {
+  let card = await open(page, 1440);
+  const priority = (target: Locator) =>
+    target.getByRole("combobox", { name: /Priority of CORE-1/ });
+  const picker = page.getByRole("listbox");
+  await expect(place(card, "urgency").getByRole("img", { name: "Urgency: High" })).toBeVisible();
+  await expect(priority(card).locator("[data-priority-chevron]")).toBeVisible();
+  await priority(card).press("Enter");
+  await picker.getByRole("option", { name: "P2", exact: true }).click();
+  await expect(priority(card)).toHaveText(/P2/);
+  card = await open(page, 1440, "closed");
+  await expect(place(card, "urgency").getByRole("img")).toHaveCount(0);
+  await expect(priority(card).locator("[data-priority-chevron]")).toHaveCount(0);
+  await priority(card).press("Enter");
+  await picker.getByRole("option", { name: "Unset" }).click();
+  await expect(priority(card)).toHaveText(/No priority/);
+});
+
+test("inherited priority names and links its source and selecting Unset leaves it inherited", async ({
+  page,
+}) => {
+  const card = await open(page, 1440, "closed&priority=inherited");
+  const priority = card.getByRole("combobox", { name: "Priority of CORE-1: P0" });
+  const source = place(card, "urgency").getByRole("link", { name: "CORE-2" });
+  await expect(priority).toHaveText("P0");
+  await expect(source).toBeVisible();
+  await expect(source).toHaveAttribute("href", "#core-parent");
+  await expect(priority).toHaveAccessibleDescription("from CORE-2");
+  await priority.focus();
+  await page.keyboard.press("Tab");
+  await expect(source).toBeFocused();
+  await priority.press("Enter");
+  const unset = page.getByRole("option", { name: "Unset" });
+  await expect(unset).toHaveAttribute("aria-selected", "true");
+  await unset.click();
+  await expect(priority).toBeVisible();
+  await expect(source).toBeVisible();
+  await expect(actionResult(page)).toHaveText("No action");
+});
+
+test("an inherited source without a destination is visible as text, not a link", async ({
+  page,
+}) => {
+  const card = await open(page, 1440, "closed&priority=inherited-unlinked");
+  const urgency = place(card, "urgency");
+  await expect(urgency.getByText(/from CORE-2/u)).toBeVisible();
+  await expect(urgency.getByRole("link")).toHaveCount(0);
+});
+
+test("pending Unset keeps the prior priority and leaves the picker available", async ({ page }) => {
+  const card = await open(page, 1440, "outside&priority=pending");
+  const priority = card.getByRole("combobox", { name: "Priority of CORE-1: P1" });
+  await priority.press("Enter");
+  await page.getByRole("option", { name: "Unset" }).click();
+  await expect(priority).toHaveAttribute("aria-busy", "true");
+  await expect(priority).toHaveCSS("opacity", "0.5");
+  await priority.press("Enter");
+  await expect(page.getByRole("listbox")).toBeVisible();
+  await expect(priority).toHaveAccessibleName("Priority of CORE-1: P1");
+});
+
+test("failed Unset keeps the prior priority, shows the refusal and can be retried", async ({
+  page,
+}) => {
+  const card = await open(page, 1440, "outside&priority=retry");
+  const priority = card.getByRole("combobox", { name: /Priority of CORE-1/ });
+  await priority.press("Enter");
+  await page.getByRole("option", { name: "Unset" }).click();
+  await expect(priority).toHaveAccessibleName("Priority of CORE-1: P1");
+  const failure = card.getByRole("alert");
+  await expect(failure).toContainText("Could not update the priority of CORE-1.");
+  await failure.getByRole("button", { name: "Retry" }).click();
+  await expect(priority).toHaveAccessibleName("Priority of CORE-1: No priority");
+  await expect(failure).toHaveCount(0);
+});
+
+test("the kind uses the port's glyph and word, including a card without an issue", async ({
+  page,
+}) => {
+  const card = await open(page, 1440, "no-issue");
+  const kind = place(card, "kind");
+  await expect(kind.locator("[data-kind-mark]")).toHaveText("?");
+  const glyph = await box(kind.locator("[data-kind-mark]"));
+  const word = await box(kind.getByText("Question"));
+  expect(word.x - glyph.right).toBe(8);
+  expect(word.width).toBeGreaterThan(20);
+  expect((await box(card.locator("[data-card-head-line]"))).right).toBeCloseTo(word.right + 16, 0);
+});
+
+test("an ordinary kind without an issue stays readable until the card is narrower than 22 rem", async ({
+  page,
+}) => {
+  for (const [width, painted] of [
+    [351, false],
+    [352, true],
+    [360, true],
+  ] as const) {
+    const card = await open(page, 1440, `no-issue&cardWidth=${width}`);
+    const kind = place(card, "kind");
+    expect((await box(card.locator("header"))).width).toBe(width);
+    await expect(kind.locator("[data-kind-mark]")).toHaveText("?");
+    const word = kind.getByText("Question", { exact: true });
+    await expect(word).toHaveCSS("position", painted ? "static" : "absolute");
+  }
+});
+
+test("an approval without an issue still measures whether its kind word fits", async ({ page }) => {
+  const card = await open(page, 1440, "no-issue&kind=approval&cardWidth=352");
+  const kind = place(card, "kind");
+  await expect(kind.locator("[data-kind-mark]")).toHaveText("✓");
+  await expect(kind.getByText("Approval request", { exact: true })).toHaveCSS(
+    "position",
+    "absolute"
+  );
+});
+
+for (const [screenWidth, faceHeight, sidePadding] of [
+  [767, 36, 12],
+  [768, 28, 16],
+] as const) {
+  for (const surface of ["outside", "item"] as const) {
+    test(`kind-room boundary: ${surface} approval above ${faceHeight} px controls`, async ({
+      page,
+    }) => {
+      const card = await open(page, screenWidth, `${surface}&kind=approval&cardWidth=600`);
+      await page.evaluate(() => document.fonts.ready);
+      const kind = place(card, "kind");
+      const word = kind.getByText("Approval request", { exact: true });
+      await expect(word).toHaveCSS("position", "static");
+      const approvalWidth = (await box(kind)).width;
+      // Calibrate with the painted label's width so font metrics cannot hide the boundary.
+      // The keyed title keeps half the outer line, both insets, the key and an 8 px gutter.
+      // A title without a key shares the inner line with the approval; neither shares row two.
+      const minimum = Math.ceil(
+        surface === "outside"
+          ? 2 * (approvalWidth + (await box(card.locator("[data-card-issue-key]"))).width + 8) +
+              4 * sidePadding
+          : 2 * approvalWidth + 2 * sidePadding
+      );
+      const line = card.locator("[data-card-head-line]");
+      const issue = place(card, "issue");
+      const action = place(card, "actions").getByRole("button", { name: "More" });
+      await expect(action).toHaveCSS("height", `${faceHeight}px`);
+      for (const [offset, position] of [
+        [-4, "absolute"],
+        [4, "static"],
+      ] as const) {
+        const width = minimum + offset;
+        await card.evaluate((node, width) => {
+          node.style.width = `${width}px`;
+        }, width);
+        expect((await box(line)).width).toBe(width);
+        const title = await box(issue);
+        expect((await box(action)).y, "controls are on the second row").toBeGreaterThanOrEqual(
+          title.bottom
+        );
+        expect((await box(kind)).y, "kind is on the title row").toBe(title.y);
+        await expect
+          .soft(word, `kind word at ${width} px (boundary ${minimum} px)`)
+          .toHaveCSS("position", position);
+      }
+    });
+  }
+}
+
+test("an absent kind draws no empty mark frame", async ({ page }) => {
+  const card = await open(page, 1440, "no-issue&kind=none");
+  await expect(card.getByRole("combobox")).toBeVisible();
+  await expect(card.locator("[data-kind-mark]")).toHaveCount(0);
+});
+
+test.describe("coarse pointer", () => {
+  test.use({ hasTouch: true });
+  test("the byline uses the 44 px touch floor", async ({ page }) => {
+    const card = await open(page, 390);
+    expect(await pointerMedia(page)).toEqual({ fine: false, coarse: true, anyCoarse: true });
+    await expectPhoneHeadLine(card);
+    const hits = await place(card, "actions")
+      .getByRole("button")
+      .evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const { x, width } = button.getBoundingClientRect();
+          const floor = Number.parseFloat(getComputedStyle(button, "::before").minWidth);
+          const inset = Math.max(0, (floor - width) / 2);
+          return { start: x - inset, end: x + width + inset };
+        })
+      );
+    expect(hits).toHaveLength(4);
+    let right = 0;
+    for (const hit of hits) {
+      expect(hit.end - hit.start).toBeGreaterThanOrEqual(44);
+      expect(hit.start, "touch targets do not overlap").toBeGreaterThanOrEqual(right);
+      right = hit.end;
+    }
+    expect((await box(card.locator("[data-card-byline]"))).height, "coarse byline height").toBe(44);
+    expect((await box(card.locator("[data-card-avatar]"))).height).toBe(20);
+  });
+
+  test("a narrow ordinary phone card uses four pixels above and none below the head on touch", async ({
+    page,
+  }) => {
+    const card = await open(page, 390, "outside");
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+    const line = await box(card.locator("[data-card-head-line]"));
+    const issue = await box(place(card, "issue"));
+    const actions = await box(place(card, "actions"));
+    expect(issue.y - line.y, "coarse outside phone top padding").toBe(4);
+    expect(line.bottom - actions.bottom, "coarse outside phone bottom padding").toBe(0);
+  });
+});
+
+for (const width of [1440, 1024, 390]) {
+  test(`a status change moves no place or first action at ${width} px`, async ({ page }) => {
+    const card = await open(page, width);
+    const room = card.locator("[data-card-badge-room]");
+    const issue =
+      width === 390 ? card.getByRole("navigation").getByRole("link") : place(card, "issue");
+    const locators = [
+      issue,
+      ...["urgency", "kind", "who", "time", "status", "actions"].map((name) => place(card, name)),
+      room,
+      card.getByRole("button", { name: "Snooze" }),
+      card.getByTestId("card-question"),
+    ];
+    const before = await Promise.all(locators.map(box));
+    expect((await box(card.locator("[data-card-byline]"))).height).toBe(width === 390 ? 36 : 28);
+    for (const state of ["Saving…", "Saved", "Could not save", "Rewriting…", "Rewritten", ""]) {
+      await page.getByRole("button", { name: "Next state" }).click();
+      if (state !== "") await expect(room.getByText(state, { exact: true })).toBeVisible();
+      await expect(place(card, "status")).toHaveText(width === 390 ? "" : "Answered");
+      const after = await Promise.all(locators.map(box));
+      for (const [index, rect] of after.entries()) {
+        const original = before[index];
+        if (original === undefined) throw new Error(`Missing original box at index ${index}`);
+        for (const edge of ["x", "y", "width", "height"] as const) {
+          expect(
+            Math.abs(rect[edge] - original[edge]),
+            `${state}: ${locators[index]} ${edge}`
+          ).toBeLessThanOrEqual(1);
+        }
+      }
+    }
+  });
+}
+
+test("the rewriting pill starts four pixels past the eight-pixel gap from the time", async ({
+  page,
+}) => {
+  const card = await open(page, 1440, "outside&badge=rewriting");
+  const pill = card.getByText("Rewriting…", { exact: true });
+  const time = await box(place(card, "time"));
+  expect((await box(pill)).x - time.right).toBeCloseTo(12, 0);
+  await expect(pill).toHaveCSS("border-top-style", "solid");
+  await expect(pill).toHaveCSS("animation-name", "pulse");
+});
+
+test("the Rewrite failed pill explains the failure and retries it directly", async ({ page }) => {
+  const card = await open(page, 1440, "outside&badge=rewrite-failed");
+  const room = card.locator("[data-card-badge-room]");
+  await expect(room.getByText("Rewrite failed", { exact: true })).toBeVisible();
+  const pill = room.getByRole("button", { name: "Rewrite failed" });
+  await expect(pill).toHaveAccessibleDescription(/^The rewrite did not finish\./u);
+  await pill.click();
+  await expect(actionResult(page)).toHaveText("Retried");
+});
+
+test("the Write failed pill takes precedence and opens the reason and Retry", async ({ page }) => {
+  const card = await open(page, 1440, "outside&badge=write-failed");
+  const room = card.locator("[data-card-badge-room]");
+  const pill = room.getByRole("button", { name: "Write failed" });
+  await expect(room.getByText("Write failed", { exact: true })).toBeVisible();
+  await expect(room.getByText("Rewritten", { exact: true })).toHaveCount(0);
+  const retry = page.getByRole("button", { name: "Retry" });
+  await expect(retry).toBeHidden();
+  await pill.click();
+  await expect(pill).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText("The answer was not recorded.", { exact: true })).toBeVisible();
+  await retry.click();
+  await expect(actionResult(page)).toHaveText("Retried");
+});
+
+test("the wording pill toggles pressed state and question text without moving any other place", async ({
+  page,
+}) => {
+  const card = await open(page, 1440, "outside&badge=toggle");
+  const room = card.locator("[data-card-badge-room]");
+  const fixed = [room, ...["who", "time", "actions"].map((name) => place(card, name))];
+  const before = await Promise.all(fixed.map(box));
+  const pill = room.getByRole("button");
+  await expect(room.getByText("Rewritten", { exact: true })).toBeVisible();
+  await expect(pill).toHaveAccessibleName("Rewritten");
+  await expect(pill).toHaveAttribute("aria-pressed", "false");
+  await expect(card.getByTestId("card-question")).toHaveText("Does the plan cover this case?");
+  await pill.click();
+  await expect(pill).toHaveAccessibleName("Original");
+  await expect(pill).toHaveAttribute("aria-pressed", "true");
+  await expect(card.getByTestId("card-question")).toHaveText("Was this case covered in the plan?");
+  expect(await Promise.all(fixed.map(box))).toEqual(before);
+  await pill.press("Enter");
+  await expect(pill).toHaveAttribute("aria-pressed", "false");
+  await expect(card.getByTestId("card-question")).toHaveText("Does the plan cover this case?");
+});
+
+test("a typed menu action opens by keyboard and selects the enabled item", async ({ page }) => {
+  const card = await open(page, 1440);
+  const more = card.getByRole("button", { name: "More" });
+  await more.focus();
+  await page.keyboard.press("Enter");
+  const menu = page.getByRole("menu", { name: "More" });
+  await expect(menu.getByRole("menuitem", { name: "Unavailable" })).toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+  await menu.getByRole("menuitem", { name: "Open page" }).press("Enter");
+  await expect(actionResult(page)).toHaveText("Opened page");
+  await expect(menu).toBeHidden();
+});
+
+test("the empty state keeps its dashed frame, message, and one working action", async ({
+  page,
+}) => {
+  await page.goto("/#card-header");
+  const empty = page.getByRole("region", { name: "Results" });
+  await expect(empty, "the consumer draws the package EmptyState").toBeVisible({ timeout: 1500 });
+  await expect(empty).toHaveAttribute("data-testid", "empty-results");
+  await expect(empty).toHaveAttribute("tabindex", "-1");
+  await expect(empty).toHaveCSS("border-top-style", "dashed");
+  await expect(empty).toHaveCSS("border-top-left-radius", "12px");
+  await expect(empty).toHaveCSS("padding-inline-start", "16px");
+  await expect(empty).toHaveCSS("padding-block-start", "24px");
+  await expect(empty).toHaveCSS("text-align", "center");
+  await expect(empty.getByText("No requests yet.")).toHaveAttribute(
+    "elementtiming",
+    "empty-results"
+  );
+  for (const [colorScheme, shade] of [
+    ["light", 600],
+    ["dark", 400],
+  ] as const) {
+    await page.emulateMedia({ colorScheme });
+    const colors = await empty.getByText("No requests yet.").evaluate((message, shade) => {
+      const reference = document.createElement("span");
+      reference.style.color = `var(--color-slate-${shade})`;
+      message.append(reference);
+      const actual = getComputedStyle(message).color;
+      const expected = getComputedStyle(reference).color;
+      reference.remove();
+      return { actual, expected };
+    }, shade);
+    expect(colors.actual, `empty-state text in ${colorScheme} mode`).toBe(colors.expected);
+  }
+  await expect(empty.getByRole("button")).toHaveCount(1);
+  await empty.getByRole("button", { name: "Create request" }).click();
+  await expect(actionResult(page)).toHaveText("Created request");
+});

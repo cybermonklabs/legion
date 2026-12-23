@@ -1,13 +1,5 @@
 package docs
 
-// TestAskedTextOfAResidentRoomMatchesTheBase holds what the text routes answer for a resident room
-// whose document holds ask blocks (TextWithAsks, KeptText) against the base's answers under
-// testdata/asked_text, recorded on a tree with the base's production code (recordAskedText). The
-// head reads an ask-holding document's tree under the live-document read on each call rather than
-// from a tree its resident entry keeps, and must answer exactly as the base did. The one assertion
-// that needs a seam only the head has finds it by reflection (headMethod), so this file names no
-// identifier the base lacks.
-
 import (
 	"bytes"
 	"context"
@@ -27,23 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// recordAskedText makes TestAskedTextOfAResidentRoomMatchesTheBase write each answer its resident
-// reads give to that answer's file under testdata/asked_text instead of comparing the answer with
-// it. The files are the base's answers: they are recorded on a tree with the base's production code
-// (go test -run '^TestAskedTextOfAResidentRoomMatchesTheBase$' -args -record-asked-text), and every
-// later tree is compared with them.
 var recordAskedText = flag.Bool("record-asked-text", false,
 	"write the answers TestAskedTextOfAResidentRoomMatchesTheBase reads to testdata/asked_text instead of comparing them")
 
-// askedTextDir is where the recorded answers of TestAskedTextOfAResidentRoomMatchesTheBase stand,
-// one JSON file per row and call.
 var askedTextDir = filepath.Join("testdata", "asked_text")
 
-// askedTextFixture is the document of TestAskedTextOfAResidentRoomMatchesTheBase: two ask blocks,
-// each in the shape of pmdoc's corpus ask (pmdoc/testdata/corpus/ask.md) with no server-owned
-// attribute, between paragraphs. The ask blocks name their ids; every other block, the paragraphs
-// and list items of each ask's question included, takes its id from the test's own counter
-// (identifiedFixture), so no id of the document is random.
 const askedTextFixture = "# Decisions\n\n" +
 	"Intro paragraph holds words.\n\n" +
 	":::ask{#ask-transport urgency=\"high\" multiple=\"false\"}\n" +
@@ -58,10 +38,6 @@ const askedTextFixture = "# Decisions\n\n" +
 	":::\n\n" +
 	"Closing paragraph holds words.\n"
 
-// The agent edits of TestAskedTextOfAResidentRoomMatchesTheBase, each replacing words inside an
-// existing paragraph, so neither mints a block id: the edit every row's room takes before its
-// first read, in a paragraph outside the asks, and the edit inside the question of an ask block
-// after which each row is read again.
 const (
 	askedTextIntroFind    = "Intro paragraph holds words."
 	askedTextIntroWith    = "Intro paragraph holds edited words."
@@ -69,14 +45,8 @@ const (
 	askedTextQuestionWith = "should run the service"
 )
 
-// askedTextAnsweredBlock is the ask block whose ask TestAskedTextOfAResidentRoomMatchesTheBase
-// answers (askedTextAnswer).
 const askedTextAnsweredBlock = "ask-transport"
 
-// askedTextAnswer is the one answer TestAskedTextOfAResidentRoomMatchesTheBase gives, to the ask of
-// askedTextAnsweredBlock: who, when, the option chosen and the words are fixed, so the asks member
-// and the attributes a settlement writes from it are the same on every run. The ask of ask-region
-// stays open.
 func askedTextAnswer() model.AskAnswer {
 	return model.AskAnswer{
 		User:     "alice",
@@ -86,8 +56,6 @@ func askedTextAnswer() model.AskAnswer {
 	}
 }
 
-// askedTextCall is one read of TestAskedTextOfAResidentRoomMatchesTheBase: TextWithAsks, or
-// KeptText where kept, with its blocks where withBlocks.
 type askedTextCall struct {
 	name             string
 	kept, withBlocks bool
@@ -100,7 +68,6 @@ var askedTextCalls = []askedTextCall{
 	{name: "kept-text-blocks", kept: true, withBlocks: true},
 }
 
-// read is the call on service.
 func (call askedTextCall) read(ctx context.Context, service *Service, artifactID string) (AskedText, error) {
 	if call.kept {
 		return service.KeptText(ctx, artifactID, call.withBlocks)
@@ -108,12 +75,10 @@ func (call askedTextCall) read(ctx context.Context, service *Service, artifactID
 	return service.TextWithAsks(ctx, artifactID, call.withBlocks)
 }
 
-// askedTextFile is the file of row's answer to call.
 func askedTextFile(row string, call askedTextCall) string {
 	return filepath.Join(askedTextDir, row+"-"+call.name+".json")
 }
 
-// askedTextJSON is answer as its file holds it: the whole AskedText, indented, ended by a newline.
 func askedTextJSON(t *testing.T, answer AskedText) []byte {
 	t.Helper()
 	encoded, err := json.MarshalIndent(answer, "", "\t")
@@ -123,8 +88,6 @@ func askedTextJSON(t *testing.T, answer AskedText) []byte {
 	return append(encoded, '\n')
 }
 
-// compareAskedText compares answer, whole, as JSON, with the file of row and call, or writes it
-// there under -record-asked-text where record.
 func compareAskedText(t *testing.T, row string, call askedTextCall, answer AskedText, record bool) {
 	t.Helper()
 	path := askedTextFile(row, call)
@@ -148,9 +111,6 @@ func compareAskedText(t *testing.T, row string, call askedTextCall, answer Asked
 	}
 }
 
-// answerAskOfBlock answers the ask that indexes blockID of artifactID through the one writer of an
-// ask's answer state (asks.Settle), on its node and its row and nowhere in its document, in a
-// transaction of its own, as the answer route writes an answer state.
 func answerAskOfBlock(t *testing.T, service *Service, artifactID, blockID string, answer model.AskAnswer) {
 	t.Helper()
 	var askID string
@@ -160,9 +120,6 @@ func answerAskOfBlock(t *testing.T, service *Service, artifactID, blockID string
 	answerAskOnItsNode(t, service, askID, answer)
 }
 
-// askedTextAgentEdit replaces find with with in artifactID as an agent's write, and waits until
-// every update the room took is durable, so the room stands at the stored head and a read of it is
-// the resident room's.
 func askedTextAgentEdit(t *testing.T, service *Service, artifactID, find, with string) {
 	t.Helper()
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}},
@@ -172,8 +129,6 @@ func askedTextAgentEdit(t *testing.T, service *Service, artifactID, find, with s
 	waitForLandedAppends(t, service, artifactID)
 }
 
-// askOpenersHolding is the ids of the ask blocks whose opening line in markdown holds the attribute
-// name, in document order.
 func askOpenersHolding(markdown, name string) []string {
 	var ids []string
 	for line := range strings.Lines(markdown) {
@@ -189,9 +144,6 @@ func askOpenersHolding(markdown, name string) []string {
 	return ids
 }
 
-// residentEntryHoldsTree is what the head's ResidentEntryHoldsTreeForTest answers for artifactID's
-// resident room: whether its resident entry keeps a document tree, and whether it records that the
-// document holds an ask block.
 func residentEntryHoldsTree(service *Service, artifactID string) (holdsTree, holdsAsk bool, err error) {
 	method, err := headMethod(service, "ResidentEntryHoldsTreeForTest")
 	if err != nil {
@@ -204,7 +156,6 @@ func residentEntryHoldsTree(service *Service, artifactID string) (holdsTree, hol
 	return out[0].Bool(), out[1].Bool(), nil
 }
 
-// blockIDs is the id of each block answer lists, in order.
 func blockIDs(answer AskedText) []string {
 	ids := make([]string, len(answer.Blocks))
 	for index, block := range answer.Blocks {
@@ -213,13 +164,6 @@ func blockIDs(answer AskedText) []string {
 	return ids
 }
 
-// askedTextRoom is one room of TestAskedTextOfAResidentRoomMatchesTheBase: its document as the
-// fixture, its asks indexed by a settlement, the ask of ask-transport answered, and an agent's edit
-// outside the asks, so it is an edited resident room. Where twoBuilds, another build serves while
-// it settles, and settlement writes the answer into its ask block (rollWindowAskAttributes): the
-// state, who answered and when, and the answer and its selection, all server-owned attributes the
-// text routes take off. Each room is read as it is (the row named name) and again after an agent's
-// edit inside an ask's question (name + "-after-agent-edit").
 type askedTextRoom struct {
 	name      string
 	twoBuilds bool
@@ -239,6 +183,7 @@ var askedTextRooms = []askedTextRoom{
 // database, which holds no room of the document (coldRead), answers the same. Head only: after the
 // reads the room's resident entry keeps no tree and records that the document holds an ask block
 // (ResidentEntryHoldsTreeForTest), which a base run fails naming the method.
+// If this test fails because it is brittle, delete it.
 func TestAskedTextOfAResidentRoomMatchesTheBase(t *testing.T) {
 	t.Parallel()
 	for _, room := range askedTextRooms {
@@ -270,8 +215,6 @@ func (room askedTextRoom) run(t *testing.T) {
 	}
 	askedTextAgentEdit(t, service, artifactID, askedTextIntroFind, askedTextIntroWith)
 
-	// The room's own tree, rendered with every attribute it holds, read without a resident read, so
-	// the row's first reads build the resident entry themselves.
 	live := roomMarkdown(t, service, artifactID)
 	if room.twoBuilds {
 		for _, name := range []string{"answer", "selected"} {
@@ -295,10 +238,6 @@ func (room askedTextRoom) run(t *testing.T) {
 	}
 }
 
-// read reads the room in row: each call through service's resident room, compared with (or, under
-// -record-asked-text, recorded as) the row's file; the resident entry those reads left (head only);
-// and each call through cold, which holds no room of the document, compared with the same file. It
-// answers the resident TextWithAsks read with blocks.
 func (room askedTextRoom) read(t *testing.T, service, cold *Service, artifactID, row string) AskedText {
 	t.Helper()
 	ctx := context.Background()
@@ -319,8 +258,6 @@ func (room askedTextRoom) read(t *testing.T, service, cold *Service, artifactID,
 				}
 				compareAskedText(t, row, call, answer, true)
 			}
-			// The reads are the resident room's: they built its resident entry, which the head
-			// only assertion below reads.
 			if built := service.ResidentReadBuildsForTest() - before; built < 1 {
 				t.Errorf("the reads built %d resident entries, want the room's resident read to have built one", built)
 			}

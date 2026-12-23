@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  The load-test harness (`loadtest/`) can hold a chosen multiple of production's peak of open
+  documents open on a Dispatch and judge each Dispatch process's memory against its limit.
+  `loadgen open-docs` keeps M times the 35 documents of `open-docs-2026-11-30.json` (production's
+  peak of 2026-11-30, with 49 sockets) open, each of its row's size with its row's sockets and
+  every socket typing 1 update a minute, and writes `open-docs.json`; `loadgen open-docs-series`
+  turns a run into `series.json`, each 15 s each Dispatch process's working set and `memory.max`
+  and the documents open; `loadgen open-docs-day` turns a production day of Cloud Logging and Cloud
+  Monitoring into the same form; and `loadgen open-docs-judge` exits 1 naming each miss: a working
+  set at 80% of its limit or more, a missing limit or reading, a process that ended, or open
+  documents below 95% of the target. On the cluster copy, `cluster.sh open-docs NAME --multiple M`
+  runs the drive alone in a Job of its own, `step` and `replay` take `--open-docs M` to run it
+  beside their load, `up --dispatch-memory` sets Dispatch's memory request and limit (default
+  `32Gi`), and `cgroup.jsonl` carries each container's `memory_max`, as the VM sampler's does.
+time: 2026-12-02T22:17:25Z
+custom:
+  Issue: pr6857

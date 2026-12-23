@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+    A run that Oh My Pi ended before its first provider request, with no reply of its own, is
+    reported to the daemon as refused, where it was reported clean. Oh My Pi ends a run so when its
+    router lets no model serve the turn (the route stops `no_route` and `model_cooldown`), and when
+    the cost cap or a `--max-time` deadline stops it. The pinned Oh My Pi gives an extension no
+    route stop, so the report carries the plugin's own words ("Oh My Pi ended this run with no
+    reply and sent no provider request for it") and no code or status; the daemon reads the stop's
+    code from the result of its own prompt. The plugin reads a run as one that sent a request when
+    the host's `before_provider_request` fired after the run's `agent_start`, and reads an end with
+    neither a `session_stop` pass nor a wait on a background job as an abort's, which stays clean.
+    Before, the clean report ended the daemon's run of provider errors, so a turn that no model
+    could serve went to the same session again and again with no notice at six.
+time: 2026-12-05T23:12:20Z
+custom:
+    Issue: LINUX-2309

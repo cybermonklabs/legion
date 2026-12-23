@@ -1,0 +1,33 @@
+{
+  "answer": "503-starting",
+  "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
+  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
+  "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
+  "run": "job/<capture-job>",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19021"
+    },
+    "body": {
+      "message": "owner-step on ACME-9001",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept ACME-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:101",
+      "handoff": false,
+      "topic": "notifications.role.legion-acme-acme-9001-architect",
+      "keep": false
+    },
+    "body_sha256": "d7a5762cac2e33155aa8995ada2ee27dea2e79a95ee888f5e01228b36763f74c"
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "Content-Length": "29",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"service starting\"}\n"
+  }
+}

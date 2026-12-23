@@ -39,8 +39,9 @@ const roleTakenMargin = 15 * time.Second
 // retires, or is suspended by any source but the project release. A nil set holds no claim: an
 // outbox or a runtime a test built by hand reads every claim as one no release stopped.
 type releaseStoppedClaims struct {
-	mu     sync.Mutex
-	tokens map[claim.Token]struct{}
+	mu          sync.Mutex
+	tokens      map[claim.Token]struct{}
+	deliveryNow func(claim.Token) time.Time
 }
 
 // readReleaseStoppedClaims builds the set at the boot from claims, the boot's read of the store,
@@ -112,7 +113,14 @@ func (s *releaseStoppedClaims) comingBack(held supervise.ClaimView, now func() t
 	}
 	switch held.State {
 	case supervise.StateReady, supervise.StateIdle:
-		if until := held.LastReady.Add(config.ClaimFirstTurnBound + roleTakenMargin); now().Before(until) {
+		until := held.LastReady.Add(config.ClaimFirstTurnBound + roleTakenMargin)
+		var at time.Time
+		if s.deliveryNow != nil {
+			at = s.deliveryNow(held.Token)
+		} else {
+			at = now()
+		}
+		if at.Before(until) {
 			return until, true
 		}
 	default:

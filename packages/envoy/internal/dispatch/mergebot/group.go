@@ -1,7 +1,9 @@
 package mergebot
 
 import (
+	"cmp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,6 +25,12 @@ import (
 // was not read, and the bot takes no such pull request. Size is the repository's configured
 // maximum group size N for this pass. StacksProven is whether the repository's stack route is
 // proven (Stacks): until it is, land mode takes no layer of a GitHub stack.
+//
+// EvidenceFor is the numbers of the members of every in-flight staging and every pending half
+// (StagingStore.StagingEvidenceNumbers). The group keeps window evidence for these pull requests
+// only. So a line that changes for another open pull request records no new group. A half is part
+// of a staging that was in flight until its split, so a half consumed with this group still finds
+// the evidence for its members.
 type Input struct {
 	Repo         string
 	ID           uuid.UUID
@@ -34,6 +42,7 @@ type Input struct {
 	Size         int
 	Excluded     map[int][]string // number -> excluded heads
 	StacksProven bool
+	EvidenceFor  []int
 }
 
 // Build is the group the bot would build at this pass: the first ready units of the window's
@@ -49,7 +58,8 @@ type Input struct {
 // has one row in LeftOut, in judgement order, with its rank and the code of the one fact that
 // keeps it out: Ready's code, LeftOutLeftStaging for an excluded head, LeftOutBeyondSize for a
 // ready one whose unit does not go in, and LeftOutWaitsForLayer for a layer whose lower layer the
-// group does not hold.
+// group does not hold. Each pull request of EvidenceFor that has no row has the window's evidence
+// for it in Verdicts (omittedVerdicts).
 //
 // The bot takes a pull request whose trunk is the default branch, read as the window reads a stack
 // (mergewindow.Trunks): one based on it, or a layer of a GitHub stack whose trunk it is, on the run
@@ -192,7 +202,59 @@ func Build(in Input) Group {
 		}
 		place(unit)
 	}
+	group.Verdicts = omittedVerdicts(in, group, trunks)
 	return group
+}
+
+// omittedVerdicts is the window's evidence for the group (Group.Verdicts). It covers each pull
+// request that in.EvidenceFor names, that the window read, and that g holds no row for. Where the
+// window judged the pull request, the evidence is its rendered verdict, whatever it is. The window
+// judges only its subjects, so it gives no verdict to a draft outside the queue or to a pull
+// request whose trunk is not the default branch; there the evidence is that snapshot fact. A
+// verdict with no line is no evidence, and a merge group's head is no pull request's. The result
+// is in number order, then head order. It names nothing of the pass that recorded it, so it
+// changes only when the window's own answer does (SameGroup).
+func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []WindowVerdict {
+	wanted := make(map[int]bool, len(in.EvidenceFor))
+	for _, number := range in.EvidenceFor {
+		wanted[number] = true
+	}
+	for _, m := range g.Members {
+		delete(wanted, m.Number)
+	}
+	for _, l := range g.LeftOut {
+		delete(wanted, l.Number)
+	}
+	var out []WindowVerdict
+	judged := map[int]bool{}
+	for _, h := range in.Evaluation.Heads {
+		for _, v := range h.PullRequests {
+			if v.Kind == mergewindow.MergeGroup {
+				continue
+			}
+			judged[v.Number] = true
+			if v.Line != "" && wanted[v.Number] {
+				out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line})
+			}
+		}
+	}
+	for _, p := range in.Snapshot.PullRequests {
+		if judged[p.Number] || !wanted[p.Number] {
+			continue
+		}
+		v := WindowVerdict{Number: p.Number, Head: p.Head, Fact: WindowFactUnjudged}
+		t := trunks[p.Number]
+		if p.Draft && !p.Queued {
+			v.Fact = WindowFactDraft
+		} else if t.Known && in.Snapshot.DefaultBranch != "" && t.Branch != in.Snapshot.DefaultBranch {
+			v.Fact, v.Trunk, v.DefaultBranch = WindowFactOtherTrunk, t.Branch, in.Snapshot.DefaultBranch
+		}
+		out = append(out, v)
+	}
+	slices.SortFunc(out, func(a, b WindowVerdict) int {
+		return cmp.Or(cmp.Compare(a.Number, b.Number), strings.Compare(a.Head, b.Head))
+	})
+	return out
 }
 
 func memberOf(pr mergewindow.PullRequest, run []int) Member {

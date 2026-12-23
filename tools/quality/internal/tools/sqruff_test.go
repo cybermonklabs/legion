@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// The captured outputs under testdata/sqruff were made with sqruff 0.44.0's image,
-// ghcr.io/quarylabs/sqruff@sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639,
-// whose digest SqruffImage's copy holds, as
-//
-//	docker run --rm -v <tree>:/repo -v <cfg>:/cfg -w /repo <image> \
-//	  --ignore-local-config --config /cfg/.sqruff lint --parsing-errors --format json -- <files>
-//
-// in a tree holding the files, where <cfg> holds a copy of the root .sqruff; each test names its
-// tree, its files and the exit status.
-
-// sqruffCaptured reads one captured output of testdata/sqruff.
 func sqruffCaptured(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "sqruff", name))
@@ -35,7 +24,6 @@ func sqruffCaptured(t *testing.T, name string) []byte {
 	return data
 }
 
-// sqruffUnreadable fails the test unless err is a *run.Unreadable whose reason holds each of want.
 func sqruffUnreadable(t *testing.T, err error, want ...string) {
 	t.Helper()
 	var unreadable *run.Unreadable
@@ -50,8 +38,6 @@ func sqruffUnreadable(t *testing.T, err error, want ...string) {
 }
 
 func TestSqruffParsesItsJSON(t *testing.T) {
-	// limit.json: the tree holds limit.sql, `select id from issues limit 1 offset 2;`; the files
-	// are limit.sql; exit 1.
 	got, err := sqruffParse(output{Stdout: sqruffCaptured(t, "limit.json"), Exit: 1}, []string{"limit.sql"})
 	if err != nil {
 		t.Fatal(err)
@@ -63,28 +49,18 @@ func TestSqruffParsesItsJSON(t *testing.T) {
 }
 
 func TestSqruffUnparsableSectionIsUnreadable(t *testing.T) {
-	// issue_plans.json: the tree is this repository at the branch's base; the file is
-	// packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql; exit 1.
 	const migration = "packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql"
 	_, err := sqruffParse(output{Stdout: sqruffCaptured(t, "issue_plans.json"), Exit: 1}, []string{migration})
 	sqruffUnreadable(t, err, "Unparsable section", migration+":77")
 }
 
 func TestSqruffParseAndLexErrorsAreUnreadable(t *testing.T) {
-	// bracket_and_lex.json: the tree holds bracket.sql, `select {{ id from issues;`, and lex.sql,
-	// `select id from issues where a = 1 § ¤;`; the files are bracket.sql and lex.sql; exit 1.
-	// The unmatched bracket is a parse error with no "Unparsable section" beside it.
 	_, err := sqruffParse(output{Stdout: sqruffCaptured(t, "bracket_and_lex.json"), Exit: 1}, []string{"bracket.sql", "lex.sql"})
 	sqruffUnreadable(t, err,
 		"bracket.sql:1 Couldn't find closing bracket for opening bracket.",
 		"lex.sql:1 Unable to lex characters",
 		"lex.sql:1 Unparsable section")
 
-	// templater.json: sqruff gives a templater's error the code TMP. Captured with the copy, over
-	// t.sql (`select id from issues where id = :missing;`), with a configuration of dialect
-	// postgres, `templater = placeholder` and `param_style = nosuchstyle`; exit 1:
-	//   docker run --rm --mount type=bind,src=<dir>,dst=/repo -w /repo <SqruffImage> \
-	//     --ignore-local-config --config /repo/bad-style.sqruff lint --parsing-errors --format json -- t.sql
 	templater, err := os.ReadFile(filepath.Join("testdata", "sqruff", "templater.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -94,18 +70,12 @@ func TestSqruffParseAndLexErrorsAreUnreadable(t *testing.T) {
 }
 
 func TestSqruffFileAbsentFromItsOutputIsUnreadable(t *testing.T) {
-	// phase_entry_default_limit.json: the tree is this repository at the branch's base, but <cfg>
-	// holds only `[sqruff]` and `dialect = postgres`, so the default size limit of 20,000 bytes
-	// applies; the file is packages/daemon/internal/store/migrations/20261111225552_phase_entry.up.sql
-	// (22,344 bytes); exit 0 and the output `{}`.
 	const migration = "packages/daemon/internal/store/migrations/20261111225552_phase_entry.up.sql"
 	_, err := sqruffParse(output{Stdout: sqruffCaptured(t, "phase_entry_default_limit.json"), Exit: 0}, []string{migration})
 	sqruffUnreadable(t, err, migration, "left out of sqruff's output")
 }
 
 func TestSqruffExit2IsUnreadable(t *testing.T) {
-	// unknown_option.stderr: the standard error of the command with `--no-such-option` before
-	// `--`; the tree holds limit.sql; the files are limit.sql; exit 2 and no standard output.
 	_, err := sqruffParse(output{Stderr: sqruffCaptured(t, "unknown_option.stderr"), Exit: 2}, []string{"limit.sql"})
 	sqruffUnreadable(t, err, "exited 2", "unexpected argument '--no-such-option' found")
 }
@@ -116,25 +86,16 @@ func TestSqruffOutputThatDoesNotParseIsUnreadable(t *testing.T) {
 }
 
 func TestSqruffAlwaysPassesParsingErrors(t *testing.T) {
-	// Without --parsing-errors, sqruff lints a statement it cannot parse as clean.
-	// alter_without_parsing_errors.json: the tree holds alter.sql,
-	// `alter index issues_search set (fastupdate = off);`; the command without --parsing-errors;
-	// the files are alter.sql; exit 0 and the output {"alter.sql":[]}.
 	got, err := sqruffParse(output{Stdout: sqruffCaptured(t, "alter_without_parsing_errors.json"), Exit: 0}, []string{"alter.sql"})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("the output without --parsing-errors read as %+v, %v; want no finding and no error", got, err)
 	}
-	// alter.json: the same tree and file with --parsing-errors; exit 1.
 	_, err = sqruffParse(output{Stdout: sqruffCaptured(t, "alter.json"), Exit: 1}, []string{"alter.sql"})
 	sqruffUnreadable(t, err, "alter.sql:1 Unparsable section")
 }
 
 func TestSqruffPathWithGlobCharactersIsLiteral(t *testing.T) {
 	files := []string{"a[1] b.sql", "ä.sql", "-a.sql"}
-	// literal_paths.json: the tree holds `a[1] b.sql`, `ä.sql` and `-a.sql`, each
-	// `select id from issues limit 1 offset 2;`, and `a1 b.sql`, which the glob a[1] b.sql would
-	// match, `alter index issues_search set (fastupdate = off);`; the files are `a[1] b.sql`,
-	// `ä.sql` and `-a.sql`; exit 1. Each path finds AM09, not a1 b.sql's Unparsable section.
 	got, err := sqruffParse(output{Stdout: sqruffCaptured(t, "literal_paths.json"), Exit: 1}, files)
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +113,6 @@ func TestSqruffPathWithGlobCharactersIsLiteral(t *testing.T) {
 }
 
 func TestSqruffVersionIsItsVersionLine(t *testing.T) {
-	// version.txt: docker run --rm <image> --version; exit 0.
 	got, err := sqruffVersion(output{Stdout: sqruffCaptured(t, "version.txt")})
 	if err != nil || got != SqruffVersion {
 		t.Fatalf("sqruffVersion = %q, %v; want %q", got, err, SqruffVersion)
@@ -176,7 +136,6 @@ func TestIntegrationSqruff(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 
-	// The root .sqruff, copied where Env.Config puts the base's copy.
 	rootConfig, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".sqruff"))
 	if err != nil {
 		t.Fatal(err)

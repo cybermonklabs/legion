@@ -23,11 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keystrokeFixtureFootnote is what the benchmark appends to the 1 MiB prose fixture: a paragraph
-// holding a footnote reference, and the footnote's definition, the block the footnote rows edit.
 const keystrokeFixtureFootnote = "A footnote reference.[^fixture]\n\n[^fixture]: Footnote definition.\n"
 
-// keystrokeFixtureEdits is how many edits a row of the benchmark makes, keystrokeFixtureGap apart.
 const (
 	keystrokeFixtureEdits = 120
 	keystrokeFixtureGap   = 20 * time.Millisecond
@@ -61,7 +58,6 @@ func BenchmarkKeystrokeOnTheFixtureBesideReads(b *testing.B) {
 	database := storetest.Open(b)
 	edits := []struct {
 		name string
-		// edit is the index'th edit of the writer's document, made by the transaction it answers.
 		edit func(targets keystrokeFixtureTargets, index int) func(*crdt.Transaction)
 	}{
 		{"keystroke", func(targets keystrokeFixtureTargets, _ int) func(*crdt.Transaction) {
@@ -112,7 +108,6 @@ func BenchmarkKeystrokeOnTheFixtureBesideReads(b *testing.B) {
 	}
 }
 
-// reportLatencyPercentiles sorts latencies and reports p50, p90, p99 and p100 in milliseconds on b.
 func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) {
 	b.Helper()
 	slices.Sort(latencies)
@@ -122,28 +117,16 @@ func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) {
 	}
 }
 
-// keystrokeFixtureRoom is one row's room: the service that serves it, its document, and the two
-// browsers connected to it, with what the writer's edits reach in its copy of the document.
 type keystrokeFixtureRoom struct {
 	service    *Service
 	artifactID string
 	writer     *docstest.Peer
 	watcher    *docstest.Peer
 	targets    keystrokeFixtureTargets
-	// changed is closed, and replaced, each time the watcher's document applies an update; mu
-	// guards it.
-	mu      sync.Mutex
-	changed chan struct{}
+	mu         sync.Mutex
+	changed    chan struct{}
 }
 
-// openKeystrokeFixtureRoom seeds document number of database with markdown, whose live state is
-// state (encodeDocumentTree), owing no settlement, serves it from a service of its own whose
-// settlements wait an hour, and connects the writer and the watcher to its room, each holding the
-// document. A socket joins its room read-only, and the room applies nothing it sends until the
-// answer to its token makes it writable (Service.authorizeSchemaVersion), so the writer sends its
-// token as the dashboard's provider does and the row fails unless the room grants it read-write;
-// the watcher only receives, so it sends none. When the row ends, the room makes the writer's
-// edits durable before the browsers leave and the service shuts down.
 func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, markdown string, state []byte) *keystrokeFixtureRoom {
 	b.Helper()
 	ctx := context.Background()
@@ -152,7 +135,7 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }() // After the commit the rollback does nothing; before it, it undoes the seed.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := NewPgVersioned(database).AppendUpdateTx(withUnowedAppend(ctx), tx, artifactID, state, true); err != nil {
 		b.Fatalf("store the fixture's state: %v", err)
 	}
@@ -187,7 +170,6 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 		room.changed = make(chan struct{})
 		room.mu.Unlock()
 	}))
-	// Registered after the browsers' connections, so it runs before they close.
 	stored := testwait.Context(b)
 	testcleanup.Add(b, func() {
 		if err := service.waitForPendingUpdates(stored, artifactID); err != nil {
@@ -201,9 +183,6 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 	return room
 }
 
-// edit makes keystrokeFixtureEdits edits of the writer's document, keystrokeFixtureGap apart, each
-// the one change answers for its index, while read runs back to back on a goroutine of its own,
-// and answers how long each took from the writer's send to the watcher holding it.
 func (r *keystrokeFixtureRoom) edit(b *testing.B, change func(index int) func(*crdt.Transaction), read func() error) []time.Duration {
 	b.Helper()
 	stop := make(chan struct{})
@@ -250,25 +229,17 @@ func (r *keystrokeFixtureRoom) edit(b *testing.B, change func(index int) func(*c
 	return latencies
 }
 
-// keystrokeFixtureTargets is what the benchmark's edits reach in the writer's copy of the fixture:
-// its fragment, its top-level paragraphs in document order, and the text of the footnote
-// definition's paragraph.
 type keystrokeFixtureTargets struct {
 	fragment   *crdt.YXmlFragment
 	paragraphs []keystrokeFixtureParagraph
 	footnote   *crdt.YXmlText
 }
 
-// keystrokeFixtureParagraph is a top-level paragraph and the text it opens with, which holds the
-// whole of a fixture paragraph's inline content.
 type keystrokeFixtureParagraph struct {
 	element *crdt.YXmlElement
 	text    *crdt.YXmlText
 }
 
-// keystrokeTargetsOf finds the benchmark's targets in doc, a browser's copy of the fixture, inside
-// a transaction of its own that changes nothing, so the browser's reader applies nothing while the
-// walk runs. The enter rows split one paragraph each, from the middle of the document on.
 func keystrokeTargetsOf(b *testing.B, doc *crdt.Doc) keystrokeFixtureTargets {
 	b.Helper()
 	targets := keystrokeFixtureTargets{fragment: doc.GetXmlFragment(fragmentName)}
@@ -303,7 +274,6 @@ func keystrokeTargetsOf(b *testing.B, doc *crdt.Doc) keystrokeFixtureTargets {
 	return targets
 }
 
-// keystrokeOpeningText is the text element opens with, nil when its first child is no text.
 func keystrokeOpeningText(element *crdt.YXmlElement) *crdt.YXmlText {
 	var text *crdt.YXmlText
 	element.EachChild(func(_ int, child crdt.XMLNode) bool {
@@ -313,11 +283,6 @@ func keystrokeOpeningText(element *crdt.YXmlElement) *crdt.YXmlText {
 	return text
 }
 
-// split is an Enter two characters before the end of p, as a browser's editor writes it: the text
-// after the cursor leaves p, and a paragraph holding it is inserted after p in fragment. split
-// reads that text when it is called, outside any transaction (ToString takes the document's lock).
-// A fixture paragraph ends in its padding's plain ASCII words, so the text moved carries no marks
-// and its length in the document is its length in bytes.
 func (p keystrokeFixtureParagraph) split(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
 	written := p.text.ToString()
 	tail := written[len(written)-2:]

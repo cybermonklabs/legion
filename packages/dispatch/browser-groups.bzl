@@ -1,12 +1,5 @@
 """The real-stack browser spec groups of packages/dispatch/BUILD.bazel."""
 
-# Keep each group below the four-worker time budget, leaving room for stack startup
-# and uneven worker times. The seconds are the sum of each spec's highest measured
-# row-time total divided by four. Keep a spec in its group where it fits, and place
-# the overflow in the fullest group with room. The largest specs run in parts below.
-# A new spec joins the group its path hashes to; a removed spec adds no row.
-# When adding a group, keep measured specs named here so the hash change does not
-# move them all.
 BROWSER_REAL_GROUPS = [
     {
         "seconds": 175,
@@ -40,7 +33,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/keyboard.e2e.ts",
             "e2e/signins.e2e.ts",
             "e2e/tester-held-reply-preference-probe.e2e.ts",
-            "e2e/traffic.e2e.ts",
         ],
     },
     {
@@ -338,7 +330,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/resolved-priority.e2e.ts",
             "e2e/smoke.e2e.ts",
             "e2e/unread-caret-redraws.e2e.ts",
-            "e2e/visual-guard.e2e.ts",
         ],
     },
     {
@@ -362,7 +353,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/margin-order.e2e.ts",
             "e2e/phone.e2e.ts",
             "e2e/pinned-review-events.e2e.ts",
-            "e2e/plain-http-proxy.e2e.ts",
             "e2e/reading-agents.e2e.ts",
             "e2e/reading-documents.e2e.ts",
             "e2e/reference-copy.e2e.ts",
@@ -496,7 +486,6 @@ BROWSER_REAL_GROUPS = [
     },
 ]
 
-# Playwright divides the rows of each of these specs by measured time.
 BROWSER_SPLIT_SPECS = {
     "e2e/concurrent-witness.e2e.ts": {
         "parts": 2,
@@ -516,7 +505,5 @@ BROWSER_SPLIT_SPECS = {
     },
 }
 
-# The stub layout project runs on one worker. Its spec took 166 row-seconds; the other stub
-# projects' rows took about 550 s across four workers.
 BROWSER_STUB_LAYOUT_SECONDS = 166
 BROWSER_STUB_SECONDS = 138

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `DISPATCH_AGENT_HISTORY_PROBE_HEADER` (`X-Dispatch-Agent-History-Probe`) is the request header an
+  agent history support probe sends as `X-Dispatch-Agent-History-Probe: true` so that Dispatch
+  answers a session with no valid history reply HTTP 200 with `supported:false` rather than 409
+  `AGENT_HISTORY_NO_ANSWER`. It is generated into Go as `contracts.DispatchAgentHistoryProbeHeader`.
+time: 2026-12-09T00:50:16Z
+custom:
+  Issue: pr6995

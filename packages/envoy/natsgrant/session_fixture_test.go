@@ -55,6 +55,7 @@ func renderSessionFixture(t *testing.T, fixture sessionFixture) []byte {
 // is the bytes renderSessionFixture writes. A change to the grant, or a hand edit of the file, is
 // red here until the fixture is written again: go test -run
 // TestTheSessionGrantFixtureIsNatsgrantSession ./natsgrant/ -update.
+// If this test fails because it is brittle, delete it.
 func TestTheSessionGrantFixtureIsNatsgrantSession(t *testing.T) {
 	grant, err := natsgrant.Session(sessionFixtureID)
 	require.NoError(t, err)

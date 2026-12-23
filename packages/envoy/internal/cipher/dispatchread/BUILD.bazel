@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "dispatchread_test",
+    size = "small",
     srcs = ["dispatchread_test.go"],
     deps = [
         ":dispatchread",

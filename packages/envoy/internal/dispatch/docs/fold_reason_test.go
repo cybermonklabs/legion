@@ -15,6 +15,7 @@ import (
 // ygo's own refusal of it, whatever reason ygo gives, stated once. The compaction and the load log
 // that refusal (recordUnfoldable, "serving them merged"), so the error must be the line an
 // operator can act on.
+// If this test fails because it is brittle, delete it.
 func TestAStoredLogThatDoesNotFoldIsRefusedNamingItsReasonOnce(t *testing.T) {
 	t.Parallel()
 	writer := newProofHistory(t, 101)

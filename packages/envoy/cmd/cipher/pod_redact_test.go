@@ -55,7 +55,6 @@ func TestAPodTokenFileIsNamedByItsFlagNeverItsPath(t *testing.T) {
 			broker, calls := servePodBroker(t, "never-reached")
 			t.Setenv("AGENT_SECRETS_URL", broker.URL)
 			out := t.TempDir()
-			// A key from an earlier run, so that a refusal is recorded in enrollment.error too.
 			if _, err := enrollSessionKey(out); err != nil {
 				t.Fatal(err)
 			}
@@ -252,7 +251,6 @@ func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
 						answer = map[string]any{"enrollment_id": "enrollment-of-the-pod"}
 					}
 					if r.URL.Path == route {
-						// A number where the answer's id is a string: a body this client cannot read.
 						answer = map[string]any{"credential_id": 7, "enrollment_id": 7}
 					}
 					_ = json.NewEncoder(w).Encode(answer)
@@ -277,11 +275,6 @@ func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
 					texts[enrollmentErrorFile] = string(recorded)
 				}
 				for what, text := range texts {
-					// No decoder error of these answers can quote the address: both answers are
-					// decoded into string fields alone, and encoding/json's error for them names
-					// the JSON kind and the struct field (UnmarshalTypeError) or one character
-					// (SyntaxError). So this check guards how the rest of the line names the broker
-					// (podRefusal, refusalText), and the Words checks below guard the decoder's words.
 					if strings.Contains(text, "hunter2pw-broker-2c6d") || strings.Contains(text, "tokuser9f3") {
 						t.Errorf("%s %q holds the address's credential", what, text)
 					}
@@ -314,7 +307,6 @@ func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), secret)
-			// A key from an earlier run, so that a refusal is recorded in enrollment.error too.
 			if _, err := enrollSessionKey(out); err != nil {
 				t.Fatal(err)
 			}
@@ -334,7 +326,6 @@ func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 				t.Fatalf("the broker was asked %d times, want none", n)
 			}
 			if blocked {
-				// os.Rename refuses a directory where the file goes as EEXIST.
 				wantNamedNotPrinted(t, "stderr", stderr.String(), []string{"record that refusal in " + enrollmentErrorFile + " in " + outDir, "rename: file exists"}, secret)
 				return
 			}
@@ -363,7 +354,6 @@ func TestAnEarlierRefusalThatCannotBeRemovedNamesTheDirectoryByItsFlag(t *testin
 			out := filepath.Join(t.TempDir(), secret)
 			earlier := filepath.Join(out, enrollmentErrorFile)
 			if blocked {
-				// os.Remove refuses a directory that is not empty.
 				if err := os.MkdirAll(filepath.Join(earlier, "inside"), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -382,8 +372,6 @@ func TestAnEarlierRefusalThatCannotBeRemovedNamesTheDirectoryByItsFlag(t *testin
 			if code := cmdEnroll([]string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--out", out}, &stdout, &stderr); code != 0 {
 				t.Fatalf("exit %d, want 0 (stderr %q)", code, stderr.String())
 			}
-			// The renewal command a successful enrolment prints names the directory by its path on
-			// purpose (enrolPod), so only the removal's own line is read.
 			removal := ""
 			for _, line := range strings.Split(stderr.String(), "\n") {
 				if strings.Contains(line, "remove the earlier refusal") {

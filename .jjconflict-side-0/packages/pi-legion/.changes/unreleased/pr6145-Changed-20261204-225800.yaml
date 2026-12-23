@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The answer of register_plan that the `legion` tool hands its agent names each task's `needs` and the tasks the version `added`, from a daemon that writes them (contract entry 20261204223640, several-tasks).
+    The `legion` tool's description gives a plan of several tasks: register_plan's `needs` and the one task that merges, a stop_task that holds one task while the others go on, sign_off and retry_or_escalate with `task`, and the task's own branch for a completion and ready_for_update.
+    A completion now reports the newest handoff record of its phase that its own session wrote, so two agents of one role on two tasks of an issue do not report each other's record; the change is in pi-shared, which has no changelog of its own.
+time: 2026-12-04T22:58:00.671670277Z
+custom:
+    Issue: pr6145

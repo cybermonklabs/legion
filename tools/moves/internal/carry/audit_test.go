@@ -20,21 +20,11 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// auditResult is what the declaration audit found: how many declarations moved and how many
-// stayed, and each declaration not found unchanged at its intended home, as
-// "<file>:<declaration> -> <home>".
 type auditResult struct {
 	moved, untouched int
 	mismatches       []string
 }
 
-// declarationAudit derives the moved declarations from the map and parses each Go file in the
-// map's source directory in before without comments. It compares each declaration's type and
-// body with the declaration of the same name at its intended home in after: the paired
-// destination for a test file the map moves; the map's first destination for a declaration the
-// map names, or a method on a type it names, in a production file; its own file for any other.
-// Comments, positions, package clauses and imports are ignored; fields, tags and bodies are not.
-// It decides what moves from the map alone, independently of the transform it audits.
 func declarationAudit(t *testing.T, dir, before, after string, m manifest.Manifest) auditResult {
 	t.Helper()
 	movedTests := map[string]string{}
@@ -80,8 +70,6 @@ func declarationAudit(t *testing.T, dir, before, after string, m manifest.Manife
 	return result
 }
 
-// declarations keys each top-level declaration of a Go file as method:<recv>.<name>,
-// func:<name>, or <tok>:<names>, and renders it without comments.
 func declarations(t *testing.T, name, text string) map[string]string {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -127,8 +115,6 @@ func declarations(t *testing.T, name, text string) map[string]string {
 	return decls
 }
 
-// movedByMap reports whether the map moves the declaration key names: a func it names, a type
-// or const declaration all of whose names it names, or a method on a type it names.
 func movedByMap(key string, m manifest.Manifest) bool {
 	kind, names, _ := strings.Cut(key, ":")
 	all := func(list []string) bool {
@@ -154,8 +140,6 @@ func movedByMap(key string, m manifest.Manifest) bool {
 	return false
 }
 
-// plant is tree with files written over it: a fault planted in a transformed tree, to show the
-// audit sees it.
 func plant(t *testing.T, r *gitx.Repo, tree string, files map[string]string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -192,9 +176,7 @@ func TestTransformedBaseCarryDeclarationAudit(t *testing.T) {
 		name, rev        string
 		moved, untouched int
 	}{
-		// Anchor, DecodeAnchor and AnchorInput, and TestDecodeAnchor in the moved test file; Unmoved stays.
 		{"T(B)", h.base, 4, 1},
-		// The same, and the method NodeOf the branch added in a file of its own.
 		{"T(H)", h.head, 5, 1},
 	} {
 		tree, err := transform.Compose(ctx, h.repo, side.rev+"^{tree}", loaded)

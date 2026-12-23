@@ -1,0 +1,30 @@
+"""The labels and tags of Docker image loaders that tests may use.
+
+IMAGE_TAGS ties a pulled image to the tag of its digest in .github/ci-images.yaml. The
+loader and the test that starts it use the same tag. A locally built loader is listed in
+BUILT_IMAGE_LOADERS; its tag is derived from its Bazel label.
+"""
+
+IMAGE_TAGS = {
+    "//bazel/images:ci_busybox": "ghcr.io/cybermonklabs/legion/ci:busybox-1.37-a7dbc319",
+    "//bazel/images:ci_clickhouse_server": "ghcr.io/cybermonklabs/legion/ci:clickhouse-server-26.8.34.13-8b28eb09",
+    "//bazel/images:ci_nats_2_10": "ghcr.io/cybermonklabs/legion/ci:nats-2.10-5498ba57",
+    "//bazel/images:ci_nats_2_15_4": "ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-a1289766",
+    "//bazel/images:ci_nats_2_15_4_alpine": "ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-alpine-fa092d22",
+    "//bazel/images:ci_pgvector_textsearch": "ghcr.io/cybermonklabs/legion/ci:pgvector-textsearch-9521c4ab",
+    "//bazel/images:ci_playwright_v1_64_1_noble": "ghcr.io/cybermonklabs/legion/ci:playwright-v1.64.1-noble-2f05f8a7",
+    "//bazel/images:ci_redpanda_connect": "ghcr.io/cybermonklabs/legion/ci:connect-4.123.0-ab320197",
+    "//bazel/images:ci_ubuntu_24_04": "ghcr.io/cybermonklabs/legion/ci:ubuntu-534baea6",
+}
+
+BUILT_IMAGE_LOADERS = []
+
+BUILT_IMAGE_LOADER_SUFFIX = "_built_load"
+BUILT_IMAGE_REPOSITORY = "legion-built/"
+
+def built_image_tag(loader):
+    """Return the tag a built_image_loader publishes for its label."""
+    label = loader if type(loader) == "Label" else Label(loader)
+    if not label.name.endswith(BUILT_IMAGE_LOADER_SUFFIX):
+        fail("%s is not a built image loader; its name must end in %s" % (label, BUILT_IMAGE_LOADER_SUFFIX))
+    return "%s%s:%s" % (BUILT_IMAGE_REPOSITORY, label.package, label.name[:-len(BUILT_IMAGE_LOADER_SUFFIX)])

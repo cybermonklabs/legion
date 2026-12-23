@@ -88,12 +88,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("%s changed its body since testdata/older_migration_bodies.txt, so the preparation would leave it out under 20261203074731_deploy_fan_out", afterMergeStates.Identity())
 	}
 
-	// allMigrations is in version order, so pending keeps that order.
+	// allMigrations is in version order, so pending keeps that order. A baseline is never one of
+	// this change's migrations: it runs only on a version table that records nothing, and the older
+	// release's database records every file it covers.
 	var pending []pgmigrate.Migration
 	var pendingStems []string
 	pendingSet := map[string]bool{}
 	for _, m := range allMigrations {
-		if olderFixtureKeeps(m, older, olderBodies) {
+		if m.Baseline != nil || olderFixtureKeeps(m, older, olderBodies) {
 			continue
 		}
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
@@ -194,6 +196,15 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		// costs).
 		"20261222023259_duty_holds_token_write": {
 			"duty_holds": {"AccessExclusiveLock"},
+		},
+		// The nullable columns and the trigger of github_rate_limits take its ACCESS EXCLUSIVE and
+		// SHARE ROW EXCLUSIVE. It is no held relation: each statement on it is one short row read or
+		// upsert.
+		"20261222194400_github_rate_limits_shared_until": {
+			"github_rate_limits": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+		},
+		"20261222194902_agent_token_scopes_settings": {
+			"agent_tokens": {"AccessExclusiveLock"},
 		},
 	}
 

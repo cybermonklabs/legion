@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The merger reads a `merge-window` failure titled `Waiting for the queue cap:` as a wait, as it
+  reads `Held by ` and `Not judged: `: it merges and enqueues nothing, and ends its turn naming the
+  queue cap from the title, until a place frees and the check passes. The queue's length and the
+  count above are in the run's summary, which the window updates in place. It reads a failure
+  titled `Waiting for #` (`Waiting for #<lower>, a layer below it, to enter first`) as a wait too:
+  a layer below its pull request in its stack must enter the merge queue first, and it ends its
+  turn naming that layer from the title.
+time: 2026-12-05T14:29:31Z
+custom:
+    Issue: merge-window-queue-cap

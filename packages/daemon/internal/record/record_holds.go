@@ -502,7 +502,7 @@ func (i Issue) besidesChildrenWait(steps []RunningStep) []RunningStep {
 // R12), as the first step of the issue's walk after the implementer's rather than as itself
 // (ReturnStep): a held testing, reviewing or accepting does, since each round of them before the
 // wait ran on a base without the children's merges, and a held planning or implementing comes
-// back as that phase. A held step, the step of a role the deployment defines, does too where its
+// back as that phase. A held step, the step of a role the issue's plan defines, does too where its
 // place stands after the implementer's: several steps can run as step, so the workflow reads that
 // by the place the task stood at through the wait (workflow's Walk.returnPlace), and a step before
 // the implementer's comes back as itself.

@@ -200,7 +200,7 @@ func TestRunnerResolvesNamesAfterStoredCodeChangesTheSession(t *testing.T) {
 
 // migrationsThrough is the embedded set's files numbered up to version: what a binary built when
 // version was the newest migration would carry.
-func migrationsThrough(t *testing.T, version int) fstest.MapFS {
+func migrationsThrough(t testing.TB, version int) fstest.MapFS {
 	t.Helper()
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
 	if err != nil {

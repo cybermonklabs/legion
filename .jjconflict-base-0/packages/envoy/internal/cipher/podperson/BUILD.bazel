@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "podperson",
+    srcs = [
+        "apiserver.go",
+        "podperson.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/podperson",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/redirects",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "podperson_test",
+    size = "small",
+    srcs = [
+        "apiserver_test.go",
+        "podperson_test.go",
+        "snapshot_identity_test.go",
+    ],
+    deps = [
+        ":podperson",
+        "//packages/envoy/internal/cipher/groups/groupstest",
+        "//packages/envoy/internal/cipher/identity",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)

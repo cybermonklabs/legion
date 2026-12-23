@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/passthrough_bound_test.go
 //go:build linux
 
 package helper
@@ -34,9 +33,6 @@ func TestAnUnenrollPastItsBoundSaysItsOutcomeIsUnknown(t *testing.T) {
 	r.fake.mu.Lock()
 	r.fake.revokeGate = gate
 	r.fake.mu.Unlock()
-	// The enroll's op and connection disarm what they armed on the server's clock once they are
-	// done, a moment after the answer this row read; armBrokerCall reads every timer the clock
-	// holds as the unenroll's own.
 	testwait.Until(t, "the enroll's op and connection to disarm their timers", func() ([]time.Time, bool) {
 		armed := r.clock.Armed()
 		return armed, len(armed) == 0
@@ -45,8 +41,6 @@ func TestAnUnenrollPastItsBoundSaysItsOutcomeIsUnknown(t *testing.T) {
 	const what = "unenroll-session-key past its bound"
 	replies := sendCall(t, r.sock, Request{Op: "unenroll-session-key", EnrollmentID: enrolled.EnrollmentID})
 	armBrokerCall(t, r.clock, replies, what)
-	// The DELETE reaches the broker before the bound ends it, so the transport holds a connection
-	// for it when it ends, which settle reads as a request that may have reached the broker.
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()

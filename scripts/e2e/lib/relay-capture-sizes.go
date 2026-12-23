@@ -73,8 +73,6 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		// The route's own reading of {"target_session", "message"}: no source (the envelope's
-		// "agent"), no source session (so no sender stamp), no payload and no expects_reply.
 		item := contracts.AgentSendEnvelope(session, "", contracts.Message{Text: string(text), ExpectsReply: contracts.ExpectsReplyUnset})
 		encoded, err := json.Marshal(item)
 		if err != nil {

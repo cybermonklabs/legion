@@ -3,12 +3,9 @@ package workflow
 import (
 	"fmt"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 )
-
-// roleTopicPrefix is notify.RoleTopicPrefix: the topic of one claim, which a notice names for the
-// architect to publish to.
-const roleTopicPrefix = "notifications.role."
 
 // pullRequestAtAnotherHeadWords says what moves the task on in a way the `legion` tool takes, which
 // holds an implementing round's report to the commit the workspace stands on, `@-`, and that commit
@@ -22,6 +19,6 @@ func pullRequestAtAnotherHeadWords(issue, commit string, pr PullRequest, impleme
 		"if %s is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R %s new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete there with a report whose `head` is that new `@-`. "+
 		"The daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. "+
 		"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-		issue, commit, pr.Number, pr.Repo, pr.Branch, pr.Head, issue, roleTopicPrefix, implementer,
+		issue, commit, pr.Number, pr.Repo, pr.Branch, pr.Head, issue, core.RoleTopicPrefix, implementer,
 		pr.Head, commit, pr.WorkingCopy, pr.WorkingCopy, jjrevset.OneOriginShell(pr.Branch), pr.Head, commit, pr.WorkingCopy, issue, issue, issue)
 }

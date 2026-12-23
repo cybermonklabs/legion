@@ -1,0 +1,35 @@
+-- 20261222164727_outbox_first_publish.up.sql — an outbox row keeps the message its first publish
+-- to Envoy sent, so every later attempt of the row sends those bytes again. A row of the state lane
+-- or the worker lane keeps none, since its executor publishes without internal/daemon's
+-- outbox.firstPublish.
+--
+-- outbox.first_publish is the payload_summary, the payload as the listener's envelope carries it
+-- and the dedupe key of the row's first publish attempt (record.FirstPublish), written under the
+-- row's lease before that publish (record.Store.KeepFirstPublish), and null on every row no
+-- publish has been attempted for. The Envoy listener names a daemon's stored message by its key and
+-- a digest of those bytes, so a retry the daemon composed again from what changed since — a
+-- catch-up's tree, an owner-step's task text, a merge-queue removal's repository — would be stored
+-- as a second message; the copy here makes the retry the same message. A finish that frees a row
+-- queued again during its run clears it, as the fresh row that enqueue stands for has none. It is
+-- null on every row the table holds now.
+--
+-- The release before this one names each column of outbox it reads and writes (record's
+-- outboxColumns and its statements), so it neither reads nor writes this one, and composes each
+-- attempt's message again as it did.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. It deletes no outbox row: the drop takes each kept message with it, so a row
+-- that published before the rollback composes its message again at its next attempt, as the
+-- release before does. The drop and the delete of this migration's row go together: the delete
+-- is what makes the version the store reports, its highest recorded row (store.SchemaVersionTx),
+-- that release's own again, and with the row deleted store.apply runs this file again at the
+-- roll-forward, which adds the column again, null on every row.
+--
+-- begin;
+-- alter table outbox drop column if exists first_publish;
+-- delete from schema_version where version = 20261222164727;
+-- commit;
+alter table outbox add column first_publish jsonb;

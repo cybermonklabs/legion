@@ -3,6 +3,7 @@ package pgmigrate
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -90,6 +91,35 @@ func TestCheckEditsRefusesAnEditOfAFileTheBaseHoldsThatDeclaresNothing(t *testin
 			t.Errorf("report = %q; want NOTHING COMPARED", report.String())
 		}
 	})
+}
+
+// A head that adds a baseline and keeps every file it covers changes no landed file, so the
+// statement rule compares each and refuses none: the baseline is a file the base lacks.
+func TestCheckEditsAcceptsAnAddedBaselineThatKeepsItsFiles(t *testing.T) {
+	t.Parallel()
+	covers := coveredRecords(loadSet(t, craftedOrdinary()), 1, 2, 3)
+	checkEdits(t, StatementRule, craftedOrdinary(), withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "select 1;\n")), 3, 0)
+}
+
+// A head that deletes a file a landed baseline covers is refused as any deleted landed file is: a
+// database may have applied it, and the baseline names it. Load refuses such a head too, since the
+// baseline's covered file is missing; the comparison is held here on the sets as the base loaded
+// them, the head's without that file.
+func TestCheckEditsRefusesTheRemovalOfACoveredFile(t *testing.T) {
+	t.Parallel()
+	covers := coveredRecords(loadSet(t, craftedOrdinary()), 1, 2, 3)
+	files := withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "select 1;\n"))
+	base := loadSet(t, files)
+	head := slices.DeleteFunc(slices.Clone(base), func(m Migration) bool { return m.Version == 3 })
+	check := CheckEdits("dispatch", StatementRule, base, head)
+	var report strings.Builder
+	check.Write(&report)
+	if want := "the base holds 0003_c.up.sql sha256:" + sha256Hex(craftedC) + " and this head has no migration of version 3"; len(check.Refusals) != 1 || !strings.Contains(report.String(), want) {
+		t.Errorf("report = %q; want one refusal saying %q", report.String(), want)
+	}
+	if _, err := Load(mapFS(withFile(files, "0003_c.up.sql", "")), "migrations"); err == nil || !strings.Contains(err.Error(), "the set holds no file of version 3") {
+		t.Errorf("Load of the head = %v, want the refusal of the baseline's missing covered file", err)
+	}
 }
 
 // A base whose file already declares a replaces line. A database the base migrated records the

@@ -55,12 +55,9 @@ shopt -s nullglob
 held "contract_[0-9]*_${slug}.go" "the slug ${slug}"
 held "contract_${id}_*.go" "the id ${id}"
 
-# lowerCamel(slug): each hyphen dropped and the letter after it raised.
 constant=$(printf '%s\n' "$slug" |
   awk -F- '{ s = $1; for (i = 2; i <= NF; i++) s = s toupper(substr($i, 1, 1)) substr($i, 2); print s "Contract" }')
 
-# noclobber: the file is created here, never overwritten, though another run wrote it since the
-# check above.
 set -o noclobber
 printf '%s\n' \
   'package api' \

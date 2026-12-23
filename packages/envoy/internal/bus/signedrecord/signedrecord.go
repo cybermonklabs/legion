@@ -64,7 +64,6 @@ func KeyID(key ed25519.PublicKey) string {
 	return base64.RawURLEncoding.EncodeToString(digest[:keyIDBytes])
 }
 
-// keyIDBytes is how many bytes of a key's SHA-256 its id holds.
 const keyIDBytes = 8
 
 // UnlistedKeyError is a signature whose key id, in the exact form KeyID writes, names no key of
@@ -84,7 +83,6 @@ func (e *UnlistedKeyError) Error() string {
 // Unwrap is ErrBadSignature.
 func (e *UnlistedKeyError) Unwrap() error { return ErrBadSignature }
 
-// The tags each kind's lines open with.
 const (
 	holdRowTag         = "nats-hold-v1"
 	recordTag          = "nats-hold-record-v1"
@@ -163,9 +161,6 @@ func Canonical(value []byte) ([]byte, error) {
 	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
 }
 
-// message is the bytes a record's lines are signed as, or ErrBadField for a field holding a line
-// feed, or a record whose digest line is not a SHA-256 digest in lowercase hex: a value that is not
-// JSON, which Record gives an empty digest, or lines built by hand.
 func message(lines []string) ([]byte, error) {
 	for index, line := range lines {
 		if strings.ContainsAny(line, "\n\r") {
@@ -178,7 +173,6 @@ func message(lines []string) ([]byte, error) {
 	return []byte(strings.Join(lines, "\n")), nil
 }
 
-// sha256Hex reports whether s is a SHA-256 digest as Record writes it: 64 lowercase hex digits.
 func sha256Hex(s string) bool {
 	if len(s) != hex.EncodedLen(sha256.Size) {
 		return false
@@ -252,9 +246,6 @@ func Verify(keys []ed25519.PublicKey, sig string, lines []string) error {
 	return fmt.Errorf("%w: key %s did not sign these lines", ErrBadSignature, kid)
 }
 
-// decodeExact decodes s as the unpadded base64url of exactly n bytes, read only in the one text
-// that encodes them: of exactly their encoded length, with zero spare bits (Strict), and with no
-// line break, which Go's decoder skips even in Strict mode, and which the length then leaves short.
 func decodeExact(s string, n int) ([]byte, bool) {
 	if len(s) != base64.RawURLEncoding.EncodedLen(n) {
 		return nil, false
@@ -311,8 +302,8 @@ type Floor struct {
 	mu       sync.Mutex
 	gen      uint64
 	digest   [sha256.Size]byte
-	signedAt time.Time // the latest signing time accepted
-	timeGen  uint64    // the gen signed at signedAt
+	signedAt time.Time
+	timeGen  uint64
 	accepted bool
 }
 
@@ -382,7 +373,6 @@ func (f *Floor) Admits(gen uint64, signedAt time.Time) error {
 	return f.backdated(gen, signedAt)
 }
 
-// backdated is Admits' judgement, with f.mu held, against the reader's clock now.
 func (f *Floor) backdated(gen uint64, signedAt time.Time) error {
 	if !f.accepted || gen <= f.gen {
 		return nil

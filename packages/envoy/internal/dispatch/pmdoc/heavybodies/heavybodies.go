@@ -10,7 +10,7 @@
 // testdata/shared-bodies.json, names every body both sides spell - by the ID each Shape and
 // NestedDirective below carries - with that body's length in bytes and the SHA-256 of those bytes,
 // and every body only one side has, with why it is alone. Only the TypeScript side is held to it:
-// packages/dispatch/e2e/__tests__/heavy-bodies-digests.test.ts fails where a body of its own no
+// packages/dispatch/e2e/heavy-bodies-digests.test.ts fails where a body of its own no
 // longer digests to its row, and where that side has gained, lost or renamed one. No Go test reads
 // the table, so a shape changed here alone leaves the TypeScript comparing other bytes against the
 // same numbers. The table carries its own contract in its schema field, JSON having nowhere to put
@@ -104,7 +104,7 @@ func nestedRefusal(line int) string {
 // Six of the eleven are bytes for bytes what e2e/heavy-bodies.ts spells for the browser suite, and
 // five are Go's alone, drawn by no browser row: which is which, and what each of the six digests
 // to, is testdata/shared-bodies.json, held over the TypeScript by
-// e2e/__tests__/heavy-bodies-digests.test.ts.
+// e2e/heavy-bodies-digests.test.ts.
 func Shapes() []Shape {
 	nest49, nest100 := nestedItems(49), nestedItems(100)
 	// markers49 is the same 98 blocks written on one line.

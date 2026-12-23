@@ -152,11 +152,6 @@ func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 	if legacy {
 		legionDir = filepath.Join(paths.PluginDir, "legion")
 		argv = append(argv, "--plugin-dir", legionDir)
-	} else if claim.IsDeploymentRole(args.Role) {
-		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
-		// phase hooks and task agents without loading another role's community skills.
-		legionDir = rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion")
-		argv = append(argv, "--plugin-dir", legionDir)
 	} else {
 		for _, plugin := range rolePlugins {
 			dir := rolePluginDir(paths.PluginDir, args.Role, plugin)
@@ -252,12 +247,10 @@ func Transcript(file string) (session string, ok bool) {
 	return match[1], true
 }
 
-// ResumeSession is the session id a recorded transcript continues, refusing a recorded session
-// that is not a transcript (Transcript) of the claim's own Claude Code directory: an Oh My Pi
-// session, recorded before the role's backend changed, which `--resume` could not continue.
+// ResumeSession validates that the transcript belongs to this Claude Code configuration directory.
 func ResumeSession(configDir, file string) (string, error) {
 	if filepath.Dir(filepath.Dir(file)) != filepath.Join(configDir, "projects") {
-		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s: the role's backend changed since it was recorded", file, configDir)
+		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s", file, configDir)
 	}
 	session, ok := Transcript(file)
 	if !ok {

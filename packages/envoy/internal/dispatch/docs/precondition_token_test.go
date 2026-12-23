@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A conditional edit encodes its tree once: checkEditPrecondition hands its batch the document
-// token it computed, and the batch takes it as the token of the tree it starts from. Between the
-// two the edit stamps the block ids the write carries (stampAskBlockIDs, pmdoc.EnsureBlockIDs),
-// so the reuse is exact only because the token leaves block identity out. These tests hold both
-// halves of that: the stamp changes no token, and the check answers the token the batch would
-// have encoded for itself.
-
 func TestStampingBlockIDsChangesNoDocumentToken(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -26,8 +19,6 @@ func TestStampingBlockIDsChangesNoDocumentToken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// A document a browser wrote can carry a block with no id; this one is made so by
-			// taking the ids off, which is the state the stamp exists for.
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 				node.Attrs.BlockID = pmdoc.Attr[string]{}
 				return true
@@ -54,6 +45,7 @@ func TestStampingBlockIDsChangesNoDocumentToken(t *testing.T) {
 // The token a document precondition's check answers is the batch's own `before`: the verdict an
 // edit reports for an unchanged document is that same token, so a check answering another one
 // would change every outcome the route serves.
+// If this test fails because it is brittle, delete it.
 func TestCheckEditPreconditionAnswersTheBatchToken(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Intro.\n\nBody.\n")
@@ -85,7 +77,6 @@ func TestCheckEditPreconditionAnswersTheBatchToken(t *testing.T) {
 			if answered != token {
 				t.Fatalf("checkEditPrecondition answered %s, want the document token %s", answered, token)
 			}
-			// The batch takes that token as its own: an edit that changes nothing reports it.
 			batch, err := applyBatch(newBatchTree(tree), []model.EditOp{{Op: "replace", Find: "Body.", With: "Body."}}, nil, answered)
 			if err != nil {
 				t.Fatal(err)

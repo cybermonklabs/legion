@@ -11,30 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// A person's sign-ins are rows of 0025's person_signins, one per box key: the person, the RFC
-// 7638 thumbprint of the key `agent-secrets login` made on that machine, the Google account of
-// the machine, the account of the person's own Google identity token that made it (0047: its
-// issuer and `sub`, none on a row from before), and the times the row was made, last used and
-// revoked.
-//
-// The exchange writes through RecordPersonSignIn in its own transaction, so the row and the
-// access token the trade mints land together or not at all; the routes Dispatch relays list
-// through PersonSignIns on the pool and revoke through RevokePersonSignInTx, which takes the
-// caller's transaction because the launcher credential the sign-in held ends in it too.
-//
-// A revoked row is never deleted and never re-used: it is what refuses that box key for good, so
-// a person who revokes a sign-in is not undone by the box trading the very key again. A person
-// signing in on a second box is a second thumbprint and a row of its own, which is why revoking
-// one leaves the others working. The one row ever deleted is a live one from before migration
-// 0047, which records no account, and only where the broker asks Dispatch
-// (SignInTrade.EndUnrecorded): there the next trade under its key ends it and everything it holds
-// and writes a row of its own (RecordPersonSignIn). Elsewhere such a row goes on recording none.
-// Either way a row's account is never changed.
-//
-// The three vocabularies - a lowercase login, an RFC 7638 thumbprint and a lowercase Google
-// account - are closed by the migration's own check constraints, which are the one place they
-// are written down, so nothing a caller spells reaches a person's own list through this table.
-
 // ErrSignInRevoked is a trade whose person has revoked the box key it proved.
 var ErrSignInRevoked = errors.New("store: the person has revoked this machine's sign-in")
 
@@ -194,7 +170,6 @@ func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (SignInS
 		case inserted && in.AskApprove:
 			state.Request, err = openSignInApprove(ctx, tx, in)
 		case !inserted && state.Approve:
-			// The database guard allows approve only when this sign-in's request is approved.
 			state.Request = &ApproveRequest{Person: in.Person, Thumbprint: in.Thumbprint, State: oauthwire.ApproveRequestApproved}
 		case !inserted:
 			state.Request, err = signInApproveForTrade(ctx, tx, in.Person, in.Thumbprint)
@@ -330,8 +305,6 @@ func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (st
 	if thumbprint == nil {
 		return "", 0, nil
 	}
-	// This statement takes its snapshot with the row's lock held, so it sees the token of a trade
-	// that held that lock and has since committed, which the statement above does not.
 	var ended int
 	if err := tx.QueryRow(ctx, `with tokens as (`+endSignInTokensSQL+` returning 1)
 		select (select count(*) from tokens) + (select count(*) from oauth_narrowed_access_tokens n

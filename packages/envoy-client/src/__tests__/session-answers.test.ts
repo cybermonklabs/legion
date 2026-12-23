@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   linkSync,
@@ -42,16 +43,10 @@ import {
 
 const NOW = Date.parse("2026-10-27T12:00:00.000Z");
 const hoursAgo = (hours: number) => new Date(NOW - hours * 3_600_000).toISOString();
-/** Where a read at `NOW` starts its window: 72 hours before it. */
 const SINCE = hoursAgo(72);
 const stateDir = temporaryDirectories("session-answers");
-/** The Dispatch bearer each test's Dispatch is reached with. */
 const TOKEN = fixtureSecret("dsp");
 
-// A row on Bun's fake clock reads what a read did after one turn of the event loop (`turn`, whose
-// `setImmediate` Bun's fake timers leave real): the stand-in Dispatch answers in promise jobs alone
-// and the cache is written synchronously, so by then a read has gone as far as it can without the
-// clock. Such a row that fails part way would leave the next row on that clock.
 afterEach(() => {
   jest.useRealTimers();
 });
@@ -102,8 +97,6 @@ const direct = message("m-1", "2026-10-27T10:00:00Z", "Stop after the migration 
 const leftOut = (count: number) =>
   `${count} older ${count === 1 ? "item" : "items"} left out to stay under 8,000 characters: run \`dispatch answers\` to read every one in full.`;
 
-/** A message item whose list, rendered alone (with the left-out line `after` older items take),
- *  is exactly `target` characters long. */
 function sizedItem(id: string, target: number, after = 0): SessionAnswer {
   const probe = message(id, hoursAgo(1), "x");
   const tail = after === 0 ? 0 : 2 + leftOut(after).length;
@@ -157,9 +150,6 @@ describe("renderSessionAnswers", () => {
     );
   });
 
-  // An agent that answers for its person is recorded as the person, so the item names the agent
-  // beside them: a session reading its list must not take an agent's answer for the person's
-  // own words.
   test("an item an agent wrote for its person names the agent beside the person", () => {
     const throughSession = {
       ...answer,
@@ -200,9 +190,6 @@ describe("renderSessionAnswers", () => {
     );
   });
 
-  // No read of a deleted post gives any part of its body: the server sends a deleted reply's text
-  // empty, with the delete's mark beside it (`sessionanswers.go`), so the head line ends with the
-  // deleted line and no words line follows it, for a comment's reply and a message's alike.
   test("a deleted reply prints the deleted line and no words", () => {
     const issue = { issue: { key: "CORE-7", title: "People's answers on every request" } };
     const deletedComment: SessionAnswer = {
@@ -327,7 +314,6 @@ describe("renderSessionAnswers", () => {
   test("counts the items a server's max_chars did not send, unless the window has moved past them", () => {
     const items = [message("a", hoursAgo(1), "one"), message("b", hoursAgo(2), "two")];
     expect(renderSessionAnswers(items, { now: NOW, total: 9 }).text).toEndWith(`\n\n${leftOut(7)}`);
-    // Once a sent item is past 72 hours, every unsent one, older still, is too.
     const aged = [message("a", hoursAgo(1), "one"), message("b", hoursAgo(73), "two")];
     expect(renderSessionAnswers(aged, { now: NOW, total: 9 }).text).not.toContain("left out");
   });
@@ -469,9 +455,6 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
     expect(changed([answer], [retitled])).toBe(false);
   });
 
-  // Dispatch names an item's relation at each read, from who asks and follows its ask then: an
-  // answer on an ask the session has since followed becomes an answer on its own ask, though
-  // nobody wrote anything.
   test("the same item under another relation is a change", () => {
     const another = { ...answer, relation: "answered_an_ask" };
 
@@ -479,13 +462,9 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
     expect(changed([answer], [another])).toBe(true);
   });
 
-  // An item a read no longer holds: its time tells one the window left behind from one a person
-  // retracted (an answer set back to none), or Dispatch removed, while the window still held it.
   test("an item gone because the window left it behind is no change; one gone inside the window is", () => {
-    // The window starts after the oldest item (10:00), so that one aged out.
     const later = "2026-10-27T10:15:00.000Z";
     expect(changed([answer, comment, direct], [answer, comment], later)).toBe(false);
-    // The answer (11:00) is still inside the window, so it was retracted.
     expect(changed([answer, comment, direct], [comment, direct], later)).toBe(true);
     expect(changed([answer, comment, direct], [answer, direct])).toBe(true);
   });
@@ -496,9 +475,6 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
     expect(sessionAnswersChanged(["not a key", ...words], words, SINCE)).toBe(true);
   });
 
-  // The key tells what the person wrote from what their agent wrote for them: the same answer
-  // under an act is a different item, so a host carries it rather than passing over it as one
-  // it has already shown.
   test("the same answer with and without an act are two different keys", () => {
     const throughToken = {
       ...answer,
@@ -513,9 +489,6 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
     expect(changed([answer], [throughToken])).toBe(true);
   });
 
-  // The words are those of every item Dispatch sent inside the read's window: an item the cap
-  // leaves out is shown to nobody, and a host that compared only the items shown would never learn
-  // it was written.
   test("a read's words name every item Dispatch sent inside its window, the ones its list leaves out included", async () => {
     const items = Array.from({ length: 12 }, (_, index) =>
       message(`item-${index}`, hoursAgo(index + 1), `${index}:${"w".repeat(1_000)}`)
@@ -594,7 +567,6 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
       now: () => NOW,
     };
     const fresh = await readSessionAnswers(options);
-    // The oldest item is past the cap; a person edits it.
     const edited = items.map((item, index) =>
       index === items.length - 1 ? { ...item, text: `${item.text} edited` } : item
     );
@@ -603,7 +575,6 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
     expect(afterEdit.text).toBe(fresh.text);
     const edits = sessionAnswersChanged(fresh.words ?? [], afterEdit.words ?? [], afterEdit.since);
     expect(edits).toBe(true);
-    // A failed read carries the cache under a longer header.
     answer = () => json({ code: "INTERNAL", error: "database is down" }, 500);
     const cached = await readSessionAnswers(options);
     expect(cached.source).toBe("cache");
@@ -639,22 +610,14 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-let dispatchCount = 0;
-/** A Dispatch of its own per test: the 404 back-off is process-wide, by URL. */
 function dispatchAt(): ActiveDispatchConfig {
-  dispatchCount += 1;
   return {
     enabled: true,
-    url: `http://answers-${dispatchCount}.test`,
+    url: `http://answers-${randomUUID()}.test`,
     credential: bearerCredential(TOKEN),
   };
 }
-let sessionCount = 0;
-/** A session of its own per test: the read state is process-wide, by session. */
-const newSession = () => {
-  sessionCount += 1;
-  return `ses-answers-${sessionCount}`;
-};
+const newSession = () => `ses-answers-${randomUUID()}`;
 
 const listed = (items: readonly SessionAnswer[], total = items.length) =>
   json({ session_id: "ses", since: hoursAgo(72), total, items });
@@ -671,25 +634,19 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-/** The environment `readSessionAnswers` works the session's state directory out from. */
 const envAt = (root: string) => ({ DISPATCH_STATE_DIR: root });
-/** Where the session's `answers.json` lives under the state root `root`. */
 const cacheFile = (root: string, session: string) =>
   join(root, "sessions", session, "answers.json");
 const hostOf = (dispatch: ActiveDispatchConfig) => new URL(dispatch.url).host;
 
-/** A page something in Dispatch's place serves, with `status`. */
 const page = (status: number, body: string, statusText = "") =>
   new Response(body, { status, statusText, headers: { "Content-Type": "text/html" } });
 
-/** Each way a read fails that keeps the failure line, with the reason it gives (a pattern for an
- *  answer Dispatch did not write, whose reason names the request's URL) and how long a request
- *  waits on it. A reason a refusal carries a Dispatch code for opens with that code, since that
- *  is the word the person and the agent branch on. */
 const failedReads: readonly {
   readonly kind: string;
   readonly reason: string | RegExp;
   readonly deadlineMs: number;
+  readonly hangs?: true;
   readonly respond: () => Response | Promise<Response>;
 }[] = [
   {
@@ -714,6 +671,7 @@ const failedReads: readonly {
     kind: "a hang past the deadline",
     reason: "Dispatch did not answer within 50 ms",
     deadlineMs: 50,
+    hangs: true,
     respond: () => new Promise<Response>(() => undefined),
   },
   {
@@ -765,8 +723,6 @@ const failedReads: readonly {
   },
 ];
 
-/** Dispatch's own answer that it has no answers route, as its router answers a build older than
- *  the route. */
 const noRoute = (call: FakeDispatchCall) =>
   json(
     {
@@ -777,11 +733,9 @@ const noRoute = (call: FakeDispatchCall) =>
     404
   );
 
-/** The notice a read gives once per session and URL for a Dispatch with no answers route. */
 const noRouteNotice = (url: string) =>
   `Dispatch at ${url} has no answers route (its build is older than the route), so people's answers cannot be read from it`;
 
-/** That `read` is the failure line, naming `reason`, with no notice. */
 function expectFailureLine(read: SessionAnswersRead, reason: string | RegExp): void {
   if (typeof reason === "string") expect(read.reason).toBe(reason);
   else expect(read.reason).toMatch(reason);
@@ -790,6 +744,33 @@ function expectFailureLine(read: SessionAnswersRead, reason: string | RegExp): v
     source: "failure",
     reason: read.reason,
   });
+}
+
+async function failedRead(
+  hangs: boolean,
+  deadlineMs: number,
+  read: () => Promise<SessionAnswersRead>
+): Promise<SessionAnswersRead> {
+  if (!hangs) return read();
+  jest.useFakeTimers();
+  let completed = false;
+  const reading = read();
+  void reading.then(
+    () => {
+      completed = true;
+    },
+    () => {
+      completed = true;
+    }
+  );
+  await turn();
+  jest.advanceTimersByTime(deadlineMs - 1);
+  await turn();
+  expect(completed).toBe(false);
+  jest.advanceTimersByTime(1);
+  await turn();
+  expect(completed).toBe(true);
+  return reading;
 }
 
 describe("readSessionAnswers", () => {
@@ -812,7 +793,6 @@ describe("readSessionAnswers", () => {
       words: sessionAnswersWords(recent),
       since: SINCE,
     });
-    // The window starts by this host's clock, which every render filters by too.
     expect(paths).toEqual([
       `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true`,
     ]);
@@ -921,7 +901,7 @@ describe("readSessionAnswers", () => {
     expect(existsSync(cacheFile(root, session))).toBe(false);
   });
 
-  for (const { kind, reason, deadlineMs, respond } of failedReads) {
+  for (const { kind, reason, deadlineMs, hangs = false, respond } of failedReads) {
     test(`after an empty read, a failed read (${kind}) carries the failure line naming why`, async () => {
       let fail = false;
       const { fetchImpl } = fakeDispatchFetch({
@@ -942,7 +922,10 @@ describe("readSessionAnswers", () => {
         since: SINCE,
       });
       fail = true;
-      expectFailureLine(await readSessionAnswers({ ...options, deadlineMs }), reason);
+      expectFailureLine(
+        await failedRead(hangs, deadlineMs, () => readSessionAnswers({ ...options, deadlineMs })),
+        reason
+      );
     });
 
     test(`after a non-empty read, a failed read (${kind}) carries the cached list, its header naming why`, async () => {
@@ -959,7 +942,9 @@ describe("readSessionAnswers", () => {
       await readSessionAnswers({ ...options, now: () => NOW });
       fail = true;
       const later = NOW + 60_000;
-      const read = await readSessionAnswers({ ...options, now: () => later, deadlineMs });
+      const read = await failedRead(hangs, deadlineMs, () =>
+        readSessionAnswers({ ...options, now: () => later, deadlineMs })
+      );
       const readAt = new Date(NOW).toISOString();
       if (typeof reason === "string") expect(read.reason).toBe(reason);
       else expect(read.reason).toMatch(reason);
@@ -1019,16 +1004,13 @@ describe("readSessionAnswers", () => {
     expect(read.text).toBeUndefined();
   });
 
-  // The notice is a line the host shows the session, so it names a Dispatch URL that carries a
-  // user and a password by its fixed phrase alone, no part of it; the read itself goes to the URL
-  // as configured.
   test("the no-route notice names a Dispatch URL with user info by its fixed phrase", async () => {
     const user = "user-7f2a";
     const secret = "pw-4c7e19";
     const { calls, fetchImpl } = fakeDispatchFetch({ handler: noRoute });
     const dispatch = {
       ...dispatchAt(),
-      url: `http://${user}:${secret}@answers-userinfo-${dispatchCount}.test`,
+      url: `http://${user}:${secret}@answers-userinfo-${randomUUID()}.test`,
     };
     const read = await readSessionAnswers({
       session: newSession(),
@@ -1043,15 +1025,6 @@ describe("readSessionAnswers", () => {
     expect(read.notice).not.toContain(secret);
   });
 
-  // A password holding an unencoded '@' names no host, and the URL parser reads the password's
-  // tail as one. Resolving it fails, and the runtime's error names the host it was handed; the line
-  // both plugins add to every model request names the failure by its class and the URL by its
-  // fixed phrase (#4140, B1). The fetch is a stand-in that throws what Bun's own fetch throws for a
-  // name that does not resolve (measured on Bun 1.4.4: a TypeError `getaddrinfo ENOTFOUND <host>`,
-  // with that code and syscall), for the host the URL parser read, so the row asks no DNS server
-  // and does not wait on how fast the machine's DNS answers. The read waits 10 s, not the 800 ms a
-  // model request waits, so a loaded machine's slow turn of the event loop is not a read that ran
-  // out and names no failure at all.
   test("a failed read of a Dispatch whose password holds an '@' names no part of the password", async () => {
     const tail = `Tail${crypto.randomUUID().slice(0, 8)}`;
     const dispatch = { ...dispatchAt(), url: `https://user-7f2a:p@ssword${tail}.invalid` };
@@ -1071,11 +1044,8 @@ describe("readSessionAnswers", () => {
       env: envAt(stateDir()),
       fetchImpl,
       now: () => NOW,
-      // The read's own timeout (`READ_TIMEOUT_MS` in session-answers.ts, 10 s): the call waits as
-      // long as the read itself runs, so what it reports is the read's own end.
       deadlineMs: 10_000,
     });
-    // The error the read was given named the password's tail, so the check below can fail.
     expect(calls.map((call) => call.url.hostname)).toEqual([`ssword${tail}.invalid`.toLowerCase()]);
     expect(read.text).toContain(
       `Dispatch at the configured Dispatch URL ${URL_NOT_PRINTED} is unreachable: `
@@ -1084,7 +1054,6 @@ describe("readSessionAnswers", () => {
   });
 
   test("a cached list carried after Dispatch's no-route 404 never names `dispatch answers`, its left-out line included", async () => {
-    // Twelve items of about 1,000 characters each: the cap leaves the oldest out.
     const items = Array.from({ length: 12 }, (_, index) =>
       message(`item-${index}`, hoursAgo(index + 1), `${index}:${"w".repeat(1_000)}`)
     );
@@ -1194,7 +1163,6 @@ describe("readSessionAnswers", () => {
     };
     expect(await readSessionAnswers({ ...options, session, dispatch: b })).toEqual(notCarried);
 
-    // A's answers.json, in a process with no list in memory (another session's directory here).
     const restarted = newSession();
     mkdirSync(join(root, "sessions", restarted), { recursive: true });
     writeFileSync(cacheFile(root, restarted), readFileSync(cacheFile(root, session)));
@@ -1256,12 +1224,6 @@ describe("readSessionAnswers", () => {
     expect((await readSessionAnswers(options)).source).toBe("cache");
   });
 
-  // The deadline is a real timer in the code under test, so the row runs the reads that wait on it
-  // on Bun's fake clock, and reads what each one answered at the moments it moves the clock to.
-  // The answer they wait on never comes until the row gives it: the first read gives up when the
-  // clock reaches its 50 ms, and the second, whose own deadline is 120 s, answers with the clock
-  // not moved at all, which a read that waited on the one in flight could not do. Its reason says
-  // which path answered it.
   test("waits at most the deadline, does not wait again on a read past it, and the late answer fills the cache", async () => {
     jest.useFakeTimers();
     const session = newSession();
@@ -1287,7 +1249,6 @@ describe("readSessionAnswers", () => {
       reason: "Dispatch did not answer within 50 ms",
     });
 
-    // The read in flight already cost one request its deadline: the next does not wait on it.
     let second: SessionAnswersRead | undefined;
     void readSessionAnswers({ ...options, deadlineMs: 120_000 }).then((read) => {
       second = read;
@@ -1297,8 +1258,6 @@ describe("readSessionAnswers", () => {
     expect(second?.reason).toBe("an earlier read is still waiting on Dispatch");
     expect(calls).toHaveLength(1);
 
-    // The background read answers, and the cache holds its list. No deadline is in play from
-    // here, so the row is back on the real clock.
     jest.useRealTimers();
     hung.resolve(listed(recent));
     await settled("the background read", sessionAnswersSettled(session));
@@ -1345,8 +1304,6 @@ describe("readSessionAnswers", () => {
     const dispatch = dispatchAt();
     const pending = deferred<Response>();
     const { calls, fetchImpl } = fakeDispatchFetch({ handler: () => pending.promise });
-    // A query string loads a module of its own, as Oh My Pi loads each extension instance; this
-    // test is of that loading boundary, so the import is dynamic.
     const source = "../session-answers.ts";
     const copy: typeof SessionAnswersModule = await import(`${source}?copy`);
     expect(copy.readSessionAnswers).not.toBe(readSessionAnswers);
@@ -1379,7 +1336,6 @@ describe("readSessionAnswers", () => {
       notice: noRouteNotice(dispatch.url),
     };
     expect(await readSessionAnswers({ ...options, session: newSession() })).toEqual(unavailable);
-    // Any session of the process, for that Dispatch URL.
     clock = NOW + 5 * 60_000 - 1;
     expect(await readSessionAnswers({ ...options, session: newSession() })).toEqual(unavailable);
     expect(calls).toHaveLength(1);
@@ -1388,13 +1344,6 @@ describe("readSessionAnswers", () => {
     expect(calls).toHaveLength(2);
   });
 
-  // On the request path the read's client asks once and lets that answer through: the read's
-  // own 5-minute back-off is its answer to a release rolling out, so no request waits out
-  // attempts of a route this Dispatch has not got. The read's deadline and the client's wait
-  // before an attempt again are both timers in the code under test, so the row runs the read on
-  // Bun's fake clock and never moves it: the read answers with the clock where it started, which
-  // a read that waited for its deadline or for a second attempt could not do. No fake sleep here:
-  // the client's own wait is the one on the clock.
   test("Dispatch's own no-route 404 is unavailable within the deadline, from one ask", async () => {
     jest.useFakeTimers();
     const dispatch = dispatchAt();
@@ -1431,20 +1380,16 @@ describe("readSessionAnswers", () => {
     const notices = async (dispatch: ActiveDispatchConfig, of = session) =>
       (await readSessionAnswers({ ...options, session: of, dispatch })).notice;
 
-    // Two reads of A for the session: the 404, then one inside its back-off.
     expect(await notices(a)).toBe(noRouteNotice(a.url));
     expect(await notices(a)).toBeUndefined();
-    // After the back-off, A answers 404 again: the session was told already.
     clock += 5 * 60_000 + 1;
     expect(await notices(a)).toBeUndefined();
     expect(calls).toHaveLength(2);
-    // Another URL for the same session, and another session for A, are each told once.
     expect(await notices(b)).toBe(noRouteNotice(b.url));
     expect(await notices(b)).toBeUndefined();
     const other = newSession();
     expect(await notices(a, other)).toBe(noRouteNotice(a.url));
     expect(await notices(a, other)).toBeUndefined();
-    // A route that answers a list clears it: a later 404 is told again.
     clock += 5 * 60_000 + 1;
     routed = true;
     expect((await readSessionAnswers({ ...options, session, dispatch: a })).source).toBe("fresh");
@@ -1475,8 +1420,6 @@ describe("readSessionAnswers", () => {
       since: SINCE,
       reason: NO_ANSWERS_ROUTE_REASON,
     };
-    // The read that meets the 404, with the notice; then a request inside the back-off, which
-    // asks nothing.
     expect(await readSessionAnswers({ ...options, session })).toEqual({
       ...carried,
       notice: noRouteNotice(dispatch.url),
@@ -1487,7 +1430,6 @@ describe("readSessionAnswers", () => {
       `As read at ${readAt}; this read failed: ${NO_ANSWERS_ROUTE_REASON}.`
     );
     expect(carried.text).not.toContain("dispatch answers");
-    // A session with no list read from that URL carries nothing.
     expect(await readSessionAnswers({ ...options, session: newSession() })).toEqual({
       text: undefined,
       source: "unavailable",
@@ -1549,12 +1491,10 @@ describe("readSessionAnswers", () => {
     };
     const options = { dispatch: off, env, now: () => NOW };
 
-    // In memory, as in the process that read it.
     expect(await readSessionAnswers({ ...options, session, dispatchUrl: b.url })).toEqual(failure);
     expect(await readSessionAnswers({ ...options, session, dispatchUrl: a.url })).toEqual(fromA);
     expect(await readSessionAnswers({ ...options, session })).toEqual(failure);
 
-    // From A's answers.json, in a process with no list in memory (another session's directory).
     const restarted = newSession();
     mkdirSync(join(root, "sessions", restarted), { recursive: true });
     writeFileSync(cacheFile(root, restarted), readFileSync(cacheFile(root, session)));
@@ -1581,7 +1521,6 @@ describe("readSessionAnswers", () => {
       items: [],
     });
     writeFileSync(file, old);
-    // A second name for the old file: a write in place would change what it reads too.
     linkSync(file, join(directory, "answers.old"));
     const { fetchImpl } = fakeDispatchFetch({ handler: () => listed(recent) });
     await readSessionAnswers({ session, dispatch, env: envAt(root), fetchImpl, now: () => NOW });
@@ -1592,18 +1531,9 @@ describe("readSessionAnswers", () => {
   });
 });
 
-// A replayed agent runs under a read-only broker token that carries a cut, and Dispatch answers
-// its host's answers read at that cut whatever the read sends: the answer names the cut in
-// `Dispatch-As-Of` and leaves out the question of an ask whose wording the records at the cut
-// cannot give (`/items/N/ask/question`). The host never sent `as_of`, so it learns the cut from the
-// answer, keeps it with the list, and prints such a question as left out, on the fresh list and on
-// every list carried from it, never throwing.
 describe("readSessionAnswers under a token that carries a cut", () => {
-  /** The cut the token carries, as Dispatch names it. */
   const CUT = "2026-10-27T09:00:00.000000Z";
-  /** An answer whose ask's question the answer at the cut left out. */
   const unworded = { ...answer, ask: { id: "ask-1" } } as unknown as SessionAnswer;
-  /** Dispatch's answer at the cut: one item, its question named absent. */
   const atCut = () =>
     new Response(JSON.stringify({ session_id: "ses", since: SINCE, total: 1, items: [unworded] }), {
       status: 200,
@@ -1628,9 +1558,6 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(fresh.source).toBe("fresh");
     expect(fresh.text).toContain(`Question: left out at ${CUT}`);
     expect(fresh.text).not.toContain("undefined");
-    // The read sent no cut: the token's cut is Dispatch's to apply. It asked by this host's clock,
-    // not knowing the cut yet; the answer named it, and the read asked once more, at once, with no
-    // `since`, so Dispatch answers the 72 hours before the cut.
     expect(paths).toEqual([
       `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true`,
       `/api/v1/agents/${session}/answers?max_chars=8000&command_outcomes=true`,
@@ -1642,7 +1569,6 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(carried.source).toBe("cache");
     expect(carried.text).toContain(`Question: left out at ${CUT}`);
 
-    // A process with no list in memory carries the list answers.json kept, its cut with it.
     const restarted = newSession();
     mkdirSync(join(root, "sessions", restarted), { recursive: true });
     writeFileSync(cacheFile(root, restarted), readFileSync(cacheFile(root, session)));
@@ -1672,8 +1598,6 @@ describe("readSessionAnswers under a token that carries a cut", () => {
           [DISPATCH_AS_OF_ABSENT_HEADER]: absent,
         },
       });
-    // A nested pointer alone cannot explain missing list members. Keep the ordinary bad-list
-    // behavior, including its cache fallback and error text.
     respond = () => omission("/items/*/ask/question");
     const malformed = await readSessionAnswers(options);
     expect(malformed.source).toBe("cache");
@@ -1684,7 +1608,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
       text: `${SESSION_ANSWERS_MARKER}\n\nThe list was left out at ${later}. Do not use an earlier list as the answer at this cut.`,
       source: "omitted",
     });
-    expect(calls).toHaveLength(4); // Two for the first cut, then one per read at the later cut.
+    expect(calls).toHaveLength(4);
     expect(calls.at(-1)?.url.searchParams.has("since")).toBe(false);
     expect(readFileSync(file, "utf8")).toBe(before);
   });
@@ -1710,18 +1634,13 @@ describe("readSessionAnswers under a token that carries a cut", () => {
       source: "omitted",
     };
 
-    // No list was read, so the read asked by this host's clock; the answer named the cut, and the
-    // read asked once more, with no `since`.
     expect(await readSessionAnswers(options)).toEqual(omitted);
     expect(sinces()).toEqual([SINCE, null]);
 
-    // The omission kept no list, but the read remembers it was answered at a cut: one request.
     expect(await readSessionAnswers(options)).toEqual(omitted);
     expect(sinces()).toEqual([SINCE, null, null]);
     expect(existsSync(cacheFile(root, session))).toBe(false);
 
-    // The token now reads the present: the read asks again by this host's clock, and the list it
-    // keeps names no cut, so the next read asks by that clock at once.
     respond = () => listed(recent);
     expect((await readSessionAnswers(options)).source).toBe("fresh");
     expect(sinces()).toEqual([SINCE, null, null, null, SINCE]);
@@ -1757,17 +1676,10 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(read.text).toContain("Question: left out by Dispatch");
   });
 
-  // A replay reader (R10 of dispatch://INFRA-3786) runs an agent under such a token on a host
-  // whose clock is its own, days past the cut: no `now` is given, so the read runs on `Date.now`.
-  // Dispatch answers the read at the cut whatever it sends: a `since` more than 7 days before the
-  // cut is refused, and otherwise it sends the items written from `since` up to the cut, so a
-  // `since` after the cut gets none.
   test("a cut 10 days before the host's clock: the read counts its 72 hours back from the cut, and the next read asks for them at once", async () => {
     const hour = 3_600_000;
     const cutAt = Date.now() - 240 * hour;
-    /** The cut as Dispatch names it: UTC, six fractional digits. */
     const cut = `${new Date(cutAt).toISOString().slice(0, -1)}000Z`;
-    /** Where the window of a read at the cut starts: 72 hours before it. */
     const cutSince = new Date(cutAt - 72 * hour).toISOString();
     const written = message(
       "m-before-cut",
@@ -1814,23 +1726,15 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     const first = await readSessionAnswers(options);
     expect(first).toEqual(atCut);
     expect(first.text).toContain(written.text);
-    // The read did not know the cut when it asked, so it asked by the host's clock, after the
-    // cut, and got nothing; the answer named the cut, and the read asked once more, at once, with
-    // no `since`, which Dispatch answers for the 72 hours before the cut.
     expect(sinces).toHaveLength(2);
     expect(Date.parse(sinces[0] ?? "")).toBeGreaterThan(cutAt);
     expect(sinces[1]).toBeNull();
 
-    // The list kept the cut, so the next read sends no `since`: one request.
     const second = await readSessionAnswers(options);
     expect(second).toEqual(atCut);
     expect(sinces.slice(2)).toEqual([null]);
   });
 
-  // answers.json outlives a token, so the cut a list kept need not be the session's token's. The
-  // read at a cut sends no `since`, so Dispatch answers the 72 hours before the cut the token
-  // reads at, whatever cut the list kept; only an answer of the present makes the read ask again,
-  // by this host's clock.
   test("a kept cut that is not the token's: a later cut is read in one request, the present in two", async () => {
     const hour = 3_600_000;
     const now = Date.now();
@@ -1850,7 +1754,6 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     const recent = message("m-recent", new Date(now - hour).toISOString(), "Words now.");
     const session = newSession();
     const sinces: (string | null)[] = [];
-    /** The cut the session's token reads at, or undefined for the present. */
     let tokenCut: number | undefined = firstCutAt;
     const { fetchImpl } = fakeDispatchFetch({
       handler: (call) => {
@@ -1879,8 +1782,6 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     const first = await readSessionAnswers(options);
     expect(first.text).toContain(atFirst.text);
 
-    // The token now reads at a cut 5 days later: one request with no `since`, answered for the 72
-    // hours before that cut.
     tokenCut = laterCutAt;
     sinces.length = 0;
     const later = await readSessionAnswers(options);
@@ -1890,8 +1791,6 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(later.since).toBe(new Date(laterCutAt - 72 * hour).toISOString());
     expect(sinces).toEqual([null]);
 
-    // The token now reads the present: the answer names no cut, so the read asks again by this
-    // host's clock.
     tokenCut = undefined;
     sinces.length = 0;
     const present = await readSessionAnswers(options);
@@ -1902,7 +1801,6 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(sinces[0]).toBeNull();
     expect(Date.parse(sinces[1] ?? "")).toBeGreaterThan(laterCutAt);
 
-    // The present's list kept no cut, so the next read asks by the host's clock at once.
     sinces.length = 0;
     const again = await readSessionAnswers(options);
     expect(again.text).toContain(recent.text);

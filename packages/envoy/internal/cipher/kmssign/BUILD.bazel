@@ -19,9 +19,11 @@ go_library(
 
 go_test(
     name = "kmssign_test",
+    size = "small",
     srcs = [
         "export_test.go",
         "kmssign_test.go",
+        "sealer_test.go",
     ],
     embed = [":kmssign"],
     tags = ["native-envoy-go"],

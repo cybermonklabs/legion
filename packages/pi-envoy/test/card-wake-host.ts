@@ -1,7 +1,3 @@
-// A `CardWake` (`src/card-wake.ts`) on a stand-in host whose branch, idle state, start-turn mark
-// and managed timer a test drives. Two files share it, which is why it is a module of its own:
-// `src/card-wake.test.ts` and the startup hold's rows on the fake clock,
-// `src/card-wake-start-hold.test.ts`.
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 
@@ -16,40 +12,22 @@ interface Sent {
 
 interface SentCard {
   readonly delivery: CardDelivery;
-  /** The record the host hands `message_end` for the card. */
   readonly message: HostMessage;
-  /** The entry the host persists for it. */
   readonly entry: unknown;
 }
 
 export const interrupted = { stopReason: "aborted", errorMessage: "Interrupted by user" };
 export const aside = { deliverAs: "aside", triggerTurn: true } as const;
 export const followUp = { deliverAs: "followUp", triggerTurn: false } as const;
-/** The session the harness's cards go into, which `isOwnSession` answers for. */
 const OWN_SESSION = "ses_own";
 
-/** The text of the wake for one card, and for two. */
 export const oneCard =
   "1 Envoy message above arrived with no turn to read it: read it and act on it.";
 export const twoCards =
   "2 Envoy messages above arrived with no turn to read them: read them and act on them.";
 
-/** What `cardWakeHarness` hands a test; each member's doc is at its definition there. */
 export type CardWakeHarness = ReturnType<typeof cardWakeHarness>;
 
-/**
- * A `CardWake` on a host whose branch the test writes and whose managed timer it runs (`fire`),
- * recording the delay each timer was set for (`delays`) and every message the wake sends (`sent`).
- * `card` asks how to send one card, as the host is busy unless `setIdle(true)`, and returns the
- * record the host would fold and the entry it would persist; `message` hands the wake a record's
- * `message_end`, persisted first unless told not to; `fold` marks the host idle and hands it cards'
- * records, persisted in order; `reply` is an assistant message ending a step. `reportsIdle: false`
- * is a host context without `isIdle`; `mode` is the context's `mode` (RPC unless named, `null` for
- * a context without one). The wake starts in its startup phase, and `endStartup` ends it with a
- * startup card a run read. The cards go into `OWN_SESSION`; `markUnsent` and `markSent` set the
- * start-turn mark the wake reads (empty until a test sets it) to name a session, `OWN_SESSION`
- * unless told, with its start unsent or sent at a time, and `startTurn` runs the start turn.
- */
 export function cardWakeHarness(
   options: {
     readonly reportsIdle?: boolean;
@@ -121,7 +99,6 @@ export function cardWakeHarness(
     advance: (ms: number) => {
       clock += ms;
     },
-    /** The harness's clock now. */
     clock: () => clock,
     branch,
     card,
@@ -151,35 +128,23 @@ export function cardWakeHarness(
       await fire();
       idle = was;
     },
-    /** A run starts, as the host emits `agent_start`. */
     run: () => wake.agentStart(),
     end: () => wake.agentEnd(context),
-    /** A `session_switch`, `session_compact` or `input` event, which finds the host idle or busy
-     *  as told and leaves it as it was. */
     event: (idleThere: boolean) => {
       const was = idle;
       idle = idleThere;
       wake.noteIfIdle(context);
       idle = was;
     },
-    /** The start-turn mark names `session` with its start due and unsent, as the operator's
-     *  controller's `session_start` marks it. */
     markUnsent: (session = OWN_SESSION) => {
       mark = { session, sentAt: undefined };
     },
-    /** The start-turn mark names `session` with its start sent at `sentAt`, as the start command
-     *  and the daemon's controller at its ready mark it. */
     markSent: (sentAt: number, session = OWN_SESSION) => {
       mark = { session, sentAt };
     },
-    /** The start-turn mark is cleared, as the Legion entry clears it on a fact: the session's first
-     *  `agent_start`, its shutdown, a claim refused before the send, a failed send. */
     clearMark: () => {
       mark = undefined;
     },
-    /** The start turn runs: its `agent_start` clears the mark, as the Legion entry does, the start
-     *  message and the model's reply land in the branch, and its `agent_end` comes on an idle
-     *  host. */
     startTurn: () => {
       idle = false;
       wake.agentStart();
@@ -192,7 +157,6 @@ export function cardWakeHarness(
   };
 }
 
-/** What the wake sends: one hidden notice for `content`, as a next-turn message that starts one. */
 export const wakeMessage = (content: unknown) => ({
   message: {
     content,
@@ -203,7 +167,6 @@ export const wakeMessage = (content: unknown) => ({
   options: { deliverAs: "nextTurn", triggerTurn: true },
 });
 
-/** The text of a message the wake sent, or "" for none. */
 export const contentOf = (sent: Sent | undefined): string => {
   const message = sent?.message;
   if (typeof message !== "object" || message === null || !("content" in message)) return "";

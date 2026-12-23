@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `schemas/dispatch-openapi.json` describes `GET /api/v1/merge-window/repos/{owner}/{name}/tail`,
+  the merge window's one removal of a queue's tail when a queue cap first applies, and its answer
+  shapes `WindowTail` and `TailEntry`.
+time: 2026-12-05T14:29:31Z
+custom:
+    Issue: merge-window-queue-cap

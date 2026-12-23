@@ -15,8 +15,6 @@
  * | The thread New thread sent, then a page holds it          | -         | typed    | -     |
  * | An edit goes for a reply box, then opens again            | -         | -        | typed |
  * | The page reloaded, then back                              | -         | typed    | typed |
- *
- * `draft-matrix.threads.coverage.ts` ties the census to these cells and its numbered reasons.
  */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";

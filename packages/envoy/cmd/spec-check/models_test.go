@@ -26,7 +26,7 @@ func TestTreeRefusesAModelPropertyAbsentFromTheManifest(t *testing.T) {
 			t.Errorf("tree = %d, stdout %q, stderr %q; want %d and %q", got, &stdout, &stderr, wantCode, wantLog)
 		}
 	}
-	checkTree(original, 0, "the tree is valid") // Go-only callers need no manifest.
+	checkTree(original, 0, "the tree is valid")
 	models := withModelSelector(original, "fixture mutex")
 	checkTree(models, 1, `model-manifest: cannot look up models selector "fixture mutex"`)
 	writeModelManifest(t, root, "mutex")

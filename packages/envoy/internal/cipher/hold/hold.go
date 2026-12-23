@@ -207,8 +207,6 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 		}
 	}
 	if bound <= 0 {
-		// No time to ask, but a young answer the client already holds is Dispatch's answer, served
-		// as one, with no WARN line and no count; only a person it holds none for is unasked.
 		answer, err := g.access.Person(projectaccess.CachedOnly(ctx), person)
 		switch {
 		case err == nil:
@@ -229,14 +227,8 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 		g.logRefusal(person, err)
 		return time.Time{}, fmt.Errorf("%w: %s: %w", errUncheckable, person, err)
 	case errors.Is(err, projectaccess.ErrNoHeldField):
-		// Dispatch answered, and its answer says nothing of a hold: the deployment's state, logged
-		// once a minute for everyone, and answered below as a failure to ask is.
 		g.logNoHeld(person, err)
 	}
-	// Every failure to ask is answered from the kept row. A hang is no special case: the client
-	// shares one call per person and answers a later check errStillAsking once that call has run
-	// projectaccess.failureTTL, so a check inside that window reads the kept row at once rather than
-	// waiting its own bound (projectaccess.personAnswer).
 	return g.unasked(ctx, person, err)
 }
 
@@ -298,7 +290,6 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Ti
 		}
 	}
 	if errors.Is(cause, projectaccess.ErrNoHeldField) {
-		// logNoHeld says this once a minute for every person at once.
 		return until, nil
 	}
 	lastAnswer := "none"

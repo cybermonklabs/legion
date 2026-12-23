@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The worker image's and CI's jj is now `v0.46.0-sami.20261221-085801` (built from `sjawhar/jj`
+  commit `47b1479f30b0`), in place of `v0.46.0-sami.20261209-063922`. It keeps every fork change
+  the earlier build carries. A colocated `jj workspace add`, and `jj git colocation enable` in a
+  child workspace, now leave the worktree's path style to git's own `worktree.useRelativePaths`, so
+  a git 2.48 or later no longer sets `extensions.relativeWorktrees`, which the image's git 2.47
+  cannot read. It also adds four jj-lib changes that leave jj's commands as they were:
+  `Index::supports_exact_queries`, which the default index declares, so a merge of concurrent
+  operations records their rewrites as before; `git_backend::codec`, the git commit, tree and
+  conflict-tree encoding as pure functions, through which jj writes the same objects with the same
+  ids; `merge_commit_trees_with_contributions` (`sjawhar/jj#19`, with `sjawhar/jj#20`, which
+  reads a conflict's regions in one order of its terms whatever order the merge folded them in),
+  which no jj command calls; and `Index::prefetch_prefixes`, which revset resolution calls with
+  every commit and change ID prefix of an expression before it resolves any, and which the default
+  index leaves a no-op.
+time: 2026-12-19T12:54:08Z
+custom:
+    Issue: INFRA-759

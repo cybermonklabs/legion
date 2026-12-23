@@ -288,8 +288,6 @@ func (s awsTypeStore) calls() int { return int(s.sm.all.Load()) }
 func (s awsTypeStore) tagWrites() int { return s.sm.tagWrites }
 
 func (s awsTypeStore) refuseTagReads() {
-	// The refusal says only that the call was refused: the permission the client must name is
-	// the client's to write, so a client that names none has nothing to copy it from.
 	s.sm.refuseDescribe = &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "User: " + adaSignIn + " is not authorized to perform this call"}
 }
 

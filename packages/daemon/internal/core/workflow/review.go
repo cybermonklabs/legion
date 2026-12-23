@@ -370,7 +370,7 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 		}
 		topic := ""
 		if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
-			topic = roleTopicPrefix + reviewer
+			topic = core.RoleTopicPrefix + reviewer
 		}
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
 			Summary: byCompletion, Why: r.reason, Topic: topic}})
@@ -641,12 +641,6 @@ func reviewerClaim(s State, t Task) string {
 	return step.Claim
 }
 
-// keepsOneCommit says whether a review step of role keeps one reviewed commit on its row rather than
-// a history of each agent's: a role neither Legion's nor the plan's, which the deployment defines.
-func keepsOneCommit(s State, role string) bool {
-	return !isLegionRole(role) && !slices.Contains(s.PlanRoles, role)
-}
-
 func isLegionRole(role string) bool {
 	switch role {
 	case Architect, Planner, Implementer, Tester, Reviewer, Merger:
@@ -655,12 +649,10 @@ func isLegionRole(role string) bool {
 	return false
 }
 
-// reviewHistory is the review history of row, the row of role on t, once a head row holds from
-// before the history is credited: to the run of the highest entry at row's step place whose ended
-// review is proven at that head, for a role the plan defines. A row with a history, with no head,
-// of a role that keeps one commit or of Legion's own keeps the history it holds.
-func reviewHistory(s State, t Task, row Row, role string) []ReviewRead {
-	if len(row.Reviews) != 0 || row.ReviewedHead == "" || keepsOneCommit(s, role) || isLegionRole(row.Role) || !isStepPlace(t, row.Place) {
+// reviewHistory credits a carried head without history to the newest run proven to have read it.
+// Existing histories and built-in roles' rows need no such attribution.
+func reviewHistory(s State, t Task, row Row) []ReviewRead {
+	if len(row.Reviews) != 0 || row.ReviewedHead == "" || isLegionRole(row.Role) || !isStepPlace(t, row.Place) {
 		return row.Reviews
 	}
 	var proven Run
@@ -679,10 +671,8 @@ func reviewHistory(s State, t Task, row Row, role string) []ReviewRead {
 
 // enteredRow is the row of step's role at t's place as a start of the step leaves it, and whether a
 // row stands there: the row's completion and decision cleared, its claim and review history kept.
-// For a role whose agents each keep a history, on an issue whose key names claims, a head the row
-// holds from before the history is credited, and the row names the head of the entering claim's
-// newest review on the task, "" where the row holds only other agents' history. A place with no
-// row gains one only where that names a head or a history.
+// An issue key names claims, so the row can name the head of the entering claim's newest review
+// on the task, or no head when only other agents have reviewed.
 func enteredRow(s State, t Task, step LineStep) (Row, bool) {
 	row, kept := rowOf(s.Rows, t.ID, t.At, step.Role)
 	if kept {
@@ -690,10 +680,10 @@ func enteredRow(s State, t Task, step LineStep) (Row, bool) {
 	} else {
 		row = Row{Task: t.ID, Place: t.At, Role: step.Role}
 	}
-	if !isIssueKey(s.Issue) || keepsOneCommit(s, step.Role) {
+	if !isIssueKey(s.Issue) {
 		return row, kept
 	}
-	row.Reviews = reviewHistory(s, t, row, step.Role)
+	row.Reviews = reviewHistory(s, t, row)
 	if step.Claim == "" || t.ID == "" {
 		return row, kept || len(row.Reviews) != 0
 	}
@@ -707,7 +697,7 @@ func enteredRow(s State, t Task, step LineStep) (Row, bool) {
 	}
 	for _, other := range s.Rows {
 		if other.Task == t.ID && other.Role == step.Role && other.Place != t.At {
-			newest(reviewHistory(s, t, other, step.Role))
+			newest(reviewHistory(s, t, other))
 		}
 	}
 	newest(row.Reviews)

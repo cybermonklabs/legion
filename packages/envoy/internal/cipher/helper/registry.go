@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/registry.go
 //go:build linux
 
 package helper
@@ -252,8 +251,6 @@ func (s *Session) rename(sessionID, runtimeID string, key *ecdsa.PrivateKey, enr
 	if key != nil {
 		tp, err := proof.Thumbprint(&key.PublicKey)
 		if err != nil {
-			// The key cannot be used, so the enrollment it holds is not this session's either;
-			// it keeps the key it had and enrols afresh under the new name.
 			enrollmentID = ""
 		} else {
 			s.key, s.thumbprint = key, tp
@@ -261,10 +258,6 @@ func (s *Session) rename(sessionID, runtimeID string, key *ecdsa.PrivateKey, enr
 	}
 	s.lapseLocked(reason)
 	if enrollmentID != "" {
-		// Inherited, not confirmed: the broker holds it for this key under this runtime id,
-		// so it is the right id to sign with and to record, but nothing has shown it is still
-		// live. confirmInherited's renew, woken now, settles that; only the broker refusing
-		// that renew falls through to an enroll (Session.inherit).
 		s.inheritLocked(enrollmentID)
 	}
 	return true
@@ -851,7 +844,7 @@ func (r *Registry) ClaimName(s *Session, sessionID string, take func(rec Record,
 		"this session has been named "+sessionID+"; enrolling it under that name")
 	if !renamed {
 		r.mu.Unlock()
-		return claim{} // the session already has an id of its own; the caller re-reads it
+		return claim{}
 	}
 	if kept {
 		delete(r.dormant, sessionID)
@@ -1025,8 +1018,6 @@ func (r *Registry) Signer(pid int) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s; reading it failed: %w", under, err)
 	}
-	// what names where the value came from in each refusal: the caller's own, then the variable
-	// each requester under the broker was started with.
 	what := "it"
 	var seen [maxRequesterHops]int
 	for hop := 1; ; hop++ {
@@ -1155,20 +1146,11 @@ func (r *Registry) AdmitRoot(pid int, sessionID string, build func(rec Record, k
 		return admission{Draining: true}
 	}
 	if s, _ := nearestRoot(pid, r.byPID, r.parent); s != nil {
-		// This walk is as much the kernel's to invalidate as the one before the insert:
-		// the pid may have been reused since the caller's own Root walk, and the session
-		// found is then a STRANGER's, which must not be handed the name — or the dormant
-		// identity — this registration asked for.
 		if commit != nil && !commit() {
 			return admission{Unidentified: true}
 		}
 		return admission{Session: s}
 	}
-	// A root above a live session's root would hold that session's processes in its own tree:
-	// named from outside both (a register from another window of the tmux server above them,
-	// say), it would take the processes of a session that is not its caller's. A walk from a
-	// live root that cannot be read (one that exited and is not yet retired) does not refuse:
-	// the lookup's nearest-root rule already keeps that session's processes its own.
 	for _, s := range r.byPID {
 		if below, _ := descendsFrom(s.PID, pid, r.parent); below {
 			return admission{Session: s, Covers: true}
@@ -1302,8 +1284,6 @@ func (r *Registry) Save() error {
 	recs := make([]Record, 0, len(r.byPID)+len(r.dormant))
 	var keyErrs []error
 	for _, s := range r.byPID {
-		// One reading of the identity, so a record cannot pair one generation's runtime id
-		// with another's key, nor this moment's live enrollment with another's lapsed one.
 		rec, err := r.record(s, s.identity())
 		if err != nil {
 			keyErrs = append(keyErrs, err)

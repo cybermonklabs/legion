@@ -15,6 +15,9 @@
 // Storage client does (STORAGE_EMULATOR_HOST, which the client honours, points it at a fake).
 // The package imports neither NATS nor Pulumi, so a recovery can run it with neither the store nor
 // the role service up.
+//
+// It sits outside internal/ so that the infra/ CLI (envoy-infra roles generation) and the role
+// service import one implementation; its fake of Cloud Storage is rolegeneration/rolegenerationtest.
 package rolegeneration
 
 import (

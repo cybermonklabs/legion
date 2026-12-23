@@ -440,12 +440,9 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 	reads([]RunningStep{x, y, z})
 }
 
-// An issue's running steps come in byte order of their task ids (pods.RunningColumn), the order
-// of the workflow core's copy, whose occupants of the running agents (the loader's
-// RunningAgents, from RunningSteps) are in strictly ascending task order by its compare on String
-// (the copy's RunningSnapshot). Tasks ab and a-c both run their first step: a-c
-// comes first, as '-' is below 'b'; the database's own collation, en_US, sorts ab first, since it
-// reads past the hyphen.
+// An issue's running steps come in byte order of their task IDs (pods.RunningColumn). The loader
+// uses that order for RunningAgents. Tasks ab and a-c both run their first step: a-c comes first
+// because '-' is below 'b'. The database's en_US collation instead puts ab first.
 //
 // The fault it catches is a read in the database's collation (its control: RunningColumn ordered
 // by t.task alone, under which ab reads first).

@@ -7,6 +7,22 @@ name: Release envoy-infra
 # packages/envoy/infra/README.md ("Install") gives the commands that verify each archive first.
 # Nothing is committed: a Go module carries no version file, so the tag alone records the version,
 # which the plugin's schema and `envoy-infra --version` carry.
+# The corrected AWS provider plugin aws:NatsService needs (packages/envoy/infra/aws-provider) has
+# a release of its own, tagged envoy-infra-aws-v<the version its pins.json names>: aws-provider
+# decides from that tag's release, aws-provider-build builds and checks the plugin, and
+# aws-provider-publish releases it, from the main commit release.yaml's production release gate
+# admitted (release_sha, which ref matches to the run's source). No job of the component's needs
+# one of them, so neither release can stop the other; publish names the provider in a component
+# release whose accepted provider version moved.
+#
+# It also publishes the nats-hub image (//bazel/images/nats-hub), the NATS image the clustered hub
+# is to run: the stock nats:2.15.4-alpine with its nats-server replaced by the nats-server fork's
+# release that the Go modules replace nats-server with. nats_hub_build builds it and its test with
+# Bazel at the release commit. The build is reproducible, so the image's digest moves only when one
+# of its inputs does: nats_hub_publish pushes a digest that carries no attestation of this
+# workflow's main build yet to ghcr.io/cybermonklabs/legion/ci under the tag nats-hub-sha-<commit>
+# and attests it, so a deployment pins the digest and verifies it against this workflow's signing
+# identity.
 on:
   workflow_call:
     inputs:
@@ -91,10 +107,11 @@ jobs:
           # which imports, a build compiles in; the go.mod and go.sum of each of those modules and
           # the go.work and go.work.sum binding them, which set the versions they build with; and
           # the notices script, the module it builds go-licenses from and the target list, which
-          # decide what the archives hold. A commit touching none of them, such as one to the
+          # decide what the archives hold; and the AWS provider's pins.json, whose version is the
+          # only one the component accepts. A commit touching none of them, such as one to the
           # module's README or its live-test harness, cuts no version.
           infra=packages/envoy/infra
-          paths=(scripts/go-third-party-notices.sh tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum .github/envoy-infra-targets.json)
+          paths=(scripts/go-third-party-notices.sh tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum .github/envoy-infra-targets.json "$infra/aws-provider/pins.json")
           # add <absolute path>: the path relative to the checkout. Every path the plugin
           # builds from is recorded for the version step.
           add() {
@@ -128,13 +145,13 @@ jobs:
           # release and publishes a draft one. The workflow tags the commit it checked out and
           # commits no bump, so no package directory is given. Otherwise it bumps from the newest
           # envoy-infra-v* tag. The notices script, the module it builds go-licenses from and the
-          # target list are runtime inputs of the archives, so any change to one needs a new tag
-          # rather than a CI-only rebuild.
+          # target list are runtime inputs of the archives, and pins.json's version is what the
+          # component accepts, so any change to one needs a new tag rather than a CI-only rebuild.
           # release-bump.sh reads a --patch-path only when it is also one of the paths after --.
           .github/scripts/release-push.sh version envoy-infra-v \
             --patch-path scripts/go-third-party-notices.sh --patch-path tools/pinned/go-licenses/go.mod \
             --patch-path tools/pinned/go-licenses/go.sum --patch-path .github/envoy-infra-targets.json \
-            -- "${paths[@]}" >> "$GITHUB_OUTPUT"
+            --patch-path "$infra/aws-provider/pins.json" -- "${paths[@]}" >> "$GITHUB_OUTPUT"
       # The module's vet, both live-test tags included, and its unit tests, before anything is
       # built: ci.yaml's test legs run them as Bazel targets in a merge group only when its change
       # reaches them, so the release checks the behaviour it publishes itself, as
@@ -349,3 +366,279 @@ jobs:
             [ -z "$file" ] || assets+=("$file")
           done <<< "$FILES"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "envoy-infra v$VERSION" "${assets[@]}"
+      # Only where the AWS provider version this release accepts differs from the previous
+      # release's: what to select and how (`.github/scripts/release-push.sh#aws-provider-notes)`).
+      - name: Write the AWS provider section
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.assets.outputs.tag }}
+        run: |
+          section=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" aws-provider-notes "$TAG")
+          if [ -n "$section" ]; then
+            printf '%s\n' "$section" | "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## AWS provider' -
+          fi
+
+  # What the AWS provider's release does with the version pins.json names: build, finish the release
+  # of a tag on this commit, or nothing; any other state fails here, before a build.
+  aws-provider:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
+    outputs:
+      action: ${{ steps.decide.outputs.action }}
+      identity: ${{ steps.identity.outputs.identity }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: identity
+        run: packages/envoy/infra/aws-provider/build.sh identity >> "$GITHUB_OUTPUT"
+      # The files a complete release holds, named as aws-provider-publish names them.
+      - id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.identity.outputs.version }}
+          IDENTITY: ${{ steps.identity.outputs.identity }}
+        run: |
+          files=("pulumi-resource-aws-v$VERSION-source.tar.gz")
+          targets=$(jq -er '.["envoy-infra"][]' .github/envoy-infra-targets.json)
+          for target in $targets; do
+            files+=("pulumi-resource-aws-v$VERSION-${target/\//-}.tar.gz")
+          done
+          .github/scripts/release-push.sh aws-provider-decision "envoy-infra-aws-v$VERSION" "$IDENTITY" \
+            "pulumi-resource-aws-v$VERSION-build.json" "${files[@]}" >> "$GITHUB_OUTPUT"
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  # Builds and checks the plugin where aws-provider found a release to build or finish.
+  aws-provider-build:
+    needs: aws-provider
+    if: needs.aws-provider.outputs.action == 'build' || needs.aws-provider.outputs.action == 'finish'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/aws-provider.yaml
+
+  # Checks what aws-provider-build hands over, tags the commit with the provider's tag, and releases
+  # the files, or uploads only those a published release lacks, attesting each file it uploads.
+  aws-provider-publish:
+    needs: [ref, aws-provider, aws-provider-build]
+    # aws-provider-build carries an `if:`, so this condition runs on `always()` and tests each
+    # result it relies on; ref fails off main or where the release pin is not the run's source.
+    if: >-
+      always() && needs.ref.result == 'success' &&
+      needs.aws-provider.result == 'success' && needs.aws-provider-build.result == 'success'
+    runs-on: ubuntu-24.04
+    # Five archives of the plugin and its source, together about a gigabyte to download, attest and upload.
+    timeout-minutes: 20
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    cache-mode: none
+    env:
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: aws-provider-assets
+          path: assets
+      # handed refuses a version not of the provider's form and an artifact that is not exactly these
+      # files; release-gaps names what the release of the tag lacks, and writes SHA256SUMS.
+      - name: Check the AWS provider's files and name what the release lacks
+        id: assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IDENTITY: ${{ needs.aws-provider.outputs.identity }}
+        run: |
+          version=$(jq -er .version packages/envoy/infra/aws-provider/pins.json)
+          files=("pulumi-resource-aws-v$version-source.tar.gz")
+          targets=$(jq -er '.["envoy-infra"][]' .github/envoy-infra-targets.json)
+          for target in $targets; do
+            files+=("pulumi-resource-aws-v$version-${target/\//-}.tar.gz")
+          done
+          files+=("pulumi-resource-aws-v$version-build.json")
+          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed envoy-infra-aws-v "$version" assets "${files[@]}")
+          recorded=$(jq -er .identity "assets/pulumi-resource-aws-v$version-build.json")
+          [ "$recorded" = "$IDENTITY" ] ||
+            { echo "::error::the build record holds the source identity $recorded, not $IDENTITY, the one aws-provider decided on"; exit 1; }
+          gaps=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-gaps "$tag" assets "${files[@]}")
+          printf 'version=%s\ntag=%s\n%s\n' "$version" "$tag" "$gaps" >> "$GITHUB_OUTPUT"
+      - name: Tag release
+        env:
+          VERSION: ${{ steps.assets.outputs.version }}
+          TAG: ${{ steps.assets.outputs.tag }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.assets.outputs.subjects != ''
+        with:
+          subject-path: ${{ steps.assets.outputs.subjects }}
+      # add-asset uploads without --clobber and refuses a name the published release holds.
+      - name: Create the GitHub release, or upload what the published one lacks
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.assets.outputs.tag }}
+          VERSION: ${{ steps.assets.outputs.version }}
+          IDENTITY: ${{ needs.aws-provider.outputs.identity }}
+          PUBLISHED: ${{ steps.assets.outputs.published }}
+          FILES: ${{ steps.assets.outputs.files }}
+        run: |
+          assets=()
+          while IFS= read -r file; do
+            [ -z "$file" ] || assets+=("$file")
+          done <<< "$FILES"
+          if [ "$PUBLISHED" = true ]; then
+            for asset in "${assets[@]}"; do
+              "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" add-asset "$TAG" "$asset"
+            done
+          else
+            notes="The corrected Pulumi AWS provider plugin pulumi-resource-aws $VERSION, built from packages/envoy/infra/aws-provider at this tag's commit, source identity $IDENTITY. pulumi-resource-aws-v$VERSION-source.tar.gz is its corresponding source, and packages/envoy/infra/README.md says how to verify and select it."
+            "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release --notes "$notes" "$TAG" "pulumi-resource-aws $VERSION" "${assets[@]}"
+          fi
+
+  # Builds the nats-hub image for linux/amd64 and linux/arm64 at the release commit and runs its
+  # test, and hands nats_hub_publish the image index as an OCI archive and its digest. It runs Bazel
+  # and the rules MODULE.bazel pins, so it holds no write scope and no secret.
+  nats_hub_build:
+    needs: ref
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.archive.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+      # The image's server announces the release the Go modules replace nats-server with, and the
+      # image runs as the stock image runs (bazel/images/nats-hub/nats_hub_image_test.py).
+      - name: Test the image
+        run: bazel test --config=ci //bazel/images/nats-hub:nats_hub_image_test
+      - name: Archive the image index
+        id: archive
+        run: |
+          bazel build --config=ci //bazel/images/nats-hub:index
+          layout="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //bazel/images/nats-hub:index)"
+          digest=$(jq -r '.manifests[0].digest' "$layout/index.json")
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$layout/index.json names no sha256 digest: $digest"
+            exit 1
+          fi
+          tar -C "$layout" --dereference -cf "$RUNNER_TEMP/nats-hub.oci.tar" .
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "nats-hub image index: $digest"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: nats-hub-oci
+          path: ${{ runner.temp }}/nats-hub.oci.tar
+          if-no-files-found: error
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  # Pushes nats_hub_build's archive as it is, by tag, to the digest that job recorded, reads the
+  # registry's copy back, and attests that digest: after ref holds the run to the release commit
+  # release.yaml's gate admitted, and only where the digest carries no attestation a deployment's
+  # pin check accepts yet, so a commit that leaves the image's inputs alone pushes no tag and no
+  # attestation. It runs only gh, skopeo, sha256sum and the pinned actions below, so the scopes it
+  # holds never meet the code nats_hub_build runs. release.yaml's infra job, which calls this
+  # workflow, grants it each of them.
+  nats_hub_publish:
+    needs: [ref, nats_hub_build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # packages: write pushes to ghcr.io; id-token and attestations: write are for the image's
+    # provenance attestation (id-token is the Sigstore signing certificate's OIDC token).
+    permissions:
+      packages: write
+      id-token: write
+      attestations: write
+    # No cache is restored in a job that holds a credential.
+    cache-mode: none
+    env:
+      IMAGE: ghcr.io/cybermonklabs/legion/ci
+      TAG: nats-hub-sha-${{ github.sha }}
+      DIGEST: ${{ needs.nats_hub_build.outputs.digest }}
+    steps:
+      # The check agent-infra's legion-pins makes before it accepts a pin of the digest. A registry
+      # that holds the digest proves nothing: a run whose push landed and whose attest step then
+      # failed, or another writer to the package that pushed the same reproducible bytes, leaves it
+      # unattested. Any refusal or failed read leaves attested=false, and the steps below push the
+      # same bytes again and attest them, which costs one more attestation at worst.
+      - name: Read whether the digest is attested
+        id: attested
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ ! $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::nats_hub_build recorded no sha256 digest: $DIGEST"
+            exit 1
+          fi
+          attested=false
+          if gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" \
+            --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
+            --source-ref refs/heads/main --deny-self-hosted-runners; then
+            attested=true
+          fi
+          echo "attested=$attested" >> "$GITHUB_OUTPUT"
+          echo "$IMAGE@$DIGEST attested: $attested"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: steps.attested.outputs.attested != 'true'
+        with:
+          name: nats-hub-oci
+          path: ${{ runner.temp }}/oci
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        if: steps.attested.outputs.attested != 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # skopeo, the runner image's own, pushes the archive's bytes as they are (--preserve-digests
+      # refuses any change of a manifest); the registry's copy at the tag and at the digest is then
+      # read back and hashed.
+      - name: Push the image index
+        if: steps.attested.outputs.attested != 'true'
+        run: |
+          hex=${DIGEST#sha256:}
+          for attempt in 1 2 3; do
+            if skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/nats-hub.oci.tar" "docker://$IMAGE:$TAG"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep "$attempt"
+          done
+          for ref in "$IMAGE:$TAG" "$IMAGE@$DIGEST"; do
+            skopeo inspect --raw "docker://$ref" > "$RUNNER_TEMP/pushed-manifest.json"
+            pushed=$(sha256sum < "$RUNNER_TEMP/pushed-manifest.json")
+            if [ "${pushed%% *}" != "$hex" ]; then
+              echo "::error::the registry holds sha256:${pushed%% *} at $ref, and nats_hub_build built $DIGEST"
+              exit 1
+            fi
+          done
+          echo "pushed $IMAGE:$TAG at $DIGEST"
+      # Build provenance for the pushed index, which the check above and a deployment's pin check
+      # verify.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attested.outputs.attested != 'true'
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.DIGEST }}

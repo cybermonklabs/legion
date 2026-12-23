@@ -61,10 +61,13 @@ func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cmd, ready, stop, diagnostics := startGitHubSession(t, broker.URL, keyDir, row.path, "PILOT_READ")
+			cmd, ready, stop, diagnostics := startGitHubSessionAt(t, broker.URL, keyDir, parent, row.path, "PILOT_READ")
 			defer stop.Close()
 			assertGitHubSessionRefused(t, cmd, ready, 2)
 			assertOneGitHubSessionDiagnostic(t, diagnostics.String())
+			if row.name == "unsafe ancestor" && !strings.Contains(diagnostics.String(), "an ancestor can be replaced") {
+				t.Fatalf("did not report the unsafe ancestor: %s", diagnostics)
+			}
 			if calls := callCount.Load(); calls != 0 {
 				t.Fatalf("invalid runtime directory reached the broker: %d calls", calls)
 			}
@@ -191,7 +194,14 @@ func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
 		t.Fatal("control: the short-socket directory helper did not select the planted parent")
 	}
 	logGitHubSessionFixtureModes(t, "same candidate before chmod", rejected)
-	root, err := openGitHubSessionDir(rejected)
+	owner := githubSessionTestAncestorOwner(parent)
+	if owner != nil {
+		if root, err := openGitHubSessionDir(rejected, nil); err == nil {
+			root.Close()
+			t.Fatal("control: the production check accepted an untrusted ancestor owner")
+		}
+	}
+	root, err := openGitHubSessionDir(rejected, owner)
 	if err != nil {
 		t.Fatalf("control: the candidate with a private parent must be accepted: %v", err)
 	}
@@ -202,14 +212,14 @@ func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	logGitHubSessionFixtureModes(t, "rejected candidate", rejected)
-	if root, err := openGitHubSessionDir(rejected); err == nil {
+	if root, err := openGitHubSessionDir(rejected, owner); err == nil {
 		root.Close()
 		t.Fatal("control: the relay accepted a group-writable non-sticky ancestor")
 	}
 
 	selected := githubSessionTestDir(t)
 	logGitHubSessionFixtureModes(t, "selected fixture", selected)
-	root, err = openGitHubSessionDir(selected)
+	root, err = openGitHubSessionDir(selected, githubSessionTestAncestorOwner(selected))
 	if err != nil {
 		t.Fatalf("the selected fixture cannot start a relay: %v", err)
 	}
@@ -220,7 +230,7 @@ func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
 
 func logGitHubSessionFixtureModes(t *testing.T, label, dir string) {
 	t.Helper()
-	for depth := 0; ; depth++ {
+	for {
 		info, err := os.Lstat(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -229,7 +239,7 @@ func logGitHubSessionFixtureModes(t *testing.T, label, dir string) {
 		if !ok {
 			t.Fatal("the fixture path has no owner")
 		}
-		t.Logf("%s depth=%d mode=%s uid=%d euid=%d", label, depth, info.Mode(), uid, os.Geteuid())
+		t.Logf("%s path=%q mode=%s uid=%d euid=%d", label, dir, info.Mode(), uid, os.Geteuid())
 		parent := filepath.Dir(dir)
 		if parent == dir {
 			return
@@ -254,8 +264,9 @@ func githubSessionTestDirWithRoom(t *testing.T, longest string) string {
 		if size := len(filepath.Join(dir, longest)); size > testtmp.MaxSocketPath {
 			return fmt.Errorf("canonical socket path is %d bytes (limit %d)", size, testtmp.MaxSocketPath)
 		}
-		root, err := openGitHubSessionDir(dir)
+		root, err := openGitHubSessionDir(dir, githubSessionTestAncestorOwner(dir))
 		if err != nil {
+			logGitHubSessionFixtureModes(t, "fixture candidate rejected", dir)
 			return err
 		}
 		if err := root.Close(); err != nil {
@@ -267,7 +278,57 @@ func githubSessionTestDirWithRoom(t *testing.T, longest string) string {
 	return canonical
 }
 
+const (
+	githubSessionBazelFixtureVar = "GITHUB_SESSION_BAZEL_FIXTURE"
+	githubSessionSandboxChild    = "--github-session-sandbox-child"
+)
+
+func githubSessionTestAncestorOwner(fixture string) func(string, int) int {
+	if !githubSessionBazelFixture() {
+		return nil
+	}
+	base := filepath.Dir(fixture)
+	euid := os.Geteuid()
+	for path := base; ; path = filepath.Dir(path) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil
+		}
+		if uid, ok := fileOwner(info); ok && uid != 0 && uid != euid {
+			break
+		}
+		if path == filepath.Dir(path) {
+			return nil
+		}
+	}
+	return func(path string, uid int) int {
+		if uid != euid && (path == "/" || path == base || strings.HasPrefix(base, path+"/")) {
+			return 0
+		}
+		return uid
+	}
+}
+
+func githubSessionBazelFixture() bool {
+	return os.Getenv(githubSessionBazelFixtureVar) == "1"
+}
+
+// This entry point is linked only into the test binary. It uses the command's
+// original stdin, readiness descriptor and exit code without running the test harness.
+func init() {
+	if len(os.Args) >= 3 && os.Args[1] == githubSessionSandboxChild {
+		recordTLSTimeouts()
+		args := append([]string{githubSessionForm}, os.Args[3:]...)
+		os.Exit(runWithSessionAncestors(args, os.Stdout, os.Stderr, githubSessionTestAncestorOwner(os.Args[2])))
+	}
+}
+
 func startGitHubSession(t *testing.T, broker, keyDir, dir, profile string, extraEnv ...string) (*exec.Cmd, *os.File, *os.File, *bytes.Buffer) {
+	t.Helper()
+	return startGitHubSessionAt(t, broker, keyDir, dir, dir, profile, extraEnv...)
+}
+
+func startGitHubSessionAt(t *testing.T, broker, keyDir, fixture, dir, profile string, extraEnv ...string) (*exec.Cmd, *os.File, *os.File, *bytes.Buffer) {
 	t.Helper()
 	ready, readyWriter, err := os.Pipe()
 	if err != nil {
@@ -277,9 +338,18 @@ func startGitHubSession(t *testing.T, broker, keyDir, dir, profile string, extra
 	t.Cleanup(func() { _ = ready.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, buildAgentSecrets(t), "github-session", "--runtime-dir", dir,
-		"--profile", profile, "--target", "example-org/example-repo", "--ready-fd", "3")
-	cmd.Env = append(cmd.Environ(), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir, "OMP_SESSION_ID=receiver-test-session")
+	args := []string{"--runtime-dir", dir, "--profile", profile, "--target", "example-org/example-repo", "--ready-fd", "3"}
+	var cmd *exec.Cmd
+	if githubSessionTestAncestorOwner(fixture) != nil {
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd = exec.CommandContext(ctx, self, append([]string{githubSessionSandboxChild, fixture}, args...)...)
+	} else {
+		cmd = exec.CommandContext(ctx, buildAgentSecrets(t), append([]string{"github-session"}, args...)...)
+	}
+	cmd.Env = append(cmd.Environ(), "HOME="+t.TempDir(), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir, "OMP_SESSION_ID=receiver-test-session")
 	cmd.Env = append(cmd.Env, extraEnv...)
 	cmd.ExtraFiles = []*os.File{readyWriter}
 	r, stop, err := os.Pipe()

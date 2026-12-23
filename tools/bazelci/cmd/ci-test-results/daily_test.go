@@ -26,17 +26,8 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/results"
 )
 
-// producedFrom is the producer's start that the collect tests read with: days 3 to 6 before the
-// cutoff are before it.
 var producedFrom = cutoff.Add(-3 * 24 * time.Hour)
 
-// fakeGitHub answers the reads collect makes: the repository's artifacts by name, an artifact's
-// archive, a run, its artifacts, the jobs of all its attempts or of one, and the commits of main.
-// It lists artifacts by id, newest first, as GitHub does. jobs holds each job by the id of the leg
-// artifact it uploaded, which a later attempt may have replaced. onZip, when set, sees each archive
-// download first, and answers a server fault in its place where it returns true; onList sees each
-// listing by name, and answers 404 where it returns true. listExtra and jobsExtra add to the count
-// of a name's listing and of a run's jobs, as a list cut short gives.
 type fakeGitHub struct {
 	t         *testing.T
 	mu        sync.Mutex
@@ -57,8 +48,6 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		listExtra: map[string]int{}, jobsExtra: map[int64]int{}}
 }
 
-// add lists an artifact of the run, its archive holding files (none where files is nil), and its
-// digest the archive's.
 func (f *fakeGitHub) add(id int64, name string, run int64, created time.Time, fork bool, files map[string][]byte) gh.Artifact {
 	a := gh.Artifact{ID: id, Name: name, CreatedAt: created, ExpiresAt: created.Add(90 * 24 * time.Hour)}
 	a.WorkflowRun.ID, a.WorkflowRun.RepositoryID, a.WorkflowRun.HeadRepositoryID = run, 7, 7
@@ -88,8 +77,6 @@ func (f *fakeGitHub) add(id int64, name string, run int64, created time.Time, fo
 	return a
 }
 
-// job lists the leg job of the run's attempt that uploads bazel-bep-<token> (key names it), whose
-// ordinary step ended as ordinary says, on its runner from ten minutes before at to a minute after.
 func (f *fakeGitHub) job(key int64, token string, run int64, attempt int, ordinary string, at time.Time) gh.Job {
 	j := gh.Job{ID: 5000 + key, RunID: run, RunAttempt: attempt, HeadSHA: f.runs[run].HeadSHA, Name: jobName(token), Status: "completed", Conclusion: "failure",
 		StartedAt: at.Add(-10 * time.Minute), CompletedAt: at.Add(time.Minute), RunnerName: fmt.Sprintf("runner-%d", key), Labels: []string{"ubuntu-24.04-arm"},
@@ -98,21 +85,15 @@ func (f *fakeGitHub) job(key int64, token string, run int64, attempt int, ordina
 	return j
 }
 
-// leg lists the leg artifact as add does, and the job of the run's attempt that uploaded it.
 func (f *fakeGitHub) leg(id int64, name string, run int64, attempt int, created time.Time, files map[string][]byte) gh.Artifact {
 	f.job(id, strings.TrimPrefix(name, legPrefix), run, attempt, "failure", created)
 	return f.add(id, name, run, created, false, files)
 }
 
-// replace takes the artifact out of its run's listing, as a later attempt's artifact of its name
-// does; the job that uploaded it stays.
 func (f *fakeGitHub) replace(id int64) {
 	f.artifacts = slices.DeleteFunc(f.artifacts, func(a gh.Artifact) bool { return a.ID == id })
 }
 
-// report lists run's report ci-results-<attempt>, published at created, holding rows as rows of
-// that attempt, and lists each of their legs the fake has no job of yet, with no archive, an hour
-// before, as that attempt's.
 func (f *fakeGitHub) report(id int64, attempt int, run int64, created time.Time, rows ...sourceRow) gh.Artifact {
 	for _, r := range rows {
 		if _, ok := f.jobs[r.Artifact.ID]; !ok {
@@ -122,9 +103,6 @@ func (f *fakeGitHub) report(id int64, attempt int, run int64, created time.Time,
 	return f.add(id, reportPrefix+strconv.Itoa(attempt), run, created, false, f.reportFiles(f.runs[run], attempt, rows...))
 }
 
-// reportFiles is the archive of a report of run's attempt that holds rows, each of that attempt,
-// naming its leg as the fake lists it and the job the fake lists for its leg, and declares a source
-// for each leg artifact of theirs, with its job and invocations.
 func (f *fakeGitHub) reportFiles(run gh.Run, attempt int, rows ...sourceRow) map[string][]byte {
 	f.t.Helper()
 	id := identity(run, attempt)
@@ -155,7 +133,6 @@ func (f *fakeGitHub) reportFiles(run gh.Run, attempt int, rows ...sourceRow) map
 	return map[string][]byte{reportFile: data, rowsFile: buf.Bytes()}
 }
 
-// downloads are the archive downloads the server answered, in order.
 func (f *fakeGitHub) downloads() []int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -268,18 +245,15 @@ func ghRun(id int64, event, branch, head, conclusion string, created time.Time) 
 		Repository: gh.Repository{ID: 7, FullName: repo}, HeadRepository: &gh.Repository{ID: 7, FullName: repo}}
 }
 
-// attempts is the run at its attempt n.
 func attempts(run gh.Run, n int) gh.Run {
 	run.RunAttempt = n
 	return run
 }
 
-// identity is the run identity a report of run's attempt names.
 func identity(run gh.Run, attempt int) runIdentity {
 	return runIdentity{ID: run.ID, Attempt: attempt, Repository: repo, HeadRepository: repo, HeadSHA: run.HeadSHA, HeadBranch: run.HeadBranch, Event: run.Event, Workflow: workflowCI}
 }
 
-// treeFiles are the regular files under dir, each named prefix and its path under dir.
 func treeFiles(t *testing.T, dir, prefix string) map[string][]byte {
 	t.Helper()
 	files := map[string][]byte{}
@@ -301,13 +275,10 @@ func treeFiles(t *testing.T, dir, prefix string) map[string][]byte {
 	return files
 }
 
-// legFiles is the archive of the legs fixture's leg artifact of that name.
 func legFiles(t *testing.T, legs, name string) map[string][]byte {
 	return treeFiles(t, filepath.Join(legs, name), "")
 }
 
-// dailyFiles is the archive of an earlier reading on main that holds one complete interval, whose
-// rows its one report published an hour before the interval's end.
 func dailyFiles(t *testing.T, until time.Time, rows ...sourceRow) map[string][]byte {
 	t.Helper()
 	iv := newInterval(repo, until.Add(-24*time.Hour), until)
@@ -379,7 +350,6 @@ func sourceIDs(iv loadedInterval) []string {
 	return ids
 }
 
-// unreadIDs are the catalog sources the interval names unread, sorted.
 func unreadIDs(iv loadedInterval) []string {
 	var ids []string
 	for _, u := range iv.Record.Unread {
@@ -405,7 +375,6 @@ func TestCollectReadsTheNewIntervalTakesEarlierOutputsAndNamesWhatItCouldNotRead
 	f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1), mk("//:t", keyA, "PASSED", 1, served))
 	f.report(502, 1, 2, cutoff.Add(-2*day-13*time.Hour), mk("//:t", keyA, "PASSED", 2), mk("//:t", keyA, "PASSED", 2, served, func(r *sourceRow) { r.Result.Shard = 2 }))
 	f.add(503, "ci-results-1", 3, cutoff.Add(-12*time.Hour), true, f.reportFiles(f.runs[3], 1, mk("//:t", keyA, "PASSED", 3)))
-	// Run 4's leg came five minutes before the cutoff, and its report half an hour after it.
 	f.leg(704, "bazel-bep-test-arm64-1", 4, 1, cutoff.Add(-5*time.Minute), nil)
 	f.add(504, "ci-results-1", 4, cutoff.Add(30*time.Minute), false, f.reportFiles(f.runs[4], 1, mk("//:t", keyA, "PASSED", 4, func(r *sourceRow) { r.Artifact.ID = 704 })))
 	f.leg(705, "bazel-bep-test-arm64-1", 5, 1, cutoff.Add(-12*time.Hour), nil)
@@ -424,9 +393,6 @@ func TestCollectReadsTheNewIntervalTakesEarlierOutputsAndNamesWhatItCouldNotRead
 	if len(iv.Rows) != 2 || iv.Rows[0].Report == nil || iv.Rows[0].Report.ID != 501 || !iv.Rows[0].Artifact.CreatedAt.Equal(cutoff.Add(-15*time.Hour)) || iv.Record.Complete {
 		t.Errorf("the new interval: %d rows, complete %v; want run 1's failure and its key row from report 501, aged by their leg, and incomplete", len(iv.Rows), iv.Record.Complete)
 	}
-	// Discovery catalogs each source as a listing gives it, by id, newest first, with its run: not
-	// the fork's report 503, nor run 4's report 504, published after the cutoff. Run 7's leg is
-	// cataloged and not read: its run is outside the reading's population.
 	if want := []string{"run:7", "leg:707", "run:5", "leg:705", "run:4", "leg:704", "run:1", "leg:11", "report:501"}; !slices.Equal(sourceIDs(iv), want) {
 		t.Errorf("the new interval's catalog %v, want %v", sourceIDs(iv), want)
 	}
@@ -450,8 +416,6 @@ func TestCollectReadsTheNewIntervalTakesEarlierOutputsAndNamesWhatItCouldNotRead
 	}
 }
 
-// legReport is the archive of the report the run's attempt publishes of its legs ids, as the
-// producer makes it from their directories under legs, with the jobs the fake lists for them.
 func (f *fakeGitHub) legReport(run gh.Run, attempt int, legs string, ids ...int64) map[string][]byte {
 	f.t.Helper()
 	meta := reportMetadata{Run: identity(run, attempt)}
@@ -528,7 +492,6 @@ func TestARepublishedLegKeepsItsOwnAge(t *testing.T) {
 	failed := mk("//:t", keyA, "FAILED", 1)
 	f.leg(failed.Artifact.ID, failed.Artifact.Name, 1, 1, cutoff.Add(-30*time.Hour), nil)
 	f.report(501, 1, 1, cutoff.Add(-29*time.Hour), failed)
-	// Attempt 2 re-ran another leg; its merge holds attempt 1's part with the failed leg again.
 	f.add(502, "ci-results-2", 1, cutoff.Add(-2*time.Hour), false, f.reportFiles(f.runs[1], 1, failed))
 	f.report(503, 1, 2, cutoff.Add(-2*time.Hour), mk("//:t", keyA, "PASSED", 2))
 	c, _, _ := collectInto(t, context.Background(), client, nil)
@@ -540,7 +503,6 @@ func TestARepublishedLegKeepsItsOwnAge(t *testing.T) {
 	}
 }
 
-// rewriteRows changes each row of a report's files.
 func rewriteRows(t *testing.T, files map[string][]byte, change func(*sourceRow)) {
 	t.Helper()
 	rows, err := decodeRows(bytes.NewReader(files[rowsFile]))
@@ -555,7 +517,6 @@ func rewriteRows(t *testing.T, files map[string][]byte, change func(*sourceRow))
 	files[rowsFile] = buf.Bytes()
 }
 
-// rewrite changes the report.json of a report's files.
 func rewrite(t *testing.T, files map[string][]byte, change func(*resultReport)) {
 	t.Helper()
 	var r resultReport
@@ -625,7 +586,6 @@ func TestAReportIsHeldToGitHubsAPIAndItsSourceInventory(t *testing.T) {
 			}
 		})
 	}
-	// The control: the same report unchanged is read, and its leg with it.
 	f, client := newFake(t)
 	f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-15*time.Hour))
 	f.report(501, 1, 1, cutoff.Add(-14*time.Hour), mk("//:t", keyA, "FAILED", 1))
@@ -633,7 +593,6 @@ func TestAReportIsHeldToGitHubsAPIAndItsSourceInventory(t *testing.T) {
 	if len(iv.Record.Reports) != 1 || len(iv.Rows) != 1 || iv.Rows[0].Job.ID != f.jobs[11].ID || iv.Rows[0].Job.RunnerName != f.jobs[11].RunnerName || !iv.Record.Complete {
 		t.Errorf("reports %v, rows %+v, unread %+v; want report 501 read, its row with its job as GitHub's API names it", iv.Record.Reports, iv.Rows, iv.Record.Unread)
 	}
-	// A leg published before the report that the report does not declare is read from its original.
 	f, client = newFake(t)
 	f.runs[1] = ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-15*time.Hour))
 	f.leg(12, "bazel-bep-test-arm64-2", 1, 1, cutoff.Add(-15*time.Hour), nil)
@@ -676,7 +635,6 @@ func TestARunReRunWithoutItsFirstLegsIsFound(t *testing.T) {
 	f, client := newFake(t)
 	f.runs[1] = attempts(ghRun(1, "merge_group", "gh-readonly-queue/main/pr-1", offMain, "failure", cutoff.Add(-22*time.Hour)), 2)
 	f.report(501, 1, 1, cutoff.Add(-20*time.Hour), mk("//:t", keyA, "FAILED", 1))
-	// Attempt 2 ran leg 2 alone and its merge published no report.
 	f.leg(13, "bazel-bep-test-arm64-2", 1, 2, cutoff.Add(-2*time.Hour), nil)
 	iv := newestOf(t, client)
 	if !slices.Contains(sourceIDs(iv), "leg:13") || iv.Record.Complete {
@@ -745,7 +703,6 @@ func TestARunWithoutItsReportIsReadFromItsLegArtifactsWhateverItsAge(t *testing.
 	t.Parallel()
 	f, client := newFake(t)
 	legs, _ := legsFixture(t)
-	// Run 6 was made 30 days before the cutoff; its re-run published a leg in the interval.
 	f.runs[6] = ghRun(6, "pull_request", "feature", offMain, "cancelled", cutoff.Add(-30*24*time.Hour))
 	f.runs[9] = ghRun(9, "merge_group", "gh-readonly-queue/main/pr-9", offMain, "failure", cutoff.Add(-9*time.Hour))
 	f.leg(706, "bazel-bep-test-arm64-1", 6, 1, cutoff.Add(-10*time.Hour), legFiles(t, legs, "bazel-bep-test-arm64-1"))
@@ -809,9 +766,6 @@ func TestAReadingCutAtItsDeadlinePublishesItsProgressAndTheNextReadsOnlyWhatItLe
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// Discovery lists run 3's sources first. The deadline passes while report 502 downloads: its
-	// download fails, and nothing after it is read: report 501, the legs no report read holds, and
-	// each run's owed legs.
 	f.onZip = func(id int64) bool {
 		if id == 502 {
 			cancel()
@@ -828,7 +782,6 @@ func TestAReadingCutAtItsDeadlinePublishesItsProgressAndTheNextReadsOnlyWhatItLe
 		slices.ContainsFunc(iv.Record.Unread, func(u unreadSource) bool { return u.Final }) {
 		t.Errorf("unread %+v, want %v named unread, none for good", iv.Record.Unread, want)
 	}
-	// The next reading of the same cutoff finds that progress as an earlier reading's artifact.
 	f.runs[40] = ghRun(40, "workflow_dispatch", "main", onMain, "failure", cutoff.Add(2*time.Hour))
 	f.add(640, earlierName, 40, cutoff.Add(3*time.Hour), false, treeFiles(t, out, collectionDir+"/"))
 	f.onZip = nil
@@ -999,7 +952,6 @@ func TestCollectReadsRecordedAnswersAsItReadsGitHub(t *testing.T) {
 	if !rec.Complete || !bytes.Equal(read(live), read(replayed)) {
 		t.Errorf("the replayed reading: complete %v; want it complete and its rows the live reading's", rec.Complete)
 	}
-	// A recording that lacks a page of a listing stops discovery: the reading is incomplete.
 	if err := os.Remove(gh.ReplayName(recorded, "/repos/o/r/actions/artifacts?name=ci-results-2&per_page=100&page=1")); err != nil {
 		t.Fatal(err)
 	}
@@ -1020,7 +972,6 @@ func TestAMergedReportIsReadOnePartPerLeg(t *testing.T) {
 	failed, passed := mk("//:t", keyA, "FAILED", 1), mk("//:t", keyA, "PASSED", 1, otherLeg)
 	f.report(501, 1, 1, cutoff.Add(-14*time.Hour-30*time.Minute), failed)
 	f.leg(12, "bazel-bep-test-arm64-2", 1, 2, cutoff.Add(-14*time.Hour-10*time.Minute), nil)
-	// Attempt 2's merge holds the leg it ran again and the leg it kept from attempt 1.
 	merged := map[string][]byte{}
 	for leg, files := range map[string]map[string][]byte{
 		"ci-rows-test-arm64-1/": f.reportFiles(f.runs[1], 1, failed),
@@ -1119,8 +1070,6 @@ func TestAReportOfTheDayAfterAPageOlderThanItsStartIsFound(t *testing.T) {
 		"4 hours newer":                   {3 * time.Hour, false},
 	} {
 		f, client := newFake(t)
-		// Page 1 of ci-results-1: 100 reports of a fork's runs, an hour before the day, listed before
-		// report 501 for their higher ids.
 		for i := range int64(100) {
 			f.add(9000+i, "ci-results-1", 9, since.Add(-time.Hour), true, nil)
 		}
@@ -1232,9 +1181,6 @@ func TestTheCatalogNamesNoBranchOfTheRunsItFound(t *testing.T) {
 	}
 }
 
-// readDay runs the daily job's two steps on the fake's day, collect and then a strict analyze, as
-// ci-test-daily.yaml does, and returns the new interval and the job's upload: the collection under
-// collection/ and the reading under reading/.
 func readDay(t *testing.T, client *gh.Client) (loadedInterval, map[string][]byte) {
 	t.Helper()
 	c, rec, out := collectInto(t, context.Background(), client, nil)
@@ -1247,7 +1193,6 @@ func readDay(t *testing.T, client *gh.Client) (loadedInterval, map[string][]byte
 	return newest(c), upload
 }
 
-// holding names the files of upload that hold s, sorted.
 func holding(upload map[string][]byte, s string) []string {
 	var names []string
 	for name, data := range upload {

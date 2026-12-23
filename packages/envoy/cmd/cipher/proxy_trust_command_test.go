@@ -292,8 +292,6 @@ func TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory(t *testing.T) {
 		var wg sync.WaitGroup
 		start := make(chan struct{})
 		answers := make([]airlockFiles, runs)
-		// Each worker reports with t.Errorf, which may be called from any goroutine, so no failure
-		// waits on a reader: a run that answers nothing fails here rather than stalling the test.
 		for i := range runs {
 			wg.Add(1)
 			go func() {
@@ -337,6 +335,7 @@ func TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestTidyAirlockDirsSweepsAnEndedGrantByItsName: each directory of a grant carries the grant's
 // expiry, so once the grant ends a tidy removes every one of them, whatever trust each holds. The
 // running grant's own directories stay whatever their expires files say, as before, and so does

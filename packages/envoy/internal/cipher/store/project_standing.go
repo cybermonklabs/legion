@@ -8,20 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The broker keeps the last answer Dispatch's project route gave it for each person and project in
-// 0051's project_standing, so that while Dispatch cannot be asked the request machine's person rule
-// answers from it (projectaccess.OrKept): a project Dispatch last answered public or visible to the
-// person shows them the row, until an answer for anyone says the project is private since, and
-// every other answer, or none, refuses as before. Every process writes the answers its own asks
-// fetched, and the row keeps the one asked latest by the clock of the process that asked, since
-// Dispatch's project answer names no time of its own.
-//
-// The table is bounded by what Dispatch holds, and not by what a caller can name. An answer that
-// Dispatch holds no such project is kept for any project key a caller names, and every
-// issue-key-shaped word of a request's reason is one, so those rows alone are capped
-// (MaxKeptMissingProjects); every other row is an answer about a project Dispatch holds, and goes
-// when Dispatch answers that it holds the project no more.
-
 // MaxKeptMissingProjects is how many answers that Dispatch holds no such project a write of such an
 // answer leaves. Past it the write ends the oldest asked (KeepProjectStanding), so a read while
 // Dispatch cannot be asked refuses that key as one never asked, which fails closed. It leaves one
@@ -68,8 +54,6 @@ func (s *Store) KeepProjectStanding(ctx context.Context, person, project string,
 		if _, err := tx.Exec(ctx, `delete from project_standing where project = $1 and person <> '' and asked_at < $2`, project, standing.AskedAt); err != nil {
 			return err
 		}
-		// beyond is read once (materialized): planned as a subquery, a table with no statistics
-		// yet ran it again for each no-project row, ten thousand scans of ten thousand rows.
 		_, err := tx.Exec(ctx, `with beyond as materialized (
 				select project from project_standing where person = '' and visibility is null
 				order by asked_at desc, project desc offset $1)

@@ -14,15 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rowEndLine is the message of the line recordsHandedBefore hands a writer after a row's callbacks.
 const rowEndLine = "the lines the row's callbacks handed over end here"
 
-// recordsHandedBefore hands lines, the writer a row gave the callbacks it called, one line of its
-// own naming the connection name, waits until logs holds that line, and returns every record of
-// logs that names name and came before it, oldest first. One writer writes its lines one at a
-// time, in the order they were handed over (callbackLines), so once that line is written every
-// line the callbacks handed over before it is written too, and a row that compares what this
-// returns with what it wants exactly fails on a line too many.
 func recordsHandedBefore(t *testing.T, lines *callbackLines, logs *capturedLogs, name string) []map[string]any {
 	t.Helper()
 	lines.hand(slog.LevelInfo, rowEndLine, slog.String("name", name))
@@ -41,13 +34,6 @@ func recordsHandedBefore(t *testing.T, lines *callbackLines, logs *capturedLogs,
 	})
 }
 
-// heldConnectionLines is a log handler that, once holding is set, holds every record it is handed:
-// each Handle closes entered, once, and then waits until release is closed, as a write that waits on
-// its sink (a file under write-back, a full pipe) does. Before holding is set it writes nothing and
-// returns at once, so a line of the row's setup, written on the row's own goroutine, does not hold
-// the setup: a start's request the server leaves unanswered for its wait is sent again with a WARN
-// line (sentAgain), and that line, held until the row's cleanup, held the bucket's open until the
-// test binary's deadline. It takes records at INFO and above, as slog's handlers do by default.
 type heldConnectionLines struct {
 	entered chan struct{}
 	enter   sync.Once
@@ -72,16 +58,6 @@ func (h *heldConnectionLines) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h *heldConnectionLines) WithGroup(string) slog.Handler { return h }
 
-// A KV read waited for through BoundedOn, lost with its connection, fails with
-// ErrRequestLostWithConnection at the drop, before any reconnect (relay.RequireLost),
-// while every line the client writes from the read on is held in its logger's handler
-// (heldConnectionLines) until the row ends: the disconnect's, the reconnect's and any other. The
-// loss is reported from nats.go's status listener, not from a callback (connWatch, lifeOf), so
-// the read fails at the drop whatever the callbacks do. The held lines are for the callbacks:
-// nats.go runs every callback of a connection on one goroutine, one after another, so a line any
-// callback wrote there would hold every callback behind it until the row's end. So the row then
-// requires the callbacks to run behind the held lines (requireCallbacksPastAHeldLine). The row's
-// setup writes its lines as they come, since it waits on them itself.
 func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) {
 	t.Parallel()
 	const (
@@ -92,8 +68,6 @@ func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) 
 	h := &heldConnectionLines{entered: make(chan struct{}), release: make(chan struct{})}
 	client, js := lostRelayedJetStream(t, relay, WithLogger(slog.New(h)))
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	// Cleanups run last-registered first, so the held lines are let go before the bucket's delete
-	// and the client's Close, and no write the row held outlives it.
 	t.Cleanup(func() { close(h.release) })
 	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
@@ -109,14 +83,10 @@ func TestALostRequestFailsAtTheDropWhileEveryConnectionLineIsHeld(t *testing.T) 
 		return err
 	})
 
-	// The client wrote a line through this handler, which holds it until the row's cleanup, so the
-	// read failed while the line was not yet written.
 	testwait.Receive(t, "the client to write a line through its logger after the read's failure", h.entered)
 	requireCallbacksPastAHeldLine(t, relay, client)
 }
 
-// firstLineHeld is a log handler that keeps every record it is handed, in order, and holds the
-// first in Handle, closing entered, until release is closed.
 type firstLineHeld struct {
 	entered chan struct{}
 	release chan struct{}
@@ -142,14 +112,12 @@ func (h *firstLineHeld) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h *firstLineHeld) WithGroup(string) slog.Handler { return h }
 
-// written is every record handed to h so far, in order.
 func (h *firstLineHeld) written() []slog.Record {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]slog.Record(nil), h.records...)
 }
 
-// attrOf is the value of record's attribute key, and whether it has one.
 func attrOf(record slog.Record, key string) (slog.Value, bool) {
 	var value slog.Value
 	found := false
@@ -163,11 +131,6 @@ func attrOf(record slog.Record, key string) (slog.Value, bool) {
 	return value, found
 }
 
-// A connection's writer of callback lines holds at most callbackLineBound lines, the one it is
-// writing among them. With its first line held in the handler and more lines handed over than the
-// bound, it writes every line up to the bound, in the order they were handed over, and then one
-// WARN that names the connection and counts the lines it dropped. A line handed over once the
-// writer has written them all is written too.
 func TestAConnectionsLinesPastTheWritersBoundAreDroppedAndCounted(t *testing.T) {
 	t.Parallel()
 	const (

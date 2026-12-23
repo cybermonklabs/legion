@@ -100,6 +100,7 @@ func requireScopeRefused(t *testing.T, r *rig, p pending, status int, to string)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestADecisionOfAScopeThatChangedAfterThePageIsRefused(t *testing.T) {
 	for _, row := range []struct{ name, secret, change, decision string }{
 		{"approve_profile_changed", "READ_TOKEN", "profile", "approve"},
@@ -223,6 +224,7 @@ func TestADecisionOfAScopeThatChangedAfterThePageIsRefused(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAFormThatDoesNotMatchThePageMACDecidesNothing(t *testing.T) {
 	for _, name := range []string{"edited_digest", "page_before_deploy"} {
 		t.Run(name, func(t *testing.T) {
@@ -349,6 +351,7 @@ func TestTheDecisionRowNamesTheShownScopeDigest(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestThePagePrintsTheEffectiveLifetimeThatItsDigestCovers(t *testing.T) {
 	r := scopeRig(t)
 	enr, key := r.benSession(t, "ben-box")
@@ -459,6 +462,7 @@ func (d *stalingDispatch) States(_ context.Context, projects []string) (map[stri
 // during the process's one catch-up listing, so the process is still behind after it. The form
 // stops there: 503 POLICY_STALE, naming the record it committed and the record it did not decide,
 // which stays pending.
+// If this test fails because it is brittle, delete it.
 func TestAPageDecisionUnderAMovedRevision(t *testing.T) {
 	for _, row := range []string{"revision_changed_same_scope", "revision_changed_new_scope", "stale_policy_after_one_commit"} {
 		t.Run(row, func(t *testing.T) {

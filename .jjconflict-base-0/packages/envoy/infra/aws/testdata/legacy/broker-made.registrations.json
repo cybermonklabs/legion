@@ -1,0 +1,1569 @@
+{
+  "agent-secrets-alarms": {
+    "type": "aws:sns/topic:Topic",
+    "inputs": {
+      "tags": {
+        "service": "agent-secrets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-aurora": {
+    "type": "aws:rds/cluster:Cluster",
+    "inputs": {
+      "applyImmediately": false,
+      "backupRetentionPeriod": 7,
+      "clusterIdentifier": "agent-secrets",
+      "copyTagsToSnapshot": true,
+      "databaseName": "agent_secrets",
+      "dbSubnetGroupName": "agent-secrets-db",
+      "deletionProtection": true,
+      "engine": "aurora-postgresql",
+      "engineMode": "provisioned",
+      "engineVersion": "17.11",
+      "finalSnapshotIdentifier": "agent-secrets-final",
+      "iamDatabaseAuthenticationEnabled": true,
+      "kmsKeyId": "arn:aws:test::agent-secrets-kms-key",
+      "manageMasterUserPassword": true,
+      "masterUserSecretKmsKeyId": "arn:aws:test::agent-secrets-kms-key",
+      "masterUsername": "agent_secrets",
+      "preferredBackupWindow": "03:00-04:00",
+      "preferredMaintenanceWindow": "sun:04:00-sun:05:00",
+      "serverlessv2ScalingConfiguration": {
+        "maxCapacity": 2,
+        "minCapacity": 0.5
+      },
+      "skipFinalSnapshot": false,
+      "storageEncrypted": true,
+      "tags": {
+        "service": "agent-secrets-db"
+      },
+      "vpcSecurityGroupIds": [
+        "agent-secrets-db-sg_id"
+      ]
+    },
+    "protect": true,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-aurora-monitoring-attach": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole",
+      "role": "agent-secrets-aurora-monitoring"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-aurora-monitoring-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"monitoring.rds.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "agent-secrets-aurora-monitoring",
+      "tags": {
+        "service": "agent-secrets-db"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-aurora-writer": {
+    "type": "aws:rds/clusterInstance:ClusterInstance",
+    "inputs": {
+      "autoMinorVersionUpgrade": false,
+      "clusterIdentifier": "agent-secrets-aurora_id",
+      "engine": "aurora-postgresql",
+      "engineVersion": "17.11",
+      "identifier": "agent-secrets-writer",
+      "instanceClass": "db.serverless",
+      "monitoringInterval": 60,
+      "monitoringRoleArn": "arn:aws:iam::000000000000:role/agent-secrets-aurora-monitoring",
+      "performanceInsightsEnabled": true,
+      "performanceInsightsRetentionPeriod": 7,
+      "publiclyAccessible": false,
+      "tags": {
+        "service": "agent-secrets-db"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": true,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "agent-secrets-aurora-monitoring-attach"
+    ]
+  },
+  "agent-secrets-backup-bucket": {
+    "type": "aws:s3/bucket:Bucket",
+    "inputs": {
+      "bucket": "agent-secrets-pg-backups-000000000000-us-west-2",
+      "forceDestroy": false,
+      "tags": {
+        "service": "agent-secrets-backup"
+      }
+    },
+    "protect": true,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-dump-absent": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:test::agent-secrets-alarms"
+      ],
+      "alarmDescription": "No non-empty agent-secrets database dump was uploaded in the last UTC day; check the agent-secrets-backup-schedule EventBridge rule and the /ecs/agent-secrets-backup task logs. The broker's request, grant and audit rows are the state that must survive.",
+      "comparisonOperator": "LessThanThreshold",
+      "dimensions": {
+        "Environment": "agent-secrets"
+      },
+      "evaluationPeriods": 1,
+      "metricName": "DumpBytes",
+      "name": "agent-secrets-backup-dump-absent",
+      "namespace": "SecretsBroker/agent-secrets-backup",
+      "okActions": [
+        "arn:aws:test::agent-secrets-alarms"
+      ],
+      "period": 86400,
+      "statistic": "Sum",
+      "tags": {
+        "service": "agent-secrets-backup"
+      },
+      "threshold": 1,
+      "treatMissingData": "breaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "agent-secrets-backup-first-run"
+    ]
+  },
+  "agent-secrets-backup-encryption": {
+    "type": "aws:s3/bucketServerSideEncryptionConfiguration:BucketServerSideEncryptionConfiguration",
+    "inputs": {
+      "bucket": "agent-secrets-backup-bucket_id",
+      "rules": [
+        {
+          "applyServerSideEncryptionByDefault": {
+            "kmsMasterKeyId": "arn:aws:test::agent-secrets-backup-kms-key",
+            "sseAlgorithm": "aws:kms"
+          },
+          "bucketKeyEnabled": true
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-execution-policy": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+      "role": "agent-secrets-backup-exec"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-execution-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "agent-secrets-backup-exec",
+      "path": "/agent-secrets/",
+      "tags": {
+        "service": "agent-secrets-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-first-run": {
+    "type": "command:local:Command",
+    "inputs": {
+      "create": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::agent-secrets-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/agent-secrets-backup-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[agent-secrets-private-0_id,agent-secrets-private-1_id],securityGroups=[agent-secrets-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:test::agent-secrets-cluster' --tasks \"$task_arn\" --region 'us-west-2'\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::agent-secrets-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[?name==`agent-secrets-backup`].exitCode | [0]' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"agent-secrets-backup exited $exit_code; container output: aws logs tail '/ecs/agent-secrets-backup' --log-stream-names 'agent-secrets-backup/agent-secrets-backup/${task_arn##*/}' 'agent-secrets-backup-token/agent-secrets-backup-token/${task_arn##*/}' 'agent-secrets-backup-dump/agent-secrets-backup-dump/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi",
+      "interpreter": [
+        "/bin/bash",
+        "-c"
+      ],
+      "triggers": [
+        "arn:aws:ecs:us-west-2:000000000000:task-definition/agent-secrets-backup-task:7"
+      ],
+      "update": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::agent-secrets-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/agent-secrets-backup-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[agent-secrets-private-0_id,agent-secrets-private-1_id],securityGroups=[agent-secrets-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:test::agent-secrets-cluster' --tasks \"$task_arn\" --region 'us-west-2'\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::agent-secrets-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[?name==`agent-secrets-backup`].exitCode | [0]' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"agent-secrets-backup exited $exit_code; container output: aws logs tail '/ecs/agent-secrets-backup' --log-stream-names 'agent-secrets-backup/agent-secrets-backup/${task_arn##*/}' 'agent-secrets-backup-token/agent-secrets-backup-token/${task_arn##*/}' 'agent-secrets-backup-dump/agent-secrets-backup-dump/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": [
+      "triggers[*]"
+    ],
+    "customTimeouts": {
+      "create": "15m",
+      "update": "15m"
+    },
+    "dependsOn": [
+      "agent-secrets-broker-service",
+      "agent-secrets-database-ingress-task",
+      "agent-secrets-nat",
+      "agent-secrets-private-0-routes",
+      "agent-secrets-private-1-routes",
+      "agent-secrets-private-routes",
+      "agent-secrets-public-0-routes",
+      "agent-secrets-public-1-routes",
+      "agent-secrets-public-routes",
+      "agent-secrets-task-egress-database",
+      "agent-secrets-task-egress-https"
+    ]
+  },
+  "agent-secrets-backup-kms-key": {
+    "type": "aws:kms/key:Key",
+    "inputs": {
+      "description": "Encryption key for agent-secrets broker Postgres backup data",
+      "enableKeyRotation": true,
+      "policy": "{\"Version\": \"2012-10-17\", \"Id\": \"agent-secrets-backup-key-policy\", \"Statement\": [{\"Sid\": \"AgentSecretsAdministrators\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::000000000000:root\"}, \"Action\": \"kms:*\", \"Resource\": \"*\", \"Condition\": {\"ArnLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/example-applier\", \"arn:aws:iam::000000000000:role/*/example-applier\", \"arn:aws:sts::000000000000:assumed-role/example-applier/*\"]}}}, {\"Sid\": \"BackupWriteViaS3\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": [\"kms:GenerateDataKey*\", \"kms:Decrypt\", \"kms:DescribeKey\"], \"Resource\": \"*\", \"Condition\": {\"StringEquals\": {\"kms:CallerAccount\": \"000000000000\", \"kms:ViaService\": \"s3.us-west-2.amazonaws.com\"}, \"ArnLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-backup-task\", \"arn:aws:sts::000000000000:assumed-role/agent-secrets-backup-task/*\"]}}}, {\"Sid\": \"DenyEveryoneElse\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": [\"kms:Decrypt\", \"kms:Encrypt\", \"kms:ReEncrypt*\", \"kms:GenerateDataKey*\", \"kms:CreateGrant\", \"kms:RetireGrant\", \"kms:RevokeGrant\", \"kms:PutKeyPolicy\", \"kms:ScheduleKeyDeletion\", \"kms:DisableKey\", \"kms:EnableKey\", \"kms:DisableKeyRotation\", \"kms:UpdateKeyDescription\", \"kms:TagResource\", \"kms:UntagResource\", \"kms:UpdateAlias\", \"kms:DeleteAlias\"], \"Resource\": \"*\", \"Condition\": {\"ArnNotLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/example-applier\", \"arn:aws:iam::000000000000:role/*/example-applier\", \"arn:aws:sts::000000000000:assumed-role/example-applier/*\", \"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-backup-task\", \"arn:aws:sts::000000000000:assumed-role/agent-secrets-backup-task/*\"]}, \"Null\": {\"aws:PrincipalArn\": \"false\"}}}]}",
+      "tags": {
+        "service": "agent-secrets-backup"
+      }
+    },
+    "protect": true,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-kms-key-alias": {
+    "type": "aws:kms/alias:Alias",
+    "inputs": {
+      "name": "alias/agent-secrets-pg-backups-000000000000-us-west-2",
+      "targetKeyId": "agent-secrets-backup-kms-key_id"
+    },
+    "protect": true,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-lifecycle": {
+    "type": "aws:s3/bucketLifecycleConfiguration:BucketLifecycleConfiguration",
+    "inputs": {
+      "bucket": "agent-secrets-backup-bucket_id",
+      "rules": [
+        {
+          "abortIncompleteMultipartUpload": {
+            "daysAfterInitiation": 7
+          },
+          "expiration": {
+            "days": 365
+          },
+          "filter": {
+            "prefix": ""
+          },
+          "id": "expire-noncurrent-after-90d-and-current-after-365d",
+          "noncurrentVersionExpiration": {
+            "noncurrentDays": 90
+          },
+          "status": "Enabled"
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "agent-secrets-backup-versioning"
+    ]
+  },
+  "agent-secrets-backup-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/agent-secrets-backup",
+      "retentionInDays": 30,
+      "tags": {
+        "service": "agent-secrets-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-ownership-controls": {
+    "type": "aws:s3/bucketOwnershipControls:BucketOwnershipControls",
+    "inputs": {
+      "bucket": "agent-secrets-backup-bucket_id",
+      "rule": {
+        "objectOwnership": "BucketOwnerEnforced"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-policy": {
+    "type": "aws:s3/bucketPolicy:BucketPolicy",
+    "inputs": {
+      "bucket": "agent-secrets-backup-bucket_id",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyInsecureTransport\", \"Effect\": \"Deny\", \"Principal\": \"*\", \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::agent-secrets-pg-backups-000000000000-us-west-2\", \"arn:aws:s3:::agent-secrets-pg-backups-000000000000-us-west-2/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}, {\"Sid\": \"DenyMutationToNonAdministrators\", \"Effect\": \"Deny\", \"Principal\": \"*\", \"NotAction\": [\"s3:Get*\", \"s3:List*\", \"s3:PutObject\"], \"Resource\": [\"arn:aws:s3:::agent-secrets-pg-backups-000000000000-us-west-2\", \"arn:aws:s3:::agent-secrets-pg-backups-000000000000-us-west-2/*\"], \"Condition\": {\"ArnNotLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/example-applier\", \"arn:aws:iam::000000000000:role/*/example-applier\", \"arn:aws:sts::000000000000:assumed-role/example-applier/*\"]}, \"Null\": {\"aws:PrincipalArn\": \"false\"}}}, {\"Sid\": \"DenyWritesToAllButTheDumpTask\", \"Effect\": \"Deny\", \"Principal\": \"*\", \"Action\": [\"s3:PutObject\"], \"Resource\": [\"arn:aws:s3:::agent-secrets-pg-backups-000000000000-us-west-2\", \"arn:aws:s3:::agent-secrets-pg-backups-000000000000-us-west-2/*\"], \"Condition\": {\"ArnNotLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/example-applier\", \"arn:aws:iam::000000000000:role/*/example-applier\", \"arn:aws:sts::000000000000:assumed-role/example-applier/*\", \"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-backup-task\", \"arn:aws:sts::000000000000:assumed-role/agent-secrets-backup-task/*\"]}, \"Null\": {\"aws:PrincipalArn\": \"false\"}}}]}"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-public-access-block": {
+    "type": "aws:s3/bucketPublicAccessBlock:BucketPublicAccessBlock",
+    "inputs": {
+      "blockPublicAcls": true,
+      "blockPublicPolicy": true,
+      "bucket": "agent-secrets-backup-bucket_id",
+      "ignorePublicAcls": true,
+      "restrictPublicBuckets": true
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-schedule": {
+    "type": "aws:cloudwatch/eventRule:EventRule",
+    "inputs": {
+      "description": "Nightly pg_dump of the agent-secrets broker database to its backup bucket.",
+      "name": "agent-secrets-backup-schedule",
+      "scheduleExpression": "cron(30 0 * * ? *)",
+      "tags": {
+        "service": "agent-secrets-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-schedule-boundary": {
+    "type": "aws:iam/policy:Policy",
+    "inputs": {
+      "description": "The boundary of the backup schedule role of the secrets broker agent-secrets: RunTask of its backup task and PassRole of its two roles only",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"ecs:RunTask\"], \"Resource\": \"arn:aws:ecs:us-west-2:000000000000:task-definition/agent-secrets-backup-task:*\", \"Condition\": {\"ArnEquals\": {\"ecs:cluster\": \"arn:aws:test::agent-secrets-cluster\"}}}, {\"Effect\": \"Allow\", \"Action\": [\"iam:PassRole\"], \"Resource\": [\"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-backup-task\", \"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-backup-exec\"]}]}",
+      "tags": {
+        "service": "agent-secrets-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-schedule-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"events.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "agent-secrets-backup-schedule",
+      "path": "/agent-secrets/",
+      "permissionsBoundary": "arn:aws:test::agent-secrets-backup-schedule-boundary",
+      "tags": {
+        "service": "agent-secrets-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-schedule-run-task": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"ecs:RunTask\"], \"Resource\": \"arn:aws:ecs:us-west-2:000000000000:task-definition/agent-secrets-backup-task:*\", \"Condition\": {\"ArnEquals\": {\"ecs:cluster\": \"arn:aws:test::agent-secrets-cluster\"}}}, {\"Effect\": \"Allow\", \"Action\": [\"iam:PassRole\"], \"Resource\": [\"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-backup-task\", \"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-backup-exec\"]}]}",
+      "role": "agent-secrets-backup-schedule-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-target": {
+    "type": "aws:cloudwatch/eventTarget:EventTarget",
+    "inputs": {
+      "arn": "arn:aws:test::agent-secrets-cluster",
+      "ecsTarget": {
+        "launchType": "FARGATE",
+        "networkConfiguration": {
+          "assignPublicIp": false,
+          "securityGroups": [
+            "agent-secrets-task-sg_id"
+          ],
+          "subnets": [
+            "agent-secrets-private-0_id",
+            "agent-secrets-private-1_id"
+          ]
+        },
+        "taskCount": 1,
+        "taskDefinitionArn": "arn:aws:ecs:us-west-2:000000000000:task-definition/agent-secrets-backup-task:7"
+      },
+      "roleArn": "arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-backup-schedule",
+      "rule": "agent-secrets-backup-schedule"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "agent-secrets-backup-schedule-run-task"
+    ]
+  },
+  "agent-secrets-backup-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"agent-secrets-backup-token\", \"image\": \"public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4\", \"essential\": false, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\numask 077\\naws rds generate-db-auth-token --hostname \\\"$PGHOST\\\" --port \\\"$PGPORT\\\" --region \\\"$AWS_REGION\\\" --username \\\"$PGUSER\\\" \u003e \\\"$AGENT_SECRETS_BACKUP_DUMP_DIR/pgpassword\\\"\\n\"], \"environment\": [{\"name\": \"AWS_REGION\", \"value\": \"us-west-2\"}, {\"name\": \"PGHOST\", \"value\": \"agent-secrets-aurora.cluster-test.us-west-2.rds.amazonaws.com\"}, {\"name\": \"PGPORT\", \"value\": \"5432\"}, {\"name\": \"PGUSER\", \"value\": \"agent_secrets_backup\"}, {\"name\": \"AGENT_SECRETS_BACKUP_DUMP_DIR\", \"value\": \"/dump\"}], \"mountPoints\": [{\"sourceVolume\": \"agent-secrets-backup-dump\", \"containerPath\": \"/dump\", \"readOnly\": false}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/agent-secrets-backup\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"agent-secrets-backup-token\"}}}, {\"name\": \"agent-secrets-backup-dump\", \"image\": \"postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b\", \"essential\": false, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\ncat \u003e \\\"$PGSSLROOTCERT\\\" \u003c\u003c'PEM'\\n-----BEGIN CERTIFICATE-----\\nMIICrjCCAjSgAwIBAgIRAOxu0I1QuMAhIeszB3fJIlkwCgYIKoZIzj0EAwMwgZYx\\nCzAJBgNVBAYTAlVTMSIwIAYDVQQKDBlBbWF6b24gV2ViIFNlcnZpY2VzLCBJbmMu\\nMRMwEQYDVQQLDApBbWF6b24gUkRTMQswCQYDVQQIDAJXQTEvMC0GA1UEAwwmQW1h\\nem9uIFJEUyB1cy13ZXN0LTIgUm9vdCBDQSBFQ0MzODQgRzExEDAOBgNVBAcMB1Nl\\nYXR0bGUwIBcNMjEwNTI0MjIwNjU5WhgPMjEyMTA1MjQyMzA2NTlaMIGWMQswCQYD\\nVQQGEwJVUzEiMCAGA1UECgwZQW1hem9uIFdlYiBTZXJ2aWNlcywgSW5jLjETMBEG\\nA1UECwwKQW1hem9uIFJEUzELMAkGA1UECAwCV0ExLzAtBgNVBAMMJkFtYXpvbiBS\\nRFMgdXMtd2VzdC0yIFJvb3QgQ0EgRUNDMzg0IEcxMRAwDgYDVQQHDAdTZWF0dGxl\\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEz4bylRcGqqDWdP7gQIIoTHdBK6FNtKH1\\n4SkEIXRXkYDmRvL9Bci1MuGrwuvrka5TDj4b7e+csY0llEzHpKfq6nJPFljoYYP9\\nuqHFkv77nOpJJ633KOr8IxmeHW5RXgrZo0IwQDAPBgNVHRMBAf8EBTADAQH/MB0G\\nA1UdDgQWBBQQikVz8wmjd9eDFRXzBIU8OseiGzAOBgNVHQ8BAf8EBAMCAYYwCgYI\\nKoZIzj0EAwMDaAAwZQIwf06Mcrpw1O0EBLBBrp84m37NYtOkE/0Z0O+C7D41wnXi\\nEQdn6PXUVgdD23Gj82SrAjEAklhKs+liO1PtN15yeZR1Io98nFve+lLptaLakZcH\\n+hfFuUtCqMbaI8CdvJlKnPqT\\n-----END CERTIFICATE-----\\n-----BEGIN CERTIFICATE-----\\nMIIF/jCCA+agAwIBAgIQR71Z8lTO5Sj+as2jB7IWXzANBgkqhkiG9w0BAQwFADCB\\nlzELMAkGA1UEBhMCVVMxIjAgBgNVBAoMGUFtYXpvbiBXZWIgU2VydmljZXMsIElu\\nYy4xEzARBgNVBAsMCkFtYXpvbiBSRFMxCzAJBgNVBAgMAldBMTAwLgYDVQQDDCdB\\nbWF6b24gUkRTIHVzLXdlc3QtMiBSb290IENBIFJTQTQwOTYgRzExEDAOBgNVBAcM\\nB1NlYXR0bGUwIBcNMjEwNTI0MjIwMzIwWhgPMjEyMTA1MjQyMzAzMjBaMIGXMQsw\\nCQYDVQQGEwJVUzEiMCAGA1UECgwZQW1hem9uIFdlYiBTZXJ2aWNlcywgSW5jLjET\\nMBEGA1UECwwKQW1hem9uIFJEUzELMAkGA1UECAwCV0ExMDAuBgNVBAMMJ0FtYXpv\\nbiBSRFMgdXMtd2VzdC0yIFJvb3QgQ0EgUlNBNDA5NiBHMTEQMA4GA1UEBwwHU2Vh\\ndHRsZTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAM977bHIs1WJijrS\\nXQMfUOhmlJjr2v0K0UjPl52sE1TJ76H8umo1yR4T7Whkd9IwBHNGKXCJtJmMr9zp\\nfB38eLTu+5ydUAXdFuZpRMKBWwPVe37AdJRKqn5beS8HQjd3JXAgGKUNNuE92iqF\\nqi2fIqFMpnJXWo0FIW6s2Dl2zkORd7tH0DygcRi7lgVxCsw1BJQhFJon3y+IV8/F\\nbnbUXSNSDUnDW2EhvWSD8L+t4eiXYsozhDAzhBvojpxhPH9OB7vqFYw5qxFx+G0t\\nlSLX5iWi1jzzc3XyGnB6WInZDVbvnvJ4BGZ+dTRpOCvsoMIn9bz4EQTvu243c7aU\\nHbS/kvnCASNt+zk7C6lbmaq0AGNztwNj85Opn2enFciWZVnnJ/4OeefUWQxD0EPp\\nSjEd9Cn2IHzkBZrHCg+lWZJQBKbUVS0lLIMSsLQQ6WvR38jY7D2nxM1A93xWxwpt\\nZtQnYRCVXH6zt2OwDAFePInWwxUjR5t/wu3XxPgpSfrmTi3WYtr1wFypAJ811e/P\\nyBtswWUQ6BNJQvy+KnOEeGfOwmtdDFYR+GOCfvCihzrKJrxOtHIieehR5Iw3cbXG\\nsm4pDzfMUVvDDz6C2M6PRlJhhClbatHCjik9hxFYEsAlqtVVK9pxaz9i8hOqSFQq\\nkJSQsgWw+oM/B2CyjcSqkSQEu8RLAgMBAAGjQjBAMA8GA1UdEwEB/wQFMAMBAf8w\\nHQYDVR0OBBYEFPmrdxpRRgu3IcaB5BTqlprcKdTsMA4GA1UdDwEB/wQEAwIBhjAN\\nBgkqhkiG9w0BAQwFAAOCAgEAVdlxWjPvVKky3kn8ZizeM4D+EsLw9dWLau2UD/ls\\nzwDCFoT6euagVeCknrn+YEl7g20CRYT9iaonGoMUPuMR/cdtPL1W/Rf40PSrGf9q\\nQuxavWiHLEXOQTCtCaVZMokkvjuuLNDXyZnstgECuiZECTwhexUF4oiuhyGk9o01\\nQMaiz4HX4lgk0ozALUvEzaNd9gWEwD2qe+rq9cQMTVq3IArUkvTIftZUaVUMzr0O\\ned1+zAsNa9nJhURJ/6anJPJjbQgb5qA1asFcp9UaMT1ku36U3gnR1T/BdgG2jX3X\\nUm0UcaGNVPrH1ukInWW743pxWQb7/2sumEEMVh+jWbB18SAyLI4WIh4lkurdifzS\\nIuTFp8TEx+MouISFhz/vJDWZ84tqoLVjkEcP6oDypq9lFoEzHDJv3V1CYcIgOusT\\nk1jm9P7BXdTG7TYzUaTb9USb6bkqkD9EwJAOSs7DI94aE6rsSws2yAHavjAMfuMZ\\nsDAZvkqS2Qg2Z2+CI6wUZn7mzkJXbZoqRjDvChDXEB1mIhzVXhiNW/CR5WKVDvlj\\n9v1sdGByh2pbxcLQtVaq/5coM4ANgphoNz3pOYUPWHS+JUrIivBZ+JobjXcxr3SN\\n9iDzcu5/FVVNbq7+KN/nvPMngT+gduEN5m+EBjm8GukJymFG0m6BENRA0QSDqZ7k\\nzDY=\\n-----END CERTIFICATE-----\\n-----BEGIN CERTIFICATE-----\\nMIID/jCCAuagAwIBAgIQRiwspKyrO0xoxDgSkqLZczANBgkqhkiG9w0BAQsFADCB\\nlzELMAkGA1UEBhMCVVMxIjAgBgNVBAoMGUFtYXpvbiBXZWIgU2VydmljZXMsIElu\\nYy4xEzARBgNVBAsMCkFtYXpvbiBSRFMxCzAJBgNVBAgMAldBMTAwLgYDVQQDDCdB\\nbWF6b24gUkRTIHVzLXdlc3QtMiBSb290IENBIFJTQTIwNDggRzExEDAOBgNVBAcM\\nB1NlYXR0bGUwIBcNMjEwNTI0MjE1OTAwWhgPMjA2MTA1MjQyMjU5MDBaMIGXMQsw\\nCQYDVQQGEwJVUzEiMCAGA1UECgwZQW1hem9uIFdlYiBTZXJ2aWNlcywgSW5jLjET\\nMBEGA1UECwwKQW1hem9uIFJEUzELMAkGA1UECAwCV0ExMDAuBgNVBAMMJ0FtYXpv\\nbiBSRFMgdXMtd2VzdC0yIFJvb3QgQ0EgUlNBMjA0OCBHMTEQMA4GA1UEBwwHU2Vh\\ndHRsZTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAL53Jk3GsKiu+4bx\\njDfsevWbwPCNJ3H08Zp7GWhvI3Tgi39opfHYv2ku2BKFjK8N2L6RvNPSR8yplv5j\\nY0tK0U+XVNl8o0ibhqRDhbTuh6KL8CFINWYzAajuxFS+CF0U6c1Q3tXLBdALxA7l\\nFlXJ71QrP06W31kRe7kvgrvO7qWU3/OzUf9qYw4LSiR1/VkvvRCTqcVNw09clw/M\\nJbw6FSgweN65M9j7zPbjGAXSHkXyxH1Erin2fa+B9PE4ZDgX9cp2C1DHewYJQL/g\\nSepwwcudVNRN1ibKH7kpMrgPnaNIVNx5sXVsTjk6q2ZqYw3SVHegltJpLy/cZReP\\nmlivF2kCAwEAAaNCMEAwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUmTcQd6o1\\nCuS65MjBrMwQ9JJjmBwwDgYDVR0PAQH/BAQDAgGGMA0GCSqGSIb3DQEBCwUAA4IB\\nAQAKSDSIzl956wVddPThf2VAzI8syw9ngSwsEHZvxVGHBvu5gg618rDyguVCYX9L\\n4Kw/xJrk6S3qxOS2ZDyBcOpsrBskgahDFIunzoRP3a18ARQVq55LVgfwSDQiunch\\nBd05cnFGLoiLkR5rrkgYaP2ftn3gRBRaf0y0S3JXZ2XB3sMZxGxavYq9mfiEcwB0\\nLMTMQ1NYzahIeG6Jm3LqRqR8HkzP/Ztq4dT2AtSLvFebbNMiWqeqT7OcYp94HTYT\\nzqrtaVdUg9bwyAUCDgy0GV9RHDIdNAOInU/4LEETovrtuBU7Z1q4tcHXvN6Hd1H8\\ngMb0mCG5I393qW5hFsA/diFb\\n-----END CERTIFICATE-----\\nPEM\\ntoken_path=\\\"$AGENT_SECRETS_BACKUP_DUMP_DIR/pgpassword\\\"\\nPGPASSWORD=\\\"$(cat \\\"$token_path\\\")\\\"\\nrm -f \\\"$token_path\\\"\\nif [ -z \\\"$PGPASSWORD\\\" ]; then\\n  echo \\\"refusing to dump without a database token\\\" \u003e\u00262\\n  exit 1\\nfi\\nexport PGPASSWORD\\ndump_path=\\\"$AGENT_SECRETS_BACKUP_DUMP_DIR/agent_secrets.dump\\\"\\ntoc_path=\\\"$AGENT_SECRETS_BACKUP_DUMP_DIR/agent_secrets.toc\\\"\\npg_dump --format=custom --file=\\\"$dump_path\\\"\\nbytes=\\\"$(stat -c %s \\\"$dump_path\\\")\\\"\\nif [ \\\"$bytes\\\" -eq 0 ]; then\\n  echo \\\"refusing to upload an empty dump\\\" \u003e\u00262\\n  exit 1\\nfi\\npg_restore --list \\\"$dump_path\\\" \u003e \\\"$toc_path\\\"\\nif ! grep -q ' TABLE DATA public audit ' \\\"$toc_path\\\"; then\\n  echo \\\"refusing to upload a dump with no audit table (unmigrated or wrong database?)\\\" \u003e\u00262\\n  exit 1\\nfi\\necho \\\"dumped $bytes bytes\\\"\\n\"], \"environment\": [{\"name\": \"PGHOST\", \"value\": \"agent-secrets-aurora.cluster-test.us-west-2.rds.amazonaws.com\"}, {\"name\": \"PGPORT\", \"value\": \"5432\"}, {\"name\": \"PGUSER\", \"value\": \"agent_secrets_backup\"}, {\"name\": \"PGDATABASE\", \"value\": \"agent_secrets\"}, {\"name\": \"PGSSLMODE\", \"value\": \"verify-full\"}, {\"name\": \"PGSSLROOTCERT\", \"value\": \"/tmp/rds-ca-bundle.pem\"}, {\"name\": \"AGENT_SECRETS_BACKUP_DUMP_DIR\", \"value\": \"/dump\"}], \"mountPoints\": [{\"sourceVolume\": \"agent-secrets-backup-dump\", \"containerPath\": \"/dump\", \"readOnly\": false}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/agent-secrets-backup\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"agent-secrets-backup-dump\"}}, \"dependsOn\": [{\"containerName\": \"agent-secrets-backup-token\", \"condition\": \"SUCCESS\"}]}, {\"name\": \"agent-secrets-backup\", \"image\": \"public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\ndump_path=\\\"$AGENT_SECRETS_BACKUP_DUMP_DIR/agent_secrets.dump\\\"\\nbytes=\\\"$(stat -c %s \\\"$dump_path\\\")\\\"\\nif [ \\\"$bytes\\\" -eq 0 ]; then\\n  echo \\\"refusing to upload an empty dump\\\" \u003e\u00262\\n  exit 1\\nfi\\nkey=\\\"$AGENT_SECRETS_BACKUP_PREFIX/agent_secrets_$(date -u +%Y-%m-%dT%H:%M:%S).dump\\\"\\naws s3 cp \\\"$dump_path\\\" \\\"s3://$AGENT_SECRETS_BACKUP_BUCKET/$key\\\"\\naws cloudwatch put-metric-data --namespace \\\"$AGENT_SECRETS_BACKUP_METRIC_NAMESPACE\\\" --metric-name DumpBytes --unit Bytes --value \\\"$bytes\\\" --dimensions \\\"Environment=$AGENT_SECRETS_ENV\\\"\\necho \\\"uploaded s3://$AGENT_SECRETS_BACKUP_BUCKET/$key ($bytes bytes)\\\"\\n\"], \"environment\": [{\"name\": \"AGENT_SECRETS_BACKUP_BUCKET\", \"value\": \"agent-secrets-pg-backups-000000000000-us-west-2\"}, {\"name\": \"AGENT_SECRETS_BACKUP_PREFIX\", \"value\": \"agent-secrets\"}, {\"name\": \"AGENT_SECRETS_BACKUP_METRIC_NAMESPACE\", \"value\": \"SecretsBroker/agent-secrets-backup\"}, {\"name\": \"AGENT_SECRETS_ENV\", \"value\": \"agent-secrets\"}, {\"name\": \"AGENT_SECRETS_BACKUP_DUMP_DIR\", \"value\": \"/dump\"}], \"mountPoints\": [{\"sourceVolume\": \"agent-secrets-backup-dump\", \"containerPath\": \"/dump\", \"readOnly\": true}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/agent-secrets-backup\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"agent-secrets-backup\"}}, \"dependsOn\": [{\"containerName\": \"agent-secrets-backup-dump\", \"condition\": \"SUCCESS\"}]}]",
+      "cpu": "256",
+      "executionRoleArn": "arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-backup-exec",
+      "family": "agent-secrets-backup",
+      "memory": "1024",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "agent-secrets-backup"
+      },
+      "taskRoleArn": "arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-backup-task",
+      "volumes": [
+        {
+          "name": "agent-secrets-backup-dump"
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "agent-secrets-backup-execution-policy",
+      "agent-secrets-backup-task-write-dumps"
+    ]
+  },
+  "agent-secrets-backup-task-database-connect": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"SignInAsTheDatabaseUser\", \"Effect\": \"Allow\", \"Action\": \"rds-db:connect\", \"Resource\": \"arn:aws:rds-db:us-west-2:000000000000:dbuser:cluster-agent-secrets-aurora/agent_secrets_backup\"}]}",
+      "role": "agent-secrets-backup-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-task-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "agent-secrets-backup-task",
+      "path": "/agent-secrets/",
+      "tags": {
+        "service": "agent-secrets-backup"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-task-write-dumps": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"PutDumps\", \"Effect\": \"Allow\", \"Action\": \"s3:PutObject\", \"Resource\": \"arn:aws:test::agent-secrets-backup-bucket/agent-secrets/*\"}, {\"Sid\": \"UseBackupKmsKeyViaS3Only\", \"Effect\": \"Allow\", \"Action\": [\"kms:GenerateDataKey\", \"kms:Decrypt\", \"kms:DescribeKey\"], \"Resource\": \"arn:aws:test::agent-secrets-backup-kms-key\", \"Condition\": {\"StringEquals\": {\"kms:ViaService\": \"s3.us-west-2.amazonaws.com\"}}}, {\"Sid\": \"PublishDumpBytes\", \"Effect\": \"Allow\", \"Action\": \"cloudwatch:PutMetricData\", \"Resource\": \"*\", \"Condition\": {\"StringEquals\": {\"cloudwatch:namespace\": \"SecretsBroker/agent-secrets-backup\"}}}]}",
+      "role": "agent-secrets-backup-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-backup-versioning": {
+    "type": "aws:s3/bucketVersioningV2:BucketVersioningV2",
+    "inputs": {
+      "bucket": "agent-secrets-backup-bucket_id",
+      "versioningConfiguration": {
+        "status": "Enabled"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-broker-execution-policy": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+      "role": "agent-secrets-broker-exec"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-broker-execution-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "agent-secrets-broker-exec",
+      "path": "/agent-secrets/",
+      "tags": {
+        "service": "agent-secrets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-broker-execution-secrets-read": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"secretsmanager:GetSecretValue\"], \"Resource\": [\"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/tailnet-oauth\"]}]}",
+      "role": "agent-secrets-broker-execution-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-broker-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/agent-secrets-broker",
+      "retentionInDays": 14,
+      "tags": {
+        "service": "agent-secrets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-broker-service": {
+    "type": "aws:ecs/service:Service",
+    "inputs": {
+      "cluster": "arn:aws:test::agent-secrets-cluster",
+      "deploymentMaximumPercent": 100,
+      "deploymentMinimumHealthyPercent": 0,
+      "desiredCount": 1,
+      "launchType": "FARGATE",
+      "networkConfiguration": {
+        "assignPublicIp": false,
+        "securityGroups": [
+          "agent-secrets-task-sg_id"
+        ],
+        "subnets": [
+          "agent-secrets-private-0_id",
+          "agent-secrets-private-1_id"
+        ]
+      },
+      "tags": {
+        "service": "agent-secrets"
+      },
+      "taskDefinition": "arn:aws:ecs:us-west-2:000000000000:task-definition/agent-secrets-broker-task:7",
+      "waitForSteadyState": true
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {
+      "create": "15m",
+      "update": "15m"
+    },
+    "dependsOn": [
+      "agent-secrets-aurora-writer",
+      "agent-secrets-database-ingress-task",
+      "agent-secrets-db-bootstrap",
+      "agent-secrets-nat",
+      "agent-secrets-private-0-routes",
+      "agent-secrets-private-1-routes",
+      "agent-secrets-private-routes",
+      "agent-secrets-public-0-routes",
+      "agent-secrets-public-1-routes",
+      "agent-secrets-public-routes",
+      "agent-secrets-task-egress-database",
+      "agent-secrets-task-egress-https",
+      "agent-secrets-tsnet-efs-ingress",
+      "agent-secrets-tsnet-efs-mt-0",
+      "agent-secrets-tsnet-efs-mt-1",
+      "agent-secrets-tsnet-nfs-egress"
+    ]
+  },
+  "agent-secrets-broker-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"agent-secrets-broker\", \"image\": \"example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"exec /usr/local/bin/envoy-broker\"], \"portMappings\": [{\"containerPort\": 13380, \"protocol\": \"tcp\"}], \"environment\": [{\"name\": \"AWS_REGION\", \"value\": \"us-west-2\"}, {\"name\": \"BROKER_LISTEN_ADDR\", \"value\": \"0.0.0.0:13380\"}, {\"name\": \"BROKER_PUBLIC_URL\", \"value\": \"https://secrets.example-tailnet.ts.net\"}, {\"name\": \"BROKER_SECRETS_PREFIX\", \"value\": \"agent-secrets/\"}, {\"name\": \"BROKER_SECRETS_KMS_KEY_ARN\", \"value\": \"arn:aws:test::agent-secrets-kms-key\"}, {\"name\": \"BROKER_SIGNIN\", \"value\": \"off\"}, {\"name\": \"BROKER_TRUSTED_PROXY_HEADER\", \"value\": \"X-Forwarded-For\"}, {\"name\": \"BROKER_DATABASE_URL\", \"value\": \"postgres://agent_secrets_broker@agent-secrets-aurora.cluster-test.us-west-2.rds.amazonaws.com:5432/agent_secrets?sslmode=verify-full\u0026sslrootcert=/etc/ssl/rds/global-bundle.pem\"}], \"secrets\": [], \"healthCheck\": {\"command\": [\"CMD-SHELL\", \"curl -sf http://127.0.0.1:13380/healthz || exit 1\"], \"interval\": 30, \"timeout\": 5, \"retries\": 3, \"startPeriod\": 30}, \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/agent-secrets-broker\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"agent-secrets-broker\"}}}, {\"name\": \"tailscale-sidecar\", \"image\": \"example.registry/tailscale@sha256:0000000000000000000000000000000000000000000000000000000000000000\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-c\"], \"command\": [\"set -eu; mkdir -p /tmp/ts; echo '{\\\"TCP\\\":{\\\"443\\\":{\\\"HTTPS\\\":true}},\\\"Web\\\":{\\\"${TS_CERT_DOMAIN}:443\\\":{\\\"Handlers\\\":{\\\"/\\\":{\\\"Proxy\\\":\\\"http://127.0.0.1:13380\\\"}}}}}' \u003e /tmp/ts/serve.json; export TS_AUTHKEY=\\\"${TS_OAUTH_SECRET}?ephemeral=false\u0026preauthorized=true\\\"; unset TS_OAUTH_SECRET; exec /usr/local/bin/containerboot\"], \"environment\": [{\"name\": \"TS_HOSTNAME\", \"value\": \"secrets\"}, {\"name\": \"TS_USERSPACE\", \"value\": \"true\"}, {\"name\": \"TS_STATE_DIR\", \"value\": \"/var/lib/tailscale\"}, {\"name\": \"TS_SERVE_CONFIG\", \"value\": \"/tmp/ts/serve.json\"}, {\"name\": \"TS_EXTRA_ARGS\", \"value\": \"--advertise-tags=tag:example\"}, {\"name\": \"TS_AUTH_ONCE\", \"value\": \"true\"}], \"secrets\": [{\"name\": \"TS_OAUTH_SECRET\", \"valueFrom\": \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/tailnet-oauth\"}], \"mountPoints\": [{\"sourceVolume\": \"tsnet-state\", \"containerPath\": \"/var/lib/tailscale\", \"readOnly\": false}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/agent-secrets-broker\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"tailscale-sidecar\"}}}]",
+      "cpu": "256",
+      "executionRoleArn": "arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-broker-exec",
+      "family": "agent-secrets-broker",
+      "memory": "512",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "agent-secrets"
+      },
+      "taskRoleArn": "arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-broker-task",
+      "volumes": [
+        {
+          "efsVolumeConfiguration": {
+            "authorizationConfig": {
+              "accessPointId": "agent-secrets-tsnet-efs-ap_id",
+              "iam": "DISABLED"
+            },
+            "fileSystemId": "agent-secrets-tsnet-efs_id",
+            "transitEncryption": "ENABLED"
+          },
+          "name": "tsnet-state"
+        }
+      ]
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "agent-secrets-broker-execution-policy",
+      "agent-secrets-broker-execution-secrets-read",
+      "agent-secrets-broker-task-access",
+      "agent-secrets-task-tsnet-efs-write"
+    ]
+  },
+  "agent-secrets-broker-task-access": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"ReadAgentSecrets\", \"Effect\": \"Allow\", \"Action\": [\"secretsmanager:GetSecretValue\", \"secretsmanager:DescribeSecret\"], \"Resource\": \"arn:aws:secretsmanager:us-west-2:000000000000:secret:agent-secrets/*\"}, {\"Sid\": \"ListAgentSecrets\", \"Effect\": \"Allow\", \"Action\": [\"secretsmanager:ListSecrets\"], \"Resource\": \"*\"}, {\"Sid\": \"ResolveKeyAliases\", \"Effect\": \"Allow\", \"Action\": [\"kms:ListAliases\"], \"Resource\": \"*\"}, {\"Sid\": \"DecryptAgentSecrets\", \"Effect\": \"Allow\", \"Action\": [\"kms:Decrypt\", \"kms:DescribeKey\"], \"Resource\": \"arn:aws:test::agent-secrets-kms-key\"}]}",
+      "role": "agent-secrets-broker-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-broker-task-database-connect": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"SignInAsTheDatabaseUser\", \"Effect\": \"Allow\", \"Action\": \"rds-db:connect\", \"Resource\": \"arn:aws:rds-db:us-west-2:000000000000:dbuser:cluster-agent-secrets-aurora/agent_secrets_broker\"}]}",
+      "role": "agent-secrets-broker-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-broker-task-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "agent-secrets-broker-task",
+      "path": "/agent-secrets/",
+      "tags": {
+        "service": "agent-secrets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-cluster": {
+    "type": "aws:ecs/cluster:Cluster",
+    "inputs": {
+      "tags": {
+        "service": "agent-secrets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-database-ingress-task": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 5432,
+      "protocol": "tcp",
+      "securityGroupId": "agent-secrets-db-sg_id",
+      "sourceSecurityGroupId": "agent-secrets-task-sg_id",
+      "toPort": 5432,
+      "type": "ingress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-database-master-secret-policy": {
+    "type": "aws:secretsmanager/secretPolicy:SecretPolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"BrokerReads\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"secretsmanager:GetSecretValue\", \"Resource\": \"*\", \"Condition\": {\"ArnLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-db-bootstrap-exec\", \"arn:aws:sts::000000000000:assumed-role/agent-secrets-db-bootstrap-exec/*\"]}}}, {\"Sid\": \"DenyValueToEveryoneElse\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"secretsmanager:GetSecretValue\", \"Resource\": \"*\", \"Condition\": {\"ArnNotLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-db-bootstrap-exec\", \"arn:aws:sts::000000000000:assumed-role/agent-secrets-db-bootstrap-exec/*\"]}, \"Null\": {\"aws:PrincipalArn\": \"false\"}}}, {\"Sid\": \"DenyMutationToNonAdministrators\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": [\"secretsmanager:RestoreSecret\", \"secretsmanager:PutResourcePolicy\", \"secretsmanager:DeleteResourcePolicy\", \"secretsmanager:CancelRotateSecret\", \"secretsmanager:UntagResource\", \"secretsmanager:ReplicateSecretToRegions\", \"secretsmanager:RemoveRegionsFromReplication\", \"secretsmanager:StopReplicationToReplica\"], \"Resource\": \"*\", \"Condition\": {\"ArnNotLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/example-applier\", \"arn:aws:iam::000000000000:role/*/example-applier\", \"arn:aws:sts::000000000000:assumed-role/example-applier/*\"]}, \"Null\": {\"aws:PrincipalArn\": \"false\"}}}, {\"Sid\": \"DenyRotationActionsToNonAdministratorsOrRds\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": [\"secretsmanager:PutSecretValue\", \"secretsmanager:UpdateSecret\", \"secretsmanager:UpdateSecretVersionStage\", \"secretsmanager:DeleteSecret\", \"secretsmanager:RotateSecret\", \"secretsmanager:TagResource\"], \"Resource\": \"*\", \"Condition\": {\"ArnNotLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/example-applier\", \"arn:aws:iam::000000000000:role/*/example-applier\", \"arn:aws:sts::000000000000:assumed-role/example-applier/*\", \"arn:aws:iam::000000000000:role/aws-service-role/rds.amazonaws.com/AWSServiceRoleForRDS\", \"arn:aws:sts::000000000000:assumed-role/AWSServiceRoleForRDS/*\"]}, \"Null\": {\"aws:PrincipalArn\": \"false\"}}}]}",
+      "secretArn": "arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-agent-secrets-aurora-AbCdEf"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-db-bootstrap": {
+    "type": "command:local:Command",
+    "inputs": {
+      "create": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::agent-secrets-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/agent-secrets-db-bootstrap-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[agent-secrets-private-0_id,agent-secrets-private-1_id],securityGroups=[agent-secrets-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:test::agent-secrets-cluster' --tasks \"$task_arn\" --region 'us-west-2'\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::agent-secrets-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[0].exitCode' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"agent-secrets-db-bootstrap exited $exit_code; container output: aws logs tail '/ecs/agent-secrets-db-bootstrap' --log-stream-names 'agent-secrets-db-bootstrap/agent-secrets-db-bootstrap/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi",
+      "interpreter": [
+        "/bin/bash",
+        "-c"
+      ],
+      "triggers": [
+        "arn:aws:ecs:us-west-2:000000000000:task-definition/agent-secrets-db-bootstrap-task:7",
+        "agent-secrets-aurora.cluster-test.us-west-2.rds.amazonaws.com",
+        "de536a97a5a7d47bfc616036ddb59b0bf5c2e995709e81e56cb1696d52d09b5b"
+      ],
+      "update": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'arn:aws:test::agent-secrets-cluster' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/agent-secrets-db-bootstrap-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[agent-secrets-private-0_id,agent-secrets-private-1_id],securityGroups=[agent-secrets-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'arn:aws:test::agent-secrets-cluster' --tasks \"$task_arn\" --region 'us-west-2'\nexit_code=\"$(aws ecs describe-tasks --cluster 'arn:aws:test::agent-secrets-cluster' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[0].exitCode' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"agent-secrets-db-bootstrap exited $exit_code; container output: aws logs tail '/ecs/agent-secrets-db-bootstrap' --log-stream-names 'agent-secrets-db-bootstrap/agent-secrets-db-bootstrap/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": [
+      "triggers[*]"
+    ],
+    "customTimeouts": {
+      "create": "15m",
+      "update": "15m"
+    },
+    "dependsOn": [
+      "agent-secrets-aurora-writer",
+      "agent-secrets-database-ingress-task",
+      "agent-secrets-database-master-secret-policy",
+      "agent-secrets-kms-key",
+      "agent-secrets-nat",
+      "agent-secrets-private-0-routes",
+      "agent-secrets-private-1-routes",
+      "agent-secrets-private-routes",
+      "agent-secrets-public-0-routes",
+      "agent-secrets-public-1-routes",
+      "agent-secrets-public-routes",
+      "agent-secrets-task-egress-database",
+      "agent-secrets-task-egress-https"
+    ]
+  },
+  "agent-secrets-db-bootstrap-execution-policy": {
+    "type": "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+    "inputs": {
+      "policyArn": "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+      "role": "agent-secrets-db-bootstrap-exec"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-db-bootstrap-execution-role": {
+    "type": "aws:iam/role:Role",
+    "inputs": {
+      "assumeRolePolicy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Principal\": {\"Service\": \"ecs-tasks.amazonaws.com\"}, \"Action\": \"sts:AssumeRole\"}]}",
+      "name": "agent-secrets-db-bootstrap-exec",
+      "path": "/agent-secrets/",
+      "tags": {
+        "service": "agent-secrets-db"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-db-bootstrap-execution-secret-read": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"secretsmanager:GetSecretValue\"], \"Resource\": \"arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-agent-secrets-aurora-AbCdEf\"}]}",
+      "role": "agent-secrets-db-bootstrap-execution-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-db-bootstrap-log-group": {
+    "type": "aws:cloudwatch/logGroup:LogGroup",
+    "inputs": {
+      "name": "/ecs/agent-secrets-db-bootstrap",
+      "retentionInDays": 30,
+      "tags": {
+        "service": "agent-secrets-db"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-db-bootstrap-task": {
+    "type": "aws:ecs/taskDefinition:TaskDefinition",
+    "inputs": {
+      "containerDefinitions": "[{\"name\": \"agent-secrets-db-bootstrap\", \"image\": \"postgres:17.11-alpine\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-ec\"], \"command\": [\"set -eu\\ncat \u003e /tmp/rds-ca-bundle.pem \u003c\u003c'PEM'\\n-----BEGIN CERTIFICATE-----\\nMIICrjCCAjSgAwIBAgIRAOxu0I1QuMAhIeszB3fJIlkwCgYIKoZIzj0EAwMwgZYx\\nCzAJBgNVBAYTAlVTMSIwIAYDVQQKDBlBbWF6b24gV2ViIFNlcnZpY2VzLCBJbmMu\\nMRMwEQYDVQQLDApBbWF6b24gUkRTMQswCQYDVQQIDAJXQTEvMC0GA1UEAwwmQW1h\\nem9uIFJEUyB1cy13ZXN0LTIgUm9vdCBDQSBFQ0MzODQgRzExEDAOBgNVBAcMB1Nl\\nYXR0bGUwIBcNMjEwNTI0MjIwNjU5WhgPMjEyMTA1MjQyMzA2NTlaMIGWMQswCQYD\\nVQQGEwJVUzEiMCAGA1UECgwZQW1hem9uIFdlYiBTZXJ2aWNlcywgSW5jLjETMBEG\\nA1UECwwKQW1hem9uIFJEUzELMAkGA1UECAwCV0ExLzAtBgNVBAMMJkFtYXpvbiBS\\nRFMgdXMtd2VzdC0yIFJvb3QgQ0EgRUNDMzg0IEcxMRAwDgYDVQQHDAdTZWF0dGxl\\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEz4bylRcGqqDWdP7gQIIoTHdBK6FNtKH1\\n4SkEIXRXkYDmRvL9Bci1MuGrwuvrka5TDj4b7e+csY0llEzHpKfq6nJPFljoYYP9\\nuqHFkv77nOpJJ633KOr8IxmeHW5RXgrZo0IwQDAPBgNVHRMBAf8EBTADAQH/MB0G\\nA1UdDgQWBBQQikVz8wmjd9eDFRXzBIU8OseiGzAOBgNVHQ8BAf8EBAMCAYYwCgYI\\nKoZIzj0EAwMDaAAwZQIwf06Mcrpw1O0EBLBBrp84m37NYtOkE/0Z0O+C7D41wnXi\\nEQdn6PXUVgdD23Gj82SrAjEAklhKs+liO1PtN15yeZR1Io98nFve+lLptaLakZcH\\n+hfFuUtCqMbaI8CdvJlKnPqT\\n-----END CERTIFICATE-----\\n-----BEGIN CERTIFICATE-----\\nMIIF/jCCA+agAwIBAgIQR71Z8lTO5Sj+as2jB7IWXzANBgkqhkiG9w0BAQwFADCB\\nlzELMAkGA1UEBhMCVVMxIjAgBgNVBAoMGUFtYXpvbiBXZWIgU2VydmljZXMsIElu\\nYy4xEzARBgNVBAsMCkFtYXpvbiBSRFMxCzAJBgNVBAgMAldBMTAwLgYDVQQDDCdB\\nbWF6b24gUkRTIHVzLXdlc3QtMiBSb290IENBIFJTQTQwOTYgRzExEDAOBgNVBAcM\\nB1NlYXR0bGUwIBcNMjEwNTI0MjIwMzIwWhgPMjEyMTA1MjQyMzAzMjBaMIGXMQsw\\nCQYDVQQGEwJVUzEiMCAGA1UECgwZQW1hem9uIFdlYiBTZXJ2aWNlcywgSW5jLjET\\nMBEGA1UECwwKQW1hem9uIFJEUzELMAkGA1UECAwCV0ExMDAuBgNVBAMMJ0FtYXpv\\nbiBSRFMgdXMtd2VzdC0yIFJvb3QgQ0EgUlNBNDA5NiBHMTEQMA4GA1UEBwwHU2Vh\\ndHRsZTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAM977bHIs1WJijrS\\nXQMfUOhmlJjr2v0K0UjPl52sE1TJ76H8umo1yR4T7Whkd9IwBHNGKXCJtJmMr9zp\\nfB38eLTu+5ydUAXdFuZpRMKBWwPVe37AdJRKqn5beS8HQjd3JXAgGKUNNuE92iqF\\nqi2fIqFMpnJXWo0FIW6s2Dl2zkORd7tH0DygcRi7lgVxCsw1BJQhFJon3y+IV8/F\\nbnbUXSNSDUnDW2EhvWSD8L+t4eiXYsozhDAzhBvojpxhPH9OB7vqFYw5qxFx+G0t\\nlSLX5iWi1jzzc3XyGnB6WInZDVbvnvJ4BGZ+dTRpOCvsoMIn9bz4EQTvu243c7aU\\nHbS/kvnCASNt+zk7C6lbmaq0AGNztwNj85Opn2enFciWZVnnJ/4OeefUWQxD0EPp\\nSjEd9Cn2IHzkBZrHCg+lWZJQBKbUVS0lLIMSsLQQ6WvR38jY7D2nxM1A93xWxwpt\\nZtQnYRCVXH6zt2OwDAFePInWwxUjR5t/wu3XxPgpSfrmTi3WYtr1wFypAJ811e/P\\nyBtswWUQ6BNJQvy+KnOEeGfOwmtdDFYR+GOCfvCihzrKJrxOtHIieehR5Iw3cbXG\\nsm4pDzfMUVvDDz6C2M6PRlJhhClbatHCjik9hxFYEsAlqtVVK9pxaz9i8hOqSFQq\\nkJSQsgWw+oM/B2CyjcSqkSQEu8RLAgMBAAGjQjBAMA8GA1UdEwEB/wQFMAMBAf8w\\nHQYDVR0OBBYEFPmrdxpRRgu3IcaB5BTqlprcKdTsMA4GA1UdDwEB/wQEAwIBhjAN\\nBgkqhkiG9w0BAQwFAAOCAgEAVdlxWjPvVKky3kn8ZizeM4D+EsLw9dWLau2UD/ls\\nzwDCFoT6euagVeCknrn+YEl7g20CRYT9iaonGoMUPuMR/cdtPL1W/Rf40PSrGf9q\\nQuxavWiHLEXOQTCtCaVZMokkvjuuLNDXyZnstgECuiZECTwhexUF4oiuhyGk9o01\\nQMaiz4HX4lgk0ozALUvEzaNd9gWEwD2qe+rq9cQMTVq3IArUkvTIftZUaVUMzr0O\\ned1+zAsNa9nJhURJ/6anJPJjbQgb5qA1asFcp9UaMT1ku36U3gnR1T/BdgG2jX3X\\nUm0UcaGNVPrH1ukInWW743pxWQb7/2sumEEMVh+jWbB18SAyLI4WIh4lkurdifzS\\nIuTFp8TEx+MouISFhz/vJDWZ84tqoLVjkEcP6oDypq9lFoEzHDJv3V1CYcIgOusT\\nk1jm9P7BXdTG7TYzUaTb9USb6bkqkD9EwJAOSs7DI94aE6rsSws2yAHavjAMfuMZ\\nsDAZvkqS2Qg2Z2+CI6wUZn7mzkJXbZoqRjDvChDXEB1mIhzVXhiNW/CR5WKVDvlj\\n9v1sdGByh2pbxcLQtVaq/5coM4ANgphoNz3pOYUPWHS+JUrIivBZ+JobjXcxr3SN\\n9iDzcu5/FVVNbq7+KN/nvPMngT+gduEN5m+EBjm8GukJymFG0m6BENRA0QSDqZ7k\\nzDY=\\n-----END CERTIFICATE-----\\n-----BEGIN CERTIFICATE-----\\nMIID/jCCAuagAwIBAgIQRiwspKyrO0xoxDgSkqLZczANBgkqhkiG9w0BAQsFADCB\\nlzELMAkGA1UEBhMCVVMxIjAgBgNVBAoMGUFtYXpvbiBXZWIgU2VydmljZXMsIElu\\nYy4xEzARBgNVBAsMCkFtYXpvbiBSRFMxCzAJBgNVBAgMAldBMTAwLgYDVQQDDCdB\\nbWF6b24gUkRTIHVzLXdlc3QtMiBSb290IENBIFJTQTIwNDggRzExEDAOBgNVBAcM\\nB1NlYXR0bGUwIBcNMjEwNTI0MjE1OTAwWhgPMjA2MTA1MjQyMjU5MDBaMIGXMQsw\\nCQYDVQQGEwJVUzEiMCAGA1UECgwZQW1hem9uIFdlYiBTZXJ2aWNlcywgSW5jLjET\\nMBEGA1UECwwKQW1hem9uIFJEUzELMAkGA1UECAwCV0ExMDAuBgNVBAMMJ0FtYXpv\\nbiBSRFMgdXMtd2VzdC0yIFJvb3QgQ0EgUlNBMjA0OCBHMTEQMA4GA1UEBwwHU2Vh\\ndHRsZTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAL53Jk3GsKiu+4bx\\njDfsevWbwPCNJ3H08Zp7GWhvI3Tgi39opfHYv2ku2BKFjK8N2L6RvNPSR8yplv5j\\nY0tK0U+XVNl8o0ibhqRDhbTuh6KL8CFINWYzAajuxFS+CF0U6c1Q3tXLBdALxA7l\\nFlXJ71QrP06W31kRe7kvgrvO7qWU3/OzUf9qYw4LSiR1/VkvvRCTqcVNw09clw/M\\nJbw6FSgweN65M9j7zPbjGAXSHkXyxH1Erin2fa+B9PE4ZDgX9cp2C1DHewYJQL/g\\nSepwwcudVNRN1ibKH7kpMrgPnaNIVNx5sXVsTjk6q2ZqYw3SVHegltJpLy/cZReP\\nmlivF2kCAwEAAaNCMEAwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUmTcQd6o1\\nCuS65MjBrMwQ9JJjmBwwDgYDVR0PAQH/BAQDAgGGMA0GCSqGSIb3DQEBCwUAA4IB\\nAQAKSDSIzl956wVddPThf2VAzI8syw9ngSwsEHZvxVGHBvu5gg618rDyguVCYX9L\\n4Kw/xJrk6S3qxOS2ZDyBcOpsrBskgahDFIunzoRP3a18ARQVq55LVgfwSDQiunch\\nBd05cnFGLoiLkR5rrkgYaP2ftn3gRBRaf0y0S3JXZ2XB3sMZxGxavYq9mfiEcwB0\\nLMTMQ1NYzahIeG6Jm3LqRqR8HkzP/Ztq4dT2AtSLvFebbNMiWqeqT7OcYp94HTYT\\nzqrtaVdUg9bwyAUCDgy0GV9RHDIdNAOInU/4LEETovrtuBU7Z1q4tcHXvN6Hd1H8\\ngMb0mCG5I393qW5hFsA/diFb\\n-----END CERTIFICATE-----\\nPEM\\npsql -v ON_ERROR_STOP=1 \\\"host=$AGENT_SECRETS_DB_HOST port=5432 dbname=agent_secrets user=agent_secrets sslmode=verify-full sslrootcert=/tmp/rds-ca-bundle.pem\\\" \u003c\u003c'SQL'\\nBEGIN;\\nSET LOCAL search_path = pg_catalog, pg_temp;\\nSET LOCAL lock_timeout = '5s';\\nDO $$ BEGIN\\n  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) 'agent_secrets_broker') THEN\\n    CREATE ROLE agent_secrets_broker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;\\n  END IF;\\n  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) 'agent_secrets_backup') THEN\\n    CREATE ROLE agent_secrets_backup LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;\\n  END IF;\\nEND $$;\\n-- Giving an object to the broker role needs membership in it; the REVOKE below drops it again.\\nGRANT agent_secrets_broker TO CURRENT_USER;\\n-- A1's two default-privilege rows, for what the master creates in public; a role changes its own\\n-- defaults without any privilege on the schema.\\nALTER DEFAULT PRIVILEGES FOR ROLE CURRENT_USER IN SCHEMA public REVOKE ALL ON TABLES FROM agent_secrets_broker;\\nALTER DEFAULT PRIVILEGES FOR ROLE CURRENT_USER IN SCHEMA public REVOKE ALL ON SEQUENCES FROM agent_secrets_broker;\\nALTER DATABASE agent_secrets OWNER TO agent_secrets_broker;\\nALTER SCHEMA public OWNER TO agent_secrets_broker;\\nDO $$ DECLARE o record; BEGIN\\n  -- Tables, partitions, views, materialized views, foreign tables and sequences. Indexes follow\\n  -- their table, and so does a sequence a column owns (its pg_depend row names the column).\\n  FOR o IN\\n    SELECT c.oid::pg_catalog.regclass AS name FROM pg_catalog.pg_class c\\n    WHERE c.relnamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace\\n      AND c.relowner OPERATOR(pg_catalog.=) (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user)\\n      AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'p', 'v', 'm', 'f', 'S']::pg_catalog.\\\"char\\\"[])\\n      AND NOT EXISTS (\\n        SELECT 1 FROM pg_catalog.pg_depend d\\n        WHERE d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass\\n          AND d.objid OPERATOR(pg_catalog.=) c.oid\\n          AND d.refobjsubid OPERATOR(pg_catalog.\u003c\u003e) 0\\n          AND d.deptype OPERATOR(pg_catalog.=) ANY (ARRAY['a', 'i']::pg_catalog.\\\"char\\\"[]))\\n  LOOP\\n    EXECUTE pg_catalog.format('ALTER TABLE %s OWNER TO agent_secrets_broker', o.name);\\n  END LOOP;\\n  -- Enums, domains, standalone composite types and base types. An array type follows its element\\n  -- type, a multirange its range, and a relation's row type its relation.\\n  FOR o IN\\n    SELECT t.oid::pg_catalog.regtype AS name FROM pg_catalog.pg_type t\\n    WHERE t.typnamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace\\n      AND t.typowner OPERATOR(pg_catalog.=) (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user)\\n      AND t.typtype OPERATOR(pg_catalog.\u003c\u003e) 'm'\\n      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type e WHERE e.typarray OPERATOR(pg_catalog.=) t.oid)\\n      AND NOT EXISTS (\\n        SELECT 1 FROM pg_catalog.pg_class c\\n        WHERE c.oid OPERATOR(pg_catalog.=) t.typrelid AND c.relkind OPERATOR(pg_catalog.\u003c\u003e) 'c')\\n  LOOP\\n    EXECUTE pg_catalog.format('ALTER TYPE %s OWNER TO agent_secrets_broker', o.name);\\n  END LOOP;\\n  FOR o IN\\n    SELECT p.oid::pg_catalog.regprocedure AS name FROM pg_catalog.pg_proc p\\n    WHERE p.pronamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace\\n      AND p.proowner OPERATOR(pg_catalog.=) (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user)\\n  LOOP\\n    EXECUTE pg_catalog.format('ALTER ROUTINE %s OWNER TO agent_secrets_broker', o.name);\\n  END LOOP;\\nEND $$;\\n-- The broker connects as the database's owner; the backup needs the grant.\\nGRANT CONNECT ON DATABASE agent_secrets TO agent_secrets_backup;\\n-- The backup reads this database and nothing else. pg_read_all_data is cluster-wide, so on a\\n-- server that also holds another application's database the backup's login, whose rds-db:connect\\n-- names the server and the user rather than a database, would read that one too; a database that\\n-- was given it before this line takes it away again. The grants run as the broker, which owns the\\n-- database and the schema by now and which the master is still a member of here, and the default\\n-- privileges carry them to what the broker makes later. The broker keeps its objects in public\\n-- alone, which is the schema the dump reads.\\nREVOKE pg_read_all_data FROM agent_secrets_backup;\\nSET LOCAL ROLE agent_secrets_broker;\\nGRANT USAGE ON SCHEMA public TO agent_secrets_backup;\\nGRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_secrets_backup;\\nGRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO agent_secrets_backup;\\nALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO agent_secrets_backup;\\nALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON SEQUENCES TO agent_secrets_backup;\\nRESET ROLE;\\n-- The master gives up any membership in the two roles before the transaction ends.\\nREVOKE agent_secrets_broker FROM current_user;\\nREVOKE agent_secrets_backup FROM current_user;\\nGRANT rds_iam TO agent_secrets_broker, agent_secrets_backup;\\n-- The master must keep its password login, and RDS sends the login of a member of rds_iam to IAM\\n-- authentication, so the master must not reach rds_iam. On PostgreSQL 16 and later, CREATE ROLE\\n-- makes the master a member of each role it creates WITH ADMIN OPTION alone, which it cannot\\n-- revoke, so through the two roles the GRANT above puts in rds_iam it reaches rds_iam that way;\\n-- AWS's own setup of an IAM database user (CREATE USER, then GRANT rds_iam) leaves the master in\\n-- the same state. So there the check counts only a membership with INHERIT or SET, which lets the\\n-- master act as the role: counting every one refused every run. That RDS keeps a master in that\\n-- state on its password is AWS's documented setup, not a check this file can make; the README's\\n-- \\\"The bootstrap and the master's login\\\" says how to confirm it once. Before 16 a membership has\\n-- no such options, so every one counts.\\nDO $$ DECLARE reaches pg_catalog.bool; BEGIN\\n  EXECUTE pg_catalog.format(\\n    'WITH RECURSIVE m(role) AS ('\\n    '  SELECT a.roleid FROM pg_catalog.pg_auth_members a WHERE a.member OPERATOR(pg_catalog.=) $1 %1$s'\\n    '  UNION SELECT a.roleid FROM pg_catalog.pg_auth_members a JOIN m ON a.member OPERATOR(pg_catalog.=) m.role %1$s)'\\n    ' SELECT EXISTS (SELECT 1 FROM m WHERE m.role OPERATOR(pg_catalog.=) ''rds_iam''::pg_catalog.regrole)',\\n    CASE WHEN pg_catalog.current_setting('server_version_num')::pg_catalog.int4 OPERATOR(pg_catalog.\u003e=) 160000\\n      THEN 'AND (a.inherit_option OR a.set_option)' ELSE '' END)\\n  INTO reaches\\n  USING (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user);\\n  IF reaches THEN RAISE EXCEPTION 'the master would reach rds_iam; refusing';\\n  END IF;\\nEND $$;\\n-- The run's own outcome, checked before COMMIT: the master owns nothing in public (nor the database\\n-- or the schema) and keeps no default privileges, or the whole transaction rolls back naming the\\n-- first offender. A range type's constructor functions cannot trip it: PostgreSQL gives them to the\\n-- bootstrap superuser (rdsadmin on Aurora), not to the role that creates the type.\\nDO $$ DECLARE master pg_catalog.oid; offender pg_catalog.text; BEGIN\\n  SELECT r.oid INTO master FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user;\\n  SELECT o.what INTO offender FROM (\\n    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_database'::pg_catalog.regclass, d.oid, 0) AS what\\n    FROM pg_catalog.pg_database d\\n    WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database() AND d.datdba OPERATOR(pg_catalog.=) master\\n    UNION ALL\\n    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_namespace'::pg_catalog.regclass, n.oid, 0)\\n    FROM pg_catalog.pg_namespace n\\n    WHERE n.nspname OPERATOR(pg_catalog.=) 'public' AND n.nspowner OPERATOR(pg_catalog.=) master\\n    UNION ALL\\n    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, c.oid, 0)\\n    FROM pg_catalog.pg_class c\\n    WHERE c.relnamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace AND c.relowner OPERATOR(pg_catalog.=) master\\n    UNION ALL\\n    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_type'::pg_catalog.regclass, t.oid, 0)\\n    FROM pg_catalog.pg_type t\\n    WHERE t.typnamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace AND t.typowner OPERATOR(pg_catalog.=) master\\n    UNION ALL\\n    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_proc'::pg_catalog.regclass, p.oid, 0)\\n    FROM pg_catalog.pg_proc p\\n    WHERE p.pronamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace AND p.proowner OPERATOR(pg_catalog.=) master\\n    UNION ALL\\n    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_default_acl'::pg_catalog.regclass, a.oid, 0)\\n    FROM pg_catalog.pg_default_acl a\\n    WHERE a.defaclrole OPERATOR(pg_catalog.=) master\\n  ) o LIMIT 1;\\n  IF offender IS NOT NULL THEN\\n    RAISE EXCEPTION 'the master still owns something in public; refusing: %', offender;\\n  END IF;\\n  RAISE NOTICE 'the master owns nothing in public and keeps no default privileges';\\nEND $$;\\nCOMMIT;\\nSQL\"], \"environment\": [{\"name\": \"AGENT_SECRETS_DB_HOST\", \"value\": \"agent-secrets-aurora.cluster-test.us-west-2.rds.amazonaws.com\"}], \"secrets\": [{\"name\": \"PGPASSWORD\", \"valueFrom\": \"arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-agent-secrets-aurora-AbCdEf:password::\"}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/agent-secrets-db-bootstrap\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"agent-secrets-db-bootstrap\"}}}]",
+      "cpu": "256",
+      "executionRoleArn": "arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-db-bootstrap-exec",
+      "family": "agent-secrets-db-bootstrap",
+      "memory": "512",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "service": "agent-secrets-db"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "agent-secrets-db-bootstrap-execution-policy",
+      "agent-secrets-db-bootstrap-execution-secret-read"
+    ]
+  },
+  "agent-secrets-db-sg": {
+    "type": "aws:ec2/securityGroup:SecurityGroup",
+    "inputs": {
+      "description": "The database of the secrets broker agent-secrets: admits its task alone",
+      "tags": {
+        "service": "agent-secrets-db"
+      },
+      "vpcId": "agent-secrets-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-db-subnets": {
+    "type": "aws:rds/subnetGroup:SubnetGroup",
+    "inputs": {
+      "description": "agent-secrets broker Aurora subnet group",
+      "name": "agent-secrets-db",
+      "subnetIds": [
+        "agent-secrets-private-0_id",
+        "agent-secrets-private-1_id"
+      ],
+      "tags": {
+        "service": "agent-secrets-db"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-igw": {
+    "type": "aws:ec2/internetGateway:InternetGateway",
+    "inputs": {
+      "tags": {
+        "service": "agent-secrets"
+      },
+      "vpcId": "agent-secrets-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-kms-key": {
+    "type": "aws:kms/key:Key",
+    "inputs": {
+      "deletionWindowInDays": 30,
+      "description": "agent-secrets agent secrets; decrypted via Secrets Manager for the broker roles; administrators hold kms:*",
+      "enableKeyRotation": true,
+      "policy": "{\"Version\": \"2012-10-17\", \"Id\": \"agent-secrets-key-policy\", \"Statement\": [{\"Sid\": \"AgentSecretsAdministrators\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::000000000000:root\"}, \"Action\": \"kms:*\", \"Resource\": \"*\", \"Condition\": {\"ArnLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/example-applier\", \"arn:aws:iam::000000000000:role/*/example-applier\", \"arn:aws:sts::000000000000:assumed-role/example-applier/*\"]}}}, {\"Sid\": \"BrokerDecryptViaSecretsManager\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": [\"kms:Decrypt\", \"kms:DescribeKey\"], \"Resource\": \"*\", \"Condition\": {\"StringEquals\": {\"kms:CallerAccount\": \"000000000000\", \"kms:ViaService\": \"secretsmanager.us-west-2.amazonaws.com\"}, \"ArnLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-broker-task\", \"arn:aws:sts::000000000000:assumed-role/agent-secrets-broker-task/*\", \"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-db-bootstrap-exec\", \"arn:aws:sts::000000000000:assumed-role/agent-secrets-db-bootstrap-exec/*\"]}}}, {\"Sid\": \"SecretsManagerServiceUse\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"secretsmanager.amazonaws.com\"}, \"Action\": [\"kms:Encrypt\", \"kms:Decrypt\", \"kms:ReEncrypt*\", \"kms:GenerateDataKey*\", \"kms:DescribeKey\", \"kms:CreateGrant\"], \"Resource\": \"*\", \"Condition\": {\"StringEquals\": {\"kms:CallerAccount\": \"000000000000\", \"kms:ViaService\": \"secretsmanager.us-west-2.amazonaws.com\"}}}, {\"Sid\": \"RdsManagedSecretRotation\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": [\"kms:Decrypt\", \"kms:GenerateDataKey*\"], \"Resource\": \"*\", \"Condition\": {\"StringEquals\": {\"kms:CallerAccount\": \"000000000000\", \"kms:ViaService\": \"secretsmanager.us-west-2.amazonaws.com\"}, \"StringLike\": {\"kms:EncryptionContext:SecretARN\": \"arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-*\"}, \"ArnLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/aws-service-role/rds.amazonaws.com/AWSServiceRoleForRDS\", \"arn:aws:sts::000000000000:assumed-role/AWSServiceRoleForRDS/*\"]}}}, {\"Sid\": \"DenyEveryoneElse\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": [\"kms:Decrypt\", \"kms:Encrypt\", \"kms:ReEncrypt*\", \"kms:GenerateDataKey*\", \"kms:CreateGrant\", \"kms:RetireGrant\", \"kms:RevokeGrant\", \"kms:PutKeyPolicy\", \"kms:ScheduleKeyDeletion\", \"kms:DisableKey\", \"kms:EnableKey\", \"kms:DisableKeyRotation\", \"kms:UpdateKeyDescription\", \"kms:TagResource\", \"kms:UntagResource\", \"kms:UpdateAlias\", \"kms:DeleteAlias\"], \"Resource\": \"*\", \"Condition\": {\"ArnNotLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/example-applier\", \"arn:aws:iam::000000000000:role/*/example-applier\", \"arn:aws:sts::000000000000:assumed-role/example-applier/*\", \"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-broker-task\", \"arn:aws:sts::000000000000:assumed-role/agent-secrets-broker-task/*\", \"arn:aws:iam::000000000000:role/agent-secrets/agent-secrets-db-bootstrap-exec\", \"arn:aws:sts::000000000000:assumed-role/agent-secrets-db-bootstrap-exec/*\", \"arn:aws:iam::000000000000:role/aws-service-role/rds.amazonaws.com/AWSServiceRoleForRDS\", \"arn:aws:sts::000000000000:assumed-role/AWSServiceRoleForRDS/*\"]}, \"Null\": {\"aws:PrincipalArn\": \"false\"}}}]}",
+      "tags": {
+        "service": "agent-secrets"
+      }
+    },
+    "protect": true,
+    "retainOnDelete": true,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-kms-key-alias": {
+    "type": "aws:kms/alias:Alias",
+    "inputs": {
+      "name": "alias/agent-secrets",
+      "targetKeyId": "agent-secrets-kms-key_id"
+    },
+    "protect": true,
+    "retainOnDelete": true,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-nat": {
+    "type": "aws:ec2/natGateway:NatGateway",
+    "inputs": {
+      "allocationId": "agent-secrets-nat-eip-allocation",
+      "subnetId": "agent-secrets-public-0_id",
+      "tags": {
+        "service": "agent-secrets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": [
+      "agent-secrets-igw"
+    ]
+  },
+  "agent-secrets-nat-eip": {
+    "type": "aws:ec2/eip:Eip",
+    "inputs": {
+      "domain": "vpc",
+      "tags": {
+        "service": "agent-secrets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-policy-refused": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:test::agent-secrets-alarms"
+      ],
+      "alarmDescription": "The agent-secrets broker refused an agent secret (`agent secret policy refused`, with its `name` and `reason`) or could not load the namespace (`agent secret policy load failed`). Read /ecs/agent-secrets-broker. A refusal is logged when it starts and at each broker start, so this alarm clears while the secret stays refused. A refused secret under agent-secrets/ lacks a valid `owner` or `tier` tag or is not on the agent-secrets key: an administrator fixes it (docs/architecture/identity.md has the setup), and the broker serves it on the next request. A load failure is the task role's ListSecrets, DescribeSecret or kms:ListAliases grant, or the network.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "AgentSecretPolicyRefused",
+      "name": "agent-secrets-policy-refused",
+      "namespace": "SecretsBroker/agent-secrets",
+      "okActions": [
+        "arn:aws:test::agent-secrets-alarms"
+      ],
+      "period": 600,
+      "statistic": "Sum",
+      "tags": {
+        "service": "agent-secrets"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-policy-refused-filter": {
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
+    "inputs": {
+      "logGroupName": "/ecs/agent-secrets-broker",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "AgentSecretPolicyRefused",
+        "namespace": "SecretsBroker/agent-secrets",
+        "value": "1"
+      },
+      "pattern": "{ ($.severity = \"ERROR\") \u0026\u0026 (($.message = \"agent secret policy refused\") || ($.message = \"agent secret policy load failed; previous policy kept\")) }"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-private-0": {
+    "type": "aws:ec2/subnet:Subnet",
+    "inputs": {
+      "availabilityZone": "example-region-9a",
+      "cidrBlock": "10.0.0.0/19",
+      "tags": {
+        "service": "agent-secrets"
+      },
+      "vpcId": "agent-secrets-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-private-0-routes": {
+    "type": "aws:ec2/routeTableAssociation:RouteTableAssociation",
+    "inputs": {
+      "routeTableId": "agent-secrets-private-routes_id",
+      "subnetId": "agent-secrets-private-0_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-private-1": {
+    "type": "aws:ec2/subnet:Subnet",
+    "inputs": {
+      "availabilityZone": "example-region-9b",
+      "cidrBlock": "10.0.32.0/19",
+      "tags": {
+        "service": "agent-secrets"
+      },
+      "vpcId": "agent-secrets-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-private-1-routes": {
+    "type": "aws:ec2/routeTableAssociation:RouteTableAssociation",
+    "inputs": {
+      "routeTableId": "agent-secrets-private-routes_id",
+      "subnetId": "agent-secrets-private-1_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-private-routes": {
+    "type": "aws:ec2/routeTable:RouteTable",
+    "inputs": {
+      "routes": [
+        {
+          "cidrBlock": "0.0.0.0/0",
+          "natGatewayId": "agent-secrets-nat_id"
+        }
+      ],
+      "tags": {
+        "service": "agent-secrets"
+      },
+      "vpcId": "agent-secrets-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-public-0": {
+    "type": "aws:ec2/subnet:Subnet",
+    "inputs": {
+      "availabilityZone": "example-region-9a",
+      "cidrBlock": "10.0.128.0/20",
+      "tags": {
+        "service": "agent-secrets"
+      },
+      "vpcId": "agent-secrets-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-public-0-routes": {
+    "type": "aws:ec2/routeTableAssociation:RouteTableAssociation",
+    "inputs": {
+      "routeTableId": "agent-secrets-public-routes_id",
+      "subnetId": "agent-secrets-public-0_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-public-1": {
+    "type": "aws:ec2/subnet:Subnet",
+    "inputs": {
+      "availabilityZone": "example-region-9b",
+      "cidrBlock": "10.0.144.0/20",
+      "tags": {
+        "service": "agent-secrets"
+      },
+      "vpcId": "agent-secrets-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-public-1-routes": {
+    "type": "aws:ec2/routeTableAssociation:RouteTableAssociation",
+    "inputs": {
+      "routeTableId": "agent-secrets-public-routes_id",
+      "subnetId": "agent-secrets-public-1_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-public-routes": {
+    "type": "aws:ec2/routeTable:RouteTable",
+    "inputs": {
+      "routes": [
+        {
+          "cidrBlock": "0.0.0.0/0",
+          "gatewayId": "agent-secrets-igw_id"
+        }
+      ],
+      "tags": {
+        "service": "agent-secrets"
+      },
+      "vpcId": "agent-secrets-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-task-egress-database": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 5432,
+      "protocol": "tcp",
+      "securityGroupId": "agent-secrets-task-sg_id",
+      "sourceSecurityGroupId": "agent-secrets-db-sg_id",
+      "toPort": 5432,
+      "type": "egress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-task-egress-https": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "cidrBlocks": [
+        "0.0.0.0/0"
+      ],
+      "fromPort": 443,
+      "protocol": "tcp",
+      "securityGroupId": "agent-secrets-task-sg_id",
+      "toPort": 443,
+      "type": "egress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-task-sg": {
+    "type": "aws:ec2/securityGroup:SecurityGroup",
+    "inputs": {
+      "description": "The task of the secrets broker agent-secrets",
+      "tags": {
+        "service": "agent-secrets"
+      },
+      "vpcId": "agent-secrets-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-task-tsnet-efs-write": {
+    "type": "aws:iam/rolePolicy:RolePolicy",
+    "inputs": {
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Effect\": \"Allow\", \"Action\": [\"elasticfilesystem:ClientMount\", \"elasticfilesystem:ClientWrite\", \"elasticfilesystem:ClientRootAccess\"], \"Resource\": [\"arn:aws:test::agent-secrets-tsnet-efs\"]}]}",
+      "role": "agent-secrets-broker-task-role_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-tsnet-efs": {
+    "type": "aws:efs/fileSystem:FileSystem",
+    "inputs": {
+      "encrypted": true,
+      "performanceMode": "generalPurpose",
+      "tags": {
+        "service": "agent-secrets-tsnet"
+      },
+      "throughputMode": "elastic"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-tsnet-efs-ap": {
+    "type": "aws:efs/accessPoint:AccessPoint",
+    "inputs": {
+      "fileSystemId": "agent-secrets-tsnet-efs_id",
+      "posixUser": {
+        "gid": 0,
+        "uid": 0
+      },
+      "rootDirectory": {
+        "creationInfo": {
+          "ownerGid": 0,
+          "ownerUid": 0,
+          "permissions": "700"
+        },
+        "path": "/tsnet-state"
+      },
+      "tags": {
+        "service": "agent-secrets-tsnet-ap"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-tsnet-efs-ingress": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "agent-secrets-tsnet-efs-sg_id",
+      "sourceSecurityGroupId": "agent-secrets-task-sg_id",
+      "toPort": 2049,
+      "type": "ingress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-tsnet-efs-mt-0": {
+    "type": "aws:efs/mountTarget:MountTarget",
+    "inputs": {
+      "fileSystemId": "agent-secrets-tsnet-efs_id",
+      "securityGroups": [
+        "agent-secrets-tsnet-efs-sg_id"
+      ],
+      "subnetId": "agent-secrets-private-0_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-tsnet-efs-mt-1": {
+    "type": "aws:efs/mountTarget:MountTarget",
+    "inputs": {
+      "fileSystemId": "agent-secrets-tsnet-efs_id",
+      "securityGroups": [
+        "agent-secrets-tsnet-efs-sg_id"
+      ],
+      "subnetId": "agent-secrets-private-1_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-tsnet-efs-sg": {
+    "type": "aws:ec2/securityGroup:SecurityGroup",
+    "inputs": {
+      "description": "EFS mount targets for agent-secrets tsnet state",
+      "tags": {
+        "service": "agent-secrets-tsnet-efs"
+      },
+      "vpcId": "agent-secrets-vpc_id"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-tsnet-nfs-egress": {
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "agent-secrets-task-sg_id",
+      "sourceSecurityGroupId": "agent-secrets-tsnet-efs-sg_id",
+      "toPort": 2049,
+      "type": "egress"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "agent-secrets-vpc": {
+    "type": "aws:ec2/vpc:Vpc",
+    "inputs": {
+      "cidrBlock": "10.0.0.0/16",
+      "enableDnsHostnames": true,
+      "enableDnsSupport": true,
+      "tags": {
+        "service": "agent-secrets"
+      }
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  },
+  "aurora-agent-secrets-acu-saturated": {
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:test::agent-secrets-alarms"
+      ],
+      "alarmDescription": "Aurora cluster 'agent-secrets' ACUUtilization \u003e= 90% for 3 of 4 x 15-min periods: it is at its Serverless v2 MaxCapacity and every query is queueing behind the ceiling. Read Performance Insights (top SQL by db.load) for the cluster and fix the statement at its source; raise MaxCapacity through the cluster's stack config only when the load is genuine. Runbook: docs/architecture/infrastructure.md, 'Cluster at ACU ceiling'.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "datapointsToAlarm": 3,
+      "dimensions": {
+        "DBClusterIdentifier": "agent-secrets"
+      },
+      "evaluationPeriods": 4,
+      "metricName": "ACUUtilization",
+      "namespace": "AWS/RDS",
+      "okActions": [
+        "arn:aws:test::agent-secrets-alarms"
+      ],
+      "period": 900,
+      "statistic": "Average",
+      "tags": {
+        "service": "aurora-agent-secrets"
+      },
+      "threshold": 90,
+      "treatMissingData": "breaching"
+    },
+    "protect": false,
+    "retainOnDelete": false,
+    "deleteBeforeReplace": false,
+    "ignoreChanges": null,
+    "replaceOnChanges": null,
+    "customTimeouts": {},
+    "dependsOn": []
+  }
+}

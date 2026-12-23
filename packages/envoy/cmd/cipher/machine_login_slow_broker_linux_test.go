@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/machine_login_slow_broker_linux_test.go
 //go:build linux
 
 // `machine login` (cmdMachineLogin, in process) through a real helper whose broker is slow to
@@ -46,10 +45,6 @@ import (
 func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 	// Not parallel: t.Setenv of AGENT_SECRETS_HELPER_SOCK and AGENT_SECRETS_APPROVE_URL, which cmdMachineLogin reads from the process.
 
-	// The row's own durations, never read from the code under test: the client's wait for the
-	// login op, the helper's bound on one broker-call op, how long after the bound the helper's
-	// timer answers, how long after the timer the connection stays open for the answer's write,
-	// how long the broker takes to answer, and the device interval it answers.
 	const (
 		clientWait     = 30 * time.Second
 		opBound        = 20 * time.Second
@@ -59,7 +54,6 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 		deviceInterval = time.Second
 		userCode       = "ABCD-EFGH"
 	)
-	// arrived is set once the broker holds the helper's device authorization; gate lets it answer.
 	var arrived atomic.Bool
 	gate := make(chan struct{})
 	openGate := sync.OnceFunc(func() { close(gate) })
@@ -85,14 +79,6 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 	h := serveLoginHelper(t, broker.URL, "ada@example.com", deviceInterval, nil, func(srv *helper.Server) { srv.Clock = calls })
 	var stdout, stderr cmdtest.LockedBuffer
 	var exit int
-	// done closes once cmdMachineLogin returns, and stays nil until the command starts. Cleanups
-	// run last first, so on a failure before the row lets the login settle, the gate opens, then the
-	// proxy's cleanup closes each connection the command holds through it, so its op or its held
-	// read ends, then this cleanup joins the command, and only then the helper and the broker close:
-	// a gated handler never holds broker.Close, and the row ends with its own message rather than at
-	// the test binary's deadline. When this cleanup runs, the gate is open and the proxy's cleanup
-	// has ended every call the command holds and closed its listener, so the command returns at
-	// once, or after one pollBackoff of at most 10 s.
 	var done chan struct{}
 	t.Cleanup(func() {
 		if done != nil {
@@ -106,8 +92,6 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 	done = make(chan struct{})
 	go func() { defer close(done); exit = cmdMachineLogin(calls, nil, &stdout, &stderr) }()
 
-	// requireRunning fails the row once the command has returned: the broker holds its answer, so
-	// no return may come before the row opens the gate.
 	requireRunning := func(when string) {
 		select {
 		case <-done:
@@ -115,7 +99,6 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 		default:
 		}
 	}
-	// offsets names each deadline by how far past the row's start it is.
 	offsets := func(armed []time.Time) []string {
 		named := make([]string, len(armed))
 		for i, at := range armed {

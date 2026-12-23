@@ -13,5 +13,5 @@
     "security_events": "write",
     "statuses": "read"
   },
-  "description": "Legion architect, planner, tester, reviewer and each role a deployment gives this App: reviews pull requests."
+  "description": "Legion's architect, planner, tester, reviewer, and plan roles of types other than implementation use this App to review pull requests."
 }

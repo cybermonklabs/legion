@@ -13,70 +13,32 @@ import (
 	"time"
 )
 
-// The judge's files in its -out directory: its lines as printed, and its measures.
 const (
 	openDocsJudgeTextFile     = "judge.txt"
 	openDocsJudgeMeasuresFile = "open-docs-judge.json"
 )
 
-// The judge's limits, each a whole-number fraction so that a reading exactly at one is judged
-// exactly: a working set fails at 4/5 (80%) of its limit or more, and a count of documents passes
-// at 19/20 (95%) of the target or more.
 const (
 	openDocsJudgeMemoryNum, openDocsJudgeMemoryDen = 4, 5
 	openDocsJudgeTargetNum, openDocsJudgeTargetDen = 19, 20
 )
 
-// The documents counts -count names: the drive's own documents, or every document on the server.
 const (
 	openDocsJudgeCountDrive = "drive"
 	openDocsJudgeCountAll   = "all"
 )
 
-// The states of a measure in open-docs-judge.json.
 const (
 	openDocsJudgePass      = "pass"
 	openDocsJudgeFail      = "fail"
 	openDocsJudgeNotJudged = "not_judged"
 )
 
-// The units of a measure's value and limit: a count, or a ratio (0.8 is 80%).
 const (
 	openDocsJudgeUnitCount = "count"
 	openDocsJudgeUnitRatio = "ratio"
 )
 
-// openDocsJudgeMeasure is one measure of open-docs-judge.json: a clause's value, held to its limit
-// by its comparison (value <comparison> limit passes). The measures, in the order of the clauses:
-//
-//   - open_docs.cadence: how many of the series' two cadences (memory, documents) are not 15 s, a
-//     count held == 0 in a run; a day's cadence is its own, so its limit is null and its comparison
-//     empty, and it passes.
-//   - open_docs.processes.ended: how many processes ended in a way that is a miss (in a run any end
-//     but running, in a day any but running and rollout), a count held == 0; null when the series
-//     has no process.
-//   - open_docs.limits.missing: how many readings have a working set and no limit, a count held
-//     == 0.
-//   - open_docs.readings.missing: how many readings are missing inside the processes' lives, a
-//     count held == 0; null when the series holds no memory reading at all.
-//   - open_docs.memory.<process>: the process's highest working set over its limit among its
-//     readings that have both, a ratio held < 0.8; null and not_judged when it has no such reading.
-//   - open_docs.drive.lines_missing: how many of the drive's sockets have no access line, a count
-//     == 0; null and not_judged without a drive.
-//   - open_docs.reached: the highest count judged at or before the drive's started + warmup_s over
-//     the target, a ratio held >= 0.95; null when no reading is that early or the target is below
-//     1, and null and not_judged without a drive.
-//   - open_docs.documents.min_share: the lowest count judged among the readings the measured window
-//     holds, over the target, a ratio held >= 0.95; null when the window holds no reading or the
-//     target is below 1.
-//   - open_docs.documents.absent: how many readings the documents cadence wants in the measured
-//     window are absent, a count held == 0; null when the window holds no reading or the target is
-//     below 1.
-//
-// State is fail exactly where the clause's line says FAIL (for open_docs.memory.<process>, where it
-// names the process; for open_docs.documents.*, where it names that measure's miss: a reading
-// below 95%, or an absent reading, and both where the window holds no reading or the target is
-// below 1), not_judged where the clause has nothing to judge, and pass elsewhere.
 type openDocsJudgeMeasure struct {
 	ID         string   `json:"id"`
 	Value      *float64 `json:"value"`
@@ -86,14 +48,11 @@ type openDocsJudgeMeasure struct {
 	State      string   `json:"state"`
 }
 
-// openDocsJudgeReport is open-docs-judge.json: the verdict (pass or fail) and the measures.
 type openDocsJudgeReport struct {
 	Verdict string                 `json:"verdict"`
 	Clauses []openDocsJudgeMeasure `json:"clauses"`
 }
 
-// openDocsJudgeClause is one clause of the judge: its name, what it read, whether it failed, and
-// its measures.
 type openDocsJudgeClause struct {
 	name     string
 	reading  string
@@ -101,29 +60,23 @@ type openDocsJudgeClause struct {
 	measures []openDocsJudgeMeasure
 }
 
-// openDocsJudgeDoc is a documents reading: the count judged at its time.
 type openDocsJudgeDoc struct {
 	at time.Time
 	n  int
 }
 
-// openDocsJudgeReading is a memory reading with its time parsed.
 type openDocsJudgeReading struct {
 	at        time.Time
 	ws, limit *int64
 	limitText string
 }
 
-// openDocsJudgeProcess is a process of the series with its last sample (nil for a process with no
-// good sample, whose last is "") and its readings, in time order.
 type openDocsJudgeProcess struct {
 	name, ended string
 	last        *time.Time
 	readings    []openDocsJudgeReading
 }
 
-// openDocsJudgeSeries is a series as the judge reads it: its times parsed, the flags' target,
-// window and count applied, and its readings in time order.
 type openDocsJudgeSeries struct {
 	kind      string
 	cadence   openDocsSeriesCadence
@@ -136,14 +89,6 @@ type openDocsJudgeSeries struct {
 	processes []openDocsJudgeProcess
 }
 
-// openDocsJudgeRun is `loadgen open-docs-judge`: it judges one recorded series (series.json, of a
-// run from open-docs-series or of a day from open-docs-day) by eight clauses, in order: cadence,
-// processes, limits, readings, memory, drive lines, reached and documents. It prints one line a
-// clause, `<clause>: <reading> — ok|FAIL`, each FAIL naming the process and the reading's time where
-// it has them, then the peak of documents, each process's peak against its limit and, for a day,
-// each pod's working set at that peak, then the verdict. A day goes through the same clauses as a
-// run: its kind only lets a pod that a rollout ended pass, and its own cadence pass. It returns an
-// error, so main exits 1, when a clause fails or the series cannot be read.
 func openDocsJudgeRun(args []string) error {
 	return openDocsJudgeRunWith(args, os.Stdout)
 }
@@ -242,10 +187,6 @@ func openDocsJudgeRunWith(args []string, stdout io.Writer) error {
 	return nil
 }
 
-// openDocsJudgeParse reads s as the judge does, with count the -count given ("" for the default):
-// it refuses a series of another schema or kind, an unparsable time (a process's last is "" when
-// it has no good sample), a cadence of 0 s or less, a negative working set, a limit of 0 bytes or
-// less, and a drive count asked of a series that has none.
 func openDocsJudgeParse(s openDocsSeries, count string) (openDocsJudgeSeries, error) {
 	switch {
 	case s.Schema != openDocsSeriesSchema:
@@ -325,7 +266,6 @@ func openDocsJudgeParse(s openDocsSeries, count string) (openDocsJudgeSeries, er
 	return in, nil
 }
 
-// openDocsJudgeTime parses the series' RFC 3339 time `what`.
 func openDocsJudgeTime(what, text string) (time.Time, error) {
 	t, err := time.Parse(time.RFC3339Nano, text)
 	if err != nil {
@@ -334,17 +274,13 @@ func openDocsJudgeTime(what, text string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
-// openDocsJudgeStamp is t as the judge prints it, RFC 3339 in UTC.
 func openDocsJudgeStamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
-// openDocsJudgePercent is n as a percentage of of, cut (not rounded) to two decimals, so a share
-// below 80% or 95% never prints as 80.00% or 95.00%.
 func openDocsJudgePercent(n, of int64) string {
 	bp := n * 10000 / of
 	return fmt.Sprintf("%d.%02d%%", bp/100, bp%100)
 }
 
-// openDocsJudgeN is n with its noun, one or many.
 func openDocsJudgeN(n int, one, many string) string {
 	if n == 1 {
 		return "1 " + one
@@ -352,7 +288,6 @@ func openDocsJudgeN(n int, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
-// openDocsJudgeMore is a process's first miss, and how many of its other readings miss too.
 func openDocsJudgeMore(first string, others int) string {
 	if others == 0 {
 		return first
@@ -360,7 +295,6 @@ func openDocsJudgeMore(first string, others int) string {
 	return fmt.Sprintf("%s, and %d more of its readings", first, others)
 }
 
-// openDocsJudgeState is the state of a measure whose clause fails or not.
 func openDocsJudgeState(fail bool) string {
 	if fail {
 		return openDocsJudgeFail
@@ -368,7 +302,6 @@ func openDocsJudgeState(fail bool) string {
 	return openDocsJudgePass
 }
 
-// openDocsJudgeCountMeasure is a measure of a count held == 0.
 func openDocsJudgeCountMeasure(id string, n *int) openDocsJudgeMeasure {
 	m := openDocsJudgeMeasure{ID: id, Unit: openDocsJudgeUnitCount, Limit: new(0.0), Comparison: "=="}
 	if n != nil {
@@ -377,12 +310,10 @@ func openDocsJudgeCountMeasure(id string, n *int) openDocsJudgeMeasure {
 	return m
 }
 
-// openDocsJudgeRatioMeasure is a measure of a ratio held to limit by comparison.
 func openDocsJudgeRatioMeasure(id string, limit float64, comparison string) openDocsJudgeMeasure {
 	return openDocsJudgeMeasure{ID: id, Unit: openDocsJudgeUnitRatio, Limit: new(limit), Comparison: comparison}
 }
 
-// openDocsJudgeClauseOf is a clause whose measures all take its state.
 func openDocsJudgeClauseOf(name, reading string, fail bool, measures ...openDocsJudgeMeasure) openDocsJudgeClause {
 	for i := range measures {
 		measures[i].State = openDocsJudgeState(fail)
@@ -390,34 +321,27 @@ func openDocsJudgeClauseOf(name, reading string, fail bool, measures ...openDocs
 	return openDocsJudgeClause{name: name, reading: reading, fail: fail, measures: measures}
 }
 
-// openDocsJudgeNoDrive is a drive's clause of a series with no drive: ok, saying it is not judged,
-// with its measure not_judged and its value null.
 func openDocsJudgeNoDrive(name string, m openDocsJudgeMeasure) openDocsJudgeClause {
 	m.Value, m.State = nil, openDocsJudgeNotJudged
 	return openDocsJudgeClause{name: name, reading: "not judged (no drive)", measures: []openDocsJudgeMeasure{m}}
 }
 
-// reaches says whether n documents reach 95% of the target.
 func (in *openDocsJudgeSeries) reaches(n int) bool {
 	return n*openDocsJudgeTargetDen >= in.target*openDocsJudgeTargetNum
 }
 
-// need is the smallest count that reaches 95% of the target.
 func (in *openDocsJudgeSeries) need() int {
 	return (in.target*openDocsJudgeTargetNum + openDocsJudgeTargetDen - 1) / openDocsJudgeTargetDen
 }
 
-// ofTarget is n documents against the target: "<n> of the target <target> (<share>%)".
 func (in *openDocsJudgeSeries) ofTarget(n int) string {
 	return fmt.Sprintf("%d of the target %d (%s)", n, in.target, openDocsJudgePercent(int64(n), int64(in.target)))
 }
 
-// countName names the count judged: the drive's documents or all documents.
 func (in *openDocsJudgeSeries) countName() string {
 	return in.count + " documents"
 }
 
-// cadenceClause: a run reads memory and documents each 15 s (R3); a day keeps its own cadence.
 func (in *openDocsJudgeSeries) cadenceClause() openDocsJudgeClause {
 	c := in.cadence
 	reading := fmt.Sprintf("memory %d s, documents %d s", c.Memory, c.Documents)
@@ -439,14 +363,10 @@ func (in *openDocsJudgeSeries) cadenceClause() openDocsJudgeClause {
 	return openDocsJudgeClauseOf("cadence", reading+", a run's", false, m)
 }
 
-// endPasses says whether a process that ended so is no miss: in a run only a process running at
-// the run's end, in a day also a pod that a rollout ended.
 func (in *openDocsJudgeSeries) endPasses(ended string) bool {
 	return ended == openDocsEndedRunning || (in.kind == openDocsKindDay && ended == openDocsEndedRollout)
 }
 
-// processesClause: no process ended, restarted or was killed for its memory (in a day, a rollout's
-// end passes), and the series has a Dispatch process.
 func (in *openDocsJudgeSeries) processesClause() openDocsJudgeClause {
 	if len(in.processes) == 0 {
 		return openDocsJudgeClauseOf("processes", "no Dispatch process in the series", true, openDocsJudgeCountMeasure("open_docs.processes.ended", nil))
@@ -477,7 +397,6 @@ func (in *openDocsJudgeSeries) processesClause() openDocsJudgeClause {
 		openDocsJudgeN(len(in.processes), "Dispatch process", "Dispatch processes"), strings.Join(tally, ", ")), false, m)
 }
 
-// limitsClause: each reading that has a working set has a limit.
 func (in *openDocsJudgeSeries) limitsClause() openDocsJudgeClause {
 	withWS, missing := 0, 0
 	var named []string
@@ -515,9 +434,6 @@ func (in *openDocsJudgeSeries) limitsClause() openDocsJudgeClause {
 	return openDocsJudgeClauseOf("limits", fmt.Sprintf("each of the %d readings with a working set has a limit", withWS), false, m)
 }
 
-// readingsClause: no reading is missing inside a process's life, which the series' readings span:
-// a reading whose working set is null, a reading absent where the memory cadence wants one between
-// two of a process's readings, and a process with no reading at all are each missing.
 func (in *openDocsJudgeSeries) readingsClause() openDocsJudgeClause {
 	cadence := time.Duration(in.cadence.Memory) * time.Second
 	total := 0
@@ -567,8 +483,6 @@ func (in *openDocsJudgeSeries) readingsClause() openDocsJudgeClause {
 		openDocsJudgeN(len(in.processes), "process", "processes"), in.cadence.Memory), false, m)
 }
 
-// memoryClause: each reading's working set is below 80% of its limit; a reading without both is
-// judged by limitsClause and readingsClause.
 func (in *openDocsJudgeSeries) memoryClause() openDocsJudgeClause {
 	share := func(r *openDocsJudgeReading) float64 { return float64(*r.ws) / float64(*r.limit) }
 	var named []string
@@ -622,8 +536,6 @@ func (in *openDocsJudgeSeries) memoryClause() openDocsJudgeClause {
 	return clause
 }
 
-// driveLinesClause: with a drive, each of its sockets has its access line (the series'
-// lines_missing, the completeness gate of open-docs-series).
 func (in *openDocsJudgeSeries) driveLinesClause() openDocsJudgeClause {
 	if in.drive == nil {
 		return openDocsJudgeNoDrive("drive lines", openDocsJudgeCountMeasure("open_docs.drive.lines_missing", nil))
@@ -636,8 +548,6 @@ func (in *openDocsJudgeSeries) driveLinesClause() openDocsJudgeClause {
 	return openDocsJudgeClauseOf("drive lines", fmt.Sprintf("each of the drive's %d sockets has its access line", d.Sockets), false, m)
 }
 
-// reachedClause: with a drive, some reading at or before its started + warmup_s reaches 95% of the
-// target (R2's "within the warm-up").
 func (in *openDocsJudgeSeries) reachedClause() openDocsJudgeClause {
 	m := openDocsJudgeRatioMeasure("open_docs.reached", float64(openDocsJudgeTargetNum)/openDocsJudgeTargetDen, ">=")
 	if in.drive == nil {
@@ -672,19 +582,6 @@ func (in *openDocsJudgeSeries) reachedClause() openDocsJudgeClause {
 		in.countName(), in.ofTarget(first.n), openDocsJudgeStamp(first.at), end), false, m)
 }
 
-// documentsClause: the measured window (from ≤ at ≤ to) holds each reading the documents cadence
-// wants in it, and each of its readings is at or above 95% of the target. A reading is absent
-// before the window's first reading when that comes one cadence or more after from (the cadence
-// wants one at first − cadence, which is not before from), between two readings more than one
-// cadence apart, and after the window's last reading when to is one cadence or more after it (the
-// cadence wants one at last + cadence, which is not after to), as in the series of a drive that a
-// signal ends inside its window; a day's readings stop one cadence before its own end, so a window
-// that ends there wants no reading at that end. A FAIL names the first absent time and counts the other absent
-// readings, then names the first reading below 95% and counts the others below, so a window that
-// has both names both, the absent reading first; a window with no reading fails as such. Its two
-// measures each take the state of their own miss: open_docs.documents.min_share, the lowest of the
-// readings the window holds over the target, and open_docs.documents.absent, the count of absent
-// readings.
 func (in *openDocsJudgeSeries) documentsClause() openDocsJudgeClause {
 	m := openDocsJudgeRatioMeasure("open_docs.documents.min_share", float64(openDocsJudgeTargetNum)/openDocsJudgeTargetDen, ">=")
 	a := openDocsJudgeCountMeasure("open_docs.documents.absent", nil)
@@ -729,9 +626,6 @@ func (in *openDocsJudgeSeries) documentsClause() openDocsJudgeClause {
 	if readings == 0 {
 		return openDocsJudgeClauseOf("documents", "no documents reading in the measured window "+strings.TrimPrefix(window, "from "), true, m, a)
 	}
-	// A day's readings run from its -from to one cadence before its -to (open-docs-day, whose span
-	// is a whole number of cadences), so a window that ends at the day's own end, one cadence after
-	// the series' last reading, wants none there.
 	dayEnd := in.kind == openDocsKindDay && in.to.Equal(in.docs[len(in.docs)-1].at.Add(cadence))
 	if n := int(in.to.Sub(last.at) / cadence); n > 0 && !dayEnd {
 		note(last.at.Add(cadence), n)
@@ -763,11 +657,6 @@ func (in *openDocsJudgeSeries) documentsClause() openDocsJudgeClause {
 		in.countName(), in.ofTarget(low.n), openDocsJudgeStamp(low.at), of), false, m, a)
 }
 
-// peakLines are the lines after the clauses: the peak of documents (the highest reading of the
-// count judged over the whole series, the earliest of equal ones), each process's peak (its
-// highest working set, the earliest of equal ones) against that reading's limit, and for a day
-// each pod's working set at the peak of documents: from its memory reading at t whose interval
-// (t − the memory cadence, t] holds the peak, for each pod that has one.
 func (in *openDocsJudgeSeries) peakLines() []string {
 	var lines []string
 	var peak *openDocsJudgeDoc

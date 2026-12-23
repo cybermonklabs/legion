@@ -137,7 +137,7 @@ func TestMergeBotLandsDirectSettlesStageEraHalves(t *testing.T) {
 		// Stage-era facts about the members: #1's head left in a conflict, so it stays out, and #2
 		// alone stalled, so it cools down.
 		conflict := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: r.group.Members[:1], StartedMode: mergebot.ModeStage}
-		if ok, err := r.s.StartStaging(t.Context(), conflict); err != nil || !ok {
+		if ok, err := r.s.StartStaging(t.Context(), conflict, nil); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		left := []mergebot.StagingLeft{{Repo: stagingRepo, Staging: conflict.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftConflict, Test: "pkg/x.go"}}
@@ -145,7 +145,7 @@ func TestMergeBotLandsDirectSettlesStageEraHalves(t *testing.T) {
 			t.Fatal(ok, err)
 		}
 		stalled := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: r.group.Members[1:2], StartedMode: mergebot.ModeStage}
-		if ok, err := r.s.StartStaging(t.Context(), stalled); err != nil || !ok {
+		if ok, err := r.s.StartStaging(t.Context(), stalled, nil); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		if ok, err := r.s.EndStalledStaging(t.Context(), stagingRepo, stalled.ID, stalled.Progress(), "temporary worker outage", mergebot.ModeStage); err != nil || !ok {

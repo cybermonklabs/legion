@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A session whose listener calls carry no credential now logs one line saying why: its broker
+  trade failed, or this machine names neither a bearer nor a broker route. The plugin ships
+  `dispatch envoy-credential`, which prints the headers one listener request needs, for a shell
+  command that calls the listener itself.
+time: 2026-12-16T18:22:31Z
+custom:
+    Issue: INFRA-7414

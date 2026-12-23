@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The v1 OpenAPI document (`dispatch-openapi.json`) declares the optional display-tree fields of the node model's texts and of the cuts of them that reads answer: a risk's `heading_tree`, `early_warning_tree` and `prevention_tree`, a constraint's `standard_tree`, `reference_tree`, `measurement_tree`, `value_tree` and `taken_where_tree`, a lens's `verdict_tree`, the `text_tree` of a finding and of a proposed node's excerpt, the `words_tree` of a lens kind and of a run of the command bar, the `standard_tree` and `reference_tree` of a lens kind's source, a person-page row's `title_tree` and a reference target's `name_tree`. The v2 OpenAPI document (`dispatch-openapi-v2.json`) declares the ones its routes answer: a run's `words_tree`, a person-page row's `title_tree` and a reference target's `name_tree`.
+time: 2026-12-07T10:29:25.608436908Z
+custom:
+    Issue: pr7739

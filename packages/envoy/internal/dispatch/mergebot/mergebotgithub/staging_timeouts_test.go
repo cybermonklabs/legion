@@ -115,7 +115,7 @@ func TestStagingTimeoutRemainsUnexplainedBesideKnownFailures(t *testing.T) {
 	}
 	timeouts := 0
 	for _, job := range failures.Jobs {
-		if job.Name == "job timeout" && job.TargetsFile == nil && !job.SetupOnly {
+		if job.Name == "job timeout" && !job.Evidence.Present() && !job.SetupOnly {
 			timeouts++
 		}
 	}

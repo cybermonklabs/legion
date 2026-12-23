@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -31,10 +32,10 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 	return p.at
 }
 
-// attestationCaller is the caller kind (githubrate.WithCaller) of an attesting completion's reads
+// AttestationCaller is the caller kind (githubrate.WithCaller) of an attesting completion's reads
 // of its inputs' ancestry (readAttestation), which the daemon's rate reading counts its calls on
 // each installation by.
-const attestationCaller = "attestation"
+const AttestationCaller = "attestation"
 
 // readAttestation does GitHub I/O before the fact lock. An unchanged joined read already has
 // ancestry evidence from the outbox. Every other read must contain each recorded source SHA;
@@ -44,7 +45,8 @@ const attestationCaller = "attestation"
 // would otherwise send a read no core accepts (INFRA-9239). That run is the completion's own where
 // it is the step's, whatever its start raised (readEntry), else role's run where the task stands
 // (roleEntry).
-func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, role claim.Role) (*intake.AttestationRead, bool) {
+func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role) (*intake.AttestationRead, bool) {
+	head := req.Commit
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
 	}
@@ -76,6 +78,9 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	}
 	inputs, ready := p.plan.CompletionInputs(p.task, place.Position)
 	if !ready {
+		inputs, ready = workflowcore.SharedReturnReadInputs(*p.issue, p.plan, p.task, place.Position, row, role, req.Verdict, req.FailedTasks)
+	}
+	if !ready {
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_INPUT_RUNNING", "An input has no usable recorded pass. Nothing was recorded.")
 		return nil, false
 	}
@@ -87,7 +92,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		return nil, false
 	}
 	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: p.readEntry(run, place.Position), Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
-	ctx := githubrate.WithCaller(r.Context(), attestationCaller)
+	ctx := githubrate.WithCaller(r.Context(), AttestationCaller)
 	var github githubrest.Client
 	for id, source := range inputs {
 		if source == head || task.JoinedHead == head && task.JoinedInputs[id] == source {

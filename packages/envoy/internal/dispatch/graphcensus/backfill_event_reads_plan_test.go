@@ -17,18 +17,23 @@ import (
 // The seed of TestTheBackfillsEventReadsProbeTheirIndexes: eventPlanIssues issues, each with one
 // document at eventPlanVersions versions and eventPlanBlocksPerVersion block rows naming no node
 // changed at each version, and the artifact.version event of each version; eventPlanComments
-// comments naming no node, each with the comment.created event that stored it; and
-// eventPlanFiller events of another type. The blocks and the comments each fit in one batch
-// (backfillBatch), so the first batch of each read reaches every one of them, and the filler makes a
-// read of events whole cost the planner more than a probe of an index's key, as it does on any
-// deployment's events.
+// comments naming no node, each with the comment.created event that stored it, and
+// eventPlanEditedRoles of them edited to mention a role of their own, with the comment.edited
+// event of each edit, the one event that names that role; and eventPlanFiller events of another
+// type. The blocks and the comments each fit in one batch (backfillBatch), so the first batch of
+// each read reaches every one of them, and the filler makes a read of events whole cost the
+// planner more than a probe of an index's key, as it does on any deployment's events.
 const (
 	eventPlanIssues           = 20
 	eventPlanVersions         = 3
 	eventPlanBlocksPerVersion = 2
 	eventPlanComments         = 50
+	eventPlanEditedRoles      = 3
 	eventPlanFiller           = 5000
 )
+
+// eventPlanEditedRole begins the name of each role an edit of the seed mentions.
+const eventPlanEditedRole = "bev-edited-"
 
 // eventPlanRead is one of the backfill's reads of events, the index it must probe for each event it
 // reads, and how many times the plan must run that probe for the seed: once for each event the
@@ -50,14 +55,19 @@ type eventPlanRead struct {
 // tenth of that.
 //
 // The seed is read first, and each read must answer every block and comment it seeded with the
-// event that recorded it, so the plans below are of reads that find their events. Then, with hash
-// and merge joins off and under each plan-cache mode, every read of events in the analyzed plan
-// must be a probe of the read's index by its first key, run once for each event the batch resolves
-// (relationReads). The control is the same read with that index dropped inside the explaining
-// transaction, as the database stood before its migration: it must plan, run, and fail the check
-// under both modes with a read of events that ran. The block batch is explained from the empty
-// address, as the backfill starts it, which explaintest once wrote as null, an empty batch whose
-// events read never ran: the count of probes is what tells the two apart.
+// event that recorded it, so the plans below are of reads that find their events. So must the role
+// pass's read of the roles the log addressed (readRoleRows), which shares the census's row side
+// (addressedRoles) and reads every event of the types that name a role, the comment.edited of an
+// edit that adds a mention among them (dispatch://INFRA-7343, plan v9, W3's edit): it must answer
+// each role an edit of the seed mentioned with that edit's event. No index narrows that read, so
+// it has no plan held below. Then, with hash and merge joins off and under each plan-cache mode,
+// every read of events in the analyzed plan must be a probe of the read's index by its first key,
+// run once for each event the batch resolves (relationReads). The control is the same read with
+// that index dropped inside the explaining transaction, as the database stood before its
+// migration: it must plan, run, and fail the check under both modes with a read of events that
+// ran. The block batch is explained from the empty address, as the backfill starts it, which
+// explaintest once wrote as null, an empty batch whose events read never ran: the count of probes
+// is what tells the two apart.
 func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -89,6 +99,20 @@ func TestTheBackfillsEventReadsProbeTheirIndexes(t *testing.T) {
 		gotCommentEvents[id] = causes[i]
 	}
 	requireSameEvents(t, "the comment batch", gotCommentEvents, wantCommentEvents, eventPlanComments)
+
+	wantRoleEvents := eventsByKey(t, pool, `
+		select substring(payload->'mentions'->0->>'target' from 6), id from events where type = 'comment.edited'`)
+	roles, err := readRoleRows(ctx, database)
+	if err != nil {
+		t.Fatalf("read the role pass's rows: %v", err)
+	}
+	gotRoleEvents := map[string]int64{}
+	for _, row := range roles {
+		if strings.HasPrefix(row.name, eventPlanEditedRole) {
+			gotRoleEvents[row.name] = row.event
+		}
+	}
+	requireSameEvents(t, "the role pass", gotRoleEvents, wantRoleEvents, eventPlanEditedRoles)
 
 	keys := explaintest.NewIndexKeys(pool)
 	for _, read := range []eventPlanRead{{
@@ -243,6 +267,18 @@ func seedEventPlan(t *testing.T, pool *store.Pool) {
 		from comments c where c.issue_key like 'BEV-%'
 	`); err != nil {
 		t.Fatalf("record each comment's comment.created event: %v", err)
+	}
+	// The edits, each adding a mention of a role of its own, which only its comment.edited names:
+	// the comment's mentions after the edit, as the edit's event lists them.
+	if _, err := pool.Exec(ctx, `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select c.issue_key, 900 + row_number() over (partition by c.issue_key order by c.id), 'comment.edited',
+		       '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('id', c.id::text, 'mentions', jsonb_build_array(jsonb_build_object(
+		           'target', 'role:' || $2::text || c.id::text, 'delivery', 'steer', 'session_id', null))), false
+		from (select id, issue_key from comments where issue_key like 'BEV-%' order by id limit $1) c
+	`, eventPlanEditedRoles, eventPlanEditedRole); err != nil {
+		t.Fatalf("record the comment.edited event of each edit that adds a role's mention: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
 		insert into events (issue_key, seq, type, actor, payload, notify)

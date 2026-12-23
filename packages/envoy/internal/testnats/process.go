@@ -31,13 +31,6 @@ const ProcessReady = "testnats helper process ready: "
 
 var processReadyPrefix = []byte(ProcessReady)
 
-// processRunnerEnv names, where it is set, a program that runs each helper and each command in
-// this process's place (StartProcess, HubProcess): `<program> <name> <binary> <its arguments>`,
-// with its environment, where name is the helper test, or the command's name with no arguments.
-// The program runs it where it chooses, a container with a CPU limit of its own say, hands it the
-// program's stdin and hands back its output, forwards its real exit status, and owns cancellation
-// and teardown of any remote process or container it started: killing the local runner does not
-// by itself prove that a remote process stopped.
 const processRunnerEnv = "TESTNATS_PROCESS_RUNNER"
 
 // Process is a program in a process of its own: this test binary run again as one test of its own,
@@ -60,26 +53,15 @@ type Process struct {
 	output     *processOutput
 	outputDone chan struct{}
 
-	// reaped closes once the sole reaper goroutine's cmd.Wait returns; waitErr is written before
-	// that close and read only after reaped closes.
 	reaped  chan struct{}
 	waitErr error
 
-	// shutdownOnce owns closing stdin, waiting/killing, and joining the reaper and output reader so
-	// failed startup, Stop, overlapping Stop calls and t.Cleanup share one shutdown completion.
 	shutdownOnce sync.Once
 	shutdownErr  error
 }
 
-// processOutput captures every byte a Process writes, a last line with no trailing newline
-// included, in its logCapture, which String reads while the process still writes, and signals the
-// first ProcessReady line on ready.
-// Its one writer is startProcess's output reader, so partial and readySent are that writer's
-// alone; the capture's own mutex guards the bytes, and nothing holds it while waiting for process
-// exit.
 type processOutput struct {
 	logCapture
-	// partial is the line read for ProcessReady since the last newline; nil once ready is sent.
 	partial   []byte
 	ready     chan string
 	readySent bool
@@ -121,9 +103,6 @@ func (o *processOutput) deliverReady(line []byte) {
 	o.ready <- string(answer)
 }
 
-// helperTimeoutArg formats an explicit -test.timeout for the helper process from t's remaining
-// deadline, or explicit 0 when the parent test has no deadline, so the helper never falls back to
-// Go's unrelated ten-minute default.
 func helperTimeoutArg(t testing.TB) string {
 	if timed, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
 		if deadline, bounded := timed.Deadline(); bounded {
@@ -134,8 +113,6 @@ func helperTimeoutArg(t testing.TB) string {
 	return "-test.timeout=0"
 }
 
-// cleanupBound returns a bounded deadline inside the reserved cleanup share for post-deadline reap
-// and output-reader joins so cleanup work never runs unboundedly or past go test's alarm.
 func cleanupBound(t testing.TB) waitEnd {
 	share := testwait.CleanupShare
 	if timed, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
@@ -156,11 +133,6 @@ func StartProcess(t testing.TB, binary, helper string, env ...string) (*Process,
 	return startProcess(t, helper, binary, []string{"-test.run=^" + helper + "$", "-test.count=1", "-test.v", helperTimeoutArg(t)}, env)
 }
 
-// startProcess runs binary with args, through the runner processRunnerEnv names where it is set,
-// alone in a process of its own, the Process named name, with env added to this process's
-// environment, and returns once that process prints its ProcessReady line, with what follows it on
-// that line. A process that ends before that line, or that has not printed it by the end of a wait
-// on a server's own fact (boundOf), fails the test naming it and all it printed.
 func startProcess(t testing.TB, name, binary string, args, env []string) (*Process, string) {
 	t.Helper()
 	program := binary
@@ -191,8 +163,6 @@ func startProcess(t testing.TB, name, binary string, args, env []string) (*Proce
 		_ = outW.Close()
 		t.Fatalf("start the process %s: %v", name, err)
 	}
-	// Close the parent's copies of the child-owned ends immediately after Start so EOF is observed
-	// once the process (and any descendant inheriting the pipe) closes them.
 	_ = inR.Close()
 	_ = outW.Close()
 
@@ -206,12 +176,10 @@ func startProcess(t testing.TB, name, binary string, args, env []string) (*Proce
 		outputDone: make(chan struct{}),
 		reaped:     make(chan struct{}),
 	}
-	// One sole reaper calls cmd.Wait independently of output completion.
 	go func() {
 		p.waitErr = p.cmd.Wait()
 		close(p.reaped)
 	}()
-	// One output reader drains every byte of the combined stdout/stderr pipe.
 	go func() {
 		defer close(p.outputDone)
 		_, _ = io.Copy(p.output, outR)
@@ -230,7 +198,6 @@ func startProcess(t testing.TB, name, binary string, args, env []string) (*Proce
 	case answer := <-p.output.ready:
 		return p, answer
 	case <-p.reaped:
-		// Give the reader a bounded chance to finish draining any ready line buffered before exit.
 		_ = receivedBy(p.outputDone, bound)
 		reason = "ended before it was ready"
 	case <-p.outputDone:
@@ -238,8 +205,6 @@ func startProcess(t testing.TB, name, binary string, args, env []string) (*Proce
 	case <-deadline:
 		reason = fmt.Sprintf("was not ready by %s, short of the test's deadline", bound)
 	}
-	// Check readiness once more so an arrival simultaneous with exit, output close, or deadline
-	// expiry is taken.
 	select {
 	case answer := <-p.output.ready:
 		return p, answer
@@ -250,8 +215,6 @@ func startProcess(t testing.TB, name, binary string, args, env []string) (*Proce
 	return nil, ""
 }
 
-// receivedBy reports whether ch closes by bound, checking ch once more beside deadline expiry so a
-// completion simultaneous with the timer is taken. With no deadline it waits until ch closes.
 func receivedBy(ch <-chan struct{}, bound waitEnd) bool {
 	if !bound.bounded {
 		<-ch
@@ -272,9 +235,6 @@ func receivedBy(ch <-chan struct{}, bound waitEnd) bool {
 	}
 }
 
-// shutdown executes the single shutdown sequence once and shares its completion across failed
-// startup, Stop, overlapping Stop calls and t.Cleanup. It returns whether this call ran shutdown
-// and the shutdown error.
 func (p *Process) shutdown(t testing.TB, bound waitEnd) (bool, error) {
 	owned := false
 	p.shutdownOnce.Do(func() {
@@ -291,9 +251,6 @@ func (p *Process) finish(t testing.TB, bound waitEnd) error {
 			_ = p.outputR.Close()
 			return p.waitErr
 		}
-		// The process exited, but something (such as an inherited descendant) kept the output pipe
-		// write end open past bound. Force-close the read end to release the reader within the
-		// reserved cleanup share; forced output closure is always a named failure.
 		_ = p.outputR.Close()
 		drained := receivedBy(p.outputDone, cleanupBound(t))
 		var problems []string
@@ -310,8 +267,6 @@ func (p *Process) finish(t testing.TB, bound waitEnd) error {
 		return errors.New(strings.Join(problems, "; "))
 	}
 
-	// The owned command did not exit by bound: kill only the owned command, bound the remaining
-	// reap, and close the owned output read end so the reader cannot block on an inherited writer.
 	killErr := p.cmd.Process.Kill()
 	reaped := receivedBy(p.reaped, cleanupBound(t))
 	_ = p.outputR.Close()
@@ -356,8 +311,6 @@ func (p *Process) Stop(t testing.TB) {
 // StartCalloutHubProcess) stops it, or ends.
 func AwaitStop() { _, _ = io.Copy(io.Discard, os.Stdin) }
 
-// hubProcessEnv names, in a hub process's environment, the directory of the hub it serves: the
-// configuration (nats.conf), the client address (address) and the JetStream store (ServeHub).
 const hubProcessEnv = "TESTNATS_HUB_PROCESS_DIR"
 
 // HubProcess is a nats-server in a process of its own (Process), served by the hubprocess command
@@ -390,8 +343,6 @@ func StartCalloutHubProcess(t testing.TB, binary string, keys CalloutKeys, stati
 	if err != nil {
 		t.Fatalf("reserve the hub process's address: %v", err)
 	}
-	// Register reservation cleanup before launching any child process so LIFO cleanup stops the
-	// last child before releasing the reserved port.
 	t.Cleanup(func() { _ = syscall.Close(reservation) })
 	address := net.JoinHostPort(ip.String(), strconv.Itoa(port))
 	h := &HubProcess{
@@ -438,11 +389,6 @@ func (h *HubProcess) launch(t testing.TB, config string) {
 	h.process, h.monitor = process, monitor
 }
 
-// hubReadyProbe is the span ServeHub gives each ask of the hub's own readiness
-// (ReadyForConnections). ServeHub runs in the hubprocess command, with no test whose wait could
-// pace its asks as awaitReady's does with readyProbe, so this span paces them: over 25 ms,
-// nats-server checks its listeners every 25 ms within it rather than at once again, and ServeHub
-// reads the hub's log for a fatal error between asks.
 const hubReadyProbe = 100 * time.Millisecond
 
 // ServeHub serves the hub of a HubProcess in the hubprocess command's process, from the directory

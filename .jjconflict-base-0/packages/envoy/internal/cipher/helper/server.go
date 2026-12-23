@@ -1,0 +1,2033 @@
+//go:build linux
+
+package helper
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	neturl "net/url"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/internal/cipher/leasetime"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
+)
+
+// Server answers the helper socket. PeerOf is a field so tests can present a chosen pid.
+type Server struct {
+	Registry *Registry
+	Broker   *Broker
+	Hostname string
+	PeerOf   func(*net.UnixConn) (*Peer, error)
+	Log      *slog.Logger
+	// MinRenew floors the renew cadence; the interval is a third of the lease the broker gave,
+	// never below it (leasetime.HelperRenewAfter). Every caller sets it:
+	// cmd/cipher-helper sets leasetime.HelperMinRenew, the wait the broker's lease bound
+	// counts this renewer by, and a test sets a shorter one to drive the loop in real time.
+	MinRenew time.Duration
+	// Clock is the time this server's own timers run on: a register's wait, the backoff of every
+	// retry (retryUntilStop) and the enroll retry's held ladder, the first confirming renew's
+	// bound, the renew cadence, a drain's bound, a broker-call op's bound and the timer that
+	// answers it (brokerCall), and each connection's deadline (connDeadline). A dormant session is
+	// measured on it too: the moment it is parked (dormantRecord, Recover), the cutoff
+	// SweepDormant reads that moment against, and the tick of SweepLoop. Nil is clock.Real, and
+	// production (cmd/cipher-helper) leaves it nil: a fake set there holds every one of those
+	// still until something moves it, the exchange bound (ExchangeBound) and the first confirming
+	// renew's bound among them, which then never end a stuck read or a broker that does not
+	// answer. A test hands it a clocktest.Fake and moves it rather than waiting a cadence out.
+	// The Broker's own timers take the clock the Broker is given.
+	Clock clock.Clock
+	// ExchangeBound replaces DefaultExchangeBound for each connection's exchange (see
+	// DefaultExchangeBound for what it covers); zero, which cmd/cipher-helper leaves it, means
+	// DefaultExchangeBound (5 s). A broker-call op's connection takes the deadline brokerCall
+	// sets once its request is read, whatever this field is. A wall-clock test rig sets it to
+	// the shared test give-up span before serving, so a client held between connect and write
+	// does not lose its call. A rig on a fake leaves it zero, since no stall of the host moves
+	// the fake.
+	ExchangeBound time.Duration
+	// calls counts the connections Serve accepted that may still owe a broker call's answer, and
+	// pending is the same count as a number, for the "connections" attribute of the line Serve
+	// logs while it waits on calls: each connection counts from its accept until its handler has
+	// read a request that is not a broker call, or has written the answer of one that is (Serve).
+	calls   sync.WaitGroup
+	pending atomic.Int64
+	// dormantGraceNS is DefaultDormantGrace unless SetDormantGrace names another: how long a
+	// named session's identity is kept for it to come back to before SweepDormant revokes it.
+	// Atomic, because a test sets it while the Server's own goroutines (retire, Recover's log
+	// line) read it; a plain field there would be a data race.
+	dormantGraceNS atomic.Int64
+	// drainBoundNS is DefaultDrainBound unless SetDrainBound names another: how long a drain
+	// holds before the helper ends it by itself (drain). Atomic for the reason dormantGraceNS is.
+	drainBoundNS atomic.Int64
+	// drainTimer, when set (setDrainTimer), arms the timer that ends a drain in place of the
+	// server clock's AfterFunc: the seam through which a test sees the bound a drain's timer is
+	// armed with and fires it itself, so no clock decides the row. Atomic for the reason
+	// dormantGraceNS is.
+	drainTimer atomic.Pointer[func(bound time.Duration, end func())]
+	// testRegisterWaiting, when set, runs in waitForRegister once a register call has taken its
+	// wait and none of the channels it waits on has fired, just before it blocks: the seam through
+	// which a test knows that this Server's own register call is waiting, and no other Server's.
+	// No production caller sets it. Atomic, since a test sets it while the Server serves.
+	testRegisterWaiting atomic.Pointer[func()]
+	// revokesInFlight counts every revoke fired off (goRevoke, and the dormant sweep's through
+	// goCounted) until it has returned, and revokesIdle is closed each time that count falls to
+	// zero, so a test that must see a revoke land waits for it (the tests' waitRevokes) rather than
+	// polling a fixed span for its effect.
+	// It is not a sync.WaitGroup: a session's own goroutine can fire a revoke off while a test
+	// waits with none in flight, and a WaitGroup forbids an Add from zero concurrent with a Wait.
+	// Both under revokesMu.
+	revokesMu       sync.Mutex
+	revokesInFlight int
+	revokesIdle     chan struct{}
+}
+
+// clock is the time this server's timers run on: Clock, or the wall clock when it is nil.
+func (s *Server) clock() clock.Clock {
+	if s.Clock == nil {
+		return clock.Real()
+	}
+	return s.Clock
+}
+
+func (s *Server) exchangeBound() time.Duration {
+	if s.ExchangeBound > 0 {
+		return s.ExchangeBound
+	}
+	return DefaultExchangeBound
+}
+
+// Serve accepts until ctx ends. Each connection carries one request.
+//
+// It returns only once every broker-call op it accepted has written its answer, so a helper that
+// stops (cmd/cipher-helper exits when Serve returns) never closes a client's connection with no
+// answer while a broker call runs. On a stop ctx has ended, so each op's own context has ended
+// with it, and the wait is at most the bound plus the timer's slack (brokerCall), in practice the
+// time it takes to write the answers. Each connection is counted before its handler starts, since
+// an Add that moves a WaitGroup's count up from zero must come before the Wait it would hold, and
+// the handler gives the count back as soon as it has read a request that is not a broker call: no
+// other op holds the stop, whatever it waits on (a register's wait_seconds does not watch ctx). A
+// connection whose request is still being read holds it for at most the Server's exchange bound
+// (ExchangeBound, DefaultExchangeBound's 5 s in a deployment), on the server's clock (connDeadline).
+//
+// It then waits for the revokes it fired off (awaitRevokes), the one piece of work that outlives
+// the answer it belongs to (retire). A helper whose process exits when Serve returns would
+// otherwise cut a revoke off mid-request, and in a test binary such a revoke runs on into the
+// tests that follow: a goroutine of a test that has ended, reading whatever those tests set.
+func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+	}()
+	for {
+		conn, err := ln.AcceptUnix()
+		if err != nil {
+			s.awaitCalls()
+			s.awaitRevokes()
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		s.calls.Add(1)
+		s.pending.Add(1)
+		go s.handle(ctx, conn)
+	}
+}
+
+// awaitCalls waits until every connection Serve counted has been given back (doneCall), and
+// logs at WARN how many it waits for when there are any.
+func (s *Server) awaitCalls() {
+	if n := s.pending.Load(); n > 0 {
+		s.Log.Warn("the helper is stopping; it waits for the connections that may still owe a broker call's answer", "connections", n, "bound", DefaultBrokerCallBound)
+	}
+	s.calls.Wait()
+}
+
+// awaitRevokes waits for the revokes the helper fired off (goRevoke, goCounted) to return. Each
+// runs under Serve's ctx, so on a stop each ends at its next step rather than running its retry
+// schedule out. It reads the count again after every wait, since a session's own goroutine
+// (watchExit) can fire one off while this waits.
+func (s *Server) awaitRevokes() {
+	for {
+		s.revokesMu.Lock()
+		idle, inFlight := s.revokesIdle, s.revokesInFlight
+		s.revokesMu.Unlock()
+		if inFlight == 0 {
+			return
+		}
+		<-idle
+	}
+}
+
+// doneCall gives back the count Serve took for one connection.
+func (s *Server) doneCall() {
+	s.pending.Add(-1)
+	s.calls.Done()
+}
+
+// peerOps are the ops judged on who the caller is: each resolves the peer's session from its
+// pid, through an ancestry walk the pinned pidfd holds still. Every other op is a broker-call op
+// (brokerCallOps) or a question about the helper itself (see the switch below), and the socket's
+// own mode — 0600, this user's — is the whole of what guards it, which is why the peer is
+// pinned for these and for nothing else: a kernel that cannot pin one (SO_PEERPIDFD is Linux
+// 6.5) still enrols a box's key and still logs this machine in.
+var peerOps = map[string]bool{"register": true, "sign": true, "sign-request": true, "sign-launcher": true, "unregister": true}
+
+func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
+	release := sync.OnceFunc(s.doneCall)
+	defer release()
+	defer conn.Close()
+	deadline := &connDeadline{clock: s.clock(), conn: conn}
+	defer deadline.stop()
+	deadline.set(s.exchangeBound())
+	line, err := bufio.NewReaderSize(conn, maxLine).ReadBytes('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return
+	}
+	var req Request
+	if err := json.Unmarshal(line, &req); err != nil {
+		s.reply(conn, Response{Code: CodeBadRequest, Error: "one JSON object per line"})
+		return
+	}
+	if brokerCallOps[req.Op] == nil {
+		release()
+	}
+	var peer *Peer
+	var pid int
+	if peerOps[req.Op] {
+		if peer, err = s.PeerOf(conn); err != nil {
+			s.reply(conn, Response{Code: CodeUnidentified, Error: "the kernel did not identify the peer: " + err.Error()})
+			return
+		}
+		if pid = peer.PID(); pid == 0 {
+			peer.Close()
+			s.reply(conn, Response{Code: CodeUnidentified, Error: "the peer exited before it was identified"})
+			return
+		}
+	}
+	var resp Response
+	switch req.Op {
+	case "register":
+		wait := time.Duration(req.WaitSeconds) * time.Second
+		if wait > 0 {
+			deadline.set(wait + s.exchangeBound())
+		}
+		sessionID := ""
+		if req.SessionID != nil {
+			sessionID = *req.SessionID
+		}
+		projects, err := sessionProjects(req.Projects)
+		if err != nil {
+			peer.Close()
+			resp = Response{Code: CodeBadRequest, Error: err.Error()}
+			break
+		}
+		resp = s.register(ctx, peer, pid, sessionID, projects, req.Attach, req.RootPID, wait)
+	case "sign":
+		resp = s.sign(peer, pid, req.Method, req.URL)
+	case "sign-request":
+		resp = s.signRequest(peer, pid, req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations)
+	case "sign-launcher":
+		resp = s.signLauncher(peer, pid, req.Method, req.URL)
+	case "unregister":
+		resp = s.unregister(ctx, peer, pid)
+	case "sessions":
+		resp = s.sessions()
+	case "drain":
+		resp = s.drain()
+	case "undrain":
+		s.Registry.Undrain()
+		s.Log.Info("undrained: taking new sessions again")
+		resp = Response{OK: true}
+	case "login":
+		resp = s.brokerCall(ctx, deadline, req.Op, s.login)
+	case "login-status":
+		resp = s.loginStatus()
+	case "enroll-session-key":
+		if s.Registry.Draining() {
+			resp = drainingResponse
+			break
+		}
+		projects, err := sessionProjects(req.Projects)
+		if err != nil {
+			resp = Response{Code: CodeBadRequest, Error: err.Error()}
+			break
+		}
+		resp = s.brokerCall(ctx, deadline, req.Op, func(ctx context.Context) Response {
+			return s.enrollSessionKey(ctx, req.RuntimeID, req.Thumbprint, req.SessionID, projects)
+		})
+	case "unenroll-session-key":
+		resp = s.brokerCall(ctx, deadline, req.Op, func(ctx context.Context) Response {
+			return s.unenrollSessionKey(ctx, req.EnrollmentID)
+		})
+	case "version":
+		resp = Response{OK: true, Version: buildversion.String()}
+	default:
+		resp = Response{Code: CodeBadRequest, Error: "unknown op " + req.Op}
+	}
+	s.reply(conn, resp)
+}
+
+func (s *Server) reply(conn net.Conn, resp Response) {
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return
+	}
+	_, _ = conn.Write(append(data, '\n'))
+}
+
+// connDeadline is one connection's deadline, kept on the server's clock: set names the moment, d
+// from the clock's present, at which every read and write still pending on conn fails as at a
+// passed deadline, and every later one too (conn.SetDeadline with the wall clock's present), in
+// place of the moment it named before; stop disarms it once the handler is done with conn. On
+// clock.Real that is the moment conn.SetDeadline(time.Now().Add(d)) names. On a test's
+// clocktest.Fake it comes only where the test moves the fake, so no stall of the host cuts a
+// connection a row holds open on the fake. Only the connection's handler calls set and stop.
+type connDeadline struct {
+	clock clock.Clock
+	conn  net.Conn
+	mu    sync.Mutex
+	// timer is the deadline armed now, nil once stopped. Under mu, which its function takes too,
+	// so a deadline set or stopped after it fired never has it cut the connection.
+	timer clock.Timer
+}
+
+// set arms the deadline d from the clock's present, in place of the one armed before it, and
+// lifts a deadline that one already set on conn, as conn.SetDeadline with a later moment does.
+func (c *connDeadline) set(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+	_ = c.conn.SetDeadline(time.Time{})
+	var timer clock.Timer
+	timer = c.clock.AfterFunc(d, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.timer == timer {
+			_ = c.conn.SetDeadline(time.Now())
+		}
+	})
+	c.timer = timer
+}
+
+// stop disarms the deadline once the handler is done with conn.
+func (c *connDeadline) stop() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+}
+
+// brokerCallOps are the ops whose answer is the outcome of a broker call the helper makes while
+// the client waits, each run under the bound (brokerCall), and each op's own refusal for an
+// outcome it does not know, which brokerCall answers at its timer. It is the one list of both,
+// so an op that brokerCall runs cannot be left out of the ops Serve waits for when it stops.
+// unregister calls the broker too, but what it answers is local, the session retired, and its
+// revoke goes on after the answer (retire). No other op calls the broker before it answers.
+var brokerCallOps = map[string]func(cause string) Response{"login": loginUnknown, "enroll-session-key": enrollUnknown, "unenroll-session-key": unenrollUnknown}
+
+// brokerCallConnSpare is how long past brokerCall's timer (the bound plus DefaultBrokerCallSlack)
+// the connection of a broker-call op stays open, so that with the slack the connection outlives
+// the bound by DefaultExchangeBound and a late answer is still written before connDeadline ends it.
+const brokerCallConnSpare = DefaultExchangeBound - DefaultBrokerCallSlack
+
+// brokerCall runs call, the broker-call op named op, under the bound B (DefaultBrokerCallBound),
+// and answers by B + S, S the timer's slack (DefaultBrokerCallSlack), whatever the op is doing. It
+// sets the connection's deadline at B + S + brokerCallConnSpare, which is B + DefaultExchangeBound,
+// so the connection stays open past the latest answer. call
+// runs on a goroutine of its own, under ctx (Serve's) ended at B, and the answer is the first of
+// its result and a timer at B + S. The bound, the timer and the connection's deadline all run on
+// the server's clock (Clock, connDeadline), so a test moves its fake past them and the host's own
+// clock cuts none of them. On the timer the answer is brokerCallOps[op](cause), the op's own
+// refusal for an outcome it does not know, and a WARN names the op and the bound; when the op ends
+// after that, its result is logged too, so an operator can see what the broker did.
+//
+// What ends the wait, in each state the op can be in while the client waits:
+//
+//   - The op returns before B, with any result: that result is the answer, with its code (an
+//     unknown outcome among them: enrollSessionKey, unenrollSessionKey, login).
+//   - An HTTP request of the op is in flight at B: the op's context ends at B, the transport ends
+//     the request, the op returns, and its result is the answer (requestReach.settle). It is
+//     unknown when the request was sent (written whole, or the broker began to answer), and when
+//     the transport held a connection for it, written or not, since HTTP/2's round trip can
+//     return for an ended context before its write of the request ends. It is a known failure
+//     when the context ended before the transport held a connection.
+//   - The op waits on a lock the helper holds across an HTTP request of its own work: the box's
+//     sign-in while it trades (cipherclient.SignInAuthority, Current and Refused), or a refresh
+//     of the machine login that clearOnInvalid's drop waits for (Broker.credMu). Each of these
+//     waits only while the op's context lives (ctxlock.Mutex.LockContext), so it ends at B, the
+//     op returns, and its result is the answer: a known failure (ENROLL_FAILED, UNENROLL_FAILED),
+//     since the op made nothing. Behind the sign-in, whose wait says it timed out, the op had sent
+//     the broker nothing, or, for an enroll, the broker had refused its first request under the
+//     person's credential (401 LAUNCHER_INVALID, Broker.enrollAs); behind a refresh, the broker
+//     refused it, and the drop returns that 401 as it came.
+//   - A login waits for a login already in progress on Broker.loginMu, a sync.Mutex. The login
+//     that holds it sends one request while it does, its device authorization, under its own
+//     op's context (contextClient), and its poll never takes loginMu, so it unlocks by the end of
+//     its own bound; a login waiting behind an earlier one gets loginMu before its own bound
+//     ends, unless a later login takes it first (a sync.Mutex keeps no order), and then the timer
+//     answers it. The timer is the backstop for an op that waits on something that does not
+//     watch its context: it ends the wait, and the answer is unknown.
+//   - The op runs local code only (signing a proof, reading the operator file): its result is the
+//     answer, at once.
+//   - The helper is stopping (ctx ends): the op's context ends with it, and then as above; Serve
+//     returns only after the answer is written.
+//
+// So when the answer is written, no HTTP round trip of the op is in flight and none can start:
+// the op's context ends at B or earlier, the answer comes at the op's result or at B + S, every
+// request the op makes carries that context (Login's device authorization through
+// Broker.contextClient), and net/http's Transport sends nothing on a context that has ended.
+//
+// The timer's answer is unknown and not failed because the timer cannot see which requests the
+// op has made.
+func (s *Server) brokerCall(ctx context.Context, deadline *connDeadline, op string, call func(context.Context) Response) Response {
+	bound, slack := DefaultBrokerCallBound, DefaultBrokerCallSlack
+	deadline.set(bound + slack + brokerCallConnSpare)
+	callCtx, cancel := s.clock().WithTimeout(ctx, bound)
+	result := make(chan Response, 1)
+	go func() {
+		defer cancel()
+		result <- call(callCtx)
+	}()
+	timer := s.clock().NewTimer(bound + slack)
+	defer timer.Stop()
+	select {
+	case resp := <-result:
+		return resp
+	case <-timer.C():
+	}
+	s.Log.Warn("a broker call did not end within its bound; its outcome is answered as unknown", "op", op, "bound", bound)
+	go func() {
+		s.Log.Warn("a broker call answered as unknown has ended", append([]any{"op", op}, resultAttrs(<-result)...)...)
+	}()
+	return brokerCallOps[op](fmt.Sprintf("the operation did not end in %s, so the helper does not know if the broker got the request", bound))
+}
+
+// resultAttrs are the log attributes of a broker-call op's result: whether it succeeded, its code
+// and error when it did not, and the enrollment id it made, where there is one. A login that
+// succeeded carries its confirmation code in Code, which is for the approver's screen and never
+// the journal, so only a refusal's code is logged.
+func resultAttrs(resp Response) []any {
+	attrs := []any{"ok", resp.OK}
+	if !resp.OK {
+		attrs = append(attrs, "code", resp.Code, "error", resp.Error)
+	}
+	if resp.EnrollmentID != "" {
+		attrs = append(attrs, "enrollment_id", resp.EnrollmentID)
+	}
+	return attrs
+}
+
+// sessionHeldMsg is the refusal a register gets when another live process already holds the omp
+// session id it names, with that id and that process's pid: the admission of a new root finds
+// one (Registry.AdmitRoot's Held) and so does the rename of a session that registered without an
+// id (Registry.ClaimName's Held). A second process may not take a session's broker identity, and
+// both sites say so in the same words.
+const sessionHeldMsg = "session %s is already registered as pid %d; a second process may not take its broker identity"
+
+// sessionAlreadyNamedMsg is the refusal a `register --session-id` gets from a process that is
+// already in a session of another name, with the name it has and the one it asked for: an
+// identity a session holds is not one another name may take over. adoptSessionID says it
+// twice, once for the identity it reads before the claim and once for a name another
+// adoptSessionID won while this one was reading, and both say it in the same words.
+const sessionAlreadyNamedMsg = "this process is in session %s, which cannot become session %s"
+
+// sessionGoneMsg is the refusal a register gets when the session it would have answered for was
+// retired — unregistered, or its process exited — before the reply went out. Both membership
+// checks answer with it: the one adoptSessionID makes for a session with no name to claim, and
+// the one registerReply makes just before it builds the reply (Registry.Holds). Neither may tell
+// a launcher its session has a broker identity that nothing live holds.
+const sessionGoneMsg = "the session this process was in ended before this register could answer for it; run: agent-secrets register"
+
+// noLauncherMsg is the refusal (NOT_A_SESSION) a register run without --exec gets from a process
+// in no session that named no launcher above it: its own process ends with the command, so a
+// session rooted there would be nobody's.
+const noLauncherMsg = "pid %d is in no registered session and no session launcher (omp) is an ancestor of it, so a session registered for it would end with this command; relaunch the session under agent-secrets register --exec -- omp …"
+
+// coversMsg is the refusal (BAD_REQUEST) a register gets for a root that a live session's root
+// descends from (Registry.AdmitRoot): a session rooted there would hold that session's processes.
+const coversMsg = "pid %d is above the live session rooted at pid %d, so a session rooted at it would hold that session's processes too; register from inside that session, or relaunch this one under agent-secrets register --exec -- omp …"
+
+// register makes pid a session root — unless pid is already inside a session, whose reply it
+// then gets — generating the key and starting enrollment in the background. Registry.Root and
+// Registry.AdmitRoot both walk /proc ancestry from pid while peer's pidfd stays open; the kernel
+// can still reuse the pid number meanwhile (Peer's doc comment), so each walk's result is
+// trusted only once peer.PID() is re-read here and still names pid — otherwise this answers
+// CodeUnidentified instead of adopting or handing back a session for a peer that no longer is
+// who it was.
+//
+// attach and rootPID are what a register run without --exec sends (Request.Attach and RootPID).
+//
+// sessionID is the omp session id the launcher names, or "" for a session with none. With one,
+// the runtime id is `session-<sessionID>` rather than `<host>:<pid>:<start ticks>`, and the
+// identity a dormant record holds for that session — its key AND its enrollment — is taken back
+// rather than made afresh, so the broker answers the enrollment it already has (its conflict is
+// keyed on (launcher credential, runtime id), and the same key under the same runtime id gets
+// the same row). That is what carries a session's pending requests and its grants across a
+// reboot. A session already registered without an id takes one here (adoptSessionID), which is
+// how a launcher that learns the id only after the agent starts gives it.
+//
+// The record is consumed where the session is inserted and nowhere else: AdmitRoot takes it,
+// re-reads the peer's pid and inserts the session, all under one lock, so a registration that
+// does not happen — the helper draining, another root winning the pid, a key that will not
+// generate, a peer the kernel replaced mid-walk — leaves the record exactly where it was and
+// never publishes a session another request or a Save beside it could see. An identity taken
+// by a registration that then fails is an identity nothing can ever reclaim, and a session
+// published before it is certain is one a restart could re-pin for a stranger.
+func (s *Server) register(ctx context.Context, peer *Peer, pid int, sessionID string, projects []string, attach bool, rootPID int, wait time.Duration) Response {
+	if existing := s.Registry.Root(pid); existing != nil {
+		if peer.PID() != pid {
+			peer.Close()
+			return Response{Code: CodeUnidentified, Error: "the peer no longer matches the identified pid"}
+		}
+		peer.Close()
+		if resp, refused := projectsDiffer(existing, projects); refused {
+			return resp
+		}
+		if resp, refused := s.adoptSessionID(ctx, existing, sessionID); refused {
+			return resp
+		}
+		return s.registerReply(existing, wait)
+	}
+	caller := pid
+	switch {
+	case rootPID != 0:
+		root, err := OpenAncestor(peer, rootPID)
+		peer.Close()
+		if err != nil {
+			s.Log.Warn("register refused: the root it named is not one this caller may name", "caller_pid", caller, "root_pid", rootPID, "error", err)
+			return Response{Code: CodeBadRequest, Error: err.Error()}
+		}
+		peer, pid = root, rootPID
+	case attach:
+		peer.Close()
+		return Response{Code: CodeNotASession, Error: fmt.Sprintf(noLauncherMsg, caller)}
+	}
+	ticks, err := StartTicks(pid)
+	if err != nil {
+		peer.Close()
+		return Response{Code: CodeBadRequest, Error: err.Error()}
+	}
+	var orphans []string
+	adm := s.Registry.AdmitRoot(pid, sessionID, func(rec Record, kept bool) (*Session, error) {
+		got := s.reclaimIdentity(sessionID, rec, kept, projects)
+		if got.RuntimeID == "" {
+			got.RuntimeID = fmt.Sprintf("%s:%d:%d", s.Hostname, pid, ticks)
+		}
+		sess, err := newSession(pid, ticks, got.RuntimeID, sessionID, got.Key, peer)
+		if err != nil {
+			return nil, err
+		}
+		sess.projects = projects
+		if got.EnrollmentID != "" {
+			sess.inherit(got.EnrollmentID)
+		}
+		orphans = takeLapsed(sess, got.Revoke, got.Blocking)
+		return sess, nil
+	}, func() bool { return peer.PID() == pid })
+	switch {
+	case adm.Draining:
+		peer.Close()
+		return drainingResponse
+	case adm.Err != nil:
+		peer.Close()
+		return Response{Code: CodeKeygen, Error: adm.Err.Error()}
+	case adm.Held:
+		peer.Close()
+		return Response{Code: CodeBadRequest, Error: fmt.Sprintf(sessionHeldMsg, sessionID, adm.Session.PID)}
+	case adm.Covers:
+		peer.Close()
+		s.Log.Warn("register refused: the root it named is above a live session", "caller_pid", caller, "root_pid", pid, "session_pid", adm.Session.PID)
+		return Response{Code: CodeBadRequest, Error: fmt.Sprintf(coversMsg, pid, adm.Session.PID)}
+	case adm.Unidentified:
+		peer.Close()
+		return Response{Code: CodeUnidentified, Error: "the peer no longer matches the identified pid"}
+	}
+	sess := adm.Session
+	if !adm.Won {
+		peer.Close()
+		if resp, refused := projectsDiffer(sess, projects); refused {
+			return resp
+		}
+		if resp, refused := s.adoptSessionID(ctx, sess, sessionID); refused {
+			return resp
+		}
+		return s.registerReply(sess, wait)
+	}
+	s.save()
+	s.adopt(ctx, sess)
+	for _, id := range orphans {
+		s.goRevoke(ctx, id)
+	}
+	if adm.Took {
+		s.Log.Info("session registered, taking back the identity it had before", "pid", pid, "caller_pid", caller, "runtime_id", sess.RuntimeID(), "session_id", sessionID, "enrollment_id", adm.Record.EnrollmentID)
+	} else {
+		s.Log.Info("session registered", "pid", pid, "caller_pid", caller, "runtime_id", sess.RuntimeID())
+	}
+	return s.registerReply(sess, wait)
+}
+
+// dormantRecord is the park function Registry.Retire takes: the record a named session leaves
+// behind, built from the identity reading Retire makes under its own lock, so nothing can land
+// between the reading and the record. A session with no omp session id leaves none — nothing
+// could ever claim it — and its enrollment is revoked by the caller instead.
+//
+// A named session is parked whether or not it has an enrollment yet. One that went away while
+// it was still enrolling — the helper holding no launcher credential, a resume interrupted —
+// would otherwise have its KEY dropped, and the identity the broker still holds could never be
+// reclaimed by the session coming back.
+//
+// A key that will not marshal (Registry.record's error, which a generated P-256 key never
+// gives) parks the session without one: the record still names the enrollments the sweep must
+// end, and the session coming back is given a fresh identity rather than this one's. That is
+// the whole of what the record was keeping, so it is logged here.
+func (s *Server) dormantRecord(sess *Session) func(identity) (Record, bool) {
+	return func(cur identity) (Record, bool) {
+		if cur.SessionID == "" {
+			return Record{}, false
+		}
+		gone := s.clock().Now()
+		rec, err := s.Registry.record(sess, cur)
+		if err != nil {
+			s.Log.Error("this session is parked without its signing key, so coming back under its name gets it a new identity, not the requests and grants of the one it had",
+				"runtime_id", cur.RuntimeID, "session_id", cur.SessionID, "error", err)
+		}
+		rec.GoneAt = &gone
+		return rec, true
+	}
+}
+
+// reclaimIdentity is the identity a session named sessionID takes: the dormant record's runtime
+// id, key and enrollment when there is a record whose key reads, and the session-scoped runtime
+// id with a fresh key otherwise. A session with no id at all gets an empty runtime id, and its
+// caller builds the pid-keyed one.
+//
+// A record whose key will not parse (a records file edited or truncated) costs the session its
+// continuity, never its ability to run: it gets a new identity, which is what it got before
+// records carried keys at all. The enrollments that record named are then nobody's to keep —
+// their key is unreadable — and the live one sits under the very runtime id the fresh key is
+// about to enrol, which the broker refuses outright (409 ALREADY_ENROLLED, its conflict being
+// keyed on (launcher credential, runtime id)). Both go to Revoke, that one first, so the
+// session revokes it before enrolling rather than retrying until its lease lapses. A record the
+// sweep has taken holds no key (Registry.ExpiredDormant) and is read the same way: its identity
+// has ended, and what it still names is a revoke the sweep has not yet seen succeed.
+//
+// It takes the record rather than reading it, so the registry decides under ONE lock whether the
+// record is consumed and whether the session that consumes it is admitted (Registry.AdmitRoot,
+// Registry.ClaimName). It must touch no registry state of its own.
+func (s *Server) reclaimIdentity(sessionID string, rec Record, kept bool, projects []string) reclaimed {
+	if sessionID == "" {
+		return reclaimed{}
+	}
+	if !kept {
+		return reclaimed{RuntimeID: SessionRuntimeID(sessionID)}
+	}
+	if !slices.Equal(rec.Projects, projects) {
+		s.Log.Warn("a session came back naming other projects than its record; it gets a new identity, and the enrollments of the old one are revoked", "session_id", sessionID,
+			"projects", oauthwire.JoinProjects(projects), "recorded_projects", oauthwire.JoinProjects(rec.Projects))
+		return reclaimed{RuntimeID: SessionRuntimeID(sessionID), Revoke: rec.enrollments(), Blocking: rec.EnrollmentID != ""}
+	}
+	key, err := rec.PrivateKey()
+	if err != nil || key == nil {
+		if err != nil {
+			s.Log.Warn("the recorded key of a session coming back could not be read; it gets a new identity and its pending requests end with the old one", "session_id", sessionID, "error", err)
+		}
+		return reclaimed{RuntimeID: SessionRuntimeID(sessionID), Revoke: rec.enrollments(), Blocking: rec.EnrollmentID != ""}
+	}
+	return reclaimed{RuntimeID: rec.RuntimeID, Key: key, EnrollmentID: rec.EnrollmentID,
+		Revoke: nonEmpty(rec.LapsedEnrollmentID)}
+}
+
+// sessionProjects reads the projects a register or an enroll-session-key names as the broker's
+// enrollment route reads them: each element one project key, named once, in any order, held
+// sorted (oauthwire.ValidProjects), nil for none. An element is never split, so "PRIV CORE" is
+// refused as no project key rather than read as two projects. A refusal, which the helper sends
+// back to its caller, says what every other reader of a projects setting says
+// (cipherclient.ProjectsRefusal), with the list's own form (cipherclient.ProjectsListed), naming
+// the rule and never the value, since ValidProjects quotes the key it refuses.
+func sessionProjects(projects []string) ([]string, error) {
+	if len(projects) == 0 {
+		return nil, nil
+	}
+	sorted := slices.Sorted(slices.Values(projects))
+	if err := oauthwire.ValidProjects(sorted); err != nil {
+		return nil, cipherclient.ProjectsRefusal("projects", cipherclient.ProjectsListed)
+	}
+	return sorted, nil
+}
+
+// projectsDiffer refuses a register naming other projects for a session already registered: a
+// session's projects are fixed at its first register, since its enrollment and every grant it
+// holds were decided under them.
+func projectsDiffer(sess *Session, projects []string) (Response, bool) {
+	if slices.Equal(sess.projects, projects) {
+		return Response{}, false
+	}
+	return Response{Code: CodeBadRequest, Error: fmt.Sprintf("this session is registered naming the projects %q, and a session's projects are fixed at its first register: start a new session to name %q",
+		oauthwire.JoinProjects(sess.projects), oauthwire.JoinProjects(projects))}, true
+}
+
+// adoptSessionID gives a session that registered without an omp session id the one its launcher
+// has since learnt: omp opens its transcript seconds after it starts, so a launcher cannot name
+// the id before the exec of a fresh session, only of a resumed one. The session's runtime id
+// becomes session-scoped and its current enrollment becomes its lapsed one, so enrollLoop
+// revokes that and enrolls the new runtime id — the same path a refused renew takes. It happens
+// seconds into a session, before any grant exists, which is why discarding that first enrollment
+// costs nothing. A session that already has a DIFFERENT id is refused: an identity a session is
+// signing with is not another caller's to change.
+//
+// Whether the name is free, whether the record kept for it is consumed, and the rename itself
+// are one registry-level step (Registry.ClaimName): two sessions adopting one id must not both
+// be told it was theirs.
+//
+// Every path through it requires that the session is still the registry's own — the ones with
+// no name to claim included, which is what Registry.Holds is for. A register answering OK for a
+// session that has gone tells its launcher it has a broker identity that nothing live holds.
+func (s *Server) adoptSessionID(ctx context.Context, sess *Session, sessionID string) (Response, bool) {
+	cur := sess.identity()
+	if sessionID == "" || cur.SessionID == sessionID {
+		if !s.Registry.Holds(sess) {
+			return Response{Code: CodeNotASession, Error: sessionGoneMsg}, true
+		}
+		return Response{}, false
+	}
+	if cur.SessionID != "" {
+		return Response{Code: CodeBadRequest, Error: fmt.Sprintf(sessionAlreadyNamedMsg, cur.SessionID, sessionID)}, true
+	}
+	got := s.Registry.ClaimName(sess, sessionID, func(rec Record, kept bool) reclaimed {
+		return s.reclaimIdentity(sessionID, rec, kept, sess.projects)
+	})
+	if got.Held != nil {
+		return Response{Code: CodeBadRequest, Error: fmt.Sprintf(sessionHeldMsg, sessionID, got.Held.PID)}, true
+	}
+	if got.Gone {
+		return Response{Code: CodeNotASession, Error: fmt.Sprintf("the session this process was in ended before it could be named %s; run: agent-secrets register", sessionID)}, true
+	}
+	if !got.Named {
+		now := sess.identity()
+		if now.SessionID != "" && now.SessionID != sessionID {
+			return Response{Code: CodeBadRequest, Error: fmt.Sprintf(sessionAlreadyNamedMsg, now.SessionID, sessionID)}, true
+		}
+		return Response{}, false
+	}
+	s.save()
+	for _, id := range got.Orphans {
+		s.goRevoke(ctx, id)
+	}
+	s.Log.Info("session named by its launcher; enrolling it under that name", "pid", sess.PID, "runtime_id", sess.RuntimeID(), "session_id", sessionID)
+	return Response{}, false
+}
+
+// registerReply answers a register, first waiting up to wait for the session to enroll. The wait
+// is taken when the caller asked for one and either the helper holds a launcher credential or the
+// session holds an enrollment inherited from a record whose first confirmation is in flight. Such
+// an enrollment is confirmed by a renew signed with the session's own key alone
+// (Broker.renewIdentity), which needs no launcher credential, so a session that comes back for a
+// parked identity reaches enrolled on a helper nobody logged in — and a caller that asked to wait
+// must be given that answer rather than the snapshot from before it. A credential the broker
+// revoked early, or one an older broker named no expiry for, stays held until a call is refused,
+// so the first register after that still waits the full N. A session the helper cannot
+// enroll for want of a credential gets Code NO_CREDENTIAL and that reason in Error, so a launcher
+// can say what the session will do. The credential is read once, before the wait, and that one
+// reading decides NO_CREDENTIAL, whatever a login or a refusal changed meanwhile; the identity is
+// read once too, and only when that credential reading has not already settled the wait.
+// NO_CREDENTIAL does not say the wait was skipped, since a session confirming an inherited
+// enrollment waits with no credential held.
+//
+// Which confirmation earns that wait, and which does not, is Session.confirmationInFlight's:
+// the wait covers the ONE attempt in flight when the register arrives, ending at its first
+// answer whatever the answer is — kept, refused, or never reaching the broker at all — and
+// covers no retry the enroll loop makes afterwards, the rule Session.confirmSettled states and
+// this call takes as given. A session the method answers nil for waits for nothing here. A
+// session whose enrollment lapsed waits for its re-enrollment, since a lapse reopens its ready
+// channel (markLapsed). The reply's id, state and error come from one snapshot, so a lapse
+// landing after the wait cannot give it an id from before and a state from after.
+//
+// The wait ends early when the session is retired (its stop closes), and a retire can also land
+// just as the wait runs out, so the reply is built only after a last membership check: a session
+// the registry no longer holds is answered NOT_A_SESSION, not OK with an identity nothing live
+// has.
+func (s *Server) registerReply(sess *Session, wait time.Duration) Response {
+	credential := s.Broker.HasCredential()
+	var settled <-chan struct{}
+	if !credential {
+		settled = sess.confirmationInFlight()
+	}
+	if wait > 0 && (credential || settled != nil) {
+		s.waitForRegister(sess.readyCh(), sess.refused, settled, sess.stop, wait)
+	}
+	if !s.Registry.Holds(sess) {
+		return Response{Code: CodeNotASession, Error: sessionGoneMsg}
+	}
+	st := sess.snapshot()
+	resp := Response{OK: true, EnrollmentID: st.EnrollmentID, RuntimeID: sess.RuntimeID(), RootPID: sess.PID, Operator: s.Broker.Operator(), State: st.State, Error: st.LastError}
+	if resp.State != "enrolled" && resp.State != "refused" && !credential {
+		resp.Code, resp.Error = CodeNoCredential, s.Broker.noCredentialText()
+	}
+	return resp
+}
+
+// waitForRegister blocks a register call until its session is ready, it is refused, the
+// confirmation it waits on settles, it is stopped, or wait passes; a nil channel never fires.
+// Where a test set testRegisterWaiting, it runs that first if none of the channels has fired,
+// so the test knows the call is about to block on them.
+func (s *Server) waitForRegister(ready, refused, settled, stop <-chan struct{}, wait time.Duration) {
+	if waiting := s.testRegisterWaiting.Load(); waiting != nil {
+		select {
+		case <-ready:
+		case <-refused:
+		case <-settled:
+		case <-stop:
+		default:
+			(*waiting)()
+		}
+	}
+	select {
+	case <-ready:
+	case <-refused:
+	case <-settled:
+	case <-s.clock().After(wait):
+	case <-stop:
+	}
+}
+
+// notEnrolled answers sign or sign-request for a registered session with no enrollment yet: it is
+// enrolling (NOT_ENROLLED) while the helper holds a launcher credential, and without one the
+// helper enrolls no one until a human logs it in, so the session has no broker identity
+// (NO_CREDENTIAL). A session the broker refused for good (Session.refuse) is NOT_ENROLLED naming
+// the refusal either way, since no login mends it. NOT_ENROLLED names the last attempt's failure
+// when there is one: an enroll error, or a lapse's refused renew (markLapsed). st is the snapshot
+// the caller found unenrolled, so the failure named is the one that goes with that answer.
+func (s *Server) notEnrolled(st enrollmentState) Response {
+	if st.State == "refused" {
+		return Response{Code: CodeNotEnrolled, Error: "the broker refuses to enroll this session, and the helper asks no more: " + st.LastError}
+	}
+	if !s.Broker.HasCredential() {
+		return Response{Code: CodeNoCredential, Error: s.Broker.noCredentialText()}
+	}
+	msg := "this session is not enrolled with the broker yet"
+	if st.LastError != "" {
+		msg += "; last attempt: " + st.LastError
+	}
+	return Response{Code: CodeNotEnrolled, Error: msg}
+}
+
+// resolveDescendant keeps peer's pidfd open through Registry.Signer's ancestry walk, exactly like
+// register's "existing session" path, and re-verifies peer.PID() == pid before trusting a
+// non-nil match or the caller's own OMP_SERVICE_REQUESTER that the walk read under omp's service
+// broker — otherwise a pid the kernel reused mid-walk could tie a signed proof, a signed request
+// object, or a forced revoke to the wrong session (impersonation for sign/signRequest, denial of
+// service for unregister). peer is closed on every return path, so every caller (sign,
+// signRequest, unregister) must return resp unchanged the moment ok is false, never touching peer
+// again. notASession is the CodeNotASession error text: sign and signRequest name the
+// registration command, unregister does not (its own long-standing wording). A caller under the
+// broker for which Signer names no session is refused with CodeServiceSession and Signer's reason.
+func (s *Server) resolveDescendant(peer *Peer, pid int, notASession string) (*Session, Response, bool) {
+	sess, refused := s.Registry.Signer(pid)
+	if sess == nil && refused == nil {
+		peer.Close()
+		return nil, Response{Code: CodeNotASession, Error: notASession}, false
+	}
+	if peer.PID() != pid {
+		peer.Close()
+		return nil, Response{Code: CodeUnidentified, Error: "the peer no longer matches the identified pid"}, false
+	}
+	peer.Close()
+	if refused != nil {
+		return nil, Response{Code: CodeServiceSession, Error: refused.Error()}, false
+	}
+	return sess, Response{}, true
+}
+
+// sign signs a per-call proof for a pid resolveDescendant ties to a registered session.
+func (s *Server) sign(peer *Peer, pid int, method, url string) Response {
+	if method == "" || url == "" {
+		peer.Close()
+		return Response{Code: CodeBadRequest, Error: "sign needs method and url"}
+	}
+	sess, resp, ok := s.resolveDescendant(peer, pid, fmt.Sprintf("pid %d is not inside a registered machine session; a session root is started with `agent-secrets register --exec -- <agent argv>`", pid))
+	if !ok {
+		return resp
+	}
+	cur := sess.identity()
+	st := sess.snapshot()
+	id := cur.EnrollmentID
+	if id == "" || st.EnrollmentID != id {
+		return s.notEnrolled(st)
+	}
+	compact, err := proof.Sign(cur.Key, id, method, url, time.Now())
+	if err != nil {
+		return Response{Code: CodeSign, Error: err.Error()}
+	}
+	return Response{OK: true, Proof: compact, EnrollmentID: id, RuntimeID: cur.RuntimeID}
+}
+
+// signRequest builds and signs a credential-request object naming one agent_secret
+// authorization_detail per requested name (POST /v1/requests embeds this signed object
+// rather than carrying "secrets"/"reason" as plain fields), lifetimeSeconds, the grant's
+// lifetime, when it is not nil, and locations, the target that narrows the one secret, when it is
+// not nil (record.SecretDetails), for a pid resolveDescendant ties to a registered session. The
+// audience is always s.Broker.URL, never a value the peer supplies: a request object's aud claim
+// must be the broker's own public URL for the broker to accept it, and there is no reason to trust
+// an untrusted local peer's opinion of that value over the helper's own configuration.
+func (s *Server) signRequest(peer *Peer, pid int, names []string, reason string, lifetimeSeconds *int, locations []string) Response {
+	if len(names) == 0 {
+		peer.Close()
+		return Response{Code: CodeBadRequest, Error: "sign-request needs at least one secret name"}
+	}
+	sess, resp, ok := s.resolveDescendant(peer, pid, fmt.Sprintf("pid %d is not inside a registered machine session; a session root is started with `agent-secrets register --exec -- <agent argv>`", pid))
+	if !ok {
+		return resp
+	}
+	if st := sess.snapshot(); st.EnrollmentID == "" {
+		return s.notEnrolled(st)
+	}
+	compact, err := record.Sign(sess.identity().Key, s.Broker.URL.Raw(), record.SecretDetails(names, locations), reason, "", lifetimeSeconds, time.Now())
+	if err != nil {
+		return Response{Code: CodeSign, Error: err.Error()}
+	}
+	return Response{OK: true, RequestObject: compact}
+}
+
+// signLauncher signs a launcher proof with the machine credential for the operator's own machine,
+// grant and container commands: the five operator routes under this helper's broker (operatorRoute; Broker.URL
+// is never a value the peer supplies, as signRequest's audience is not), and nothing else. It is
+// refused (IN_SESSION) to a process inside a registered session's process tree, and to one whose
+// ancestry walk cannot show it is outside every such tree (Registry.RootOrUnknown), so a session's
+// own commands cannot act as its operator. A process that leaves its session's tree (a double
+// fork or setsid, reparented to init or a subreaper) is outside every check this makes, and the
+// operator's user can stop the helper anyway: the refusal guards a session's own process tree, not
+// a boundary against code running as that user. The walks run while peer's pidfd stays open, and
+// their answer is trusted only once peer.PID() still names pid, the pid-reuse rule sign follows
+// (resolveDescendant), so a session process the kernel replaced mid-walk is never handed a proof.
+// With no credential it answers NO_CREDENTIAL. Beside the proof it answers the credential's id
+// (not secret: the broker lists it), so a machine revoke can tell this machine's own login. The
+// broker's answer to the call goes to the peer, not here: a refused credential is dropped at the
+// helper's own next launcher call.
+func (s *Server) signLauncher(peer *Peer, pid int, method, url string) Response {
+	if method == "" || url == "" {
+		peer.Close()
+		return Response{Code: CodeBadRequest, Error: "sign-launcher needs method and url"}
+	}
+	if !operatorRoute(s.Broker.URL.Raw(), method, url) {
+		peer.Close()
+		return Response{Code: CodeBadRequest, Error: s.operatorRouteRefusal(url)}
+	}
+	sess, unknown := s.Registry.RootOrUnknown(pid)
+	if sess != nil {
+		peer.Close()
+		return Response{Code: CodeInSession, Error: fmt.Sprintf("pid %d is inside a registered machine session, which acts on itself alone; run machine and grant commands from your own shell", pid)}
+	}
+	if unknown != nil {
+		peer.Close()
+		return Response{Code: CodeInSession, Error: fmt.Sprintf("pid %d may be inside a registered machine session: %v; run machine and grant commands from your own shell", pid, unknown)}
+	}
+	if peer.PID() != pid {
+		peer.Close()
+		return Response{Code: CodeUnidentified, Error: "the peer no longer matches the identified pid"}
+	}
+	peer.Close()
+	compact, cred, err := s.Broker.launcherProof(method, url)
+	if errors.Is(err, errNoCredential) {
+		return Response{Code: CodeNoCredential, Error: s.Broker.noCredentialText()}
+	}
+	if err != nil {
+		return Response{Code: CodeSign, Error: err.Error()}
+	}
+	return Response{OK: true, Proof: compact, CredentialID: cred.id,
+		MachineIdentity: s.Broker.Identity != nil, IdentityStopped: s.Broker.identityStopped.Load()}
+}
+
+// operatorRoute reports whether method and url are one of the broker's five operator routes
+// under broker: GET /v1/operator/machines, POST /v1/operator/machines/{id}/revoke,
+// GET /v1/operator/grants, POST /v1/operator/grants/{id}/revoke or
+// PUT /v1/operator/containers/{name}, with no query or fragment (the broker binds a proof to its
+// path alone) and {id} or {name} one path segment that does not unescape to empty, ".", ".." or a
+// "/". The id need not be a UUID: the broker's own answer names one that is not.
+func operatorRoute(broker, method, url string) bool {
+	path, ok := strings.CutPrefix(url, broker)
+	if !ok {
+		return false
+	}
+	switch path {
+	case "/v1/operator/machines", "/v1/operator/grants":
+		return method == http.MethodGet
+	}
+	if name, ok := strings.CutPrefix(path, "/v1/operator/containers/"); ok {
+		return method == http.MethodPut && pathSegment(name)
+	}
+	if method != http.MethodPost {
+		return false
+	}
+	for _, list := range []string{"/v1/operator/machines/", "/v1/operator/grants/"} {
+		if id, ok := strings.CutPrefix(path, list); ok {
+			id, ok = strings.CutSuffix(id, "/revoke")
+			return ok && pathSegment(id)
+		}
+	}
+	return false
+}
+
+// operatorRouteRefusal is the refusal of a sign-launcher call to url that is not one of the five
+// operator routes under this helper's broker (operatorRoute). It names the routes the helper
+// signs and which check the call failed - another address than the broker's, or a method and
+// route that are none of the five - and never the method or the url the caller sent: the url ends
+// in the id a person typed to `machine revoke` or `grant revoke`, or the container they named to
+// `container set`, which is where a credential pasted in the wrong place lands, the caller's
+// AGENT_SECRETS_URL can carry a user, a password or a query, and the CLI prints this text as it is.
+func (s *Server) operatorRouteRefusal(url string) string {
+	failed := "the call's method and route are none of them"
+	if !strings.HasPrefix(url, s.Broker.URL.Raw()) {
+		failed = "the call is to another address than this helper's broker (AGENT_SECRETS_URL may name another broker than the helper serves)"
+	}
+	return fmt.Sprintf("sign-launcher signs only GET %[1]s/v1/operator/machines, POST %[1]s/v1/operator/machines/{id}/revoke, GET %[1]s/v1/operator/grants, POST %[1]s/v1/operator/grants/{id}/revoke and PUT %[1]s/v1/operator/containers/{name}; %[2]s (the call's method and URL are not printed: the URL can end in an id a person typed)", s.Broker.URL, failed)
+}
+
+// pathSegment reports whether seg is one path segment naming something: no '/', '?' or '#', and
+// an unescaped form that is not empty, ".", ".." and holds no '/'.
+func pathSegment(seg string) bool {
+	if strings.ContainsAny(seg, "/?#") {
+		return false
+	}
+	raw, err := neturl.PathUnescape(seg)
+	return err == nil && raw != "" && raw != "." && raw != ".." && !strings.Contains(raw, "/")
+}
+
+// unregister retires a pid resolveDescendant ties to a registered session.
+func (s *Server) unregister(ctx context.Context, peer *Peer, pid int) Response {
+	sess, resp, ok := s.resolveDescendant(peer, pid, fmt.Sprintf("pid %d is not inside a registered machine session", pid))
+	if !ok {
+		return resp
+	}
+	s.retire(ctx, sess, "unregistered")
+	return Response{OK: true, RuntimeID: sess.RuntimeID()}
+}
+
+func (s *Server) sessions() Response {
+	return Response{OK: true, Sessions: sessionInfos(s.Registry.List())}
+}
+
+// sessionInfos is list as the sessions a sessions or drain answer carries.
+func sessionInfos(list []*Session) []SessionInfo {
+	infos := make([]SessionInfo, 0, len(list))
+	for _, sess := range list {
+		infos = append(infos, sess.Info())
+	}
+	return infos
+}
+
+// drainingResponse answers a register or enroll-session-key on a helper that drain has marked
+// draining.
+var drainingResponse = Response{Code: CodeDraining, Error: "the helper is restarting; retry"}
+
+// DrainEndedMessage is logged, at WARN with the bound, when a drain ends by itself: its bound
+// (Server.SetDrainBound, DefaultDrainBound) passed with this helper still running, so the
+// restart the drain was for never came, and the helper takes registrations again.
+const DrainEndedMessage = "drain ended by itself: no restart came within its bound; taking new sessions again"
+
+// drain answers the live sessions and, with none, leaves the helper draining for at most the
+// drain bound: a drain still holding when the bound passes ends then, with DrainEndedMessage,
+// since this helper is still running and so the restart the drain was for never came.
+func (s *Server) drain() Response {
+	live, drain := s.Registry.Drain()
+	infos := sessionInfos(live)
+	if drain != 0 {
+		bound := s.drainBound()
+		s.Log.Info("draining: refusing new sessions until restart", "bound", bound)
+		end := func() {
+			if s.Registry.EndDrain(drain) {
+				s.Log.Warn(DrainEndedMessage, "bound", bound)
+			}
+		}
+		if arm := s.drainTimer.Load(); arm != nil {
+			(*arm)(bound, end)
+		} else {
+			s.clock().AfterFunc(bound, end)
+		}
+	}
+	return Response{OK: true, Sessions: infos}
+}
+
+// login starts (or reports the running) machine login and returns its human-facing
+// confirmation code and the page where a person types it (the broker's verification_uri). A
+// broker-call op (brokerCall): it needs no registered session and no peer. A login whose outcome
+// the helper does not know (Broker.Login's device authorization may have reached the broker, and
+// no result the helper could read came back) answers LOGIN_FAILED with an error that says so
+// (loginUnknown); any other failure answers LOGIN_FAILED with the failure as it came.
+func (s *Server) login(ctx context.Context) Response {
+	code, err := s.Broker.Login(ctx, s.Hostname)
+	if err != nil {
+		if outcomeUnknown(err) {
+			return loginUnknown(mayHaveReachedCause(err))
+		}
+		return Response{Code: CodeLoginFailed, Error: err.Error()}
+	}
+	ls := s.Broker.LoginStatus()
+	return Response{OK: true, Code: code, LoginState: ls.State, VerificationURI: ls.VerificationURI}
+}
+
+// loginStatus reports the most recent machine login, current or settled, whether the helper holds
+// a launcher credential and when it expires; an empty LoginState means none has ever run.
+// CredentialHeld stays true through a re-login that is denied, expires or is pending while an
+// earlier login's credential is held, and LoginRefused marks a credential the helper dropped
+// rather than a login nobody approved, with CredentialDropped saying why (the broker refused it,
+// or it reached its expiry).
+func (s *Server) loginStatus() Response {
+	ls := s.Broker.LoginStatus()
+	resp := Response{OK: true, Code: ls.Code, LoginState: ls.State, LoginReason: ls.Reason, CredentialHeld: ls.CredentialHeld, LoginRefused: ls.Refused, CredentialDropped: ls.Dropped,
+		MachineIdentity: s.Broker.Identity != nil, IdentityStopped: s.Broker.identityStopped.Load()}
+	if !ls.CredentialExpiresAt.IsZero() {
+		resp.CredentialExpiresAt = ls.CredentialExpiresAt.UTC().Format(time.RFC3339)
+	}
+	return resp
+}
+
+// cannotEnrollText is the ERROR an enrollment (a machine session's or a box's) logs while the
+// helper holds no launcher credential to attempt it with, beside why (noCredentialReason), with
+// the hint of holding none in this mode.
+func (s *Server) cannotEnrollText() string {
+	return "session cannot enroll: the helper holds no launcher credential; " + cipherclient.Hint(s.Broker.noCredentialFailure())
+}
+
+// lacksCredential reports whether err failed for want of a launcher credential the helper still
+// lacks: errNoCredential, unless a login has installed one since the attempt failed. That login
+// woke the retry, which uses the new credential at once, so the failure is an ordinary retry
+// rather than a session that cannot enroll.
+func (s *Server) lacksCredential(err error) bool {
+	return errors.Is(err, errNoCredential) && !s.Broker.HasCredential()
+}
+
+// sessionHeld reports whether err is the broker refusing an enrolment the session name it
+// states belongs to another principal (403 SESSION_HELD, enroll.ErrSessionHeld). The broker
+// keys a name's carry on its principal — person, Google account or service account — and hands
+// a name back to that one alone, but for a service account BROKER_SESSION_ACCOUNT_PAIRS pairs
+// with a holding one. No pair names a person or a Google account, the principals this helper
+// enrols under, so to this helper the name is its holder's alone.
+//
+// That refuses the principal THIS attempt enrolled under, and not the name for ever: the
+// helper chooses the principal again at every attempt (Broker.signingAuthority), so the person
+// who holds the name running `agent-secrets login` on this box makes the next attempt theirs,
+// and that one enrols and adopts the grants and pending requests their session left on the box
+// it came from. enrollLoop therefore keeps asking, on a ladder of its own up to heldRetryCap,
+// and the refusal stays on the session as its last error in the meantime.
+func sessionHeld(err error) bool {
+	var be *BrokerError
+	return errors.As(err, &be) && be.Status == http.StatusForbidden && be.Code == "SESSION_HELD"
+}
+
+// restrictedMemberRefusal answers the broker's refusal in err, and true, when err is the broker
+// refusing an enrollment 403 RESTRICTED_MEMBER_ENROLLS_NOTHING: the person of the machine login
+// the attempt enrolled under is one Dispatch calls a restricted member, someone an access list
+// admitted from outside the deployment's sign-in domain, and the broker enrolls no session of
+// theirs and releases them no secret (enroll.ErrRestrictedMember). That answer is about the
+// person and not the moment, so enrollLoop makes it final: one call, the refusal kept on the
+// session as its last error, its state "refused", and no retry; a session relaunched under
+// another person's authority enrolls afresh.
+func restrictedMemberRefusal(err error) (*BrokerError, bool) {
+	var be *BrokerError
+	if errors.As(err, &be) && be.Status == http.StatusForbidden && be.Code == "RESTRICTED_MEMBER_ENROLLS_NOTHING" {
+		return be, true
+	}
+	return nil, false
+}
+
+// heldRetryCap is the longest enrollLoop waits between attempts at a session name another
+// principal holds. Nothing this box does ends that hold, so the question is asked rarely; but
+// the answer turns on the principal this helper enrols under, a sign-in changes that with no
+// restart, and nothing else starts an enrollment of a session that is already live — so this
+// is also how long a person who has just signed in waits for their session to enrol and sign
+// again. Five minutes buys both: a name held for a day costs about 300 refused enrolments
+// rather than the 1,440 a one-minute ceiling would, and the person waits minutes rather than
+// until their process restarts.
+const heldRetryCap = 5 * time.Minute
+
+// sessionHeldUnder is a SESSION_HELD refusal (sessionHeld) carrying the operator of the
+// credential the attempt it refused signed with: a person's address for a sign-in's
+// credential and for the approver of this machine's login alike, and none for the credential
+// this machine's identity traded for, which the broker keys on its fleet account
+// (enroll.Service.carryPrincipal). Broker.enrollUnder wraps the refusal as it answers it, because the
+// refusal is of the principal THAT attempt enrolled under: choosing the principal again
+// afterwards reads SignIns, which can trade with the broker, so a sign-in landing between the
+// POST and that read would name a principal the broker never refused.
+type sessionHeldUnder struct {
+	operator string
+	err      error
+}
+
+func (e *sessionHeldUnder) Error() string { return e.err.Error() }
+
+func (e *sessionHeldUnder) Unwrap() error { return e.err }
+
+// heldPrincipal names the principal the attempt err refused enrolled under, and reports
+// whether err is such a refusal at all.
+func heldPrincipal(err error) (string, bool) {
+	var refusal *sessionHeldUnder
+	switch {
+	case !errors.As(err, &refusal):
+		return "", false
+	case refusal.operator != "":
+		return "the person " + refusal.operator, true
+	default:
+		return "this machine", true
+	}
+}
+
+// enrollSessionKey enrolls a key a launcher holds for a session on this machine — a broker-call
+// op (brokerCall) requiring no registered session (see Broker.EnrollSessionKey), so unlike sign
+// it does not check descendancy at all. An enrollment the helper cannot attempt for want of a
+// launcher credential logs cannotEnrollText, as a registered session's does. An enrollment whose
+// outcome the helper does not know (Broker.enrollUnder) answers ENROLL_OUTCOME_UNKNOWN
+// (enrollUnknown); a known failure answers ENROLL_FAILED with the failure as it came.
+func (s *Server) enrollSessionKey(ctx context.Context, runtimeID, thumbprint string, sessionID *string, projects []string) Response {
+	if runtimeID == "" || thumbprint == "" {
+		return Response{Code: CodeBadRequest, Error: "enroll-session-key needs runtime_id and thumbprint"}
+	}
+	id, lease, err := s.Broker.EnrollSessionKey(ctx, runtimeID, thumbprint, sessionID, projects)
+	if err != nil {
+		if s.lacksCredential(err) {
+			s.Log.Error(s.cannotEnrollText(), "runtime_id", runtimeID, "why", s.Broker.noCredentialReason())
+		}
+		if outcomeUnknown(err) {
+			return enrollUnknown(mayHaveReachedCause(err))
+		}
+		return Response{Code: CodeEnrollFailed, Error: err.Error()}
+	}
+	return Response{OK: true, EnrollmentID: id, LeaseExpires: lease.UTC().Format(time.RFC3339Nano)}
+}
+
+// unenrollSessionKey ends an enrollment enroll-session-key made; idempotent like Broker.Revoke
+// (204/404 both succeed). A revoke whose outcome the helper does not know (Broker.revokeUnder)
+// answers UNENROLL_OUTCOME_UNKNOWN (unenrollUnknown); a known failure answers UNENROLL_FAILED
+// with the failure as it came.
+func (s *Server) unenrollSessionKey(ctx context.Context, enrollmentID string) Response {
+	if enrollmentID == "" {
+		return Response{Code: CodeBadRequest, Error: "unenroll-session-key needs enrollment_id"}
+	}
+	if err := s.Broker.Revoke(ctx, enrollmentID); err != nil {
+		if outcomeUnknown(err) {
+			return unenrollUnknown(mayHaveReachedCause(err))
+		}
+		return Response{Code: CodeUnenrollFailed, Error: err.Error()}
+	}
+	return Response{OK: true}
+}
+
+// enrollUnknown, unenrollUnknown and loginUnknown answer a broker-call op whose outcome the
+// helper does not know, with cause saying why it does not: mayHaveReachedCause, or the bound the
+// op did not end within (brokerCall). An agent-secrets from before these answers prints the code
+// and the error as they come, so the error itself says that the outcome is unknown and what to do
+// next.
+func enrollUnknown(cause string) Response {
+	return Response{Code: CodeEnrollUnknown, Error: "the outcome is unknown: " + cause + "; the broker may have made the enrollment; run the same enroll again: it answers the enrollment the broker made, if there is one"}
+}
+
+func unenrollUnknown(cause string) Response {
+	return Response{Code: CodeUnenrollUnknown, Error: "the outcome is unknown: " + cause + "; the broker may have revoked the enrollment; it is safe to run the same unenroll again"}
+}
+
+func loginUnknown(cause string) Response {
+	return Response{Code: CodeLoginFailed, Error: "the outcome is unknown: " + cause + "; no confirmation code was shown, so nobody can approve this login; it is safe to log in again: " + cipherclient.Hint(cipherclient.FailureNoMachineLogin)}
+}
+
+// mayHaveReachedCause is the cause of an unknown outcome that requestReach.settle marked, with
+// err, the failure of the request. It says only that the request may have reached the broker,
+// because settle marks a request whose context ended while the transport held a connection for it
+// as well as one the transport sent, and such a request may not have been written in full.
+func mayHaveReachedCause(err error) string {
+	return "the request may have reached the broker, but the helper did not get its result (" + err.Error() + ")"
+}
+
+// adopt starts the two goroutines every session has: enrollment with renewal, and the exit
+// watch. A session Recover re-pinned arrives with its recorded old enrollment as its lapsed id
+// (takeLapsed), which enrollLoop revokes before its first Broker.EnrollIdentity call.
+func (s *Server) adopt(ctx context.Context, sess *Session) {
+	go s.enrollLoop(ctx, sess)
+	go s.watchExit(ctx, sess)
+}
+
+// errFinal marks an error no retry can mend: the attempt's precondition no longer holds, or the
+// broker has answered and its answer will not change, so retryUntilStop ends at once without
+// success and the caller decides what happens next rather than spinning here.
+var errFinal = errors.New("no retry can mend this")
+
+// errRenamed, returned by a try, ends retryUntilStop at once without success: the identity moved
+// under the attempt, so the caller must run its own loop again. enrollLoop returns it when a
+// rename lands under an enroll retry, and confirmInherited when one lands under its renew.
+var errRenamed = fmt.Errorf("the session was renamed while it was enrolling: %w", errFinal)
+
+// errRefused, returned by confirmInherited's try, ends its retry: the broker ANSWERED and would
+// not honour the inherited enrollment, which is the one outcome that justifies enrolling afresh.
+var errRefused = fmt.Errorf("the broker will not honour this enrollment: %w", errFinal)
+
+// retryUntilStop retries try with backoff until it succeeds, stop closes, ctx ends, or try
+// answers an error wrapping errFinal. Delay starts at start and doubles toward maxDelay after
+// each failure (start == maxDelay gives a caller a fixed delay instead of a growing one);
+// attempts caps the number of tries (0 means unlimited), and try's last permitted attempt
+// failing ends the loop at once, without waiting. wake and alsoWake, each when non-nil, give a
+// channel taken before each attempt: either one answering cuts the wait short and starts the
+// backoff over, so a retry that failed for want of something retries the moment it arrives.
+// There are two because one attempt can want two things, and both are read the same way whether
+// the channel closes (the broker's CredentialInstalled) or is sent to (Session.wakeCh):
+// enrollLoop's enroll takes both, since it wants a login AND the rename that hands the session
+// an enrollment needing no login at all. onFail runs after every failed attempt with its
+// 1-based number, the error, the delay before the next attempt (meaningless once retrying is
+// false), and whether the loop is about to retry, so a caller expresses only what it retries —
+// its logging and any per-failure side effect — not how retrying works. It waits each delay on
+// c. Returns whether try eventually succeeded.
+func retryUntilStop(ctx context.Context, c clock.Clock, stop <-chan struct{}, wake, alsoWake func() <-chan struct{}, attempts int, start, maxDelay time.Duration, onFail func(attempt int, err error, delay time.Duration, retrying bool), try func() error) bool {
+	delay := start
+	for attempt := 1; attempts <= 0 || attempt <= attempts; attempt++ {
+		var woken, alsoWoken <-chan struct{}
+		if wake != nil {
+			woken = wake()
+		}
+		if alsoWake != nil {
+			alsoWoken = alsoWake()
+		}
+		err := try()
+		if err == nil {
+			return true
+		}
+		if errors.Is(err, errFinal) {
+			onFail(attempt, err, 0, false)
+			return false
+		}
+		retrying := attempts <= 0 || attempt < attempts
+		onFail(attempt, err, delay, retrying)
+		if !retrying {
+			return false
+		}
+		select {
+		case <-c.After(delay):
+			delay = min(delay*2, maxDelay)
+		case <-woken:
+			delay = start
+		case <-alsoWoken:
+			delay = start
+		case <-stop:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return false
+}
+
+// enrollLoop enrolls with backoff for as long as the session lives, then renews; a refused
+// renew comes back here and enrolls again with the same key. Each pass first revokes the
+// session's lapsed id, if it has one: a renew-refused enrollment (renewLoop's markLapsed), or a
+// re-pinned session's recorded old enrollment (Recover's takeLapsed). So a fresh enroll for the
+// same runtime_id never races the old row's revoke. That race matters against the real broker,
+// whatever it looks like against the fake one here: the real broker's idempotent-enroll conflict
+// is keyed on (launcher_credential_id, runtime_id), not the session's signing-key thumbprint, so
+// a still-live old row for this runtime_id refuses a fresh enroll outright (409
+// ALREADY_ENROLLED, a hard error) even though the new session presents a different key. And the
+// broker's idempotent-enroll conflict path can otherwise keep answering the same dead id forever
+// (a base-branch bug tracked separately). Revoking first, with revokeLapsed's
+// retry-until-gone loop, makes the old row's absence (or the session ending first) a
+// precondition of the enroll attempt rather than a race with it; while the session lives the
+// lapsed id stays on its record until then, so a helper restart meanwhile still revokes it. A
+// session that ends before that revoke succeeds hands the id to the bounded revoke (revokeLapsed),
+// and if that fails too the id ends with its lease.
+func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
+	for {
+		if lapsed := sess.lapsed(); lapsed != "" {
+			if !s.revokeLapsed(ctx, sess, lapsed) {
+				return
+			}
+			if !sess.clearLapsedIf(lapsed) {
+				continue
+			}
+		}
+		if pass := sess.identity(); pass.EnrollmentID != "" && !pass.Confirmed {
+			lease, outcome := s.confirmInherited(ctx, sess, pass)
+			switch outcome {
+			case confirmStopped:
+				return
+			case confirmMoved:
+				continue
+			case confirmKept:
+				if !sess.setEnrolledAt(pass.EnrollmentID, pass.Generation) {
+					continue
+				}
+				s.save()
+				s.Log.Info("session kept the enrollment its record held; the broker still honours it",
+					"runtime_id", pass.RuntimeID, "enrollment_id", pass.EnrollmentID)
+				if !s.renewLoop(ctx, sess, lease, pass.Generation) {
+					return
+				}
+				continue
+			}
+		}
+		var id string
+		var lease time.Time
+		renamed := false
+		heldAs := ""
+		heldDelay := time.Second
+		pass := sess.identity().Generation
+		enrolled := retryUntilStop(ctx, s.clock(), sess.stop, s.Broker.CredentialInstalled, sess.wakeCh, 0, time.Second, time.Minute, func(attempt int, err error, delay time.Duration, retrying bool) {
+			if renamed {
+				return
+			}
+			if refusal, final := restrictedMemberRefusal(err); final {
+				sess.refuse(refusal.Error())
+				s.Log.Error("session cannot enroll: the broker refuses every enrollment under this machine login, whose person Dispatch calls a restricted member, and releases no secret to that person's agents. The helper asks no more for this session",
+					"runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.Code, "error", refusal)
+				return
+			}
+			sess.setError(err.Error())
+			if principal, held := heldPrincipal(err); held {
+				if principal != heldAs {
+					heldAs = principal
+					s.Log.Error("session cannot enroll yet: the broker holds this session name for another principal, so it refuses the authority this box enrols under. This session keeps asking and signs nothing until it enrols; the person who holds the name signing in on this box (agent-secrets login) makes the next attempt theirs, and that one enrols, within five minutes of the sign-in",
+						"runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "held_by_other", true, "enrolling_as", principal, "in", heldDelay, "error", err)
+				}
+				if rest := heldDelay - delay; rest > 0 {
+					select {
+					case <-s.clock().After(rest):
+					case <-sess.stop:
+					case <-ctx.Done():
+					}
+				}
+				heldDelay = min(heldDelay*2, heldRetryCap)
+				return
+			}
+			if s.lacksCredential(err) {
+				s.Log.Error(s.cannotEnrollText(), "runtime_id", sess.RuntimeID(), "why", s.Broker.noCredentialReason(), "in", delay)
+				return
+			}
+			s.Log.Warn("enroll failed; retrying", "runtime_id", sess.RuntimeID(), "error", err, "in", delay)
+		}, func() error {
+			cur := sess.identity()
+			if cur.Generation != pass {
+				renamed = true
+				return errRenamed
+			}
+			var err error
+			id, lease, err = s.Broker.EnrollIdentity(ctx, cur)
+			if _, final := restrictedMemberRefusal(err); final {
+				return fmt.Errorf("%w: %w", err, errFinal)
+			}
+			return err
+		})
+		if renamed {
+			s.Log.Info("this session was named while it was enrolling; starting again under its new name", "runtime_id", sess.RuntimeID())
+			continue
+		}
+		if !enrolled {
+			return
+		}
+		if !sess.setEnrolledAt(id, pass) {
+			s.Log.Info("an enrollment arrived for a name this session no longer has; enrolling again under its new one",
+				"runtime_id", sess.RuntimeID(), "enrollment_id", id)
+			if !sess.adoptLapsed(id) {
+				s.goRevoke(ctx, id)
+			}
+			continue
+		}
+		s.save()
+		s.Log.Info("session enrolled", "runtime_id", sess.RuntimeID(), "enrollment_id", id)
+		if !s.renewLoop(ctx, sess, lease, pass) {
+			return
+		}
+	}
+}
+
+// confirmation is what confirmInherited concluded about an inherited enrollment.
+type confirmation int
+
+const (
+	confirmStopped confirmation = iota // the session ended, or the daemon is exiting
+	confirmKept                        // the broker still honours it; the lease is the renew's
+	confirmRefused                     // the broker answered that it does not; enrol afresh
+	confirmMoved                       // the identity moved under the renew; start the pass again
+)
+
+// DefaultFirstConfirmBound is how long the FIRST renew confirming an inherited enrollment may
+// run before confirmInherited reads it as an attempt that did not reach the broker: 3 s, an
+// order of magnitude over a healthy answer and well under the wait it exists to protect.
+//
+// A healthy renew from a pod to the broker is a fraction of a second: five reads of the
+// broker's own /healthz from an agent pod took 0.117 s, 0.120 s, 0.132 s, 0.143 s and 0.384 s
+// round trip, nearly all of it the TLS handshake, and a renew adds one signature check and one
+// write to that. The wait on the other side is the dotfiles launcher gate's unconditional
+// `--wait 10` (scripts/agent-secrets-session), which every launch pays in full for as long as
+// the first renew runs: 3 s leaves that gate most of its ten seconds.
+//
+// The bound sits UNDER the helper's own whole-call timeout, leasetime.RenewClientTimeout
+// (30 s), the client timeout cmd/cipher-helper gives this Broker's HTTP client. That
+// timeout is all a broker which accepts the connection and never answers would otherwise run
+// into — a 503 answers at once, this does not — and 30 s is three launcher gates. Only the
+// FIRST attempt is bounded, because only it can have a register waiting on it (the rule
+// Session.confirmSettled states): a later retry answers to nobody, so it may take the client
+// timeout as it always has.
+//
+// The bound is unconditional, whatever credential the helper holds. registerReply reads
+// Broker.HasCredential once, before its wait, and the credential can change after that read:
+// a machine login can land, and a re-pin's first renew can start while a credential is held
+// and be waited on by a register that arrives after it was dropped. A bound gated on a later
+// reading of the credential would miss exactly the register it exists for. What bounding
+// every first attempt costs falls on a first renew slower than the bound: it is cut and
+// retried after the enroll loop's first backoff (1 s). A credential-less register is answered
+// at the bound, as the bound promises. A register on a helper holding a credential waits on the
+// ready channel instead, so it is answered about the bound plus that second later than the slow
+// renew alone would have answered it. A healthy renew answers in well under a second and costs
+// nothing.
+const DefaultFirstConfirmBound = 3 * time.Second
+
+// confirmInherited proves that the broker still honours the enrollment an inherited identity
+// arrived holding, by renewing it with that identity's own retained key.
+//
+// Only the broker ANSWERING and refusing means the row is no longer this session's, and only
+// that justifies enrolling afresh: an enroll is matched on (launcher credential, runtime id), so
+// a machine that has logged in again is handed a NEW enrollment, and the pending requests and
+// grants of the one the session came back for end with it. A renew that did not reach the
+// broker, or that the broker could not answer, says nothing about the row — so it is retried
+// with the enroll's own backoff rather than read as a refusal. A single blip between a record
+// and the broker must not cost the session the grants that record exists to keep.
+//
+// Every attempt that ends in an error ANSWERS the register that is waiting for this
+// confirmation, though, whether the broker refused the row or never answered at all
+// (Session.settleConfirm): the retry above lasts as long as the outage does, and a wait is for
+// one attempt and not for the retries that follow it, the rule Session.confirmSettled states.
+// The generation and enrollment-id guards make the call a no-op for a session that has been
+// renamed under the renew, which is what errRenamed asks for: that register is waiting on the
+// identity it has now, not on this one.
+//
+// The first attempt's renew runs under a bound of its own, DefaultFirstConfirmBound on the
+// server's clock; every attempt after it runs under ctx alone, since only the first can have a
+// register waiting on it. The bound expiring IS the "did not reach the broker" answer above:
+// renewIdentity fails with its context's deadline, which is no ENROLLMENT_NOT_LIVE, so the failure
+// settles the waiting register (Session.settleConfirm) and this loop retries on its own schedule,
+// exactly as it does for a 503.
+func (s *Server) confirmInherited(ctx context.Context, sess *Session, pass identity) (time.Time, confirmation) {
+	var lease time.Time
+	outcome := confirmStopped
+	first := true
+	kept := retryUntilStop(ctx, s.clock(), sess.stop, s.Broker.CredentialInstalled, nil, 0, time.Second, time.Minute, func(attempt int, err error, delay time.Duration, retrying bool) {
+		sess.settleConfirm(pass.EnrollmentID, pass.Generation)
+		switch {
+		case errors.Is(err, errRenamed):
+			outcome = confirmMoved
+		case errors.Is(err, errRefused):
+			outcome = confirmRefused
+			s.Log.Info("the broker will not honour the enrollment this session's record held; enrolling instead",
+				"runtime_id", pass.RuntimeID, "enrollment_id", pass.EnrollmentID, "error", err)
+		default:
+			s.Log.Warn("the renew that would keep the enrollment this session's record held did not reach the broker; retrying",
+				"runtime_id", pass.RuntimeID, "enrollment_id", pass.EnrollmentID, "error", err, "in", delay)
+		}
+	}, func() error {
+		if cur := sess.identity(); cur.Generation != pass.Generation || cur.EnrollmentID != pass.EnrollmentID {
+			return errRenamed
+		}
+		renewCtx := ctx
+		if first {
+			first = false
+			bounded, cancel := s.clock().WithTimeout(ctx, DefaultFirstConfirmBound)
+			defer cancel()
+			renewCtx = bounded
+		}
+		next, err := s.Broker.renewIdentity(renewCtx, pass)
+		if err != nil {
+			if _, ended := enrollmentNotLive(err); ended {
+				return fmt.Errorf("%w (%w)", errRefused, err)
+			}
+			return err
+		}
+		lease = next
+		return nil
+	})
+	if kept {
+		return lease, confirmKept
+	}
+	return time.Time{}, outcome
+}
+
+// enrollmentNotLive reports the broker's one verdict that an enrollment has ended:
+// ENROLLMENT_NOT_LIVE, with the exact PROOF_INVALID "not live" fallback older brokers still
+// answer, retained until they are retired. It is deliberately narrow. Every other refusal —
+// a skewed clock's PROOF_INVALID above all, which a corrected clock mends — says nothing about
+// the row, and reading one as the end of an enrollment costs a session every pending request
+// and grant that enrollment carries. renewLoop and confirmInherited draw the line in the same
+// place, so a renewal and a confirmation cannot disagree about what ended an enrollment. The
+// fallback reads the broker's words as they came (BrokerError.says), so it holds beside an address
+// whose refusals do not print them.
+func enrollmentNotLive(err error) (string, bool) {
+	var be *BrokerError
+	if !errors.As(err, &be) {
+		return "", false
+	}
+	if be.Code == "ENROLLMENT_NOT_LIVE" || (be.Code == "PROOF_INVALID" && be.says("not live")) {
+		return be.Code, true
+	}
+	return be.Code, false
+}
+
+// renewLoop renews at a third of the lease until the session ends (false) or the broker says this
+// enrollment ended (true: the caller enrolls again). ENROLLMENT_NOT_LIVE is that final new-broker
+// verdict. An older broker still says PROOF_INVALID with "not live"; retain that exact fallback
+// until old brokers are retired. Other proof failures, including clock skew, keep the lease and
+// retry: a corrected clock can make the next proof valid.
+//
+// generation is the identity reading this loop renews. The wake is buffered one and nobody has
+// to be waiting when it is sent, so a rename that landed BEFORE this enrollment was made or
+// confirmed leaves one sitting in the channel for this loop to find. Acting on such a wake would
+// enrol again and abandon the live enrollment the session just proved, which is the whole of what
+// this change exists to prevent — so a wake counts only while the identity has in fact moved on
+// from the one being renewed.
+func (s *Server) renewLoop(ctx context.Context, sess *Session, lease time.Time, generation uint64) bool {
+	c := s.clock()
+	for {
+		interval := leasetime.HelperRenewAfter(lease.Sub(c.Now()), s.MinRenew)
+		select {
+		case <-c.After(interval):
+		case <-sess.wakeCh():
+			if sess.identity().Generation == generation {
+				continue
+			}
+			return true
+		case <-sess.stop:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+		next, renewed, err := s.Broker.Renew(ctx, sess)
+		if code, ended := enrollmentNotLive(err); ended {
+			id, applied := sess.markLapsedAt(renewed, "the broker refused this session's renew ("+code+"); enrolling again")
+			if !applied {
+				s.Log.Info("a renew was refused for an enrollment this session no longer holds; leaving its current one alone",
+					"runtime_id", sess.RuntimeID(), "code", code, "enrollment_id", renewed.EnrollmentID)
+				return true
+			}
+			s.Log.Warn("renew refused; revoking the lapsed enrollment before enrolling again", "runtime_id", sess.RuntimeID(), "code", code, "enrollment_id", id)
+			return true
+		}
+		if err != nil {
+			s.Log.Warn("renew failed; keeping the current lease", "runtime_id", sess.RuntimeID(), "error", err)
+			continue
+		}
+		lease = next
+	}
+}
+
+// revokeLapsed retries a lapsed enrollment's revoke (revokeOnce) until it succeeds, the session
+// ends, or ctx is done. Backoff matches enrollLoop's: 1 s doubling to a 1-minute cap, retried
+// indefinitely rather than a fixed number of times — giving up would hand the dead id straight
+// back to the broker's idempotent-enroll conflict path, which can keep answering it forever —
+// and, like enrollLoop's, woken by a login, since a revoke needs the credential too.
+//
+// Returns false only when the session ended or ctx was canceled first. Retire does not end the
+// id for it: an unnamed session's retire revokes both the ids its identity held, the live one
+// and this lapsed one (nonEmpty(cur.EnrollmentID, cur.LapsedID)), while a named one's parks both
+// on the dormant record instead, for the session coming back to take or the sweep to revoke.
+// Either way this revoke is not left half-done: the id goes to the same bounded, independent
+// revoke retire uses, decoupled from the session — three tries, 2 s apart. Revoking an id twice
+// costs nothing (Broker.Revoke counts a 404 as done), and leaving one to its lease would hand it
+// back to the broker's idempotent-enroll conflict path. They need a launcher credential like any
+// revoke, so before a login they fail, and the id is left to its lease; nothing renews that row
+// again, since the session's key went with it. ctx done means the whole daemon is exiting, and
+// nothing further is attempted.
+func (s *Server) revokeLapsed(ctx context.Context, sess *Session, id string) bool {
+	revoked := retryUntilStop(ctx, s.clock(), sess.stop, s.Broker.CredentialInstalled, nil, 0, time.Second, time.Minute, func(attempt int, err error, delay time.Duration, retrying bool) {
+		if s.lacksCredential(err) {
+			s.Log.Error("session cannot enroll: revoking its lapsed enrollment first needs a launcher credential, and the helper holds none; "+cipherclient.Hint(s.Broker.noCredentialFailure()),
+				"runtime_id", sess.RuntimeID(), "enrollment_id", id, "why", s.Broker.noCredentialReason(), "in", delay)
+			return
+		}
+		s.Log.Warn("revoking the lapsed enrollment failed; retrying", "runtime_id", sess.RuntimeID(), "enrollment_id", id, "error", err, "in", delay)
+	}, func() error { return s.revokeOnce(ctx, id) })
+	if !revoked && ctx.Err() == nil {
+		s.goRevoke(ctx, id)
+	}
+	return revoked
+}
+
+// revokeOnce revokes an enrollment once. Two refusals count as done rather than failed, and
+// both say the same thing: the credential this helper holds now is not the one that made this
+// enrollment, so no retry of this call can ever end it.
+//
+//   - 403 OPERATOR_MISMATCH, when the enrollment was made under another operator's launcher
+//     credential (a helper logged back in as someone else).
+//   - 403 NOT_ENROLLING_CREDENTIAL, when it was made under another credential of no operator
+//     (enroll.Service.Revoke): a machine whose credential was replaced, which is what a helper
+//     that comes back on a key other than the one it traded with before holds.
+//
+// Neither can block a fresh enrollment either, since the broker's conflict is keyed on
+// (launcher_credential_id, runtime_id) and this credential is not that one; the old enrollment
+// ends with its own lease. revokeLapsed and the bounded revoke it hands ids to both use this,
+// so either refusal is final wherever a lapsed id is revoked, and the session it belongs to
+// enrolls afresh rather than retrying a revoke for as long as its process lives.
+func (s *Server) revokeOnce(ctx context.Context, id string) error {
+	err := s.Broker.Revoke(ctx, id)
+	var be *BrokerError
+	if errors.As(err, &be) && be.Status == http.StatusForbidden &&
+		(be.Code == "OPERATOR_MISMATCH" || be.Code == "NOT_ENROLLING_CREDENTIAL") {
+		s.Log.Warn("the enrollment belongs to another launcher credential; leaving it to its lease",
+			"enrollment_id", id, "code", be.Code)
+		return nil
+	}
+	return err
+}
+
+// watchExit waits for the session's process to exit, and retires the session when it does. It is
+// the one goroutine that waits on the session's peer (adopt starts it once), so it owns the peer:
+// it closes it once WaitExit has returned, as Peer.Close requires. retire closes nothing:
+// Registry.Retire closes sess.stop, which ends this wait, and the pidfd must stay open until the
+// poll on it has returned.
+func (s *Server) watchExit(ctx context.Context, sess *Session) {
+	if sess.peer == nil {
+		return
+	}
+	defer sess.peer.Close()
+	if !sess.peer.WaitExit(sess.stop) {
+		return
+	}
+	s.retire(ctx, sess, "process exited")
+}
+
+// DefaultDormantGrace is how long a named session's identity is kept after its process goes
+// away, before the helper revokes its enrollment. A session the launcher named can come back —
+// an omp restarted in its pane, an `agentbox move`, a reboot's resume — and what the grace buys
+// it is ONE enrollment kept rather than an adoption: inside the grace the session is handed
+// back its own key and runtime id and renews the very row it had, so the requests its approver
+// has not answered and the grants that person has given were never moved and never at risk.
+//
+// Outside it this helper revokes, and that revoke is a launcher's, which is endMayCarry
+// (enroll.Revoke): a named enrolment still holding a grant or a pending request is not
+// cancelled but marked dormant, and the session enrolling again under the same name and the
+// same principal within BROKER_SESSION_CARRY_SECONDS adopts them into a NEW row
+// (enroll.Service.adopt). So the grace is not what stands between a person's grant and its loss — the
+// broker's carry is, and enroll.Service.EndCarried is what finally ends them — and what the
+// grace saves is the second row, the moved grants and depending on that window at all. An
+// enrolment holding nothing is ended outright, and a session with no omp session id is revoked
+// the moment its process goes, exactly as before, since nothing could claim it.
+//
+// Three minutes is well under the broker's own 15-minute lease, so a session that never comes
+// back has its enrollment ended here rather than left to lapse.
+//
+// It belongs to the Server, not to a package variable, so a test can choose it without writing
+// a global that the Server's own goroutines read, which would be a data race.
+const DefaultDormantGrace = 3 * time.Minute
+
+// SetDormantGrace chooses this Server's grace; zero restores DefaultDormantGrace. Safe to call
+// while the Server runs, which is why the field behind it is atomic.
+func (s *Server) SetDormantGrace(d time.Duration) { s.dormantGraceNS.Store(int64(d)) }
+
+// dormantGrace is the Server's grace, DefaultDormantGrace when it names none.
+func (s *Server) dormantGrace() time.Duration {
+	if ns := s.dormantGraceNS.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return DefaultDormantGrace
+}
+
+// SetDrainBound chooses this Server's drain bound; zero restores DefaultDrainBound. Safe to call
+// while the Server runs, which is why the field behind it is atomic.
+func (s *Server) SetDrainBound(d time.Duration) { s.drainBoundNS.Store(int64(d)) }
+
+// drainBound is the Server's drain bound, DefaultDrainBound when it names none.
+func (s *Server) drainBound() time.Duration {
+	if ns := s.drainBoundNS.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return DefaultDrainBound
+}
+
+// setDrainTimer makes arm what starts the timer that ends a drain no restart follows, in place of
+// the server clock's AfterFunc: arm is handed the drain bound and the func that ends the drain,
+// and runs that func when it chooses. Nil puts the clock's AfterFunc back. Safe to call while the
+// Server runs.
+func (s *Server) setDrainTimer(arm func(bound time.Duration, end func())) {
+	if arm == nil {
+		s.drainTimer.Store(nil)
+		return
+	}
+	s.drainTimer.Store(&arm)
+}
+
+// retire forgets the session. One with no omp session id has its enrollments revoked at once by
+// the bounded revoke (three tries; the lease is the fallback), fired off on goroutines of their
+// own as every sibling path fires it (SweepDormant), so an unregister answers at once with what
+// it decides, the session retired, and the revoke goes on and logs its own failure. A named one
+// is parked instead, for DormantGrace, so the same session coming back takes its identity — and
+// its pending requests and grants — rather than a new one; SweepDormant revokes it if it does
+// not.
+// Idempotent: an unregister followed by the exit watch firing retires once.
+//
+// Leaving the live set and entering the dormant one are ONE registry step (Registry.Retire),
+// and the identity the record is built from is read inside it. Done in two, a process coming
+// back in between would find neither a live owner of the name nor a record kept for it, make
+// itself a fresh identity, and leave the old one parked beside it where nothing can reclaim it
+// and only the sweep can end it.
+func (s *Server) retire(ctx context.Context, sess *Session, why string) {
+	var cur identity
+	park := s.dormantRecord(sess)
+	retired := s.Registry.Retire(sess, func(read identity) (Record, bool) {
+		cur = read
+		return park(read)
+	})
+	if !retired {
+		return
+	}
+	s.save()
+	if cur.SessionID != "" {
+		s.Log.Info("session retired; its identity is kept for it to come back to", "runtime_id", cur.RuntimeID, "why", why, "for", s.dormantGrace())
+		return
+	}
+	for _, id := range nonEmpty(cur.EnrollmentID, cur.LapsedID) {
+		s.goRevoke(ctx, id)
+	}
+	s.Log.Info("session retired", "runtime_id", cur.RuntimeID, "why", why)
+}
+
+// SweepDormant ends the identity of every session that went dormant more than DormantGrace ago
+// and did not come back: it revokes each enrollment the record names, the one its key holds and
+// any it was still to revoke, and forgets the record once the broker has taken each of those
+// revokes. A record with a revoke that failed is kept, without its key (Registry.ExpiredDormant),
+// until a later sweep, or a helper started again, has it revoked, however long that takes: the
+// broker answers a revoke of an enrollment that has ended since with 204 (or 404), which counts as
+// done, so keeping the record costs one DELETE a minute and never leaves a live enrollment
+// unrevoked. The helper runs it on a ticker (SweepLoop); a test calls it directly.
+func (s *Server) SweepDormant(ctx context.Context) {
+	taken := s.Registry.ExpiredDormant(s.clock().Now().Add(-s.dormantGrace()))
+	if len(taken) == 0 {
+		return
+	}
+	changed := false
+	for _, t := range taken {
+		rec := t.Record
+		if t.HadKey {
+			s.Log.Info("a session did not come back; ending its enrollment", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_ids", rec.enrollments())
+			changed = true
+		}
+		s.goCounted(func() { s.endDormant(ctx, rec, t.HadKey) })
+	}
+	if changed {
+		s.save()
+	}
+}
+
+// endDormant revokes each enrollment rec names and then takes those the broker took off the
+// record (Registry.EndedDormant), saving the records if that changed them. The take that removed
+// the record's key (first) gives each the bounded revoke's tries and logs a failure. A later
+// sweep's retry, which comes each minute, gives each one try and logs nothing until a try
+// succeeds, since the take's lines already said the session did not come back and its revoke
+// failed; it logs that success once, which ends the run of failures as the broker's sweeper does.
+func (s *Server) endDormant(ctx context.Context, rec Record, first bool) {
+	var revoked []string
+	for _, id := range rec.enrollments() {
+		var ok bool
+		if first {
+			ok = s.tryRevoke(ctx, id, "revoke failed; the next dormant sweep tries again")
+		} else {
+			ok = s.revokeOnce(ctx, id) == nil
+			if ok {
+				s.Log.Info("a dormant sweep's retry revoked an enrollment", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "enrollment_id", id)
+			}
+		}
+		if ok {
+			revoked = append(revoked, id)
+		}
+	}
+	if s.Registry.EndedDormant(rec.SessionID, revoked) {
+		s.save()
+	}
+}
+
+// goRevoke fires off revoke(ctx, id) (goCounted).
+func (s *Server) goRevoke(ctx context.Context, id string) {
+	s.goCounted(func() { s.revoke(ctx, id) })
+}
+
+// goCounted runs work on a goroutine of its own, counted in s.revokesInFlight until it returns,
+// so Serve waits for a revoke it fired off (awaitRevokes) and a test of a path that revokes waits
+// for the revoke to land (the tests' waitRevokes) instead of polling for its effect.
+func (s *Server) goCounted(work func()) {
+	s.revokesMu.Lock()
+	if s.revokesInFlight == 0 {
+		s.revokesIdle = make(chan struct{})
+	}
+	s.revokesInFlight++
+	s.revokesMu.Unlock()
+	go func() {
+		defer func() {
+			s.revokesMu.Lock()
+			if s.revokesInFlight--; s.revokesInFlight == 0 {
+				close(s.revokesIdle)
+			}
+			s.revokesMu.Unlock()
+		}()
+		work()
+	}()
+}
+
+// SweepLoop runs SweepDormant until ctx ends. every is the tick, on the server's clock (Clock);
+// cmd/cipher-helper passes a minute.
+func (s *Server) SweepLoop(ctx context.Context, every time.Duration) {
+	ticks := clock.NewTicker(s.clock(), every, false)
+	defer ticks.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks.C():
+			if ctx.Err() != nil {
+				return
+			}
+			ticks.Took()
+			s.SweepDormant(ctx)
+			ticks.Next()
+		}
+	}
+}
+
+// revoke is the bounded revoke: three tries, 2 s apart, then the lease is the fallback. It uses
+// revokeOnce, so an enrollment of another operator counts as done here too.
+func (s *Server) revoke(ctx context.Context, id string) {
+	s.tryRevoke(ctx, id, "revoke failed; the lease lapses on its own")
+}
+
+// tryRevoke is the bounded revoke's three tries of revokeOnce, 2 s apart, and reports whether one
+// succeeded. gaveUp is the line it logs at WARN when its last try fails.
+func (s *Server) tryRevoke(ctx context.Context, id, gaveUp string) bool {
+	return retryUntilStop(ctx, s.clock(), nil, nil, nil, 3, 2*time.Second, 2*time.Second, func(attempt int, err error, delay time.Duration, retrying bool) {
+		if !retrying {
+			s.Log.Warn(gaveUp, "enrollment_id", id, "error", err)
+		}
+	}, func() error { return s.revokeOnce(ctx, id) })
+}
+
+func (s *Server) save() {
+	if err := s.Registry.Save(); err != nil {
+		s.Log.Error("saving session records", "error", err)
+	}
+}
+
+// Recover runs at start, after the Broker has resumed any machine login it keeps (Broker.Start):
+// every recorded session whose process is still the same incarnation is pinned again and adopted
+// (enrolled and exit-watched).
+//
+// A record that carries a key — one of a session its launcher named — is re-pinned with THAT
+// key under THAT runtime id, and keeps its enrollment: the broker's idempotent enroll answers
+// the same key under the same runtime id with the row it already has, so the session's pending
+// requests and its grants survive the restart. Nothing is lapsed, and nothing is revoked.
+//
+// A record with no key is re-pinned with a fresh one, as before, and takes its recorded
+// enrollment as its lapsed id (takeLapsed), so its own enrollLoop revokes that id before
+// enrolling the fresh key, exactly as after a refused renew: the real broker's idempotent-enroll
+// conflict is keyed on (launcher_credential_id, runtime_id), so a fresh enroll racing ahead of
+// the old row's revoke can be refused outright (409 ALREADY_ENROLLED) even though it carries a
+// fresh key. While the re-pinned session lives, the lapsed id is on its record from the save
+// below until the revoke lands, so a second restart before then — with no machine login kept on
+// disk, no revoke can succeed before the next login — still revokes it. That revoke runs inside
+// the one goroutine adopt starts for the re-pinned session, never on this loop's own goroutine,
+// so one session waiting on its own revoke never blocks Recover from moving on to the next
+// recorded session. Should that session end while the revoke is still retrying, its record goes
+// with it, and revokeLapsed hands the id to the bounded independent revoke; with no login those
+// three tries cannot succeed either, and the id ends with its lease (see revokeLapsed's doc
+// comment).
+//
+// A recorded process that is gone — every one of them after a reboot — is parked dormant when
+// the record names an omp session id, so the session resuming under that id takes its identity
+// back (reclaimIdentity) and SweepDormant revokes it only if DormantGrace passes without it; one
+// with no session id has its enrollment revoked here, as before, since nothing could claim it.
+//
+// "Still the same incarnation" means the record's BOOT too, not just its pid and start ticks.
+// Both of those are counted from boot and both repeat after one, so after a reboot an unrelated
+// process can match the recorded pair exactly; records are durable, so matching one would re-pin
+// that stranger with the recorded private key and the recorded enrollment, handing it the
+// session's grants without it ever knowing the session id — the one secret this rests on. A
+// record from any other boot, and one written before records named a boot at all, therefore
+// takes the gone-process branch (Registry.SameBoot), which parks a named identity for the
+// session itself to reclaim and revokes an unnamed one.
+func (s *Server) Recover(ctx context.Context) {
+	recs, err := LoadRecords(s.Registry.path)
+	if err != nil {
+		s.Log.Error("reading recorded sessions", "error", err)
+		return
+	}
+	s.Registry.LoadDormant(recs)
+	for _, rec := range recs {
+		if rec.GoneAt != nil {
+			continue
+		}
+		var peer *Peer
+		alive := s.Registry.SameBoot(rec)
+		if alive {
+			peer, err = PinPID(rec.PID)
+			alive = err == nil && peer.PID() == rec.PID
+		}
+		if alive {
+			ticks, err := StartTicks(rec.PID)
+			alive = err == nil && ticks == rec.StartTicks
+		}
+		if !alive {
+			if peer != nil {
+				peer.Close()
+			}
+			gone := s.clock().Now()
+			rec.GoneAt = &gone
+			if s.Registry.Park(rec) {
+				s.Log.Info("recorded session is gone; its identity is kept for it to come back to", "runtime_id", rec.RuntimeID, "session_id", rec.SessionID, "for", s.dormantGrace())
+				continue
+			}
+			s.Log.Info("recorded session is gone", "runtime_id", rec.RuntimeID)
+			for _, id := range rec.enrollments() {
+				s.goRevoke(ctx, id)
+			}
+			continue
+		}
+		key, err := rec.PrivateKey()
+		if err != nil {
+			s.Log.Warn("the recorded key of a live session could not be read; it is re-pinned with a fresh one and its previous grants are revoked", "runtime_id", rec.RuntimeID, "error", err)
+			key = nil
+		}
+		sess, err := newSession(rec.PID, rec.StartTicks, rec.RuntimeID, rec.SessionID, key, peer)
+		if err != nil {
+			peer.Close()
+			s.Log.Error("key generation", "runtime_id", rec.RuntimeID, "error", err)
+			continue
+		}
+		sess.projects = rec.Projects
+		if key != nil {
+			if rec.EnrollmentID != "" {
+				sess.inherit(rec.EnrollmentID)
+			}
+			orphans := takeLapsed(sess, nonEmpty(rec.LapsedEnrollmentID), false)
+			s.Registry.Add(sess)
+			s.Log.Info("session re-pinned after a restart with the key it had; it keeps its enrollment", "runtime_id", rec.RuntimeID, "enrollment_id", rec.EnrollmentID)
+			s.adopt(ctx, sess)
+			for _, id := range orphans {
+				s.goRevoke(ctx, id)
+			}
+			continue
+		}
+		for _, id := range takeLapsed(sess, rec.enrollments(), rec.EnrollmentID != "") {
+			s.goRevoke(ctx, id)
+		}
+		s.Registry.Add(sess)
+		s.Log.Warn("session re-pinned after a restart with a fresh key; its previous grants are revoked", "runtime_id", rec.RuntimeID)
+		s.adopt(ctx, sess)
+	}
+	s.save()
+}

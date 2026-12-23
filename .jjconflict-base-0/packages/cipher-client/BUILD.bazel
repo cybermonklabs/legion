@@ -1,0 +1,114 @@
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+_DEVICE_TESTS = [
+    "src/__tests__/device-login*.test.ts",
+]
+
+_TYPESCRIPT = [
+    "scripts/**/*.ts",
+    "src/**/*.ts",
+    "test/**/*.ts",
+]
+
+_WORKSPACE_DEPS = [
+    "//packages/contracts:srcs",
+    "//packages/test-fixtures:srcs",
+]
+
+_REFUSAL_DESCRIPTIONS = "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json"
+
+bun_test(
+    name = "bun_test_device_login",
+    size = "small",
+    srcs = glob(_DEVICE_TESTS),
+    data = glob(
+        ["src/*.ts"],
+        exclude = ["src/*.test.ts"],
+    ) + [
+        "bunfig.toml",
+        "test/device-logins.ts",
+        "test/refusal-corpus.ts",
+        "tsconfig.json",
+        _REFUSAL_DESCRIPTIONS,
+    ] + _WORKSPACE_DEPS,
+)
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = glob(
+        [
+            "scripts/**/*.test.ts",
+            "src/**/*.test.ts",
+        ],
+        exclude = _DEVICE_TESTS,
+    ),
+    data = glob(
+        [
+            "src/**/*.ts",
+            "test/**/*.ts",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "bunfig.toml",
+        "scripts/print-trade.ts",
+        "tsconfig.json",
+        "//packages/envoy/cmd/cipher:testdata/settings-file-keys.json",
+        "//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json",
+        "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
+        _REFUSAL_DESCRIPTIONS,
+        "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
+        "//packages/envoy/internal/cipherclient:testdata/machine-identities.json",
+        "//packages/envoy/internal/cipherclient:testdata/renewal.json",
+        "//packages/envoy/internal/cipherclient:testdata/wire.json",
+        "//packages/envoy/internal/ciphertoken:testdata/connection-proof-go.json",
+        "//packages/envoy/internal/ciphertoken:testdata/connection-proof-ts.json",
+    ] + _WORKSPACE_DEPS,
+)
+
+filegroup(
+    name = "typecheck_files",
+    srcs = glob(_TYPESCRIPT) + ["tsconfig.json"] + _WORKSPACE_DEPS,
+    visibility = ["//scripts:__pkg__"],
+)
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+    ],
+    data = [":typecheck_files"],
+    overlay = API_GENERATED,
+)
+
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        [
+            "src/**",
+            "test/**",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+        "//packages/contracts:srcs",
+        "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    [
+        "ARCHITECTURE.md",
+        "package.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+all_files()

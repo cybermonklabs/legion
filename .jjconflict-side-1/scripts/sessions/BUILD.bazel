@@ -1,0 +1,61 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = glob(["**/*.test.ts"]),
+    bun_args = [
+        "--timeout",
+        "200000",
+        "scripts/sessions",
+    ],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ),
+    directory = "",
+    install = False,
+    script = None,
+    services = ["postgres_bun"],
+)
+
+bun_script_test(
+    name = "lint",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "scripts/sessions",
+    ],
+    data = glob(["**"]) + ["//:biome_config"],
+    directory = "",
+)
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/sessions",
+    ],
+    data = glob(["**"]),
+    directory = "",
+)
+
+filegroup(
+    name = "archive_reader",
+    srcs = ["archive.ts"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+all_files()

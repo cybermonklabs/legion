@@ -225,11 +225,14 @@ func watchmanEnv(env []string, sock string) []string {
 // (watchmanEnv), and a channel closed once its loop has returned, so Run can wait for it. It serves
 // none, says why in one line and answers no socket and a closed channel where the launcher is not
 // its container's first process (containerInit: only PID 1 holds the pod's life), where its working
-// directory, the issue's workspace in a pod (Config.Workspace in a test), is no workspace of the
-// layout provisioning lays out (the controller's pod), where the image has no watchman, or where it
-// has no directory for watchman's socket (Config.WatchmanDir in a test, WatchmanDir otherwise). A
-// start that fails is a line too, and is tried again, as an end is: no role waits on watchman, and
-// a pod whose watchman never serves runs its roles' jj as before it had one.
+// directory, the issue's workspace in a pod (Config.Workspace in a test), is a virtual-mode pod's
+// workspace under virtualRoot (inVirtualRoot), whose working copy runs no file monitor and whose
+// tree a crawl would walk through vwsd's mount, a fallback's link to its checkout included, where
+// that directory is no workspace of the layout provisioning lays out (the controller's pod), where
+// the image has no watchman, or where it has no directory for watchman's socket
+// (Config.WatchmanDir in a test, WatchmanDir otherwise). A start that fails is a line too, and is
+// tried again, as an end is: no role waits on watchman, and a pod whose watchman never serves runs
+// its roles' jj as before it had one.
 func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuard) (string, <-chan struct{}) {
 	done := make(chan struct{})
 	off := func(format string, args ...any) (string, <-chan struct{}) {
@@ -247,6 +250,9 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 			return off("the launcher cannot read its working directory (%q)", err.Error())
 		}
 		dir = wd
+	}
+	if _, virtual := inVirtualRoot(dir); virtual {
+		return off("the workspace %q is a virtual workspace, whose working copy runs no file monitor", dir)
 	}
 	if _, err := workspace.WorkspaceOf(dir); err != nil {
 		return off("the working directory %q is no issue workspace (%q)", dir, err.Error())
@@ -266,7 +272,7 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 	// Read here, in the caller's own goroutine, and not in the loop's: a package variable a test
 	// replaces, which a goroutine still reading it after the test restored it would race.
 	delay, launch := watchmanRestartDelay, watchmanLaunch
-	run := WatchmanConfig{RoleCover: roleCoverFor(cfg.RolesDir), MicroVM: cfg.MicroVM, Workspace: dir, StateDir: stateDir}
+	run := WatchmanConfig{RoleCover: cfg.cover(), MicroVM: cfg.MicroVM, Workspace: dir, StateDir: stateDir}
 	go func() {
 		defer close(done)
 		wait := delay

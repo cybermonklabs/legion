@@ -152,21 +152,35 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 			// Other daemon transactions can be waiting on locks at the same time. End only
 			// the outbox delete waiting on the row this test holds, before releasing the row.
 			blocker := int32(holder.Conn().PgConn().PID())
+			// pg_terminate_backend only signals the backend, whose exit on a loaded machine can take
+			// longer than any wait given to that call: the poll signals the backend once, then waits for
+			// that backend, named by its pid and start, to leave pg_stat_activity.
+			var signalled int32
+			var started time.Time
 			testwait.WithinPolling(t, gatewayClassFinishBudget, 10*time.Millisecond, "the blocked outbox delete's backend to end", func() bool {
-				var ended bool
-				err := pool.QueryRow(t.Context(), `select pg_terminate_backend(pid, 1000)
-					from pg_stat_activity
-					where application_name = $1 and datname = current_database()
-					  and query like 'delete from outbox where id = %'
-					  and $2::int = any(pg_blocking_pids(pid)) and `+lockwaittest.Waiting,
-					application, blocker).Scan(&ended)
-				if errors.Is(err, pgx.ErrNoRows) {
-					return false
+				if signalled == 0 {
+					var pid int32
+					var sent bool
+					err := pool.QueryRow(t.Context(), `select pid, backend_start, pg_terminate_backend(pid)
+						from pg_stat_activity
+						where application_name = $1 and datname = current_database()
+						  and query like 'delete from outbox where id = %'
+						  and $2::int = any(pg_blocking_pids(pid)) and `+lockwaittest.Waiting,
+						application, blocker).Scan(&pid, &started, &sent)
+					if errors.Is(err, pgx.ErrNoRows) {
+						return false
+					}
+					if err != nil || !sent {
+						t.Fatalf("signal the gateway row's blocked backend to end: signalled=%t, %v", sent, err)
+					}
+					signalled = pid
 				}
-				if err != nil || !ended {
-					t.Fatalf("end the gateway row's blocked backend: ended=%t, %v", ended, err)
+				var present bool
+				if err := pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity where pid = $1 and backend_start = $2)`,
+					signalled, started).Scan(&present); err != nil {
+					t.Fatalf("read whether the gateway row's blocked backend %d ended: %v", signalled, err)
 				}
-				return true
+				return !present
 			})
 			if err := holder.Rollback(context.Background()); err != nil {
 				t.Fatal(err)

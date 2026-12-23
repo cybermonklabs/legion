@@ -1,0 +1,4 @@
+kind: Fixed
+body: |
+  Activity reports use the registered claim token, including agent-named claims such as
+  `implementer-2`, so the daemon can record the report for the right worker.

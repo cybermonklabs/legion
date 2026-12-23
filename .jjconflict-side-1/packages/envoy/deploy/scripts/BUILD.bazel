@@ -1,0 +1,84 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+# The deploy scripts' harnesses, each a harness_test that holds this directory's scripts (:files)
+# and the compose files its lines name. Their names end _test.sh, not .test.sh, so
+# bazel/test-inventory.sh does not count them; they are targets so that a test leg runs them.
+
+# The scripts of this directory, which the harnesses here source and run: every file but the two
+# harnesses (compose-2.12.2_test.sh is the library both source).
+filegroup(
+    name = "files",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel",
+            "autodeploy_test.sh",
+            "up-dispatch_test.sh",
+        ],
+    ),
+)
+
+# The rollback and credential cases replace Docker, jj, curl and libpq clients with stand-ins.
+# Two pinned Compose binaries resolve the actual compose file, with no Docker daemon. The URL
+# grammar controls read the declared en_US.UTF-8 locale and the git-ignore cases read both
+# .gitignore files. harness.sh runs each group in a separate process over two shards.
+tool_harness_test(
+    name = "autodeploy_test",
+    size = "medium",
+    src = "autodeploy_test.sh",
+    data = [
+        ":files",
+        "//bazel/postgres:locale",
+        "//bazel/postgres:locale_ctype",
+        "//packages/envoy:deploy_compose",
+    ],
+    deadline = 900,
+    env = {"AUTODEPLOY_TEST_LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)"},
+    parts = "--groups",
+    shard_count = 2,
+    tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+    ],
+)
+
+# Run the identity check against configuration resolved by both pinned Compose releases.
+tool_harness_test(
+    name = "up_dispatch_test",
+    size = "medium",
+    timeout = "short",
+    src = "up-dispatch_test.sh",
+    data = [
+        ":files",
+        "//packages/envoy:deploy_compose",
+    ],
+    tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "autodeploy.sh",
+        "autodeploy_test.sh",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["compose-2.12.2_test.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

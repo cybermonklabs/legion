@@ -7,7 +7,7 @@
 // remove what it made for itself, and exits non-zero.
 //
 //	legion-carry [-C <dir>] [--base <sha>] [--no-commit] [<target>]
-//	legion-carry apply [-C <dir>] <id> [<onto>]
+//	legion-carry apply [-C <dir>] [--kind-only] <id> [<onto>]
 //	legion-carry specifiers [-C <dir>] [<revision>] [-- <path>...]
 package main
 
@@ -29,20 +29,15 @@ func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// usageError is a command line the program does not take. It is refused like any refusal (exit
-// 1), never with exit 2, which means conflicts left.
 type usageError struct{ err error }
 
 func (u usageError) Error() string { return u.err.Error() }
 
-// exited carries a run's exit code, whose report the run has already printed, out of cobra.
 type exited struct{ code int }
 
 func (exited) Error() string { return "exited" }
 
 func execute(args []string, stdout, stderr io.Writer) int {
-	// Go's own action on SIGINT and SIGTERM ends the process without running a deferred call, which
-	// would leave the bridge's temporary directory and a first install's staging directory behind.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	root := newRoot(stdout, stderr)
@@ -61,7 +56,6 @@ func execute(args []string, stdout, stderr io.Writer) int {
 	return refuse.Print(stderr, err)
 }
 
-// finish turns a run's exit code into cobra's return.
 func finish(code int) error {
 	if code == 0 {
 		return nil
@@ -69,7 +63,6 @@ func finish(code int) error {
 	return exited{code}
 }
 
-// usageArgs makes an argument validator's refusal a usage error.
 func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
 		if err := check(cmd, args); err != nil {
@@ -120,7 +113,8 @@ Exit codes: 0 clean, 1 refused or failed before anything was written, 2 conflict
 }
 
 func newApply(dir *string, stdout, stderr io.Writer) *cobra.Command {
-	return &cobra.Command{
+	var kindOnly bool
+	cmd := &cobra.Command{
 		Use:   "apply <id> [<onto>]",
 		Short: "Apply a move's map to the checkout's head, or take main forward in a move by applying it to main's tree",
 		Long: `Apply the map tools/moves/registry/<id>/manifest.json, read from the checkout's head, to a
@@ -129,17 +123,22 @@ tree, and leave the result uncommitted for you to review and commit.
 With no <onto>, the map applies to the head's own tree: this is how a move pull request makes its
 moved files, after committing its map. With <onto> (main), the map applies to that commit's tree,
 the map's registry directory is kept, and the result is left as the merge of <onto> into the move
-(parents: the move, then <onto>): this is how a move takes main forward.`,
+(parents: the move, then <onto>): this is how a move takes main forward.
+
+For a resolved whole-file carry, --kind-only applies only the map's kind transform, without its
+patches or bazel_format. The resolved file already holds the patch choices the author kept.`,
 		Args: usageArgs(cobra.RangeArgs(1, 2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			onto := ""
 			if len(args) == 2 {
 				onto = args[1]
 			}
-			if err := apply(cmd.Context(), *dir, args[0], onto, stdout); err != nil {
+			if err := apply(cmd.Context(), *dir, args[0], onto, kindOnly, stdout); err != nil {
 				return finish(refuse.Print(stderr, err))
 			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&kindOnly, "kind-only", false, "split a resolved whole-file carry without applying patches or bazel_format")
+	return cmd
 }

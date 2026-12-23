@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prove a queued first-message start rechecks a task stopped while the project is paused.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"

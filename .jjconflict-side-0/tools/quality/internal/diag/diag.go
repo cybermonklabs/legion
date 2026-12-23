@@ -1,0 +1,105 @@
+// Package diag holds one tool's findings and compares a base side's with a head side's.
+package diag
+
+import (
+	"bytes"
+	"cmp"
+	"slices"
+	"strings"
+)
+
+// Finding is one diagnostic of one tool, on one side.
+type Finding struct {
+	Tool    string
+	Rule    string
+	Path    string
+	Line    int
+	Message string
+	Anchor  string
+}
+
+// Delta is what a change did to one tool's findings. New and Unchanged carry head values;
+// Fixed carries base values.
+type Delta struct {
+	New, Fixed, Unchanged []Finding
+}
+
+// Key is a finding's identity on both sides: its tool, rule, path, message and anchor, joined
+// with NUL. The line is not part of it, so a line inserted above a finding keeps it the same
+// finding.
+func (f Finding) Key() string {
+	return strings.Join([]string{f.Tool, f.Rule, f.Path, f.Message, f.Anchor}, "\x00")
+}
+
+// Compare matches base and head findings as multisets of Key, after mapping each base Path
+// through renames (old path to new path). Of b equal findings at the base and h at the head,
+// min(b, h) are unchanged, the other head ones new and the other base ones fixed. Each list is in
+// path and line order, and within one key the findings earliest in the file are the matched ones.
+func Compare(base, head []Finding, renames map[string]string) Delta {
+	base, head = sorted(base), sorted(head)
+	baseKeys := make([]string, len(base))
+	unmatched := make(map[string]int, len(base))
+	for i, f := range base {
+		if to, ok := renames[f.Path]; ok {
+			f.Path = to
+		}
+		baseKeys[i] = f.Key()
+		unmatched[baseKeys[i]]++
+	}
+	var d Delta
+	for _, f := range head {
+		k := f.Key()
+		if unmatched[k] > 0 {
+			unmatched[k]--
+			d.Unchanged = append(d.Unchanged, f)
+		} else {
+			d.New = append(d.New, f)
+		}
+	}
+	seen := make(map[string]int, len(unmatched))
+	total := make(map[string]int, len(unmatched))
+	for _, k := range baseKeys {
+		total[k]++
+	}
+	for i, f := range base {
+		k := baseKeys[i]
+		seen[k]++
+		if seen[k] > total[k]-unmatched[k] {
+			d.Fixed = append(d.Fixed, f)
+		}
+	}
+	return d
+}
+
+func sorted(findings []Finding) []Finding {
+	out := slices.Clone(findings)
+	slices.SortStableFunc(out, func(a, b Finding) int {
+		return cmp.Or(
+			strings.Compare(a.Path, b.Path),
+			cmp.Compare(a.Line, b.Line),
+			strings.Compare(a.Rule, b.Rule),
+			strings.Compare(a.Message, b.Message),
+			strings.Compare(a.Anchor, b.Anchor),
+		)
+	})
+	return out
+}
+
+// AnchorIn is line's text in content with surrounding whitespace trimmed.
+// Line 0 or a line past the file's end gives "".
+func AnchorIn(content []byte, line int) string {
+	if line <= 0 {
+		return ""
+	}
+	for ; line > 1; line-- {
+		i := bytes.IndexByte(content, '\n')
+		if i < 0 {
+			return ""
+		}
+		content = content[i+1:]
+	}
+	if i := bytes.IndexByte(content, '\n'); i >= 0 {
+		content = content[:i]
+	}
+	return string(bytes.TrimSpace(content))
+}

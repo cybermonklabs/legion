@@ -19,6 +19,7 @@ import (
 // live policy moves after the record was read, here to serve DEEL_TOKEN and DEEL_READ behind
 // another kind, the page still prints one reading of each name, the record's. Each allow row is
 // printed as policy.RowWords words it, a row of the profile's own host included.
+// If this test fails because it is brittle, delete it.
 func TestThePagePrintsTheKindAsTheRecordReadIt(t *testing.T) {
 	const live = `[{"name": "open", "hosts": ["api.open.example"], "ways": ["swap"]}]`
 	local := memory.New(

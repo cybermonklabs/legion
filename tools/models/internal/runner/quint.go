@@ -36,7 +36,6 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 		}
 	}
 	if depth.Faults != nil {
-		// A type error in the fault module fails here, not as NORESULT on each of its faults.
 		add(depth.Faults.Main)
 	}
 	result := filepath.Join(tree, "typecheck.json")
@@ -106,7 +105,6 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		out := checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
 		if ctx.Err() == nil {
 			seed = s.simulationSeed(pin)
-			// Quint 0.35.0's TypeScript evaluator crashes in its trace recorder at --verbosity=3.
 			verbosity := "3"
 			if evaluator == "typescript" {
 				verbosity = "2"

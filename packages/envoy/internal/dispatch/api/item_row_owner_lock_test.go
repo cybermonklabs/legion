@@ -44,7 +44,7 @@ import (
 //
 // Each row runs the writer on a store with one connection of its own, so the backend the wait
 // watches (storetest.WaitForQueuedBehind) is that writer's and no other: a document settlement or
-// a mention sender on the shared pool queues behind the same owner lock, and counting the
+// the relay's settle on its own pool queues behind the same owner lock, and counting the
 // backends behind it would pass a writer that never waited.
 //
 // A row may also hand the holder a write of its own to make before it lets the lock go
@@ -320,6 +320,7 @@ type itemRowFixture struct {
 	handler    http.Handler
 	database   *store.Store
 	deps       Deps
+	served     *server
 	issueKey   string
 	artifactID string
 }
@@ -328,12 +329,13 @@ type itemRowFixture struct {
 // under.
 func newItemRowFixture(t *testing.T, options testServerOptions, title, spec string) itemRowFixture {
 	t.Helper()
-	handler, database, deps := newTestServer(t, options)
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "LOCK", title, spec)
 	return itemRowFixture{
 		handler:    handler,
 		database:   database,
 		deps:       deps,
+		served:     served,
 		issueKey:   issue.Key,
 		artifactID: issue.PrimaryArtifactID,
 	}
@@ -561,6 +563,7 @@ func readyCommentReply(t *testing.T) lockedItemWrite {
 		"body":     "The session this mention names must answer.",
 		"mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	relaySeededIntents(t, fixture.served, fixture.database, comment.ID)
 	settledCommentDeliveries(t, fixture.database, comment.ID)
 	return fixture.routeWrite(t, "the reply comment it inserts",
 		func(handler http.Handler) *httptest.ResponseRecorder {
@@ -840,9 +843,11 @@ func sessionReplyWrite(
 	message := createIssueMessage(t, fixture.handler, fixture.issueKey, map[string]any{
 		"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	if len(message.Deliveries) != 1 || message.Deliveries[0].Attempt != 1 || message.Deliveries[0].State != "sent" {
-		t.Fatalf("the message this row is answered = %#v, want one attempt sent to the listener's session",
-			message.Deliveries)
+	// The create commits the attempt and its intent and sends nothing itself; the relay settles
+	// it here, with no outbox running beside the row's write (dispatch://INFRA-7343).
+	relaySeededIntents(t, fixture.served, fixture.database, message.ID)
+	if state := awaitAttemptSettled(t, fixture.database, message.ID, "", 1); state != "sent" {
+		t.Fatalf("the message this row is answered settled %s, want one attempt sent to the listener's session", state)
 	}
 	write := fixture.routeWrite(t, "the reply message it inserts",
 		func(handler http.Handler) *httptest.ResponseRecorder {

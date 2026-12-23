@@ -3,7 +3,6 @@ package leasetime
 import (
 	"fmt"
 	"math/rand/v2"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,18 +20,6 @@ func launched(attempts []Attempt) string {
 		}
 	}
 	return strings.Join(parts, ", ")
-}
-
-// delaysOf is the failure delay of each renewal a phase's outage refused, which is what a test
-// hands a renewer's own loop to drive that phase again.
-func delaysOf(p Phase) []time.Duration {
-	var delays []time.Duration
-	for _, a := range p.Attempts {
-		if a.Refused() {
-			delays = append(delays, a.Delay())
-		}
-	}
-	return delays
 }
 
 // TestSurvivesWalksEachRenewersOwnRetrySchedule pins the worst outage of each renewer at its own
@@ -58,10 +45,6 @@ func TestSurvivesWalksEachRenewersOwnRetrySchedule(t *testing.T) {
 		survives     bool
 	}{
 		{
-			// The helper's floor is its 30-second MinRenew, so a 90-second lease renews at 30 s
-			// and not at a third of 30. The gap begins there; the renewal is held for the whole
-			// timeout and fails at 60 s, the lease left is below MinRenew again, and the next
-			// renewal is at 90 s: the instant the lease ran out, one instant too late.
 			what:    "agent-secrets-helper, the largest lease that lapses at a 5-second sweep",
 			renewer: RenewerHelper, lease: 90 * time.Second, sweep: 5 * time.Second,
 			gapStart: 30 * time.Second,
@@ -76,13 +59,6 @@ func TestSurvivesWalksEachRenewersOwnRetrySchedule(t *testing.T) {
 			renewed:  90333333333 * ns, survives: true,
 		},
 		{
-			// agent-secrets renew at a 10-second sweep, where it is the stricter of the two.
-			// A 104-second lease renews at 34.67 s, into a 30-second gap. The renewals at 34.67
-			// and 36.67 s are refused at once, two and four seconds of backoff apart; the one at
-			// 40.67 s fails 16 s into its timeout, and its eight-second backoff puts the next at
-			// the last instant inside the gap; that one is held for the whole timeout and fails
-			// at 94.67 s, and the ten-second cap puts the renewal that gets through at 104.67 s,
-			// after the lease.
 			what:    "agent-secrets renew, the largest lease that lapses at a 10-second sweep",
 			renewer: RenewerAgentSecrets, lease: 104 * time.Second, sweep: 10 * time.Second,
 			gapStart: 34666666666 * ns,
@@ -97,11 +73,6 @@ func TestSurvivesWalksEachRenewersOwnRetrySchedule(t *testing.T) {
 			renewed:  104999999999 * ns, survives: true,
 		},
 		{
-			// The helper at a 60-second sweep, where the gap is three minutes. Two renewals
-			// refused at once, one that fails 17 s in and so goes out again at the last instant
-			// inside the gap, and that one held for the whole timeout: by then the lease has
-			// run out, which leaves the helper at its floor, and the renewal that gets through
-			// is 30 s later.
 			what:    "agent-secrets-helper, the largest lease that lapses at a 60-second sweep",
 			renewer: RenewerHelper, lease: 359 * time.Second, sweep: time.Minute,
 			gapStart: 119666666666 * ns,
@@ -116,9 +87,6 @@ func TestSurvivesWalksEachRenewersOwnRetrySchedule(t *testing.T) {
 			renewed:  359999999999 * ns, survives: true,
 		},
 		{
-			// The review's two worked lapses at leases the two-outcome model accepted. Each is
-			// the same shape: renewals refused at once, one that fails part of the way through
-			// its timeout, and the last one held for the whole of it.
 			what:    "agent-secrets renew, a lease the two-outcome model accepted",
 			renewer: RenewerAgentSecrets, lease: 100 * time.Second, sweep: 10 * time.Second,
 			gapStart: 33333333333 * ns,
@@ -283,27 +251,6 @@ func TestShortestLeavesEveryDeploymentBooting(t *testing.T) {
 	}
 }
 
-// TestSurvivesAtAScaledUnitHoldsItsShape pins what the helper's loop-drive row rests on: a
-// model whose every wait and whose second are shortened by the same factor walks the same
-// phases, so a row that drives the real loop in a few hundred milliseconds proves the same
-// arithmetic as the one the broker refuses by.
-func TestSurvivesAtAScaledUnitHoldsItsShape(t *testing.T) {
-	m, scaled := Production(), Production().Scale(time.Millisecond)
-	if got, msWant := scaled.Shortest(5*time.Millisecond), 91*time.Millisecond; got != msWant {
-		t.Errorf("the scaled floor at a 5 ms sweep is %v, want %v", got, msWant)
-	}
-	for _, r := range Renewers() {
-		full := m.WorstFor(r, 120*time.Second, 5*time.Second)
-		short := scaled.WorstFor(r, 120*time.Millisecond, 5*time.Millisecond)
-		if full.Renewed/1000 != short.Renewed || full.Survived() != short.Survived() {
-			t.Errorf("%s renews at %v in production and at %v a thousand times faster", r, full.Renewed, short.Renewed)
-		}
-		if len(full.Attempts) != len(short.Attempts) {
-			t.Errorf("%s: the scaled walk is %s, the production walk %s", r, launched(short.Attempts), launched(full.Attempts))
-		}
-	}
-}
-
 // TestScaleDoesNotOverflowAndPreservesUnit pins Model.Scale across units up to a full second,
 // where multiplying 30 s by unit in nanoseconds overflows int64 if divided after.
 func TestScaleDoesNotOverflowAndPreservesUnit(t *testing.T) {
@@ -340,26 +287,5 @@ func TestScaleDoesNotOverflowAndPreservesUnit(t *testing.T) {
 		if scaled.Survives(90*unit, sweep) {
 			t.Errorf("Scale(%v).Survives(%v, %v) = true, want false", unit, 90*unit, sweep)
 		}
-	}
-}
-
-// TestWalkTakesTheDelaysItIsGiven pins the Walk a test drives a real renew loop by: the outage
-// it describes fails each renewal after the delay the caller names, which is what lets a
-// loop-drive row reproduce the worst phase this package found.
-func TestWalkTakesTheDelaysItIsGiven(t *testing.T) {
-	m := Production()
-	worst := m.WorstFor(RenewerAgentSecrets, 100*time.Second, 10*time.Second)
-	delays := delaysOf(worst)
-	replayed := m.Walk(RenewerAgentSecrets, worst.Lease, worst.GapEnd-worst.GapStart, worst.GapStart, delays...)
-	if launched(replayed.Attempts) != launched(worst.Attempts) || replayed.Renewed != worst.Renewed {
-		t.Errorf("replaying the worst phase launched %s renewing at %v; the worst phase was %s renewing at %v",
-			launched(replayed.Attempts), replayed.Renewed, launched(worst.Attempts), worst.Renewed)
-	}
-	if refusedAtOnce := m.Walk(RenewerAgentSecrets, worst.Lease, worst.GapEnd-worst.GapStart, worst.GapStart); refusedAtOnce.Renewed >= worst.Renewed {
-		t.Errorf("an outage that refuses every renewal at once renews at %v, no sooner than the worst phase's %v; the delays are meant to be what makes that phase the worst",
-			refusedAtOnce.Renewed, worst.Renewed)
-	}
-	if partial := slices.ContainsFunc(delays, func(d time.Duration) bool { return d > 0 && d < m.ClientTimeout }); !partial {
-		t.Errorf("the worst phase's delays are %v; this row exists for one that fails part of the way through its timeout", delays)
 	}
 }

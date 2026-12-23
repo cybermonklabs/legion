@@ -298,9 +298,6 @@ func (r *renewalRig) renewerAfter(from time.Time) int {
 func (r *renewalRig) renewerPIDs() []int {
 	r.t.Helper()
 	entries, err := os.ReadDir(filepath.Join(r.renewalDir(), renewalRenewersDir))
-	// No renewal directory, or one a row made a file
-	// (TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn): either way no command made the
-	// directory, so no renewer recorded itself.
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return nil
 	}
@@ -554,14 +551,9 @@ func (r *renewalRig) holdLeasesLive() {
 func (r *renewalRig) requireRenewalEnds(want string) {
 	r.t.Helper()
 	r.waitFor("the sign-in's renewer to stop", func() bool { return len(r.renewerPIDs()) == 0 })
-	// A row left in place holds every lease that runs past its beat live, so the lease would never
-	// read lapsed. In a rig that wrote none, this deletes nothing.
 	if _, err := r.broker.Store.Pool.Exec(r.ctx, `delete from broker_serving`); err != nil {
 		r.t.Fatalf("delete the broker_serving row: %v", err)
 	}
-	// enrollmentLive reads `revoked_at is null and enrollment_lease_live(lease_expires_at)`, the
-	// rule the broker's sweep (EndLapsed) applies, so a sweep at each read would make the lease
-	// read lapsed no sooner.
 	r.waitFor("the enrollment's lease to lapse", func() bool { return !r.enrollmentLive() })
 	if log := r.renewerLog(); !strings.Contains(log, want) {
 		r.t.Fatalf("the renewer log %q; want the line that says %q", log, want)

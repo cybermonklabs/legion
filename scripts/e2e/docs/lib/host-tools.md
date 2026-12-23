@@ -36,7 +36,6 @@ It runs on GNU and BSD userlands alike, macOS among them: it reads paths with ba
 [`real_bin_path`](./rig.md#librigsh) links a directory of the same kind by another rule: it asks the `mise` on `PATH` first, and so needs mise, and where mise pins no NAME it takes the first NAME on `PATH` that is the program itself, past every script and mise shim, a test's stand-in script among them.
 A caller that must reach past a host's wrapper scripts, as the daemon's boot refuses a `gh` that is a script, takes `real_bin_path`; a caller that keeps a stand-in a test puts first on `PATH`, and runs no mise on a host without one, takes `host_tools`.
 
-`host-tools.test.ts` holds both to a stand-in `mise`, and shims and programs of its own: each name a row resolves is a program the row makes.
 A shim is replaced and never runs, a stand-in first on `PATH` stays, a shim whose `mise` names nothing gives way to the next program, a name with none fails naming it, and a linked program runs under another HOME.
 A shim whose `mise` answers with another shim fails naming the name, and neither shim runs.
 A `PATH` entry `<dir>/link/../bin`, with a program of that name under both the textual and the physical parent, gives the physical one, the one the shell runs.

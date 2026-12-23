@@ -14,15 +14,10 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// npmProject is the directory of the standalone Bun project that pins the report's npm tools.
 const npmProject = "tools/quality/npm"
 
-// npmInstalledMarker is the file NpmTools writes once an install finished; a directory without it
-// is an install that did not finish, and is made again.
 const npmInstalledMarker = ".quality-installed"
 
-// npmToolsDir is the cache directory of one lockfile's install: a change of the lockfile is a new
-// directory, so an install is never reused across versions.
 func npmToolsDir(cache string, lock []byte) string {
 	sum := sha256.Sum256(lock)
 	return filepath.Join(cache, "npm-"+hex.EncodeToString(sum[:]))
@@ -81,17 +76,10 @@ func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	return dir, nil
 }
 
-// prepareJSGenerator renders packages/contracts/src/dispatch-api.generated.ts from the Dispatch API's
-// document. PrepareJS installs with --ignore-scripts, so the root package.json's postinstall, which
-// runs it on a developer's install, does not: PrepareJS runs it itself where the tree holds it. A
-// tree from before that generator committed the generated file instead.
 const prepareJSGenerator = "packages/contracts/scripts/gen-api.ts"
 
-// prepareJSGeneratedAPI is the file prepareJSGenerator renders, which every type check that reads
-// the Dispatch API types compiles.
 const prepareJSGeneratedAPI = "packages/contracts/src/dispatch-api.generated.ts"
 
-// prepareJSRoot is the state of one root's preparation: done once its answer is known.
 type prepareJSRoot struct {
 	mu   sync.Mutex
 	done bool
@@ -103,8 +91,6 @@ var (
 	prepareJSRoots = map[string]*prepareJSRoot{}
 )
 
-// jsPackageAt reports whether root holds a package.json: a side without one, such as the empty
-// tree, has no JavaScript project to install or read.
 func jsPackageAt(root string) bool {
 	_, err := os.Stat(filepath.Join(root, "package.json"))
 	return err == nil
@@ -178,8 +164,6 @@ func prepareJSRun(ctx context.Context, root string) error {
 	return nil
 }
 
-// prepareJSToolVersion is what `bun <script> --version` prints in dir, trimmed: the version of a
-// tool installed from npm, which its row must hold at its pin.
 func prepareJSToolVersion(ctx context.Context, dir, script string) (string, error) {
 	out, err := command(ctx, dir, nil, "bun", script, "--version")
 	if err != nil {
@@ -191,12 +175,6 @@ func prepareJSToolVersion(ctx context.Context, dir, script string) (string, erro
 	return strings.TrimSpace(string(out.Stdout)), nil
 }
 
-// npmWholeTree readies an npm tool that reads side's whole tree (dependency-cruiser, Knip): it
-// prepares the side's tree (PrepareJS), installs the npm tools (NpmTools), and reads the version
-// of script, a path under their node_modules. It returns the arguments of `bun` that run the tool
-// with the configuration file config read from the base, for the caller to add the tool's own
-// arguments to. A side with no package.json, such as an empty base, has no project to read: ok is
-// false, and nothing is installed.
 func npmWholeTree(ctx context.Context, env run.Env, side run.Side, script, config string) (args []string, version string, ok bool, err error) {
 	if !jsPackageAt(side.Root) {
 		return nil, "", false, nil

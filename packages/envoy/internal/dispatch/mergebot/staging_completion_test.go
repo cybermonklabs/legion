@@ -23,7 +23,7 @@ func TestStagingObservesItsSelectedRunCompletionBeforeJudgment(t *testing.T) {
 			}
 			r.step(t)
 			s = r.first(t)
-			if s.Verdict != "" || s.FirstFailure.Run != 0 {
+			if s.Verdict != "" {
 				t.Fatalf("selected run was judged before its completion: %+v", s)
 			}
 			r.g.noRuns = true

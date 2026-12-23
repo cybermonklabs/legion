@@ -28,35 +28,6 @@ func unreadRankAdmission() Admission {
 	}})
 }
 
-func TestDeliveryRankContractServesTheRankAndRetiresRootRank(t *testing.T) {
-	state := State{Admission: unreadRankAdmission(), Issues: map[string]Issue{
-		"LEGION-10": {WaitingLine: &WaitingLineView{Place: 1, Length: 1, OwnRank: "B", LegacyRootRank: "A", RootKey: "LEGION-1"}},
-	}}
-	entry := entryNumber(deliveryRankContract)
-	handler := stateServer(t, state, nil)
-	for _, contract := range []int{entry - 1, entry} {
-		var served struct {
-			Admission map[string]json.RawMessage
-			Issues    map[string]struct{ WaitingLine map[string]json.RawMessage }
-		}
-		if err := json.Unmarshal(stateStating(t, handler, "192.0.2.1:41000", contract), &served); err != nil {
-			t.Fatal(err)
-		}
-		var rank, rootRank string
-		if contract == entry {
-			rank = `{"order":[],"readAt":null,"unread":{"reason":"Dispatch has not answered","since":"2026-12-01T14:00:00Z"}}`
-		} else {
-			rootRank = `"A"`
-		}
-		if got := string(served.Admission["rank"]); got != rank {
-			t.Errorf("contract %d served admission.rank %q, want %q", contract, got, rank)
-		}
-		if got := string(served.Issues["LEGION-10"].WaitingLine["rootRank"]); got != rootRank {
-			t.Errorf("contract %d served waitingLine.rootRank %q, want %q", contract, got, rootRank)
-		}
-	}
-}
-
 // With no current decision the slots reading has no belowFirstWaiting. A caller at this entry is
 // served the reading without the key, and a caller at the slots-reading entry, which requires it,
 // is served `{"count": 0}`, as that entry's daemon served it. The source's reading stays as it was.

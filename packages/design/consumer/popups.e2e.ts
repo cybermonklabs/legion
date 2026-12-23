@@ -65,6 +65,38 @@ for (const width of [1440, 390]) {
       await expect(menu, "Tab closes the menu").toBeHidden();
     });
 
+    for (const key of ["Tab", "Shift+Tab"] as const) {
+      test(`${key} leaves an opening menu`, async ({ page }) => {
+        await page.clock.install();
+        await open(page, width);
+        const trigger = button(page, "Actions");
+        const menu = page.getByRole("menu", { name: "Actions" });
+        await activate(trigger);
+        await expect(menu.getByRole("menuitem", { name: "Assign" })).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(menu).toBeHidden();
+        await expect(trigger).toBeFocused();
+
+        // Keep animation-frame callbacks pending between Enter and Tab, but send real keys.
+        const now = await page.evaluate(() => Date.now());
+        await page.clock.pauseAt(now + 1000);
+        try {
+          await page.keyboard.press("Enter");
+          await expect(menu).toBeVisible();
+          await page.keyboard.press(key);
+          const destination = key === "Tab" ? button(page, "Page target") : trigger;
+          await expect(
+            destination,
+            `${key} leaves the menu in the expected direction`
+          ).toBeFocused();
+          await expect(trigger).toHaveAttribute("aria-expanded", "false");
+        } finally {
+          await page.clock.resume();
+        }
+        await expect(menu).toBeHidden();
+      });
+    }
+
     for (const surface of ["Menu", "Select", "Combobox"]) {
       test(`a letter typed in an open menu runs no page shortcut: ${surface}`, async ({ page }) => {
         await open(page, width);
@@ -127,6 +159,7 @@ for (const width of [1440, 390]) {
       await expect(page.getByTestId("project-state")).toHaveText("Project kept");
     });
 
+    // If this test fails because it is brittle, delete it.
     test("a popover inside a dialog draws above it", async ({ page }) => {
       await open(page, width);
       const ordinaryTrigger = button(page, "Open popover");
@@ -170,6 +203,7 @@ for (const width of [1440, 390]) {
       await expect(button(modal, "More details")).toBeFocused();
     });
 
+    // If this test fails because it is brittle, delete it.
     test("a tooltip inside a dialog draws above it", async ({ page }) => {
       await open(page, width);
 

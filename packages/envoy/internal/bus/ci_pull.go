@@ -45,21 +45,14 @@ func (m CIMessage) InProgress() error { return m.msg.InProgress() }
 // false, and every other field but StreamAbsent zero, where the server holds no such durable;
 // StreamAbsent is true where it holds no such stream either, which the listener creates.
 type CIConsumerState struct {
-	Exists       bool
-	StreamAbsent bool
-	// NumPending is how many messages that match the durable's filters it has not delivered yet.
-	NumPending uint64
-	// NumAckPending is how many it delivered and has had no acknowledgement of.
-	NumAckPending int
-	// AckFloorStreamSeq is the stream sequence below which every delivered message is acknowledged.
-	AckFloorStreamSeq uint64
-	// DeliveredStreamSeq is the stream sequence of the last message it delivered, 0 for none.
+	Exists             bool
+	StreamAbsent       bool
+	NumPending         uint64
+	NumAckPending      int
+	AckFloorStreamSeq  uint64
 	DeliveredStreamSeq uint64
-	// Created is the durable's created time in microseconds since the Unix epoch, as StreamEpoch is
-	// a stream's: a durable deleted and created again has another.
-	Created int64
-	// Config is the durable's configuration as the server reports it.
-	Config nats.ConsumerConfig
+	Created            int64
+	Config             nats.ConsumerConfig
 }
 
 // CIConsumerInfo reads durable of the notification stream with one CONSUMER.INFO, within ctx's
@@ -102,11 +95,8 @@ func (c *Client) CIConsumerInfo(ctx context.Context, durable string) (CIConsumer
 // requests. The error wraps it with the server's status and description.
 var ErrCIPullRefused = errors.New("bus: the server refused the CI durable's pull")
 
-// errCINotConnected is FetchCI's answer while c has no connection to pull on.
 var errCINotConnected = errors.New("bus: no NATS connection to pull the CI durable on")
 
-// ciPullMargin is how long FetchCI waits for the server's answer past the request's own expiry, the
-// server's 408 that ends a request it could not fill.
 const ciPullMargin = time.Second
 
 // FetchCI pulls up to max messages from durable of the notification stream: one pull request

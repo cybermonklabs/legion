@@ -33,8 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// testBucket is the bucket the tests' packs live in: the placeholder bucket the double's fixtures
-// name.
+// testBucket is the placeholder bucket the tests' packs live in.
 const testBucket = "example-legion-packs"
 
 // testPrefix is where testRepo's packs live: its owner and name lower-cased, then the clone's

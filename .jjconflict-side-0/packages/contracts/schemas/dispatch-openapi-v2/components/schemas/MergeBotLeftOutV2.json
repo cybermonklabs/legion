@@ -1,0 +1,58 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "behind": {
+      "type": "integer"
+    },
+    "check": {
+      "type": "string"
+    },
+    "fact": {
+      "type": "string"
+    },
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "own_readiness": {
+      "type": "string"
+    },
+    "rank": {
+      "$ref": "#/components/schemas/MergeBotRankV2"
+    },
+    "reason": {
+      "enum": [
+        "not_approved",
+        "ci_ok_not_passed",
+        "check_not_passed",
+        "not_mergeable",
+        "held",
+        "draft",
+        "dispatch_claim_unknown_issue",
+        "issue_results_not_passed",
+        "issue_acceptance_not_passed",
+        "design_gate_not_open",
+        "beyond_size",
+        "waits_for_layer",
+        "stack_not_proven",
+        "waits_for_cap",
+        "not_judged",
+        "fact_not_read",
+        "left_staging"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "number",
+    "head",
+    "rank",
+    "reason",
+    "check",
+    "behind",
+    "fact"
+  ],
+  "type": "object"
+}

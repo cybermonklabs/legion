@@ -1,0 +1,163 @@
+{
+  "name": "@legion/proof-editor",
+  "version": "0.3.13",
+  "type": "module",
+  "private": true,
+  "sideEffects": [
+    "./src/lib.css",
+    "./src/lib-remark-directive-plugin.ts"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/lib.ts",
+      "bun": "./src/lib.ts",
+      "default": "./src/lib.ts"
+    },
+    "./display": {
+      "types": "./src/display.ts",
+      "bun": "./src/display.ts",
+      "default": "./src/display.ts"
+    },
+    "./fold-anchor": {
+      "types": "./src/fold-anchor.ts",
+      "bun": "./src/fold-anchor.ts",
+      "default": "./src/fold-anchor.ts"
+    },
+    "./headless": {
+      "types": "./src/lib-headless.ts",
+      "bun": "./src/lib-headless.ts",
+      "default": "./src/lib-headless.ts"
+    },
+    "./document-json": {
+      "types": "./src/document-json.ts",
+      "bun": "./src/document-json.ts",
+      "default": "./src/document-json.ts"
+    },
+    "./mermaid": {
+      "types": "./src/mermaid-svg.ts",
+      "bun": "./src/mermaid-svg.ts",
+      "default": "./src/mermaid-svg.ts"
+    },
+    "./mermaid-render": {
+      "types": "./src/mermaid-render.ts",
+      "bun": "./src/mermaid-render.ts",
+      "default": "./src/mermaid-render.ts"
+    },
+    "./reading": {
+      "types": "./src/document-reading.ts",
+      "bun": "./src/document-reading.ts",
+      "default": "./src/document-reading.ts"
+    },
+    "./reference-titles": {
+      "types": "./src/reference-titles.ts",
+      "bun": "./src/reference-titles.ts",
+      "default": "./src/reference-titles.ts"
+    },
+    "./raw-html": {
+      "types": "./src/raw-html.ts",
+      "bun": "./src/raw-html.ts",
+      "default": "./src/raw-html.ts"
+    },
+    "./roots": {
+      "types": "./src/roots.ts",
+      "bun": "./src/roots.ts",
+      "default": "./src/roots.ts"
+    },
+    "./sync-wire": {
+      "types": "./src/sync-wire.d.ts",
+      "bun": "./src/sync-wire.mjs",
+      "default": "./src/sync-wire.mjs"
+    },
+    "./testing": {
+      "types": "./src/testing.ts",
+      "bun": "./src/testing.ts",
+      "default": "./src/testing.ts"
+    },
+    "./pending-store": {
+      "types": "./src/pending-edits.ts",
+      "bun": "./src/pending-edits.ts",
+      "default": "./src/pending-edits.ts"
+    },
+    "./indexed-db": {
+      "types": "./src/indexed-db.ts",
+      "bun": "./src/indexed-db.ts",
+      "default": "./src/indexed-db.ts"
+    },
+    "./transport": {
+      "types": "./src/transport.ts",
+      "bun": "./src/transport.ts",
+      "default": "./src/transport.ts"
+    },
+    "./block-nesting": "./src/block-nesting.ts",
+    "./list-tab-exit": "./src/list-tab-exit.ts",
+    "./task-check-outside-item": "./src/task-check-outside-item.ts",
+    "./task-form-comment": "./src/task-form-comment.ts",
+    "./textarea-history": "./src/textarea-history.ts",
+    "./style.css": "./src/lib.css"
+  },
+  "main": "src/lib.ts",
+  "types": "src/lib.ts",
+  "//": [
+    "sideEffects: the files whose import changes something beyond their exports, so a bundler keeps them for the import alone: the stylesheet, and lib-remark-directive-plugin.ts, which bounds micromark's list and blockQuote constructs when it loads (boundBlockNesting). Every other module only defines what it exports, so a bundle that takes one name from an entry (the web app's quoteAnchor from ./display) leaves out the modules that name does not reach. A new module that acts when it loads joins this list.",
+    "test: Ordinary rows and hooks use the 47-second timeout. The parser cost tests use the ceiling in tests/cpu-time.ts."
+  ],
+  "scripts": {
+    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
+    "build-upstream-tarball": "bun scripts/build-upstream-tarball.ts",
+    "parity-fuzz": "bun scripts/parity-fuzz.ts",
+    "test": "bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline src/tests tests",
+    "lint": "bunx biome check ."
+  },
+  "dependencies": {
+    "@hocuspocus/provider": "^2.15.2",
+    "@legion/contracts": "workspace:*",
+    "@milkdown/core": "catalog:",
+    "@milkdown/ctx": "catalog:",
+    "@milkdown/kit": "catalog:",
+    "@milkdown/plugin-clipboard": "catalog:",
+    "@milkdown/plugin-collab": "catalog:",
+    "@milkdown/plugin-cursor": "catalog:",
+    "@milkdown/plugin-history": "catalog:",
+    "@milkdown/plugin-listener": "catalog:",
+    "@milkdown/preset-commonmark": "catalog:",
+    "@milkdown/preset-gfm": "catalog:",
+    "@milkdown/prose": "catalog:",
+    "@milkdown/theme-nord": "catalog:",
+    "@milkdown/transformer": "catalog:",
+    "devlop": "^1.1.0",
+    "lib0": "^0.2.119",
+    "mdast-util-directive": "^3.1.0",
+    "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm-task-list-item": "2.0.0",
+    "mdast-util-to-markdown": "^2.1.2",
+    "micromark-core-commonmark": "^2.0.3",
+    "micromark-factory-space": "^2.0.1",
+    "micromark-factory-whitespace": "^2.0.1",
+    "micromark-util-character": "^2.1.1",
+    "micromark-util-html-tag-name": "^2.0.1",
+    "micromark-util-symbol": "^2.0.1",
+    "micromark-util-types": "^2.0.2",
+    "parse5": "^7.3.0",
+    "proof-sdk-upstream": "file:./proof-sdk-dc6a852b2ab45463dc9d3d17762235450c8ff0d6.tgz",
+    "prosemirror-history": "catalog:",
+    "prosemirror-model": "catalog:",
+    "prosemirror-state": "catalog:",
+    "remark-frontmatter": "^5.0.0",
+    "remark-gfm": "^4.0.1",
+    "remark-inline-links": "^7.0.0",
+    "remark-parse": "^11.0.0",
+    "remark-stringify": "^11.0.0",
+    "unified": "^11.0.0",
+    "y-prosemirror": "catalog:",
+    "y-protocols": "catalog:",
+    "yjs": "catalog:"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@legion/test-fixtures": "workspace:*",
+    "@types/bun": "1.4.2",
+    "fake-indexeddb": "^6.2.5",
+    "happy-dom": "^20.14.0",
+    "typescript": "^5.3.0"
+  }
+}

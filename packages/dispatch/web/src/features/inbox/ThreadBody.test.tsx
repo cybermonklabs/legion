@@ -779,9 +779,9 @@ for (const paused of [false, true]) {
     await act(async () => {
       view.rerender(draw(true));
       viewport.show(card);
-      await nextFrame();
-      await nextFrame();
     });
+    // The batch flush is scheduled as a task, not an animation frame.
+    await waitFor(() => expect(batched.mock.calls.length).toBeGreaterThan(0));
     const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
     const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
     expect(paths).toEqual([["/api/v1/comments/margin", reply]]);

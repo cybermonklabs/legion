@@ -1,17 +1,5 @@
 package bus
 
-// A write no stream takes is sent again while the stream is there, captures the write's subject
-// and the write's bound lasts (sentAgainWhileNoStream): a stream whose leader was just named
-// answers "no response from stream" until that leader serves. The loop's own rows script the
-// answers, with no server. The rest make "no responders" on one server, with no timing deciding
-// it: the bucket's or the notification stream's stream deleted; a bucket's stream moved off a
-// key's subject (keyUnserved), which a bucket write still sends again for; a stored publish sent
-// where no stream captures it while the notification stream keeps its subjects (offSubjectClient),
-// which is a stream that is there, captures the publish's subject and does not take it, as one
-// whose leader does not serve yet; or the notification stream moved off the publish's subject, a
-// narrowing, which a stored publish is not sent again for. A row that ends a context ends it from
-// inside a send, at the send it names.
-
 import (
 	"context"
 	"errors"
@@ -29,13 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// noStreamRowWait is the noStreamWait the rows below give a bucket handle: a hang guard for a row
-// whose writes the server never takes, not a wait any passing row spends.
 const noStreamRowWait = 30 * time.Second
 
-// scriptedWrite answers each send of a write as script says, in order, and nil once it is spent:
-// each step is the error that send answers. gone answers whether the stream was found gone, and
-// counts how often it was asked. No server is behind it.
 type scriptedWrite struct {
 	script []error
 	sends  int
@@ -56,8 +39,6 @@ func (s *scriptedWrite) streamGone(context.Context) bool {
 	return s.gone
 }
 
-// The loop sends a write again after each "no response from stream" while the stream is there,
-// and returns the first other answer: here two such answers, then the write is taken.
 func TestAWriteNoStreamTookIsSentAgainUntilAStreamTakesIt(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse, nats.ErrNoStreamResponse}}
@@ -67,8 +48,6 @@ func TestAWriteNoStreamTookIsSentAgainUntilAStreamTakesIt(t *testing.T) {
 	}
 }
 
-// The loop returns at once, without sending again or reading the stream, an answer that is not
-// "no response from stream": here a timeout, which may have reached a stream.
 func TestAWriteAnsweredOtherwiseIsSentOnce(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrTimeout}}
@@ -77,8 +56,6 @@ func TestAWriteAnsweredOtherwiseIsSentOnce(t *testing.T) {
 	}
 }
 
-// The loop returns "no response from stream" at once when the stream is gone: sending again could
-// not reach it.
 func TestAWriteToAStreamFoundGoneIsSentOnce(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse, nats.ErrNoStreamResponse}, gone: true}
@@ -87,8 +64,6 @@ func TestAWriteToAStreamFoundGoneIsSentOnce(t *testing.T) {
 	}
 }
 
-// When its context ends, the loop returns the last send's "no response from stream", not the
-// context's end: that answer says nothing was stored.
 func TestAWriteNoStreamTakesReturnsThatAnswerWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
@@ -99,15 +74,10 @@ func TestAWriteNoStreamTakesReturnsThatAnswerWhenItsContextEnds(t *testing.T) {
 	}
 }
 
-// pastDeadline is a context whose deadline has passed while it has not ended, as a deadline's
-// context is between its deadline and its timer, which fires late under load.
 type pastDeadline struct{ context.Context }
 
 func (pastDeadline) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
 
-// The loop sends nothing again within noStreamMargin of its context's deadline, read from the
-// deadline rather than from the context's end: here a context past its deadline that has not
-// ended, after one "no response from stream".
 func TestAWriteNoStreamTookIsNotSentAgainPastItsDeadline(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
@@ -120,9 +90,6 @@ func TestAWriteNoStreamTookIsNotSentAgainPastItsDeadline(t *testing.T) {
 	}
 }
 
-// nearDeadline is a context that has not ended and whose deadline, each time it is read after its
-// first far reads, is 99 ms away: a context within noStreamMargin of its deadline however long
-// the code reading it took. The first far reads answer a deadline an hour away.
 type nearDeadline struct {
 	context.Context
 	far   int32
@@ -136,8 +103,6 @@ func (c *nearDeadline) Deadline() (time.Time, bool) {
 	return time.Now().Add(99 * time.Millisecond), true
 }
 
-// The loop sends nothing again within noStreamMargin of its context's deadline: here 99 ms away,
-// before the pause, after one "no response from stream". A margin under 99 ms sends it again.
 func TestAWriteNoStreamTookIsNotSentAgainWithinTheMarginOfItsDeadline(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
@@ -147,9 +112,6 @@ func TestAWriteNoStreamTookIsNotSentAgainWithinTheMarginOfItsDeadline(t *testing
 	}
 }
 
-// The loop reads its deadline again after the pause, and sends nothing again when the pause brought
-// it within noStreamMargin: here the deadline is an hour away when read before the pause and 99 ms
-// away when read after it.
 func TestAWriteNoStreamTookIsNotSentAgainWhenThePauseBringsItsDeadlineNear(t *testing.T) {
 	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
@@ -162,8 +124,6 @@ func TestAWriteNoStreamTookIsNotSentAgainWhenThePauseBringsItsDeadlineNear(t *te
 	}
 }
 
-// The pause between two sends grows with each send and stops growing at 2 s: drawn at its top, it
-// is 50 ms after the first send, then 250 ms, 500 ms, 1 s, 2 s and 2 s.
 func TestThePauseBetweenSendsGrowsUpToTwoSeconds(t *testing.T) {
 	t.Parallel()
 	top := func(n int64) int64 { return n - 1 }
@@ -177,14 +137,11 @@ func TestThePauseBetweenSendsGrowsUpToTwoSeconds(t *testing.T) {
 	}
 }
 
-// countedLegacy is the legacy handle of a bucket, counting the writes sent through it. Its Put
-// answers as put says when put is set, and sends through the real handle otherwise.
 type countedLegacy struct {
 	nats.KeyValue
 	put   func(n int32, key string, value []byte) (uint64, error)
 	sends atomic.Int32
-	// conn is the connection the bucket's handles are on.
-	conn *nats.Conn
+	conn  *nats.Conn
 }
 
 func (l *countedLegacy) Put(key string, value []byte) (uint64, error) {
@@ -200,14 +157,10 @@ func (l *countedLegacy) Update(key string, value []byte, last uint64) (uint64, e
 	return l.KeyValue.Update(key, value, last)
 }
 
-// countedBucket is a bucket on the test's own server, its handle built over a counting legacy
-// handle (countedLegacy) with noStreamRowWait, and the account's JetStream context.
 func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.JetStreamContext, *nats.KeyValueConfig) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	// The bucket's create is the fixture's setup, before any fault a row injects, so it waits to
-	// the shared wait's give-up; the bound a row asserts is the one its own call carries.
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -231,9 +184,6 @@ func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.
 	return kv, counted, js, config
 }
 
-// A put the server answers "no response from stream" while the bucket's stream is there is sent
-// again and stored: here the stream is deleted, and made again inside the first send that draws
-// that answer, before the handle reads it.
 func TestAPutNoStreamTookIsSentAgainOnceTheStreamIsThere(t *testing.T) {
 	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_put_test")
@@ -261,8 +211,6 @@ func TestAPutNoStreamTookIsSentAgainOnceTheStreamIsThere(t *testing.T) {
 	}
 }
 
-// A put to a bucket whose stream is gone fails with nats.ErrNoStreamResponse after one send: the
-// read after the answer finds no stream.
 func TestAPutToABucketWhoseStreamIsGoneIsSentOnce(t *testing.T) {
 	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_gone_test")
@@ -274,8 +222,6 @@ func TestAPutToABucketWhoseStreamIsGoneIsSentOnce(t *testing.T) {
 	}
 }
 
-// keyUnserved moves the stream of config's bucket off the subject of key, so a write of key draws
-// "no response from stream" while the stream is there, and returns a func that moves it back.
 func keyUnserved(t *testing.T, js nats.JetStreamContext, config *nats.KeyValueConfig) func() error {
 	t.Helper()
 	stream := "KV_" + config.Bucket
@@ -295,8 +241,6 @@ func keyUnserved(t *testing.T, js nats.JetStreamContext, config *nats.KeyValueCo
 	}
 }
 
-// awaitMessagesSent waits, until the test binary's deadline less 30 s, until conn has sent n
-// messages since before.
 func awaitMessagesSent(t *testing.T, conn *nats.Conn, before, n uint64, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (uint64, bool) {
@@ -305,10 +249,6 @@ func awaitMessagesSent(t *testing.T, conn *nats.Conn, before, n uint64, what str
 	})
 }
 
-// A put under its caller's context (PutWithin) goes through the jetstream handle and is sent again
-// by the bus as a legacy put is: here the stream does not take the key until the first send has
-// drawn "no response from stream" (nats.go's three requests and the bus's read of the stream, four
-// messages), and the put, sent again, is stored.
 func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_bound_put_test")
@@ -335,7 +275,6 @@ func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	}
 }
 
-// streamReadFunc replaces the stream-info read while retaining the rest of a JetStream handle.
 type streamReadFunc struct {
 	jetstream.JetStream
 	stream func(context.Context, string) (jetstream.Stream, error)
@@ -345,9 +284,6 @@ func (s streamReadFunc) Stream(ctx context.Context, name string) (jetstream.Stre
 	return s.stream(ctx, name)
 }
 
-// BoundedOn may leave its closure running, but canceling its caller after a no-stream answer
-// ends the write's retry span too. The first completed stream read is held until BoundedOn has
-// answered, and the closure's answer is held separately so an answer cannot win the cancellation.
 func TestABoundedOnWriteWhoseCallerEndsAfterNoStreamIsNotSentAgainAndLandsNothingLater(t *testing.T) {
 	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_bounded_no_stream_caller")
@@ -410,11 +346,6 @@ func TestABoundedOnWriteWhoseCallerEndsAfterNoStreamIsNotSentAgainAndLandsNothin
 	}
 }
 
-// A put its caller gave up on (PutWithin) sends nothing after the caller has: here the stream does
-// not take the key, the caller gives up during nats.go's own sends again, then the stream takes
-// the key again and the caller's next write deletes it, and the key stays deleted once the
-// given-up put has answered. The legacy handle's put went on sending after its caller gave up and
-// could land after that delete.
 func TestAPutWhoseCallerGaveUpLandsNothingAfterItsNextWrite(t *testing.T) {
 	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_caller_test")
@@ -443,11 +374,6 @@ func TestAPutWhoseCallerGaveUpLandsNothingAfterItsNextWrite(t *testing.T) {
 	}
 }
 
-// A put under its caller's context (PutWithin) sends nothing when the caller's deadline is within
-// noStreamMargin: the jetstream handle sends under a context that ends noStreamMargin before the
-// caller's deadline, so with that deadline 99 ms away the put is refused before it leaves, and
-// answers that context's end, context.DeadlineExceeded, as PutWithin answers a context that has
-// ended. Without the margin it would go out and be stored.
 func TestAPutWhoseCallerHasLessThanTheMarginLeftSendsNothing(t *testing.T) {
 	t.Parallel()
 	kv, legacy, _, _ := countedBucket(t, "envoy_no_stream_margin_test")
@@ -462,8 +388,6 @@ func TestAPutWhoseCallerHasLessThanTheMarginLeftSendsNothing(t *testing.T) {
 	}
 }
 
-// A write the stream refuses is not sent again: here an update at a revision the key has moved
-// past, which the stream answers with its conflict at once.
 func TestAConflictingUpdateIsSentOnce(t *testing.T) {
 	t.Parallel()
 	kv, legacy, _, _ := countedBucket(t, "envoy_no_stream_conflict_test")
@@ -483,13 +407,6 @@ func TestAConflictingUpdateIsSentOnce(t *testing.T) {
 	}
 }
 
-// countedPublisher is a client's JetStream context that counts each publish the stored path sends
-// through it and the messages the connection sent during it, and calls after, when set, with the
-// publish's number and answer before it returns, and read, when set, with the number of publishes
-// made so far once a read of a stream through it (StreamInfo, the stored path's read after a send
-// no stream took) is answered. While off is on, it sends each publish to its subject under
-// offStreamPrefix, which no stream captures, so the server answers "no responders" whatever the
-// stream captures, and each send is still one request.
 type countedPublisher struct {
 	nats.JetStreamContext
 	conn  *nats.Conn
@@ -500,8 +417,6 @@ type countedPublisher struct {
 	sent  []uint64
 }
 
-// offStreamPrefix is what a countedPublisher whose off switch is on puts before a publish's
-// subject: no stream on the test's server captures a subject under it.
 const offStreamPrefix = "offstream."
 
 func (p *countedPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
@@ -536,10 +451,6 @@ func (p *countedPublisher) messages() []uint64 {
 	return slices.Clone(p.sent)
 }
 
-// countedClient is a client owning the notification stream on the test's own server, whose stored
-// path sends through the counting publisher it returns. Its keeper and its own read of the
-// deployed stream's subjects run only every hour, so neither puts back nor reads a change a row
-// makes to the stream.
 func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
@@ -554,12 +465,6 @@ func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	return client, counted
 }
 
-// offSubjectClient is countedClient with its publisher's off switch on: the notification stream
-// keeps its subjects, which capture agent notifications, and each stored publish goes where no
-// stream captures it, so it draws "no response from stream" while the stream is there and
-// captures the publish's subject, as a stream whose leader does not serve yet answers. It returns
-// the client and the counting publisher, whose switch a row turns off (counted.off.Store(false))
-// so the next send goes to the publish's own subject.
 func offSubjectClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
 	client, counted := countedClient(t)
@@ -567,23 +472,11 @@ func offSubjectClient(t *testing.T) (*Client, *countedPublisher) {
 	return client, counted
 }
 
-// offSubjectEnvelope is an agent notification, on a subject the notification stream captures
-// until a row moves the stream off it.
 var offSubjectEnvelope = contracts.Envelope{
 	EventID: "event-off-subject", Source: "dispatch",
 	Topic: "notifications.agent.ses_off_subject", DedupeKey: "dispatch.event.off_subject",
 }
 
-// A stored publish sends one request at each send, so every pause between two sends is the bus
-// loop's, which stops before a send once the publish's context has ended. nats.go's own loop sends
-// again with a context that ended in its pause and answers the context's error, which the stored
-// path reads as a send that may have stored the message. Here the stream is there and captures the
-// subject, the publisher sends the publish where no stream captures it (offSubjectClient), and the
-// read of the stream after the second send ends the context: the publish fails with "no response
-// from stream", without ErrUnacknowledged, after two sends of one message each. The context ends
-// after the second send has answered, not inside it: a send runs under the publish's context
-// (Bounded), so a context that ended inside a send could answer that send with its own end, a send
-// that may have stored the message.
 func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	client, counted := offSubjectClient(t)
@@ -603,9 +496,6 @@ func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *t
 	}
 }
 
-// A stored publish the server answers "no response from stream" while the stream is there and
-// captures its subject is sent again and stored: here the publisher's off switch is turned off
-// inside the first send that draws that answer, so it sends to the publish's own subject again.
 func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
 	client, counted := offSubjectClient(t)
@@ -624,9 +514,6 @@ func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	}
 }
 
-// A stored publish to a deleted notification stream fails with nats.ErrNoStreamResponse within
-// its context and without ErrUnacknowledged, after one send of one message: the read after the
-// answer finds no stream, so it is not sent again, and no send of it reached a stream.
 func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	client, counted := countedClient(t)
@@ -642,15 +529,6 @@ func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.
 	}
 }
 
-// A stored publish to a subject the notification stream does not capture fails with
-// nats.ErrNoStreamResponse without ErrUnacknowledged after one send of one message, and stores
-// nothing: the read after the answer finds the stream, and none of its subjects captures the
-// publish's, so sending it again cannot be taken. A hub move's quiesce can narrow the stream off
-// a role's kept lane while the listener's client still holds subjects that capture it, so the
-// keep's publish goes through JetStream. Here
-// the stream is moved off the subjects of agent notifications behind the client, which still holds
-// subjects that capture them, and the read of the stream after a second send ends the context, so
-// a loop that sends again fails at once rather than at the row's bound.
 func TestAStoredPublishToASubjectTheStreamDoesNotCaptureIsSentOnceAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	client, counted := countedClient(t)
@@ -690,10 +568,6 @@ func TestAStoredPublishToASubjectTheStreamDoesNotCaptureIsSentOnceAndStoresNothi
 	}
 }
 
-// closingPublisher is a client's JetStream context whose first publish closes the client's
-// connection and is then sent on it, so it answers that the connection closed and nothing reaches
-// the server. The connection closes without its ClosedCB, so no recovery replaces it in the
-// background: the one replacement is the one sendStored dials (ensureConnWithContext).
 type closingPublisher struct {
 	nats.JetStreamContext
 	client *Client
@@ -711,10 +585,6 @@ func (p *closingPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats
 	return p.JetStreamContext.PublishMsg(msg, opts...)
 }
 
-// afterReconnectDeadline is a context that has not ended and whose deadline is an hour away while
-// the client still has the connection it had when the row began, and 99 ms away once the client has
-// replaced it: a publish's deadline that turns near only during its reconnect. It counts the near
-// reads.
 type afterReconnectDeadline struct {
 	context.Context
 	client *Client
@@ -733,13 +603,6 @@ func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
 	return time.Now().Add(99 * time.Millisecond), true
 }
 
-// The stored path's send again after a reconnect starts under the loop's rule, read once the
-// reconnect is done: not within noStreamMargin of the publish's deadline. Here the first send, made
-// under a message id so that it may be sent again, closes the client's connection and answers the
-// loss of that connection, sendStored dials a new one (Reconnected), and the deadline turns 99 ms
-// away only once the new one is in place: the call fails with the first send's answer, nothing is
-// sent again and nothing is stored. A rule read before the reconnect, while the deadline was still
-// an hour away, sends again and stores the message.
 func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
@@ -780,9 +643,6 @@ func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *te
 	}
 }
 
-// listenerWithoutStreamNames starts a server whose one granted user holds the listener grant
-// without $JS.API.STREAM.NAMES (a hub or callout predating that grant) and returns the server and
-// that user's nkey seed.
 func listenerWithoutStreamNames(t *testing.T) (*testnats.Granted, string) {
 	t.Helper()
 	grant := testnats.ListenerGrant(t, "box-a")
@@ -797,8 +657,6 @@ func listenerWithoutStreamNames(t *testing.T) (*testnats.Granted, string) {
 	return testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant}), seed
 }
 
-// streamNamesRefusalWarnings counts the WARN records in logs that report a $JS.API.STREAM.NAMES
-// refusal classifying a write gone without the meta leader's assignment read.
 func streamNamesRefusalWarnings(t *testing.T, logs *capturedLogs) int {
 	t.Helper()
 	count := 0
@@ -813,9 +671,7 @@ func streamNamesRefusalWarnings(t *testing.T, logs *capturedLogs) int {
 	return count
 }
 
-// A bucket write to a deleted stream by a client whose grant lacks $JS.API.STREAM.NAMES falls back
-// to stopping as gone: each write is sent once and fails with nats.ErrNoStreamResponse, and the
-// client logs one WARN naming the refused subject across two such writes.
+// If this test fails because it is brittle, delete it.
 func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce(t *testing.T) {
 	t.Parallel()
 	server, seed := listenerWithoutStreamNames(t)
@@ -871,9 +727,7 @@ func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce
 	}
 }
 
-// A stored publish to a deleted notification stream by a client whose grant lacks
-// $JS.API.STREAM.NAMES falls back to stopping as gone: one send, nothing stored, and one WARN line
-// logged across two such publishes on one client.
+// If this test fails because it is brittle, delete it.
 func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testing.T) {
 	t.Parallel()
 	server, seed := listenerWithoutStreamNames(t)
@@ -937,5 +791,45 @@ func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testi
 	}
 	if got := streamNamesRefusalWarnings(t, logs); got != 1 {
 		t.Fatalf("want the refusal logged once: got %d WARN records for %s in:\n%s", got, jsAPI("STREAM.NAMES"), logs.String())
+	}
+}
+
+type wrongNotificationAck struct {
+	nats.JetStreamContext
+	ack nats.PubAck
+}
+
+func (p wrongNotificationAck) PublishMsg(*nats.Msg, ...nats.PubOpt) (*nats.PubAck, error) {
+	return &p.ack, nil
+}
+
+func TestStoredNotificationRejectsWrongStreamOrZeroSequence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		ack  nats.PubAck
+	}{
+		{"wrong stream", nats.PubAck{Stream: "WRONG", Sequence: 42}},
+		{"zero sequence", nats.PubAck{Stream: Stream}},
+		{"positive sequence", nats.PubAck{Stream: Stream, Sequence: 3}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, _ := countedClient(t)
+			js := client.JS()
+			client.mu.Lock()
+			client.js = wrongNotificationAck{js, row.ack}
+			client.mu.Unlock()
+			reported := false
+			sequence, err := client.PublishStoredEachWithin(rowWait(t), offSubjectEnvelope, time.Hour,
+				func(string, bool, bool) { reported = true })
+			if row.name == "positive sequence" {
+				if err != nil || sequence != 3 || !reported {
+					t.Fatalf("valid acknowledgement returned %d, %v, reported=%t", sequence, err, reported)
+				}
+			} else if !errors.Is(err, ErrUnacknowledged) || sequence != 0 || reported {
+				t.Fatalf("invalid acknowledgement returned %d, %v, reported=%t", sequence, err, reported)
+			}
+		})
 	}
 }

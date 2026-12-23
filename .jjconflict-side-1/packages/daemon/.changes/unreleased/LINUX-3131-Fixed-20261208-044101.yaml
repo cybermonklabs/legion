@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A merger whose claim has served no run and still holds its merging task unread now has its
+    completion recorded after the merge moves its issue to verifying, rather than refused
+    HANDOFF_NO_RUN. A defect reported before the merge no longer waits for the hour after the
+    merge. Its next change starts at the later of that completion and the first read of the checks
+    after the merge that the daemon accepts. A held merging task of another entry than the
+    merger's row is still refused HANDOFF_NO_RUN, and the refusal now names both entries.
+time: 2026-12-08T04:41:01Z
+custom:
+    Issue: LINUX-3131

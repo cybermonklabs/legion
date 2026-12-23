@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `dispatch deploy` tool takes a SHA-256 repository's commit, 64 lowercase hex digits, beside a
+  SHA-1 repository's 40, and the `dispatch result` and `dispatch results` tools and the Dispatch
+  OpenAPI documents say each commit they name is 40 lowercase hex characters, or 64 for a SHA-256
+  repository.
+time: 2026-12-17T19:41:03Z
+custom:
+  Issue: INFRA-9171

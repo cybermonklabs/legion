@@ -738,14 +738,14 @@ func newGatedPrompt() *gatedPrompt {
 	return &gatedPrompt{Conn: fake.NewConn(), entered: make(chan string, 4), release: make(chan struct{})}
 }
 
-func (g *gatedPrompt) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
-	g.entered <- deliveryID
+func (g *gatedPrompt) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	g.entered <- send.Delivery
 	select {
 	case <-g.release:
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return ctx.Err()
 	}
-	return g.Conn.Prompt(ctx, deliveryID, message)
+	return g.Conn.Prompt(ctx, send, message)
 }
 
 // requireNoRuntimeCall fails the test unless the runtime's calls are still before: the send named

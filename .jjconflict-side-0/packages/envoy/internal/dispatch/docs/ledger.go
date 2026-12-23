@@ -1,0 +1,1470 @@
+package docs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+// Ledger is what the document operations joined to one database transaction produce until it
+// ends: the events they generate, their writes to live documents (see liveWrite) and the versions
+// they write. Join, and joinAtOnce for the decisions step's restore of one issue, are the only ways
+// to join a transaction, so an operation that has one always has its ledger. Commit ends the
+// transaction the way every caller must: it runs the transaction's write queue, records the
+// writes' authors and takes out the authors its versions listed in the transaction itself, runs
+// the steps registered to follow those writes (AfterWrites), commits, marks the in-flight credits
+// its versions listed consumed, records the writes' latest edit source in their rooms, and
+// publishes the writes to their rooms, in that order. Discard, which callers defer right after
+// Join, drops whatever a transaction that did not commit left behind.
+//
+// A joined transaction runs in two phases. Its read phase takes the locks it needs - advisory
+// locks, none of which gives it a transaction id - reads, and does every operation's document
+// work; each operation queues its writes (write) instead of running them, and the caller queues
+// its own beside them (Queue). The write phase is Commit: every queued write puts its statements
+// on one batch, in the order the writes were made, so the events they append keep their order,
+// and the batch goes to the server pipelined, in one round trip (store.WriteBatch), with the
+// statements recording the transaction's settlement credit after them; the steps a caller
+// registered to follow the batch run next (AfterWrites), and the commit follows. The transaction
+// holds a transaction id from the batch's first write to its commit, and no document work runs in
+// between; nor does a wait for this process to read a result, but for the round trip of each step
+// after the batch, which needs a value the batch's results give in Go and none other can. What a
+// queued write leaves that a later read of the same transaction would have seen - a document's
+// head, a version's number and time, an anchor's quote, an approval request's state, a source's
+// references - the ledger holds in memory (pendingRoom, NextVersion, RegisterPendingAnchor,
+// recordPendingApproval, referenced), and the read takes it from there.
+//
+// A writer that runs its operations in a transaction of its own, which no caller joined, carries
+// no `tx` and marks its ledger `ownTx` instead: a settlement (settleRoomWithin) and the block-id
+// backfill (backfillBlockIDs) are the two. A settlement's ledger queues its writes all the same
+// (writer), and the settlement runs the queue before it commits; the backfill's sets no writer,
+// so its writes run at once (write, store.RunWrite). The decisions step's restore of one issue
+// (DecisionStep.restoreIssue) is the third writer of a transaction of its own: it joins it with
+// joinAtOnce, whose ledger carries that `tx`, so Commit commits it, and sets no writer, so its
+// writes run at once, in the order it makes them, as the backfill's do. Those are the ledgers
+// document operations run under: every operation that writes a document either joins its caller's
+// transaction or runs in the transaction of one of those three writers. A background pass with no
+// document operation queues its writes on a bare ledger (queueWrites).
+type Ledger struct {
+	service         *Service
+	tx              pgx.Tx
+	writer          pgx.Tx
+	ownTx           bool
+	events          []model.Event
+	live            map[string]*liveWrite
+	order           []string
+	versions        []ledgerVersion
+	seeds           map[string]ledgerSeed
+	rebuilds        []string
+	readBacks       map[string]pmdoc.WrittenReadBack
+	wholeTexts      map[string]wholeText
+	owedSettlements []string
+	announced       []ledgerAnnouncement
+	flushes         []*RoomFlush
+	removals        map[string]map[string]heldRemoval
+	// kept for one release: decisions-step
+	stepRebuilt  []RebuiltDocument
+	queue        []WriteStep
+	sealed       bool
+	batch        *store.WriteBatch
+	afterWrites  []WriteStep
+	artifacts    map[string]refs.DocumentAddress
+	issues       map[string]struct{}
+	rooms        map[string]*pendingRoom
+	lockedRooms  map[string]*appendGateRead
+	numbers      map[string]int
+	latest       map[string]latestVersionRow
+	now          *time.Time
+	anchors      map[string][]*PendingAnchor
+	approvals    map[string]*model.Ask
+	reviews      map[string]model.ArtifactReview
+	referenced   map[refs.Target][]refs.Target
+	blockIndexes map[string]refs.BlockIndex
+	askParts     map[string]refs.ItemIndex
+	askBlocks    map[string]map[string]model.Ask
+	owedAuthors  map[string]map[string]model.Actor
+	askAuthors   map[string]map[string]model.Actor
+	restored     []string
+	settledAsks  map[string]asks.Settled
+	settleReads  map[string]*asks.HeldAnswerRead
+	partReads    map[string]*refs.ItemIndexRead
+	owners       map[string]artifactOwner
+	lockedOwners map[string]lockedOwner
+	// kept for one release: roll-window-attributes
+	// kept for one release: stored-ask-state
+	liveAhead    *[]processes.Process
+	membersAhead map[string]roomMembersRead
+}
+
+func (l *Ledger) logger() *slog.Logger {
+	if l == nil || l.service == nil {
+		return nil
+	}
+	return l.service.logger
+}
+
+// WriteStep is one step of a transaction's write phase: it puts the statements of one write on the
+// phase's batch, with the callbacks that read their results (store.WriteBatch), and runs nothing.
+// Everything the write decides on - its locks, its reads, the document work - runs before it is
+// queued, in the transaction's read phase, so a step renders nothing, walks no tree and encodes no
+// document, and it reads no result: the batch is sent once every step has queued its statements.
+// A value a later statement needs from an earlier one is derived in the later statement's SQL (an
+// event's sequence from its owner row, its id as store.LatestEventID); a statement that needs one
+// it cannot derive there goes on a step registered to follow the batch instead (AfterWrites). A
+// value the caller needs once Commit has returned - an appended event's id, a row's generated
+// timestamp - is written by the statement's callback through a variable the step captured, and
+// only that caller reads it, or a step it registered to follow the batch. A step's own error - an
+// argument it cannot encode - ends the write phase as a failed statement would, after the
+// statements queued before it.
+type WriteStep func(b *store.WriteBatch) error
+
+// ErrQueueSealed refuses a write queued (Queue) or a step registered to follow the write phase
+// (AfterWrites) once the ledger's write phase has begun (Commit) or the ledger was discarded: a
+// queued write would run after statements it was meant to precede, or in no transaction at all,
+// and a step registered once the write phase has begun would never run. It is a programming error
+// in the caller, which Queue and AfterWrites report rather than panic on, so a handler answers it
+// as any other failure of its transaction.
+var ErrQueueSealed = errors.New("docs: the transaction's write queue is sealed: Commit has begun or the ledger was discarded")
+
+// Queue appends step to the transaction's write phase, after every write queued so far: a route
+// joined to the ledger queues each of its own writes here at the point it makes it, so the batch
+// carries the transaction's statements, the document operations' and the route's, in the order
+// they were made. It refuses a ledger no caller joined and a sealed one (ErrQueueSealed).
+func (l *Ledger) Queue(step WriteStep) error {
+	if l.tx == nil {
+		return errUnjoined
+	}
+	if l.sealed {
+		return ErrQueueSealed
+	}
+	l.queue = append(l.queue, step)
+	return nil
+}
+
+// AfterWrites registers step to run in Commit right after the write phase's batch has run, in the
+// same transaction and before it commits, after every step registered before it: a write whose
+// statement needs a value only the write phase's results give in Go - a callback's value, an
+// appended event's sequence - which it cannot derive in its own SQL as a later statement of the
+// batch derives what an earlier one wrote. The step puts its statements on a batch of its own
+// (store.RunWrite), built once every callback of the write phase has read its result, so it reads
+// what those callbacks captured. Each such step costs the transaction one round trip of its own,
+// between its batch and its commit, so a write that can be queued on the batch (Queue) is. A step
+// that fails ends the transaction as a failed statement of the write phase does: it rolls back,
+// what the ledger holds is dropped (Discard), and Commit returns the failure as the step's batch
+// returned it (store.WriteBatch.Send), a callback's error unchanged, so a caller still tells a
+// typed refusal apart with errors.Is. It refuses a ledger no caller joined and a sealed one
+// (ErrQueueSealed), as Queue does.
+func (l *Ledger) AfterWrites(step WriteStep) error {
+	if l.tx == nil {
+		return errUnjoined
+	}
+	if l.sealed {
+		return ErrQueueSealed
+	}
+	l.afterWrites = append(l.afterWrites, step)
+	return nil
+}
+
+func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
+	ledger := ledgerFrom(ctx)
+	if ledger == nil || ledger.writer == nil || ledger.sealed || ledger.writer != tx {
+		return nil
+	}
+	return ledger
+}
+
+func batchFor(ctx context.Context, tx pgx.Tx) *store.WriteBatch {
+	ledger := ledgerFrom(ctx)
+	if ledger == nil || ledger.writer != tx {
+		return nil
+	}
+	return ledger.batch
+}
+
+func write(ctx context.Context, tx pgx.Tx, step WriteStep) error {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		ledger.queue = append(ledger.queue, step)
+		return nil
+	}
+	if batch := batchFor(ctx, tx); batch != nil {
+		return step(batch)
+	}
+	return store.RunWrite(ctx, tx, step)
+}
+
+func execStep(what, sql string, args ...any) WriteStep {
+	return func(b *store.WriteBatch) error {
+		b.Queue(what, sql, args...)
+		return nil
+	}
+}
+
+func writeExec(ctx context.Context, tx pgx.Tx, what, sql string, args ...any) error {
+	return write(ctx, tx, execStep(what, sql, args...))
+}
+
+func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
+	ledger := &Ledger{writer: tx}
+	return withLedger(ctx, ledger), ledger
+}
+
+func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error) error {
+	l.sealed = true
+	l.lockedRooms = nil
+	l.settleReads = nil
+	l.partReads = nil
+	l.liveAhead = nil
+	l.membersAhead = nil
+	queue := l.queue
+	l.queue = nil
+	batch := store.NewWriteBatch(ctx)
+	for _, step := range queue {
+		if err := step(&batch); err != nil {
+			return batch.SendFailed(ctx, l.writer, err)
+		}
+	}
+	if after != nil {
+		l.batch = &batch
+		err := after(withLedger(ctx, l))
+		l.batch = nil
+		if err != nil {
+			return batch.SendFailed(ctx, l.writer, err)
+		}
+	}
+	return batch.Send(ctx, l.writer)
+}
+
+func eventSink(ctx context.Context) func(model.Event) {
+	ledger := ledgerFrom(ctx)
+	return func(event model.Event) {
+		if ledger != nil {
+			ledger.events = append(ledger.events, event)
+		}
+	}
+}
+
+// Now is the transaction's now(): the time it started, which Postgres holds fixed for the whole
+// transaction, read once. A row whose column defaults to now() carries that same value whether a
+// queued insert writes it explicitly or leaves it to the column's default, as the carried
+// approval's review row does (writeCarriedReview, approval_carry.go), so a reader in the read
+// phase knows the value the row will carry either way.
+func (l *Ledger) Now(ctx context.Context) (time.Time, error) {
+	if l.writer == nil {
+		return time.Time{}, errUnjoined
+	}
+	if l.now == nil {
+		now, err := readNow(ctx, l.writer)
+		if err != nil {
+			return time.Time{}, err
+		}
+		l.now = &now
+	}
+	return *l.now, nil
+}
+
+// SeedNow gives the ledger the transaction's now() where Now has not read it yet, for a caller
+// that read it with a statement of its own in the ledger's transaction (api's transitionAskTx
+// reads it with the ask's row). now() is the transaction's start, the same value in every
+// statement of it, so Now then answers that value and reads no statement of its own.
+func (l *Ledger) SeedNow(now time.Time) {
+	if l.now == nil {
+		l.now = &now
+	}
+}
+
+func transactionNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		return ledger.Now(ctx)
+	}
+	return readNow(ctx, tx)
+}
+
+func readNow(ctx context.Context, q store.Queryer) (time.Time, error) {
+	var now time.Time
+	if err := q.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+		return time.Time{}, fmt.Errorf("read the transaction's time: %w", err)
+	}
+	return now, nil
+}
+
+// NextVersion numbers the next version of artifactID this transaction writes and dates it: one
+// past the document's latest version, counting the versions this transaction has numbered and not
+// yet written, at the transaction's now() (Now). The caller holds the document owner's lock,
+// which every writer of a version takes first, so no other transaction numbers one meanwhile. A
+// route that queues a version insert of its own numbers it here, so the document service's
+// versions in the same transaction follow it.
+func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.Time, error) {
+	if l.writer == nil {
+		return 0, time.Time{}, errUnjoined
+	}
+	number, numbered := l.numbers[artifactID]
+	if !numbered {
+		latest, now, err := latestStoredVersion(ctx, l.writer, artifactID)
+		if err != nil {
+			return 0, time.Time{}, err
+		}
+		number = latest
+		if l.now == nil {
+			l.now = &now
+		}
+	}
+	number++
+	if l.numbers == nil {
+		l.numbers = make(map[string]int)
+	}
+	l.numbers[artifactID] = number
+	return number, *l.now, nil
+}
+
+// PendingVersionMarkdown is the markdown of version number of artifactID when it is the version
+// this transaction last numbered and queued (writeVersionTx) and has not written yet: a route that
+// reads the version it just made - the diff a named version's event carries - takes it from here,
+// since the table holds the row only once Commit has run the queue. False when this transaction
+// queued no such version.
+func (l *Ledger) PendingVersionMarkdown(artifactID string, number int) (string, bool) {
+	if l.sealed {
+		return "", false
+	}
+	pending, queued := l.latest[artifactID]
+	if !queued || pending.Number != number {
+		return "", false
+	}
+	return pending.markdown, true
+}
+
+// QueuedVersionMarkdown is PendingVersionMarkdown for a reader that holds tx and the context its
+// reads run under rather than the ledger: the markdown of version number of artifactID when the
+// ledger that queues tx's writes (queueFor) numbered and queued that version and has not written
+// it yet. False when no ledger queues tx's writes or it queued no such version; the table then
+// answers for the version. A judgment that a version write asks before its write phase - the form
+// gate of a carry (FormGate), which judges the version the carry would approve - reads that
+// version here, since no read of artifact_versions sees it until the write phase has run.
+func QueuedVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (string, bool) {
+	ledger := queueFor(ctx, tx)
+	if ledger == nil {
+		return "", false
+	}
+	return ledger.PendingVersionMarkdown(artifactID, number)
+}
+
+func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {
+	if l.latest == nil {
+		l.latest = make(map[string]latestVersionRow)
+	}
+	l.latest[artifactID] = pending
+}
+
+func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
+	if l.owedAuthors == nil {
+		l.owedAuthors = make(map[string]map[string]model.Actor, 1)
+	}
+	owed := l.owedAuthors[artifactID]
+	if owed == nil {
+		owed = make(map[string]model.Actor, len(authors))
+		l.owedAuthors[artifactID] = owed
+	}
+	for _, author := range authors {
+		mergeAuthor(owed, author.actor)
+	}
+}
+
+func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Actor) {
+	if l.askAuthors == nil {
+		l.askAuthors = make(map[string]map[string]model.Actor, 1)
+	}
+	queued := l.askAuthors[artifactID]
+	if queued == nil {
+		queued = make(map[string]model.Actor, len(authors))
+		l.askAuthors[artifactID] = queued
+	}
+	for block, actor := range authors {
+		if _, recorded := queued[block]; !recorded {
+			queued[block] = actor
+		}
+	}
+}
+
+// QueueVersion queues the insert of a document version the caller writes itself, outside the
+// document service - an upload's, which lists its uploader alone, and a new issue's first version
+// of its seeded spec - and returns the row as the insert will leave it. It is named when it has a
+// summary. It is the version write every other version goes through (queueVersionInsert), run on
+// this ledger whatever context the caller holds. It refuses a ledger no caller joined, and a
+// sealed one (ErrQueueSealed) as Queue does: its insert would run after the statements it was
+// meant to precede, or in no transaction at all.
+//
+// The row records what its markdown was rendered from (RenderStampOf), the tree this
+// transaction's own write of the document left where that tree is what markdown came from, so a
+// text read of a document still standing there serves the stored markdown rather than rendering
+// the document again.
+//
+// schemaVersion is the schema version that reads markdown, which the row records:
+// pmdoc.DocumentSince of the tree markdown is the rendering of. A caller that wrote the document's
+// whole text in this transaction (SeedText, ReplaceText) passes SchemaVersionOf; a caller that
+// holds no tree of markdown passes 0, which the insert refuses (versions.ErrInvalidSchemaVersion),
+// so no row records 0.
+func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string, schemaVersion int) (model.Version, error) {
+	if l.writer == nil {
+		return model.Version{}, errUnjoined
+	}
+	if l.sealed {
+		return model.Version{}, ErrQueueSealed
+	}
+	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+}
+
+type pendingRoom struct {
+	head      int64
+	deletes   int64
+	recovered *int64
+	rebuilt   bool
+	appended  int64
+	changed   bool
+}
+
+func pendingRoomOf(ctx context.Context, tx pgx.Tx, room string) *pendingRoom {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		return ledger.rooms[room]
+	}
+	return nil
+}
+
+// PendingAnchor is an anchored ask or comment row the transaction writes in its queue - a row it
+// creates, or one whose anchor or open state it changes - as the row will stand once written. The
+// table holds none of that until Commit, so the transaction's anchor refreshes, which read the
+// open anchors of a document (openAnchoredMarks), take it from here instead
+// (RegisterPendingAnchor).
+type PendingAnchor struct {
+	ID     string
+	Kind   MarkKind
+	Anchor model.Anchor
+	Open   bool
+	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
+}
+
+// RegisterPendingAnchor records row, an anchored ask or comment row the caller has queued a write
+// of, so every anchor refresh this transaction runs on row.Anchor.ArtifactID reads it as it will
+// stand: a new open row is refreshed after the stored ones, a stored row the transaction changes is
+// read as changed, and one it closes (Open false) is no longer refreshed. A later registration of
+// the same row replaces the earlier one in its place.
+func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
+	artifactID := row.Anchor.ArtifactID
+	if l.anchors == nil {
+		l.anchors = make(map[string][]*PendingAnchor)
+	}
+	for index, registered := range l.anchors[artifactID] {
+		if registered.ID == row.ID {
+			l.anchors[artifactID][index] = &row
+			return
+		}
+	}
+	l.anchors[artifactID] = append(l.anchors[artifactID], &row)
+}
+
+func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
+	ledger := ledgerFrom(ctx)
+	if ledger == nil || ledger.sealed {
+		return nil
+	}
+	return ledger.anchors[artifactID]
+}
+
+// RegisterPendingArtifact records address as the address of artifactID, an artifacts row this
+// transaction creates and has not written yet: its insert is queued with the transaction's other
+// writes, or runs later in its write phase, while the document's own work names the artifact's id
+// from the start, so a read of the document's address here takes it from the ledger rather than
+// from the row (addressOfDocument). The caller records the address the queued insert writes
+// (refs.DocumentAddress).
+func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.DocumentAddress) {
+	if l.artifacts == nil {
+		l.artifacts = make(map[string]refs.DocumentAddress)
+	}
+	l.artifacts[artifactID] = address
+}
+
+// ArtifactOwnerRow is what a write to a document reads of its artifacts row before it takes the
+// owner's lock (lockArtifactOwner): its issue, nil for a project's own document, its project,
+// empty for none, its slug and name, and whether it is its issue's spec.
+type ArtifactOwnerRow struct {
+	IssueKey   *string
+	Project    string
+	Slug, Name string
+	Primary    bool
+}
+
+// RegisterArtifactOwner records row as the artifacts row of the document artifactID as a read of
+// the caller's read phase found it: the read of an ask whose block the document holds, made under
+// the ask's owner lock (api's readTransitionAsk). The transaction's first reads of the document's
+// owner then take it rather than reading the row again (documentOwner, lockArtifactOwner): a read
+// of the row later in the read phase finds what that read found, since this transaction's own
+// writes are queued, and the row read it stands in for takes no lock of the row either. It is read
+// only while the ledger queues the writes of the transaction that read it and before its write
+// phase has begun (queueFor).
+func (l *Ledger) RegisterArtifactOwner(artifactID string, row ArtifactOwnerRow) {
+	if l.owners == nil {
+		l.owners = make(map[string]artifactOwner, 1)
+	}
+	l.owners[artifactID] = artifactOwner{IssueKey: row.IssueKey, Project: row.Project, Slug: row.Slug, Name: row.Name, Primary: row.Primary}
+}
+
+func (l *Ledger) registeredOwner(artifactID string) (artifactOwner, bool) {
+	if l == nil {
+		return artifactOwner{}, false
+	}
+	owner, registered := l.owners[artifactID]
+	return owner, registered
+}
+
+type lockedOwner struct {
+	owner artifactOwner
+	open  bool
+}
+
+func (l *Ledger) heldOwner(artifactID string) (lockedOwner, bool) {
+	if l == nil {
+		return lockedOwner{}, false
+	}
+	held, locked := l.lockedOwners[artifactID]
+	return held, locked
+}
+
+func (l *Ledger) holdOwner(artifactID string, owner artifactOwner, open bool) {
+	if l == nil {
+		return
+	}
+	if l.lockedOwners == nil {
+		l.lockedOwners = make(map[string]lockedOwner, 1)
+	}
+	l.lockedOwners[artifactID] = lockedOwner{owner: owner, open: open}
+}
+
+func (l *Ledger) forgetHeldOwner(artifactID string) {
+	if l != nil {
+		delete(l.lockedOwners, artifactID)
+	}
+}
+
+// RegisterPendingIssue records key as an issues row this transaction creates and has not written
+// yet: its insert is queued with the transaction's other writes, while the text the same
+// transaction indexes - the spec it seeds for that issue - can name the issue being created, and
+// no read of this transaction answers for the row (PendingIssue).
+func (l *Ledger) RegisterPendingIssue(key string) {
+	if l.issues == nil {
+		l.issues = make(map[string]struct{}, 1)
+	}
+	l.issues[key] = struct{}{}
+}
+
+// PendingIssue reports whether this transaction writes the issues row of key
+// (RegisterPendingIssue).
+func (l *Ledger) PendingIssue(key string) bool {
+	if l == nil {
+		return false
+	}
+	_, pending := l.issues[key]
+	return pending
+}
+
+// PendingArtifact is the uuid and the dispatch:// address of the artifacts row of reference key
+// refKey this transaction writes (RegisterPendingArtifact, refs.DocumentAddress.Ref).
+func (l *Ledger) PendingArtifact(refKey string) (string, string, bool) {
+	if l == nil {
+		return "", "", false
+	}
+	for id, address := range l.artifacts {
+		if address.RefKey == refKey {
+			return id, address.Ref, true
+		}
+	}
+	return "", "", false
+}
+
+// PendingMarkdown is the markdown of the version of artifactID this transaction has queued and
+// not written yet (queuedVersion), the latest version of that document as the transaction
+// leaves it, which latestVersion answers with too.
+func (l *Ledger) PendingMarkdown(artifactID string) (string, bool) {
+	if l == nil || l.sealed {
+		return "", false
+	}
+	pending, queued := l.latest[artifactID]
+	return pending.markdown, queued
+}
+
+// PendingBlockAsks is every question block's ask of artifactID this transaction has queued a
+// write of, as the row will stand (recordAskBlock, which loadAskBlocks reads too), in the shape
+// its readers read them by (refs.PendingBlockAsk).
+func (l *Ledger) PendingBlockAsks(artifactID string) []refs.PendingBlockAsk {
+	if l == nil {
+		return nil
+	}
+	asks := l.askBlocks[artifactID]
+	if len(asks) == 0 {
+		return nil
+	}
+	pending := make([]refs.PendingBlockAsk, 0, len(asks))
+	for blockID, ask := range asks {
+		pending = append(pending, pendingBlockAsk(blockID, ask))
+	}
+	return pending
+}
+
+// PendingAsk is the ask of id among the same entries, which a reference to one of this
+// transaction's new question blocks names and no read of the asks table answers for
+// (refs.resolveAskTargets). Settlement opens the asks of one document's new blocks, so the
+// scan is over that document's few entries.
+func (l *Ledger) PendingAsk(id string) (refs.PendingBlockAsk, bool) {
+	if l == nil {
+		return refs.PendingBlockAsk{}, false
+	}
+	for _, asks := range l.askBlocks {
+		for blockID, ask := range asks {
+			if ask.ID == id {
+				return pendingBlockAsk(blockID, ask), true
+			}
+		}
+	}
+	return refs.PendingBlockAsk{}, false
+}
+
+func pendingBlockAsk(blockID string, ask model.Ask) refs.PendingBlockAsk {
+	return refs.PendingBlockAsk{BlockID: blockID, ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID}
+}
+
+// QueueAskParts queues the index of an ask's parts for a route that writes the ask itself,
+// outside the document service: it plans the parts the ask holds at `at`, against what this
+// transaction's own queued writes of the same ask leave (planAskPartsCounted), queues the
+// statements that write them, and returns the targets they moved merged into beside, what the
+// same write moved elsewhere, so the event the route appends names them all. The route queues the
+// ask's own row write first: every part table references the ask's row, so the index's statements
+// have to follow that write in the batch. The plan and the reads it makes run on this ledger
+// whatever context the caller holds (ReadContext), as QueueVersion's write does, and it refuses
+// a ledger no caller joined and a sealed one (ErrQueueSealed).
+//
+// document is the one the parts' `#id`s resolve against for an ask whose insert the route has
+// queued, which no read of that row can answer yet (refs.PendingAskDocument); nil for an ask
+// already stored, whose row the reader reads for itself (refs.ScopeOf). It is read only if a
+// part holds a `#` candidate, and a route that reconciles the ask's question too hands the same
+// one to both readers, so the two of them read it once.
+//
+// questionReconciled says the route queued the reconciliation of the ask's question before this
+// call, so the parts' statements settle the ask's row of the forms queue; a route that writes the
+// parts alone - an answer, a resolution, a restoration - passes false, and the parts' step
+// reconciles the question's references after them and settles it there (planAskPartsCounted).
+func (l *Ledger) QueueAskParts(
+	ctx context.Context,
+	ask model.Ask,
+	origins text.Origins,
+	document *refs.PendingDocument,
+	at time.Time,
+	questionReconciled bool,
+	beside model.ReferenceChanges,
+) (model.ReferenceChanges, error) {
+	if l.writer == nil {
+		return model.ReferenceChanges{}, errUnjoined
+	}
+	if l.sealed {
+		return model.ReferenceChanges{}, ErrQueueSealed
+	}
+	ctx = l.ReadContext(ctx)
+	reader := refs.NewReaderInScope(ctx, l.writer, ask.Author, "ask", ask.ID, origins, document)
+	changes, parts, err := planAskPartsCounted(ctx, l.writer, reader, ask, at, questionReconciled, beside)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	if err := l.Queue(parts); err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	return changes, nil
+}
+
+func pendingArtifact(ctx context.Context, artifactID string) (refs.DocumentAddress, bool) {
+	ledger := ledgerFrom(ctx)
+	if ledger == nil {
+		return refs.DocumentAddress{}, false
+	}
+	address, pending := ledger.artifacts[artifactID]
+	return address, pending
+}
+
+func recordPendingApproval(ctx context.Context, tx pgx.Tx, artifactID string, ask *model.Ask) {
+	ledger := queueFor(ctx, tx)
+	if ledger == nil {
+		return
+	}
+	if ledger.approvals == nil {
+		ledger.approvals = make(map[string]*model.Ask)
+	}
+	ledger.approvals[artifactID] = ask
+	if ask.Approval != nil {
+		for _, document := range ask.Approval.Documents {
+			ledger.approvals[document.ArtifactID] = ask
+		}
+	}
+}
+
+func recordPendingReview(ctx context.Context, tx pgx.Tx, artifactID string, review model.ArtifactReview) error {
+	ledger := queueFor(ctx, tx)
+	if ledger == nil {
+		return nil
+	}
+	createdAt, err := ledger.Now(ctx)
+	if err != nil {
+		return err
+	}
+	review.CreatedAt = createdAt
+	if ledger.reviews == nil {
+		ledger.reviews = make(map[string]model.ArtifactReview)
+	}
+	ledger.reviews[artifactID] = review
+	return nil
+}
+
+// PlanSettle plans change on the ask askID for this transaction's write phase, as the one writer
+// of an ask's answer state plans it (asks.PlanSettle): from the last change of the same ask this
+// transaction has planned, where it has planned one (asks.PlanSettleAfter), and from the stored row
+// and node otherwise, as the caller's read phase read them ahead where it did (QueueAskReads); and
+// records the plan as the ask's latest, so a change after it is planned from it in turn. The
+// caller queues the plan where it makes the write (Queue, write, asks.Settled.Queue). Every settle
+// of a transaction that queues its writes is planned here - the reopen restores an ask and then
+// its follow answers it, a settlement retracts an ask whose block then returns - so no change of
+// an ask is planned from a row an earlier queued change has already moved. It refuses a ledger no
+// caller joined and a sealed one (ErrQueueSealed).
+func (l *Ledger) PlanSettle(ctx context.Context, askID string, change asks.Change) (asks.Settled, error) {
+	if l.writer == nil {
+		return asks.Settled{}, errUnjoined
+	}
+	if l.sealed {
+		return asks.Settled{}, ErrQueueSealed
+	}
+	var settled asks.Settled
+	var err error
+	if earlier, planned := l.settledAsks[askID]; planned {
+		settled, err = asks.PlanSettleAfter(earlier, change)
+	} else if read, ahead := l.settleReads[askID]; ahead {
+		delete(l.settleReads, askID)
+		settled, err = read.PlanSettle(change)
+	} else {
+		settled, err = asks.PlanSettle(l.ReadContext(ctx), l.writer, askID, change)
+	}
+	if err != nil {
+		return asks.Settled{}, err
+	}
+	if l.settledAsks == nil {
+		l.settledAsks = make(map[string]asks.Settled, 1)
+	}
+	l.settledAsks[askID] = settled
+	return settled, nil
+}
+
+func planSettle(ctx context.Context, tx pgx.Tx, askID string, change asks.Change) (asks.Settled, error) {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		return ledger.PlanSettle(ctx, askID, change)
+	}
+	return asks.PlanSettle(ctx, tx, askID, change)
+}
+
+// QueueAskReads queues in b the reads this transaction's first plans of the ask askID would make,
+// for a caller that sends them with the rest of its read phase in one round trip, under the owner
+// lock it holds already: what the ask's row and node hold of its answer state, which PlanSettle
+// plans its settle from (asks.QueueHeldAnswer), and its part index, which QueueAskParts plans its
+// parts against (refs.QueueWholeItemIndex). askID is the id as the ask's row spells it, the key
+// each plan of the ask uses. The caller sends b before it plans either.
+//
+// Each read is the one its plan would make there: nothing in the read phase writes, and every
+// other writer of the ask waits for that owner lock, so the tables answer the batch what they
+// would answer the plan. A plan takes its read once, and only where it would read the tables: a
+// settle or a parts plan of the ask this transaction already holds (settledAsks, askParts) still
+// wins, as it would over the tables. Once the write phase has begun no plan runs on this ledger
+// (ErrQueueSealed, queueFor), so a read left untaken is never used. It refuses a ledger no caller
+// joined and a sealed one (ErrQueueSealed).
+func (l *Ledger) QueueAskReads(b *pgx.Batch, askID string) error {
+	if l.writer == nil {
+		return errUnjoined
+	}
+	if l.sealed {
+		return ErrQueueSealed
+	}
+	held := asks.QueueHeldAnswer(b, askID)
+	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
+	if err != nil {
+		return err
+	}
+	if l.settleReads == nil {
+		l.settleReads = make(map[string]*asks.HeldAnswerRead, 1)
+		l.partReads = make(map[string]*refs.ItemIndexRead, 1)
+	}
+	l.settleReads[askID], l.partReads[askID] = held, parts
+	return nil
+}
+
+// PendingReview is the review of artifactID this transaction has queued and not yet written
+// (recordPendingReview): a review it queued is newer than every stored one, so a read of the
+// document's newest review before Commit takes it from here. False when this transaction queued
+// none, and once its write phase has begun, when the table holds it.
+func (l *Ledger) PendingReview(artifactID string) (model.ArtifactReview, bool) {
+	if l == nil || l.sealed {
+		return model.ArtifactReview{}, false
+	}
+	review, queued := l.reviews[artifactID]
+	return review, queued
+}
+
+// PendingApproval is the approval request of artifactID as this transaction's queued writes
+// leave it (recordPendingApproval): the move its version write made, and the answer where its
+// carry answered the request. A read of the asks table before Commit sees neither, so a reader
+// that must answer for the request this write left takes it from here. False when this
+// transaction queued no write of a request for the document, when the stored row is the whole
+// answer, and once its write phase has begun, when the table holds its writes too.
+func (l *Ledger) PendingApproval(artifactID string) (model.Ask, bool) {
+	if l == nil || l.sealed {
+		return model.Ask{}, false
+	}
+	ask, queued := l.approvals[artifactID]
+	if !queued || ask == nil {
+		return model.Ask{}, false
+	}
+	return *ask, true
+}
+
+type ledgerAnnouncement struct {
+	artifactID string
+	head       persistence.Version
+}
+
+func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Version) {
+	for index := range l.announced {
+		if l.announced[index].artifactID == artifactID {
+			l.announced[index].head = version
+			return
+		}
+	}
+	l.announced = append(l.announced, ledgerAnnouncement{artifactID: artifactID, head: version})
+}
+
+func (l *Ledger) announceAppends(ctx context.Context) error {
+	if len(l.announced) == 0 {
+		return nil
+	}
+	rooms := make([]string, 0, len(l.announced))
+	heads := make([]int64, 0, len(l.announced))
+	for _, announced := range l.announced {
+		rooms = append(rooms, announced.artifactID)
+		heads = append(heads, int64(announced.head))
+	}
+	l.announced = nil
+	return writeExec(ctx, l.tx, "announce the documents the transaction appended to", `
+		select `+announceDocumentHead("announced.room", "announced.head", "$3::text")+`
+		from unnest($1::text[], $2::bigint[]) with ordinality as announced(room, head, position)
+		order by announced.position
+	`, rooms, heads, l.service.processID)
+}
+
+type ledgerVersion struct {
+	artifactID string
+	version    model.Version
+	capture    authorCapture
+}
+
+type ledgerSeed struct {
+	actor       model.Actor
+	rendered    renderedTree
+	owesNothing bool
+}
+
+type ledgerContextKey struct{}
+
+var errUnjoined = errors.New("docs: the operation needs a transaction joined with Service.Join")
+
+// Join joins the document operations run with the returned context to tx, recording what they
+// produce in the returned ledger and queueing their writes for its Commit.
+func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
+	ledger := &Ledger{service: s, tx: tx, writer: tx}
+	return withLedger(ctx, ledger), ledger
+}
+
+// kept for one release: decisions-step
+func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
+	ledger := &Ledger{service: s, tx: tx}
+	return withLedger(ctx, ledger), ledger
+}
+
+func (l *Ledger) inTransaction() bool {
+	return l != nil && (l.tx != nil || l.ownTx)
+}
+
+func withLedger(ctx context.Context, ledger *Ledger) context.Context {
+	return refs.WithPending(context.WithValue(ctx, ledgerContextKey{}, ledger), ledger)
+}
+
+// ReadContext is ctx with this ledger on it: the context the read phase of a write that queues
+// on this ledger reads under, whatever context its caller holds. A route passes the request's
+// context to the helpers that index what it writes, not the one Join returned, so each of them
+// derives its own from the ledger it was handed and no reference read of the transaction can
+// miss the rows that transaction has queued (refs.Pending).
+//
+// A context already carrying this ledger - the one Join returned, or one a caller above derived
+// from the same ledger - is returned as it is, so the context a helper hands on to another is
+// wrapped once however many of them derive their own (api.queueNewAskReferences, QueueAskParts).
+func (l *Ledger) ReadContext(ctx context.Context) context.Context {
+	if ledgerFrom(ctx) == l {
+		return ctx
+	}
+	return withLedger(ctx, l)
+}
+
+func ledgerFrom(ctx context.Context) *Ledger {
+	ledger, _ := ctx.Value(ledgerContextKey{}).(*Ledger)
+	return ledger
+}
+
+func txFromContext(ctx context.Context) (pgx.Tx, bool) {
+	ledger := ledgerFrom(ctx)
+	if ledger == nil || ledger.tx == nil {
+		return nil, false
+	}
+	return ledger.tx, true
+}
+
+// Commit runs the transaction's write phase (its queue, one batch with the settlement credit's
+// statements after it), then the steps registered to follow that batch (AfterWrites), and commits
+// it, then credits, releases and publishes what its document operations recorded (see Ledger),
+// publishes the events they appended, so a caller's own events, published after Commit returns,
+// follow them. A statement of the write phase that fails, a callback that refuses its result,
+// or a step after the batch that fails, stops it: the transaction rolls back, nothing reaches a
+// room, and Commit returns the first such error unchanged. When the commit itself returns an
+// error its outcome is unknown, so the rooms the transaction wrote are failed and reload the
+// durable document.
+func (l *Ledger) Commit(ctx context.Context) error {
+	return l.CommitReading(ctx, nil)
+}
+
+// CommitReading is Commit with read run on the ledger's transaction between its write phase and
+// its commit: a route that answers rows its own queued writes make reads them there, once the
+// write phase has run them and while a read that fails still rolls them back (api's
+// askReadBack). A read that fails ends the transaction as a failed statement of the write phase
+// does, and CommitReading returns its error unchanged. A nil read is Commit.
+func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
+	if err := l.commitReading(ctx, read); err != nil {
+		return err
+	}
+	l.publish()
+	l.publishEvents()
+	events.ObserveCommitted(ctx, l.events...)
+	for _, room := range l.owedSettlements {
+		l.service.scheduleSettle(room)
+	}
+	return nil
+}
+
+func (l *Ledger) publishEvents() {
+	for _, event := range l.events {
+		l.service.events.Publish(event)
+	}
+}
+
+func (l *Ledger) commit(ctx context.Context) error {
+	return l.commitReading(ctx, nil)
+}
+
+func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
+	err := l.runQueue(ctx, l.commitWrites)
+	if err == nil {
+		err = l.runAfterWrites(ctx)
+	}
+	if err == nil && read != nil {
+		err = read(ctx, l.tx)
+	}
+	if err != nil {
+		_ = l.tx.Rollback(ctx)
+		l.Discard()
+		return err
+	}
+	captures := make([]roomCapture, 0, len(l.versions)+len(l.flushes)+len(l.order))
+	for _, written := range l.versions {
+		captures = append(captures, roomCapture{room: written.artifactID, capture: written.capture})
+	}
+	for _, flush := range l.flushes {
+		captures = append(captures, flushCapture(flush))
+	}
+	for _, artifactID := range l.order {
+		write := l.live[artifactID]
+		if l.service.checkRendering != nil && !write.finished {
+			l.service.checkRendering("commit", write)
+		}
+		if shadow := write.newShadow(); shadow != nil {
+			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
+		}
+	}
+	l.takeRoomCursors()
+	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
+		l.endRebuilds()
+	})
+	if err == nil && l.service.afterLiveCommit != nil {
+		for _, artifactID := range l.order {
+			l.service.afterLiveCommit(artifactID)
+		}
+	}
+	l.versions = nil
+	if err != nil {
+		l.fail(err)
+		l.flushes = nil
+		return err
+	}
+	for _, flush := range l.flushes {
+		if flush.storedContentChange() {
+			l.service.scheduleSettleAfterAppend(flush.room)
+		}
+	}
+	l.noteAppended()
+	l.flushes = nil
+	l.creditRooms()
+	return nil
+}
+
+func (l *Ledger) runAfterWrites(ctx context.Context) error {
+	steps := l.afterWrites
+	l.afterWrites = nil
+	for _, step := range steps {
+		if err := store.RunWrite(ctx, l.writer, step); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *Ledger) noteAppended() {
+	for _, artifactID := range l.order {
+		if versions := l.live[artifactID].versions; len(versions) > 0 {
+			l.service.noteStoredUpdates(artifactID, int64(versions[len(versions)-1]))
+		}
+	}
+	for _, flush := range l.flushes {
+		if appended := flush.appended(nil); len(appended) > 0 {
+			l.service.noteStoredUpdates(flush.room, int64(appended[len(appended)-1]))
+		}
+	}
+}
+
+func (l *Ledger) takeRoomCursors() {
+	taken := make(map[*RoomFlush]bool, len(l.flushes))
+	for _, artifactID := range l.order {
+		write := l.live[artifactID]
+		if flush := l.flushFor(artifactID); flush != nil && flush.cursor == write.point.cursor {
+			taken[flush] = true
+			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
+		} else {
+			advanceRoomCursorThrough(write.point.cursor, write.versions)
+		}
+		for _, version := range write.versions {
+			l.service.tookResidentVersion(artifactID, version)
+		}
+	}
+	for _, flush := range l.flushes {
+		if !taken[flush] {
+			advanceRoomCursorThrough(flush.cursor, flush.appended(nil))
+		}
+	}
+}
+
+type roomCapture struct {
+	room    string
+	capture authorCapture
+	flush   *RoomFlush
+	shadow  *roomShadow
+}
+
+func flushCapture(flush *RoomFlush) roomCapture {
+	return roomCapture{room: flush.room, capture: authorCapture{state: flush.state}, flush: flush}
+}
+
+func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roomCapture, ended func(error)) error {
+	sorted := slices.Clone(captures)
+	slices.SortStableFunc(sorted, func(a, b roomCapture) int { return strings.Compare(a.room, b.room) })
+	locked := make([]roomCapture, 0, len(sorted))
+	holds := func(state *roomState) bool {
+		return slices.ContainsFunc(locked, func(held roomCapture) bool { return held.capture.state == state })
+	}
+	for _, written := range sorted {
+		if state := written.capture.state; state != nil && !holds(state) {
+			state.mu.Lock()
+			locked = append(locked, written)
+		}
+	}
+	err := tx.Commit(ctx)
+	var unlanded []*UpdateCredit
+	var dropped []*roomShadow
+	if err == nil {
+		for _, written := range captures {
+			written.capture.consumeLocked()
+			if written.flush != nil {
+				unlanded = append(unlanded, written.flush.markStored(holds)...)
+				if state := written.capture.state; state != nil {
+					dropped = append(dropped, state.dropDrainedShadowLocked())
+				}
+			}
+			if written.shadow != nil {
+				s.installShadowLocked(written.room, written.capture.state, written.shadow)
+			}
+		}
+	}
+	if ended != nil {
+		ended(err)
+	}
+	for _, held := range locked {
+		s.unlockState(held.room, held.capture.state)
+	}
+	for _, shadow := range dropped {
+		shadow.release()
+	}
+	for _, credit := range unlanded {
+		credit.landed()
+	}
+	return err
+}
+
+// Discard drops what a transaction that did not commit left behind: its queued writes and the
+// steps registered to follow them (AfterWrites), which never ran, its live writes, which no room
+// ever saw, and the rooms its rebuilds held. A version it wrote marked nothing it read, so its
+// authors stay where they were. After Commit only the read-backs and the queued versions (latest)
+// are left to drop. Every caller defers it, so it is where the request's use of the ledger ends.
+func (l *Ledger) Discard() {
+	l.sealed = true
+	l.queue = nil
+	l.afterWrites = nil
+	for _, artifactID := range l.order {
+		l.service.finishLiveWrite(l.live[artifactID])
+	}
+	l.versions = nil
+	l.flushes = nil
+	l.readBacks = nil
+	l.wholeTexts = nil
+	l.latest = nil
+	l.blockIndexes = nil
+	l.referenced = nil
+	l.askParts = nil
+	l.askBlocks = nil
+	l.owedAuthors = nil
+	l.askAuthors = nil
+	l.anchors = nil
+	l.approvals = nil
+	l.reviews = nil
+	l.settledAsks = nil
+	l.seeds = nil
+	l.rooms = nil
+	l.lockedRooms = nil
+	l.settleReads = nil
+	l.partReads = nil
+	l.owners = nil
+	l.lockedOwners = nil
+	l.liveAhead = nil
+	l.membersAhead = nil
+	l.events = nil
+	l.restored = nil
+	l.endRebuilds()
+}
+
+func (l *Ledger) holdRebuild(artifactID string) {
+	l.rebuilds = append(l.rebuilds, artifactID)
+}
+
+func (l *Ledger) endRebuilds() {
+	for _, artifactID := range l.rebuilds {
+		l.service.rebuilding.Delete(artifactID)
+	}
+	l.rebuilds = nil
+}
+
+func (l *Ledger) recordVersion(artifactID string, version model.Version, capture authorCapture) {
+	l.versions = append(l.versions, ledgerVersion{artifactID: artifactID, version: version, capture: capture})
+	if write := l.liveWriteFor(artifactID); write != nil {
+		for _, author := range version.Authors {
+			delete(write.credits, actorKey(author))
+			delete(write.creditedBy, actorKey(author))
+		}
+	}
+}
+
+// WroteVersion records version, of artifactID, which the caller wrote itself in this transaction,
+// outside the document service, over the transaction's own write to the document - an upload,
+// whose version lists its uploader alone. Once this transaction commits, it has cleared every
+// author whose change the write's last read of the room held, whether its replacement removed
+// that edit or kept it (uploadCapture): each pending author row whose writing update that room
+// held, and each in-flight credit observed by then. The write held the document's advisory lock
+// from before that read (ReplaceText), so nothing landed between them. A row another process's
+// room stored, and a credit observed after the read, stay pending for the next version. An
+// upload that changed nothing has no write to hold and nothing to clear.
+func (l *Ledger) WroteVersion(artifactID string, version model.Version) {
+	write := l.liveWriteFor(artifactID)
+	if write == nil || len(write.updates) == 0 {
+		return
+	}
+	l.recordVersion(artifactID, version, uploadCapture(write))
+}
+
+func (l *Ledger) liveWriteFor(artifactID string) *liveWrite {
+	if l == nil {
+		return nil
+	}
+	return l.live[artifactID]
+}
+
+// LostOps reports which operations of this transaction's write to artifactID the live document
+// no longer held once the write was published, which the caller reads after Commit. The second
+// return is false when no verdict was reached - the transaction wrote nothing to that document,
+// its publish failed and the room is reloading, or the room holds a tree past the schema's depth
+// bound, which no read can serve - which the caller reports as undetermined rather than as
+// survival (LEGION-269).
+func (l *Ledger) LostOps(artifactID string) ([]int, bool) {
+	write := l.liveWriteFor(artifactID)
+	if write == nil || !write.lostVerdict {
+		return nil, false
+	}
+	return write.lost, true
+}
+
+func (l *Ledger) addLiveWrite(write *liveWrite) {
+	if l.live == nil {
+		l.live = make(map[string]*liveWrite)
+	}
+	l.live[write.artifactID] = write
+	l.order = append(l.order, write.artifactID)
+	write.flushed = l.flushFor(write.artifactID)
+}
+
+func (l *Ledger) commitWrites(ctx context.Context) error {
+	if err := l.recordSettlementCredit(ctx); err != nil {
+		return err
+	}
+	return l.announceAppends(ctx)
+}
+
+func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
+	for _, written := range l.versions {
+		if err := deleteCapturedPendingAuthors(ctx, l.tx, written.artifactID, written.capture); err != nil {
+			return err
+		}
+	}
+	released := l.releasedAuthors()
+	for artifactID, seed := range l.seeds {
+		if err := recordAskAuthors(ctx, l.tx, artifactID, seededAskAuthors(seed)); err != nil {
+			return err
+		}
+		if seed.owesNothing {
+			continue
+		}
+		if _, listed := released[artifactID][actorKey(seed.actor)]; listed {
+			continue
+		}
+		if err := recordLatestEditSource(ctx, l.tx, artifactID, &seed.actor); err != nil {
+			return err
+		}
+	}
+	for _, artifactID := range l.order {
+		write := l.live[artifactID]
+		if write.actor == nil {
+			continue
+		}
+		pending := pendingAuthorsOf(write.credits, func(key string) persistence.Version { return write.creditedBy[key] })
+		if err := upsertPendingAuthors(ctx, l.tx, artifactID, pending); err != nil {
+			return err
+		}
+		if err := recordLatestEditSource(ctx, l.tx, artifactID, write.actor); err != nil {
+			return err
+		}
+		if err := recordAskAuthors(ctx, l.tx, artifactID, writtenAskAuthors(write)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func seededAskAuthors(seed ledgerSeed) map[string]model.Actor {
+	ids := askBlockIDs(seed.rendered.tree)
+	authors := make(map[string]model.Actor, len(ids))
+	for id := range ids {
+		authors[id] = seed.actor
+	}
+	return authors
+}
+
+func writtenAskAuthors(write *liveWrite) map[string]model.Actor {
+	authors := make(map[string]model.Actor, len(write.addedAskBlockIDs)+len(write.carriedAskAuthors))
+	for id := range write.addedAskBlockIDs {
+		authors[id] = *write.actor
+	}
+	maps.Copy(authors, write.carriedAskAuthors)
+	return authors
+}
+
+func (l *Ledger) releasedAuthors() map[string]map[string]struct{} {
+	released := make(map[string]map[string]struct{}, len(l.versions))
+	for _, written := range l.versions {
+		keys := released[written.artifactID]
+		if keys == nil {
+			keys = make(map[string]struct{}, len(written.version.Authors))
+			released[written.artifactID] = keys
+		}
+		for _, actor := range written.version.Authors {
+			keys[actorKey(actor)] = struct{}{}
+		}
+	}
+	return released
+}
+
+func (l *Ledger) creditRooms() {
+	for artifactID, seed := range l.seeds {
+		if seed.owesNothing {
+			continue
+		}
+		state := l.service.lockState(artifactID)
+		state.creditSeq.Add(1)
+		state.lastActor = new(seed.actor)
+		state.unsettled = true
+		state.registerAskAuthors(askBlockIDs(seed.rendered.tree), seed.actor)
+		l.service.unlockState(artifactID, state)
+	}
+	for _, artifactID := range l.order {
+		write := l.live[artifactID]
+		if write.actor == nil {
+			continue
+		}
+		state := l.service.lockState(artifactID)
+		state.creditSeq.Add(1)
+		state.lastActor = write.actor
+		state.unsettled = true
+		if write.actor != nil {
+			state.registerCarriedAskAuthors(write.carriedAskAuthors)
+			state.registerAskAuthors(write.addedAskBlockIDs, *write.actor)
+		}
+		l.service.unlockState(artifactID, state)
+	}
+}
+
+func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool) {
+	if l.seeds == nil {
+		l.seeds = make(map[string]ledgerSeed)
+	}
+	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, owesNothing: !owes}
+}
+
+func (l *Ledger) seedOwes(artifactID string) bool {
+	return !l.seeds[artifactID].owesNothing
+}
+
+func (l *Ledger) writtenRendering(artifactID string) renderedTree {
+	if l == nil {
+		return renderedTree{}
+	}
+	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
+		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets}
+	}
+	return l.seeds[artifactID].rendered
+}
+
+func (l *Ledger) wroteReadBack(artifactID string, read pmdoc.WrittenReadBack) {
+	if l == nil || read.Tree == nil {
+		return
+	}
+	if l.readBacks == nil {
+		l.readBacks = make(map[string]pmdoc.WrittenReadBack)
+	}
+	l.readBacks[artifactID] = read
+}
+
+// ReadBackOf is markdown's tree, read back by this transaction's own write of artifactID while it
+// parsed what it stored (pmdoc.ParseWritten), or nil when this transaction made no such read-back
+// or made one of another rendering: a caller holds the markdown it stored and shares that parse
+// only where the two are the same text, as IndexDocumentReferences shares the write's rendering
+// only where it is the version's markdown. A caller that reads nil parses the markdown itself.
+func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
+	if l == nil {
+		return nil
+	}
+	read, held := l.readBacks[artifactID]
+	if !held || read.Markdown != markdown {
+		return nil
+	}
+	return read.Tree
+}
+
+type wholeText struct {
+	markdown      string
+	schemaVersion int
+	repaired      bool
+}
+
+func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, repaired bool) {
+	if l == nil {
+		return
+	}
+	if l.wholeTexts == nil {
+		l.wholeTexts = make(map[string]wholeText, 1)
+	}
+	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired}
+}
+
+// SchemaVersionOf is the schema version a version row storing markdown records, for a version a
+// caller queues itself (QueueVersion): pmdoc.DocumentSince of the tree this transaction's write
+// of artifactID's whole text (SeedText, ReplaceText) rendered markdown from. It is 0 where this
+// transaction made no such write, or made one that stores another rendering, as RenderStampOf
+// stamps only the tree markdown came from; QueueVersion's insert refuses that 0, so no row
+// records it.
+func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
+	if l == nil {
+		return 0
+	}
+	written, held := l.wholeTexts[artifactID]
+	if !held || written.markdown != markdown {
+		return 0
+	}
+	return written.schemaVersion
+}
+
+func (l *Ledger) repairedOf(artifactID, markdown string) bool {
+	if l == nil {
+		return false
+	}
+	written, held := l.wholeTexts[artifactID]
+	return held && written.markdown == markdown && written.repaired
+}
+
+func (l *Ledger) publish() {
+	for _, artifactID := range l.order {
+		if write := l.live[artifactID]; !write.finished {
+			l.service.publishLiveWrite(write)
+		}
+	}
+}
+
+func (l *Ledger) fail(cause error) {
+	for _, flush := range l.flushes {
+		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {
+			l.service.failRoom(flush.room, fmt.Errorf("commit flushed document updates: %w", cause))
+		}
+	}
+	for _, artifactID := range l.order {
+		write := l.live[artifactID]
+		if write.finished {
+			continue
+		}
+		if len(write.updates) > 0 {
+			l.service.failRoom(artifactID, fmt.Errorf("commit live document write: %w", cause))
+		}
+		l.service.finishLiveWrite(write)
+	}
+}

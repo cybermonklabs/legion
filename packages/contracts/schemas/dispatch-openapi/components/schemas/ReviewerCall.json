@@ -12,6 +12,10 @@
     "deployment": {
       "type": "string"
     },
+    "elapsed_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
     "fault": {
       "type": "string"
     },
@@ -24,6 +28,10 @@
     "purpose": {
       "type": "string"
     },
+    "queued_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
     "served": {
       "type": "string"
     }
@@ -35,7 +43,9 @@
     "input_tokens",
     "output_tokens",
     "cache_write_tokens",
-    "cache_read_tokens"
+    "cache_read_tokens",
+    "queued_ms",
+    "elapsed_ms"
   ],
   "type": "object"
 }

@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// newListenerHub is service's process listener as cmd/dispatch builds it: a pglisten.Hub on a
-// dedicated connection named for service's membership. A test may wrap its Dial before it runs it
-// (startRoomSync).
 func newListenerHub(service *Service) *pglisten.Hub {
 	return &pglisten.Hub{
 		Owner: "dispatch test",
@@ -30,12 +27,6 @@ func newListenerHub(service *Service) *pglisten.Hub {
 	}
 }
 
-// startRoomSync registers rs on hub and runs both, as cmd/dispatch does, until the test ends or
-// stop is called. listening receives a token after each LISTEN's connected work has run
-// (roomSync.connected); it waits for none, because a test whose dial is down at the start has to
-// write before any LISTEN stands. stop returns once the hub and every lane have returned, and its
-// wait for them has no span of its own: its one bound is the test binary's deadline less
-// testwait's margin (testwait.Returns).
 func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-chan struct{}, stop func()) {
 	t.Helper()
 	connected := make(chan struct{}, 4)
@@ -68,9 +59,6 @@ func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-c
 	return connected, stop
 }
 
-// runRoomSync runs rs on a listener hub of its service's (newListenerHub, startRoomSync) and
-// returns once its first LISTEN stands: a notification sent before that reaches nobody. stop
-// returns once the hub and rs have returned.
 func runRoomSync(t *testing.T, rs *roomSync) (stop func()) {
 	t.Helper()
 	listening, stop := startRoomSync(t, newListenerHub(rs.service), rs)

@@ -1,0 +1,53 @@
+{
+  "post": {
+    "description": "Mark every unread Inbox thread of the named thread types read in one write, as POST /api/v1/me/inbox/read does, with type in place of kind: {type} (required) is one or more of the types the Inbox's Type filter draws a thread row as - question, decision and approval for the thread of an ask of that type (the row's ask_type, as GET /api/v1/me/replies answers it), comment for a comment thread, message for an issue message thread and agent for an Agent row - so a list narrowed to comment and message marks no ask's thread. {read_through} (required) and the narrowing's priority, urgency, project, and issue or artifact are read as POST /api/v1/me/inbox/read reads them. No type, an empty list and a value outside those six are 400 INVALID_QUERY, beside that route's own refusals. A build that does not serve this route answers it 404 rather than marking every thread. Answers {marked}, the number of threads marked; a request that moves nothing answers 0 and appends no event.",
+    "operationId": "postApiV1MeInboxReadByType",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/InboxTypedReadRequest"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/InboxReadResponse"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ],
+    "x-write-scope": "session"
+  }
+}

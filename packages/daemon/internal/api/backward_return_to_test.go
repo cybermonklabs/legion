@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// request_backward_move takes a role the deployment defines as a phase worker of its own issue, and
+// request_backward_move takes a role the issue's plan defines as a phase worker of its own issue, and
 // takes returnTo, the step the move names by its place: the checker's move with returnTo 1 is the
 // one fact BackwardMove with the checker as requester and returnTo 1, and the owner's move with
 // returnTo 2 carries it as well. A returnTo below 1 names no step and is refused before anything

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Report restored background work correctly when the hook server resumes.
+    A declared wait reports a quiet launch immediately. Ordinary resume timers
+    report after their owed-work check, without exposing a stale reminder wake.
+time: 2026-12-10T01:36:13Z
+custom:
+    Issue: pr6145

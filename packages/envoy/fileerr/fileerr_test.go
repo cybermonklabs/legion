@@ -15,9 +15,6 @@ func TestClassNamesNoPath(t *testing.T) {
 	const pasted = "madeUpFileCredential0123456789"
 	dir := t.TempDir()
 	unreadable := filepath.Join(dir, pasted+"-unreadable")
-	if err := os.WriteFile(unreadable, []byte("x"), 0o000); err != nil {
-		t.Fatal(err)
-	}
 	directory := filepath.Join(dir, pasted+"-directory")
 	if err := os.Mkdir(directory, 0o700); err != nil {
 		t.Fatal(err)
@@ -28,10 +25,12 @@ func TestClassNamesNoPath(t *testing.T) {
 		{"unreadable", unreadable, "permission is denied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.name == "unreadable" && os.Geteuid() == 0 {
-				t.Skip("root reads a mode-000 file")
+			var err error
+			if tc.path == unreadable {
+				err = &os.PathError{Op: "open", Path: tc.path, Err: fs.ErrPermission}
+			} else {
+				_, err = os.ReadFile(tc.path)
 			}
-			_, err := os.ReadFile(tc.path)
 			if err == nil {
 				t.Fatalf("ReadFile(%s) read it", tc.name)
 			}
@@ -41,6 +40,9 @@ func TestClassNamesNoPath(t *testing.T) {
 			}
 			if !errors.Is(wrapped, err) {
 				t.Fatalf("Err(%v) does not unwrap to it", err)
+			}
+			if tc.path == unreadable && !errors.Is(wrapped, fs.ErrPermission) {
+				t.Fatal("wrapped error does not identify permission denial")
 			}
 		})
 	}

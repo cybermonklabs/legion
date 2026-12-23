@@ -76,7 +76,6 @@ def classify_episode(episode, codebook, classify_probabilities, reader, *, compa
         try:
             _, other = _checked_probabilities(compare, state, questions)
         except (ContextLimit, ClassifierUnread):
-            # No comparison judgment is available for this episode.
             pass
         else:
             undecided.update(name for name, p in probabilities.items() if _band(p) != _band(other[name]))

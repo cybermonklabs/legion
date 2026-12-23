@@ -3,10 +3,6 @@ import { actorLabel, ISSUE_STATUSES } from "@legion/contracts";
 import { type CommandContext, type DispatchToolResult, optionalStringArray } from "./context";
 import { advanceText, claimText, holdsSession, type LiveAgents, liveAgents } from "./render-issue";
 
-/** The open work under one priority, as `dispatch priorities` prints it under the priority's
- *  own line. The server answers every lifecycle status and 0 where none stands there, so only
- *  the statuses that hold work are named, in the lifecycle's order; a status this build does
- *  not know is kept and printed last, since the count it carries is work all the same. */
 function priorityWorkLine(work: PriorityWork): string {
   const place = (status: string): number => {
     const at = (ISSUE_STATUSES as readonly string[]).indexOf(status);
@@ -27,10 +23,6 @@ function priorityWorkLine(work: PriorityWork): string {
   ].join(" · ");
 }
 
-/** One row of either fault list: where the issue stands, who holds it, and the cells only its
- *  own list fills — the priorities an issue in backlog or icebox advances, each marked own or
- *  inherited as the issue read marks it, and the move that put it in the status it stands in,
- *  named by that status, which the work under no priority has neither of. */
 function priorityIssueLine(issue: PriorityIssue, agents: LiveAgents | undefined): string {
   const advances = issue.advances ?? [];
   const moved =
@@ -47,8 +39,6 @@ function priorityIssueLine(issue: PriorityIssue, agents: LiveAgents | undefined)
   );
 }
 
-/** One fault's heading and rows: its count, how that count falls out by project or by priority,
- *  and the issues the server listed, which are the newest of them where the count is larger. */
 function priorityFaultLines(
   heading: string,
   fault: {
@@ -70,14 +60,10 @@ function priorityFaultLines(
   ];
 }
 
-/** What `dispatch priorities` prints: every live priority in rank order with the work under it,
- *  then the two faults. A deployment that has written no priority is answered by the server
- *  with the sentence saying so, which is printed as it came and is not an error. */
 function formatPriorities(response: Priorities, agents: LiveAgents | undefined): string {
   const priorities = response.priorities ?? [];
   const backlog = response.priority_work_parked;
   const unplaced = response.work_under_no_priority;
-  // The server writes this field only for a deployment holding no live priority (`omitempty`).
   if (response.empty !== undefined) return response.empty;
   return [
     `${priorities.length} ${priorities.length === 1 ? "priority" : "priorities"}.`,
@@ -100,7 +86,6 @@ function formatPriorities(response: Priorities, agents: LiveAgents | undefined):
   ].join("\n");
 }
 
-/** `dispatch priorities`: every live priority with the work under it, and the two faults. */
 export async function prioritiesCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
   const projects = optionalStringArray(args, "project") ?? [];

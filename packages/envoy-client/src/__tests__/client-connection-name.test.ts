@@ -1,7 +1,3 @@
-// A session plugin's NATS connection names its build after its name (`clientBuild`,
-// `clientConnectionName`), which legacy-subjects-gate.sh reads from the end of each name in the hub's
-// census of connections: the build-commit stamp an image writes beside the plugin's bundle, else a
-// release's package version, else none.
 import { afterEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";

@@ -1,0 +1,98 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/tools:defs.bzl", "with_tools_test")
+
+go_library(
+    name = "proxyrules",
+    srcs = [
+        "airlock.go",
+        "scope.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/fold"],
+)
+
+go_test(
+    name = "proxyrules_test",
+    size = "small",
+    srcs = [
+        "airlock_fuzz_test.go",
+        "airlock_test.go",
+        "scope_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored([
+            "FuzzAirlock",
+            "TestModelAgreesOnHostShapes",
+        ]),
+    ],  # keep
+    data = glob(["testdata/**"]),
+    embed = [":proxyrules"],
+    deps = ["//packages/envoy/internal/fold"],
+)
+
+# keep
+go_srcs(
+    name = "formal_model_go_srcs",
+    testonly = True,
+    deps = [":proxyrules_test"],
+)
+
+# keep
+with_tools_test(
+    name = "formal_model_airlock",
+    size = "small",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "airlock",
+    ],
+    data = [
+        ":all_files",
+        ":formal_model_go_srcs",
+        "//:.github/ci-tools.yaml",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//:go_work",
+        "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/dispatch/githubapp:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
+        "//packages/envoy/internal/store:all_files",
+        "//packages/envoy/internal/webhook:all_files",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
+        "//packages/envoy/modelreplay/fixturelock:tree",
+        "//packages/envoy/modelreplay/roleepoch:tree",
+        "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:tree",
+        "//tools:tree",
+        "//tools/models/cmd/models",
+    ],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "lean",
+        "source_tree",
+    ],
+)
+
+# keep
+filegroup(
+    name = "manifest_paths",
+    srcs = ["airlock.go"] + glob([
+        "lean/**",
+        "testdata/fuzz/FuzzAirlock/**",
+    ]),
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

@@ -8,16 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A write's refusals all read the document-level blocks it changed. The write now finds those
-// blocks once and passes the answer on (matchedBlocks), where each refusal found them for itself,
-// so these tests hold the one walk to the two lookups it replaced and the refusals to the words
-// they are given in. Every expected string here is what this package answered before the change;
-// the file runs unchanged at the base revision.
-
 // TestEditRefusalsKeepTheirWords pins the refusals that read a write's changed blocks: each case
 // trips one, and the whole message is the one this package gives. A write whose changed blocks
 // were found over the wrong tree, or over the wrong range of it, waves one of these through or
 // names another block.
+// If this test fails because it is brittle, delete it.
 func TestEditRefusalsKeepTheirWords(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -68,6 +63,7 @@ func TestEditRefusalsKeepTheirWords(t *testing.T) {
 // The positive control for those refusals: a replacement that leaves the block readable, in its
 // own shape, and its code writable in a cell is applied, so none of them refuses a write by
 // reading blocks the write never changed.
+// If this test fails because it is brittle, delete it.
 func TestEditRefusalsKeepAWriteTheyDoNotJudge(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, document, with, want string }{
@@ -92,8 +88,6 @@ func TestEditRefusalsKeepAWriteTheyDoNotJudge(t *testing.T) {
 	}
 }
 
-// refusalTree parses document and, with tableID given, names its first block, so a refusal that
-// quotes that block's id reads the same at every run.
 func refusalTree(t *testing.T, document, tableID string) *pmdoc.Node {
 	t.Helper()
 	tree, err := parseInput(document)

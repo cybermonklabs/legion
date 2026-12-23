@@ -34,25 +34,11 @@ const KeptKeepKeyHeader = "Envoy-Keep-Key"
 // receipt that frame owes the sender (Receipt). Its zero value selects the default keep window,
 // asks for no receipt and writes no header.
 type Keep struct {
-	For time.Duration
-	Key string
-	// Since is when the message was first kept or stored for a holder, on a copy a takeover made
-	// of a frame and on each frame the listener forwards from a kept lane (KeptSinceHeader): the
-	// copy's keep window counts from it, not from the copy's own store time, so a message that
-	// moves from holder to holder ends within one window of its publish. The zero time is the
-	// copy's own store time.
-	Since time.Time
-	// Receipts says the send's sender asked to be told when a session takes its message: the
-	// listener sets it only for a publish a Legion daemon's own broker token made under its own
-	// session (cmd/listener's daemonCaller), which the daemon's notice core reads. It travels on
-	// the kept copy, on each frame forwarded to a holder and on a takeover's copy of such a frame
-	// (KeptReceiptsHeader), so every later forward of the message owes a receipt too.
+	For      time.Duration
+	Key      string
+	Since    time.Time
 	Receipts bool
-	// Receipt is the receipt a forwarded frame owes, which the session relay that sends the frame
-	// to the holder's session sends once that session answers the frame done (cmd/listener's
-	// settleOwedReceipt), on the sender's report subject (LegionReportSubject); zero for every
-	// other message.
-	Receipt KeptReceipt
+	Receipt  KeptReceipt
 }
 
 // KeptSinceHeader carries Keep.Since in Unix milliseconds; KeptReceiptsHeader marks a stored
@@ -105,9 +91,6 @@ func KeepOf(header nats.Header) Keep {
 	return keep
 }
 
-// header encodes the keep time and the send's original key, when the message was first kept, the
-// sender's ask for receipts and the receipt the message owes, or no headers for a default keep
-// that names none of them.
 func (k Keep) header() nats.Header {
 	var header nats.Header
 	if k.For > 0 {
@@ -251,20 +234,6 @@ func ClassifyKeptCopyFor(item contracts.Envelope, keepFor time.Duration) KeptCop
 	return kind
 }
 
-// dispatchCopyKind is which of Dispatch's copies a dispatch copy's dedupe key and source event id
-// name, when the two agree on one:
-//
-//   - KeptCopyDispatchDelivery: the key begins with PublishDedupePrefix, and the source event id
-//     names a post (ParseDispatchPostEventID), which only the publish route writes, from
-//     Dispatch's own principal;
-//   - KeptCopyOutbox: the key does not begin with PublishDedupePrefix, and the source event id
-//     names no post.
-//
-// A key and a source event id that disagree - a key of the outbox's beside a post's source event
-// id, or a key of the route's beside none - name neither, and answer KeptCopyUnanswered, which is
-// none of Dispatch's (IsDispatch), so no copy is told to Dispatch as an outbox copy by one reader
-// and as a delivery by another. It is the one rule both a copy (ClassifyKeptCopy) and a notice of
-// one (KeptCopyExpiry.CopyKind) are judged by.
 func dispatchCopyKind(dedupeKey, sourceEventID string) KeptCopyKind {
 	_, delivers := ParseDispatchPostEventID(sourceEventID)
 	switch routeKey := strings.HasPrefix(dedupeKey, PublishDedupePrefix); {
@@ -276,8 +245,6 @@ func dispatchCopyKind(dedupeKey, sourceEventID string) KeptCopyKind {
 	return KeptCopyUnanswered
 }
 
-// dispatchPostEventIDPrefix begins the source_event_id of the envelope of a role publish that
-// delivers a Dispatch post (DispatchPostEventID).
 const dispatchPostEventIDPrefix = "dispatch-post:"
 
 // DispatchPostEventID is the source_event_id the listener's publish route writes into the envelope
@@ -335,7 +302,6 @@ func KeptExpiryMsgID(role string, seq uint64) string {
 	return "envoy.kept-expired." + role + "." + strconv.FormatUint(seq, 10)
 }
 
-// keptAttemptSeparator joins a kept copy's message id to its attempt (KeptAttemptMsgID).
 const keptAttemptSeparator = ":attempt:"
 
 // KeptAttemptMsgID is the Nats-Msg-Id Dispatch's outbox keeps the attempt'th copy of a role-routed
@@ -402,12 +368,7 @@ type KeptCopyExpiry struct {
 	KeptAt             int64  `json:"kept_at"`
 	DroppedAt          int64  `json:"dropped_at"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
-	// KeepFor is the duration Dispatch asked the listener to keep this copy for, if it asked
-	// for one. The notice reader uses it to distinguish a copy kept on Dispatch's request from
-	// an outbox copy that owns no post delivery (CopyKind). Earlier Dispatch builds ignore it. No
-	// notice is written for a copy a Legion daemon asked a keep time for, which is no copy of
-	// Dispatch's (ClassifyKeptCopyFor).
-	KeepFor string `json:"keep_for,omitempty"`
+	KeepFor            string `json:"keep_for,omitempty"`
 }
 
 // CopyKind is the kind of copy n names. The dedupe key and source event id name a Dispatch

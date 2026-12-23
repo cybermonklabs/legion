@@ -158,7 +158,6 @@ func login(ctx context.Context, stdout, stderr io.Writer, approve bool) error {
 	store := cipherclient.SignIns(homeGetenv)
 	var earlierKey string
 	if approve {
-		// Read only this person's record. An unreadable old record does not prevent its replacement.
 		if earlier, err := store.Read(store.Path(record.Person)); err == nil {
 			earlierKey = earlier.Thumbprint
 		}
@@ -166,9 +165,6 @@ func login(ctx context.Context, stdout, stderr io.Writer, approve bool) error {
 	if err := store.Write(record); err != nil {
 		return err
 	}
-	// The enrollment is the broker's, so it prints as the broker's address lets its answer print
-	// (cipheraddr.Address.Words); the record keeps it as it came. The person is the one Google's
-	// identity token names.
 	fmt.Fprintf(stdout, "%s is signed in on this machine (enrollment %s)\n", record.Person, idWords(base, record.EnrollmentID))
 	if approve {
 		if earlierKey != "" {
@@ -185,8 +181,6 @@ func login(ctx context.Context, stdout, stderr io.Writer, approve bool) error {
 		fmt.Fprintf(stderr, "Open %s. Enter code %s. Confirm only if the page shows the same box key (%s).\n",
 			page, redact.OneLine(request.Code), shortKey(thumbprint))
 
-		// Only the opening trade requests approve. The polls prove the same key and use the same
-		// session name, but ask only for the sign-in's current token.
 		cfg.ApproveRequest = false
 		poller, err := cipherclient.New(cfg)
 		if err != nil {
@@ -212,15 +206,9 @@ func shortKey(thumbprint string) string {
 // It returns "" when neither is known.
 func approvePage(verificationURI string) string {
 	if base := approveURL(); base != "" {
-		// The page prints as internal/redact's URL prints it - whole when it is a plain http(s)
-		// URL, redact.NotPrinted otherwise - beside the setting that names its origin, which is
-		// where a person who pasted a credential in place of Dispatch's address finds it.
 		return redact.URL(base+"/credentials/machine") + " (AGENT_SECRETS_APPROVE_URL names its origin)"
 	}
 	if verificationURI != "" {
-		// The broker's page, as the helper relayed it for machine login, prints as the page
-		// above does: whole when it is a plain http(s) URL, redact.NotPrinted otherwise, so a
-		// user, a password, a query or a control character in it does not print.
 		return redact.URL(verificationURI)
 	}
 	return ""
@@ -258,8 +246,6 @@ func (e *signInApproveError) Error() string {
 func waitForSignInApprove(ctx context.Context, client *cipherclient.Client, expiresAt time.Time) error {
 	ticker := time.NewTicker(approvePollInterval)
 	defer ticker.Stop()
-	// This client starts with no held token. After each pending poll, drop its token before
-	// asking again: a cached person token cannot tell us whether the person has decided.
 	var token *cipherclient.Token
 	for {
 		select {
@@ -307,7 +293,6 @@ func signInPrompt(page, code string) string {
 func keyPEM(key *ecdsa.PrivateKey) []byte {
 	pemBytes, err := encodeKeyPEM(key)
 	if err != nil {
-		// An ECDSA key made by crypto/ecdsa always marshals; a failure here is a broken build.
 		panic("agent-secrets: a key this process made could not be written: " + err.Error())
 	}
 	return pemBytes
@@ -421,8 +406,6 @@ func tradeSignIn(ctx context.Context, base cipheraddr.Address, record cipherclie
 	}
 	token, err := client.Token(ctx)
 	if err != nil {
-		// The broker's own words name the cure where one exists, and an ended sign-in carries
-		// its own hint, so a failed trade adds none (cipherclient.Hint).
 		return nil, err
 	}
 	if token.CredentialID == "" {

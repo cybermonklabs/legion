@@ -1,0 +1,25 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+)
+
+// progressRowGone wraps err in sentinel where it is one of the absences of a fill's progress
+// infrastructure, and hands back every other error as it stands. 42P01 is undefined_table, which
+// is what Postgres answers for the whole statement when a table it names is not there; 42883 is
+// undefined_function, which it answers when a function the statement calls, directly or in a
+// function's body, is not there. Either is wrapped whichever object the error names. Since the boot
+// migrates before it serves, either absence means a database repaired by hand, restored from a dump
+// taken before the migration that creates the object, or in the middle of a move (api's
+// progressRowGone). pgx.ErrNoRows is what a `select` of the one row answers when the table is there
+// and the row is not. The fills answer through it, each with its own sentinel.
+func progressRowGone(sentinel, err error) error {
+	if errors.Is(err, pgx.ErrNoRows) || ReadSQLState(err).Is(pgerrcode.UndefinedTable, pgerrcode.UndefinedFunction) {
+		return fmt.Errorf("%w: %w", sentinel, err)
+	}
+	return err
+}

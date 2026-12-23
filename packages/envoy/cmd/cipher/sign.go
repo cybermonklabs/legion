@@ -38,11 +38,6 @@ func cmdSign(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *enrollment != "" {
-		// --enrollment's whole point is to override this box's own enrollment id, so this reads
-		// only the key file directly rather than going through buildSigner: that helper also
-		// requires a valid enrollment file, which would be both pointless (about to be
-		// overridden) and, on a box mid-enrollment with no enrollment file yet, a spurious
-		// failure for exactly the substitution this command exists to test.
 		key, err := fileModeKeyForSign()
 		if err != nil {
 			fmt.Fprintln(stderr, "agent-secrets sign:", err)

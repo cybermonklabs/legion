@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  The listener's CI store's memory now follows the CI bucket's number of heads, about 400 bytes of
+  live heap for each record, and not the records' bytes. Its copy of the bucket kept each record
+  decoded, every check run, suite and commit status, about 1.5 bytes of live heap for each byte the
+  bucket stored, so a listener with the GitHub webhook route held its whole bucket in memory and was
+  killed for memory as the bucket grew. The copy now keeps a row of each record: the head, the
+  fields the summary loop schedules and claims it by, the record's snapshot and whether it can
+  settle, the same couple of hundred bytes whatever the record holds. The summary loop reads a
+  record whole from the bucket only where it needs more: a claim and its publication, whose
+  settlement is the record the claim check read from the stream's leader, and the `checks held a
+  head` line, which reads the record from the stream's leader at the revision it was filed by, with
+  the stream message get every listener's grant holds. At 53,232 records of 116 check runs each the
+  store's live heap was 2,313 MiB before this change and 21.7 MiB after it, and 42.2 MiB at twice
+  that count. The test `TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles` (`-tags memory`)
+  holds it to 640 MiB at that count and at twice it, with at most 64 MiB of growth between them, and
+  the process's resident memory to 1,024 MiB at each count, with at most 128 MiB of growth. The
+  summary loop's observer (`cistore.SummaryObserver.SummaryScheduled`) now names the revision of the
+  record each decision was made on, in place of the record. The copy also drops the row of a record
+  the bucket's MaxAge has expired, which the server removes with no marker: where the summary loop
+  reads the row, so no held line, verify answer or settlement acts on it, and in a sweep each hour.
+  It drops the key's revision fence entry with the row (`kvwatch.Copy.Forget`), so the fence does not
+  grow by one key for each expired record until the next whole read of the bucket. The store reads
+  the MaxAge from the bucket's status off the start path, asking again until it answers.
+time: 2026-11-29T01:32:12Z
+custom:
+    Issue: pr6181

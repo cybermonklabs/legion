@@ -1,0 +1,259 @@
+# shellcheck shell=bash disable=SC2154 # the variables below are the caller's (see the header)
+
+real_bin_path() {
+  local dest=$1 name target said missing
+  shift
+  mkdir -p "$dest"
+  for name in "$@"; do
+    if ! target=$(mise which "$name" 2>"$work/real-bin-path.err"); then
+      said=$(<"$work/real-bin-path.err")
+      said=${said//$'\n'/; }
+      [[ $said == *"mise ERROR $name is not a mise bin."* ]] ||
+        fail "real_bin_path: mise which $name failed: ${said:-mise said nothing on stderr}"
+      missing=$(mise ls --current --missing 2>"$work/real-bin-path.err") ||
+        fail "real_bin_path: mise which $name failed ($said), and mise ls --current --missing, which names the pins mise has not installed, failed: $(<"$work/real-bin-path.err")"
+      [ -z "$missing" ] ||
+        fail "real_bin_path: mise which $name failed ($said), and mise pins tools it has not installed, any of which may be $name's (mise install installs them): ${missing//$'\n'/; }"
+      target=$(first_native "$name") ||
+        fail "real_bin_path: mise which $name failed, as mise pins no $name ($said), and $target"
+    fi
+    ln -sfn "$target" "$dest/$name"
+  done
+  printf '%s\n' "$dest"
+}
+
+legion_path() {
+  printf '%s\n' "$1/bin:${2-$PATH}"
+}
+
+until_true() {
+  local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS
+  shift 2
+  if [ -n "${until_true_deadline:-}" ]; then limit=$((until_true_deadline - SECONDS)); fi
+  note "waiting up to ${limit}s for $what"
+  while ((SECONDS - began < limit)); do
+    [ ! -s "$evidence/pane-endpoint-violation.txt" ] || fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
+    polls=$((polls + 1))
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    if ((SECONDS - beat >= 60)); then
+      beat=$SECONDS
+      note "still waiting for $what: poll $polls, $((SECONDS - began))s of ${limit}s"
+    fi
+    sleep 0.5
+  done
+  polls=$((polls + 1))
+  if "$@" >/dev/null 2>&1; then return 0; fi
+  if [ -n "$timeout_hook" ]; then "$timeout_hook" || true; fi
+  fail "timed out after ${limit}s ($polls polls) waiting for $what"
+}
+
+# shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh
+. "$root/scripts/e2e/lib/loopback-dsn.sh"
+
+
+# shellcheck source-path=SCRIPTDIR source=port-file.sh
+. "$root/scripts/e2e/lib/port-file.sh"
+
+exec_env_read=
+read_exec_env() {
+  [ -z "$exec_env_read" ] || return 0
+  [ -r "$root/packages/envoy/scripts/lib/exec-env.sh" ] ||
+    fail "a start with settings needs $root/packages/envoy/scripts/lib/exec-env.sh, which this tree does not hold"
+  # shellcheck source-path=SCRIPTDIR source=../../../packages/envoy/scripts/lib/exec-env.sh
+  . "$root/packages/envoy/scripts/lib/exec-env.sh"
+  exec_env_read=yes
+}
+
+start_with_settings() {
+  local _name=$1
+  shift
+  read_exec_env
+  start_process "$_name" exec_with_env "$@"
+}
+
+setting_flags() {
+  local _setting
+  setting_flags=()
+  for _setting in "$@"; do setting_flags+=(--setting "$_setting"); done
+}
+
+await_port_file() {
+  local _name=$1 _file=$2 _var=$3 _pid_var _status=0
+  _pid_var=${_name}_pid
+  read_port_file "$_file" "${!_pid_var}" "$_var" || _status=$?
+  case $_status in
+    0) ;;
+    1) fail "$_name exited before it held a port; see $evidence/logs/$_name.log" ;;
+    *) fail "timed out after ${port_file_seconds}s waiting for $_name to hold a port" ;;
+  esac
+}
+
+start_held() {
+  _held_exec start_held "$1" "$3" --port-file "$work/$1.port" "${@:4}"
+  await_port_file "$1" "$work/$1.port" "$2"
+}
+
+_held_exec() {
+  local _caller=$1 _name=$2 _fd_env=$3 _flag=$4 _value=$5 _options=() _settings=() passed=()
+  local _run=(python3) _python
+  shift 5
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    if [ "$1" = --setting ]; then
+      [ $# -gt 1 ] || fail "$_caller $_name: --setting takes K=V"
+      read_exec_env
+      exec_env_entry "$2" ||
+        fail "$_caller $_name: setting $((${#_settings[@]} + 1)) is no K=V whose K is a variable's name (not shown: a setting may hold a secret)"
+      _settings+=("$2")
+      passed+=(--pass "${2%%=*}")
+      shift 2
+      continue
+    fi
+    _options+=("$1")
+    shift
+  done
+  [ $# -gt 1 ] || fail "$_caller $_name: no command after --"
+  shift
+  [ "$_flag" != --port-file ] || rm -f "$_value"
+  if [ "${#_settings[@]}" -gt 0 ]; then
+    if ! _python=$(python3 -I -c 'import sys; print(sys.executable)') || [[ $_python != /* ]]; then
+      fail "$_caller $_name: held-port.py runs under python3, and python3 on this shell's PATH named no interpreter by its absolute path (sys.executable): ${_python:-it printed nothing}"
+    fi
+    _run=(exec_with_env "${_settings[@]}" -- "$_python")
+  fi
+  start_process "$_name" "${_run[@]}" "$root/scripts/e2e/lib/held-port.py" exec "$_flag" "$_value" \
+    --fd-env "$_fd_env" "${_options[@]}" "${passed[@]}" -- "$@"
+}
+
+declare -gA rig_keeper_socket=()
+keep_port() {
+  local _name=$1 _port_var=$2 _dir
+  _dir=$(mktemp -d /tmp/rig-keep.XXXXXX) || fail "keep_port: no directory under /tmp for $_name's socket"
+  rig_keeper_socket[$_name]=$_dir/socket
+  rm -f "$work/$_name.port"
+  start_process "$_name" python3 "$root/scripts/e2e/lib/held-port.py" keep --port-file "$work/$_name.port" \
+    --socket "$_dir/socket" --remove-socket-dir
+  await_port_file "$_name" "$work/$_name.port" "$_port_var"
+}
+
+start_kept() {
+  [ -n "${rig_keeper_socket[$2]:-}" ] || fail "start_kept $1: no keeper named $2 (keep_port $2 first)"
+  _held_exec start_kept "$1" "$3" --from "${rig_keeper_socket[$2]}" "${@:4}"
+}
+
+# shellcheck source-path=SCRIPTDIR source=report-port.sh
+. "$root/scripts/e2e/lib/report-port.sh"
+
+report_address() {
+  local _match
+  _match=$(grep -m1 -oE -- "$2[^ ]+:[0-9]+" "$1" 2>/dev/null) || return 1
+  _match=${_match%%$'\n'*}
+  printf '%s\n' "${_match##* }"
+}
+
+port_answers() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+listening_holders() {
+  local proc=${proc_root:-/proc} inodes err status=0 complaint holder order loopback listing
+  local host=${2-127.0.0.1} o1 o2 o3 o4
+  local -a holders=() entries=()
+  IFS=. read -r o1 o2 o3 o4 <<<"$host"
+  if [[ ! "$host" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] ||
+    ((10#$o2 > 255 || 10#$o3 > 255 || 10#$o4 > 255)); then
+    echo "listening_holders: '$host' is not a loopback IPv4 address with decimal octets in 0..255" >&2
+    return 2
+  fi
+  [ -r /proc/net/tcp ] || {
+    echo "listening_holders: /proc/net/tcp cannot be read, so the socket listening on $host:$1 was not looked for" >&2
+    return 2
+  }
+  order=$(printf '\1\0' | od -An -tx2)
+  case "$order" in
+    *0001*) loopback=$(printf '%02X%02X%02X%02X' "$((10#$o4))" "$((10#$o3))" "$((10#$o2))" "$((10#$o1))") ;;
+    *0100*) loopback=$(printf '%02X%02X%02X%02X' "$((10#$o1))" "$((10#$o2))" "$((10#$o3))" "$((10#$o4))") ;;
+    *)
+      echo "listening_holders: od read the bytes 01 00 as '$order', not this host's byte order, so the socket listening on $host:$1 was not looked for" >&2
+      return 2
+      ;;
+  esac
+  inodes=$(awk -v address="$loopback:$(printf '%04X' "$1")" \
+    '$4 == "0A" && $2 == address { print $10 }' /proc/net/tcp) || {
+    echo "listening_holders: awk could not read /proc/net/tcp, so the socket listening on $host:$1 was not looked for" >&2
+    return 2
+  }
+  case "$inodes" in
+    '' | *[!0-9]*)
+      echo "listening_holders: $(wc -w <<<"$inodes") sockets listen on $host:$1, not one" >&2
+      return 1
+      ;;
+  esac
+  entries=("$proc"/[0-9]*/fd)
+  [ -e "${entries[0]}" ] || {
+    echo "listening_holders: $proc lists no process's fd directory, so the holders of port $1 were not read" >&2
+    return 2
+  }
+  err=$(mktemp "${TMPDIR:-/tmp}/listening-holders.XXXXXX") || {
+    echo "listening_holders: no file to keep find's complaints in, so $proc was not read" >&2
+    return 2
+  }
+  # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
+  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?") || status=$?
+  [ -z "$listing" ] || mapfile -t holders <<<"$listing"
+  complaint=
+  [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=
+  [ "$status" -le 1 ] || complaint=${complaint:-"find ended with status $status and printed nothing"}
+  rm -f -- "$err"
+  if [ -n "$complaint" ]; then
+    printf 'listening_holders: find exited %s reading %s: %s\n' "$status" "$proc" "$complaint" >&2
+    return 2
+  fi
+  for holder in ${holders[@]+"${holders[@]}"}; do
+    holder=${holder#"$proc"/}
+    printf '%s\n' "${holder%%/*}"
+  done | sort -un
+}
+
+held_only_by() {
+  local port=$1 holders want pid
+  shift
+  holders=$(listening_holders "$port") || return
+  want=$(printf '%s\n' "$@" | sort -un)
+  [ "$holders" != "$want" ] || return 0
+  echo "the socket listening on 127.0.0.1:$port is held by:" >&2
+  for pid in $holders; do echo "  $pid $(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)" >&2; done
+  echo "and should be held by $(tr '\n' ' ' <<<"$want")alone" >&2
+  return 1
+}
+
+await_start() {
+  local name=$1 pid=$2 limit=$3 what=$4 i
+  shift 4
+  for ((i = 0; i < limit * 2; i++)); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    kill -0 "$pid" 2>/dev/null || fail "$what: the process exited; see $evidence/logs/$name.log"
+    sleep 0.5
+  done
+  fail "timed out after ${limit}s waiting for $what"
+}
+
+start_process() {
+  local name=$1
+  shift
+  set -m
+  "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &
+  printf -v "${name}_pid" '%s' "$!"
+  set +m
+  record_start "$!" || started_at[$!]=gone
+}
+
+provision_fixture_buckets() {
+  if [ -n "${3:-}" ]; then
+    "$1" -url "$2" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
+  else
+    "$1" -url "$2" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
+  fi
+}
+
+# shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/lib source=process-tree.sh
+. "$root/scripts/e2e/lib/process-tree.sh"
