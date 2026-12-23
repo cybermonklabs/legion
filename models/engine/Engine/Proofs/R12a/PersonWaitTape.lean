@@ -120,7 +120,7 @@ private inductive NoWaitWrites : V6.Event → Prop where
 private theorem noCapture {s t : TimedFleet.State} {label : V6.Event} (quiet : NoWaitWrites label)
     (native : NativeDrain.State) (same : (NativeDrain.world s).dispatch.issues = (NativeDrain.world t).dispatch.issues) :
     native.permitsFleet s (e label) t .original := by
-  refine ⟨fun i x found => ⟨x, (congrArg (fun rows => rows i) same).trans found, rfl, rfl⟩, ?_, ?_⟩
+  refine ⟨fun i x found => ⟨x, (congrArg (fun rows => rows i) same.symm).trans found, rfl, rfl⟩, ?_, ?_⟩
   · rintro _ ⟨kind, _⟩ _ absent
     cases quiet <;> cases kind <;> cases absent
   · rintro _ ⟨kind, _⟩ absent
@@ -218,9 +218,11 @@ theorem registeredWaitSlotRemoved (merge : OpaqueMerge.State) :
   let t := releasedWaitSlot merge
   let label : TimedFleet.Event := .base (.admission (.release 3))
   have current : s.fleet.current key := ⟨row, rfl, rfl, Or.inl rfl⟩
+  have unique : ∀ other ∈ (fleet s).occupied, other.key.issue = reservation.key.issue → other = reservation :=
+    fun _ held _ => List.mem_singleton.mp held
   have typed : Audit.MoveWith .releasesSlotOnRegisteredWait s.fleet .daemon label t.fleet :=
     .releasesSlotOnRegisteredWait _ reservation rfl (openWait merge) ⟨3, ask, rfl, rfl, rfl, rfl⟩
-      current (List.mem_cons_self ..) (Or.inr ⟨_, rfl⟩)
+      current (List.mem_cons_self ..) (Or.inr ⟨_, rfl⟩) unique
   have drain : ({ fleet := .releasesSlotOnRegisteredWait } : Rules).permitsDrainFleet s label t.fleet := by
     change s.native.drain.permitsFleet s.fleet label t.fleet .original
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
@@ -230,8 +232,7 @@ theorem registeredWaitSlotRemoved (merge : OpaqueMerge.State) :
       cases kind <;> cases absent
   refine ⟨.fleet s typed (by intro _ missing; cases missing) rfl trivial (Or.inl rfl)
     ⟨trivial, trivial⟩ drain, current, ?_⟩
-  exact Audit.releasedRegisteredSlotNotAdmitted
-    (by intro other held _; exact List.mem_singleton.mp held)
+  exact Audit.releasedRegisteredSlotNotAdmitted s.fleet reservation unique
 
 #print axioms personAnswerEdge
 #print axioms nativeWakeFork

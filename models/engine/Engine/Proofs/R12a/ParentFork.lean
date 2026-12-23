@@ -418,8 +418,20 @@ theorem parentNewFamilyStop (merge : OpaqueMerge.State) (bad : Bool) :
       (by cases bad <;> rfl) trivial (Or.inl (by cases bad <;> rfl))
       (by cases bad <;> exact ⟨trivial, trivial⟩) permits
   refine ⟨step, by cases bad <;> rfl, ?_⟩
+  have childWasNotStopped : (world s).dispatch.issues 1 = some changedChild := by
+    let w := world (parentStopSubmitted merge bad)
+    have childLink : w.dispatch.parents 1 = some 2 := by cases bad <;> rfl
+    have parentLink : w.dispatch.parents 2 = none := by cases bad <;> rfl
+    have noAncestor : ¬ Descendant w.dispatch.parents 2 0 := by
+      intro reaches
+      cases reaches <;> simp_all
+    have original : w.dispatch.issues 1 = some changedChild := by cases bad <;> rfl
+    have independent : w.stopDescendant root.issue 1 = false := by
+      simp [World.stopDescendant, childLink, root, noAncestor]
+    change (w.stopFamily root rootRow (.person 0)).dispatch.issues 1 = _
+    simp [World.stopFamily, put, independent, original, root]
   exact (world s).stopFamilyCommitsChild secondParentKey secondParentRow changedChild (.person 0) 1
-    (by decide) (by cases bad <;> rfl) (by cases bad <;> rfl) (by decide)
+    (by decide) (by cases bad <;> rfl) childWasNotStopped (by decide)
 
 #print axioms parentStopSteps
 #print axioms parentStopTaken
