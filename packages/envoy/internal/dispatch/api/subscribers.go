@@ -267,6 +267,11 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		s.writeEnvoyError(w, r, err)
 		return nil, false
 	}
+	hidden, err := s.hiddenRosterSession(r, sessions)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
 	// Every session the registry holds a record of, whatever its state; the row decides what
 	// the subscriber reads as, so this is no longer the list of the live ones.
 	registered := make(map[string]envoy.Session, len(sessions))
@@ -292,6 +297,9 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			entry.Via = matched[0]
 		}
 		if session, ok := registered[interest.SessionID]; ok {
+			if hidden != nil && hidden(session) {
+				continue
+			}
 			entry.Title = session.Title
 			entry.State = session.State
 			entry.Live = session.State == envoy.StateLive

@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch's Machines page shows when a session was marked suspended and restores its previous state when the mark ends. The listener's session list can include standing marks without renewing session presence.
+time: 2026-12-23T07:37:31Z
+custom:
+    Issue: INFRA-9380

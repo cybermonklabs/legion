@@ -31,8 +31,17 @@
     "machine_label": {
       "type": "string"
     },
+    "marked_at": {
+      "type": "string"
+    },
     "open_asks": {
       "type": "integer"
+    },
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "roles": {
       "items": {
@@ -47,6 +56,9 @@
       "type": "string"
     },
     "state": {
+      "type": "string"
+    },
+    "suspended_since": {
       "type": "string"
     },
     "title": {

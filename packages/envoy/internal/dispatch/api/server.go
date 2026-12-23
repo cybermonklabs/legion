@@ -181,6 +181,7 @@ type Deps struct {
 	// header; nil names none.
 	TestModels               map[string]reviewer.Model
 	Envoy                    *envoy.Client
+	SessionSuspendedSince    func(context.Context, string) (string, error)
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
@@ -632,7 +633,8 @@ type DepsInput struct {
 	AgentStream agentstream.Source
 	// AgentPublisher queues a targeted message for a session no store of the listener's holds;
 	// nil queues none. See Deps.AgentPublisher; cmd/dispatch passes its NATS client.
-	AgentPublisher AgentPublisher
+	AgentPublisher        AgentPublisher
+	SessionSuspendedSince func(context.Context, string) (string, error)
 	// AgentSecretsURL is the secrets broker's API base URL (DISPATCH_AGENT_SECRETS_URL); empty
 	// means the feature is off. AgentSecretsTokenFile is the file holding Dispatch's own
 	// projected Kubernetes ServiceAccount token, which the client presents on every broker call.
@@ -831,6 +833,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		BrokerTokens:             input.BrokerTokens,
 		AgentStream:              input.AgentStream,
 		AgentPublisher:           input.AgentPublisher,
+		SessionSuspendedSince:    input.SessionSuspendedSince,
 		AgentSecrets:             agentSecretsClient,
 		IssueCreateScope:         input.IssueCreateScope,
 		ProjectRepositoryReaders: input.ProjectRepositoryReaders,

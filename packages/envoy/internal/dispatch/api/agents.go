@@ -18,8 +18,9 @@ import (
 
 type agentResponse struct {
 	envoy.Session
-	OpenAsks     int     `json:"open_asks"`
-	LastActivity *string `json:"last_activity"`
+	OpenAsks       int     `json:"open_asks"`
+	LastActivity   *string `json:"last_activity"`
+	SuspendedSince string  `json:"suspended_since,omitempty"`
 }
 
 // agentOpenAskCounts counts each session's open asks on open issues and on project documents. The
@@ -165,6 +166,23 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	rows := make([]agentResponse, 0, len(sessions))
 	for _, session := range sessions {
 		var lastActivity *string
+		var suspendedSince string
+		if session.State == envoy.StateSuspended {
+			if s.deps.SessionSuspendedSince == nil {
+				continue
+			}
+			ctx, cancel := s.clock().WithTimeout(r.Context(), routeRosterTimeout)
+			stamp, err := s.deps.SessionSuspendedSince(ctx, session.SessionID)
+			cancel()
+			if err != nil {
+				s.writeEnvoyError(w, r, err)
+				return nil, false
+			}
+			if stamp == "" || stamp != session.MarkedAt {
+				continue
+			}
+			suspendedSince = stamp
+		}
 		if createdAt, ok := activity[session.SessionID]; ok {
 			lastActivity = timestampPtr(&createdAt)
 		}
@@ -172,10 +190,13 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		// SessionEntry.Host) answers with none; fall back to the routing machine_id rather
 		// than showing an empty machine on the Agents page during a partial rollout.
 		session.Host = cmp.Or(session.Host, session.MachineID)
+		session.Projects = nil
+		session.MarkedAt = ""
 		rows = append(rows, agentResponse{
-			Session:      session,
-			OpenAsks:     openAsks[session.SessionID],
-			LastActivity: lastActivity,
+			Session:        session,
+			OpenAsks:       openAsks[session.SessionID],
+			LastActivity:   lastActivity,
+			SuspendedSince: suspendedSince,
 		})
 	}
 	return rows, true
@@ -209,7 +230,38 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 		s.writeEnvoyError(w, r, roster.err)
 		return nil, false
 	}
-	return roster.sessions, true
+	hidden, err := s.hiddenRosterSession(r, roster.sessions)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	if hidden == nil {
+		return roster.sessions, true
+	}
+	return slices.DeleteFunc(slices.Clone(roster.sessions), hidden), true
+}
+
+func (s *server) hiddenRosterSession(r *http.Request, sessions []envoy.Session) (func(envoy.Session) bool, error) {
+	if !slices.ContainsFunc(sessions, func(session envoy.Session) bool {
+		return session.Projects != nil || session.State == envoy.StateSuspended
+	}) {
+		return nil, nil
+	}
+	request, _, _, err := s.requestViewerOf(r)
+	if err != nil {
+		return nil, err
+	}
+	seen := projectSeen(request.Context())
+	return func(session envoy.Session) bool {
+		if session.Projects == nil {
+			return session.State == envoy.StateSuspended
+		}
+		return hiddenRosterProjects(*session.Projects, seen)
+	}, nil
+}
+
+func hiddenRosterProjects(projects []string, seen func(string) bool) bool {
+	return len(projects) != 0 && !slices.ContainsFunc(projects, seen)
 }
 
 // agentStateRow omits fields that change during otherwise unchanged work, so heartbeats do not
