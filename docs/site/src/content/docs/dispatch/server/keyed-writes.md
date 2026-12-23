@@ -124,8 +124,9 @@ Each item below names an answer, by its status and code where it has them, then 
   On a route whose JSON body the decoder reads (`apiRoute.decoded` in `decode_v2.go`: a `/api/v2` route, or the `/api/v1` mount of a route served at both versions, such as `POST /api/v1/definitions`), the decoder reads the body before the keyed layer and gives this refusal for a body it cannot read, also before any key is claimed.
   [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) (`readKeyedBody` and `keyedWrites`) defines which of the keyed layer's read failures use this refusal, and `readBounded` in [`decode_v2.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/decode_v2.go) which of the decoder's do.
 
-A 5xx but `503 CHECK_STATES_UNSETTLED`, a 401, a 408 and a 429 are not stored:
+A 5xx but `503 CHECK_STATES_UNSETTLED`, a 401, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, a 408 and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write.
+A `403 ISSUE_CREATE_SCOPE_REQUIRED` wrote nothing, and the grant it lacked can be turned on while the key is kept, so a repeat under the same key creates the issue once the credential or the project's outage grant allows it.
 Define is another exception: a 5xx it answers once it has called its model is stored as its key's answer ([Define completion and recovery](/legion/dispatch/server/rewrite-and-define/#define-completion-and-recovery)).
 A repeat is answered that 5xx, or the definition where the run committed one, so a repeat does not call the model again.
 A repeat of a write that committed can answer from its recovery point; if the key holds neither a recovery point nor an answer, the repeat answers `409 KEY_COMMITTED`.

@@ -1,27 +1,24 @@
-// Package workflowstore is the Dispatch server's one writer of `workflow_nodes` and
-// `workflow_tuples`: the record of each run of each step of an issue's workflow, the plan each
-// run of the issue ran from, and each attestation of a task's work. A run is one node of kind
-// KindStep and a plan one node of kind KindPlan, each part of its issue by one `part_of`
-// relation; each of its fields is an attribute, stated by one value tuple and held on the node
-// row, which is the projection of its tuples
+// Package workflowstore is the one place in the tree that writes `workflow_nodes` and
+// `workflow_tuples`: the record of each run of each step of an issue's workflow, and the plan each
+// run of the issue ran from. A run is one node of kind KindStep and a plan one node of kind
+// KindPlan, each part of its issue by one `part_of` relation; each of its fields is an attribute,
+// stated by one value tuple and held on the node row, which is the projection of its tuples
 // (store/migrations/20261116235202_workflow_nodes.up.sql). Nothing here updates a tuple and
 // nothing deletes one.
 //
 // The Legion daemon writes a run twice, at its start and at its end, under one id, and the two
 // writes can arrive in either order, or more than once; the rating of a retro is a third write of
-// the retro's run, in any order with the other two, and each commit the start or the end names
-// comes in a write of its own, sent after that start's or end's write and in any order with the
-// rest. For an issue a draw
+// the retro's run, in any order with the other two, and the commits a run started and ended at,
+// with the check a fix run fixes, are one more, in any order with the others. For an issue a draw
 // put in an experiment's group, it also writes the run's identity with the experiment and the
 // variant after each of the run's own writes, in any order with them too. It writes a run's plan
 // under one id too, when the work starts and again at each later version of the owner's plan that
 // Legion takes. So a write never refuses for its order, and makes the node when none exists. A
 // run's write sets each field the node does not hold yet, but returned_to, which only the write
 // that sets the result sets, and leaves each field it holds (PutStep); it sets the experiment and
-// the variant together or neither. A plan's source, document, version and tasks are one fact,
-// which a write of a higher version replaces whole, as does a write of the same version whose
-// tasks carry their attesters where no task the fact holds carries any; any other write leaves
-// it (PutPlan). The reads
+// the variant together or neither. A plan's source, document, version and tasks are one fact.
+// A higher version replaces it whole. The same version of the same source and document can fill
+// missing block IDs or attesters without replacing recorded fields (PutPlan). The reads
 // of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
 // its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
 // issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and
@@ -34,9 +31,10 @@
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
 // own, and may write only a run it made itself (PutOwnAcceptance). Each run answers the actor that
 // made it (Step.MadeBy), which tells the two apart. The daemon also records each attestation, the
-// verdict one testing or review step gave on the work of one task, as one node of kind
-// KindAttestation, whose newer attempt replaces the older one's fact whole (PutAttestation,
-// IssueAttestations).
+// verdict one testing or review step gave on the work of one task, as one KindAttestation node.
+// Writes compare attempt first, then entry, and replace the fact only within that node's key
+// (PutAttestation). A read uses the registered plan of each generation to select the visible
+// evidence (IssueAttestations).
 //
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.
@@ -303,8 +301,9 @@ type StepRead struct {
 // the fields of model.PlanTask and of the plan write's body, which the route converts between, so
 // a field added to one alone fails the build.
 type PlanTask struct {
-	ID    string   `json:"id"`
-	Steps []string `json:"steps"`
+	ID      string   `json:"id"`
+	BlockID string   `json:"block_id,omitempty"`
+	Steps   []string `json:"steps"`
 	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
 	// them when it took the plan; [] for a task that needs none, and nil where the write carried
 	// no needs (a daemon of the release before), which stores no member and reads as not recorded.

@@ -34,8 +34,9 @@ const maintenanceLease = "suggestion-outcomes"
 // their rows (sweepGoingRequests). It repairs up to store.MeaningVectorOwnerRepairBatch queued
 // meaning-vector owners (store.RepairMeaningVectorOwners).
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
-// with their opened hits (sweepSearchRecords), and calls resumeDeliveries for deliveries a
-// dead process left owed. A nil callback skips that step.
+// with their opened hits (sweepSearchRecords), and settles owed delivery attempts nothing can send
+// any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil callback
+// skips that step. It stops when ctx is done.
 //
 // No commit announces the passage of a deadline or the death of the process holding a delivery,
 // so the work needs a timer. The sweeps share one timer and lease connection because a separate
@@ -52,29 +53,29 @@ const maintenanceLease = "suggestion-outcomes"
 // logged and the others still run.
 func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	resumeDeliveries func(context.Context) error,
+	settleDeliveries func(context.Context) error,
 ) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, resumeDeliveries)
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, settleDeliveries)
 }
 
 // runMaintenanceSweepOn is RunMaintenanceSweep with its ticks on c (duty.RunLeasedOn), so a test
 // moves a fake to the next tick rather than shortening the interval.
 func runMaintenanceSweepOn(
 	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
-	resumeDeliveries func(context.Context) error,
+	settleDeliveries func(context.Context) error,
 ) {
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
-		maintenancePass(ctx, pool, resumeDeliveries)
+		maintenancePass(ctx, pool, settleDeliveries)
 	})
 }
 
 // maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
 // each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep and the search
-// record sweep, in that order, then the owed deliveries' resume where resumeDeliveries is not nil.
+// record sweep, in that order, then the owed deliveries' settle where settleDeliveries is not nil.
 // Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
 // rather than running the loop on an interval shortened to bring a tick sooner.
 // The meaning-vector owner repair also runs between the answer run and search record sweeps.
-func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error) {
+func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
@@ -105,10 +106,10 @@ func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries fun
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
 	}
-	if resumeDeliveries == nil {
+	if settleDeliveries == nil {
 		return
 	}
-	if err := resumeDeliveries(ctx); err != nil {
+	if err := settleDeliveries(ctx); err != nil {
 		slog.Warn("dispatch: delivery sweep failed", "error", err)
 	}
 }

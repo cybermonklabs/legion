@@ -406,7 +406,6 @@ func TestATokenPastTheRequestIsRefusedAndRevokedForEveryProfile(t *testing.T) {
 	scope := func(permissions map[string]string, repositories ...string) *secrets.GitHubScope {
 		return &secrets.GitHubScope{Accounts: []string{"ada"}, Repositories: repositories, Permissions: permissions, Value: githubname.ValueInstallations}
 	}
-	// Every value a wider answer below holds that the request did not, so that no error quotes one.
 	gitHubValues := []string{"administration", "secrets", `"all"`, "SECRETS", "admin"}
 
 	for _, tc := range []struct {

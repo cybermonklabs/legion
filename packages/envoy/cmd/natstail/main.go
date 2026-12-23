@@ -30,8 +30,6 @@ func main() {
 	flags := flag.NewFlagSet("natstail", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		// The usage goes out as the run ends on a bad flag or -h; a stderr that refuses it leaves no
-		// channel to report that on, and the exit status is the same either way.
 		_, _ = fmt.Fprintln(flags.Output(), "usage: natstail -subject <pattern> [-count <n>] [-timeout <duration>]")
 		_, _ = fmt.Fprintln(flags.Output(), "Reads the NATS servers from NATS_URLS where it is set, else from envoy.natsUrls in")
 		_, _ = fmt.Fprintln(flags.Output(), "${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json, and connects with the service token")
@@ -76,10 +74,6 @@ func main() {
 	}
 }
 
-// tail writes count envelopes received on subject as one JSON line each. The listener's connection
-// probe (bus.ConnectionProbeHeader), a header-only request on a session's relay subject that a
-// pattern such as notifications.> also matches, carries no envelope: tail passes it over without
-// answering, since a tail is no session and must not answer for one, and does not count it.
 func tail(ctx context.Context, urls []string, subject string, count int, out io.Writer) error {
 	if count <= 0 {
 		return fmt.Errorf("count must be positive")
@@ -92,7 +86,6 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 
 	messages := make(chan []byte)
 	done := make(chan struct{})
-	// The client's Close, deferred above, ends the subscription with the connection.
 	_, err = client.SubscribeCore(subject, func(message *natsgo.Msg) {
 		if message.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			return

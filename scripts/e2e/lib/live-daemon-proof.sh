@@ -34,6 +34,15 @@ check_jj() {
     fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
 }
 
+# runfile PATH prints PATH as a file this run can open: a Bazel test names its declared files by
+# their runfiles path, relative to TEST_SRCDIR; an absolute path, or any path outside Bazel, as given.
+runfile() {
+  case $1 in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "${TEST_SRCDIR:+$TEST_SRCDIR/}$1" ;;
+  esac
+}
+
 key_leaks() {
   local -
   set +x
@@ -87,7 +96,9 @@ start_nats_broker() {
   mkdir -p "$work/nats-store"
   : >"$evidence/nats.log"
   : >"$evidence/daemon.log"
-  claim_nats_host "$work/bin" || fail "no loopback address could be claimed for the nats-server (above)"
+  local loopbackhost=${LEGION_E2E_LOOPBACKHOST:-}
+  [ -z "$loopbackhost" ] || loopbackhost=$(runfile "$loopbackhost")
+  claim_nats_host "$work/bin" "$loopbackhost" || fail "no loopback address could be claimed for the nats-server (above)"
   "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store" >>"$evidence/nats.log" 2>&1 &
   nats_pid=$!
   for _ in $(seq 1 120); do
@@ -119,6 +130,12 @@ cleanup() {
 
 live_daemon_proof() {
   local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing
+  if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
+    [ -n "$handed" ] || handed=$(runfile "$LEGION_E2E_DRIVER")
+    # A driver Bazel built names no directory of this tree in its compiled paths, so the run names
+    # the checkout it reads (LEGION_E2E_CHECKOUT_ROOT, live_agent_proof_test.go's proofCheckoutRoot).
+    export LEGION_E2E_CHECKOUT_ROOT="${LEGION_E2E_CHECKOUT_ROOT:-$root}"
+  fi
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
@@ -131,8 +148,13 @@ live_daemon_proof() {
   driver=${handed:-$work/$slug.test}
 
   begin prerequisites
-  require_test_pg_dsn go awk python3
-  note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed)"
+  if [ -n "$handed" ] && [ -n "${LEGION_E2E_NATS_BIN:-}" ] && [ -n "${LEGION_E2E_LOOPBACKHOST:-}" ]; then
+    require_test_pg_dsn awk python3
+    note "store LEGION_TEST_PG_DSN (set; not printed); the driver, the nats-server and loopbackhost are handed, so this run builds no Go program"
+  else
+    require_test_pg_dsn go awk python3
+    note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed)"
+  fi
   require_nats_server
   pass
 

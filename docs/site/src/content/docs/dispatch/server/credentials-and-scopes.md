@@ -80,7 +80,9 @@ A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `iss
 Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`; it may also hold `issue-create`, and may request either without `person`.
 A [Legion daemon token](#legion-status-scope) holds `legion-status` alone.
 With it, and only for its own project, the daemon opens and ends that project's one outage issue through `POST /api/v2/projects/{key}/legion-outages`.
-That route creates the outage issue without the issue-creation scope check (`refuseIssueCreateWithoutScope`), so `DISPATCH_ISSUE_CREATE_SCOPE` does not govern it.
+Opening that issue is an issue creation: with `DISPATCH_ISSUE_CREATE_SCOPE` on, it needs the project in `DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS`, the deployment's grant for that one route, since the daemon's token never holds `issue-create`.
+Without the grant the join answers `403 ISSUE_CREATE_SCOPE_REQUIRED` and releases its request key, so the daemon's retry opens the issue once the project is granted.
+The grant allows no other create, and the daemon's create on either issue API is refused.
 The pod the broker's `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod, gets `issue-create` alone when its trade proves the key bound to its live registration and does not ask for `read`.
 With `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
 See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [approve-only tokens](#approve-only-tokens) and [delegated tokens](#delegated-tokens) for credentials limited to specific operations.
@@ -141,7 +143,7 @@ A Dispatch sign-in's broker-issued token holds `p0` only where its person ticked
 The machine-login page starts a requested `issue-create` ticked.
 Dispatch sign-ins and personal tokens can receive `issue-create` with `DISPATCH_ISSUE_CREATE_SCOPE` on or off.
 That setting controls enforcement, not grants, and is off by default.
-With it on, issue creation requires `person` or `issue-create` within existing project access; with it off, existing create behavior remains (`refuseIssueCreateWithoutScope`).
+With it on, issue creation requires `person` or `issue-create` within existing project access, or, for a Legion daemon's own outage issue, its project's outage grant; with it off, existing create behavior remains (`refuseIssueCreateWithoutScope`).
 Neither scope bypasses P0 or parent rules.
 Apart from Dispatch sign-ins and the token of the pod `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names, no broker-issued token holds `issue-create`; only a Dispatch sign-in's may hold `p0`.
 No shared token or service-account token holds either.

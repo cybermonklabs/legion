@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/unsaved_test.go
 //go:build linux
 
 package helper
@@ -205,8 +204,7 @@ func TestContractASaveFailingThroughTwoRestartsRevokesNothing(t *testing.T) {
 		}
 		return b
 	}
-	first := restart() // inside the grace
-	// More than five minutes pass with the disk still full: the rotated-away token's grace ends.
+	first := restart()
 	if _, err := cr.broker.Store.Pool.Exec(ctx, `update oauth_refresh_tokens set grace_until = now() - interval '1 second' where grace_until is not null`); err != nil {
 		t.Fatal(err)
 	}

@@ -1606,7 +1606,7 @@ A browser sign-in, a personal token with `p0`, or a Dispatch sign-in with `p0` c
 These credentials can set priority `0`, move an issue under a P0 parent, clear its priority to inherit P0,
 or file a child with no priority under a P0 parent.
 The project's registered Legion controller can make all four writes in its own project without `p0`.
-Its broker credential must prove the registered session.
+Its broker credential must prove the registered session, and Dispatch binds a controller for P0 only when its project's daemon, running under `dispatch_token_broker` with `controller_p0` on, publishes it.
 The parent's own architect can also file a child with no priority under a P0 parent without `p0`.
 A read trade's token (`DISPATCH_TOKEN_BROKER_READ`, below) holds `person` too, and writes nothing.
 
@@ -2820,7 +2820,7 @@ Changing an issue's own priority to `0` requires `p0` unless an exception below 
 Moves and clears that make work inherit P0 follow the same rule.
 So does `dispatch issue` with no `--priority` under a `--parent` that reads P0.
 The project's registered Legion controller can make all four writes without `p0` in its own project.
-Its broker credential must prove the registered session.
+Its broker credential must prove the registered session, and Dispatch binds a controller for P0 only when its project's daemon, running under `dispatch_token_broker` with `controller_p0` on, publishes it.
 The parent's own architect can also file the child without `p0`.
 Detaching an issue from its parent does not make it P0.
 If the credential lacks `p0` and no exception applies, Dispatch refuses the write with `403 OAUTH_SCOPE_REQUIRED`.
