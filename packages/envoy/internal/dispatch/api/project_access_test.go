@@ -625,6 +625,16 @@ func TestMakingARestrictedMemberIsNotYetAvailable(t *testing.T) {
 func TestMeAnswersWhetherTheCallerCanManageMembers(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
+	wantAdmin := func(caller string, response *httptest.ResponseRecorder, admin bool) {
+		t.Helper()
+		wantAccess(t, caller, response, http.StatusOK, apicode.Code{})
+		answer := decodeBody[struct {
+			Admin *bool `json:"admin"`
+		}](t, response)
+		if answer.Admin == nil || *answer.Admin != admin {
+			t.Errorf("/me for %s: %s, want admin=%t", caller, response.Body.String(), admin)
+		}
+	}
 	for _, tc := range []struct {
 		login string
 		admin bool
@@ -633,15 +643,17 @@ func TestMeAnswersWhetherTheCallerCanManageMembers(t *testing.T) {
 		{accessFull, false},
 		{accessRestricted, false},
 	} {
-		response := f.send(t, http.MethodGet, "/api/v2/me", nil, tc.login)
-		wantAccess(t, tc.login, response, http.StatusOK, apicode.Code{})
-		answer := decodeBody[struct {
-			Admin *bool `json:"admin"`
-		}](t, response)
-		if answer.Admin == nil || *answer.Admin != tc.admin {
-			t.Errorf("/me for %s: %s, want admin=%t", tc.login, response.Body.String(), tc.admin)
-		}
+		wantAdmin(tc.login, f.send(t, http.MethodGet, "/api/v2/me", nil, tc.login), tc.admin)
 	}
+	minted := f.send(t, http.MethodPost, "/api/v2/me/agent-tokens",
+		map[string]any{"name": "administrator's token", "scopes": []string{model.ScopePerson}}, accessAdmin)
+	wantAccess(t, "mint the administrator's token", minted, http.StatusCreated, apicode.Code{})
+	token := decodeBody[struct {
+		Token string `json:"token"`
+	}](t, minted).Token
+	wantAdmin("administrator's token", agentRequest(t, f.handler, http.MethodGet, "/api/v2/me", nil, token), false)
+	wantAccess(t, "administrator's token cannot list members",
+		agentRequest(t, f.handler, http.MethodGet, "/api/v2/members", nil, token), http.StatusForbidden, apicode.AdminRequired)
 }
 
 // An administrator lists a restricted member, made restricted at the store as E6b's route will

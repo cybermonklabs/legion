@@ -86,11 +86,7 @@ export function ProjectAccessPanel({
   const full = me.isSuccess && me.data.kind === "user" && me.data.member_kind === "full";
   const owner = full && access.isSuccess && me.data.person === access.data.owner;
   const canEdit = owner || (full && me.data.admin === true);
-  const permission = me;
-  const permissionFailed =
-    permission.isError &&
-    !isNotOfferedYet(permission.error) &&
-    !(permission.error instanceof ApiError && permission.error.status === 403);
+  const permissionFailed = me.isError && !isNotOfferedYet(me.error);
   const accessHeading = useRef<HTMLHeadingElement>(null);
   const transferSection = useRef<HTMLElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
@@ -216,8 +212,8 @@ export function ProjectAccessPanel({
       {permissionFailed ? (
         <QueryError
           message="Could not check project access permissions."
-          onRetry={() => void permission.refetch()}
-          retrying={permission.isFetching}
+          onRetry={() => void me.refetch()}
+          retrying={me.isFetching}
         />
       ) : null}
       {refusal === null ? null : (

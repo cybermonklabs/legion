@@ -134,7 +134,8 @@ type meV2 struct {
 	// signs in on its machine (403 SIGN_IN_REQUIRED), the decision writeNeedsASignedInPerson acts
 	// on (signInRequired), as GET /api/v1/whoami answers it; false for a person at a browser.
 	SignInRequired bool `json:"sign_in_required"`
-	Admin          bool `json:"admin"`
+	// Admin is adminReaches(r, viewer, ""), the members route's own permission check.
+	Admin bool `json:"admin"`
 }
 
 // getMeV2 answers GET /api/v2/me: who GET /api/v1/whoami tells the caller it is, in one shape. The

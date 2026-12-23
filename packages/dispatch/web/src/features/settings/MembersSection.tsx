@@ -27,7 +27,11 @@ export function MembersSection(): ReactNode {
   const me = useQuery(meQuery());
   const canManageMembers = me.data?.admin === true;
   const query = membersQuery(pageSize, offset);
-  const members = useQuery({ ...query, enabled: canManageMembers, placeholderData: keepPreviousData });
+  const members = useQuery({
+    ...query,
+    enabled: canManageMembers,
+    placeholderData: keepPreviousData,
+  });
   const save = useKeyedWrite({
     inline: true,
     label: (input: { email: string; kind: Member["member_kind"] }) =>

@@ -74,7 +74,7 @@ function renderPage(
   blockedOnYou = 0,
   sources: ArchitectureSource[] | ApiError | "pending" = [],
   memberKind: "full" | "restricted" = "full",
-  meUnavailable = () => false
+  meErrorStatus: () => number | undefined = () => undefined
 ) {
   // The project's issue list is read through `api.listIssues`, which the spy below answers -
   // except for a fetch the last assertion of a test starts: its query function awaits the
@@ -91,7 +91,10 @@ function renderPage(
     whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login });
   }
   const getMe = spyOn(api, "getMe").mockImplementation(async () => {
-    if (meUnavailable()) throw new ApiError(500, { code: "INTERNAL", error: "Unavailable" });
+    const status = meErrorStatus();
+    if (status !== undefined) {
+      throw new ApiError(status, { code: "UNAVAILABLE", error: "Unavailable" });
+    }
     return {
       admin: login === "admin@example.com",
       kind: "user",
@@ -174,22 +177,20 @@ const coreAccess = {
 };
 
 test.each([
-  { login: "owner@example.com", admin: false, seesSwitch: true },
-  { login: "admin@example.com", admin: true, seesSwitch: true },
-  { login: "full@example.com", admin: false, seesSwitch: false },
-  { login: "guest@example.com", admin: false, seesSwitch: false },
-])("Access visibility control for $login", async ({ login, admin, seesSwitch }) => {
+  { login: "owner@example.com", seesSwitch: true },
+  { login: "admin@example.com", seesSwitch: true },
+  { login: "full@example.com", seesSwitch: false },
+  { login: "guest@example.com", seesSwitch: false },
+])("Access visibility control for $login", async ({ login, seesSwitch }) => {
   let memberReads = 0;
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
     http.get("/api/v2/members", () => {
       memberReads += 1;
-      return admin
-        ? Response.json({ items: [], total: 0, offset: 0, limit: 1 })
-        : Response.json(
-            { code: "ADMIN_REQUIRED", error: "Administrator required" },
-            { status: 403 }
-          );
+      return Response.json(
+        { code: "ADMIN_REQUIRED", error: "Administrator required" },
+        { status: 403 }
+      );
     })
   );
   const page = renderPage("/projects/CORE/issues", undefined, login);
@@ -201,10 +202,10 @@ test.each([
     if (seesSwitch) {
       expect(await screen.findByRole("switch", { name: "Private project" })).not.toBeChecked();
     } else {
-      await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
       expect(screen.queryByRole("switch", { name: "Private project" })).not.toBeInTheDocument();
-      expect(memberReads).toBe(0);
     }
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
+    expect(memberReads).toBe(0);
   } finally {
     page.restore();
   }
@@ -244,8 +245,7 @@ test("an administrator opens a private project's access record without seeing it
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () =>
       Response.json({ ...coreAccess, visibility: "private" })
-    ),
-    http.get("/api/v2/members", () => Response.json({ items: [], total: 0, offset: 0, limit: 1 }))
+    )
   );
   const page = renderPage("/projects/CORE/access", [], "admin@example.com");
   try {
@@ -284,7 +284,7 @@ test("a hidden or nonexistent project has the same not-found Access page", async
   expect(views[0]).toBe(views[1]);
 });
 
-test("Access shows listed groups and lets an admin retry a failed identity read", async () => {
+test.each([403, 500])("Access retries an identity read returning %i", async (status) => {
   let available = false;
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () =>
@@ -298,7 +298,7 @@ test("Access shows listed groups and lets an admin retry a failed identity read"
     0,
     [],
     "full",
-    () => !available
+    () => (available ? undefined : status)
   );
   try {
     expect(await screen.findByText("operators")).toBeInTheDocument();
