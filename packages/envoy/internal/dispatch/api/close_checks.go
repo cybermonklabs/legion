@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +
@@ -246,7 +247,8 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if inputs.artifact == "" {
 		return read, nil
 	}
-	results, reader, _, err := s.readIssueChecks(ctx, key, noCommitNamed, nil, nil, nil)
+	// Discovery can store comparison facts, but it does not commit the close.
+	results, reader, _, err := s.readIssueChecks(store.WithoutBeforeCommit(ctx), key, noCommitNamed, nil, nil, nil)
 	if err != nil {
 		read.refusal = err
 		return read, nil

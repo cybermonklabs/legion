@@ -7,6 +7,8 @@ body: >-
     without changing the answer shown by results.
     A dry run to Done checks the proposed links, repository, and parent without storing
     pull request discoveries, moving the issue, or appending an event.
+    A retryable refusal does not report an issue as closed just because Dispatch saved newly
+    discovered pull request facts or settled pending document edits.
 time: 2026-12-22T16:54:42.274977875Z
 custom:
     Issue: pr12216
