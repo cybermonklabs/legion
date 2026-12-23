@@ -97,6 +97,11 @@ func (s *Store) lockTimeout() time.Duration {
 //go:embed all:migrations
 var migrationFiles embed.FS
 
+// EmbeddedVersions reads this build's forward migrations in version order.
+func EmbeddedVersions() ([]pgmigrate.Migration, error) {
+	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
+}
+
 // poolSizeParam is the connection-string parameter Open refuses. Dispatch chooses the pool
 // ceiling from production's sizes or a test budget, not the connection string. Silently
 // ignoring a connection string's pool size would leave the operator tuning a number nobody
@@ -357,10 +362,23 @@ func (s *Store) MigrateForServing(ctx context.Context) error {
 
 // MigrateDeferredIndexes applies independent index migrations after startup.
 // A failed index stays pending and does not prevent a later index from building.
+// It first reads the version table without the migration key and returns when no deferred
+// index is pending, so a serving process takes that key only while one is: a process frozen
+// while it holds the key would hold every other server's boot behind it.
 func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 	migrations, err := s.loadSet(embeddedMigrations)
 	if err != nil {
 		return err
+	}
+	rows, err := pgmigrate.ReadRecorded(ctx, s.Pool, versionTable)
+	if err != nil {
+		return err
+	}
+	pending := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
+		return deferredIndexVersion(m.Version) && !slices.ContainsFunc(rows, func(r pgmigrate.Recorded) bool { return r.Version == m.Version })
+	})
+	if !pending {
+		return nil
 	}
 	recorded, err := s.prepareVersionTable(ctx, migrations)
 	if err != nil {

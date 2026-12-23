@@ -47,6 +47,7 @@ type connectOpts struct {
 	name                        string
 	replicas                    int
 	streamMaxBytes              int64
+	streamMessageTTL            bool
 	interestRetention           bool
 	retentionDurable            bool
 	keepInterval                time.Duration
@@ -188,12 +189,12 @@ func connectionName(name string) string {
 	return name + " " + build
 }
 
-// streamConfig is the stream ConnectOwningStream ensures: streamCfg at the deployment's replica
-// count and byte limit.
+// streamConfig is the stream ConnectOwningStream ensures with the deployment's settings.
 func (o connectOpts) streamConfig() nats.StreamConfig {
 	cfg := *streamCfg
 	cfg.Replicas = o.replicas
 	cfg.MaxBytes = o.streamMaxBytes
+	cfg.AllowMsgTTL = o.streamMessageTTL
 	return cfg
 }
 
@@ -204,6 +205,12 @@ func (o connectOpts) streamConfig() nats.StreamConfig {
 // supports interest retention (packages/envoy/deploy/README.md, ENVOY_NOTIFICATIONS_RETENTION).
 func WithInterestRetention(enabled bool) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.interestRetention = enabled })
+}
+
+// WithStreamMessageTTL lets a stream owner enable per-message TTL on ENVOY_NOTIFICATIONS.
+// False preserves the deployed capability because NATS cannot disable it in place.
+func WithStreamMessageTTL(enabled bool) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.streamMessageTTL = enabled })
 }
 
 // withRetentionDurable makes the owning client's retention steps from its first connect
@@ -284,11 +291,8 @@ func WithAfterPublishTransport(after func(topic string, jetStream bool)) Connect
 // keeper after it (keepStream). Neither ever lowers a deployed limit, so an operator's raise of a
 // full stream stands and programs with different limits leave the largest; lowering one is an
 // operator step once every program's setting is lowered. A full stream refuses a new publish
-// (ErrStreamFull) and drops no stored message to make room: under limits retention a message
-// leaves only by age, and under interest retention a GitHub CI copy can also leave once every
-// consumer that covers it acknowledged it, so the limit must sit above what the stream keeps in its
-// age. 0, the default, sets none: the stream is created with no byte limit, and a deployed stream
-// keeps the limit it has.
+// (ErrStreamFull) and drops no stored message to make room. Size the limit above the peak
+// retained bytes. 0, the default, creates a stream with no byte limit and keeps a deployed limit.
 func WithStreamMaxBytes(n int64) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMaxBytes = n })
 }
