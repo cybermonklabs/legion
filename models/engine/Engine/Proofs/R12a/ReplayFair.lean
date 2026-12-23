@@ -57,7 +57,7 @@ private theorem noWork {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {d : Dispa
     (ready : d.effect.ready (world (quiet m bad n))) : False := by
   cases d
   case deliver => obtain ⟨_, _, report, _⟩ := ready; cases bad <;> cases report
-  case commit => obtain ⟨_, _, _, _, _, owed, _⟩ := ready; cases bad <;> cases owed
+  case commit => obtain ⟨_, _, _, _, _, _, authored, _⟩ := ready; cases bad <;> cases authored
 
 private theorem noBase {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
     (move : Fleet.Step (fleet (quiet m bad n)) p e t) (needed : CloseBaseNeed e) : False := by
