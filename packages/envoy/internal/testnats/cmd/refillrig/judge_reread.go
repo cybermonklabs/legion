@@ -9,12 +9,6 @@ import (
 	"time"
 )
 
-// judgeReread judges one recreate of a bucket read again by the listener (proof P1): the recreated
-// list's answers against before and after, and the other list's answers against its records, which
-// nothing changed. The script stops the listener while it recreates and fills the bucket, so the
-// read the listener begins once it runs again (its watcher's probe finds the recreate) reads the
-// whole bucket; one that delivered less began before the fill was done, and the run is INVALID.
-// With the relay's log (-holds), it also judges the relay's hold of that read (judgeHold).
 func judgeReread(args []string) (verdict, error) {
 	flags := flag.NewFlagSet("judge reread", flag.ContinueOnError)
 	path := flags.String("log", "", "listener log")
@@ -143,19 +137,10 @@ func judgeReread(args []string) (verdict, error) {
 	return v, nil
 }
 
-// startedInsideRead reports whether o is a 200 that began at least 1 ms after the read's install
-// line. The judge counts such an answer inside the read once it also ended by the completed line,
-// and refillrig release ends the relay's hold on the first one, so the answer that ends the hold
-// is one the judge counts.
 func startedInsideRead(o observation, install int64) bool {
 	return o.Status == http.StatusOK && o.Transport == "" && o.Start >= install+int64(time.Millisecond)
 }
 
-// interruptedRead names what the listener logged between the read's install line (begin) and its
-// completed line (end) that makes the read other than one uninterrupted read of the bucket, a held
-// one in particular: a lost NATS connection, a second watch of the bucket or a timed-out scan. It
-// returns "" when it logged none of them. The bus's text lines are timed to the second
-// (parseLogLine), so a line is inside the read by its place in the log, not by its time.
 func interruptedRead(lines []logLine, registry string, begin, end logLine) string {
 	for _, line := range lines {
 		if line.offset <= begin.offset || line.offset >= end.offset {
@@ -173,13 +158,6 @@ func interruptedRead(lines []logLine, registry string, begin, end logLine) strin
 	return ""
 }
 
-// judgeHold judges one phase's lines of the relay's log (holds) around a read that completed at
-// completed: the relay held the read's own watch before the read's last message, saw no consumer of
-// it made again, and ended the hold after an answer inside the read, the first of which ended at
-// firstEnd (counted says whether one did), and before the read completed. It returns the first
-// thing the run missed, "" when it missed nothing; limited when the hold ended at its limit, whose
-// reason replaces any other; and, for a hold that an answer inside the read ended, a note that says
-// how soon the release followed it.
 func judgeHold(holds []holdEntry, completed int64, counted bool, firstEnd int64) (reason string, limited bool, note string) {
 	var watches, again, held, released []holdEntry
 	for _, h := range holds {
@@ -216,7 +194,6 @@ func judgeHold(holds []holdEntry, completed int64, counted bool, firstEnd int64)
 		return fmt.Sprintf("the relay logged %d holds of the read's watch, not one", len(held)), false, ""
 	}
 	watch, hold := watches[0], held[0]
-	// nats.go numbers sids per connection, so a sid names the watch only with its connection.
 	switch {
 	case hold.Conn != watch.Conn || hold.Sid != watch.Sid:
 		return fmt.Sprintf("the relay held sid %s on connection %d, not the read's watch, sid %s on connection %d", hold.Sid, hold.Conn, watch.Sid, watch.Conn), false, ""

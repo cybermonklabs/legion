@@ -374,6 +374,11 @@ type Loader struct {
 	// Revisions binds publication to the database head before the first load: the broker's
 	// store (internal/cipher/store). Nil is reserved for parser/policy-only fixtures.
 	Revisions Revisions
+	// Activation is how this process takes part in activating a higher profile generation, which a
+	// roll of profiles or configuration starts: the broker's own (cmd/cipherd), beside Revisions.
+	// Nil takes no part: it announces nothing, and a first load whose commit waits
+	// (policyrev.ErrActivationWaiting) fails NewCurrent.
+	Activation Activation
 	// Configuration is the policy configuration the loader runs with, and the one whose digest
 	// the head certifies (Configuration.Descriptor, which NewCurrentOn hashes); the loader holds
 	// no other copy of it. It reads five of its members:

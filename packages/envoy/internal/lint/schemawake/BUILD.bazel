@@ -4,7 +4,10 @@ go_library(
     name = "schemawake",
     srcs = ["schemawake.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/schemawake",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
@@ -17,8 +20,8 @@ go_analysis_test(
     size = "small",
     srcs = ["schemawake_test.go"],
     data = glob(["testdata/**"]),
-    embed = [":schemawake"],
     deps = [
+        ":schemawake",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

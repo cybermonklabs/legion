@@ -80,7 +80,7 @@ func (fn slackTransport) RoundTrip(r *http.Request) (*http.Response, error) { re
 type slackTestSealer struct {
 	cipher.AEAD
 	wantAAD  string
-	failSeal atomic.Int32 // -1 refuses every seal
+	failSeal atomic.Int32
 	failOpen atomic.Bool
 }
 
@@ -249,8 +249,6 @@ func (f *slackFixture) setMarker(stale bool) {
 	}
 }
 
-// Install a different owner without sending a duplicate refresh request. The minter itself
-// stops the chain rather than taking over an expired claim.
 func (f *slackFixture) replaceClaim() (slackChainKey, string) {
 	f.t.Helper()
 	key := slackChainKey{f.req.Source, fixtureSlackDigest("xoxe-1-test")}
@@ -670,7 +668,6 @@ func TestSlackLoginDoesNotForwardTheRefreshTokenOnRedirect(t *testing.T) {
 		w.Header().Set("Location", foreign.URL)
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	}
-	// Let the real HTTP client follow its default redirect policy if the minter does not replace it.
 	original := f.minter.HTTP.Transport
 	f.minter.HTTP.Transport = slackTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "slack.com" {
@@ -1109,7 +1106,7 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 			return
 		}
 		if budgetSpent.Load() {
-			panic(http.ErrAbortHandler) // A resend gets no definitive answer.
+			panic(http.ErrAbortHandler)
 		}
 		writeSlackPair(w, n)
 	}
@@ -1144,7 +1141,6 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 			}
 			return blocked
 		})
-		// Advance only after PostgreSQL sees the retry waiting for this transaction.
 		budgetSpent.Store(true)
 		return nil
 	}); err != nil {
