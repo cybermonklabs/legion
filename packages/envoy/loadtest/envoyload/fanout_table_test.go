@@ -690,6 +690,49 @@ func TestTheFanoutTableGivesEachPartitionsStateReadShareOfItsTakeover(t *testing
 	})
 }
 
+// fanoutMarginOf is the made record's margin, its ladder's record.
+func fanoutMarginOf(m jobj) jobj { return m["margin"].(jobj) }
+
+// Each arm's made margin run is its deciding margin file at 2 partitions and seed 20903, whose one
+// phase climbs the harness's own ladder over made reads of the publication log and the mailboxes:
+// rung 0's window offers partition 0 15 copies a second and partition 1 25, each storing 98% of
+// them, so o is 20 copies a second and, at rung 0's mean stored copy of 1,812.5 bytes, 36,250
+// bytes a second; rungs 1 to 3 keep up, rung 2's window storing rung 1's backlog beside its own
+// copies, and rung 4 stores under 90% of what it offered, ending the ladder behind; after its
+// drain its correctness holds no lost, owed or twice-delivered delivery.
+func TestTheFanoutTableReadsEachMarginRung(t *testing.T) {
+	t.Parallel()
+	t.Run("each arm's made margin run is its ladder's record", func(t *testing.T) {
+		t.Parallel()
+		type rate struct{ offered, stored float64 }
+		want := []rate{{15, 14.7}, {25, 24}, {31.25, 31.5}, {39, 37.5}, {48.8, 39}}
+		for _, arm := range []string{NativeLayoutScan, NativeLayoutRouter} {
+			m := fanoutMade(t, arm+fanoutMadeMarginSuffix)
+			if _, err := fanoutTableOf(t, m); err != nil {
+				t.Errorf("the table refuses %s's made margin run: %v", arm, err)
+			}
+			if file, want := m["run"].(jobj)["file"], "runs/native/"+arm+"/margin-p2-s20903.yaml"; file != want {
+				t.Errorf("%s's made margin run is of %v, want %s", arm, file, want)
+			}
+			fanoutPhaseOf(t, m, "margin")
+			var margin MarginRecord
+			if err := json.Unmarshal(workloadRaw(fanoutMarginOf(m)), &margin); err != nil {
+				t.Fatal(err)
+			}
+			var got []rate
+			for _, r := range margin.Rungs {
+				got = append(got, rate{r.OfferedCopiesPerS, r.StoredCopiesPerS})
+			}
+			if margin.Phase != "margin" || margin.OCopiesPerS == nil || *margin.OCopiesPerS != 20 || margin.OBytesPerS == nil || *margin.OBytesPerS != 36250 ||
+				!slices.Equal(got, want) || margin.Stop == nil || *margin.Stop != marginStopBehind || !margin.DrainFinished ||
+				margin.Correctness == nil || *margin.Correctness != (MarginCorrectness{}) {
+				t.Errorf("%s's made margin is %s, want o of 20 copies and 36,250 bytes a second, partition 0's offered and stored copies a second %v, a stop behind, a finished drain and no failed delivery",
+					arm, workloadRaw(fanoutMarginOf(m)), want)
+			}
+		}
+	})
+}
+
 // The selection takes each arm's count by R2's extension rule from the counts read so far and
 // their verdicts: the bracket 1 to 32, then the steps 40 to 128 one at a time where none in the
 // bracket passes, stopping at the first passing step, then every integer between the last failing

@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -16,12 +17,14 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The runs that envoy-judge fanout-table -make-record makes, two for each arm, each built from the
-// harness's own section types with its trace: a deciding run of the arm's seed-20903 load file at
-// 2 partitions, with its one-times, ten-times and full-store phases, the decision trace off in the
-// measured phases and on from the full-store phase's start, and a full-store phase whose drain
-// finished; and a deciding run of the arm's worst kill at ten times, as its kill file runs it.
-// Each case of fanout_table_test.go is a stated edit of them.
+// The runs that envoy-judge fanout-table -make-record makes, three for each arm, each built from
+// the harness's own section types with its trace: a deciding run of the arm's seed-20903 load file
+// at 2 partitions, with its one-times, ten-times and full-store phases, the decision trace off in
+// the measured phases and on from the full-store phase's start, and a full-store phase whose drain
+// finished; a deciding run of the arm's worst kill at ten times, as its kill file runs it; and a
+// deciding run of the arm's margin file at 2 partitions, whose ladder the harness's own climbs
+// over made reads of the publication log and the mailboxes (fanoutMadeMargin). Each case of
+// fanout_table_test.go is a stated edit of them.
 
 // fanoutMadeT0 is the made records' start.
 var fanoutMadeT0 = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
@@ -45,9 +48,9 @@ const (
 // steady window and each NATS server's memory.current at its step reads, in the made records.
 var (
 	fanoutMadeReplicaMemory = map[string]uint64{"one-times": 900 << 20, "ten-times": 2 << 30, fanoutFullStorePhase: 1 << 30,
-		fanoutKillScanPhase: 2 << 30, fanoutKillRouterPhase: 2 << 30}
+		fanoutKillScanPhase: 2 << 30, fanoutKillRouterPhase: 2 << 30, fanoutMadeMarginPhaseName: 3 << 30}
 	fanoutMadeNATSMemory = map[string]uint64{"one-times": 3 << 30, "ten-times": 6 << 30, fanoutFullStorePhase: 4 << 30,
-		fanoutKillScanPhase: 6 << 30, fanoutKillRouterPhase: 6 << 30}
+		fanoutKillScanPhase: 6 << 30, fanoutKillRouterPhase: 6 << 30, fanoutMadeMarginPhaseName: 7 << 30}
 )
 
 // fanoutMadePhase is one phase of a made run: its name, scale, ramp and duration, its decision
@@ -72,6 +75,36 @@ var fanoutMadePhases = []fanoutMadePhase{
 	{"ten-times", "10", 2 * time.Minute, 15 * time.Minute, "off", 40000, 11, LatencySummary{Count: 30000, P50MS: new(55.0), P99MS: new(400.0), MaxMS: new(1500.0)}, 2.5, 1.75},
 	{fanoutFullStorePhase, "1", 0, 11 * time.Minute, "on", 6000, 11, LatencySummary{Count: 2948, P50MS: new(900.0), P99MS: new(4000.0), MaxMS: new(9000.0)}, 9, 7.5},
 }
+
+// The made margin run's phase, as the margin file names it, and its raise_partition event's
+// parameters, the margin file's: rungs of 3 minutes, each measured over its last 2, up to rung 29,
+// and a drain bound of 10 minutes. Its ladder stops after its fifth rung, so its step lasts its ramp
+// and five rungs.
+const fanoutMadeMarginPhaseName = "margin"
+
+var (
+	fanoutMadeMarginParams = map[string]any{"rung": "3m", "window": "2m", "ceiling": 29, "drain_bound": "10m"}
+	fanoutMadeMarginPhase  = fanoutMadePhase{fanoutMadeMarginPhaseName, "10", 2 * time.Minute, time.Duration(len(fanoutMadeMarginRungs)) * 3 * time.Minute, "off", 50000, 11,
+		LatencySummary{Count: 37000, P50MS: new(60.0), P99MS: new(450.0), MaxMS: new(1700.0)}, 2.75, 2}
+)
+
+// fanoutMadeMarginRungs is each rung of the made margin run's ladder: the copies its window offered
+// partition 0 and the copies partition 0 stored there, each of size stored bytes. Rung 0 offers
+// partition 0 its share of the ten-times load alone, rung 2's window stores rung 1's backlog beside
+// its own copies, and rung 4 stores under 90% of what it offered.
+var fanoutMadeMarginRungs = []struct{ offered, stored, size uint64 }{
+	{1800, 1764, 1500}, {3000, 2880, 1500}, {3750, 3780, 1900}, {4680, 4500, 1500}, {5856, 4680, 1500},
+}
+
+// In every window of the made margin run partition 1 is offered fanoutMadeMarginOtherOffered copies
+// and stores fanoutMadeMarginOtherStored of them, each of fanoutMadeMarginOtherSize bytes, and each
+// made source reaches fanoutMadeMarginContexts contexts of one session.
+const (
+	fanoutMadeMarginOtherOffered = 3000
+	fanoutMadeMarginOtherStored  = 2940
+	fanoutMadeMarginOtherSize    = 2000
+	fanoutMadeMarginContexts     = 6
+)
 
 // fanoutMadeAPIRequestsPerS is the replicas' JetStream API requests a second over a made phase's
 // steady window at scale 1, two in three of them direct gets and the rest stream infos.
@@ -159,16 +192,28 @@ func fanoutMadeKinds(phase fanoutMadePhase, layout string, read time.Time, from 
 	return kinds
 }
 
-// fanoutMadeKillSuffix names an arm's made kill run beside its made load run, which the arm names.
-const fanoutMadeKillSuffix = "-kill"
+// fanoutMadeKillSuffix and fanoutMadeMarginSuffix name an arm's made kill run and made margin run
+// beside its made load run, which the arm names.
+const (
+	fanoutMadeKillSuffix   = "-kill"
+	fanoutMadeMarginSuffix = "-margin"
+)
 
-// fanoutMadeRunNames is arm's made runs: its load run and its kill run.
-func fanoutMadeRunNames(arm string) []string { return []string{arm, arm + fanoutMadeKillSuffix} }
+// fanoutMadeRunNames is arm's made runs: its load run, its kill run and its margin run.
+func fanoutMadeRunNames(arm string) []string {
+	return []string{arm, arm + fanoutMadeKillSuffix, arm + fanoutMadeMarginSuffix}
+}
 
-// fanoutTableMadeRun is the made record of run, an arm's load run or kill run
+// fanoutTableMadeRun is the made record of run, an arm's load run, kill run or margin run
 // (fanoutMadeRunNames), and its trace's lines.
 func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
-	arm, kill := strings.CutSuffix(run, fanoutMadeKillSuffix)
+	arm, kind := run, ""
+	for _, suffix := range []string{fanoutMadeKillSuffix, fanoutMadeMarginSuffix} {
+		if cut, ok := strings.CutSuffix(run, suffix); ok {
+			arm, kind = cut, suffix
+		}
+	}
+	kill, margin := kind == fanoutMadeKillSuffix, kind == fanoutMadeMarginSuffix
 	if arm != NativeLayoutScan && arm != NativeLayoutRouter {
 		return nil, nil, fmt.Errorf("-make-record names arm %q: an arm is %s or %s", arm, NativeLayoutScan, NativeLayoutRouter)
 	}
@@ -176,7 +221,8 @@ func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
 	at := func(d time.Duration) time.Time { return fanoutMadeT0.Add(d) }
 	madePhases, fileName, stopped := fanoutMadePhases, "load", 1
 	killParams := map[string]any{"messages_after_move": 200}
-	if kill {
+	switch {
+	case kill:
 		fileName, stopped = fanoutKillScanPhase, 0
 		if arm == NativeLayoutRouter {
 			fileName, killParams["owner"] = fanoutKillRouterPhase, killOwnerRouter
@@ -184,6 +230,8 @@ func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
 		phase := fanoutMadePhases[1]
 		phase.name = fileName
 		madePhases = []fanoutMadePhase{phase}
+	case margin:
+		fileName, madePhases = fanoutMadeMarginPhaseName, []fanoutMadePhase{fanoutMadeMarginPhase}
 	}
 	file := fmt.Sprintf("runs/native/%s/%s-p%d-s%d.yaml", arm, fileName, fanoutMadePartitions, fanoutMadeSeed)
 	rf := RunFile{
@@ -201,6 +249,9 @@ func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
 			phase.Events = []PhaseEvent{{Event: fillMailboxes, At: "0s", Params: map[string]any{"hold": "1m", "drain_bound": "10m"}}}
 		case kill:
 			phase.Events = []PhaseEvent{{Event: "kill_delivering_replica", At: fanoutMadeKillAt.String(), Params: killParams}}
+		case margin:
+			phase.Duration = ""
+			phase.Events = []PhaseEvent{{Event: raisePartition, At: "0s", Params: fanoutMadeMarginParams}}
 		}
 		rf.Phases = append(rf.Phases, phase)
 	}
@@ -221,7 +272,8 @@ func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
 	replicas := []string{fanoutInstanceID(0), fanoutInstanceID(1)}
 	windows, natsWindows = make([][]ReplicaWindow, len(replicas)), make([][]ReplicaWindow, len(jobServers))
 	var fill *FullStoreRecord
-	var fillRecord, killRecord EventRecord
+	var fillRecord, killRecord, marginEvent EventRecord
+	var marginRecord *MarginRecord
 	var from *time.Time
 	var trace []TracedRequest
 	var deleteSeq uint64
@@ -234,7 +286,7 @@ func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
 		}
 		counts := StorageToReceiptSummary{Stored: p.delivered / 4, Eligible: p.delivered, Delivered: p.delivered,
 			StorageToReceipt: LatencySummary{Count: p.delivered, P50MS: new(18.0), P99MS: new(140.0), MaxMS: new(400.0)}, Withheld: new(0)}
-		if p.name == fanoutFullStorePhase {
+		if p.name == fanoutFullStorePhase || margin {
 			counts.Owed = new(0)
 		}
 		latency := func(n int, p50 float64) AnswerSummary {
@@ -263,6 +315,8 @@ func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
 			events = []string{fillMailboxes}
 		case kill:
 			events = []string{"kill_delivering_replica"}
+		case margin:
+			events = []string{raisePartition}
 		}
 		bytesRead := uint64(counts.Delivered) * 1900
 		scale := map[string]float64{"1": 1, "10": 10}[p.scale]
@@ -315,6 +369,13 @@ func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
 			for _, q := range takeover {
 				trace = append(trace, TracedRequest{Replica: fanoutInstanceID(0), ProxyRequest: q})
 			}
+		case margin:
+			if marginRecord, err = fanoutMadeMargin(arm, rampEnd, replicas); err != nil {
+				return nil, nil, err
+			}
+			atS := 0.0
+			marginEvent = EventRecord{Name: raisePartition, Phase: &p.name, AtS: &atS, StartedAt: started, EndedAt: new(started.Add(5 * time.Millisecond)),
+				Params: fanoutMadeMarginParams, Outcome: "made", Evidence: []EventEvidence{}, Fields: map[string]any{}}
 		}
 		start += p.ramp + p.duration + 2*time.Minute
 	}
@@ -335,10 +396,15 @@ func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
 			ProcessResourceSummary: ProcessResourceSummary{PeakMemoryBytes: new(fanoutMadeNATSMemory["ten-times"]), EndMemoryBytes: new(fanoutMadeNATSMemory["one-times"]),
 				PeakCPUCores: new(9.5), EndCPUCores: new(0.5), CPUSeconds: new(5400.0)}})
 	}
-	eventRecords := map[string]any{"kill_delivering_replica": []EventRecord{killRecord}}
-	if fill != nil {
+	var eventRecords map[string]any
+	switch {
+	case fill != nil:
 		setFullStoreFields(&fillRecord, *fill)
 		eventRecords = map[string]any{fillMailboxes: []EventRecord{fillRecord}}
+	case margin:
+		eventRecords = map[string]any{raisePartition: []EventRecord{marginEvent}}
+	default:
+		eventRecords = map[string]any{"kill_delivering_replica": []EventRecord{killRecord}}
 	}
 	slices.SortStableFunc(trace, func(a, b TracedRequest) int { return a.ReadAt.Compare(b.ReadAt) })
 	var clusterServers []any
@@ -373,6 +439,11 @@ func fanoutTableMadeRun(run string) (*EndRecord, []TracedRequest, error) {
 		{&sections.Replay, nil}, {&sections.Evaluator, nil}, {&sections.Audit, nil},
 	} {
 		if *s.to, err = json.Marshal(s.v); err != nil {
+			return nil, nil, err
+		}
+	}
+	if marginRecord != nil {
+		if sections.Margin, err = json.Marshal(marginRecord); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -426,6 +497,103 @@ func fanoutMadeFill(arm string, started, settled time.Time) (*FullStoreRecord, E
 	record := EventRecord{Name: fillMailboxes, Phase: &phase, AtS: &atS, StartedAt: started, EndedAt: &lowered,
 		Params: map[string]any{"hold": "1m", "drain_bound": "10m"}, Outcome: "made", Evidence: []EventEvidence{}, Fields: map[string]any{}}
 	return fill, record
+}
+
+// fanoutMadeLedger gives a source on a subject fanoutMadeMarginContexts contexts of the session
+// the subject names: the eligibility of the made margin run's publication log.
+type fanoutMadeLedger map[string]string
+
+func (l fanoutMadeLedger) EligibleRecipients(msg StoredMessage) EligibleResult {
+	result := EligibleResult{ByKind: map[string]int{RecipientSession: 0}}
+	for i := range fanoutMadeMarginContexts {
+		result.add(RecipientSession, fmt.Sprintf("%s/ctx-%d", l[msg.Subject], i))
+	}
+	return result
+}
+
+// fanoutMadeMargin is the made margin run's ladder on arm, climbed from rampEnd by the harness's own
+// marginLadder over made reads of each rung's window, in which the publication log offers each
+// partition its copies (fanoutMadeMarginRungs) and the mailboxes store them, each spread evenly
+// over the window; each later rung's added sources are those that bring partition 0's offered
+// copies up from rung 0's. Each rung's window measures, on replicas and every NATS server, rise
+// with the rung; the drain after the last rung finishes 40 seconds after it, and the ladder's
+// correctness then holds no failed delivery.
+func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*MarginRecord, error) {
+	spec, err := marginParams(fanoutMadeMarginParams)
+	if err != nil {
+		return nil, err
+	}
+	subject := func(p uint32) string { return fmt.Sprintf("partition-%d", p) }
+	ledger := fanoutMadeLedger{}
+	for n := 0; len(ledger) < fanoutMadePartitions; n++ {
+		sid := scheduleSessionID(n)
+		if s := subject(native.FanoutPartition(sid, fanoutMadePartitions)); ledger[s] == "" {
+			ledger[s] = sid
+		}
+	}
+	var messages []StoredMessage
+	var copies []storedCopy
+	l := newMarginLadder(marginLadderConfig{
+		log:        func(context.Context, time.Time, time.Time) ([]StoredMessage, error) { return messages, nil },
+		eligible:   ledger,
+		copies:     func(context.Context, time.Time) ([]storedCopy, error) { return copies, nil },
+		partitions: fanoutMadePartitions, router: arm == NativeLayoutRouter,
+		rung: spec.Rung, window: spec.Window, ceiling: spec.Ceiling, drainBound: spec.DrainBound,
+	})
+	l.record.Phase = fanoutMadeMarginPhaseName
+	var seq uint64
+	for k, r := range fanoutMadeMarginRungs {
+		from := rampEnd.Add(time.Duration(k+1)*spec.Rung - spec.Window)
+		messages, copies = nil, nil
+		for p, part := range []struct{ offered, stored, size uint64 }{r, {fanoutMadeMarginOtherOffered, fanoutMadeMarginOtherStored, fanoutMadeMarginOtherSize}} {
+			sources := part.offered / fanoutMadeMarginContexts
+			for i := range sources {
+				seq++
+				messages = append(messages, StoredMessage{StreamSeq: seq, Subject: subject(uint32(p)), StoredAt: from.Add(time.Duration(i) * spec.Window / time.Duration(sources))})
+			}
+			for i := range part.stored {
+				copies = append(copies, storedCopy{partition: uint32(p), at: from.Add(time.Duration(i) * spec.Window / time.Duration(part.stored)), bytes: part.size})
+			}
+		}
+		if k > 0 {
+			l.raise(k)
+		}
+		more, err := l.end(context.Background(), k, from, from.Add(spec.Window))
+		if err != nil {
+			return nil, err
+		}
+		if more != (k < len(fanoutMadeMarginRungs)-1) {
+			return nil, fmt.Errorf("the made ladder climbs on %t after rung %d of its %d", more, k, len(fanoutMadeMarginRungs))
+		}
+	}
+	samples := int(spec.Window / (10 * time.Second))
+	for k := range l.record.Rungs {
+		r, made, rise := &l.record.Rungs[k], fanoutMadeMarginRungs[k], float64(k)
+		r.AddedSources = int(made.offered-fanoutMadeMarginRungs[0].offered) / fanoutMadeMarginContexts
+		deliveries := int(made.offered + fanoutMadeMarginOtherOffered)
+		r.CopyLag = &LatencySummary{Count: deliveries, P50MS: new(60 + 20*rise), P99MS: new(450 + 150*rise), MaxMS: new(1700 + 500*rise)}
+		r.ReceiptLatency = &LatencySummary{Count: deliveries, P50MS: new(20 + 5*rise), P99MS: new(150 + 50*rise), MaxMS: new(420 + 100*rise)}
+		r.ReplicaWindows, r.NATSWindows = map[string]ReplicaWindow{}, map[string]ReplicaWindow{}
+		for _, id := range replicas {
+			r.ReplicaWindows[id] = ReplicaWindow{Phase: l.record.Phase, Kind: replicaWindowSteady, From: r.From, To: r.To, Samples: samples,
+				PeakMemoryBytes: new(uint64(2<<30 + k<<28)), PeakCPUCores: new(0.7 + 0.1*rise), MeanCPUCores: new(0.5 + 0.1*rise)}
+		}
+		for i, name := range jobServers {
+			r.NATSWindows[name] = ReplicaWindow{Phase: l.record.Phase, Kind: replicaWindowSteady, From: r.From, To: r.To, Samples: samples,
+				PeakMemoryBytes: new(uint64(6<<30 + k<<28)), PeakCPUCores: new(2.75 + rise/4 + float64(i)/4), MeanCPUCores: new(2 + rise/4 + float64(i)/4)}
+		}
+		requests := int((1000 + 250*rise) * spec.Window.Seconds())
+		r.APIRequests = &PhaseAPIRequests{From: r.From, To: r.To, Requests: requests, PerS: float64(requests) / spec.Window.Seconds(),
+			ByFamily: map[string]int{"DIRECT.GET": requests * 2 / 3, "STREAM.INFO": requests - requests*2/3}}
+	}
+	drain := FullStoreDrain{EndedAt: rampEnd.Add(time.Duration(len(l.record.Rungs))*spec.Rung + 40*time.Second), Finished: true,
+		Checkpoints: map[uint32]uint64{0: seq, 1: seq}}
+	if arm == NativeLayoutRouter {
+		drain.Router = new(seq)
+	}
+	l.record.LastSource, l.record.Drain, l.record.DrainFinished = seq, &drain, true
+	l.judge(StorageToReceiptSummary{Owed: new(0)})
+	return &l.record, nil
 }
 
 // fanoutMadeKillAt is when a made kill run's kill comes, after its phase's start.

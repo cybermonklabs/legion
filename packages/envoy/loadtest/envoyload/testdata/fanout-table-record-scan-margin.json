@@ -1,0 +1,2278 @@
+{
+  "schema": 1,
+  "run_id": "fanout-table-scan-margin",
+  "status": "complete",
+  "failures": [],
+  "attempt": {
+    "pod_uid": "fanout-table-scan-margin",
+    "started_at": "2026-12-21T12:00:00Z",
+    "ended_at": "2026-12-21T12:24:00Z",
+    "deadline_at": "2026-12-21T16:00:00Z"
+  },
+  "job": {
+    "namespace": "builds",
+    "name": "envoy-harness-fanout-table-scan-margin",
+    "uid": "fanout-table-scan-margin",
+    "pod_name": "envoy-harness-fanout-table-scan-margin-0"
+  },
+  "run": {
+    "file": "runs/native/scan/margin-p2-s20903.yaml",
+    "file_sha256": "f15a62c9779a4c7a51f07a5bff982abbce4529236cca31e361003dd6098451b0",
+    "checks": [
+      "fanout-v-bench-run"
+    ],
+    "variant": "normal",
+    "effective": {
+      "audit": null,
+      "builds": [
+        {
+          "before_counters": false,
+          "commit": "benchmark",
+          "controls": [],
+          "digest": "",
+          "flags": {},
+          "ldflags": [],
+          "program": "fanoutproto",
+          "relay_log_setting": "",
+          "settings": {
+            "ENVOY_FANOUT_BATCH": "256"
+          },
+          "tags": []
+        },
+        {
+          "before_counters": false,
+          "commit": "",
+          "controls": [],
+          "digest": "",
+          "flags": {},
+          "ldflags": [],
+          "program": "nats-server",
+          "relay_log_setting": "",
+          "settings": {},
+          "tags": [],
+          "version": "2.15.4"
+        }
+      ],
+      "checks": [
+        "fanout-v-bench-run"
+      ],
+      "corpus": null,
+      "dispatch": "",
+      "driver": "native",
+      "executor": "load",
+      "expect_fail": [],
+      "external_test": null,
+      "harness": {
+        "commit": "",
+        "controls": []
+      },
+      "knobs": {},
+      "must_pass": false,
+      "native": {
+        "deciding": true,
+        "layout": "scan",
+        "partitions": 2,
+        "stopped_replicas": 1
+      },
+      "nats": {
+        "memory": "",
+        "sized_from": null
+      },
+      "observer_server": "",
+      "observers": [],
+      "phases": [
+        {
+          "axes": {},
+          "decision_trace": "off",
+          "duration": "",
+          "events": [
+            {
+              "at": "0s",
+              "ceiling": 29,
+              "drain_bound": "10m",
+              "event": "raise_partition",
+              "rung": "3m",
+              "window": "2m"
+            }
+          ],
+          "fault": null,
+          "name": "margin",
+          "profile": "",
+          "ramp": "2m0s",
+          "replay_rate_per_s": null,
+          "scale": "10",
+          "step_duration": "",
+          "steps": []
+        }
+      ],
+      "programs": [
+        {
+          "edge": false,
+          "generations": [],
+          "machine_id": "",
+          "mode": "",
+          "program": "fanoutproto"
+        }
+      ],
+      "results_folder": "",
+      "rule_overrides": [],
+      "seed": 20903,
+      "session_assignment": [],
+      "settle": {
+        "bound": "2m"
+      },
+      "variant": ""
+    },
+    "observers": [
+      "core"
+    ],
+    "observers_override": null,
+    "expect_fail": [],
+    "must_pass": true,
+    "knobs": {}
+  },
+  "harness": {
+    "commit": "0000000000000000000000000000000000000000",
+    "controls": [],
+    "loadgen_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "go_version": "go1.26"
+  },
+  "builds": [],
+  "execution": {
+    "executor": "load"
+  },
+  "load_offered": true,
+  "cluster": {
+    "accounts": [
+      {
+        "jetstream": true,
+        "name": "NOTIFICATIONS"
+      }
+    ],
+    "chart_archive": {
+      "path": "infra/internal/natschart/nats-2.15.1.tgz",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "config_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "fanout_max_unsettled": {
+      "0": 256,
+      "1": 256
+    },
+    "fanout_requests": {
+      "layout": "scan",
+      "artifact": "fanout-table-trace-scan-margin.jsonl.gz",
+      "requests": 434,
+      "admission_requests": 0
+    },
+    "native_setup": {
+      "changes": [],
+      "fanout_grant": {
+        "publish": [],
+        "subscribe": []
+      },
+      "layout": "scan",
+      "partitions": 2,
+      "stream_limits": {
+        "Mailboxes": 1000000000,
+        "Notifications": 2000000000,
+        "Control": 397410304
+      },
+      "streams": {
+        "ENVOY_CONTROL": {
+          "name": "ENVOY_CONTROL",
+          "subjects": [
+            "notifications.envoy.control.\u003e"
+          ],
+          "retention": "limits",
+          "max_consumers": 0,
+          "max_msgs": 0,
+          "max_bytes": 397410304,
+          "discard": "new",
+          "max_age": 172800000000000,
+          "max_msgs_per_subject": 0,
+          "storage": "file",
+          "num_replicas": 3,
+          "duplicate_window": 120000000000,
+          "deny_delete": true,
+          "deny_purge": true,
+          "compression": "none",
+          "allow_direct": false,
+          "mirror_direct": false,
+          "consumer_limits": {},
+          "metadata": {
+            "envoy_stream_id": "control"
+          },
+          "allow_msg_ttl": false
+        },
+        "ENVOY_MAILBOXES": {
+          "name": "ENVOY_MAILBOXES",
+          "subjects": [
+            "notifications.envoy.mailbox.\u003e"
+          ],
+          "retention": "limits",
+          "max_consumers": 0,
+          "max_msgs": 0,
+          "max_bytes": 0,
+          "discard": "new",
+          "max_age": 0,
+          "max_msgs_per_subject": 0,
+          "storage": "file",
+          "num_replicas": 3,
+          "duplicate_window": 259200000000000,
+          "deny_purge": true,
+          "compression": "none",
+          "republish": {
+            "src": "notifications.envoy.mailbox.session.\u003e",
+            "dest": "envoy.live.session.\u003e"
+          },
+          "allow_direct": false,
+          "mirror_direct": false,
+          "consumer_limits": {},
+          "allow_msg_ttl": true
+        },
+        "ENVOY_NOTIFICATIONS": {
+          "name": "ENVOY_NOTIFICATIONS",
+          "subjects": [
+            "notifications.agent.\u003e",
+            "notifications.dispatch.\u003e",
+            "notifications.github.\u003e",
+            "notifications.slack.\u003e",
+            "notifications.legion.\u003e",
+            "notifications.ghostwispr.\u003e",
+            "notifications.whatsapp.\u003e",
+            "notifications.team.\u003e",
+            "notifications.envoy.exceptions.notifications.agent.\u003e",
+            "notifications.envoy.exceptions.notifications.team.\u003e",
+            "notifications.envoy.kept.\u003e",
+            "notifications.envoy.resume.\u003e",
+            "notifications.envoy.takeover.\u003e",
+            "notifications.envoy.fanout.owner.\u003e",
+            "notifications.envoy.context.\u003e",
+            "notifications.envoy.retire.\u003e",
+            "notifications.envoy.authority.repository.\u003e",
+            "notifications.envoy.authority.pass",
+            "notifications.envoy.authority.index",
+            "notifications.envoy.deadletter.\u003e",
+            "notifications.envoy.agentinput.cut",
+            "private.*.notifications.legion.*.wake",
+            "notifications.load.\u003e"
+          ],
+          "retention": "limits",
+          "max_consumers": 0,
+          "max_msgs": 0,
+          "max_bytes": 2000000000,
+          "discard": "new",
+          "max_age": 259200000000000,
+          "max_msgs_per_subject": 0,
+          "storage": "file",
+          "num_replicas": 3,
+          "duplicate_window": 259200000000000,
+          "deny_delete": true,
+          "deny_purge": true,
+          "compression": "none",
+          "allow_direct": false,
+          "mirror_direct": false,
+          "consumer_limits": {},
+          "metadata": {
+            "envoy_stream_id": "notifications"
+          },
+          "allow_msg_ttl": false
+        }
+      }
+    },
+    "nats_server_version": "2.15.4",
+    "servers": [
+      {
+        "client_port": 4222,
+        "monitor_port": 8222,
+        "name": "nats-0",
+        "prof_port": 6060,
+        "server_id": "NFANOUTTABLE0"
+      },
+      {
+        "client_port": 4223,
+        "monitor_port": 8223,
+        "name": "nats-1",
+        "prof_port": 6061,
+        "server_id": "NFANOUTTABLE1"
+      },
+      {
+        "client_port": 4224,
+        "monitor_port": 8224,
+        "name": "nats-2",
+        "prof_port": 6062,
+        "server_id": "NFANOUTTABLE2"
+      }
+    ],
+    "streams": []
+  },
+  "programs": [],
+  "programs_not_run": [],
+  "routes": [],
+  "not_run": [],
+  "phases": [
+    {
+      "answers": {
+        "send_direct": {
+          "count": 200,
+          "p50_ms": 6,
+          "p99_ms": 24,
+          "max_ms": 54,
+          "by_status": {
+            "ok": 200
+          }
+        },
+        "send_role": {
+          "count": 0,
+          "p50_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "by_status": {}
+        },
+        "publish": {
+          "count": 12500,
+          "p50_ms": 4,
+          "p99_ms": 16,
+          "max_ms": 36,
+          "by_status": {
+            "ok": 12500
+          }
+        },
+        "webhook": {
+          "count": 0,
+          "p50_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "by_status": {}
+        }
+      },
+      "comparison_cut_at": "2026-12-21T12:23:00Z",
+      "copy_lag": {
+        "count": 37000,
+        "p50_ms": 60,
+        "p99_ms": 450,
+        "max_ms": 1700
+      },
+      "counts": {
+        "stored": 12500,
+        "eligible": 50000,
+        "delivered": 50000,
+        "delivered_twice": 0,
+        "lost": 0,
+        "owed": 0,
+        "withheld": 0,
+        "absent": 0,
+        "gaps": 0,
+        "storage_to_receipt": {
+          "count": 50000,
+          "p50_ms": 18,
+          "p99_ms": 140,
+          "max_ms": 400
+        }
+      },
+      "decision_trace": {
+        "intended": "off",
+        "observed": "off"
+      },
+      "ended_at": "2026-12-21T12:22:00Z",
+      "events": [
+        "raise_partition"
+      ],
+      "fanout_streams": {
+        "ENVOY_CONTROL": {
+          "bytes": 698720,
+          "messages": 352,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:23:00Z"
+        },
+        "ENVOY_MAILBOXES": {
+          "bytes": 59971560,
+          "messages": 33902,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:23:00Z"
+        },
+        "ENVOY_NOTIFICATIONS": {
+          "bytes": 15023980,
+          "messages": 12577,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:23:00Z"
+        }
+      },
+      "fault": null,
+      "jetstream_api_requests": {
+        "from": "2026-12-21T12:07:00Z",
+        "to": "2026-12-21T12:22:00Z",
+        "requests": 900000,
+        "per_s": 1000,
+        "by_family": {
+          "DIRECT.GET": 600000,
+          "STREAM.INFO": 300000
+        }
+      },
+      "kv_writes_per_s": {
+        "envoy_fanout": 4,
+        "envoy_session_positions": 30
+      },
+      "lost_copies": {
+        "stored": 0,
+        "absent": 0,
+        "unreadable": 0
+      },
+      "lost_deliveries": [],
+      "name": "margin",
+      "offered": {
+        "live_sessions": 400,
+        "session_starts_and_ends_per_min": {
+          "starts": 0,
+          "ends": 0
+        },
+        "stored_per_s_by_family": {
+          "topic": 4
+        },
+        "recipients_per_message_by_kind": {
+          "session": 4
+        },
+        "registrations_per_s": 0,
+        "topics_per_session": 3,
+        "roles_held": 0,
+        "role_sends_per_s": 0,
+        "webhook_deliveries_per_s": {},
+        "burst": 0,
+        "question_map_per_s": 0,
+        "keep_alives_per_s": 0
+      },
+      "prepared_at": "2026-12-21T12:04:30Z",
+      "profile": {
+        "axes": {},
+        "provisional": false,
+        "scale": "10",
+        "seed": 20903,
+        "steps": null,
+        "version": "measured-synthetic"
+      },
+      "ramp_end_at": "2026-12-21T12:07:00Z",
+      "replay_rate_per_s": null,
+      "settled_at": "2026-12-21T12:23:00Z",
+      "started_at": "2026-12-21T12:05:00Z",
+      "step": 0,
+      "stored_kinds": {
+        "full_store_from": null,
+        "stores": [
+          {
+            "stream": "ENVOY_MAILBOXES",
+            "filter": null,
+            "last_seq": 33909,
+            "read": 33902,
+            "started_at": "2026-12-21T12:23:00Z",
+            "ended_at": "2026-12-21T12:23:01Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_fanout",
+            "filter": null,
+            "last_seq": 623,
+            "read": 616,
+            "started_at": "2026-12-21T12:23:01Z",
+            "ended_at": "2026-12-21T12:23:02Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_fanout_liveness",
+            "filter": null,
+            "last_seq": 29,
+            "read": 22,
+            "started_at": "2026-12-21T12:23:02Z",
+            "ended_at": "2026-12-21T12:23:03Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_session_positions",
+            "filter": null,
+            "last_seq": 447,
+            "read": 440,
+            "started_at": "2026-12-21T12:23:03Z",
+            "ended_at": "2026-12-21T12:23:04Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_presence",
+            "filter": null,
+            "last_seq": 227,
+            "read": 220,
+            "started_at": "2026-12-21T12:23:04Z",
+            "ended_at": "2026-12-21T12:23:05Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "ENVOY_CONTROL",
+            "filter": null,
+            "last_seq": 359,
+            "read": 352,
+            "started_at": "2026-12-21T12:23:05Z",
+            "ended_at": "2026-12-21T12:23:06Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "ENVOY_NOTIFICATIONS",
+            "filter": [
+              "notifications.envoy.authority.index",
+              "notifications.envoy.authority.pass",
+              "notifications.envoy.authority.repository.*.*",
+              "notifications.envoy.fanout.owner.*",
+              "notifications.envoy.retire.*",
+              "notifications.legion.*.wake",
+              "private.*.notifications.legion.*.wake"
+            ],
+            "last_seq": 84,
+            "read": 77,
+            "started_at": "2026-12-21T12:23:06Z",
+            "ended_at": "2026-12-21T12:23:07Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0,
+                "largest": 0
+              }
+            },
+            "no_kind_subjects": []
+          }
+        ],
+        "kinds": [
+          {
+            "store": "KV_envoy_fanout",
+            "form": "owner.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360,
+              "largest": 570
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "checkpoint.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360,
+              "largest": 570
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "context.\u003cpartition\u003e.\u003csid\u003e.\u003cctx\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 167200,
+              "largest": 570
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "authority.\u003cpartition\u003e.\u003cproject\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "nonce.\u003cpartition\u003e.\u003ccopy id\u003e",
+            "kind": "nonce key",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 44,
+              "bytes": 16720,
+              "largest": 570
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "nonce.\u003cpartition\u003e.\u003ccopy id\u003e",
+            "kind": "purge marker",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 88,
+              "bytes": 33440,
+              "largest": 570
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "owner.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "checkpoint.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "routing.router.\u003csid\u003e.\u003cctx\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout_liveness",
+            "form": "\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 2112,
+              "largest": 144
+            }
+          },
+          {
+            "store": "KV_envoy_fanout_liveness",
+            "form": "router",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.fanout.owner.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.fanout.owner.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.fence.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "context_unknown",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "rebuild_complete",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "registration",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 167200,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "repository_withheld",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "retention",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "stream_replaced",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "term",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 396000,
+              "largest": 1350
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 33000,
+              "bytes": 59400000,
+              "largest": 2700
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "burst copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "late copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.repository.\u003cowner\u003e.\u003crepo\u003e",
+            "kind": "record",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.repository.\u003cowner\u003e.\u003crepo\u003e",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540,
+              "largest": 210
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.pass",
+            "kind": "record",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.pass",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540,
+              "largest": 210
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.index",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.retire.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.fence.0",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180,
+              "largest": 570
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.pass",
+            "kind": "pass copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 330,
+              "bytes": 693000,
+              "largest": 3150
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.pass",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540,
+              "largest": 210
+            }
+          },
+          {
+            "store": "KV_envoy_session_positions",
+            "form": "n.\u003cpkey\u003e",
+            "kind": "receipt",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 92400,
+              "largest": 315
+            }
+          },
+          {
+            "store": "KV_envoy_presence",
+            "form": "\u003csid\u003e.\u003cinstance\u003e",
+            "kind": "presence",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 220,
+              "bytes": 92400,
+              "largest": 630
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.legion.\u003ctoken\u003e.wake",
+            "kind": "wake",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "private.\u003cproject\u003e.notifications.legion.\u003ctoken\u003e.wake",
+            "kind": "wake",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "readiness",
+            "kind": "readiness report",
+            "inside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0,
+              "largest": 0
+            }
+          }
+        ]
+      },
+      "stream_bytes_per_delivered": 1900,
+      "stream_bytes_read": 95000000
+    }
+  ],
+  "steps": [
+    {
+      "phase": "margin",
+      "index": 0,
+      "load_factor": 10,
+      "started_at": "2026-12-21T12:05:00Z",
+      "ended_at": "2026-12-21T12:22:00Z",
+      "collection": {
+        "earliest_start": "2026-12-21T12:23:00Z",
+        "latest_completion": "2026-12-21T12:23:03Z",
+        "span_s": 3,
+        "within_5s": true
+      },
+      "servers": [
+        {
+          "server": "nats-0",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/margin-0/nats-0/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/margin-0/nats-0/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/margin-0/nats-0/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:23:00Z",
+              "completed_at": "2026-12-21T12:23:01Z",
+              "object": {
+                "object": "steps/margin-0/nats-0/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/margin-0/nats-0/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/margin-0/nats-0/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/margin-0/nats-0/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 7516192768,
+          "memory_stat_values": {
+            "anon": 3758096384
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        },
+        {
+          "server": "nats-1",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/margin-0/nats-1/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/margin-0/nats-1/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/margin-0/nats-1/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:23:01Z",
+              "completed_at": "2026-12-21T12:23:02Z",
+              "object": {
+                "object": "steps/margin-0/nats-1/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/margin-0/nats-1/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/margin-0/nats-1/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/margin-0/nats-1/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 7516192768,
+          "memory_stat_values": {
+            "anon": 3758096384
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        },
+        {
+          "server": "nats-2",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/margin-0/nats-2/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/margin-0/nats-2/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/margin-0/nats-2/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:23:02Z",
+              "completed_at": "2026-12-21T12:23:03Z",
+              "object": {
+                "object": "steps/margin-0/nats-2/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/margin-0/nats-2/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/margin-0/nats-2/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/margin-0/nats-2/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 7516192768,
+          "memory_stat_values": {
+            "anon": 3758096384
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        }
+      ],
+      "publish_ack": {
+        "count": 0,
+        "p50_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "fetch": {
+        "count": 0,
+        "p50_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "including_audit_advisories": false,
+      "failures": []
+    }
+  ],
+  "consumer_reads": {
+    "interval_s": 10,
+    "reads": 0,
+    "missed": 0,
+    "first_at": null,
+    "last_at": null,
+    "max_gap_s": 0
+  },
+  "processes": [
+    {
+      "name": "fanoutproto-0",
+      "kind": "program",
+      "instance_id": "fanoutproto-0",
+      "memory_source": "cgroup",
+      "replica_container": {
+        "read_at": "2026-12-21T12:24:00Z",
+        "memory_current": 943718400,
+        "memory_max": "8589934592",
+        "memory_events": {
+          "oom": 0
+        },
+        "cpu_max": {
+          "quota_usec": 200000,
+          "period_usec": 100000
+        },
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 3221225472,
+            "peak_cpu_cores": 0.6,
+            "mean_cpu_cores": 0.4
+          }
+        ]
+      },
+      "peak_memory_bytes": 2147483648,
+      "end_memory_bytes": 943718400,
+      "peak_cpu_cores": 1.1,
+      "end_cpu_cores": 0.2,
+      "cpu_seconds": 1500
+    },
+    {
+      "name": "fanoutproto-1",
+      "kind": "program",
+      "instance_id": "fanoutproto-1",
+      "memory_source": "cgroup",
+      "replica_container": {
+        "read_at": "2026-12-21T12:24:00Z",
+        "memory_current": 943718400,
+        "memory_max": "8589934592",
+        "memory_events": {
+          "oom": 0
+        },
+        "cpu_max": {
+          "quota_usec": 200000,
+          "period_usec": 100000
+        },
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 3221225472,
+            "peak_cpu_cores": 0.6,
+            "mean_cpu_cores": 0.4
+          }
+        ]
+      },
+      "peak_memory_bytes": 2147483648,
+      "end_memory_bytes": 943718400,
+      "peak_cpu_cores": 1.1,
+      "end_cpu_cores": 0.2,
+      "cpu_seconds": 1500
+    },
+    {
+      "name": "nats-0",
+      "kind": "nats_server",
+      "instance_id": null,
+      "memory_source": "cgroup",
+      "container": {
+        "read_at": "2026-12-21T12:24:00Z",
+        "memory_current": 3221225472,
+        "memory_max": "10737418240",
+        "memory_events": {
+          "oom": 0,
+          "oom_kill": 0
+        },
+        "cpu_max": {
+          "quota_usec": 400000,
+          "period_usec": 100000
+        },
+        "cpu_usage_usec": 5400000000,
+        "gomemlimit": "",
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 7516192768,
+            "peak_cpu_cores": 2.75,
+            "mean_cpu_cores": 2
+          }
+        ]
+      },
+      "peak_memory_bytes": 6442450944,
+      "end_memory_bytes": 3221225472,
+      "peak_cpu_cores": 9.5,
+      "end_cpu_cores": 0.5,
+      "cpu_seconds": 5400
+    },
+    {
+      "name": "nats-1",
+      "kind": "nats_server",
+      "instance_id": null,
+      "memory_source": "cgroup",
+      "container": {
+        "read_at": "2026-12-21T12:24:00Z",
+        "memory_current": 3221225472,
+        "memory_max": "10737418240",
+        "memory_events": {
+          "oom": 0,
+          "oom_kill": 0
+        },
+        "cpu_max": {
+          "quota_usec": 400000,
+          "period_usec": 100000
+        },
+        "cpu_usage_usec": 5400000000,
+        "gomemlimit": "",
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 7516192768,
+            "peak_cpu_cores": 3,
+            "mean_cpu_cores": 2.25
+          }
+        ]
+      },
+      "peak_memory_bytes": 6442450944,
+      "end_memory_bytes": 3221225472,
+      "peak_cpu_cores": 9.5,
+      "end_cpu_cores": 0.5,
+      "cpu_seconds": 5400
+    },
+    {
+      "name": "nats-2",
+      "kind": "nats_server",
+      "instance_id": null,
+      "memory_source": "cgroup",
+      "container": {
+        "read_at": "2026-12-21T12:24:00Z",
+        "memory_current": 3221225472,
+        "memory_max": "10737418240",
+        "memory_events": {
+          "oom": 0,
+          "oom_kill": 0
+        },
+        "cpu_max": {
+          "quota_usec": 400000,
+          "period_usec": 100000
+        },
+        "cpu_usage_usec": 5400000000,
+        "gomemlimit": "",
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 7516192768,
+            "peak_cpu_cores": 3.25,
+            "mean_cpu_cores": 2.5
+          }
+        ]
+      },
+      "peak_memory_bytes": 6442450944,
+      "end_memory_bytes": 3221225472,
+      "peak_cpu_cores": 9.5,
+      "end_cpu_cores": 0.5,
+      "cpu_seconds": 5400
+    }
+  ],
+  "events": {
+    "raise_partition": [
+      {
+        "at_s": 0,
+        "ended_at": "2026-12-21T12:05:00.005Z",
+        "error": null,
+        "evidence": [],
+        "not_run_route": null,
+        "outcome": "made",
+        "params": {
+          "ceiling": 29,
+          "drain_bound": "10m",
+          "rung": "3m",
+          "window": "2m"
+        },
+        "phase": "margin",
+        "started_at": "2026-12-21T12:05:00Z"
+      }
+    ]
+  },
+  "faults": {},
+  "drives": {},
+  "replay": null,
+  "evaluator": null,
+  "audit": null,
+  "margin": {
+    "phase": "margin",
+    "partition": 0,
+    "partitions": 2,
+    "step": 1.25,
+    "ceiling": 29,
+    "rung_s": 180,
+    "window_s": 120,
+    "drain_bound_s": 600,
+    "o_copies_per_s": 20,
+    "o_bytes_per_s": 36250,
+    "mean_copy_bytes": 1812.5,
+    "rungs": [
+      {
+        "rung": 0,
+        "window_from": "2026-12-21T12:08:00Z",
+        "window_to": "2026-12-21T12:10:00Z",
+        "intended_copies_per_s": 20,
+        "intended_bytes_per_s": 36250,
+        "offered_copies_per_s": 15,
+        "offered_bytes_per_s": 27187.5,
+        "stored_copies_per_s": 14.7,
+        "stored_bytes_per_s": 22050,
+        "all_offered_copies_per_s": 40,
+        "all_stored_copies_per_s": 39.2,
+        "all_stored_bytes_per_s": 71050,
+        "added_sources": 0,
+        "capped_sources": 0,
+        "driver_limited": false,
+        "behind": false,
+        "copy_lag": {
+          "count": 4800,
+          "p50_ms": 60,
+          "p99_ms": 450,
+          "max_ms": 1700
+        },
+        "receipt_latency": {
+          "count": 4800,
+          "p50_ms": 20,
+          "p99_ms": 150,
+          "max_ms": 420
+        },
+        "replica_windows": {
+          "fanoutproto-0": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:08:00Z",
+            "to": "2026-12-21T12:10:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 2147483648,
+            "peak_cpu_cores": 0.7,
+            "mean_cpu_cores": 0.5
+          },
+          "fanoutproto-1": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:08:00Z",
+            "to": "2026-12-21T12:10:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 2147483648,
+            "peak_cpu_cores": 0.7,
+            "mean_cpu_cores": 0.5
+          }
+        },
+        "nats_windows": {
+          "nats-0": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:08:00Z",
+            "to": "2026-12-21T12:10:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 6442450944,
+            "peak_cpu_cores": 2.75,
+            "mean_cpu_cores": 2
+          },
+          "nats-1": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:08:00Z",
+            "to": "2026-12-21T12:10:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 6442450944,
+            "peak_cpu_cores": 3,
+            "mean_cpu_cores": 2.25
+          },
+          "nats-2": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:08:00Z",
+            "to": "2026-12-21T12:10:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 6442450944,
+            "peak_cpu_cores": 3.25,
+            "mean_cpu_cores": 2.5
+          }
+        },
+        "jetstream_api_requests": {
+          "from": "2026-12-21T12:08:00Z",
+          "to": "2026-12-21T12:10:00Z",
+          "requests": 120000,
+          "per_s": 1000,
+          "by_family": {
+            "DIRECT.GET": 80000,
+            "STREAM.INFO": 40000
+          }
+        }
+      },
+      {
+        "rung": 1,
+        "window_from": "2026-12-21T12:11:00Z",
+        "window_to": "2026-12-21T12:13:00Z",
+        "intended_copies_per_s": 25,
+        "intended_bytes_per_s": 45312.5,
+        "offered_copies_per_s": 25,
+        "offered_bytes_per_s": 45312.5,
+        "stored_copies_per_s": 24,
+        "stored_bytes_per_s": 36000,
+        "all_offered_copies_per_s": 50,
+        "all_stored_copies_per_s": 48.5,
+        "all_stored_bytes_per_s": 85000,
+        "added_sources": 200,
+        "capped_sources": 0,
+        "driver_limited": false,
+        "behind": false,
+        "copy_lag": {
+          "count": 6000,
+          "p50_ms": 80,
+          "p99_ms": 600,
+          "max_ms": 2200
+        },
+        "receipt_latency": {
+          "count": 6000,
+          "p50_ms": 25,
+          "p99_ms": 200,
+          "max_ms": 520
+        },
+        "replica_windows": {
+          "fanoutproto-0": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:11:00Z",
+            "to": "2026-12-21T12:13:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 2415919104,
+            "peak_cpu_cores": 0.7999999999999999,
+            "mean_cpu_cores": 0.6
+          },
+          "fanoutproto-1": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:11:00Z",
+            "to": "2026-12-21T12:13:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 2415919104,
+            "peak_cpu_cores": 0.7999999999999999,
+            "mean_cpu_cores": 0.6
+          }
+        },
+        "nats_windows": {
+          "nats-0": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:11:00Z",
+            "to": "2026-12-21T12:13:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 6710886400,
+            "peak_cpu_cores": 3,
+            "mean_cpu_cores": 2.25
+          },
+          "nats-1": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:11:00Z",
+            "to": "2026-12-21T12:13:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 6710886400,
+            "peak_cpu_cores": 3.25,
+            "mean_cpu_cores": 2.5
+          },
+          "nats-2": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:11:00Z",
+            "to": "2026-12-21T12:13:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 6710886400,
+            "peak_cpu_cores": 3.5,
+            "mean_cpu_cores": 2.75
+          }
+        },
+        "jetstream_api_requests": {
+          "from": "2026-12-21T12:11:00Z",
+          "to": "2026-12-21T12:13:00Z",
+          "requests": 150000,
+          "per_s": 1250,
+          "by_family": {
+            "DIRECT.GET": 100000,
+            "STREAM.INFO": 50000
+          }
+        }
+      },
+      {
+        "rung": 2,
+        "window_from": "2026-12-21T12:14:00Z",
+        "window_to": "2026-12-21T12:16:00Z",
+        "intended_copies_per_s": 31.25,
+        "intended_bytes_per_s": 56640.625,
+        "offered_copies_per_s": 31.25,
+        "offered_bytes_per_s": 56640.625,
+        "stored_copies_per_s": 31.5,
+        "stored_bytes_per_s": 59850,
+        "all_offered_copies_per_s": 56.25,
+        "all_stored_copies_per_s": 56,
+        "all_stored_bytes_per_s": 108850,
+        "added_sources": 325,
+        "capped_sources": 0,
+        "driver_limited": false,
+        "behind": false,
+        "copy_lag": {
+          "count": 6750,
+          "p50_ms": 100,
+          "p99_ms": 750,
+          "max_ms": 2700
+        },
+        "receipt_latency": {
+          "count": 6750,
+          "p50_ms": 30,
+          "p99_ms": 250,
+          "max_ms": 620
+        },
+        "replica_windows": {
+          "fanoutproto-0": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:14:00Z",
+            "to": "2026-12-21T12:16:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 2684354560,
+            "peak_cpu_cores": 0.8999999999999999,
+            "mean_cpu_cores": 0.7
+          },
+          "fanoutproto-1": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:14:00Z",
+            "to": "2026-12-21T12:16:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 2684354560,
+            "peak_cpu_cores": 0.8999999999999999,
+            "mean_cpu_cores": 0.7
+          }
+        },
+        "nats_windows": {
+          "nats-0": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:14:00Z",
+            "to": "2026-12-21T12:16:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 6979321856,
+            "peak_cpu_cores": 3.25,
+            "mean_cpu_cores": 2.5
+          },
+          "nats-1": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:14:00Z",
+            "to": "2026-12-21T12:16:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 6979321856,
+            "peak_cpu_cores": 3.5,
+            "mean_cpu_cores": 2.75
+          },
+          "nats-2": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:14:00Z",
+            "to": "2026-12-21T12:16:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 6979321856,
+            "peak_cpu_cores": 3.75,
+            "mean_cpu_cores": 3
+          }
+        },
+        "jetstream_api_requests": {
+          "from": "2026-12-21T12:14:00Z",
+          "to": "2026-12-21T12:16:00Z",
+          "requests": 180000,
+          "per_s": 1500,
+          "by_family": {
+            "DIRECT.GET": 120000,
+            "STREAM.INFO": 60000
+          }
+        }
+      },
+      {
+        "rung": 3,
+        "window_from": "2026-12-21T12:17:00Z",
+        "window_to": "2026-12-21T12:19:00Z",
+        "intended_copies_per_s": 39.0625,
+        "intended_bytes_per_s": 70800.78125,
+        "offered_copies_per_s": 39,
+        "offered_bytes_per_s": 70687.5,
+        "stored_copies_per_s": 37.5,
+        "stored_bytes_per_s": 56250,
+        "all_offered_copies_per_s": 64,
+        "all_stored_copies_per_s": 62,
+        "all_stored_bytes_per_s": 105250,
+        "added_sources": 480,
+        "capped_sources": 0,
+        "driver_limited": false,
+        "behind": false,
+        "copy_lag": {
+          "count": 7680,
+          "p50_ms": 120,
+          "p99_ms": 900,
+          "max_ms": 3200
+        },
+        "receipt_latency": {
+          "count": 7680,
+          "p50_ms": 35,
+          "p99_ms": 300,
+          "max_ms": 720
+        },
+        "replica_windows": {
+          "fanoutproto-0": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:17:00Z",
+            "to": "2026-12-21T12:19:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 2952790016,
+            "peak_cpu_cores": 1,
+            "mean_cpu_cores": 0.8
+          },
+          "fanoutproto-1": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:17:00Z",
+            "to": "2026-12-21T12:19:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 2952790016,
+            "peak_cpu_cores": 1,
+            "mean_cpu_cores": 0.8
+          }
+        },
+        "nats_windows": {
+          "nats-0": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:17:00Z",
+            "to": "2026-12-21T12:19:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 7247757312,
+            "peak_cpu_cores": 3.5,
+            "mean_cpu_cores": 2.75
+          },
+          "nats-1": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:17:00Z",
+            "to": "2026-12-21T12:19:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 7247757312,
+            "peak_cpu_cores": 3.75,
+            "mean_cpu_cores": 3
+          },
+          "nats-2": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:17:00Z",
+            "to": "2026-12-21T12:19:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 7247757312,
+            "peak_cpu_cores": 4,
+            "mean_cpu_cores": 3.25
+          }
+        },
+        "jetstream_api_requests": {
+          "from": "2026-12-21T12:17:00Z",
+          "to": "2026-12-21T12:19:00Z",
+          "requests": 210000,
+          "per_s": 1750,
+          "by_family": {
+            "DIRECT.GET": 140000,
+            "STREAM.INFO": 70000
+          }
+        }
+      },
+      {
+        "rung": 4,
+        "window_from": "2026-12-21T12:20:00Z",
+        "window_to": "2026-12-21T12:22:00Z",
+        "intended_copies_per_s": 48.828125,
+        "intended_bytes_per_s": 88500.9765625,
+        "offered_copies_per_s": 48.8,
+        "offered_bytes_per_s": 88450,
+        "stored_copies_per_s": 39,
+        "stored_bytes_per_s": 58500,
+        "all_offered_copies_per_s": 73.8,
+        "all_stored_copies_per_s": 63.5,
+        "all_stored_bytes_per_s": 107500,
+        "added_sources": 676,
+        "capped_sources": 0,
+        "driver_limited": false,
+        "behind": true,
+        "copy_lag": {
+          "count": 8856,
+          "p50_ms": 140,
+          "p99_ms": 1050,
+          "max_ms": 3700
+        },
+        "receipt_latency": {
+          "count": 8856,
+          "p50_ms": 40,
+          "p99_ms": 350,
+          "max_ms": 820
+        },
+        "replica_windows": {
+          "fanoutproto-0": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:20:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 3221225472,
+            "peak_cpu_cores": 1.1,
+            "mean_cpu_cores": 0.9
+          },
+          "fanoutproto-1": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:20:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 3221225472,
+            "peak_cpu_cores": 1.1,
+            "mean_cpu_cores": 0.9
+          }
+        },
+        "nats_windows": {
+          "nats-0": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:20:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 7516192768,
+            "peak_cpu_cores": 3.75,
+            "mean_cpu_cores": 3
+          },
+          "nats-1": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:20:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 7516192768,
+            "peak_cpu_cores": 4,
+            "mean_cpu_cores": 3.25
+          },
+          "nats-2": {
+            "phase": "margin",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:20:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 12,
+            "peak_memory_bytes": 7516192768,
+            "peak_cpu_cores": 4.25,
+            "mean_cpu_cores": 3.5
+          }
+        },
+        "jetstream_api_requests": {
+          "from": "2026-12-21T12:20:00Z",
+          "to": "2026-12-21T12:22:00Z",
+          "requests": 240000,
+          "per_s": 2000,
+          "by_family": {
+            "DIRECT.GET": 160000,
+            "STREAM.INFO": 80000
+          }
+        }
+      }
+    ],
+    "stop": "behind",
+    "last_source": 5681,
+    "drain": {
+      "ended_at": "2026-12-21T12:22:40Z",
+      "finished": true,
+      "checkpoints": {
+        "0": 5681,
+        "1": 5681
+      },
+      "router": null
+    },
+    "drain_finished": true,
+    "sources_above_checkpoint": 0,
+    "correctness": {
+      "lost": 0,
+      "owed": 0,
+      "delivered_twice": 0,
+      "failed": false
+    }
+  },
+  "event_parts": [],
+  "process_output": [],
+  "finalization": {
+    "workload_cut_at": "2026-12-21T12:24:00Z",
+    "stop_started_at": "2026-12-21T12:24:00Z",
+    "bound_s": 120,
+    "completed_at": "2026-12-21T12:24:10Z",
+    "timed_out": false,
+    "order": [
+      {
+        "step": "stop",
+        "at": "2026-12-21T12:24:00Z"
+      }
+    ]
+  },
+  "finalizers": []
+}
