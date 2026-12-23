@@ -188,3 +188,49 @@ func TestASecondaryVerificationAppChangeWakesTheMergerBesideASkip(t *testing.T) 
 		})
 	}
 }
+
+func TestASecondaryVerificationAppChangeTellsTheLiveMerger(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRigForPR(t, nil, 70)
+	setWakeIssuePhase(t, rig.pool, phase.Merging)
+	merger := string(wakeToken(t, claim.RoleMerger))
+	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation,
+		session, session_file, state, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, 'LEGION-208', 'LEGION-208', $3, 1, 'session-merger-live', '', 'working', $4, 0, 0, 0, 0)`,
+		merger, wakeProjectToken(t), string(claim.RoleMerger), wakeIssueGeneration); err != nil {
+		t.Fatalf("seed the live merger claim: %v", err)
+	}
+
+	fact := laterSettlement("head1", 1)
+	fact.Number = 70
+	fact.CheckRuns = []record.AttemptRun{{
+		Name: "Dispatch verification", ID: 300, AppID: 5341240, InNoGroup: true,
+		Conclusion: record.RunSucceeded, GitHubConclusion: "success",
+		SecondaryVerificationAppResults: "5341305:200:failure;",
+	}}
+	messages := func() int {
+		count := 0
+		for _, token := range roleMessageTokens(t, rig.pool) {
+			if token == merger {
+				count++
+			}
+		}
+		return count
+	}
+	rig.apply("first-verification-result", fact)
+	if got := messages(); got != 1 {
+		t.Fatalf("role messages to the live merger after the first settlement = %d, want 1", got)
+	}
+	fact.Generation++
+	fact.CheckRuns[0].SecondaryVerificationAppResults = "5341305:200:success;"
+	rig.apply("secondary-app-result-changed", fact)
+	afterChange := messages()
+	if afterChange != 2 {
+		t.Errorf("role messages to the live merger after only the secondary App changed = %d, want 2", afterChange)
+	}
+	fact.Generation++
+	rig.apply("secondary-app-result-repeated", fact)
+	if got := messages(); got != afterChange {
+		t.Errorf("role messages to the live merger after repeating the result = %d, want the unchanged count %d", got, afterChange)
+	}
+}

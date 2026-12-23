@@ -54,8 +54,8 @@ type AttemptRun struct {
 	GitHubConclusion string        `json:"githubConclusion,omitempty"`
 	AppID            int64         `json:"appId,omitempty"`
 	// SecondaryVerificationAppResults is the ordered identity of the other Apps' results
-	// for Dispatch verification. The workflow uses it only to recognize a changed result
-	// beside skipped CI jobs. It does not decide the run's ordinary CI verdict.
+	// for Dispatch verification. The workflow compares them when deciding whether a settlement
+	// should wake or tell an agent. They do not decide the run's ordinary CI verdict.
 	SecondaryVerificationAppResults string `json:"secondaryVerificationAppResults,omitempty"`
 	// InNoGroup keeps the run's own result for merge readiness, apart from ordinary CI.
 	InNoGroup bool `json:"inNoGroup,omitempty"`

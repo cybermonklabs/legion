@@ -756,13 +756,13 @@ const settlementUnnamedLine = "workflow: a CI settlement left out a recipient wh
 // task's agent of the same role hears nothing. A pull request no one task holds (a link of the
 // issue, or a branch no task holds) reaches the whole issue, as before tasks held branches of their
 // own: each running step at the phase the issue stands in is told, by its task, and the
-// implementation agent, which names no task, is the role's one worker. A repeated settlement that
-// changes no conclusions tells nobody: what is new is the settlement's line, which names no App and
-// no run id, so a settlement that changes an App alone tells nobody again. Linger holds a member of
-// a closed tree where it stood (record.TreeLingers): every role of the tree is suspended there, so
-// the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
-// nothing either, and neither is the architect that owns it: no role works the parent while it
-// waits, and its next testing round runs the checks on its head merged with the base's tip
+// implementation agent, which names no task, is the role's one worker. A repeated settlement tells
+// nobody when both its CI line and the secondary Apps' Dispatch verification results are unchanged.
+// A secondary App can supply the result that decides whether a waiting merger can proceed.
+// Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of the
+// tree is suspended there, so the settlement is recorded and nobody is told. While a parent
+// waits in awaiting_children, neither it nor its owning architect is told: no role works the
+// parent, and its next testing round runs the checks on its head merged with the base's tip
 // (dispatch://INFRA-3320 R11, R12), so the settlement is recorded and no message goes out.
 //
 // Nor is a settlement of the same head told whose only change since told is runs of checks it
@@ -812,7 +812,9 @@ const settlementUnnamedLine = "workflow: a CI settlement left out a recipient wh
 func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token, statusesUnread bool) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
-	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
+	if settled == "" ||
+		(settled == told.line() && now.secondaryVerificationAppResults == told.secondaryVerificationAppResults) ||
+		now.changesOnlySkippedRuns(told) {
 		return nil
 	}
 	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
