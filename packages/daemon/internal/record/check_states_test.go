@@ -303,10 +303,13 @@ func heldSerials(t *testing.T, st *store.Store, issue string) (int64, []string) 
 // The store keeps an issue's serials as through, the highest serial with every serial from 1 to it
 // held, and a row for each serial held above it. Serials put in order leave no row, and a serial at
 // or below through writes nothing, not even a new version of the issue's row. A serial above a gap
-// waits as a row, and so does the next one above the same gap; the serial that fills the gap raises
-// through past every row then joined to it and deletes them, and one put can join a run. Control:
-// with the put taking every serial above through as the next one, without the gap check, through
-// passes the missing 4 at the put of 5, and the test fails at its read after 5 and 7.
+// waits as a row, and so does the next one above another gap; the serial that fills the lower gap
+// raises through to the next gap and no further, keeping the row above it, and the serial that
+// fills that gap raises through past it. One put can join a run, and a serial put twice above
+// through is one row. Controls: with the put taking every serial above through as the next one,
+// without the gap check, through passes the missing 4 at the put of 5 and the test fails at its
+// read after 5 and 7; with the raise joining every row above serial, or raising through to the
+// highest row, the put of 4 walks past the missing 6 and the test fails at its read after 4.
 func TestInOrderSerialsLeaveNoRowAndAGapKeepsTheRowsAboveIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -344,14 +347,18 @@ func TestInOrderSerialsLeaveNoRowAndAGapKeepsTheRowsAboveIt(t *testing.T) {
 	}
 	hold(5, 7)
 	holds("after 5 and 7", 3, "5", "7")
-	hold(7, 6)
-	holds("after 7 again and 6", 3, "5", "6", "7")
 	hold(4)
-	holds("after 4 fills the gap", 7)
+	holds("after 4 fills the gap below 5", 5, "7")
+	hold(6)
+	holds("after 6 fills the gap below 7", 7)
 	hold(9)
 	holds("after 9", 7, "9")
 	hold(8)
 	holds("after 8 fills the gap", 9)
+	hold(11, 12, 11)
+	holds("after 11, 12 and 11 again", 9, "11", "12")
+	hold(10)
+	holds("after 10 joins the run of 11 and 12", 12)
 }
 
 // The fence of a tester's handoff at serial S passes only where the daemon holds every state event
