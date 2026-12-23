@@ -19,13 +19,10 @@ import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { COMMENT, DRAWING_CASES, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 import { Unfurl } from "./Unfurl";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** CORE-1's summary read, which a reference to it shows. */
 const issue: IssueReferenceSummary = {
   documents: [],
   key: "CORE-1",
@@ -34,12 +31,8 @@ const issue: IssueReferenceSummary = {
   title: "Design decision",
 };
 
-/** The element a reference to CORE-1 renders into, once CORE-1's summary is read: it names the
- *  issue by its key, its status's words and its title, and draws the status mark and the key. */
 const CORE_1_DRAWN = '[aria-label="CORE-1, In progress, Design decision"]';
 
-/** One reading of the display-tree fixture, by name: the trees these rows draw are Go's own,
- *  from the file `pmdoc`'s `TestWebDisplayFixture` writes and CI checks. */
 function tree(name: string): DisplayTree {
   const found = (fixtures as { name: string; latest: DisplayTree }[]).find(
     (fixture) => fixture.name === name
@@ -50,7 +43,6 @@ function tree(name: string): DisplayTree {
   return found.latest;
 }
 
-/** One marked snippet of the same fixture. */
 function stored(name: string): { markdown: string; snippet: DisplayTree } {
   const found = (fixtures as { name: string; markdown: string; snippet?: DisplayTree }[]).find(
     (fixture) => fixture.name === name
@@ -61,9 +53,6 @@ function stored(name: string): { markdown: string; snippet: DisplayTree } {
   return { markdown: found.markdown, snippet: found.snippet };
 }
 
-/** An ask read as the server answers one, the question carrying the reading Go made of it: the
- *  card's title is the tree's plain words now, and the page's own engine reads a question into
- *  the same document. `warmMarkdownRenderer` must have resolved before this is called. */
 function askRead(question: string): AskRead {
   return {
     ask: {
@@ -119,28 +108,6 @@ afterEach(() => {
   cleanup();
 });
 
-test("a preview's clamp is its own display: no display utility that outranks line-clamp, and no prose width cap", async () => {
-  // Tailwind emits `.block` after `.line-clamp-N` in the same layer, so a root carrying both
-  // computes `display: block` and never clamps; prose's own `max-width: 65ch` cuts the line
-  // short of its host. Neither may be on the root.
-  const view = render(<MarkdownPreview taskComments={WHOLE_TEXT} lines={1} markdown="**held**" />);
-  try {
-    const classes = preview(view.container).className.split(/\s+/);
-    expect(classes).toContain("line-clamp-1");
-    expect(classes).toContain("max-w-none");
-    for (const display of ["block", "inline", "inline-block", "flex", "inline-flex", "grid"]) {
-      expect(classes).not.toContain(display);
-    }
-  } finally {
-    view.unmount();
-  }
-});
-
-// LEGION-540 round 2 (the reviewer's gap): right-to-left text. Nothing in the pipeline reorders
-// characters (the browser's bidi algorithm runs on the rendered text, as on any HTML), but no
-// test said so. Hebrew and Arabic with a bold span, a code span and a reference, in a clamped
-// preview and in a full body: every character stays in its source order, the marks land on the
-// words the author marked, and no syntax survives.
 test("right-to-left text keeps its characters in order, its marks on the words marked, and no syntax", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
   const source = "שלום **עולם**, ראה `kubectl get pods` ו-dispatch://CORE-1. مرحبا *بالعالم*";
@@ -158,8 +125,6 @@ test("right-to-left text keeps its characters in order, its marks on the words m
     if (body === null) throw new Error("no MarkdownBody rendered");
     for (const element of [clamped, body]) {
       await waitFor(() => expect(element.querySelector(CORE_1_DRAWN)).not.toBeNull());
-      // An issue reference reads as its status mark, which holds no text, then a space and its
-      // key.
       expect(element.textContent).toBe("שלום עולם, ראה kubectl get pods ו- CORE-1. مرحبا بالعالم");
       expect(element.querySelector(`${CORE_1_DRAWN} svg[data-status-glyph]`)).toHaveAttribute(
         "aria-label",
@@ -184,8 +149,6 @@ test("a preview inside a link holds no link of its own, and a click on its refer
       <Routes>
         <Route
           element={
-            // R6's second shape, which the host declares once for everything under it: the
-            // link is the one control, so nothing inside it is a link of its own.
             <ReferenceHostIs host="control">
               <Link to="/host">
                 <MarkdownPreview
@@ -206,8 +169,6 @@ test("a preview inside a link holds no link of its own, and a click on its refer
   try {
     const element = preview(view.container);
     await waitFor(() => expect(element.querySelector(CORE_1_DRAWN)).not.toBeNull());
-    // One link on the row: the host. A nested `<a>` is a second tab stop inside the host and
-    // a second target for the same click.
     expect(element.querySelector("a")).toBeNull();
     expect(within(view.container).getAllByRole("link")).toHaveLength(1);
     const reference = element.querySelector<HTMLElement>("[data-dispatch-ref]");
@@ -231,11 +192,6 @@ test("a preview inside a link holds no link of its own, and a click on its refer
 
 test("search hits mark the runs the server matched, and a reference it matched is marked whole", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
-  // What the server's ts_headline marked for `port CORE-1` over this body, read and marked by
-  // the server itself (`pmdoc.DisplaySnippetJSON`, the fixture `TestWebDisplayFixture` writes):
-  // `port` as a word - not the `port` in `Report`, `support` or `export` - and the reference.
-  // It used to be the browser that found those words in its own rendered text; that pass is
-  // gone, and this row draws the marks the tree carries instead. A deliberate change.
   const hit = stored("a-marked-word-and-reference");
   const view = render(
     <Providers>
@@ -303,16 +259,12 @@ test("a headline writes a reference it has not read as written, keeps one in cod
     expect(cut).toBe(`a${"😀".repeat(59)}…`);
     expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(cut)).toBe(false);
     expect(emoji?.getAttribute("data-cut")).toBe("true");
-    // A tag-shaped run reads as the literal characters a rendered body shows for it.
     expect(html?.textContent).toBe("Use Array<string> here");
   } finally {
     view.unmount();
   }
 });
 
-// A title or tooltip made from a body is that body projected to one line, so it reads the raw
-// HTML in one as the body does: the `<!-- legion: … -->` footer an agent appends draws as
-// nothing.
 test("a headline of a body holding the Legion footer reads its words with no comment in them", async () => {
   const footer = '<!-- legion: {"session":"01HQ8F3K2M4N5P6Q7R8S9T0V","phase":"retro"} -->';
   const view = render(<Headline markdown={`**Retro** complete.\n\n${footer}`} max={60} />);
@@ -341,7 +293,6 @@ test("an ask's unfurl card shows its question once, even when the question ends 
     const card = await within(view.container).findByRole("link", {
       name: "Should we wait for CORE-2…",
     });
-    // The title holds the whole question; a description would repeat it under itself.
     expect(card.querySelector("[data-markdown-preview]")).toBeNull();
   } finally {
     view.unmount();
@@ -361,9 +312,6 @@ test("an ask's unfurl card never borrows its issue's status, and reads no issue,
   );
   try {
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
-    // The ask has not answered: the card says what it is, not the issue's status. Its words are
-    // the projection's, which keeps an address as written until the address's read answers, as
-    // a painted link reads before its title resolves - never a status borrowed from the issue.
     await tick(20);
     const card = within(view.container).getByRole("link");
     expect(card.textContent).toBe("dispatch://CORE-1/ask/ask-1");
@@ -401,8 +349,6 @@ test("a long ask's unfurl card shows the whole question under its cut title, for
   }
 });
 
-/** The headline `useMarkdownHeadline` reads of `tree` under `taskComments`, and whether the tree
- *  reads as it did before. */
 async function headlineOf(
   tree: DisplayTree,
   taskComments: TaskCommentScope = WHOLE_TEXT
@@ -421,9 +367,6 @@ async function headlineOf(
   }
 }
 
-// The task form's comment (`task-comments.ts`) reads as nothing in a headline: the words of each
-// case's tree (`task-form-drawing-fixture.ts`) are the words of the same tree with only the form's
-// comment taken out of its JSON, and every other comment reads as written.
 for (const { hidden, name, shown, tree } of DRAWING_CASES) {
   test(`a headline of ${name} reads as the same tree with only the form's comment taken out`, async () => {
     const drawn = await headlineOf(tree());

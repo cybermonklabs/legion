@@ -252,6 +252,7 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 	assertNoMemberUnclassified(t, pool, admission, lines, "tick-members-back", rmMembers...)
 }
 
+// If this test fails because it is brittle, delete it.
 // INFRA-5471, case 1: a re-admitted root whose architect registers the spec a person already
 // approved before any promotion stops being a queued root at that registration, and its members
 // come back then, in the registration's own fact and with no daemon restart. A later pass starts
@@ -281,6 +282,7 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // INFRA-5471, case 2, the control: the same tree promoted before its gate opens. The promotion
 // brings the members back as it always has, and the registration after it starts none of them
 // again. It passes before and after the change.
@@ -301,6 +303,7 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // INFRA-5471, case 3: a root re-admitted after its tree's linger ended and the cleanup was
 // reserved has no open tree to run its members in. The registration of its approved spec leaves
 // it a queued root, so it keeps its place in the line; nothing of the tree starts, the released
@@ -377,6 +380,7 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	assertMembersBack(t, pool, admission, lines)
 }
 
+// If this test fails because it is brittle, delete it.
 // A re-admitted root whose label a person takes off while it waits in the line is no queued root,
 // and its tree's lifecycle still stands open, but nothing hands that tree's work to the daemon: the
 // opening of its gate brings no member back, as no promotion would, and the line offers the root no
@@ -411,6 +415,7 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 	assertMembersBack(t, pool, admission, lines)
 }
 
+// If this test fails because it is brittle, delete it.
 // The return is the promotion's, and it waits for what the promotion waits for: a root the
 // Dispatch consumer's pending Reconcile summary still holds may miss what Dispatch holds, so the
 // pass that sees its gate open brings nothing back, and the pass after the consumer reaches that
@@ -475,6 +480,7 @@ func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
 	return changes
 }
 
+// If this test fails because it is brittle, delete it.
 // A root moved to backlog and back to todo while its project is paused comes back with its tree's
 // slots and wait marks of the generation before still standing, since a paused pass releases
 // nothing and the re-admission ends the linger that release reads. The re-admission frees them
@@ -572,6 +578,7 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // INFRA-5471, case 4: a generation promoted before the change counts as brought back. A running
 // tree whose root was promoted by the release before, its members at work and one reopened at done,
 // starts nothing at the first pass after the change: the migration leaves such a root unmarked

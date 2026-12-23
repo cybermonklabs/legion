@@ -125,8 +125,8 @@ func engineAt(at time.Time) *workflow.Engine {
 		Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return at }}, nil, workflowtest.Core)
 }
 
-// lineEntryOf is key's entry in the test project's waiting line, judged as waitingLine judges it,
-// and false where the line holds none.
+// lineEntryOf is key's entry in the test project's waiting line, judged as waitingLine judges it
+// but at fixedNow, and false where the line holds none.
 func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry, bool) {
 	t.Helper()
 	var found record.LineEntry
@@ -145,7 +145,7 @@ func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
-		_, _, line, _, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, time.Now())
+		_, _, line, _, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, fixedNow)
 		if err != nil {
 			t.Fatalf("judge the waiting line: %v", err)
 		}

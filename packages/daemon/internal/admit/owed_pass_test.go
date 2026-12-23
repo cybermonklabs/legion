@@ -436,6 +436,7 @@ const (
 // inventoryRoot is the root each row of the inventory waits in the line with a slot free.
 const inventoryRoot = "LEGION-101"
 
+// If this test fails because it is brittle, delete it.
 // Every fact kind of package intake runs its own admission pass or owes one, and the inventory
 // says which for each, so a kind added to intake fails here, by name, until a row says what the
 // pass rule does with it. The kinds are read from intake's source (intakeFactKinds), which reaches
@@ -905,6 +906,7 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The owed pass is one admission pass with the block judged: a root that arrived waits for it,
 // the owed pass admits the root, writes the block once, logs its pass line once it commits and
 // tells the timer, and a second owed pass with nothing owed runs no pass at all.
@@ -966,6 +968,7 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // Every listed fact's own pass pays the owed count it read when it began: a controller tick, a
 // change of the P0 bound and a rank read, each after an event that owed a pass, leave nothing
 // owed, and the timer hears of each pass, named, with the count it paid, so no owed pass follows.

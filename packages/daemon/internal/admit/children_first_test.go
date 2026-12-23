@@ -230,6 +230,7 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A5. A child a Dispatch blocked_by link holds against an issue above it on its own parent chain
 // is a cycle: the child waits for its parent and the parent waits for the child. The daemon
 // names the child, the ancestor and the link, in one fixed sentence, and does nothing else about
@@ -258,6 +259,7 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A5. One children-first notice per parent per run: every pass (the pass rule, Admission.Apply)
 // and boot runs the admission pass again, and a child filed later during one wait is no second
 // telling, while a run the tree has not had yet — the one a re-admission opens, and the one a

@@ -1,8 +1,5 @@
 package delivery_test
 
-// This file is an external test package because it reads delivery/measures, which imports
-// delivery: an internal test would be an import cycle.
-
 import (
 	"fmt"
 	"testing"
@@ -16,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime: a pull request merged
-// before its repository's first deploy, attributed to that deploy (the first whose commit holds its
-// merge), reads deployed, its stored deploy that deploy, but Dispatch has no record of the deploy
-// that shipped it first, so the measures count no lead time to production for it. One merged at
-// that deploy's deployed_at and attributed to it, and one merged after it and attributed to a
-// later deploy, count theirs, and open to merge counts all three. The pull requests are read as
-// the routes read them (ListPullRequestsInWindow, ComputeDeployedStatus) and measured as the day
-// rows measure them (measures.PROf and the lead-time day builders).
 func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := storetest.Open(t).Pool, t.Context()
@@ -43,16 +32,11 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 	}
 	firstDeploy, laterDeploy := record(1, first), record(2, later)
 
-	// Each pull request was opened an hour before its merge, its first commit half an hour before
-	// that, and is stored with the deploy the attribution step stores for it.
 	type shipped struct {
-		number int
-		merged time.Time
-		deploy int64
-		// timed is whether its lead times to production count: its merge is at or after the
-		// repository's first deploy.
-		timed bool
-		// toProduction is its minutes from merge, first commit and opening to its deploy.
+		number       int
+		merged       time.Time
+		deploy       int64
+		timed        bool
 		toProduction [3]float64
 	}
 	prs := []shipped{
@@ -125,7 +109,6 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 	}
 }
 
-// leadTimeOf is cell as a failure names it: its count of samples, and its median and maximum.
 func leadTimeOf(cell measures.LeadTimeCell) string {
 	if cell.N == 0 {
 		return "no sample"

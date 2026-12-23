@@ -249,7 +249,7 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// A promotion starts the worker of a step of a role the deployment defines beside the worker of a
+// A promotion starts the worker of a step of a role the issue's plan defines beside the worker of a
 // step of Legion's: LEGION-306, in implementing with task a at the implementer's step 1 and task b
 // at the checker's step 2 (putCheckerBesideImplementer), each worker's claim suspended by the
 // daemon, has both the implementer and the checker started (promoteMemberOfTasks). The member

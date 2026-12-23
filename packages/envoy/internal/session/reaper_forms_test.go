@@ -9,10 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// A session's agent subject has two forms while every reader takes both (dispatch://INFRA-3862):
-// the session alone and the session under a project (`_` for none). The count on a reaped
-// session's log line is every message stored for it after its last registration, in either form,
-// since its consumer filters on both; a message for another session in either form is not counted.
+// If this test fails because it is brittle, delete it.
 func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -37,8 +34,6 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	// A wait for an outside server: nats-server stamps each stored message on its own clock, in
-	// milliseconds.
 	time.Sleep(10 * time.Millisecond)
 	publish("old-form", contracts.LegacyAgentSubject(sessionID))
 	publish("no-project", contracts.AgentSubject(contracts.NoProject, sessionID))

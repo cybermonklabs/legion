@@ -30,7 +30,6 @@ if (parentPort) {
       root,
       child,
       foreignRoot,
-      // This worker's view cannot give its sibling a different parent or invent a new child.
       { ...foreignChild, parentId: root.id },
       agent("forged-child", "sub", "forged-child-session", root.id),
     ],
@@ -49,7 +48,6 @@ if (parentPort) {
           }));
         },
       });
-      // The workspace supplies the host module at run time through the plugin above.
       const { default: legionExtension } = await import("../extensions/legion");
       const handlers = new Map<
         string,
@@ -102,7 +100,6 @@ if (parentPort) {
     }
   });
 } else {
-  // The Worker loads this file as its entry point, outside the test runner.
   const { expect, test } = await import("bun:test");
 
   const trial: LaunchTrialPrompt = {

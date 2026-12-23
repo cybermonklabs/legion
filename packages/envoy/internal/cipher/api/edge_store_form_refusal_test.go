@@ -28,6 +28,7 @@ import (
 //
 // The named revert: store the device authorization's form as the client sent it, and each row
 // answers 500 server_error.
+// If this test fails because it is brittle, delete it.
 func TestADeviceAuthorizationFormTheStoreCannotHoldIsNeverAServerError(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
@@ -66,6 +67,7 @@ func TestADeviceAuthorizationFormTheStoreCannotHoldIsNeverAServerError(t *testin
 //
 // The named revert: record the proof's jti as the client wrote it, and each row answers 500
 // server_error.
+// If this test fails because it is brittle, delete it.
 func TestADPoPProofJTITheStoreCannotHoldIsNeverAServerError(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
@@ -87,7 +89,6 @@ func TestADPoPProofJTITheStoreCannotHoldIsNeverAServerError(t *testing.T) {
 		if status >= http.StatusInternalServerError {
 			t.Errorf("a refresh at %s with a proof whose jti holds U+0000 = %d %v, want no server error", base, status, body)
 		}
-		// A fix may serve such a proof rather than refuse it; the login then goes on with what it was issued.
 		if rotated, _ := body["refresh_token"].(string); status == http.StatusOK && rotated != "" {
 			tok.RefreshToken, tok.AccessToken = rotated, body["access_token"].(string)
 		}

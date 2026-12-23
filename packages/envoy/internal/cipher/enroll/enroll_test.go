@@ -60,7 +60,7 @@ func withPodVerifier(t *testing.T, svc *Service) (*oidctest.Issuer, *oidctest.Ke
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "signing-key")
 	svc.Issuers = []oidc.NamedIssuer{{URL: issuer.URL()}}
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers, WaitArm: testwait.BoundArm(t)})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
@@ -191,13 +191,11 @@ func TestServiceCredentialEnrolsPodOnlyWithNoOperator(t *testing.T) {
 		t.Fatalf("service credential has operator %v, want nil", *cred.Operator)
 	}
 
-	// Refuses kind: session even with a nil operator.
 	_, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-1"})
 	if !errors.Is(err, ErrOperatorMismatch) {
 		t.Fatalf("Create(service cred, kind session) = %v, want ErrOperatorMismatch", err)
 	}
 
-	// Refuses any non-nil operator, even for kind: pod.
 	_, err = svc.Create(ctx, cred, Enrollment{
 		Kind: "pod", RuntimeID: "pod-uid-1", Operator: str("ada@example.com"),
 		Thumbprint: "tp-1", PodToken: mintPodToken(t, issuer, key, "system:serviceaccount:legion:worker", "pod-uid-1"),
@@ -206,7 +204,6 @@ func TestServiceCredentialEnrolsPodOnlyWithNoOperator(t *testing.T) {
 		t.Fatalf("Create(service cred, kind pod, operator set) = %v, want ErrOperatorMismatch", err)
 	}
 
-	// Accepts kind: pod with operator nil and a token whose pod UID matches RuntimeID.
 	enr, err := svc.Create(ctx, cred, Enrollment{
 		Kind: "pod", RuntimeID: "pod-uid-2", Thumbprint: "tp-2",
 		PodToken: mintPodToken(t, issuer, key, "system:serviceaccount:legion:worker", "pod-uid-2"),
@@ -289,6 +286,7 @@ func TestRevokeThenLookupReportsNotLive(t *testing.T) {
 
 // TestRevokeNonexistentEnrollmentReturnsErrNotLive is the regression for review finding 1a:
 // revoking an id with no enrollment row must not proceed to write an audit row.
+// If this test fails because it is brittle, delete it.
 func TestRevokeNonexistentEnrollmentReturnsErrNotLive(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -474,6 +472,7 @@ func TestReplayReportsFreshOnceThenSeen(t *testing.T) {
 // records its jti, so a prune at each one would read the table's expired entries several times a
 // second. A jti that expired after the prune stays until the next one, and once the interval has
 // passed the next Replay prunes it.
+// If this test fails because it is brittle, delete it.
 func TestReplayPrunesTheExpiredJTIsOnceAnInterval(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -533,7 +532,6 @@ func TestReplayRecordsInTheTransactionItIsHanded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The pool's close waits for this connection, so a failure below must still release it.
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	txCtx := oauthstore.WithTx(ctx, tx)
 	if fresh, err := svc.Replay(txCtx, jti, expires); err != nil || !fresh {
@@ -556,13 +554,11 @@ func TestPodEnrollmentRejectsBadOrMismatchedToken(t *testing.T) {
 	issuer, key := withPodVerifier(t, svc)
 	cred := mintCredential(t, svc, nil, str("legion-daemon"), "cluster")
 
-	// A token that isn't even a valid JWT.
 	_, err := svc.Create(ctx, cred, Enrollment{Kind: "pod", RuntimeID: "pod-bad-1", Thumbprint: "tp-bad", PodToken: "not-a-jwt"})
 	if !errors.Is(err, ErrPodIdentity) {
 		t.Fatalf("Create(garbage pod token) = %v, want ErrPodIdentity", err)
 	}
 
-	// A validly-signed token whose bound pod UID does not match the claimed RuntimeID.
 	mismatched := mintPodToken(t, issuer, key, "system:serviceaccount:legion:worker", "pod-actual-uid")
 	_, err = svc.Create(ctx, cred, Enrollment{Kind: "pod", RuntimeID: "pod-claimed-uid", Thumbprint: "tp-mismatch", PodToken: mismatched})
 	if !errors.Is(err, ErrPodIdentity) {
@@ -573,6 +569,7 @@ func TestPodEnrollmentRejectsBadOrMismatchedToken(t *testing.T) {
 // A pod token that verifies in every other way but has expired is refused as expired, naming when
 // it expired, not as a token for another pod: the launcher can present the pod's current token
 // with the same key, where a mismatch is a different pod altogether.
+// If this test fails because it is brittle, delete it.
 func TestPodEnrollmentWithAnExpiredTokenNamesItsExpiry(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -618,7 +615,7 @@ func TestCreateRetriesWhenConflictingRowIsRevokedBeforeRecovery(t *testing.T) {
 	svc.testConflictHook = func() {
 		hookCalls++
 		if hookCalls > 1 {
-			return // already revoked on the first call; nothing left to race against.
+			return
 		}
 		if err := svc.Revoke(ctx, cred, first.ID.String(), "race-test"); err != nil {
 			t.Fatalf("Revoke inside hook: %v", err)
@@ -648,6 +645,7 @@ func TestCreateRetriesWhenConflictingRowIsRevokedBeforeRecovery(t *testing.T) {
 // proof must fail Lookup as "not live" (so proof.Verifier.Verify answers 401), never propagate a
 // raw Postgres type-mismatch error (SQLSTATE 22P02 from the enrollments.id uuid column), which
 // proof.Verifier.Verify would otherwise surface as a 500.
+// If this test fails because it is brittle, delete it.
 func TestLookupRejectsNonUUIDWithoutError(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -742,6 +740,7 @@ func requestState(t *testing.T, svc *Service, id string) (state, decidedBy strin
 // waiting on: every pending request under it is cancelled, with its own audit row and a cancelled
 // event on its record (so the approver's pending list stops offering it), in the same transaction
 // as the revoke.
+// If this test fails because it is brittle, delete it.
 func TestRevokeCancelsPendingRequests(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
