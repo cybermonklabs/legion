@@ -35,7 +35,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(pglistenTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // testChannels are the channels the listener under test listens on: the delivery hub's three, the
