@@ -49,6 +49,7 @@ go_test(
         "frontier_reference_test.go",
         "frontier_sql_snapshot_test.go",
         "frontier_sql_test.go",
+        "frontier_suite_attempt_test.go",
         "helpers_test.go",
         "lanestart_test.go",
         "lock_test.go",

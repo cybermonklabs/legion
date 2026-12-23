@@ -109,6 +109,9 @@ type d7FrontierControlReport struct {
 func (b *d7Bench) frontierControl(ctx context.Context) error {
 	b.plantAll(ctx)
 	rep := d7FrontierControlReport{At: time.Now().UTC(), Planted: b.r.Planted}
+	if !b.c.fixtureAt.IsZero() {
+		rep.At = b.c.fixtureAt
+	}
 	err := func() error {
 		for _, p := range rep.Planted {
 			if !p.OK {

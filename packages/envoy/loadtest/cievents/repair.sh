@@ -30,7 +30,8 @@ EXPLAIN_RUNS=${EXPLAIN_RUNS:-3}
 # stops that process before seeding, runs the old-view control, then boots the candidate
 # on the same database and measures real repair passes against a recording GitHub.
 D7_BENCH=0
-USAGE="usage: repair.sh [--phases NAME=DURATION,…] [--tail DURATION] [--explain-only] [--d7-bench]"
+D7_REFRESH_BOUND=0
+USAGE="usage: repair.sh [--phases NAME=DURATION,…] [--tail DURATION] [--explain-only] [--d7-bench | --d7-refresh-bound]"
 while [ "$#" -gt 0 ]; do
   case $1 in
     --phases)
@@ -45,10 +46,23 @@ while [ "$#" -gt 0 ]; do
       ;;
     --explain-only) EXPLAIN_ONLY=1 ;;
     --d7-bench) EXPLAIN_ONLY=1 D7_BENCH=1 ;;
+    --d7-refresh-bound) D7_BENCH=1 D7_REFRESH_BOUND=1 ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
   shift
 done
+seed_args=()
+control_args=()
+seed_limit=()
+control_limit=()
+if [ "$D7_REFRESH_BOUND" = 1 ]; then
+  # Archived d2vh7 seed, control and first stalled pass.
+  seed_args=(-at 2026-12-22T21:32:24.346123995Z)
+  control_args=(-fixture-at 2026-12-22T21:34:31.700388471Z)
+  D7_REFRESH_AT=2026-12-22T21:50:37.841572017Z
+  seed_limit=(timeout --kill-after=20s 12m)
+  control_limit=(timeout --kill-after=20s 15m)
+fi
 OUT=${OUT:-/work/out/ci-repair}
 DATA=${DATA:-/work/data/ci-repair}
 NATS_URL=nats://127.0.0.1:14222
@@ -332,7 +346,7 @@ fi
 
 # The seed: 30 days of the CI record, the askable heads and the year's given-up rows, then the
 # view's query time over them.
-"$DATA/bin/sim" seed -database "$DATABASE" -out "$OUT/seed.json" > "$OUT/seed.log" 2>&1 ||
+"${seed_limit[@]}" "$DATA/bin/sim" seed -database "$DATABASE" -out "$OUT/seed.json" "${seed_args[@]}" > "$OUT/seed.log" 2>&1 ||
   unknown "the seed failed; see $OUT/seed.log"
 ASKABLE=$(jq -r '.askable_heads | "an estimate: \(.estimate) (total \(.total)), read at \(.read_at)"' "$OUT/seed.json")
 if [ "$D7_BENCH" = 1 ]; then
@@ -341,10 +355,27 @@ if [ "$D7_BENCH" = 1 ]; then
   D7_DIR="$OUT/d7bench"
   mkdir -p "$D7_DIR"
   d7_control_rc=0
-  "$DATA/bin/sim" d7bench -mode frontier-control -database "$DATABASE" -out "$D7_DIR" \
-    -repair-source "$BASE_ENVOY/internal/dispatch/cievents/repair.go" > "$OUT/d7bench-control.log" 2>&1 || d7_control_rc=$?
+  "${control_limit[@]}" "$DATA/bin/sim" d7bench -mode frontier-control -database "$DATABASE" -out "$D7_DIR" \
+    -repair-source "$BASE_ENVOY/internal/dispatch/cievents/repair.go" "${control_args[@]}" > "$OUT/d7bench-control.log" 2>&1 || d7_control_rc=$?
   cat "$OUT/d7bench-control.log"
   D7_AT=$(jq -er '.at | select(test("^[0-9T:.Z+-]+$"))' "$D7_DIR/frontier-control.json")
+  if [ "$D7_REFRESH_BOUND" = 1 ]; then
+    [ "$d7_control_rc" -eq 0 ] || failed "old view and its seeded positive/negative selections did not check"
+    seed_shape=$(jq -cS '{at, days, rows, given_up_need_10_rows, median_filled_in_days}' "$OUT/seed.json" | sha256sum)
+    [ "${seed_shape%% *}" = 0d51c0832f91ac5a86f521bc1fd8c977911a1d35293b174489c5137d5fcb1241 ] ||
+      failed "pinned seed manifest differs from d2vh7"
+    plant_shape=$(jq -cS '.planted | map({name, needs, head, ok})' "$D7_DIR/frontier-control.json" | sha256sum)
+    [ "${plant_shape%% *}" = c41c1bc32263d4869b1e6ad6461f7eb159d6212fbf7cb665bac241fa85b820c2 ] ||
+      failed "pinned plant identities differ from d2vh7"
+    migration=internal/dispatch/store/migrations/20261222203719_ci_repair_frontier.up.sql
+    timeout --kill-after=20s 8m psql "$DATABASE" -X -v ON_ERROR_STOP=1 --single-transaction \
+      -f "$ENVOY/$migration" > "$D7_DIR/frontier-migration.log" 2>&1 ||
+      unknown "frontier schema bootstrap; see $D7_DIR/frontier-migration.log"
+    mark refresh-bound-check
+    python3 "$ENVOY/loadtest/cievents/d7_refresh_bound.py" \
+      --database "$DATABASE" --at "$D7_REFRESH_AT" --out "$D7_DIR/refresh-bound"
+    exit
+  fi
   explain_only "$BASE_ENVOY" "'$D7_AT'::timestamptz"
   mark old-view-explained
   [ "$d7_control_rc" -eq 0 ] || failed "old-view control did not establish a changed nonempty selection; see $OUT/d7bench-control.log"
