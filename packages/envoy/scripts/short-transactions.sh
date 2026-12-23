@@ -2707,9 +2707,9 @@ SQL
 # comment, a document and an issue each at least its tail's largest figure, and no message or ask
 # over the bound.
 st_search_tails_check() {
-  local kind rows over most comments_over=0 comment_max=0 documents_over=0 document_max=0 issue_max=0
+  local kind over most comments_over=0 comment_max=0 documents_over=0 document_max=0 issue_max=0
   local short=()
-  while read -r kind rows over most; do
+  while read -r kind _ over most; do
     case "$kind" in
       comment) comments_over=$over comment_max=$most ;;
       document) documents_over=$over document_max=$most ;;
