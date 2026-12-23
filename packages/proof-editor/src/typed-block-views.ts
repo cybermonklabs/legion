@@ -275,8 +275,7 @@ class FramedPluginView implements NodeView {
       return true;
     }
     return (
-      this.inner.ignoreMutation?.(mutation) ??
-      (!this.contentDOM && mutation.type !== "selection")
+      this.inner.ignoreMutation?.(mutation) ?? (!this.contentDOM && mutation.type !== "selection")
     );
   }
 
