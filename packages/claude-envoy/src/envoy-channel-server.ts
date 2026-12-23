@@ -739,7 +739,13 @@ export function createChannelDelivery(input: {
       () => slot.resolve(),
       (error: unknown) => {
         slot.resolve()
-        if (error instanceof ClosedRelayError) return
+        // The relay names an unanswered admission read in its own line, as no failed delivery.
+        if (
+          error instanceof ClosedRelayError ||
+          error instanceof TerminalAdmissionUnansweredError
+        ) {
+          return
+        }
         input.stderr(`${DELIVERY_FAILED_LINE}${messageFor(error)}\n`)
       },
     )
@@ -3765,6 +3771,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       reply,
       session: claude,
       sessionId: () => identity.id,
+      signal: booting.signal,
       state,
       stopsSettled,
       taken,

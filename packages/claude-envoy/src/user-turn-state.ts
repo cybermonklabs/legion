@@ -112,8 +112,17 @@ export const UserTurnStateSchema = z.object({
   take_confirmed: z.array(z.string()).optional(),
   cannot_tell_own_row: z.array(z.string()).optional(),
   late_writes: z
-    .array(z.object({ key: z.string(), uuid: z.string(), row: z.boolean(), take: z.boolean() }))
+    .array(
+      z.object({
+        key: z.string(),
+        uuid: z.string(),
+        actor: z.string().exactOptional(),
+        row: z.boolean(),
+        take: z.boolean(),
+      }),
+    )
     .optional(),
+  handoff_refused: z.array(z.string()).optional(),
   row_uuids: z.array(z.tuple([z.string(), z.string()])).optional(),
   given_up: z.array(z.tuple([z.string(), z.string()])).optional(),
   card_replies: z.array(z.tuple([z.string(), z.string()])).optional(),
@@ -134,6 +143,9 @@ export type AttemptFacts = Pick<DecideInput, "record" | "conflict" | "ownRowRead
 export interface LateWrite {
   readonly key: string
   readonly uuid: string
+  /** The session that accepted the Send, which Dispatch takes its receipt from and a restart
+   *  after a /clear is not; a watch an earlier release saved names none. */
+  readonly actor?: string
   readonly row: boolean
   readonly take: boolean
 }
@@ -292,6 +304,10 @@ export interface ReceiptTurnState extends TurnState {
   lateWrites(): readonly LateWrite[]
   lateRowRead(uuid: string): boolean
   saveLateWrites(watches: readonly LateWrite[]): Promise<void>
+  /** Retires the attempt's reservation and remembers, in the same save, that Dispatch refused its
+   *  handoff record for good. */
+  refuseHandoff(key: string): Promise<void>
+  handoffRefused(key: string): boolean
   legacyUnknown(key: string): boolean
   handleAwaitingTake(key: string, late?: LateAcceptReason): Promise<void>
   leaveRowSyncToBridge(): void
@@ -2147,6 +2163,7 @@ function receiptTurnState(
   let inboxHolds: readonly InboxHold[] = restored.inbox_holds ?? []
   let inboxHeld: InboxHeldLines | undefined = restored.inbox_held
   let lateWrites: readonly LateWrite[] = restored.late_writes ?? []
+  const handoffsRefused = new Set(restored.handoff_refused ?? [])
   const givenUp = new Map<string, InboxDrop>(savedPairs(restored.given_up, LASTING_DROPS))
   const cardReplies = new Map<string, CardReply>(savedPairs(restored.card_replies, CARD_REPLIES))
   const owesGivenUp = (key: string): boolean =>
@@ -2282,6 +2299,7 @@ function receiptTurnState(
       ...(takesConfirmed.length === 0 ? {} : { take_confirmed: takesConfirmed }),
       ...(ownRowAnswers.size === 0 ? {} : { cannot_tell_own_row: [...ownRowAnswers] }),
       ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
+      ...(handoffsRefused.size === 0 ? {} : { handoff_refused: [...handoffsRefused] }),
       ...(rowUuids.size === 0 ? {} : { row_uuids: [...rowUuids] }),
       ...(givenUpOwed.length === 0 ? {} : { given_up: givenUpOwed }),
       ...(cardReplies.size === 0 ? {} : { card_replies: [...cardReplies] }),
@@ -2309,6 +2327,24 @@ function receiptTurnState(
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeDurableStateFile(file, snapshot()))
+  const retire = async (key: string, handoffRefused: boolean): Promise<void> => {
+    const previous = receipts.get(key)
+    const remembered = handoffRefused && !handoffsRefused.has(key)
+    if (previous === undefined && !remembered) return settled
+    if (remembered) rememberBounded(handoffsRefused, key, HANDLED_ATTEMPTS_MAX)
+    if (previous !== undefined && !handled.has(key) && withdrawals.has(key)) rememberHandled(key)
+    receipts.delete(key)
+    try {
+      await write()
+      if (previous === undefined) return
+      confirmedTakes.delete(key)
+      forgetReservation(key)
+    } catch (error) {
+      if (remembered) handoffsRefused.delete(key)
+      if (previous !== undefined) receipts.set(key, previous)
+      throw error
+    }
+  }
   const saveStopRecords = stopRecordsSave(
     afterWrites,
     () => writeDurableStateFile(file, snapshot()),
@@ -2536,20 +2572,9 @@ function receiptTurnState(
     rowLanded: (key) =>
       syncRow === undefined ? Promise.resolve(false) : syncRow.holds(() => ownRows(key)),
     canRecover: standing,
-    async retireReservation(key) {
-      const previous = receipts.get(key)
-      if (previous === undefined) return settled
-      if (!handled.has(key) && withdrawals.has(key)) rememberHandled(key)
-      receipts.delete(key)
-      try {
-        await write()
-        confirmedTakes.delete(key)
-        forgetReservation(key)
-      } catch (error) {
-        receipts.set(key, previous)
-        throw error
-      }
-    },
+    retireReservation: (key) => retire(key, false),
+    refuseHandoff: (key) => retire(key, true),
+    handoffRefused: (key) => handoffsRefused.has(key),
     hostQueued: (key) => hostQueued.has(key),
     queuedAtHost(key) {
       rememberBounded(hostQueued, key, HANDLED_ATTEMPTS_MAX)
