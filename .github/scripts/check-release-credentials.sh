@@ -38,8 +38,10 @@
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
 # 4. Main pushes, relevant CI completions and main dispatches share one production queue. The
-#    packages workflow calls both other publishers with the successful intake's pin and
-#    only their existing scopes. The separate intake can read main and CI, never an
+#    packages workflow calls both other publishers with the successful intake's pin,
+#    only their existing scopes, and exactly the release Environment secrets their jobs read,
+#    each passed by its own name (an Environment secret a call does not pass is an empty string
+#    in the called job). The separate intake can read main and CI, never an
 #    Environment, secret, triggering checkout, cache or artifact.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
@@ -1035,9 +1037,11 @@ def check_production() -> None:
             if (job.get("uses") != f"./{TREE}" or job.get("permissions") != read_only or "secrets" in job
                     or " ".join(str((job.get("with") or {}).get("relevant", "")).split()) != "${{ " + cue + " }}"):
                 problem(RELEASE, line, "tree_tested must call the same-commit read-only intake for a main arrival, dispatch or relevant CI completion")
-        for name, file, cap in (
-            ("listener", LISTENER, {"actions", "attestations", "contents", "id-token", "packages"}),
-            ("infra", INFRA, {"attestations", "contents", "id-token"}),
+        for name, file, cap, keys in (
+            ("listener", LISTENER, {"actions", "attestations", "contents", "id-token", "packages"},
+             ("DEPLOY_KEY", "PRIVATE_NAME_TERMS")),
+            # packages: release-envoy-infra.yaml's nats_hub_publish pushes the nats-hub image.
+            ("infra", INFRA, {"attestations", "contents", "id-token", "packages"}, ("DEPLOY_KEY",)),
         ):
             if not (found := required_job(RELEASE, name, "must publish inside release-production")):
                 continue
@@ -1049,8 +1053,12 @@ def check_production() -> None:
             if (job.get("uses") != f"./{file}" or needs_of(job) != ["tree_tested"]
                     or not required_terms.issubset(terms) or job.get("with") != {"release_sha": pin}):
                 problem(RELEASE, line, f"job '{name}' must pass the verified release_sha to its same-commit publisher")
-            if job.get("permissions") != dict.fromkeys(cap, "write") or "secrets" in job or "concurrency" in job:
-                problem(RELEASE, line, f"job '{name}' must use its publisher's scoped permissions without secrets or a separate queue")
+            if job.get("permissions") != dict.fromkeys(cap, "write") or "concurrency" in job:
+                problem(RELEASE, line, f"job '{name}' must use its publisher's scoped permissions without a separate queue")
+            wanted = {key: f"${{{{ secrets.{key} }}}}" for key in keys}
+            if job.get("secrets") != wanted:
+                passing = ", ".join(f"{key}: {value}" for key, value in wanted.items())
+                problem(RELEASE, line, f"job '{name}' must pass its publisher exactly the release Environment secrets its jobs read, each by its own name ({passing}): an Environment secret a call does not pass is empty in the called job, and `secrets: inherit` passes every secret")
         for other, (_, other_jobs) in loaded.items():
             for name, job in other_jobs.items():
                 if not isinstance(job, Mapping):

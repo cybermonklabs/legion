@@ -120,7 +120,7 @@ func TestCommandReplyRecordsTerminalMetadata(t *testing.T) {
 			}
 			stopped := f.send("!echo hello", "steer", true)
 			failure := f.fail(stopped.ID, "Canceled before handoff.", "not_sent")
-			f.fail(stopped.ID, *failure.Error, "ran") // A repeated failed receipt does not replace the fact.
+			f.fail(stopped.ID, *failure.Error, "ran")
 
 			deferred := f.send("/cost", "steer", true)
 			waiting := f.body(deferred.ID, waitingForCost, "", false, http.StatusCreated)
@@ -210,8 +210,6 @@ func TestCommandReplyOnlyTheAcceptedOriginalSessionMayReportAnOutcome(t *testing
 			}
 			refuse(command.ID, 2, "s1", "ran", false, http.StatusForbidden, "REPLY_FORBIDDEN")
 			refuse(command.ID, 1, "s2", "ran", false, http.StatusForbidden, "REPLY_FORBIDDEN")
-			// The listener does allow this successor's ordinary reply. That reply cannot
-			// start a command-outcome thread even if the original session comes back.
 			if ordinary := f.reply(command.ID, 1, "s2", false, map[string]any{"body": "A plain reply from the successor."}); ordinary.Code != http.StatusCreated {
 				t.Fatalf("successor's plain reply: status=%d body=%s", ordinary.Code, ordinary.Body.String())
 			}
@@ -247,13 +245,13 @@ func TestCommandReplyOutcomeAppearsAtItsSettlementCut(t *testing.T) {
 		{before, "not_known", "not_known"},
 		{after, "ran", "not_sent"},
 	} {
-		items, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, "s1", before.Add(-time.Hour), true)
+		items, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, *model.ServerViewer, "s1", before.Add(-time.Hour), true)
 		if err != nil {
 			t.Fatalf("answers at %s: %v", tc.at, err)
 		}
 		requireCommandAnswer(t, displaymodel.SessionAnswersWithTrees(items), deferred, tc.deferred)
 		requireCommandAnswer(t, displaymodel.SessionAnswersWithTrees(items), stopped, tc.stopped)
-		legacy, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, "s1", before.Add(-time.Hour), false)
+		legacy, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, *model.ServerViewer, "s1", before.Add(-time.Hour), false)
 		if err != nil {
 			t.Fatalf("legacy answers at %s: %v", tc.at, err)
 		}

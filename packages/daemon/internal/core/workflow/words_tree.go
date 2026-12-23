@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// The words the architect's texts over children carry, which record.StatusNotTakenYet,
-// record.EndChildRule and intake.HeldParentRetroStarts hold for the daemon's other texts.
 const (
 	statusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
 	endChildRule      = "End a child with your own status write in Dispatch. " +
@@ -45,9 +43,6 @@ const (
 	waitingOnChildren = "WAITING_ON_CHILDREN"
 )
 
-// retroHoldTexts is what a hold's words say: the clause before the issues it names, what the owner
-// does about them (a format of the parent's key), and whether the rules for ending a child follow,
-// which a resting root, a tree of its own, needs none of.
 func retroHoldTexts(code string) (holding, retro string, childRules bool) {
 	switch code {
 	case signOffChildInWorkflow:
@@ -62,9 +57,13 @@ func retroHoldTexts(code string) (holding, retro string, childRules bool) {
 			otherProjectChild + " A child that runs as a tree of its own is moved by its own architect or a person.", true
 }
 
-func retroHeldWords(parent string, hold retroHold) string {
+func retroHeldWords(parent string, hold retroHold, movedBack bool) string {
 	holding, retro, childRules := retroHoldTexts(hold.code)
-	words := fmt.Sprintf("%[1]s passed its last step, and Legion holds it before %[4]s while %[2]s. "+retro+" %[3]s",
+	entered := "%[1]s passed its last step"
+	if movedBack {
+		entered = "%[1]s moved back from merging"
+	}
+	words := fmt.Sprintf(entered+", and Legion holds it before %[4]s while %[2]s. "+retro+" %[3]s",
 		parent, holding+": "+hold.names, heldParentRetroStarts, hold.before)
 	if childRules {
 		words += " " + endChildWords
@@ -72,9 +71,6 @@ func retroHeldWords(parent string, hold retroHold) string {
 	return words
 }
 
-// restingNames names each root by its steps that rest and its phase. The record lists a root by the
-// steps that rest on the issue, so it names at least one; a root that names none still holds the
-// retro, as any root holds the sign-off, and is named by its phase alone.
 func restingNames(roots []RestingRoot) string {
 	names := make([]string, len(roots))
 	for i, root := range roots {
@@ -86,7 +82,6 @@ func restingNames(roots []RestingRoot) string {
 	return strings.Join(names, ", ")
 }
 
-// stepsPhrase names steps as a sentence does, "spec step" or "criteria and spec steps"; "" for none.
 func stepsPhrase(steps []string) string {
 	switch len(steps) {
 	case 0:
@@ -116,10 +111,10 @@ func childCycleSentences(open []OpenChild) string {
 	return sentences.String()
 }
 
-// heldCause is what the start a wait holds was for: the review that moved the task, or else the
-// completion of the step it left.
-func heldCause(from Phase, ended string, movedBack bool) string {
+func heldCause(from Phase, ended string, movedBack bool, replaced string) string {
 	switch {
+	case replaced != "":
+		return replaced
 	case from == Reviewing && movedBack:
 		return "a review asked for changes"
 	case from == Reviewing:
@@ -132,8 +127,6 @@ func childrenWaitReason(parent, cause string, open []OpenChild) string {
 	return fmt.Sprintf("%s, while these Dispatch children of %s were open: %s", cause, parent, openChildNames(open))
 }
 
-// startNamed names the start at place by its phase, and at step, which every role the deployment
-// defines runs as, by its role.
 func startNamed(t Task, place int64) string {
 	step := t.Line[place-1]
 	if step.Phase == StepPhase && step.Role != "" {

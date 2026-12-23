@@ -1,0 +1,55 @@
+kind: Added
+custom:
+  Issue: INFRA-759
+body: |-
+  A microVM issue pod can mount a virtual workspace in place of a checkout. Set
+  `runtime.kubernetes.sandbox.virtual`: `issues` (exact issue keys, each in a microVM),
+  `repositories` (every issue of each, only with `type: microvm`), `disk_size` (default `64Gi`)
+  and `listing` (`whole`, the default, or `lazy`). Such a pod carries the label
+  `legion.dev/workspace: virtual` and runs a privileged native sidecar `vws`
+  (`/opt/lattice/bin/vwsd pod`, which the image must hold) on a raw block claim `vws-disk` of
+  `disk_size` on the microvm `storage_class`; `workspace-init provision` is told `--virtual`, the
+  launcher `--workspace`, and every role's `LEGION_WORKSPACE` is
+  `/vws/workspaces/<owner>/<repo>/<issue>`. A change of the block applies to each issue's next pod:
+  a role started in a live pod is told the workspace that pod was built with. A pod volume named
+  `vws`, `vws-disk` or `git-cache-ca`, or a pod mount at `/vws`, is now refused, and so is a `state_dir` whose
+  workspaces would be laid out under `/vws/workspaces` (`/vws`, or one under `/vws/workspaces`). The block is refused beside `microvm.keep_volume: true`: a virtual pod's edits jj has not
+  snapshotted are on `vws-disk`, which goes with the pod, until vwsd adopts a workspace's upper
+  layer again on a kept disk and Legion keeps `vws-disk` with the issue's Sandbox. Daemon API contract entry
+  20261219182905 (`virtual-workspace-pod`). A virtual pod reads its repository from the cluster's
+  git cache, stock git over HTTPS (INFRA-4651), and from no repository cache: none is made or
+  waited for, and the pod is told none. The block's `git_cache` is the git cache's base URL
+  (default `https://git-cache-serving.git-cache.svc.cluster.local`), held to one character rule
+  that workspace-init holds the pod's address to as well: `https://` in lowercase (another case is
+  refused by design), a host of letters, digits, `.` and `-` with an optional `:port`, and a path
+  that is empty or `/`-separated segments of `A-Z a-z 0-9 - . _ ~` alone, so no `%` escape, `#`,
+  `?`, `@`, empty segment or trailing `/`. The pod reads
+  `<git_cache>/<owner>/<repo>`. The `vws` sidecar runs `vwsd pod` with `--git-cache <git_cache>`,
+  `--git-cache-ca-file /etc/git-cache/ca.crt`, `--git-token-file` the pod's provisioning token
+  `LEGION_PROVISION_TOKEN` and `--repo <owner>/<repo>`, from which vwsd builds the address. That
+  token is the read-only token of the implement App's installation on the repository's owner,
+  which workspace-init already uses for a checkout and the git cache checks by HTTP Basic; it
+  reaches every repository of that installation, not `--repo` alone. Only workspace-init and the
+  `vws` sidecar mount it, read-only; the `roles` container mounts no part of the provisioning
+  Secret.
+  `workspace-init provision --virtual` reads it from `LEGION_GIT_CACHE_URL` and the CA's file
+  from `LEGION_GIT_CACHE_CA_FILE`, through the new public Go module
+  `github.com/cybermonklabs/legion/packages/daemon/stockgit`: it sends the provisioning token as HTTP
+  Basic auth of `x-access-token` to the cache's address alone and follows no redirect from it,
+  takes the fork point from the default branch's commits fetched from the cache with
+  `--filter=tree:0`, the commits alone (`git merge-base --independent`), and a checkout instead
+  fetches the default branch from the cache (step `git-cache-fetch`) before the delta from GitHub.
+  An error says whether the cache refused the pod's token, failed, or answered that it lacks the
+  commit. With `--virtual` the address must be `https://HOST[:PORT][/PATH]/<owner>/<repo>`, the
+  repository exactly `--repo`'s, and a pod told no git cache, or told a repository cache, is
+  refused. The pod's provisioning Secret holds the lease and, under `LEGION_GIT_CACHE_CA`,
+  `ca.crt` of the `git-cache-client` ConfigMap in the runtime's namespace, which the git cache's
+  deploy writes, and no repository cache bearer. The launch reads that ConfigMap and fails,
+  naming the ConfigMap, before it writes the pod's provisioning Secret or starts its pod, where
+  the ConfigMap is missing or its `ca.crt` is not one PEM CA certificate; it may already have made
+  the issue's Sandbox, suspended. The minute refresh copies it again, from a read made after each
+  Secret read it writes over, so a change of the ConfigMap reaches each such pod and a launch's
+  newer CA is never put back, and a ConfigMap it cannot read leaves the CA the Secret holds. The
+  daemon's Role needs `get` on that ConfigMap. The sidecar mounts that CA alone at
+  `/etc/git-cache/ca.crt` (volume `git-cache-ca`). A checkout pod is unchanged: it streams its
+  repository cache, and its own clone from a git cache is INFRA-4651 design step 6.

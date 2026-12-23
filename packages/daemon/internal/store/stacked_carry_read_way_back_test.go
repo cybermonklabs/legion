@@ -10,17 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stackedCarryReadWayBackSQL is the procedure's executable artifact, shared with operators.
 const stackedCarryReadWayBackSQL = "stacked_carry_read_way_back.sql"
 
-// The way back of the release that reads whether a stacked change reached the default branch
-// deletes each queued stacked_carry_read row of the project that rolls back, the kind the release
-// before decodes in no lane, and no other row. The rows here are this release's
-// (record.NewOutboxRow): a stacked carry read and a notice of LEGION, and the same of OTHER, whose
-// daemon stays on this release. After the procedure LEGION holds no stacked carry read and keeps its
-// notice, and OTHER's rows stand as queued. A second run changes nothing.
 func TestTheStackedCarryReadWayBackDeletesOnlyItsProjectsReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -64,15 +58,14 @@ func TestTheStackedCarryReadWayBackDeletesOnlyItsProjectsReads(t *testing.T) {
 		t.Fatalf("the outbox before the way back = %v, want %v: nothing to compare", got, queued)
 	}
 
-	// psql sends each completed statement on one connection and closes it on error. Sending the
-	// whole file in one simple-protocol request would give it an implicit transaction.
 	sql := procedureSQL(t, stackedCarryReadWayBackSQL, "LEGION")
 	runWayBack := func() error {
-		conn, release, err := store.PG().Acquire(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { closeHijacked(ctx, conn); release() }()
+		conn := otherSession(t, store, "stacked carry read way back")
+		defer func() {
+			closeCtx, cancel := testwait.TeardownContext(t)
+			defer cancel()
+			_ = conn.Close(closeCtx)
+		}()
 		for statement := range strings.SplitAfterSeq(sql, ";\n") {
 			if strings.TrimSpace(statement) == "" {
 				continue

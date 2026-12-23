@@ -16,14 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// implementerToken is the implementer of the rig's tree root issue: a role of the architect's own
-// issue pod.
 var implementerToken = claim.Token("legion-legion-legion-208-implementer")
 
-// endOf reads observations until the first that ends loc's process, a Gone or NotRecordedProcess
-// of its claim, skipping every other, each read bounded as next bounds it.
 func endOf(t *testing.T, observations <-chan runtime.Observation, loc runtime.Locator) runtime.Observation {
 	t.Helper()
 	for range 20 {
@@ -36,15 +33,6 @@ func endOf(t *testing.T, observations <-chan runtime.Observation, loc runtime.Lo
 	return runtime.Observation{}
 }
 
-// A daemon restarted onto a release pinning another image re-adopts a tree's architect still
-// running in its issue pod, built from the earlier image, and launches again the implementer's
-// launch its predecessor did not finish (LEGION-729). The launch keeps the drifted pod — ending it
-// there would end the architect's turn and take the issue's disk with it — and the pod is replaced
-// only by its update round, once every worker in it has answered, no turn runs and no claim's
-// activity report holds it (internal/daemon's roundEnd.holding), or at the round's bound
-// (ReplacePod). That replacement is the daemon's own act: the runtime reports the architect
-// Displaced, and its Machine resumes its kept session in the new pod at once, charging nothing,
-// and registers and is ready there, its process alive.
 func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -66,7 +54,6 @@ func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *tes
 		return architectConnected && architectState.Child != nil && implementerConnected && implementerState.Child != nil
 	})
 	machine, _, _ := restoredSandboxMachine(t, g, architect, before.Claim())
-	// The architect is re-adopted at its recorded locator; the unfinished launch recorded none.
 	if err := r2.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: rootToken, Locator: &architectLoc}, {Claim: implementerToken}}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +77,6 @@ func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *tes
 		t.Fatalf("the implementer's launch replaced the drifted pod %s, which its update round replaces", architectLoc.Sandbox.PodUID)
 	}
 
-	// The round is over: the pod is ended, and with it the architect's process.
 	if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: implementerToken, Locator: &kept}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
@@ -138,11 +124,6 @@ func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *tes
 	}
 }
 
-// A pod replaced for a reason other than its image — here the reviewer's launcher Secret is gone,
-// so the reviewer's launcher could never authenticate in it — ends the architect's process with it
-// just the same. The Sandbox names the replaced pod, the runtime reports the architect Displaced,
-// and its Machine resumes its session in the new pod at once, charging no launch failure and no
-// death.
 func TestARoleWhosePodTheDaemonReplacedIsResumedUncharged(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -183,11 +164,6 @@ func TestARoleWhosePodTheDaemonReplacedIsResumedUncharged(t *testing.T) {
 	}
 }
 
-// A Sandbox carrying no annotations when the launch reads it — its pod launched, but no generation
-// of it recorded its addresses yet — gets the name of the live pod replaced in it, and an
-// annotation another writer adds between that read and the suspension (the Agent Sandbox
-// controller writes one of its own) stands beside it: the suspension is a merge patch of its one
-// annotation key, never a write of the whole map.
 func TestReplacingALivePodNamesItBesideEveryOtherAnnotation(t *testing.T) {
 	t.Parallel()
 	const between = "example.io/written-between"
@@ -239,9 +215,6 @@ func TestReplacingALivePodNamesItBesideEveryOtherAnnotation(t *testing.T) {
 	}
 }
 
-// A final verdict whose cause cannot be confirmed — the cached Sandbox names no pod, and reading
-// the Sandbox itself fails — is Uncertain, never a death: the claim stays watched and is evaluated
-// again once the read can answer.
 func TestAnEndWhoseSandboxCannotBeReadIsUncertain(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
@@ -258,11 +231,6 @@ func TestAnEndWhoseSandboxCannotBeReadIsUncertain(t *testing.T) {
 	}
 }
 
-// The pod store and the Sandbox store are fed by two informers that nothing orders, so the pod's
-// end can reach the runtime before the Suspended patch that names it does. A final verdict on a
-// role whose cached Sandbox does not name its pod is confirmed with one read of the Sandbox
-// itself before it is reported: with the Sandbox store 300 ms behind, the tester whose pod the
-// reviewer's launch replaced is still reported Displaced, never a death to charge.
 func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withLaggingSandboxInformer(300*time.Millisecond))
@@ -286,15 +254,11 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	if !ended.Displaced || ended.Locator != testerLoc {
 		t.Errorf("the tester's end behind a lagging Sandbox store: %s, Displaced %t, at %+v (%s); want it displaced at its recorded locator", ended.Kind, ended.Displaced, ended.Locator, ended.Detail)
 	}
-	if err := <-spawned; err != nil {
+	if err := testwait.Receive(t, "the reviewer's Spawn", spawned); err != nil {
 		t.Fatalf("Spawn the reviewer: %v", err)
 	}
 }
 
-// A pod the daemon set out to replace whose suspension the API server refused runs on, undeleted:
-// the suspension and the name of the pod it replaces travel in one write, so the Sandbox names no
-// pod. A role that dies there later is a death like any other, not Displaced, so a role that keeps
-// dying in a pod that is never replaced still spends its launch budget.
 func TestARefusedReplacementNamesNoPod(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -331,9 +295,6 @@ func TestARefusedReplacementNamesNoPod(t *testing.T) {
 	}
 }
 
-// Replacing a pod that already ended — it failed, or its workspace-init did — ends no process of
-// the daemon's: whatever ran there ended with the pod. The Sandbox names no replaced pod, so the
-// roles recorded in it are reported as the pod's own ends, never Displaced.
 func TestReplacingAnEndedPodNamesNothing(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*corev1.Pod){
@@ -373,16 +334,6 @@ func TestReplacingAnEndedPodNamesNothing(t *testing.T) {
 	}
 }
 
-// An eviction ends every role of the pod, and the roles' checks run one after another, so a
-// sibling's launch can replace the evicted pod before a role's check reads it. The pod's own
-// reason goes with the pod, so the launch that replaces it records that end on the Sandbox, keyed
-// by the pod's uid, and the role checked afterwards reads the eviction there: the tester is
-// evicted, the reviewer's start replaces the pod, and the tester's next check carries the eviction
-// — this daemon's check, and a restarted daemon's, which reads the same Sandbox. Its end is still
-// the pod's own and never the daemon's, so it is not Displaced. The negative control is the
-// replacement suspending the Sandbox as before, recording nothing: the tester's check then reads
-// `not_recorded_process` with no pod end and no eviction in its detail, which is what
-// INFRA-2009's review measured at b7085e21.
 func TestARoleCheckedAfterASiblingReplacedItsEvictedPodReadsTheEviction(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -431,11 +382,6 @@ func TestARoleCheckedAfterASiblingReplacedItsEvictedPodReadsTheEviction(t *testi
 	}
 }
 
-// The end a replacement records is written in the suspension, which the Sandbox store can hear of
-// after the pod store has shown the replacing pod: the two informers are ordered by nothing. A
-// check made in that window confirms its verdict with one read of the Sandbox itself (evaluate),
-// and a verdict that read no end off the cached Sandbox is read again from the one that records
-// it. The negative control is that read again left out: the check then carries no pod end.
 func TestAnEndedPodsRecordIsReadPastALaggingSandboxStore(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -445,7 +391,6 @@ func TestAnEndedPodsRecordIsReadPastALaggingSandboxStore(t *testing.T) {
 		withoutController(), withLaggingSandboxInformer(2*time.Second))
 	want := runtime.PodEnd("Evicted", evictedMessage)
 
-	// The launch's suspension, as the API server holds it: the record of the ended pod's end.
 	stored, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
 	if err != nil {
 		t.Fatal(err)
@@ -455,7 +400,6 @@ func TestAnEndedPodsRecordIsReadPastALaggingSandboxStore(t *testing.T) {
 	if err := g.dyn.Tracker().Update(sandboxGVR, recording, testNamespace); err != nil {
 		t.Fatal(err)
 	}
-	// The pod that replaced it, which the pod store, undelayed, shows first.
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 		t.Fatal(err)
 	}

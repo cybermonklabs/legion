@@ -1,0 +1,97 @@
+kind: Fixed
+body: |-
+  A listener that is not an edge listener holds a request made with a broker token to the private
+  projects that token names. Before, only the edge listener checked a token's projects, so on a
+  shared listener a session of any project could take another project's role with a hard claim,
+  a private project's included, receive its role messages and kept backlog, read the role, publish
+  to its lane, follow the project's Dispatch events, list its sessions, interest records, Legion
+  agents and successors with their roles and topics, read a session's entry and send it a direct
+  message. Now `POST /v1/roles/set` and `GET /v1/roles/{role}` answer a role of a private project
+  the token does not name `403 role_not_in_project`; a read of any other role whose holder, live or
+  lapsed, is such a project's session alone answers as a role no claim holds, and neither a
+  claim's `409` or takeover `503`, a publish to that role's lane, a publish handed to a stopped
+  Legion agent, nor the `503` of a holder read that did not answer names such a session;
+  `POST /v1/messages/publish` answers a subject of such a project, a role lane in either form among
+  them, `403 topic_not_in_project`; `POST /v1/interests/subscribe` answers a topic of one, a
+  failed-delivery report of one, or a wildcard that reaches either such as
+  `notifications.dispatch.issue.>`, `403 topic_not_in_project` naming each refused topic, and at
+  each registration, one refused for its topics included, removes such a topic from the session's
+  stored row and releases the session's claims of such a project's roles; `GET /v1/sessions`,
+  `GET /v1/interests/` and `GET /v1/sessions/{session_id}/successors` leave out a session that is
+  such projects' alone, live or stopped, a hidden session's successors are not read, and a
+  successor read that fails is the retryable `503` naming no successor;
+  `GET /v1/registry/{session_id}` (`include=stopped` included) and `GET /v1/interests/{session_id}`
+  answer such a session as one nobody has heard of; the Legion agent reads
+  (`/v1/legion/agents?issue=`, `/v1/legion/agents/sessions/{session_id}` and
+  `/v1/legion/agents/roles/{role_token}`) leave out each agent of such a project; and every other
+  row, entry and interest record shows no role or topic of such a project. `POST /v1/messages/send`
+  answers a target that is such projects' alone, live, stopped, or a stopped Legion agent of such a
+  project, as a session no listener has heard of, storing, handing off and waking nothing, and a
+  target whose Legion agent entry cannot be read, a refused read included, `503` with
+  `Retry-After: 1`. The relay acknowledges undelivered each frame of such a project to a session a
+  broker token registered, counted in
+  `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored and a
+  role claimed before the project became private stop at once; a failed-delivery report is the
+  project's of the subject it reports on; Dispatch's `notifications.dispatch.server.started`
+  announcement of `{commit, started_at}` is delivered; and a frame it cannot place in a project,
+  any other Dispatch payload that is no event among them, is withheld as the edge withholds it,
+  under `ambiguous_key`, `prototype_key`, `frame_unread` or `dispatch_project_unread`, while a
+  private project is one the token does not name. The relay and the send read the token's projects
+  from the session's registration entry in this replica's session cache, which every registration
+  and every role claim that lands writes with whether a broker token wrote it and when, so a
+  credential another replica writes takes effect here once the cache receives it. A role claim
+  writes its credential only once it lands, and a refused claim leaves the session's as it was; a
+  claim that lands with a broker token writes that token's projects on the session's entry and on
+  its known-session record, and one with no broker token keeps the entry's credential and the
+  record's scope; both writes land only on the registration the claim's refresh left, by its
+  admission token and registration time, never over a newer one. A heartbeat on the unchanged
+  path, the one entry write of a heartbeat that changed nothing, writes its token's credential
+  with its own registration time; a change of the token's projects or broker-token mark, or a
+  known-session record that does not hold the token's projects as its scope, sends the heartbeat
+  to the full path, which writes both again. A clean stop judges its
+  conditions on one live revision and, only where they admit it, copies that revision's credential
+  and admission token onto the known-session record and deletes that same revision, fenced on it,
+  reading, judging and copying again where a write lands between; it answers its retryable failure
+  with nothing deleted where the copy fails, and a stop its conditions keep reads no record. So a
+  session that stopped after a claim landed keeps the claim's scope, and no stop or claim of an
+  older registration writes over a newer one's record. The known-session record
+  keeps the projects of the session's last registering or claiming broker token, the principal
+  they were recorded under and the time of the write that recorded them; a registration whose
+  record write fails stands only where the record names its principal and its projects. A stopped
+  session is judged by one registration's scope, never the union of its gone entry's and its
+  record's. A registration refused for a private project's topic decides what to remove on the
+  interest row its bucket's leader holds and repairs the session's consumer filter and
+  known-session record each time, answering `503 registration_repair_failed` with `Retry-After: 1`
+  where a repair fails, a session lock that was not free or a refused or denied filter update among
+  them. A successor read that fails keeps its `400`, `413` or `503`, and names no successor whose
+  own records failed to a caller held to a scope. A session entry or known-session record an
+  earlier build wrote or rewrote, which records no scope this build stamped, is held as a private
+  project's session the token does not name while such a project exists - hidden from reads,
+  refused sends, its private frames given back until its next registration - and served as before
+  once none exists. A public project, a role or topic of no project, a GitHub topic and the token's
+  own projects are served, and the shared bearer, identity tokens and open loopback, which present
+  no broker token, are not held. The listener reads the private projects from
+  `envoy_private_projects`, which the topology provisioner creates and Dispatch fills, once before
+  `/v1` serves and every 2 seconds after.
+  Until its first synced listing, a missing or unsynced bucket is absent: the listener reads no
+  project as private, reports `envoy_private_projects_absent` 1 and logs the state once on entry.
+  Before Dispatch writes a complete list there is no list to enforce, so exposure equals the
+  earlier listener's.
+  After a synced listing, a missing, unsynced or refused bucket leaves no list until another
+  synced listing.
+  A refused read is unknown even before the first synced listing.
+  A listener that connects as a static NATS user does not read the bucket and reads no project as
+  private, and a refused reader asks again a minute later.
+  Other failed reads keep the last list for 30 seconds.
+  While it holds no list it may act on, a request that would act for a project its token does not name,
+  public or private, a list holding a row that needs the list among them, gets `503
+  private_projects_unknown` with `Retry-After: 1` saying the list has not been read yet or is too
+  old, a frame that needs the list is given back to the consumer and judged again, the new gauge
+  `envoy_private_projects_unknown` reads 1, and the listener logs `listener holds no list of private
+  projects it may act on` at WARN every 30 seconds; a read that needs a known-session record the
+  store does not answer for is the bus-unavailable `503`. The auth service, Dispatch and the
+  listeners roll out in any order; enforcement starts when Dispatch's writer puts `synced`
+  (`deploy/README.md`, Private projects rollout).
+time: 2026-12-20T21:58:00Z
+custom:
+    Issue: INFRA-9386

@@ -32,13 +32,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// leakCheckPin is the pin these tests give the launcher's environment, spelled as the worker
-// image spells one.
 const leakCheckPin = "leak-check-v15"
 
-// pinLeakCheck gives the launcher a test starts after it the pin tag in its own environment,
-// which fixtureenv takes out of the test process, and holds that the environment names no gh
-// directory and no GitHub token: the launcher installs only what the daemon pushes it.
 func pinLeakCheck(t *testing.T, tag string) {
 	t.Helper()
 	t.Setenv(leakguard.TagVariable, tag)
@@ -49,12 +44,6 @@ func pinLeakCheck(t *testing.T, tag string) {
 	}
 }
 
-// packedLeakCheck is what the daemon serves of the check's repository: a tarball shaped as
-// GitHub's (every member under one `<owner>-<repo>-<sha>` directory, the check's own under its
-// leak-check directory, one file of the repository outside it), whose check is launcher, with
-// every other file of its manifest beside it (the python file, the README and the must-pass lines)
-// and a fixture of incompressible bytes large enough that the packed body takes two slices,
-// packed as the daemon packs it (leakguard.PackTarballManifest).
 func packedLeakCheck(t *testing.T, launcher string) []byte {
 	t.Helper()
 	fixture := make([]byte, shimwire.LauncherSlicePayloadBytes+4096)
@@ -76,7 +65,6 @@ func packedLeakCheck(t *testing.T, launcher string) []byte {
 	return body
 }
 
-// packedFiles is how many regular files the packed body holds.
 func packedFiles(t *testing.T, body []byte) int {
 	t.Helper()
 	zipped, err := gzip.NewReader(bytes.NewReader(body))
@@ -99,7 +87,6 @@ func packedFiles(t *testing.T, body []byte) int {
 	}
 }
 
-// slicedLeakCheck is the launcher_leak_check sequence the daemon pushes of body at tag.
 func slicedLeakCheck(t *testing.T, tag string, body []byte) []shimwire.LauncherLeakCheck {
 	t.Helper()
 	frames, err := shimwire.SplitLeakCheck(tag, body)
@@ -112,15 +99,11 @@ func slicedLeakCheck(t *testing.T, tag string, body []byte) []shimwire.LauncherL
 	return frames
 }
 
-// servedLeakCheck is the sequence of a check that answers its --help, counting each run in the
-// file runs, packed and sliced at tag.
 func servedLeakCheck(t *testing.T, tag, runs string) []shimwire.LauncherLeakCheck {
 	t.Helper()
 	return slicedLeakCheck(t, tag, packedLeakCheck(t, leakguardtest.AnswersHelp(runs)))
 }
 
-// pushLeakCheck sends every slice of frames on conn and answers the launcher's result for each,
-// in order, each answering the slice it was sent for.
 func pushLeakCheck(t *testing.T, conn *roleConn, frames []shimwire.LauncherLeakCheck) []shimwire.LauncherLeakCheckResult {
 	t.Helper()
 	results := make([]shimwire.LauncherLeakCheckResult, 0, len(frames))
@@ -140,8 +123,6 @@ func pushLeakCheck(t *testing.T, conn *roleConn, frames []shimwire.LauncherLeakC
 	return results
 }
 
-// requireInstalled holds that a whole sequence was installed at its last slice: every slice
-// before it taken, and the last answered Installed.
 func requireInstalled(t *testing.T, results []shimwire.LauncherLeakCheckResult, log string) {
 	t.Helper()
 	for index, got := range results {
@@ -152,7 +133,6 @@ func requireInstalled(t *testing.T, results []shimwire.LauncherLeakCheckResult, 
 	}
 }
 
-// requireRefused holds that result refuses its slice with the pod's cause sentence, and answers it.
 func requireRefused(t *testing.T, got shimwire.LauncherLeakCheckResult) string {
 	t.Helper()
 	if got.OK || got.Installed || !strings.HasPrefix(got.Error, leakguard.RefusalPrefix) || strings.Contains(got.Error, "\n") {
@@ -161,7 +141,6 @@ func requireRefused(t *testing.T, got shimwire.LauncherLeakCheckResult) string {
 	return got.Error
 }
 
-// helpRuns is how many times a check of leakguardtest.AnswersHelp ran: one line in runs each.
 func helpRuns(t *testing.T, runs string) int {
 	t.Helper()
 	body, err := os.ReadFile(runs)
@@ -174,14 +153,11 @@ func helpRuns(t *testing.T, runs string) int {
 	return strings.Count(string(body), "\n")
 }
 
-// installedLine is the one line the launcher logs of an install, the line the production check
-// of a pod reads.
 func installedLine(dir string, frames []shimwire.LauncherLeakCheck) string {
 	return fmt.Sprintf("launcher: installed the shared public leak check %s at %s, served by the daemon (sha256 %s)",
 		frames[0].Tag, dir, frames[0].SHA256[:12])
 }
 
-// installLines is every line of log that says the launcher installed the check.
 func installLines(log string) []string {
 	var lines []string
 	for _, line := range strings.Split(log, "\n") {
@@ -192,11 +168,6 @@ func installLines(log string) []string {
 	return lines
 }
 
-// requireInstalledAt holds that dir holds the check of pin, read the way every role's shim reads it
-// under a deployment that runs a shared leak check: with the pin and the deployment's manifest
-// digest (leakguard.CheckerVar) in its environment. The digest is the install's own: this test is
-// of the install landing whole at its pin, and the comparison itself, with every file of the
-// manifest spoiled in turn, is leakguard's (TestInstalledAnswersTheCheckOfThePinAlone).
 func requireInstalledAt(t *testing.T, dir, pin string) {
 	t.Helper()
 	recorded, err := os.ReadFile(filepath.Join(dir, ".installed-tag"))
@@ -213,8 +184,6 @@ func requireInstalledAt(t *testing.T, dir, pin string) {
 	}
 }
 
-// tree is every entry under root with its mode and, for a file, its bytes, so a test reads
-// whether a refused install left the directory and its parent as they were.
 func tree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	entries := map[string]string{}
@@ -246,11 +215,6 @@ func tree(t *testing.T, root string) map[string]string {
 	return entries
 }
 
-// A role's guard under the deployment's digest runs its private copy of the shared check under
-// leakguard.PrivateCopyBase, which that package spells itself, since this one imports it: the
-// role's own private directory as role-init binds it back inside the role's namespaces alone, and
-// as the controller's pod mounts its one role's. A layout that moved the directory would leave the
-// guard copying under a root-owned mount point no role can write, or into /tmp.
 func TestTheGuardsPrivateCopyIsMadeInTheRolesOwnPrivateDirectory(t *testing.T) {
 	t.Parallel()
 	if want := FixedRoot + "/" + RolePrivateDir; leakguard.PrivateCopyBase != want {
@@ -258,16 +222,6 @@ func TestTheGuardsPrivateCopyIsMadeInTheRolesOwnPrivateDirectory(t *testing.T) {
 	}
 }
 
-// A role's guard keeps private and internal repository visibility answers under
-// leakguard.RoleStateBase, which that package spells itself, since this one imports it: the
-// role's own state directory as role-init binds it back inside the role's namespaces alone, and
-// as the controller's pod mounts its one role's. A layout that moved the directory would leave
-// the guard keeping nothing, or reading a root-owned mount point no role can write. `legion gh`
-// keeps its copies of gh's help there too, under cmd/legion's ghRoleStateBase, which is set from
-// this constant; this package cannot import cmd/legion, a main package, so it holds the constant.
-// There no other role of the pod can write a copy that changes what this role's wrapper parses,
-// and a layout that moved the directory would send the help keep back to $XDG_STATE_HOME, which
-// every role of the pod can write, since all run as one user.
 func TestTheGuardsVisibilityKeepIsInTheRolesOwnStateDirectory(t *testing.T) {
 	t.Parallel()
 	if want := FixedRoot + "/" + RoleStateDir; leakguard.RoleStateBase != want {
@@ -275,10 +229,6 @@ func TestTheGuardsVisibilityKeepIsInTheRolesOwnStateDirectory(t *testing.T) {
 	}
 }
 
-// The launcher names its own pin in every hello, so the daemon knows to push it the check; a
-// launcher whose environment names no pin says nothing of a check at all, and refuses a check
-// pushed to it anyway, writing nothing.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheHelloNamesTheLaunchersLeakCheckPin(t *testing.T) {
 	t.Run("a pin", func(t *testing.T) {
@@ -308,12 +258,6 @@ func TestTheHelloNamesTheLaunchersLeakCheckPin(t *testing.T) {
 	})
 }
 
-// The controller's pod is the single-role form: its one launcher takes the pushed check, installs
-// it where every role's shim reads it, logs the one line a pod's production check reads, and
-// answers Installed at the last slice; the connection goes on serving starts. A reconnection of
-// the same process says it is installed, and a sequence pushed again on it is answered Installed
-// at once with no second install.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheSingleRoleLauncherInstallsThePushedCheckOnce(t *testing.T) {
 	pinLeakCheck(t, leakCheckPin)
@@ -350,9 +294,6 @@ func TestTheSingleRoleLauncherInstallsThePushedCheckOnce(t *testing.T) {
 	}
 }
 
-// What a launcher process installed is its own: a new Run over a directory an earlier one
-// installed into says it has installed nothing, and installs over that install when pushed.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestANewLauncherProcessInstallsOverTheInstallItFinds(t *testing.T) {
 	pinLeakCheck(t, leakCheckPin)
@@ -382,11 +323,6 @@ func TestANewLauncherProcessInstallsOverTheInstallItFinds(t *testing.T) {
 	}
 }
 
-// An issue pod's one container installs the check once for all its roles: the daemon pushes it
-// on the first role's connection, the second role's first slice is answered Installed, the check
-// is verified once, and a role that reconnects says it is installed. Nothing of a role's
-// namespaces is needed, since no generation starts.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheRolesOfOneContainerInstallTheCheckOnce(t *testing.T) {
 	pinLeakCheck(t, leakCheckPin)
@@ -421,9 +357,6 @@ func TestTheRolesOfOneContainerInstallTheCheckOnce(t *testing.T) {
 	f.conns["reviewer"] = again
 }
 
-// Two roles' connections may carry the same sequence at once. The install runs under one lock:
-// whichever slice makes the body whole installs it, every other slice of either caller finds it
-// installed, both sequences end Installed, and the check is verified once.
 func TestTwoCallersOfOneCheckInstallInstallItOnce(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "leak-check")
@@ -453,7 +386,7 @@ func TestTwoCallersOfOneCheckInstallInstallItOnce(t *testing.T) {
 		})
 	}
 	close(begin)
-	callers.Wait()
+	testwait.Returns(t, "both callers' install sequences to end", callers.Wait)
 	for caller, got := range last {
 		if !got.Installed {
 			t.Errorf("caller %d's last slice answered %#v, want Installed", caller, got)
@@ -471,9 +404,6 @@ func TestTwoCallersOfOneCheckInstallInstallItOnce(t *testing.T) {
 	}
 }
 
-// buildsBytecode is a stand-in check whose --help names --build-bytecode, and whose
-// --build-bytecode writes a pair of the cache tag standin-1 beside the module, as the check's own
-// does: some bytecode, and the hash file of the module and of that bytecode, two sha256sum lines.
 const buildsBytecode = `here=$(dirname "$0")
 if [ "$1" = --build-bytecode ]; then
   mkdir "$here/__pycache__" &&
@@ -485,12 +415,6 @@ echo '# Usage: check-public-text FILE..., gh-guard ARGS, or REMOTE URL. --build-
 exit 1
 `
 
-// The pod's launcher records the bytecode pair its install built (leakguard.InstallServed's
-// answer: the cache tag and what sha256sum prints of the pair's two sha256sum lines), and a role's
-// shim told it finds the install holds it (leakguard.Installed). Every role the launcher starts is
-// told that pair under leakguard.BytecodeCheckerVar where it is told the deployment's checker
-// (leakguard.CheckerVar), over whatever value the start or the container carried, and is told none
-// where it is told no checker or the install built none; a launcher with no install tells none.
 func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing.T) {
 	t.Parallel()
 	dir, build := filepath.Join(t.TempDir(), "leak-check"), t.TempDir()
@@ -557,14 +481,6 @@ func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing
 	}
 }
 
-// The pod's launcher runs the check from its own copy under its build directory
-// (leakguard.ServedInstall.BuildDir), never beside the install, under the scratch every role
-// writes. An issue pod's container passes the role homes volume (RoleHomesDir), which role-init
-// covers with the rest of the roles directory in every role's namespace, binding back each role's
-// own directories alone; the controller's single-role container passes its own private directory,
-// which no other role exists to write. An install through the roles-dir form's managers builds its
-// pair there and leaves nothing behind.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheLeakCheckInstallRunsTheCheckWhereNoOtherRoleReaches(t *testing.T) {
 	pinLeakCheck(t, leakCheckPin)
@@ -598,12 +514,6 @@ func TestTheLeakCheckInstallRunsTheCheckWhereNoOtherRoleReaches(t *testing.T) {
 	}
 }
 
-// A check that cannot be installed is refused with the pod's own cause sentence, and the
-// directory, which holds an earlier install, is left as it was with nothing beside it: a body
-// that did not arrive as it was sent (and a retry of the true one then installs, since the
-// refused slices were dropped), a tag that is not the launcher's pin, and a check whose --help
-// does not answer.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestARefusedLeakCheckLeavesTheDirectoryAsItWas(t *testing.T) {
 	for _, tc := range []struct {
@@ -677,9 +587,6 @@ func TestARefusedLeakCheckLeavesTheDirectoryAsItWas(t *testing.T) {
 	}
 }
 
-// testerRolesDir is an issue pod's roles directory holding one role, the tester, with its
-// launcher token, which newManagers reads for each role it is given, and the role homes volume's
-// directory (RoleHomesDir), where the launcher builds the shared check's bytecode.
 func testerRolesDir(t *testing.T) string {
 	t.Helper()
 	rolesDir := shortTempDir(t)
@@ -695,27 +602,6 @@ func testerRolesDir(t *testing.T) string {
 	return rolesDir
 }
 
-// relentlessReaper runs PID 1's reaper (reapOrphans) over managers and guard with a SIGCHLD always
-// waiting, so it starts a new pass as soon as it ends one, until the stop it answers. Before the
-// reaper starts it starts a child of the test process that exits at once and that the reaper must
-// take. stop ends the reaper, waits for it, and fails t unless the reaper took that child, which
-// the child's own wait says by answering ECHILD or ESRCH (reapedByAnother): a reaper that took
-// nothing raced nothing. The wait is the child's own rather than a probe of its pid, which another
-// process may have taken by then. The reaper takes every exited child of the test process, so a
-// test that runs it is not parallel, and runs its own commands through guard or while the reaper
-// is stopped.
-//
-// passed waits until a whole pass of the reaper that began after the call has ended, and reports
-// whether one did. The signals channel holds one SIGCHLD, so a send completes only once the reaper
-// has taken the one before it, and the reaper takes the next only once its pass is over. When
-// passed is called, n sends are counted: send n+2 completes after the call (the count of send n+1
-// had not been made, and the sender counts each send before it makes the next), so the pass that
-// takes it begins after the call, and send n+4 completes only once the reaper has taken send n+3,
-// after that pass ended.
-//
-// Neither waits on the reaper past 30 s before the test binary's deadline (reaperBound): a pass
-// that never ends fails t by name there, in stop, or answers false from passed, rather than hold
-// the test until Go's alarm.
 func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop func(), passed func() bool) {
 	t.Helper()
 	orphan := exec.Command("/bin/sh", "-c", "exit 0")
@@ -746,7 +632,7 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 		select {
 		case <-ended:
 		case <-time.After(reaperBound(t)):
-			t.Errorf("the reaper's goroutines had not ended %s after its stop, to 30 s before the test binary's deadline: a pass of it never ended", time.Since(began).Round(time.Millisecond))
+			t.Errorf("the reaper's goroutines had not ended %s after its stop, at the end of reaperBound: a pass of it never ended", time.Since(began).Round(time.Millisecond))
 			return
 		}
 		if err := orphan.Wait(); !reapedByAnother(err) {
@@ -760,26 +646,10 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 	return stop, passed
 }
 
-// reaperBound is how long a wait on PID 1's reaper that begins now may last: until 30 s before
-// the test binary's deadline, three years at most under -timeout 0, so every such wait in a row
-// gives up at the same moment however many there are, and the failure and the row's cleanups
-// still run before Go's alarm.
 func reaperBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 3*365*24*time.Hour, 30*time.Second)
+	return testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)
 }
 
-// metTheReaper is start with the race between PID 1's reaper and a command's own wait run to its
-// end before that wait reads the command's exit: once start has started the command, the answer
-// waits for the command to exit and then for a whole pass of the reaper that began after it
-// (passed). By then a command the guard holds is still its own wait's, and any other's exit is
-// the reaper's, so its own wait answers ECHILD. A row whose control left the race to the machine
-// needed a pass to land between an unguarded command's exit and its wait, and failed whenever none
-// did (TestPutBacksUnderThePodsReaperKeepTheirExitStatus in CI's daemon-go, 2026-11-21: "none of 5
-// put-backs with no guard lost an exit to the reaper"). A command that never exits, or a reaper
-// that never finishes a pass, fails t by name at 30 s before the test binary's deadline
-// (reaperBound), naming how long the wait took. A start that begins once that moment has passed
-// waits for nothing: the first such start in t says so, once (deadlinePassed), since the row then
-// ran out of time, whatever the reaper did.
 func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool) procgroup.Starter {
 	return func(cmd *exec.Cmd) (func(), error) {
 		done, err := start(cmd)
@@ -799,27 +669,19 @@ func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool) pro
 		}
 		began := time.Now()
 		if !testwait.Holds(reaperBound(t), time.Millisecond, ended) {
-			t.Errorf("the command %d (%s) had not exited %s after it started, to 30 s before the test binary's deadline", pid, strings.Join(cmd.Args, " "), time.Since(began).Round(time.Millisecond))
+			t.Errorf("the command %d (%s) had not exited %s after it started, at the end of reaperBound", pid, strings.Join(cmd.Args, " "), time.Since(began).Round(time.Millisecond))
 			return done, nil
 		}
 		exited := time.Now()
 		if !passed() {
-			t.Errorf("the reaper finished no pass in the %s after the command %d exited, to 30 s before the test binary's deadline", time.Since(exited).Round(time.Millisecond), pid)
+			t.Errorf("the reaper finished no pass in the %s after the command %d exited, at the end of reaperBound", time.Since(exited).Round(time.Millisecond), pid)
 		}
 		return done, nil
 	}
 }
 
-// deadlinePassed holds, for each test, whether metTheReaper has said that the test binary's
-// deadline less 30 s passed before a command started.
 var deadlinePassed sync.Map
 
-// While the install's verification runs — the served check's `--help`, a child of the launcher,
-// which is its pod's PID 1 — the guard holds its pid, so no pass of the pod's reaper can take its
-// exit before the install's own wait reads it (TestTheLeakCheckInstallSurvivesPID1sReaper is that
-// race). The check served here writes its own pid and waits, while it runs, until the test has
-// read the guard, so the answer does not depend on how fast a reaper's pass is on this machine.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
 func TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns(t *testing.T) {
 	pinLeakCheck(t, leakCheckPin)
@@ -839,10 +701,8 @@ func TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns(t *t
 		err  error
 	}
 	read := make(chan reading, 1)
-	// The bound is read here, on the test's goroutine: waitBound fails t when no time is left.
 	bound := waitBound(t)
 	go func() {
-		// The check is let go on every path, so the install the test waits on below ends.
 		defer func() { _ = os.WriteFile(release, nil, 0o600) }()
 		var pid int
 		if !testwait.Holds(bound, 10*time.Millisecond, func() bool {
@@ -877,39 +737,16 @@ func TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns(t *t
 	}
 }
 
-// installsUnderReaper is how many installs TestLeakCheckInstallPIDOneHelper makes through the
-// guard, and controlInstalls how many it makes with no guard. Every run of the check meets the
-// reaper (metTheReaper), so each install is a race the reaper has run, not a chance at one.
 const (
 	installsUnderReaper = 5
 	controlInstalls     = 5
 )
 
-// The launcher is its pod's PID 1, whose reaper reaps every exited child the launcher does not
-// hold (reapOrphans), and the install's one run of the served check (`--help`, leakguard's
-// verifyServed) is the launcher's own child. It starts through the guard the reaper skips
-// (pidGuard.starter, which newManagers gives the pod's install): a run whose exit the reaper took
-// first fails its own wait with `waitid: no child processes`, or under gVisor at times `wait: no
-// child processes` or `waitid: no such process`, and the role's launch is refused with it.
-// The row runs in the pod's shape, the test binary as PID 1 of a PID namespace of its own
-// (TestLeakCheckInstallPIDOneHelper), so the reaper's passes read that namespace's /proc, a handful
-// of processes, and reap only the helper's own children. Each run of the check meets a pass because
-// metTheReaper waits for one, not because passes are short.
 func TestTheLeakCheckInstallSurvivesPID1sReaper(t *testing.T) {
 	t.Parallel()
 	t.Logf("%s", runAsPIDOne(t, "TestLeakCheckInstallPIDOneHelper"))
 }
 
-// TestLeakCheckInstallPIDOneHelper is TestTheLeakCheckInstallSurvivesPID1sReaper's body, run as
-// PID 1 under relentlessReaper. The check is installed installsUnderReaper times, each by a
-// container's managers as newManagers wires them, and every install must succeed. The control
-// comes after them, with the reaper still running: the same check installed controlInstalls times
-// with procgroup.NoReaper, as an install outside a launcher runs it, and every one must be
-// refused, its run reaped by the reaper (reapedByAnother). Every run of the check, both ways, meets
-// the reaper before its own wait reads its exit (metTheReaper, through the start newManagers gave
-// the install): the row once left that race to the machine, its control trying up to 200 installs
-// for one a pass happened to land on.
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	if os.Getenv(pidOneHelperEnv) != "1" {
@@ -923,9 +760,6 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	frames := slicedLeakCheck(t, leakCheckPin, body)
 	installs, build := t.TempDir(), t.TempDir()
 	rolesDir := testerRolesDir(t)
-	// The managers whose generations the reaper skips, which run none here. A failed pass of a
-	// namespaced manager's reaper is logged rather than thrown, and the log is read below: a
-	// reaper whose passes failed raced nothing.
 	reaperLog := &lockedBuffer{}
 	guard := &pidGuard{}
 	managers, err := newManagers(Config{RolesDir: rolesDir, Roles: []string{"tester"}, Stdout: reaperLog, Stderr: reaperLog}, guard)
@@ -933,11 +767,6 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop, passed := relentlessReaper(t, managers, guard)
-	// Each install runs in a goroutine of its own and is waited for until 15 s before the test
-	// binary's deadline, after reaperBound's 30 s: a pass that never ends while it holds the
-	// guard's lock holds every guarded start with it, and the row then fails here, by name, with
-	// how long it waited. A message of metTheReaper's before it says whether the reaper finished
-	// its passes; without one, the install itself was slow.
 	install := func(what string, run func() error) error {
 		got := make(chan error, 1)
 		go func() { got <- run() }()
@@ -945,8 +774,8 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 		select {
 		case err := <-got:
 			return err
-		case <-time.After(testwait.Bounded(t, 3*365*24*time.Hour, 15*time.Second)):
-			t.Fatalf("%s had not returned %s after it began, to 15 s before the test binary's deadline: its start waits on the guard's lock, which a reaper pass that never ends holds, or the install is slow", what, time.Since(began).Round(time.Millisecond))
+		case <-time.After(testwait.Bounded(t, testwait.DefaultSpan+15*time.Second, 15*time.Second)):
+			t.Fatalf("%s had not returned %s after it began, 15 s after reaperBound's end: its start waits on the guard's lock, which a reaper pass that never ends holds, or the install is slow", what, time.Since(began).Round(time.Millisecond))
 			return nil
 		}
 	}
@@ -959,7 +788,6 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 			stop()
 			t.Fatal(err)
 		}
-		// The start newManagers gave the install, the guard's, meeting the reaper on every run.
 		installers[0].check.start = metTheReaper(t, installers[0].check.start, passed)
 		var last shimwire.LauncherLeakCheckResult
 		_ = install(fmt.Sprintf("install %d", index), func() error {
