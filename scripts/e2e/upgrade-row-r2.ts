@@ -284,6 +284,10 @@ export const RELEASED_NOT_TAKEN = "Claude Code ended the step without taking the
  *  (`session.state`), which comes before the accept, never left the mod link's queue
  *  (`ModRequestNotSentError`): the relay logs it with each offer of a frame that read failed. */
 const ADMISSION_READ_FAILED = /session\.state was not sent/;
+/** claude-envoy's line for each offer of a frame it naks as its own because the mod did not answer
+ *  that read, which no failure of the frame counts. */
+const ADMISSION_WAIT =
+  /frame \d+ waits for Claude Code's mod, which did not answer the admission read; it comes again — .*session\.state was not sent/;
 /** The offers a Send of a terminal session must be held off through while its mod polls no more:
  *  past the third, at which a relay that counts them as failures gives the frame up
  *  (`RELAY_ATTEMPTS_BEFORE_FAILED`). */
@@ -351,17 +355,21 @@ function cardOf(facts: SendFacts, read: AttemptRead | undefined): CardRead | str
   return facts.card(read.delivery, !read.listed);
 }
 
-/** The cause the servers' relays logged with each offer of a frame that failed, in order: today's
- *  failure of a frame, or the wait of one for a mod that did not answer the admission read. */
+/** The cause the servers' relays logged with each frame they failed, in order. */
 function failures(stderr: string[]): string[] {
   return stderr.flatMap((line) => {
-    const error =
-      /consumer delivery: frame \d+ failed.*? — (.*)$/.exec(line)?.[1] ??
-      /frame \d+ waits for Claude Code's mod, which did not answer the admission read; it comes again — (.*)$/.exec(
-        line
-      )?.[1];
+    const error = /consumer delivery: frame \d+ failed.*? — (.*)$/.exec(line)?.[1];
     return error === undefined ? [] : [error];
   });
+}
+
+/** How many offers of a frame failed at the admission's read of the mod's state, from the servers'
+ *  stderr: where the relay naks such a frame as its own, the line it writes for each offer that
+ *  says the frame waits for the mod; else each failure of a frame whose cause is that read. */
+function admissionOffers(stderr: string[]): number {
+  const waits = stderr.filter((line) => ADMISSION_WAIT.test(line)).length;
+  if (waits > 0) return waits;
+  return failures(stderr).filter((error) => ADMISSION_READ_FAILED.test(error)).length;
 }
 
 /** What each read's stored fields hold beyond an attempt no session accepted: an accept, a write
@@ -489,7 +497,7 @@ function stopUnheld(f: SendFacts): string | undefined {
 function heldOffVerdict(f: SendFacts): SendJudgement {
   const continuedAt = stamp(f.driven.continuedAt);
   const errors = failures(f.stderr);
-  const offers = errors.filter((error) => ADMISSION_READ_FAILED.test(error)).length;
+  const offers = admissionOffers(f.stderr);
   const read = f.reads.stopped;
   const card = cardOf(f, read);
   const ofStop = (post: Post) => ok(post) && continuedAt !== undefined && post.at <= continuedAt;
@@ -621,7 +629,7 @@ function lateVerdict(f: SendFacts): SendJudgement {
   const sentAt = stamp(f.driven.sentAt);
   const continuedAt = stamp(f.driven.continuedAt);
   const errors = failures(f.stderr);
-  const offers = errors.filter((error) => ADMISSION_READ_FAILED.test(error)).length;
+  const offers = admissionOffers(f.stderr);
   const read = f.reads.late;
   const card = cardOf(f, read);
   const facts: Record<string, unknown> = {
