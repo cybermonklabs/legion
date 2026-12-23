@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from sources import SourceError
+from sources import SourceError, gcloud_cat_missing
 
 _NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\Z')
 
@@ -45,15 +45,8 @@ class Store:
         proc = subprocess.run(['gcloud', 'storage', 'cat', uri], capture_output=True, timeout=120, check=False)
         if proc.returncode == 0:
             return proc.stdout
-        if proc.returncode == 1 and not proc.stdout:
-            error = proc.stderr.strip()
-            if error == b'ERROR: (gcloud.storage.cat) One or more URLs matched no objects.':
-                return None
-            if error.splitlines() == [
-                b'ERROR: (gcloud.storage.cat) The following URLs matched no objects or files:',
-                uri.encode(),
-            ]:
-                return None
+        if gcloud_cat_missing(proc, uri):
+            return None
         raise SourceError('read of protected weekly object failed')
 
     def create(self, name, data):

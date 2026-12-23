@@ -105,6 +105,19 @@ class SourceError(RuntimeError):
     pass
 
 
+def gcloud_cat_missing(probe, uri):
+    """Recognize a CLI miss for the single requested object or glob."""
+    if probe.returncode != 1 or probe.stdout:
+        return False
+    error = probe.stderr.strip()
+    if isinstance(error, str):
+        error = error.encode()
+    return error.splitlines() in (
+        [b'ERROR: (gcloud.storage.cat) One or more URLs matched no objects.'],
+        [b'ERROR: (gcloud.storage.cat) The following URLs matched no objects or files:', uri.encode()],
+    )
+
+
 class ContextLimit(SourceError):
     pass
 

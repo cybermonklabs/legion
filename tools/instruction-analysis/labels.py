@@ -7,7 +7,7 @@ from random import Random
 import subprocess
 
 from kinds import OUTSIDE_CODEBOOK
-from sources import SourceError, instant, read_rows
+from sources import SourceError, gcloud_cat_missing, instant, read_rows
 
 
 @dataclass(frozen=True)
@@ -25,11 +25,10 @@ class Label:
 
 def _records(store, what='page labels'):
     if str(store).startswith('gs://'):
-        result = subprocess.run(['gcloud', 'storage', 'cat', str(store).rstrip('/') + '/**.json'],
-                                capture_output=True, text=True)
+        uri = str(store).rstrip('/') + '/**.json'
+        result = subprocess.run(['gcloud', 'storage', 'cat', uri], capture_output=True, text=True)
         if result.returncode:
-            if (not result.stdout and result.stderr.strip() ==
-                    'ERROR: (gcloud.storage.cat) One or more URLs matched no objects.'):
+            if gcloud_cat_missing(result, uri):
                 return
             raise SourceError(f'{what}: gcloud storage cat exited {result.returncode}')
         decoder = json.JSONDecoder()
