@@ -571,8 +571,9 @@ type agentEditRoutePeerReply struct {
 // started it as one, and runs nothing otherwise: a copy is started with this test's name and the
 // marker in its environment (startAgentEditRoutePeer), and every other run of the package's
 // tests skips it.
+//
+//nolint:paralleltest // in the copy that runs it, it is the only test, and it ends that process.
 func TestAgentEditRoutePeerChild(t *testing.T) {
-	// Not parallel: in the copy that runs it, it is the only test, and it ends that process.
 	if os.Getenv(agentEditRoutePeerChildEnv) != "1" {
 		t.Skip("this process was not started as a warm row's room holder (" + agentEditRoutePeerChildEnv + " is not 1)")
 	}

@@ -23,6 +23,8 @@ import (
 // The key a version's totals are stored and read under is the SHA-256 of a rendering of any size,
 // summed with no copy of the rendering: an edit sums the rendering it starts from and the one it
 // writes, and a copy of each would be a document's worth of bytes per edit.
+//
+//nolint:paralleltest // it measures what the whole process allocates (runtime.MemStats.TotalAlloc).
 func TestMarkdownSumCopiesNoRendering(t *testing.T) {
 	markdown := strings.Repeat("A paragraph of the document.\n\n", 1<<15)
 	want := sha256.Sum256([]byte(markdown))

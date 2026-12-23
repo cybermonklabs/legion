@@ -42,9 +42,9 @@ func allocatedBytes(run func()) (bytes uint64, allocations float64) {
 // the read of the block it is found in, and the mentions and the question blocks of one block of
 // that document within 64 KiB. Whole-document stand-ins exceed these bounds and fail through
 // the EDITCOST-EXPECTED marker.
+//
+//nolint:paralleltest // it measures what the whole process allocates (runtime.MemStats.TotalAlloc and testing.AllocsPerRun).
 func TestThePrimitivesAllocateInProportion(t *testing.T) {
-	// Not parallel: it measures what the whole process allocates (runtime.MemStats.TotalAlloc
-	// and testing.AllocsPerRun).
 	probe := editCostProbe(t)
 	token := primitive(t, probe, "StreamedToken", wholeStreamedToken)
 	readBlock := primitive(t, probe, "ReadBlockInTransaction", wholeReadBlockInTransaction)

@@ -99,8 +99,9 @@ const editCostFootnoteAttempts = 3
 // before it answered, on the 1 MiB prose fixture; the footnote rows below hold a definition the
 // edited paragraph refers to, and then a thousand of them beside a thousand blocks of another
 // kind holding the same bytes, whose two edits allocate alike.
+//
+//nolint:paralleltest // it changes GOMAXPROCS and GOGC for allocation measurements.
 func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
-	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
 	logEditCostRuntime(t, "ambient")
 	oldMaxProcs := runtime.GOMAXPROCS(1)
 	defer func() {
@@ -359,8 +360,9 @@ func editCostBlockReference(t *testing.T, service *Service, artifactID, block st
 // document it checks them in: the same `needs` pointer, resolved on a layout of 100 unrelated
 // blocks and on one of 10,000, allocates within a kibibyte of the same. A pass building a
 // map of every block would instead allocate in proportion to the document.
+//
+//nolint:paralleltest // it changes GOMAXPROCS and GOGC for allocation measurements.
 func TestAnEditsPointerCheckAllocatesInProportion(t *testing.T) {
-	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
 	logEditCostRuntime(t, "ambient")
 	oldMaxProcs := runtime.GOMAXPROCS(1)
 	defer func() {
@@ -438,8 +440,9 @@ func TestAnEditsPointerCheckAllocatesInProportion(t *testing.T) {
 // A warm edit of a document whose clocks sum past the cap ygo decodes in one update, and whose
 // state one encode still writes, copies no state: it allocates less than half the length of the
 // state the document holds. The next row exceeds the encode cap and must be refused.
+//
+//nolint:paralleltest // it changes GOMAXPROCS and GOGC for allocation measurements.
 func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
-	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
 	logEditCostRuntime(t, "ambient")
 	oldMaxProcs := runtime.GOMAXPROCS(1)
 	defer func() {
@@ -649,8 +652,9 @@ func editCostUndecodableState(t *testing.T, service *Service, artifactID string)
 // checks the answer, and TestAgentEditsTouchOnlyTheirBlocks checks block work.
 // A control that retains every match range must exceed this allocation bound on the same fixture,
 // or the bound does not detect the fault it is meant to catch.
+//
+//nolint:paralleltest // it changes GOMAXPROCS and GOGC for allocation measurements.
 func TestARepeatedPhraseAllocatesNothingPerUnselectedMatch(t *testing.T) {
-	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
 	logEditCostRuntime(t, "ambient")
 	oldMaxProcs := runtime.GOMAXPROCS(1)
 	defer func() {

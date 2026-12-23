@@ -64,7 +64,7 @@ func transactionReadDiffers(doc *crdt.Doc) string {
 		got, gotErr = ReadUnsharedInTransaction(txn, txn.GetXmlFragment("prosemirror"))
 	})
 	if wantErr != nil || gotErr != nil {
-		if wantErr == nil || gotErr == nil || wantErr.Error() != gotErr.Error() && !(isMarkValueError(wantErr) && isMarkValueError(gotErr)) {
+		if wantErr == nil || gotErr == nil || wantErr.Error() != gotErr.Error() && (!isMarkValueError(wantErr) || !isMarkValueError(gotErr)) {
 			return fmt.Sprintf("ReadUnshared: %v\nReadUnsharedInTransaction: %v", wantErr, gotErr)
 		}
 		return ""

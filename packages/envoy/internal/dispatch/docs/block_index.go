@@ -1505,7 +1505,7 @@ func (s *Service) recordIndexedTotals(ctx context.Context, artifactID string) (b
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var version int
 	var stored string
 	var stamp *int

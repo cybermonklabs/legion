@@ -43,10 +43,9 @@ import (
 // that reader both edits would fork the store cold. The document holding an inline `html` node
 // makes its cold edit render whole twice over, for its load and for the text the renderer writes
 // as it stands, so that line names two causes, `load,verbatim text`.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault), and a run points the process's own stdin at the lines the command reads.
 func TestTheAgentEditTallyCountsEachPathAndCause(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's
-	// that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault), and a run points
-	// the process's own stdin at the lines the command reads.
 	var written logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&written, nil))
 	ctx := context.Background()

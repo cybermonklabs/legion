@@ -1639,8 +1639,9 @@ func TestAnAgentInsertAmongClosingReadingsSucceedsBesideUntouchedBlocks(t *testi
 // staged (uncreatable) element through the live sparse service path consults the sparse layout:
 // creating an absent staged element returns the schema refusal (not ErrStandIn), and retyping when
 // an untouched sibling already holds that staged element succeeds without reading that sibling.
+//
+//nolint:paralleltest // pmdoc.UseStagedBlockForTest installs a schema manifest the whole test process reads.
 func TestAnAgentRetypeWithAStagedElementUsesTheSparseLayout(t *testing.T) {
-	// Not parallel: pmdoc.UseStagedBlockForTest installs a schema manifest the whole test process reads.
 	t.Run("absent staged element refused as schema", func(t *testing.T) {
 		restore, err := pmdoc.UseStagedBlockForTest("future", false)
 		if err != nil {

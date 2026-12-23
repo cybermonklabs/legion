@@ -123,8 +123,9 @@ import (
 // answer, a line outside the window - is written as the rows the command reads: the stored
 // update a room's flush writes, the version a settlement writes, and the line the access log
 // would have written, built from the plain document's own request.
+//
+//nolint:paralleltest // a run points the process's own stdin at the lines the command reads.
 func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
-	// Not parallel: a run points the process's own stdin at the lines the command reads.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	env := map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()}
@@ -635,8 +636,9 @@ type agentEditShareNarrowedState struct{ known, flagged bool }
 // it, the bound a keyed write's line can lie outside the window by, and selects the `dispatch:
 // request` lines of Dispatch's own container. Piping it into `gcloud logging read` gives
 // collection and classification one source for their window bounds.
+//
+//nolint:paralleltest // a run points the process's own stdin at the lines the command reads.
 func TestAgentEditSharePrintsItsFilter(t *testing.T) {
-	// Not parallel: a run points the process's own stdin at the lines the command reads.
 	const (
 		from = "2026-11-30T04:00:00Z"
 		// The lines the command keeps none of: the filter's range is the only reader of its

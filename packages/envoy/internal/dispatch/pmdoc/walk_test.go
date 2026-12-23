@@ -470,8 +470,9 @@ func blockquoteChains(depth, nodes int) *Node {
 
 // A positioned walk keeps one path, whose length follows depth rather than the number of
 // branches: both a hundred and ten thousand siblings cost one sizes slice and one path slice.
+//
+//nolint:paralleltest // it measures allocations (testing.AllocsPerRun refuses a parallel test).
 func TestPositionedWalkReusesItsPath(t *testing.T) {
-	// Not parallel: measures allocations.
 	var baseline float64
 	for _, branches := range []int{100, 10_000} {
 		doc := blockquoteChains(5, branches)

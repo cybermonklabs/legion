@@ -142,9 +142,9 @@ var replayRooms = []string{"warm", "cold"}
 // Replay each edit kind on each shape, warm and cold, for job.sh's byte-for-byte comparison.
 // Each run also checks its own version/outcome digests, unexpected refusals and nonempty output,
 // independently of what the other checkout reports.
+//
+//nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
 func TestAgentEditsStoreTheBasesVersions(t *testing.T) {
-	// Not parallel: the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the
-	// process's.
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
 	// Nothing settles under the replay: a settlement writing a version between an edit and the

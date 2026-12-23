@@ -220,8 +220,9 @@ func TestTheBlockCarryEqualsTheWholeCarry(t *testing.T) {
 
 // Changing the answer masks selects the approved version's retained carry records, not the
 // untouched live decisions, asks or checks. An unrelated prose edit never carries approval.
+//
+//nolint:paralleltest // countRenders records every document render in this process.
 func TestACarryReadsNoUntouchedBlock(t *testing.T) {
-	// Not parallel: countRenders records every document render in this process.
 	const prose = "Context version 0."
 	const content = prose + "\n\n" +
 		"::::decision{#d1}\nShip on Friday.\n\n:::reading{#r1}\nFriday morning.\n:::\n::::\n\n" +
@@ -308,8 +309,9 @@ func TestACarryReadsNoUntouchedBlock(t *testing.T) {
 // untouched blocks (nested decisions with readings, nested asks in blockquotes/list items,
 // flip-opaque lists and nested check marks) drive previously unseen answer keys with zero renders
 // of untouched blocks and at most one whole render of approved version A.
+//
+//nolint:paralleltest // countRenders records every document render in this process.
 func TestACarryRendersNoUntouchedComplexBlock(t *testing.T) {
-	// Not parallel: countRenders records every document render in this process.
 	const prose = "Complex context v0."
 	const content = prose + "\n\n" +
 		":::::callout{#c-dec kind=\"note\"}\n::::decision{#d1}\nShip on Friday.\n\n:::reading{#r1}\nFriday morning.\n:::\n::::\n:::::\n\n" +

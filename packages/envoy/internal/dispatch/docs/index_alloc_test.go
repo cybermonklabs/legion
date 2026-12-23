@@ -43,8 +43,9 @@ const editIndexAllocAttempts = 2
 // changed it in: the same edit with the same mentions, while the untouched paragraphs grow from
 // 100 to 10,000, indexes within editIndexAllocBudget of the same bytes. A failing allocation
 // row uses the EDITCOST-EXPECTED marker.
+//
+//nolint:paralleltest // it changes GOMAXPROCS and GOGC for allocation measurements.
 func TestAnEditsIndexAllocatesInProportion(t *testing.T) {
-	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
 	logEditCostRuntime(t, "ambient")
 	oldMaxProcs := runtime.GOMAXPROCS(1)
 	defer func() {

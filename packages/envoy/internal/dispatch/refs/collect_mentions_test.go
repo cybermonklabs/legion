@@ -23,7 +23,7 @@ func TestCollectMentionsResolvesTheScansIssueKeysInOneRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	createReferenceProject(t, tx, "ACME")
 	insertResolverIssue(t, tx, "ACME-1", 1)
 

@@ -79,8 +79,9 @@ import (
 // request's range away, an update stored past the after boundary's margin, a version written
 // after the request's own and an update no fold can apply - are rows no request of this test
 // makes.
+//
+//nolint:paralleltest // a run points the process's own stdin at the lines the command reads.
 func TestAgentEditShareDiagnosticCountsTheUnknownStates(t *testing.T) {
-	// Not parallel: a run points the process's own stdin at the lines the command reads.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	env := map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()}

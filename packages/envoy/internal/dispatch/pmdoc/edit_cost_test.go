@@ -3562,8 +3562,9 @@ func TestTheBareQuoteAnswersWhatTheQuoteAnswers(t *testing.T) {
 // corpus before and after each single-block change, insert and delete, and on the future-block
 // fixture of manifest_test.go, whose staged typed block raises the document's since to the
 // schema's version.
+//
+//nolint:paralleltest // UseStagedBlockForTest installs a schema manifest the whole test process reads.
 func TestTheBlocksSinceEqualsDocumentSince(t *testing.T) {
-	// Not parallel: UseStagedBlockForTest installs a schema manifest the whole test process reads.
 	since := primitive(t, editCostProbe(t), "LayoutSince", wholeLayoutSince)
 	check := func(t *testing.T, name string, doc *Node, layout *Layout) {
 		t.Helper()

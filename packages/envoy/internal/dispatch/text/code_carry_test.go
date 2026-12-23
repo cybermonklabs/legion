@@ -144,8 +144,9 @@ func insideACodeBlock(ranges []CodeRange, offset int) bool {
 
 // For top-level fences CodeAtOffsets allocates its answer and sink: two allocations,
 // independent of how many code blocks the body holds. Container state is not exercised here.
+//
+//nolint:paralleltest // it measures allocation (testing.AllocsPerRun refuses a parallel test).
 func TestCodeAtOffsetsAllocatesItsAnswerAlone(t *testing.T) {
-	// Not parallel: it measures allocation (testing.AllocsPerRun refuses a parallel test).
 	var body strings.Builder
 	for range 500 {
 		body.WriteString("A paragraph of prose.\n\n```\nfenced code\n```\n\n")

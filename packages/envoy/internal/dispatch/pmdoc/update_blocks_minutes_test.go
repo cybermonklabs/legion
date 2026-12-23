@@ -12,8 +12,9 @@ import (
 // the write writes. Two plan tasks share one id, as a browser's paste leaves them until a
 // settlement stamps them, and the edit changes the second; two rows with unique ids are the
 // controls. Each seed is written as a build before size was creatable stored it, since this
-// build refuses to set a size outside the bound. It is not parallel: CreateStagedForTest and
-// UseManifestForTest change what the whole package creates.
+// build refuses to set a size outside the bound.
+//
+//nolint:paralleltest // CreateStagedForTest and UseManifestForTest change what the whole package creates.
 func TestUpdateDocumentBlocksPairsAMinutesValueByItsPlaceInTheDocument(t *testing.T) {
 	plan := func(id, size, body string) string {
 		return ":::plan_task{#" + id + ` size="` + size + `"}` + "\n" + body + ".\n:::\n\n"

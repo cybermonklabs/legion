@@ -315,6 +315,7 @@ func TestMentionsWithoutAResolverIsExtractAt(t *testing.T) {
 // and each bare key and `#id`, the ones no resolver answers for too, in body order, and nothing
 // in text that writes none. Each mention Mentions answers stands at one of them.
 func TestCandidateOffsetsHoldEveryMentionWhateverResolves(t *testing.T) {
+	t.Parallel()
 	body := "dispatch://CORE-1/ask/2a7f1c90 then CORE-1 and #q2, again CORE-9 and #nothing, `CORE-2` in code."
 	at := func(prefix string) int { return len(prefix) }
 	want := []int{

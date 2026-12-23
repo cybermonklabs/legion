@@ -95,8 +95,8 @@ func TestLiveEditFinderMatchesTheWholeEditFinder(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // testing.AllocsPerRun changes GOMAXPROCS.
 func TestLiveEditFinderSelectsARepeatedMarkdownOccurrenceWithoutPerMatchAllocations(t *testing.T) {
-	// Not parallel: testing.AllocsPerRun changes GOMAXPROCS.
 	measure := func(repeats int) float64 {
 		tree := document(paragraphOf(textOf(strings.TrimSpace(strings.Repeat("word ", repeats)), Mark{Type: "strong"})))
 		doc, fragment := writeTree(t, tree)

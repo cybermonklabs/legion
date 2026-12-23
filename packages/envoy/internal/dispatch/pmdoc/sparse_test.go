@@ -768,8 +768,8 @@ func textblockRangesIn(doc *Node, r Range, limit int) []Range {
 	return ranges
 }
 
+//nolint:paralleltest // UseStagedBlockForTest installs a schema manifest the whole test process reads.
 func TestASparseFragmentKeepsOnlyTheStagedElementsItsCurrentDocumentHolds(t *testing.T) {
-	// Not parallel: UseStagedBlockForTest installs a schema manifest the whole test process reads.
 	restore, err := UseStagedBlockForTest("future", false)
 	if err != nil {
 		t.Fatal(err)
