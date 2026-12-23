@@ -168,9 +168,10 @@ def _go_work_modules(go_work):
 def _registry_head_tree(rctx, workspace, head):
     """Reads into head, and returns, the paths of the fixture's tree.
 
-    They are _TREE_ROOTS, the go.mod and go.sum of each module go.work uses, each patch that
-    MODULE.bazel names, and each file that a load of a BUILD.bazel or .bzl file among them names,
-    so a load the head adds reaches the tree with no edit here.
+    They are _TREE_ROOTS, the go.mod and go.sum of each module go.work uses, each file that
+    MODULE.bazel includes and each patch that it or an included file names, and each file that a
+    load of a BUILD.bazel or .bzl file among them names, so a load or an include the head adds
+    reaches the tree with no edit here.
     """
     tree, queue = [], list(_TREE_ROOTS)
     for _ in range(10000):
@@ -185,8 +186,8 @@ def _registry_head_tree(rctx, workspace, head):
         found = []
         if name == "go.work":
             found = _go_work_modules(text)
-        elif name == "MODULE.bazel":
-            found = [_label_path(name, s) for s in text.split('"')[1::2] if s.startswith("//") and s.endswith(".patch")]
+        elif name == "MODULE.bazel" or name.endswith(".MODULE.bazel"):
+            found = [_label_path(name, s) for s in text.split('"')[1::2] if s.startswith("//") and (s.endswith(".patch") or s.endswith(".MODULE.bazel"))]
         elif name.endswith(".bzl") or name.endswith("BUILD.bazel"):
             for part in text.split("load(")[1:]:
                 part = part.lstrip()

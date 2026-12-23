@@ -63,6 +63,15 @@ func Setup(t *testing.T, work string, in Inputs) string {
 		"BUILD.bazel":  "exports_files([\"package.json\"], visibility = [\"//visibility:public\"])\n",
 		"package.json": "{}\n",
 	})
+	// A tree's go_sdk.nogo names an analyzer built from the tree's own packages, which a fixture's
+	// tree lacks, and rules_go resolves it for every Go rule. Gazelle runs no analyzer, so the
+	// repository that names it holds rules_go's default in its place.
+	nogo := filepath.Join(work, "nogo")
+	write(t, nogo, map[string]string{
+		"REPO.bazel":  "",
+		"BUILD.bazel": "alias(name = \"nogo\", actual = \"@@rules_go+//:default_nogo\", visibility = [\"//visibility:public\"])\n\nexports_files([\"scope.bzl\"], visibility = [\"//visibility:public\"])\n",
+		"scope.bzl":   "INCLUDES = []\nEXCLUDES = []\n",
+	})
 	home := filepath.Join(work, "home")
 	write(t, home, map[string]string{".bazelrc": strings.Join([]string{
 		"startup --host_jvm_args=-Xmx3g",
@@ -70,6 +79,7 @@ func Setup(t *testing.T, work string, in Inputs) string {
 		"common --repo_env=GOPROXY=file://" + in.Modules,
 		"common --repo_env=GOSUMDB=off",
 		"common --override_repository=bun_deps=" + bunDeps,
+		"common --override_repository=rules_go++go_sdk+io_bazel_rules_nogo=" + nogo,
 		// A download the cache cannot answer fails, naming its URL, also where the network is
 		// open.
 		"common --repository_disable_download",
