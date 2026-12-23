@@ -1,0 +1,155 @@
+diff --git a/packages/dispatch/web/src/lib/browser-timings.ts b/packages/dispatch/web/src/lib/browser-timings.ts
+index 6d85d600603c0a6b1ea1c9040a6324a399603280..25aea92161f04b3dc82258fc12e59a15f6eee758 100644
+--- a/packages/dispatch/web/src/lib/browser-timings.ts
++++ b/packages/dispatch/web/src/lib/browser-timings.ts
+@@ -181,7 +181,9 @@ function releaseInboxPaints(press: NamedPress): void {
+ 
+ function makeRoomForNamedDraw(): void {
+   const oldest = namedDraws.size === PRESS_LIMIT ? namedDraws.values().next().value : undefined;
+-  if (oldest !== undefined) dropNamedPress(oldest.press);
++  if (oldest === undefined) return;
++  oldest.cancel();
++  dropNamedPress(oldest.press);
+ }
+ 
+ function watched(press: NamedPress): boolean {
+@@ -473,9 +475,6 @@ function markWriteOverBound(press: NamedWritePress): void {
+ }
+ 
+ export function dropNamedPress(press: NamedPress): void {
+-  if (press.name === TIMING_MARK.inboxOpen) {
+-    for (const draw of namedDraws) if (draw.press === press) draw.cancel();
+-  }
+   endRun(press);
+   press.result?.cancel();
+   press.cancelBound?.();
+@@ -580,7 +579,7 @@ export function drawInboxOpenResult(
+     root,
+     selector,
+     (draw, estimateAt, record) => {
+-      if (estimated ? !press.marked : current()) {
++      if (current()) {
+         const answered = drawnFromAnswer();
+         const request = answered ? press.request : undefined;
+         const requestStart = answered ? press.answeredRequestStart : undefined;
+@@ -622,26 +621,9 @@ export function drawInboxOpenResult(
+       watchScroll: true,
+     }
+   );
+-  const ends = () => {
+-    cancel(true);
+-  };
+-  const watcher = { cancel: ends, leaveView: ends, press };
++  const watcher = { cancel, leaveView: cancel, press };
+   namedDraws.add(watcher);
+-  return () => {
+-    const { markOverBound } = press;
+-    if (
+-      !cancel() ||
+-      press.cancelBound !== undefined ||
+-      markOverBound === undefined ||
+-      press.marked ||
+-      !isCurrent() ||
+-      !stillHere(press.visit) ||
+-      watched(press)
+-    ) {
+-      return;
+-    }
+-    armBound(press, markOverBound);
+-  };
++  return cancel;
+ }
+ 
+ function measuredFields({ attempts, fields }: PressAnswer): MeasuredRequest {
+diff --git a/packages/dispatch/web/src/lib/inbox-open-watch.ts b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+index 8c91cc2b59c3386b3dab9a306ff667f802c2e713..f6906f5f484a32458d88668b8e51a64f7f8eaed7 100644
+--- a/packages/dispatch/web/src/lib/inbox-open-watch.ts
++++ b/packages/dispatch/web/src/lib/inbox-open-watch.ts
+@@ -622,12 +622,8 @@ function missedPaint(open: OpenWatch): InboxOpenWatchRecord | undefined {
+  *  cannot check: each box of the result that holds words of its own carries its owner's tag,
+  *  no result fades in from opacity 0, and the Inbox loads no web font. Break one and the watch
+  *  awaits no entry for those words, or Chromium makes none in time (it records nothing painted
+- *  at opacity 0 or before its font), so the open ends early or at a frame estimate. A watch that
+- *  took its frame estimate ends the open at that estimate when it stops, because the open is no
+- *  longer current (`isCurrent`) or by the cancel it returns, whose `ends` says the open ends with
+- *  the watch; `done` then gets the estimate though the open is no longer current. Only a watch
+- *  whose result draws again and whose open goes on leaves the open to what comes after it. The
+- *  cancel stops a watch still running, and says whether it did. */
++ *  at opacity 0 or before its font), so the open ends early or at a frame estimate. The cancel it
++ *  returns stops a watch still running, and says whether it did. */
+ export function waitForInboxOpen(
+   draws: BrowserDraws,
+   isCurrent: () => boolean,
+@@ -654,7 +650,7 @@ export function waitForInboxOpen(
+       readonly held?: InboxPaintHold;
+     };
+   }
+-): (ends?: boolean) => boolean {
++): () => boolean {
+   let frameBound: Draw | undefined;
+   let painted = false;
+   // The end rule reads when each element was put into the page and the entries this watch was
+@@ -810,7 +806,6 @@ export function waitForInboxOpen(
+   const bound = twoFrameBound(since);
+   const sample = () => {
+     if (!isCurrent()) {
+-      if (endAtEstimate()) return;
+       // A frame can come before the bound's timer: past the bound, the open ends over it.
+       if (finish() && untilBound(started) === 0) inboxOpen.overBound();
+       return;
+@@ -847,7 +842,7 @@ export function waitForInboxOpen(
+         attempt(() => {
+           decided = true;
+           if (!isCurrent()) {
+-            if (!endAtEstimate()) finish();
++            finish();
+             return;
+           }
+           decided = false;
+@@ -878,18 +873,15 @@ export function waitForInboxOpen(
+           }
+           decided = true;
+         });
+-        // An open whose decision failed still ends: a completed result at its estimate, with its
+-        // missed paint where that record can still be made, one still drawing at the open's bound.
++        // An open whose answer failed still ends at its estimate.
+         if (!decided && isCurrent()) {
+-          attempt(() => {
+-            if (endAtEstimate()) return;
+-            const left = untilBound(started);
+-            if (left > 0) {
+-              waitNative(Math.min(FIRST_SCREEN_ELEMENT_WAIT_MS, left));
+-            } else if (finish()) {
+-              inboxOpen.overBound();
+-            }
+-          });
++          let missed: InboxOpenWatchRecord | undefined;
++          if (!open.drawing) {
++            attempt(() => {
++              missed = missedPaint(open);
++            });
++          }
++          attempt(() => output(draw, missed));
+         }
+         rethrow();
+       }, wait);
+@@ -919,11 +911,7 @@ export function waitForInboxOpen(
+     },
+     watchScroll,
+   });
+-  // At the open's bound a watch with no answer yet ends the open over its bound: an earlier
+-  // watch's estimate can have cancelled the press's own bound, so this watch sends that mark.
+-  let timeout = setTimeout(() => {
+-    if (finish()) inboxOpen.overBound();
+-  }, untilBound(started));
++  let timeout = setTimeout(finish, untilBound(started));
+   // The page may have changed while no watch observed it.
+   noteLayoutChange(open);
+   open.journal.layoutFrom = draws.layoutChanges;
+@@ -940,5 +928,5 @@ export function waitForInboxOpen(
+   // No completion runs synchronously from replay: the first sample judges completeness, once
+   // the caller has the watch's cancel handle. All live checks apply.
+   for (const entry of inboxOpen.held?.entries ?? []) drawn(entry);
+-  return (ends = false) => endAtEstimate(ends) || finish();
++  return finish;
+ }

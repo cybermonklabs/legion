@@ -1,0 +1,45 @@
+diff --git a/packages/dispatch/web/src/features/doc/ProofDocument.tsx b/packages/dispatch/web/src/features/doc/ProofDocument.tsx
+index 7c0dea126d35ee3375649c55da496f3e814016b6..13f0efeb016c2e9c63d688b844e7efce02feb662 100644
+--- a/packages/dispatch/web/src/features/doc/ProofDocument.tsx
++++ b/packages/dispatch/web/src/features/doc/ProofDocument.tsx
+@@ -1405,20 +1405,26 @@ export function ProofDocument({
+           {askBlockHosts.map((host) => {
+             const blockId = String(host.node.attrs.blockId);
+             const selected = selectedDecision?.blockId === blockId ? selectedDecision : undefined;
+-            return (
+-              <InboxOpenPaintScope key={host.key} threadId={selected?.threadId}>
+-                <AskBlockCard
+-                  ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+-                  footer={selected?.footer ?? keptDecisionFooters?.get(blockId)}
+-                  host={host}
+-                  inBody={false}
+-                  inboxResult={selected?.threadId}
+-                  onAnswered={blockAnswered}
+-                  owner={owner.kind === "document" ? owner : undefined}
+-                  readOnly={blocksReadOnly}
+-                  rowResolution={isClosed}
+-                  served={servedAsks.get(blockId)}
+-                />
++            const card = (
++              <AskBlockCard
++                ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
++                footer={selected?.footer ?? keptDecisionFooters?.get(blockId)}
++                host={host}
++                inBody={false}
++                inboxResult={selected?.threadId}
++                key={host.key}
++                onAnswered={blockAnswered}
++                owner={owner.kind === "document" ? owner : undefined}
++                readOnly={blocksReadOnly}
++                rowResolution={isClosed}
++                served={servedAsks.get(blockId)}
++              />
++            );
++            return selected === undefined ? (
++              card
++            ) : (
++              <InboxOpenPaintScope key={host.key} threadId={selected.threadId}>
++                {card}
+               </InboxOpenPaintScope>
+             );
+           })}
