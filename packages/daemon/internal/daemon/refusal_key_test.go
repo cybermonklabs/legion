@@ -229,13 +229,6 @@ func (s *roleService) takenKeys() []string {
 	return slices.Clone(s.taken)
 }
 
-// leaves makes role unclaimed again at the role route.
-func (l *listenerStandIn) leaves(role string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.holders, role)
-}
-
 // intercept has before run on each publish before its answer, from now on.
 func (s *roleService) intercept(before func(listenerwire.PublishRequest) (listenerAnswer, bool)) {
 	s.listener.mu.Lock()
@@ -345,6 +338,52 @@ func restarted(runner *outbox) *outbox {
 		now: runner.now, owedDelivered: runner.owedDelivered, corePoint: runner.corePoint, coreNow: runner.coreNow}
 }
 
+// launchSession is the session the launch of role's claim records, which a send deliverHeld
+// publishes is for.
+func launchSession(t *testing.T, runner *outbox, role string) string {
+	t.Helper()
+	launch, err := runner.heldClaim(context.Background(), nil, claim.Token(role))
+	if err != nil || launch.Session == "" {
+		t.Fatalf("UNKNOWN: read the session of %s's launch: %q (%v)", role, launch.Session, err)
+	}
+	return string(launch.Session)
+}
+
+// relaunchedOn is the operator's stop and retry of role's claim, whose next launch comes up
+// registering session, an id its claim did not record before: a relaunch that resumes that
+// session.
+func relaunchedOn(t *testing.T, runner *outbox, role, session string) {
+	t.Helper()
+	token := claim.Token(role)
+	machine, ok := runner.supervisor.Machine(token)
+	if !ok {
+		t.Fatalf("UNKNOWN: no machine for %s", token)
+	}
+	if err := machine.Handle(context.Background(), supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+		t.Fatalf("the operator's stop of %s: %v", token, err)
+	}
+	if err := decisionsEnded(t, machine); err != nil {
+		t.Fatal(err)
+	}
+	retriedIntoAFreshSession(t, runner, machine)
+	generation := machine.Claim().Generation
+	for _, ev := range []supervise.Event{
+		supervise.StreamHello{Claim: token, Generation: generation},
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: t.TempDir() + "/resumed.jsonl"},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: session},
+	} {
+		if err := machine.Handle(context.Background(), ev); err != nil {
+			t.Fatalf("bring up %s's launch %d on %s: handle %T: %v", token, generation, session, ev, err)
+		}
+	}
+	if err := decisionsEnded(t, machine); err != nil {
+		t.Fatal(err)
+	}
+	if got := launchSession(t, runner, role); got != session {
+		t.Fatalf("UNKNOWN: %s's launch %d records session %s, want %s", token, generation, got, session)
+	}
+}
+
 // publishedKeys is the dedupe key of each publish the listener was asked for, in order.
 func publishedKeys(listener *listenerStandIn) []string {
 	var keys []string
@@ -381,12 +420,16 @@ func refusalsOf(t *testing.T, pool *store.Pool, id int64) int {
 // daemon could not read is an outcome it did not read: the next attempt sends the same key, reads
 // the recorded 404 in full, and the attempt after it goes out under a new key.
 //
-// A send that the listener stored for a session other than the one it was for (deliverHeld's
-// senders) counts that take once and waits, sending nothing, while that session holds the role,
-// across several backoff periods and across a stop of the daemon: the role service answers the same
-// key with that delivery again, and a new key would be handed to that session too. Once the
-// session no longer holds the role, the send goes out under the counted key and reaches its target
-// once.
+// A send for a launch's session (deliverHeld's senders) goes out only while the listener names no
+// other session the role's holder: while an earlier launch's session holds it, across several
+// backoff periods and across a stop of the daemon, nothing is sent, and once the launch's own
+// session does, the send goes out under its key and reaches it once. Where the holder changes
+// between that read and the publish, and the listener stores the send for another session, the take
+// is counted once and the row waits, sending nothing, while that session holds the role: the role
+// service answers the same key with that delivery again. Once the launch's session holds the role,
+// the send goes out under the counted key and reaches it once. The wait is on the target alone, so
+// where the claim's next launch resumes the taking session's id, that launch is the target and gets
+// the send.
 //
 // The control is each other retry a row makes: after a 503, a 503 maybe_stored, a 500, a 421, a
 // 401, a 504 delivery_failed for a holder that did not store the forward, a 502 whose body is cut
@@ -490,9 +533,42 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 			continue
 		}
 		for _, stop := range []bool{false, true} {
-			name := row.name + ", taken by another session"
+			name := row.name + ", an earlier launch's session holding the role"
 			if stop {
-				name += " before the daemon stops"
+				name += " across a stop of the daemon"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				listener := newListenerStandIn(t, 0, "")
+				service := listener.answersAsRoleService(answeredTaken)
+				runner, id, topic := row.queue(t, listener)
+				role := strings.TrimPrefix(topic, notify.RoleTopicPrefix)
+				service.otherHolds(role, "ses_earlier")
+				first := publishKey(t, runner.pool, id)
+				for attempt := range 3 {
+					if stop && attempt == 1 {
+						runner = restarted(runner)
+					}
+					runRowAt(t, runner, id, 5*time.Minute)
+				}
+				if keys := publishedKeys(listener); len(keys) != 0 {
+					t.Fatalf("publishes under %v while the listener names ses_earlier, an earlier launch's session, the holder; want none", keys)
+				}
+				listener.holds(role, launchSession(t, runner, role))
+				service.holderTakes()
+				runRowAt(t, runner, id, 5*time.Minute)
+				if keys := publishedKeys(listener); !slices.Equal(keys, []string{first}) {
+					t.Fatalf("publishes under %v; want one publish under %s once the launch's session holds the role", keys, first)
+				}
+				if _, kept := outboxRowOf(t, runner.pool, id); kept || !slices.Equal(service.takenKeys(), []string{first}) {
+					t.Fatalf("the row is kept: %t, and the target took %v; want the row finished and the message taken once, under %s", kept, service.takenKeys(), first)
+				}
+			})
+		}
+		for _, relaunch := range []bool{false, true} {
+			name := row.name + ", taken by another session"
+			if relaunch {
+				name += " whose own id the next launch resumes"
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -500,12 +576,11 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				service := listener.answersAsRoleService(answeredElsewhere)
 				runner, id, topic := row.queue(t, listener)
 				role := strings.TrimPrefix(topic, notify.RoleTopicPrefix)
+				target := launchSession(t, runner, role)
+				listener.holds(role, target)
 				first := publishKey(t, runner.pool, id)
 				runRowAt(t, runner, id, 0)
 				service.otherHolds(role, "ses_other")
-				if stop {
-					runner = restarted(runner)
-				}
 				for range 3 {
 					runRowAt(t, runner, id, 5*time.Minute)
 				}
@@ -513,12 +588,16 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 					t.Fatalf("publishes under %v and %d refusals counted while ses_other holds the role; want the one publish ses_other took, counted once",
 						keys, refusalsOf(t, runner.pool, id))
 				}
-				listener.leaves(role)
+				if relaunch {
+					relaunchedOn(t, runner, role, "ses_other")
+				} else {
+					listener.holds(role, target)
+				}
 				service.holderTakes()
 				runRowAt(t, runner, id, 5*time.Minute)
 				second := record.AfterRefusals(first, 1)
 				if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, second}) {
-					t.Fatalf("publishes under %v; want %s, which ses_other took, then %s once it left the role", keys, first, second)
+					t.Fatalf("publishes under %v; want %s, which ses_other took, then %s once the launch's session holds the role", keys, first, second)
 				}
 				if _, kept := outboxRowOf(t, runner.pool, id); kept || !slices.Equal(service.takenKeys(), []string{second}) {
 					t.Fatalf("the row is kept: %t, and the target took %v; want the row finished and the message taken once, under %s", kept, service.takenKeys(), second)

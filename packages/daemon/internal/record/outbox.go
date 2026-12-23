@@ -920,15 +920,11 @@ type OutboxRow struct {
 	// the issue's pod, the moment the first try of that wait ended, and nil otherwise
 	// (Postgres.RetryOutbox writes it, pods.StartWaitsForPodSQL reads it).
 	AwaitsPodSince *time.Time
-	// Refusals is how many attempts of the row the Envoy listener refused (Store.NoteOutboxRefusal),
-	// or gave a session other than the one the row was for (Store.NoteOutboxTake), which the key of
-	// its next attempt names (SendKey). A re-held copy of a notice starts at the count of the attempt
-	// whose forward failed, so it goes out under that attempt's key.
+	// Refusals is how many attempts of the row the Envoy listener refused, or gave a session other
+	// than the one the row was for (Store.NoteOutboxRefusal), which the key of its next attempt names
+	// (SendKey). A re-held copy of a notice starts at the count of the attempt whose forward failed,
+	// so it goes out under that attempt's key.
 	Refusals int
-	// TakenBy is the session that took the row's last attempt for another session's launch
-	// (Store.NoteOutboxTake), "" for a row no such take met: its next attempt waits while the
-	// listener names that session the role's holder.
-	TakenBy string
 	// StateSeq, StateAt and StateTx are a state row's sequence, time and transaction (LaneState),
 	// which the row takes when the transaction that inserted it commits (the commit trigger of
 	// migration 20261126163320_state_events): the project's next sequence, the time every state

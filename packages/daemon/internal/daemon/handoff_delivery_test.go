@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,12 +29,12 @@ import (
 // publishes each to a stand-in listener that does what the listener does for a stopped Legion
 // agent (handOffToLegion): a body without "handoff": false is handed to the session's daemon and
 // answered 200 naming the session as its recipient and no holder, and a body that opts out is
-// answered 404 unclaimed, as for a role nobody holds. No daemon reads a hand-off
-// (listenerwire.LegionHandoff), so such a 200 would end the row delivered while no turn of the
-// session heard it. The same row stays queued through two drains, its attempts counted, and credits
-// no launch; the live holder that comes back takes it once, under that row's dedupe key with the
-// count of the listener's two refusals after it (record.AfterRefusals), and the same launch's ready
-// then sends nothing again.
+// answered 404 unclaimed, as for a role nobody holds, which its role route answers too. No daemon
+// reads a hand-off (listenerwire.LegionHandoff), so such a 200 would end the row delivered while
+// no turn of the session heard it. The same row stays queued through two drains, its attempts
+// counted, and credits no launch; the live holder that comes back takes it once, under that row's
+// dedupe key with the count of the listener's two refusals after it (record.AfterRefusals), and
+// the same launch's ready then sends nothing again.
 func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleMerger} {
@@ -45,6 +46,18 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			var session string
 			live, handedOff, receipts := false, 0, 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
+					mu.Lock()
+					defer mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					if live {
+						_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": session, "holder_state": notify.StateLive, "capabilities": []string{}})
+						return
+					}
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":"no holder for the role","reason":"unclaimed"}`))
+					return
+				}
 				var request listenerwire.PublishRequest
 				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" || json.NewDecoder(r.Body).Decode(&request) != nil {
 					http.Error(w, "invalid publish", http.StatusBadRequest)

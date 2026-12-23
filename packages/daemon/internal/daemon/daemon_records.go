@@ -57,8 +57,7 @@ import (
 // boot's reset, goes in through Enqueue (workflowRuntime.queueStateBoot), and their key is the
 // project's own. The rest act on a row by its
 // id under a lease this daemon holds of a row its own scope gave it (ClaimRow, RenewOutboxLease,
-// FinishOutbox, FinishLeasedOutbox, RetryOutbox, NoteOutboxRefusal, NoteOutboxTake), and need no
-// rule here.
+// FinishOutbox, FinishLeasedOutbox, RetryOutbox, NoteOutboxRefusal), and need no rule here.
 //
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
 // NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane

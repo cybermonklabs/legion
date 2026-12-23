@@ -559,21 +559,31 @@ func (r *outbox) sendKey(row record.OutboxRow) (string, error) {
 }
 
 // noteRefusal answers published, the listener's answer to a publish of row, once a refusal of it
-// (notify.ErrPublishRefused) is counted on the row under the run's lease
-// (record.Store.NoteOutboxRefusal), in a transaction of its own, so it stands whether the run then
-// finishes the row, waits or fails. A count that is not written is said beside the refusal, which
-// the executor still decides on: the row's next attempt then sends the refused key again. A row no
-// lease holds, which no lane claimed, has no run to count it under, so nothing is written for it.
+// (notify.ErrPublishRefused) is counted on the row (countAttempt). A count that is not written is
+// said beside the refusal, which the executor still decides on: the row's next attempt then sends
+// the refused key again.
 func (r *outbox) noteRefusal(ctx context.Context, row record.OutboxRow, published error) error {
-	if !errors.Is(published, notify.ErrPublishRefused) || row.LeaseToken == "" {
+	if !errors.Is(published, notify.ErrPublishRefused) {
 		return published
 	}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken)
-	}); err != nil {
+	if err := r.countAttempt(ctx, row); err != nil {
 		return fmt.Errorf("%w; the refusal is not counted on outbox row %d, so its next attempt sends the same key: %w", published, row.ID, err)
 	}
 	return published
+}
+
+// countAttempt counts on row an attempt whose key the role service would answer with the same
+// outcome again, a refusal or a take by another session (deliverHeld), under the run's lease
+// (record.Store.NoteOutboxRefusal), in a transaction of its own, so it stands whether the run then
+// finishes the row, waits or fails. A row no lease holds, which no lane claimed, has no run to count
+// it under, so nothing is written for it.
+func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
+	if row.LeaseToken == "" {
+		return nil
+	}
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken)
+	})
 }
 
 // heldBack is the gate publish and publishKept share: nil when topic may be published to, and
