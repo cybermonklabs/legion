@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -93,6 +94,14 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // both keys for the new repository.
 // A failed mint or an unreadable or malformed cache token is logged once per repository per
 // tick, and a missing cache Secret is skipped in silence.
+// A pod that mounts a virtual workspace reads the git cache (gitCacheOf) and no repository cache:
+// its Secret takes no cache token, and follows the git cache's CA instead, ca.crt of the
+// git-cache-client ConfigMap (gitCacheCA). The ConfigMap is read once a tick, at the first such
+// pod, and read again at each later pod whose Secret holds another CA, so a CA is written only from
+// a read made after that pod's Secret read, as a cache token is: a launch that wrote a newer CA
+// before that read is never written over with the tick's older one. A ConfigMap that cannot be
+// read, or holds no CA, is logged once a tick and leaves each Secret's CA as it was, so no pod's
+// CA is ever emptied.
 // Each available token is written independently of the other. The gh bundles are built once per
 // App role and repository of the tick, through one memo the walk takes from the daemon's source
 // (Options.GitHubBundles), so a tick over an issue pod reads its two Apps' installations and not
@@ -149,6 +158,21 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		cacheReads[cache] = token
 		return token
 	}
+	var gitCacheCAOf []byte
+	gitCacheRead, gitCacheLogged := false, false
+	readGitCacheCA := func(boot *corev1.Secret) cacheCredentials {
+		if gitCacheRead && (len(gitCacheCAOf) == 0 || bytes.Equal(boot.Data[gitCacheCASecretKey], gitCacheCAOf)) {
+			return cacheCredentials{ca: gitCacheCAOf}
+		}
+		gitCacheRead = true
+		ca, err := r.gitCacheCA(ctx)
+		if err != nil && !gitCacheLogged {
+			gitCacheLogged = true
+			r.log.Warn("sandbox runtime: git cache CA read failed; pods on the git cache keep the CA their Secret holds", "err", err)
+		}
+		gitCacheCAOf = ca
+		return cacheCredentials{ca: ca}
+	}
 	// The slot holders are read for the issues of the issue pods this tick refreshes alone, each
 	// pod's exact key from its workspace-init (provisionedIssue): the controller's pod refreshes its
 	// one configured role, which needs no stored holder. The pods are listed once, for that read and
@@ -203,9 +227,13 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			continue
 		}
 		lease := provisioning(repo)
+		if gitCacheOf(pod.Spec) != "" {
+			r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, "", readGitCacheCA)
+			continue
+		}
 		cache := CacheSandboxName(r.project, repo)
-		r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, cache, func(bootToken string) string {
-			return readCacheToken(repo, cache, bootToken)
+		r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, cache, func(boot *corev1.Secret) cacheCredentials {
+			return cacheCredentials{token: readCacheToken(repo, cache, string(boot.Data[cacheTokenKey]))}
 		})
 	}
 }
@@ -215,6 +243,14 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 func refreshable(pod *corev1.Pod) bool {
 	phase := pod.Status.Phase
 	return (phase == corev1.PodPending || phase == corev1.PodRunning) && pod.DeletionTimestamp == nil
+}
+
+// cacheCredentials is what a boot Secret takes from its cache: for a pod of the repository cache,
+// the bearer token its Secret holds, empty where that Secret could not supply it; for a pod on the
+// git cache, the git cache's CA (gitCacheCA), empty where that could not be read.
+type cacheCredentials struct {
+	token string
+	ca    []byte
 }
 
 // refreshProvisioningToken updates the provisioning Secret of pod, owned by the Sandbox with uid,
@@ -233,7 +269,10 @@ func refreshable(pod *corev1.Pod) bool {
 // A conflicting write is retried once: the walk reads the boot Secret again, and reads the
 // cache's Secret again only when the tick's read found a usable token that the boot Secret does
 // not hold. Other failures are logged and tried at the next tick.
-func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCacheToken func(bootToken string) string) {
+// cache is the repository cache Sandbox's name, and "" for a pod on the git cache, whose readCache
+// answers the git cache's CA alone, written under gitCacheCASecretKey with no cache token beside
+// it. readCache is given the boot Secret each attempt read, and reads its source after it.
+func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCache func(boot *corev1.Secret) cacheCredentials) {
 	name := secretName(pod.Name)
 	failed := func(err error) {
 		r.log.Warn("sandbox runtime: provisioning token refresh failed", "sandbox", pod.Name, "repo", repo.String(), "err", err)
@@ -249,10 +288,11 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 			return
 		}
 		bootToken := string(secret.Data[cacheTokenKey])
-		cacheToken := readCacheToken(bootToken)
+		held := readCache(secret)
 		leaseChanged := lease != "" && string(secret.Data[provisionTokenKey]) != lease
-		cacheChanged := cacheToken != "" && bootToken != cacheToken
-		if !leaseChanged && !cacheChanged {
+		cacheChanged := held.token != "" && bootToken != held.token
+		caChanged := cache == "" && len(held.ca) > 0 && !bytes.Equal(secret.Data[gitCacheCASecretKey], held.ca)
+		if !leaseChanged && !cacheChanged && !caChanged {
 			return
 		}
 		if secret.Data == nil {
@@ -262,7 +302,10 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 			secret.Data[provisionTokenKey] = []byte(lease)
 		}
 		if cacheChanged {
-			secret.Data[cacheTokenKey] = []byte(cacheToken)
+			secret.Data[cacheTokenKey] = []byte(held.token)
+		}
+		if caChanged {
+			secret.Data[gitCacheCASecretKey] = held.ca
 		}
 		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
 		if err == nil {
@@ -271,6 +314,9 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 			}
 			if cacheChanged {
 				r.log.Info("sandbox runtime: repository cache token refreshed", "sandbox", pod.Name, "repo", repo.String(), "cache", cache)
+			}
+			if caChanged {
+				r.log.Info("sandbox runtime: git cache CA refreshed", "sandbox", pod.Name, "repo", repo.String(), "configmap", gitCacheClientConfigMap)
 			}
 			return
 		}

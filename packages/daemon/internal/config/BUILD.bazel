@@ -129,6 +129,7 @@ go_test(
         "test_postgres_disk_test.go",
         "tmux_test.go",
         "token_refusals_test.go",
+        "virtual_test.go",
         "volume_trim_test.go",
         "worker_background_test.go",
         "worker_silence_test.go",
