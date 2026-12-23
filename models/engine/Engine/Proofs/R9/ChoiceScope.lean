@@ -267,7 +267,7 @@ private theorem gapTracksIdle {s : RuleRunner.NativeState} {f t : GapControls.St
 private theorem applyStopTracksIdle (s : NativeChoice.State) (f : TimedFleet.State) (stop : StopReceipt)
     (previous : ChoiceTracksIdle s f) : ChoiceTracksIdle s (NativeTiming.applyStop f stop) := by
   apply unchangedTracksIdle (t := NativeTiming.applyStop f stop) previous (fun _ => Iff.rfl)
-  apply readyBackOfReader (t := NativeTiming.applyStop f stop) (fun _ => Iff.rfl)
+  apply readyBackOfReader (s := f) (t := NativeTiming.applyStop f stop) (fun _ => Iff.rfl)
   intro key attempt ⟨authority, running⟩
   cases found : (NativeDrain.world f).daemon.attempts attempt with
   | none =>
@@ -344,7 +344,7 @@ private theorem nativeDrainTracksIdle {s t : NativeDrain.State} {f g p e bound}
     exact nativeReflectTracksIdle native.choice f _ _ _ _ (by assumption) previous
   case transfer | cancelWorkerReservation =>
     unfold RuleRunner.NativeState.captureChoice
-    simp only [config, Option.isSome_some, Bool.true_eq, if_true]
+    simp only [config, Option.isSome_some, ite_true]
     exact capturedTracksIdle previous
   case cancelStart =>
     exact unchangedTracksIdle previous (fun _ => Iff.rfl)
@@ -370,7 +370,7 @@ private theorem originalChoiceTracksIdle {s t : RuleRunner.State} {p event limit
   case ingress => cases ‹RuleRunner.Ingress› <;> exact prior
   case acceptReady | recoverReady =>
     change ChoiceTracksIdle (if s.native.limits.isSome && true then s.native.choice.capture s.fleet _ else s.native.choice) _
-    simp only [config, Option.isSome_some, Bool.and_true, Bool.true_eq, if_true]
+    simp only [config, Option.isSome_some, Bool.and_true, ite_true]
     exact capturedTracksIdle prior
   case applyStop => exact applyStopTracksIdle _ _ _ prior
   case expireQueue | replaceSilent | retireOlder =>
@@ -382,9 +382,12 @@ private theorem originalChoiceTracksIdle {s t : RuleRunner.State} {p event limit
       (readyBackOfReader (fun _ => Iff.rfl) (readerBeforeNonRunningWrite rfl rfl (by intro h; cases h)))
   case workerDueSource | duties | creditWrongDelivery =>
     unfold RuleRunner.NativeState.captureChoice
-    simp only [config, Option.isSome_some, Bool.true_eq, if_true]
+    simp only [config, Option.isSome_some, ite_true]
     exact capturedTracksIdle prior
-  case drain => exact nativeDrainTracksIdle (by assumption) (by assumption) _ config prior
+  case drain =>
+    expose_names
+    have tracks := nativeDrainTracksIdle move identified s.native config prior
+    cases e <;> exact tracks
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact prior
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
