@@ -76,7 +76,8 @@ out=$2
 for command in git tar go curl jq psql python3; do
   command -v "$command" >/dev/null || fail "the command $command is necessary. Install it and run this script again."
 done
-python=$(python3 -c 'import sys; print(sys.executable)')
+python=$(python3 -c 'import sys; print(sys.executable)') && [[ -n "$python" ]] ||
+  fail "python3 did not name its interpreter's path. Select a Python, then run this script again."
 readonly python
 database_url=${CAPTURE_DATABASE_URL:-}
 [[ -n "$database_url" ]] || fail "CAPTURE_DATABASE_URL must name an empty Postgres database on a loopback host for the server to migrate."

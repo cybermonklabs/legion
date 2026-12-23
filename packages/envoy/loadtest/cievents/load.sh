@@ -212,7 +212,8 @@ start_dispatch() {
   # The interpreter is found by its own path first: a version manager's python3 shim would look
   # for it under the server's empty HOME.
   local python
-  python=$(python3 -c 'import sys; print(sys.executable)')
+  python=$(python3 -c 'import sys; print(sys.executable)') && [ -n "$python" ] ||
+    unknown "python3 did not name its interpreter's path"
   (
     names=PATH
     for assignment in "${environment[@]}"; do
