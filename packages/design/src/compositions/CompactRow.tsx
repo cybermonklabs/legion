@@ -242,7 +242,7 @@ export function CompactRow({
           )}
         </span>
         <span
-          className="flex w-14 shrink-0 items-center self-stretch text-xs"
+          className="flex min-w-14 shrink-0 items-center self-stretch text-xs"
           data-row-part="urgency"
         >
           {priority?.urgency !== undefined && (
