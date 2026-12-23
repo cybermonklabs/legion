@@ -1,6 +1,7 @@
 -- 20261114100038_doc_settlements_tried_at.up.sql
 -- replaces: 20261114100038_doc_settlements_tried_at.up.sql sha256:ae8220da457e45faab2208c3240ca76e8d585344234250ae0fb12ef538f5d8d0
 -- replaces: 20261114100038_doc_settlements_tried_at.up.sql sha256:6092278a899751d42c1ca0b3f20c413b62b5c93b7a185c4b9fda8847ee7cba53
+-- replaces: 20261114100038_doc_settlements_tried_at.up.sql sha256:fe6f81e5bfd61455e6319d786165cfceea6130257883741aabd9d232df0fccad
 --
 -- INFRA-1138: when the settlement resumption last armed a document's owed settlement
 -- (docs.Service.resumeOwedSettlements).
@@ -28,13 +29,14 @@
 -- column.
 --
 -- Adding a nullable column with no default is a catalog change that rewrites no row. The ALTER
--- takes ACCESS EXCLUSIVE on doc_settlements_pending, which every document append and every
--- settlement writes, and holds it only for the catalog write. It must first wait for every
--- transaction that holds the table, as 0129's alter of this table does: the runner bounds that
--- wait at pgmigrate.LockTimeout and retries within the run's shared budget (pgmigrate/doc.go).
--- Exhaustion fails the boot, and every append queued behind an ALTER waits as long as
--- it does. The table holds one row per document that owes a settlement, a few dozen in
--- production.
+-- takes ACCESS EXCLUSIVE on doc_settlements_pending, which every settlement and every document
+-- append that owes a settlement writes (a parked update and a seed that owes none do not), and
+-- holds it until the migration's transaction commits with its version record. It must first wait
+-- for every transaction that holds the table, as 0129's alter of this table does: the runner
+-- bounds that wait at pgmigrate.LockTimeout and retries within the run's shared budget
+-- (pgmigrate/doc.go). Exhaustion fails the migration run, and every append queued behind an ALTER
+-- waits as long as it does. The table holds one row per document that owes a settlement, a few
+-- dozen in production.
 --
 -- The release before this one neither reads nor writes the column, so the two roll side by side
 -- (`internal/dispatch/store/README.md`). While a process of that release

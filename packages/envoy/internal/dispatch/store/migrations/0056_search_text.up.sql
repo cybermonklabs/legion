@@ -1,6 +1,7 @@
 -- 0056_search_text.up.sql
 -- replaces: 0056_search_text.up.sql sha256:30123d526269593ec34dedcbb29caeee96bfd46f32f3755848d96509bb689f20
 -- replaces: 0056_search_text.up.sql sha256:270e75bc8598801568c6425695b0c413e47224e9701f2433b1e6c924a0fd246a
+-- replaces: 0056_search_text.up.sql sha256:5cc406918044f84e1c8f529f37a9554661c80956857abae211f9650233e4632a
 -- Search indexing in time linear in the text (LEGION-465), part 1 of 7: the normaliser.
 --
 -- Postgres's text-search parser tries to read a host name wherever letters or digits meet an
@@ -15,7 +16,8 @@
 -- 0057-0061 give each table's search column to a trigger that applies it, one table per migration
 -- so one transaction holds one table's ACCESS EXCLUSIVE lock, for the milliseconds its catalog
 -- change takes; 0062 re-indexes the rows whose vector it could change. The function is STRICT, as
--- every function in the expressions it joins is.
+-- to_tsvector, setweight and regexp_replace in the expressions it joins are; ask_search_suffix,
+-- which the asks expression also calls, is not.
 --
 -- The per-table lock covers only `DROP EXPRESSION` and trigger setup.
 -- `0062` re-indexes only rows with runs of sixteen or more underscore-joined segments, under `ROW

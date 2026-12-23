@@ -1,8 +1,9 @@
 -- 20261130131127_attribution_reading.up.sql
 --
 -- The database reads the keys of a pull request from its stored texts (pull_request_texts,
--- 20261130131125), so no stored key can outlive the texts it was read from or the reading that
--- read it.
+-- 20261130131125) at each write of a texts row, so no stored key can outlive the texts it was read
+-- from. A key can outlive the reading that read it; such a row's `reading` is not
+-- attribution_reading().
 --
 --   attribution_keys(repo, head_ref, title, body, messages)
 --                        the reading: the issue keys the title and the body name, the GitHub
@@ -29,15 +30,18 @@
 --                        commit keys are none where the messages are null, which is where a read
 --                        did not read them. The last two lists are the keys the `Dispatch:`
 --                        trailer lines of the body and of the commit messages name: a trailer line
---                        starts, after spaces and tabs, with `dispatch:` in any case and then a
---                        space or a tab, and holds the keys of what follows, as the Go
---                        reading's `(?im)^[ \t]*dispatch:[ \t]+(.*)$` (dispatchTrailer) reads
---                        one. In the body any line can be a trailer; in a commit message only a
---                        line below its subject line can, since a subject is the commit's title,
---                        so a commit titled `dispatch: …` declares no issue. Both lists are in
---                        text order, the commits' in commit order, with the first place of each
---                        entry. Every key of a trailer line is a key of the text it stands in, so
---                        each trailer list is a subset of the title keys or of the commit keys,
+--                        starts, after spaces and tabs, with `dispatch:` in any ASCII case and
+--                        then a space or a tab, and holds the keys of what follows. This is how
+--                        the Go reading's `(?im)^[ \t]*dispatch:[ \t]+(.*)$` (dispatchTrailer)
+--                        reads one, with one exception: under the collation "C" only ASCII letters
+--                        fold, but Go's (?i) also reads ſ as s, so a line that starts `diſpatch:`
+--                        is a trailer to Go and is not one here. In the body any line can be a
+--                        trailer; in a commit message only a line below its subject line can,
+--                        since a subject is the commit's title, so a commit titled `dispatch: …`
+--                        declares no issue. Both lists are in text order, the commits' in commit
+--                        order, with the first place of each entry. Every key of a trailer line is
+--                        a key of the text it stands in, so each trailer list is a subset of the
+--                        title keys or of the commit keys,
 --                        and the index pull_request_texts_keys holds every key of a row.
 --                        Each list keeps only entries of at most 1,024 bytes: a GIN entry
 --                        holds at most 2,712 bytes, and a key or a URL of random characters does
@@ -73,15 +77,18 @@
 --
 -- A row whose `reading` is not attribution_reading() holds keys of another reading, or none: a
 -- row stored before the trigger holds the defaults of 20261130131125. A change of the reading is
--- then one migration, which reaches every row with no read of GitHub:
+-- then one migration, with no read of GitHub:
 --
 --   lock table pull_request_texts in share row exclusive mode;
 --   create or replace function attribution_keys(…) … ;
 --
 -- The lock keeps a write of texts from spanning the change.
--- A change of a comment or of white space inside the body changes
--- the identity too. A migration remakes no keys, this one included: one update of every row
--- would hold each row's lock for as long as the whole statement runs.
+-- A change of a comment or of white space inside the trigger function's body changes the identity
+-- too. One inside the body of attribution_keys does not, since the catalog stores that body parsed,
+-- without comments, and the identity leaves out its places in the source text. A migration remakes
+-- no keys, this one included: one update of every row would hold each row's lock for as long as
+-- the whole statement runs. A row gets the new reading's keys only at its next write, and no
+-- statement in Dispatch's Go code writes a texts row.
 --
 -- The functions are created in the schema of the migration, and the two that call another
 -- function of it keep the migration's search path rather than name the schema, which a statement
@@ -93,6 +100,7 @@
 -- migration names neither the functions nor the trigger and writes no texts row, so it serves
 -- beside this one unchanged. Rolling back past this migration is an image rollback alone.
 -- replaces: 20261130131127_attribution_reading.up.sql sha256:9e684ba9c21944bd3831431c0cb37c150c64653f0743012892316b616cd18a76
+-- replaces: 20261130131127_attribution_reading.up.sql sha256:66544f239ff343b093cb96f6ce8ce8c82c29363ee8c832a9f87f571c0c500abc
 create function attribution_keys(repo text, head_ref text, title text, body text, messages text[],
 	out title_keys text[], out cited_issues text[], out branch_keys text[], out commit_keys text[],
 	out body_trailer_keys text[], out commit_trailer_keys text[])

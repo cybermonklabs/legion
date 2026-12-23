@@ -1,12 +1,13 @@
 -- 0139_related_checks.up.sql
 -- replaces: 0139_related_checks.up.sql sha256:553125f4eb1774e4cccc4be19b60f40dca57bb6f6894b41959b3d3a79854e2d8
 -- replaces: 0139_related_checks.up.sql sha256:a0215f377943bcf6511de50b09b4bf0759f8fd3d0947c3c961540ca1fa455ba1
--- The related-item check that runs on every issue create, ask and new ask block
--- searches by meaning first and by the project's rarest words, and says what it did. These tables
--- record each check, so how often it completed, how long it took and why it was not made can be
--- counted, and hold the word statistics it picks its keywords from.
+-- The related-item check that runs on every issue create, ask and new ask block searches by the
+-- project's rarest words and, when an embedder is configured, by meaning at the same time. It
+-- answers with the meaning search's result when that comes within its allowance, and says what it
+-- did. These tables record each check, so how often it completed, how long it took and why it was
+-- not made can be counted, and hold the word statistics it picks its keywords from.
 --
--- One row per check of an issue, an ask or a ask block added by a document edit, written by
+-- One row per check of an issue, an ask or an ask block added by a document edit, written by
 -- the check itself (api's related check) under its own short context once it has answered, so a
 -- check that ran out of time is recorded too. The no-write related route checks without recording.
 --
@@ -29,6 +30,7 @@
 -- document or ask. The tables are new, so the migration refuses and rewrites no row.
 -- replaces: 0139_related_checks.up.sql sha256:51d233c23153a0da525fd670b662815930cb908e3a720aa2644892bd1f47e5a6
 -- replaces: 0139_related_checks.up.sql sha256:aaf86ffa61702fbaa22524a7fa47a52bb4c4cc7635a945fb185151570ee796fc
+-- replaces: 0139_related_checks.up.sql sha256:63f2c9631195d35a7d6a77c3451437b1f3a3f5c97921918c97efe83180aabfde
 -- Its foreign keys take the referenced tables' locks for milliseconds, as `0070`'s
 -- did.
 

@@ -1,25 +1,29 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261206010103_issues_in_flight.up.sql sha256:6d4769ddc21a16a39ce300de6ec6efad35266fa1343e1be872ae3b3174370775
+-- replaces: 20261206010103_issues_in_flight.up.sql sha256:133a92295835feed0add1d0d05c6d378cb8f2837bf2a605bd0c1cc2fcfdd012e
 -- 20261206010103_issues_in_flight.up.sql
 --
--- The index behind the first fault of GET /api/v1/priorities and its summary: the open issues that
--- stand in flight (closed_at is null and a status of model.IssueStatusesInFlight), of which the
--- work under no priority is those no live priority's member issue is. The read over the stored
--- membership and its fields (priorityReadQuery, prioritySummaryQuery in
--- internal/dispatch/api/priority_queries.go) reads those issues and nothing else of issues for the
--- first fault, so it reads them through this index rather than scanning every issue: the open
--- issues in flight are a small part of all issues. The walking reads write the same conditions
--- (priorityReadWalkQuery, prioritySummaryWalkQuery), so they read through it too.
+-- The index that served the first fault of GET /api/v1/priorities and its summary until
+-- 20261207080201 dropped it: the open issues that stand in flight (closed_at is null and a status
+-- of model.IssueStatusesInFlight), of which the work under no priority is those no live priority's
+-- member issue is. The read over the stored membership and its fields (priorityReadQuery,
+-- prioritySummaryQuery in internal/dispatch/api/priority_queries.go) reads those issues and
+-- nothing else of issues for the first fault, so it read them through this index rather than
+-- scanning every issue: the open issues in flight are a small part of all issues. The walking
+-- reads (priorityReadWalkQuery, prioritySummaryWalkQuery) write the same conditions, so they read
+-- through it too. issues_in_flight_projects (20261207080200) holds the same entries under the same
+-- predicate, with project_key included, and these reads now read through it.
 --
 -- Postgres uses a partial index only where the query's conditions imply its predicate, so the
 -- predicate is written as the reads write theirs, the statuses in model.IssueStatusesInFlight's
--- order, and TestTheInFlightIndexHoldsTheStatusesInFlight holds the two equal: a change to that
--- list needs a new index whose predicate holds the new list.
+-- order. While this index stood, TestTheInFlightIndexHoldsTheStatusesInFlight held the two equal,
+-- so a change to that list needed a new index whose predicate held the new list. The test now
+-- holds issues_in_flight_projects to those conditions.
 --
--- An issue enters the index and leaves it as its status or its close changes, which costs a write
--- to this index on those updates and on an insert in flight. An event append's update of issues
--- changes neither its key nor a column the predicate reads, so an append that Postgres writes as a
--- heap-only tuple stays one.
+-- While the index stood, an issue entered it and left it as its status or its close changed,
+-- which cost a write to this index on those updates and on an insert in flight. An event append's
+-- update of issues changes neither its key nor a column the predicate reads, so an append that
+-- Postgres wrote as a heap-only tuple stayed one.
 --
 -- It is built `concurrently`, outside the runner's transaction, because issues is the table every
 -- issue write, claim, route and status change writes: a plain build holds SHARE on it for one read

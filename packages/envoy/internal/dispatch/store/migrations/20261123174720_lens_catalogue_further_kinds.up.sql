@@ -25,11 +25,15 @@
 --
 -- replaces: 20261123174720_lens_catalogue_further_kinds.up.sql sha256:e1474b1a257eb008600549e7f2b28377285edc978eb7594d38986418a5e4e11e
 -- replaces: 20261123174720_lens_catalogue_further_kinds.up.sql sha256:40f00437594c50a503f36c8bf9a8c06189d55142fe86d5481759bd6722032446
+-- replaces: 20261123174720_lens_catalogue_further_kinds.up.sql sha256:f35e1a963602cdd3824818464af6efe2773d6af0d94d1fabe774720c7ca8509c
 -- Each statement inserts literal VALUES rows, written out whole, as 20261123174710 does, with a
 -- fixed row count. No row is read back off another (no SELECT or CTE) and none is
 -- skipped where the store already holds it (no `on conflict`, no `not exists`): the file runs
--- once, as the runner runs every migration, and a second run is refused on graph_nodes' primary
--- key and writes nothing. The nodes stand in ascending (kind, id), all before any tuple, and the
+-- once, as the runner runs every migration. A second run, by hand, fails at the insert into
+-- graph_nodes, on its primary key: under psql's ON_ERROR_STOP or its --single-transaction it
+-- writes nothing, and with neither psql goes on to the insert into graph_tuples and adds those
+-- rows again, since at `source_event` 0 they fall under no unique key. The nodes stand in
+-- ascending (kind, id), all before any tuple, and the
 -- tuples in the order of their node, then their kind and far end. Every row is dated
 -- '2026-11-16 12:33:55+00', a literal, for the reason 20261123174710's rows are: nothing else
 -- states a tuple out of a node this file writes, so no later `at` has to win over one of these.

@@ -1,7 +1,8 @@
 -- replaces: 20261118011345_embedding_issue_sources.up.sql sha256:a5e1cd09030079711ea32b44dc11aec72f6f8a2810e9d4bc67339b515869b5ff
 --
 -- 20261118011345_embedding_issue_sources.up.sql — for each issue, the inputs its embeddings row's
--- text was built from, so the search coverage statement need not build that text again.
+-- text was built from, so the coverage counts' refresh of an issue (search_coverage_issue_refresh,
+-- 20261124011834) need not build that text again.
 --
 -- What a row means. source is what the coverage pass's record step (internal/dispatch/embedqueue,
 -- recordIssueSources) found when it checked the issue: the id and the row version (xmin) of the
@@ -9,14 +10,18 @@
 -- content_hash of the issue's embeddings row and the issue's title, joined by ':'. The step
 -- writes a row only where that content_hash is the hash of the text those inputs build
 -- (issue_embedding_text(title, issue_embedding_spec(key)), 0140), so a row says that the
--- embeddings row holds the issue's text as of those inputs. The coverage statement
--- (coverageQuery) computes the same expression from the current rows: where it equals the
--- recorded source, the issue's text hashes to content_hash and the statement reads the hash from
--- there; where it differs, or no row is recorded, it builds and hashes the text, as every call
--- did before. A title edit, a new spec version, a version changed in place (a new xmin), a new
--- text the trigger wrote and a restore (every row a new xmin) each change the expression, so a
--- stale row costs time and not a wrong count, but for the one coincidence embedqueue's issueSource
--- names: a version changed in place whose new xmin repeats the recorded one 2^32 transactions on.
+-- embeddings row holds the issue's text as of those inputs. The search coverage statement of this
+-- release (coverageQuery) computed the same expression from the current rows, and since
+-- 20261124011834 search_coverage_issue_refresh computes it. Where the expression equals the
+-- recorded source, the issue's text hashes to content_hash, and each reads the hash from there;
+-- where the two differ, or no row is recorded, each builds and hashes the text, as the statement
+-- did on every call before this table. The triggers of 20261124011834 run the refresh after each
+-- write of an input, and the recount runs it for each issue its find of stale state rows
+-- (staleIssueKeys) answers. A title edit, a new spec version, a version changed in place (a new
+-- xmin), a new text the trigger wrote and a restore (every row a new xmin) each change the
+-- expression, so a stale row costs time and not a wrong count, but for the one coincidence
+-- embedqueue's issueSource names: a version changed in place whose new xmin repeats the recorded
+-- one 2^32 transactions on.
 --
 -- A table of its own rather than a column of embeddings, because the record step would then
 -- write rows of embeddings the triggers already wrote, and a pass over a database the triggers
@@ -31,11 +36,14 @@
 -- release before this one neither reads nor writes it, so it rolls
 -- (`internal/dispatch/store/README.md`).
 -- replaces: 20261118011345_embedding_issue_sources.up.sql sha256:d4561f3bbc0ef7b5a922d4c1ddd6f90c1049a53831cc1d86525a7c31b2acaebd
+-- replaces: 20261118011345_embedding_issue_sources.up.sql sha256:107526016755d4074da66544cf8fae3e424f43c0d1a2c8833a375fd131f76bbc
 --
 -- A later migration that changes issue_embedding_text or issue_embedding_spec must empty this
 -- table in the same migration. A recorded source names the inputs, not the function that turned
--- them into text, so every row recorded under the old function would still match and the
--- coverage statement would read as current a vector of the old text.
+-- them into text, so every row recorded under the old function would still match and
+-- search_coverage_issue_refresh (20261124011834) would count as current a vector of the old text.
+-- 20261124011834 adds that such a migration must refresh every issue's coverage state row in the
+-- same release too.
 create table embedding_issue_sources (
   key text primary key,
   source text not null

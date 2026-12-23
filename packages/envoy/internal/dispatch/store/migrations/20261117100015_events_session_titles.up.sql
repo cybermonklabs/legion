@@ -3,18 +3,20 @@
 --
 -- Keeps 20261117100008's session_titles in step with events (dispatch://INFRA-2916, R13): every
 -- event a session writes stamping a title records that title as the session's own, unless the
--- row already holds a title the session stamped later. delivery.ResolveSessionTitles reads that
--- row by primary key where it used to resolve the title out of events on every page read.
+-- row already holds a title the session stamped at the same instant or later.
+-- delivery.ResolveSessionTitles reads that row by primary key where it used to resolve the title
+-- out of events on every page read.
 --
--- A trigger rather than a write in events.Broker.Append, which is the one server path that
--- inserts an event (api.TestOnlyTheBrokerInsertsEvents). Two other writers insert events and a
--- write in Append would reach neither: a process of an earlier release that runs over this
--- schema, as the two-build test runs one beside this build, appends events through its own
--- Append, which writes no title; and the tests that seed events with a bare insert (api's
--- delivery_session_groups_test.go and legion_board_test.go among them) would each have to write
--- the title row themselves. The trigger runs in Postgres, so it covers every insert from the
--- commit of this migration on, whichever build sends it. The events stored before that are
--- 20261117100016's fill.
+-- A trigger rather than a write in events.Broker.Append or QueueAppend, which queue the server's
+-- one insert of an event: the eventinsert analyzer (internal/lint/eventinsert), which replaced
+-- api.TestOnlyTheBrokerInsertsEvents, holds that no other server code inserts one. Other writers
+-- insert events, and a write in the broker would reach none of them. A process of an earlier
+-- release that runs over this schema, as the two-build test runs one beside this build, appends
+-- events through its own broker, which writes no title; and the tests that seed events with a bare
+-- insert (api's delivery_session_groups_test.go and legion_board_test.go among them) would each
+-- have to write the title row themselves. The trigger runs in Postgres, so it covers every insert
+-- from the commit of this migration on, whichever build sends it. The events stored before that
+-- are 20261117100016's fill.
 --
 -- The rule is the read it replaces, the newest title a session stamped: an event of a session
 -- actor whose origin carries a non-empty session_title (an event that carries none, as a
@@ -52,8 +54,10 @@
 -- (session_id) do update … where excluded.titled_at > session_titles.titled_at`. If separate
 -- transactions have the same start microsecond, the first to commit a title keeps it, where the
 -- previous read could choose the other. A later titled event replaces either.
--- The trigger fires only on later inserts and rewrites no stored row.
+-- The trigger fires only on inserts made after this migration. Creating it rewrites no stored row,
+-- but each firing can update the session's row of session_titles.
 -- replaces: 20261117100015_events_session_titles.up.sql sha256:9a7c51bd7cecb0abd1482711aee21af1f12838c25497788885a328fa362ac75c
+-- replaces: 20261117100015_events_session_titles.up.sql sha256:b3ac2437214f3b5a90ac27eba9db97a388d0341938ea08051488d1ae4684cc8e
 create function events_session_title() returns trigger language plpgsql as $$
 begin
   insert into session_titles (session_id, title, titled_at)

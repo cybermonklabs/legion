@@ -5,12 +5,17 @@
 -- The removal of a document deletes its artifacts row (api's removeArtifact), and Postgres checks
 -- every foreign key to artifacts (id) for that row. user_document_reads_artifact_id_fkey cascades,
 -- so its check deletes the read marks whose artifact_id names the row. user_document_reads_pkey
--- holds artifact_id only as its second column, after login, and serves that delete only by a read
--- of the whole index, so the delete read every row of user_document_reads, while the removal holds
--- the issue's owner lock that every comment, ask and upload of the issue waits on. This index is
--- keyed by artifact_id alone, so the delete is one probe of it.
+-- holds artifact_id only as its second column, after login, and no index of the table led with
+-- artifact_id. So the delete read the whole table or the whole primary key index, or, through
+-- PostgreSQL 18's skip scan, went down that index once for each login. No plan in the tree shows
+-- which one the planner picked; gcp:Dispatch's default database was PostgreSQL 18 at this release.
+-- Each of those reads grows with the table or with its count of logins, not with the one
+-- document's read marks, and it ran while the removal held the issue's owner lock that every
+-- comment, ask and upload of the issue waits on. This index is keyed by artifact_id alone, so the
+-- delete is one probe of it.
 --
 -- replaces: 20261125120102_issue_tree_user_document_reads_artifact_id_index.up.sql sha256:e9d8a516ede485f74e216581fc2f169e4bd87ed0dee65ffe2d665691399d8674
+-- replaces: 20261125120102_issue_tree_user_document_reads_artifact_id_index.up.sql sha256:cdfac21a5aa40cfc1f008757ea1fbba9440ac1957b7a048642604800899e4642
 -- user_document_reads holds one row for each person and each document they have read. A
 -- concurrent build does not hold off its writers while it scans the table, so the migration runs
 -- outside a transaction, alone in this marked migration. It is a performance index: no

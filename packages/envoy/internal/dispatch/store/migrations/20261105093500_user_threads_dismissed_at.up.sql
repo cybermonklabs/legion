@@ -38,8 +38,10 @@
 -- `20261105093507_user_agent_thread_dismissed_clear` adds Inbox dismissal. Adding
 -- `user_threads.dismissed_at` does not backfill a mark.
 --
--- Each up-file names the lock it takes and the measured row count.
+-- Each up-file of 20261105093500 through 20261105093507 names the lock it takes and a row count
+-- measured on a test database.
 -- replaces: 20261105093500_user_threads_dismissed_at.up.sql sha256:4541fcec8fc3b401daac8d32c735ec8b3c8807777b2c1367adf8df7ff8748964
+-- replaces: 20261105093500_user_threads_dismissed_at.up.sql sha256:5ba15602c56462c6db99144105d7648679776494d8dce23df47e7023869b26fd
 alter table user_threads
   add column dismissed_at timestamptz,
   add column version bigint not null default 0;

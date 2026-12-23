@@ -3,20 +3,21 @@
 -- The queue of text owed an index with this build's whole grammar: the bare issue keys, the
 -- `#id`s naming a document's question blocks and the short ids a text writes, which a build that
 -- predates them indexes without (refs.Mentions). The triggers of the four migrations after this
--- one enqueue every write any build makes, and the seed after them enqueues the text already
--- stored, so text written before this release gets its links and its edges with no edit and no
--- command run.
+-- one enqueue each write any build makes to a text the index reads, or to a column that decides
+-- what a `#id` resolves to. The seed after them enqueues the text already stored, so text written
+-- before this release gets its links and its edges with no edit and no command run.
 --
 -- A queue of its own rather than a row in 0121's block_grammar_owed: a server of the previous
 -- release drains that table, so during a rolling update it would consume the seeded rows, index
 -- that text with the grammar it knows and delete them, and this build would never re-index them.
 -- It knows nothing of this table, so what is enqueued here waits for a build that reads it.
 --
--- `scope` is the one kind that names no source: its id is a document, and draining it re-indexes
--- every source whose text belongs to that document (refs.ScopeSources). A `#id` written before
--- its question settles resolves to nothing at its own write and to the ask once the settlement
--- makes it, which is a write of another row - the ask's, or the document's next version - so the
--- text that cites it is owed its index then.
+-- `scope` is the one kind that names no source: its id is a document, and draining it reads every
+-- source whose text belongs to that document (refs.ScopeSources) and re-indexes each one whose
+-- text writes a `#id`, leaving the others alone; the document itself it owes an index instead
+-- (docs.Service.reindexScope). A `#id` written before its question settles resolves to nothing at
+-- its own write and to the ask once the settlement makes it, which is a write of another row - the
+-- ask's, or the document's next version - so the text that cites it is owed its index then.
 --
 -- Its own migration: it creates a table, an index and three functions no trigger calls yet, so it
 -- takes no existing table's lock, and the four trigger migrations after it each hold one table's
@@ -24,12 +25,19 @@
 --
 -- `refs_grammar_owed` has `kind`, `id` and `enqueued_at`. The kinds are `comment`, `ask`,
 -- `message`, `artifact` (a document at its latest version), and `scope`. The drain reads oldest
--- first through `refs_grammar_owed_enqueued`.
+-- first through `refs_grammar_owed_enqueued`. The body's comments "(refs.OwedSources, `order by
+-- enqueued_at, kind, id limit $1`)" above the create index of refs_grammar_owed_enqueued and
+-- "leaves the row owed (refs.OwedSources)" above the create function of refs_grammar_owe name a
+-- function that no longer exists. The drain (docs.Service.ReconcileBlockIndex) lists the queue
+-- with refs.ListOwed(refs.RefsGrammarOwed), in that order and under that limit, and its settle
+-- (refs.SettleOwed, refs.QueueSettleOwed) deletes a row only while it holds the enqueued_at the
+-- drain listed it with.
 --
 -- The trigger functions are `refs_grammar_owe`, whose kind is its trigger argument,
 -- `refs_grammar_owe_version` and `refs_grammar_owe_ask_scope`. The preceding release neither read
 -- nor wrote those new objects. No stored row is touched.
 -- replaces: 20261103205037_refs_grammar_owed.up.sql sha256:16a45de690b4c5746052c9373265e8f31b80a8a765dd08a7044cc553a308cc86
+-- replaces: 20261103205037_refs_grammar_owed.up.sql sha256:1058aaf5f3ea0de2652faed089231f800b24ae9446ec7a570eb2c1c3dbaabc38
 create table refs_grammar_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact', 'scope')),
   id uuid not null,

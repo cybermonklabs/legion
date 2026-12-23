@@ -1,6 +1,7 @@
 -- replaces: 0117_architecture_sources_per_repo.up.sql sha256:c5994ab4b5b10342c3dff500716de149c9ece176aaacdbf5894a099f58b5a26d
 -- replaces: 0117_architecture_sources_per_repo.up.sql sha256:0addd907cd393b4108905798827c9caa5dfcb1fe14715f31ea92d6b0104b8519
 -- replaces: 0117_architecture_sources_per_repo.up.sql sha256:9ee587c84c3e441e37232e6d48ed9ab413b6eeafc733bd46501893cbe1fb6800
+-- replaces: 0117_architecture_sources_per_repo.up.sql sha256:a1f68f6ff1d607226ec2f4d45d97e55c5653d0e6c40464ac54e985cb4bae85d6
 --
 -- 0117_architecture_sources_per_repo.up.sql — a project imports its components from more than one
 -- repository.
@@ -24,9 +25,9 @@
 --
 -- This is a stop-the-world migration
 -- (`internal/dispatch/store/README.md`): the earlier release's save
--- upserts on (project_key), which no unique index covers once this commits, and its importer
--- replaces every component of a project from one row. It is deployed with no server of the
--- earlier release running, and a failed deploy recovers forward.
+-- upserts on (project_key) alone, which no unique index matches once this commits, and its
+-- importer replaces every component of a project from one source row. It is deployed with no
+-- server of the earlier release running, and a failed deploy recovers forward.
 --
 -- Both tables are taken in ACCESS EXCLUSIVE first, the source before its components as the
 -- importer orders them, since each ALTER below takes that lock anyway and taking them one by one

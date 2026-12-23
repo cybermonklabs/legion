@@ -12,8 +12,8 @@ const releasedArtifacts = "d518e82f7a8e38dec26be79b4f7b3785f207cfd2225f6d704ab0f
 // The embedded set records, as the text it applied, the earliest text of each edited file's chain
 // whose statements are its own: the first text, which a release before a comment edit holds or
 // names, for every file that declares replaces lines but the five whose statements an edit before
-// the statement rule changed. Those record what earlierTexts lists: three a later text of their
-// chain, which is not their first, and two their own. A file with no replaces line records its own.
+// the statement rule changed. Those record what earlierTexts lists: four a later text of their
+// chain, which is not their first, and one its own. A file with no replaces line records its own.
 func TestTheEmbeddedSetRecordsTheEarliestTextWithItsStatements(t *testing.T) {
 	t.Parallel()
 	set, err := EmbeddedMigrations()
@@ -50,11 +50,11 @@ func TestTheEmbeddedSetRecordsTheEarliestTextWithItsStatements(t *testing.T) {
 	}
 	for _, m := range set {
 		switch m.Version {
-		case 20261202072449, 20261203165018, 20261205112557:
+		case 20261201141645, 20261202072449, 20261203165018, 20261205112557:
 			if m.AppliedChecksum() == m.Replaces[0].Checksum || m.AppliedChecksum() == m.Checksum {
 				t.Errorf("%s records %s, want a later text of its chain than its first, and not its own", m.Name, m.AppliedChecksum())
 			}
-		case 20261201141645, 20261204090404:
+		case 20261204090404:
 			if m.AppliedChecksum() != m.Checksum {
 				t.Errorf("%s records %s, want its own text %s, whose statements no earlier text has", m.Name, m.AppliedChecksum(), m.Checksum)
 			}
