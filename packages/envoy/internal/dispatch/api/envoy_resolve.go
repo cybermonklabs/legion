@@ -272,14 +272,15 @@ func unheldRoleTarget(roleToken string, err error) deliveryTarget {
 }
 
 // advertisesDelivery reports whether target takes this delivery mode, by the rule the listener
-// applies to the same send (cmd/listener/api.go, stoppedDeliveryModeVerdict): its advertised
+// applies to the same send (cmd/listener/api.go, recordDeliveryModeVerdict): its advertised
 // capabilities, except that a stopped session whose record carries none at all is accepted. Such
 // a record is one whose plugin declared no capabilities - the listener's record has stored them
 // since its first write, so none predates the field - and the same plugin is refused this mode
-// while it runs. It is accepted here because the message is stored and the mode is judged where
-// it can be: by the resumed session, whose next registration declares what it takes. Refusing it
-// here would refuse exactly the sends a queued delivery exists for, on the strength of a field
-// nobody filled in.
+// while it runs, whether it holds an entry or the listener reads it unresponsive from its record
+// because its plugin answers the listener's probe. It is accepted here because the message is
+// stored and the mode is judged where it can be: by the resumed session, whose next registration
+// declares what it takes. Refusing it here would refuse exactly the sends a queued delivery exists
+// for, on the strength of a field nobody filled in.
 func advertisesDelivery(target dispatchenvoy.Session, delivery string) bool {
 	if target.State == dispatchenvoy.StateStopped && len(target.Capabilities) == 0 {
 		return true

@@ -323,12 +323,13 @@ func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHand
 }
 
 // heldHandOff answers the hand-off of a send to sessionID that names its own message id
-// (legionHandoffTarget.msgID), where keyed says it does and the session has no entry, whose
-// publish's duplicate verdict named a sequence its agent subject does not hold (err, a
-// notAtSequence): the hand-off an earlier send under the same idempotency key took to the
-// session's Legion daemon under that id. It reads the hand-off at that sequence on the session's
-// hand-off subject of any project, makes *item its answer as answerHandedOff does, and answers it
-// with duplicate, found false where err is no such verdict or no hand-off is there to read.
+// (legionHandoffTarget.msgID), where keyed says it does, whose publish's duplicate verdict named a
+// sequence its agent subject does not hold (err, a notAtSequence): the hand-off an earlier send
+// under the same idempotency key took to the session's Legion daemon under that id. A message
+// keeps that one destination whether or not an entry stands for the session now, as after the
+// daemon resumed its agent. It reads the hand-off at that sequence on the session's hand-off
+// subject of any project, makes *item its answer as answerHandedOff does, and answers it with
+// duplicate, found false where err is no such verdict or no hand-off is there to read.
 func heldHandOff(ctx context.Context, reader storedReader, record *requestRecord, sender requestSender, item *contracts.Envelope, sessionID string, keyed bool, err error) (handed *legionHandedOff, duplicate, found bool) {
 	var elsewhere *notAtSequence
 	if !keyed || !errors.As(err, &elsewhere) {
@@ -347,9 +348,11 @@ func heldHandOff(ctx context.Context, reader storedReader, record *requestRecord
 // the mark of a role whose newest session the agent is (handOffOrKeepRoleSend), so both answer
 // alike: item, the envelope the hand-off answered, its expects_reply in the dialect the request
 // spoke (expectsReplyAnswer), the agent's session as recipient and recipient_state gone. A
-// hand-off takes only a session with no entry within the gone horizon (handOffToLegion), which is
-// the session listenerwire.SendResponse.RecipientState names gone. It carries no state and no
-// last_seen: the message was stored for no session, and no session was probed.
+// hand-off takes only a session with no entry within the gone horizon (handOffToLegion), the
+// session listenerwire.SendResponse.RecipientState names gone. A keyed retry answered the hand-off
+// its first send took (heldHandOff) names it gone too, even where an entry stands for the session
+// by then, since the message is its daemon's and not the session's. It carries no state and no
+// last_seen: the message was stored for no session.
 func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage, handed *legionHandedOff, duplicate bool) listenerwire.SendResponse {
 	return listenerwire.SendResponse{
 		Envelope:       item,

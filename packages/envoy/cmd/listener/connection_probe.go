@@ -78,29 +78,44 @@ const (
 // uncounted. Every other error is relayFailed: a publish this listener's own grant denies
 // (bus.ErrPublishDenied) and a connection that is reconnecting say something about this listener,
 // not about the session, and so does a ctx that ended before the probe's second did, which heard
-// too little to call anything silent.
+// too little to call anything silent. A probe made while the connection reconnects ends at its
+// own bound with nothing sent, under an error that names that bound too (bus.ErrReconnecting
+// beside context.DeadlineExceeded), so the reconnect is read before silence is.
 //
 // A route passes the listener's clock (listenerDeps.clk), so a test that hands the listener a
 // clocktest.Fake moves the probe's bound past its second rather than waiting it out. A fake's
 // context reports its parent's deadline and none of its own, and RequestCore bounds a ctx that
 // reports none by a wait of its own on the wall clock (storedMessageWait), which this probe reads
 // as silence too; such a test gives ctx a parent that reports a deadline.
-func probeRelaySubject(ctx context.Context, c clock.Clock, client *bus.Client, sessionID string) (relayProbe, error) {
+//
+// request sends the probe, client.RequestCore where it is nil, which it is on every listener.
+func probeRelaySubject(ctx context.Context, c clock.Clock, client *bus.Client, request coreRequest, sessionID string) (relayProbe, error) {
+	if request == nil {
+		request = client.RequestCore
+	}
 	probeCtx, cancel := c.WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
 	reply := bus.SessionReplySubject(client.Connection().NewInbox(), sessionID)
-	_, err := client.RequestCore(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
+	_, err := request(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
 	switch {
 	case err == nil:
 		return relayAnswered, nil
 	case errors.Is(err, nats.ErrNoResponders):
 		return relayNoResponders, nil
+	case errors.Is(err, bus.ErrReconnecting):
+		return relayFailed, err
 	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
 		return relaySilent, nil
 	default:
 		return relayFailed, err
 	}
 }
+
+// coreRequest is the request a connection probe sends, in bus.Client.RequestCore's shape. A test
+// hands one to listenerDeps.probeRequest or listenerDeliveryHandlerConfig.probeRequest to fail a
+// probe a way a live connection cannot be made to on cue: a reconnect that begins after a route's
+// other reads and before its probe.
+type coreRequest func(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error)
 
 // stampWhileProbing probes recipient's relay subject (probeRelaySubject) on a goroutine of its own
 // while it stamps item with its sender's registration (senderStamp of stampSession), so the pair
@@ -113,7 +128,7 @@ func stampWhileProbing(ctx context.Context, d *listenerDeps, recipient, stampSes
 	}
 	done := make(chan probed, 1)
 	go func() {
-		heard, err := probeRelaySubject(ctx, d.clk(), d.client, recipient)
+		heard, err := probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, recipient)
 		done <- probed{heard, err}
 	}()
 	item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)

@@ -196,13 +196,14 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 // named at seq: the message the stream holds at seq on subject, item's own topic for a send or a
 // topic publish and the holder's agent subject for a role forward (roleSend.heldCopy). Its
 // message id is made of its dedupe key and the subject it was stored on (bus.ForwardMsgID, or the
-// id a role forward takes past a withdrawn frame, withdrawnForwardMsgID), and
-// the read is of that subject alone, so the message is that copy only when it is at seq itself and
-// carries item's dedupe key. Its envelope's own topic is not compared: a role forward stored on a
-// holder's agent subject under that holder's own send key (contracts.RoleForwardDedupeKey) keeps
-// its role topic, and is the copy a direct send under the same key repeats. The second result is
-// the stored message, including its time and any keep headers. Every other answer is an error
-// wrapping errStoredCopyUnread:
+// id a role forward takes past a withdrawn frame, withdrawnForwardMsgID), save a keyed send's
+// hand-off, which is stored on the session's hand-off subject under the id its agent subject's
+// copy takes (legionHandoffTarget.msgID). The read is of subject alone, so the message is that
+// copy only when it is at seq itself and carries item's dedupe key. Its envelope's own topic is
+// not compared: a role forward stored on a holder's agent subject under that holder's own send key
+// (contracts.RoleForwardDedupeKey) keeps its role topic, and is the copy a direct send under the
+// same key repeats. The second result is the stored message, including its time and any keep
+// headers. Every other answer is an error wrapping errStoredCopyUnread:
 //
 //   - sequence 0, which names no copy, refused before any read as a defence: the read would hand
 //     back the subject's first message, another one. nats-server v2.10.29 acknowledged a
@@ -211,10 +212,12 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 //     v2.11.12-RC.1), and v2.12.0 and later stage nothing, so no server the listener admits
 //     sends one;
 //   - a read that failed or did not answer within ctx;
-//   - a stream that holds nothing at seq on subject, as after an operator's delete, or at the
-//     edge of the 72-hour age, which equals the duplicate window, where the stream can still
-//     remember an id whose copy has aged out: the next message on subject, or none, is no copy
-//     of this message, whatever dedupe key it carries;
+//   - a stream that holds nothing at seq on subject (a notAtSequence): the copy the verdict named
+//     is a keyed send's hand-off on its hand-off subject (heldHandOff reads it there), or the
+//     stream no longer holds it, as after an operator's delete, or at the edge of the 72-hour
+//     age, which equals the duplicate window, where the stream can still remember an id whose copy
+//     has aged out: the next message on subject, or none, is no copy of this message, whatever
+//     dedupe key it carries;
 //   - a message there that does not decode, or carries another dedupe key.
 func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	stored, err := readStoredAt(ctx, reader, subject, seq)

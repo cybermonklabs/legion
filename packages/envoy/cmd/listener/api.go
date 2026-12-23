@@ -807,28 +807,27 @@ func deliveryModeVerdict(sessionID string, entry session.SessionEntry, payload s
 	return deliveryModeVerdictFor(sessionID, entry.Title, entry.Capabilities, true, payload)
 }
 
-// stoppedDeliveryModeVerdict judges a send to sessionID, which the session registry holds no entry
+// recordDeliveryModeVerdict judges a send to sessionID, which the session registry holds no entry
 // for within the gone horizon, by the known-session record it does have. The record's
-// capabilities are the ones the session last registered with, so a stopped session is judged by
-// its own word exactly as a live one is judged by its entry.
+// capabilities are the ones the session last registered with, so a session with no entry is
+// judged by its own word exactly as a live one is judged by its entry.
 //
 // A record carrying no capabilities at all is one whose plugin declared none: KnownSession has
-// stored Capabilities since its first write, so there is no record that predates the field. Such
-// a send is accepted here, where the live path refuses the same mode-carrying send to the same
-// plugin (deliveryModeVerdict passes advertised true), because the message is stored and judged
-// where it can be judged by the session that reads it: the resumed session declares what it
-// takes when it registers again, and that registration can declare the mode this send carries.
-// Refusing it here would turn a send to a resumable session into a 403 on the strength of a
-// field nobody filled in.
-func stoppedDeliveryModeVerdict(sessionID string, record session.KnownSession, payload string) forwardVerdict {
-	return deliveryModeVerdictFor(sessionID, record.Title, record.Capabilities, len(record.Capabilities) > 0, payload)
+// stored Capabilities since its first write, so no record predates the field. A stopped session
+// takes such a send, which is stored and judged by the session that reads it: its next
+// registration can declare the mode this send carries, and refusing it would turn a send to a
+// resumable session into a 403 on a field nobody filled in. A session that runs (sessionRuns)
+// declared those capabilities while it runs, so it is refused a mode its record lacks, as the
+// live path (deliveryModeVerdict) and Dispatch's advertisesDelivery refuse it.
+func recordDeliveryModeVerdict(sessionID string, record session.KnownSession, runs bool, payload string) forwardVerdict {
+	return deliveryModeVerdictFor(sessionID, record.Title, record.Capabilities, runs || len(record.Capabilities) > 0, payload)
 }
 
 // deliveryModeVerdictFor is the judgement both of the above make: the payload's delivery mode is
 // unreadable, or advertised is set and capabilities do not carry that mode. An unreadable mode is
 // refused whatever the session is, since that refusal is about the payload and not about who it
-// is for; advertised is false only for a known-session record that carries no capability at all,
-// whose send is left to the session that reads it to judge (stoppedDeliveryModeVerdict).
+// is for; advertised is false only for a stopped session's record that carries no capability at
+// all, whose send is left to the session that reads it to judge (recordDeliveryModeVerdict).
 func deliveryModeVerdictFor(sessionID, title string, capabilities []string, advertised bool, payload string) forwardVerdict {
 	mode, err := payloadDeliveryMode(payload)
 	switch {
@@ -1049,7 +1048,7 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 // report on each subject. The daemon takes
 // the first wake of a released role and no second one (TakePodWake). A target that cannot take
 // the payload's delivery mode (deliveryModeVerdict for a session with an entry,
-// stoppedDeliveryModeVerdict for one with only a record) is the 403 naming it. Every one of those
+// recordDeliveryModeVerdict for one with only a record) is the 403 naming it. Every one of those
 // answers is written through record, so this route's one line per request is written with it.
 //
 // A sender at its limit gets 429 (senderLimit.admit). A counted message costs one where a
@@ -1384,7 +1383,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// has heard of, with nothing stored, handed off or woken (privateHold.agentRefusal).
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: !recorded,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly || !verdict.stopped(), read: &entryRead,
+				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly || verdict != sessionStopped, read: &entryRead,
 				hold: d.privateProjects.holdOf(r), msgID: keyed,
 			}, record, sender, &item)
 			if errors.Is(handoffErr, errHiddenAgent) || errors.Is(handoffErr, errPrivateProjectsUnknown) {
@@ -1417,7 +1416,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.write(probeUnread(w, targetSession, probeErr), outcomeBusUnavailable)
 				return
 			}
-			if verdict.stopped() {
+			if verdict == sessionStopped {
 				// A send to a stopped session the bus would refuse before sending anything, because
 				// the deployed stream does not capture the target's agent subject, is answered that
 				// refusal here, before the wake: a sender sends it again at Retry-After: 1 for as
@@ -1449,12 +1448,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		// A target with an entry is judged by the entry, one with only a record by the record:
 		// the two carry different words for the same capabilities, and only one of them is the
-		// target's.
+		// target's. A target that runs with no entry declared those capabilities while it runs.
 		var mode forwardVerdict
 		if hasEntry {
 			mode = deliveryModeVerdict(targetSession, target, item.Payload)
 		} else {
-			mode = stoppedDeliveryModeVerdict(targetSession, known, item.Payload)
+			mode = recordDeliveryModeVerdict(targetSession, known, verdict == sessionRuns, item.Payload)
 		}
 		if mode.refusal != "" {
 			wake()
@@ -1495,7 +1494,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
-		if handed, handedDuplicate, found := heldHandOff(ctx, d.client, record, sender, &item, recipientSession, keyed != "" && !hasEntry, err); found {
+		if handed, handedDuplicate, found := heldHandOff(ctx, d.client, record, sender, &item, recipientSession, keyed != "", err); found {
 			// A retry whose first send was handed off: the stream holds that hand-off under the
 			// message id this publish took, and the retry is answered it.
 			record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, handedDuplicate))
@@ -2569,9 +2568,10 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			}
 			result = append(result, info)
 		}
-		// A stopped session's record names no project the edge reads, so the edge lists none.
-		if unresponsive && scope == nil {
-			if result, err = listedWithoutEntry(ctx, d, hold, held, withoutEntry(), entries, result, dirFilter, titleFilter); err != nil {
+		// A stopped session's record names no project the edge reads, nor any directory, so the
+		// edge and a list filtered by directory list none.
+		if unresponsive && scope == nil && dirFilter == "" {
+			if result, err = listedWithoutEntry(ctx, d, hold, held, withoutEntry(), entries, result, titleFilter); err != nil {
 				writeListedWithoutEntryError(w, err)
 				return
 			}

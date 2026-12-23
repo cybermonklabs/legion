@@ -19,18 +19,20 @@ import (
 
 // unplaceableDeferralCap bounds how many agent messages this listener holds back at one time,
 // across every handler it builds (unplaceableDeferrals): the first deliveries of messages to
-// sessions with no record, which wait the agent wait, and the copies it holds back for a
-// session's own consumer to take (consumer_hold.go), which wait consumerCopyHold. A message that
-// waits is NAKed rather than ACKed, so it keeps one of the durable's MaxAckPending slots
-// (consumerMaxAckPending, durable.go: 256) for the whole wait instead of giving it back at
-// once: without a bound, enough such messages would hold every slot this
-// machine's durable has and stall it for every topic. A quarter of the budget leaves three
-// quarters for that traffic. A first delivery that arrives while the cap is reached reports its
-// wake at once, whichever of the two holds it asked for. A message sent back after a report the
-// stream did not store, or after a read of
-// the record that did not answer, takes a free slot when there is one and is sent back whether or
-// not it got one (reportNoRecordWake, unreadAgentDelivery), so the cap bounds the first
-// deliveries' waits alone. TestUnplaceableRetryWindowFitsTheBoundsItDependsOn pins the relation.
+// sessions with no record, which wait the agent wait, the copies it holds back for a session's
+// own consumer to take (consumer_hold.go), which wait consumerCopyHold, and the copies it holds
+// for a session with no record whose plugin answers its probe, or whose probe failed (waitsAgain).
+// A message that waits is NAKed rather than ACKed, so it keeps one of the durable's MaxAckPending
+// slots (consumerMaxAckPending, durable.go: 256) for the whole wait instead of giving it back at
+// once: without a bound, enough such messages would hold every slot this machine's durable has
+// and stall it for every topic. A quarter of the budget leaves three quarters for that traffic. A
+// first delivery that arrives while the cap is reached reports its wake at once, whichever of the
+// two holds it asked for; a copy for a running session is acknowledged as a skip, and one whose
+// probe failed is decided as a copy for a stopped session. A message sent back after a report the
+// stream did not store, or after a read of the record that did not answer, takes a free slot when
+// there is one and is sent back whether or not it got one (reportNoRecordWake,
+// unreadAgentDelivery), so the cap bounds every wait but those.
+// TestUnplaceableRetryWindowFitsTheBoundsItDependsOn pins the relation.
 const unplaceableDeferralCap = consumerMaxAckPending / 4
 
 // defaultUnplaceableRetryWindow is the agent wait main.go uses when ENVOY_UNPLACEABLE_RETRY_WINDOW
@@ -230,18 +232,19 @@ func (cfg listenerDeliveryHandlerConfig) agentWait() time.Duration {
 }
 
 // noRecordAgentDelivery decides a message on the agent subject of a session with no record, or
-// with a record past the gone horizon (session.AgentNoRecord). Its first delivery waits once: it
-// takes a slot in the set and is sent back for the agent wait, with no line logged, so that a
-// session that is only restarting registers again and its consumer delivers the message with no
-// wake. Its next delivery reads the record again (agentSubjectDelivery), and when there is still
-// none it decides the message (decideNoRecordAgentMessage): a stopped Legion agent's daemon is
-// offered it, and any other session's wake is reported. A message that has no wait to take is
-// decided at once: under a window at or below zero; on a core delivery, or a durable one whose
-// metadata does not parse, since nothing bounds its wait; and on a first delivery that finds
-// unplaceableDeferralCap messages already waiting, which first writes one WARN naming the cap
-// (agentWaitUnheldLine), as a copy the cap refuses its hold does (consumerCopyUnheldLine). Every
-// later delivery is decided at once too: the one wait is spent, whether it was this path's or the
-// one an unanswered read took (unreadAgentDelivery).
+// with a record past the gone horizon (session.AgentNoRecord). Its first delivery waits once for
+// the record: it takes a slot in the set and is sent back for the agent wait, with no line logged,
+// so that a session that is only restarting registers again and its consumer delivers the message
+// with no wake. Its next delivery reads the record again (agentSubjectDelivery), and when there is
+// still none it decides the message (decideNoRecordAgentMessage): it probes the session, holds the
+// message for another wait where the session runs or the probe failed (waitsAgain), offers a
+// stopped Legion agent's daemon the message, and reports any other session's wake. A message that
+// has no wait to take is decided at once: under a window at or below zero; on a core delivery, or
+// a durable one whose metadata does not parse, since nothing bounds its wait; and on a first
+// delivery that finds unplaceableDeferralCap messages already waiting, which first writes one WARN
+// naming the cap (agentWaitUnheldLine), as a copy the cap refuses its hold does
+// (consumerCopyUnheldLine). Every later delivery is decided at once too: the wait for the record
+// is spent, whether it was this path's or the one an unanswered read took (unreadAgentDelivery).
 func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
 	if metadata := message.metadata; metadata != nil && metadata.NumDelivered == 1 && cfg.agentWait() > 0 {
 		if cfg.deferredUnplaceable.take(metadata.Sequence.Stream) {
@@ -254,9 +257,11 @@ func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMe
 	decideNoRecordAgentMessage(cfg, message, item, sessionID)
 }
 
-// agentWaitUnheldLine is the WARN a first delivery to a session with no record writes when the
-// cap leaves it no slot for the agent wait, before its wake is decided at once. A deployment that
-// logs it often is one whose agent-subject traffic is past what the cap bears.
+// agentWaitUnheldLine is the WARN a delivery to a session with no record writes when the cap
+// leaves it no slot for the agent wait: a first delivery before its wake is decided at once, a
+// copy held for a running session before it is acknowledged as a skip, and a copy whose probe
+// failed before it is decided as one for a stopped session (waitsAgain). A deployment that logs it
+// often is one whose agent-subject traffic is past what the cap bears.
 const agentWaitUnheldLine = "listener could not hold a message for the agent wait"
 
 // decideNoRecordAgentMessage decides a message on the agent subject of a session with no record
@@ -291,11 +296,12 @@ const agentWaitUnheldLine = "listener could not hold a message for the agent wai
 // none decides it.
 //
 // After that check, and before the offer, the session is judged as the send route judges it
-// (judgeSession): a message is offered or woken for only where the session is stopped. A session
-// whose plugin answers the probe of its relay subject runs, and registers again within one
-// heartbeat, so its copy is the consumer's (heldForRunningSession); a probe that failed reads it
-// neither running nor stopped (unprobedAgentDelivery). An edge listener makes no probe: it decides
-// nothing a probe could change (reportNoRecordWake).
+// (judgeSession): a message is offered or woken for only where the session is stopped, or where
+// its probe failed and the message can wait no longer. A session whose plugin answers the probe of
+// its relay subject runs, and registers again within one heartbeat, so its copy is the consumer's
+// (heldForRunningSession); a probe that failed reads it neither running nor stopped, and is asked
+// again after another wait where the message can take one (unprobedAgentDelivery). An edge
+// listener makes no probe: it decides nothing a probe could change (reportNoRecordWake).
 func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
 	if envoyReceipt(item) {
 		// A receipt wakes nobody and is handed off to nobody (envoyReceipt).
@@ -314,14 +320,15 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 		}
 	}
 	if cfg.edge == nil {
-		heard, err := probeRelaySubject(context.Background(), cfg.clk(), cfg.client, sessionID)
+		heard, err := probeRelaySubject(context.Background(), cfg.clk(), cfg.client, cfg.probeRequest, sessionID)
 		switch judgeSession(sessionReading{heard: heard}) {
 		case sessionRuns:
 			heldForRunningSession(cfg, message, item, sessionID)
 			return
 		case sessionUnread:
-			unprobedAgentDelivery(cfg, message, item, sessionID, err)
-			return
+			if unprobedAgentDelivery(cfg, message, item, sessionID, err) {
+				return
+			}
 		}
 	}
 	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID)
@@ -333,33 +340,52 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 
 // heldForRunningSession keeps a message for a session with no record whose plugin answers the
 // probe of its relay subject: the session runs, so the message is neither handed off nor woken
-// for, and its consumer, the one its next registration starts among them, delivers it. Below the
-// stream's last delivery (consumerMaxDeliver) the message takes a free slot when there is one and
-// is sent back for the agent wait whether or not it got one, so a session that stops answering
-// meanwhile is decided again at its next delivery. With no wait to take - a window at or below
-// zero, a core delivery, metadata that does not parse - or at the last delivery, it is
+// for, and its consumer, the one its next registration starts among them, delivers it. It waits
+// again where it can (waitsAgain), so a session that stops answering meanwhile is decided again at
+// its next delivery. Otherwise, since a running session is owed nothing to decide at once, it is
 // acknowledged as a skip, as a copy of a session with a record is.
 func heldForRunningSession(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	if metadata := message.metadata; metadata != nil && metadata.NumDelivered < consumerMaxDeliver && cfg.agentWait() > 0 {
-		cfg.deferredUnplaceable.take(metadata.Sequence.Stream)
-		sendAgentMessageBack(cfg, message, item, sessionID)
+	if waitsAgain(cfg, message, item, sessionID) {
 		return
 	}
 	applyDeliveryOutcome(cfg, item, deliveryOutcome{sessionID: sessionID, metricStatus: "skipped", clearAttempt: true})
 	message.finalize(false)
 }
 
-// unprobedAgentDelivery decides a message for a session with no record whose probe failed
-// (sessionUnread): this listener cannot tell a running session from a stopped one, so it neither
-// hands the message off nor reports a wake. It logs a WARN naming the probe's error, and below the
-// stream's last delivery sends the message back as heldForRunningSession does, to be decided again
-// at its next delivery. At the last delivery, or with nothing that redelivers it, the message is
-// acknowledged as a skip with that WARN line, as a hand-off whose publish failed ends with its
-// ERROR line alone; its copy stays in the stream for the session's consumer.
-func unprobedAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, probeErr error) {
-	cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not probe the session's relay subject, so it neither hands the message off nor reports its wake",
+// unprobedAgentDelivery is the decision on a message for a session with no record whose probe
+// failed (sessionUnread): this listener cannot tell a running session from a stopped one. It logs
+// a WARN naming the probe's error and, where the message can wait (waitsAgain), sends it back to
+// be asked again at its next delivery, handing nothing off and reporting no wake. It reports
+// whether the message waits. One that cannot - past the deferral cap, at the stream's last
+// delivery, or with nothing that redelivers it - its caller decides as a message for a stopped
+// session, offered to its Legion daemon and else woken for, so a failed probe loses no hand-off
+// and no wake.
+func unprobedAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, probeErr error) bool {
+	cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not probe the session's relay subject",
 		sessionID, item.Topic, item.EventID, "probe_unread", slog.String("error", probeErr.Error()))
-	heldForRunningSession(cfg, message, item, sessionID)
+	return waitsAgain(cfg, message, item, sessionID)
+}
+
+// waitsAgain sends a message for a session with no record back for another agent wait where it
+// can: below the stream's last delivery (consumerMaxDeliver), with a wait to take, and with a slot
+// of the deferral cap (unplaceableDeferralCap). It reports whether the message waits. One the cap
+// leaves no slot writes the cap's WARN (agentWaitUnheldLine) once.
+func waitsAgain(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
+	metadata := message.metadata
+	if metadata == nil || metadata.NumDelivered >= consumerMaxDeliver || cfg.agentWait() <= 0 {
+		return false
+	}
+	if cfg.deferredUnplaceable.take(metadata.Sequence.Stream) {
+		sendAgentMessageBack(cfg, message, item, sessionID)
+		return true
+	}
+	// A first delivery comes here only after noRecordAgentDelivery found the cap full and wrote
+	// its WARN.
+	if metadata.NumDelivered > 1 {
+		cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
+			slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
+	}
+	return false
 }
 
 // reportNoRecordWake reports the wake of sessionID for a message nothing read: a session with no

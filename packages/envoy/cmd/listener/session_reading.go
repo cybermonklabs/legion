@@ -14,8 +14,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 
+	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -58,8 +60,10 @@ const (
 	// as an operator's natstail on notifications.> is, answers nothing.
 	sessionStopped
 	// sessionUnread: no entry stands, and the probe failed. This listener cannot tell whether the
-	// session runs, so it is read neither running nor stopped: the routes answer the retryable 503
-	// and the durable asks again, as each does for a store read that did not answer.
+	// session runs, so it is read neither running nor stopped: the routes answer the retryable 503,
+	// as each does for a store read that did not answer. The durable asks again after another wait
+	// where the message can take one, and decides it as one for a stopped session where it cannot
+	// (unprobedAgentDelivery), so a failed probe loses no hand-off and no wake.
 	sessionUnread
 )
 
@@ -67,13 +71,12 @@ const (
 // decided. A session reads stopped only when no entry stands for it within the gone horizon and
 // the probe of its relay subject meets silence or no responders; a session with no such entry is
 // probed only where its known-session record stands, so one neither store holds is stopped with
-// nobody asked, which the send route answers 404. What each verdict decides is its methods' to
-// say: the send's state and recipient_state (state, recipient), whether the message is stored for
-// the session or may be handed to its Legion daemon and woken for (runs, stopped), and whether
-// connected_only refuses it (connected). The views answer an entry that stands by its age with no
-// probe, so they judge a session with no entry alone: listed and answered unresponsive where it
-// runs, answered stopped (include=stopped) where it is stopped, and the 503 where it is unread
-// (viewState).
+// nobody asked, which the send route answers 404. Every caller asks the verdict itself whether a
+// message may be handed to the session's Legion daemon and woken for (sessionStopped alone),
+// whether the session runs with no entry (sessionRuns) and whether it must be asked again
+// (sessionUnread); its methods say the rest: the send's state and recipient_state (state,
+// recipient), whether connected_only refuses it (connected), and the state a view answers a session
+// with no entry in (viewState). The views answer an entry that stands by its age with no probe.
 func judgeSession(reading sessionReading) sessionVerdict {
 	switch {
 	case !reading.standing:
@@ -125,16 +128,6 @@ func (v sessionVerdict) recipient(age session.State) session.State {
 		return age
 	}
 }
-
-// runs reports whether a message for the session is stored for it alone: neither handed to its
-// Legion daemon nor woken for, as a lingering entry never was.
-func (v sessionVerdict) runs() bool {
-	return v != sessionStopped && v != sessionUnread
-}
-
-// stopped reports whether the session is stopped: a message for it may be handed to its Legion
-// daemon (handOffToLegion), and one nothing took is woken for.
-func (v sessionVerdict) stopped() bool { return v == sessionStopped }
 
 // connected reports whether connected_only takes the session, and a send to a task subagent's
 // address, which always asks for a connected parent: a session that is not connected now, an entry
@@ -216,11 +209,11 @@ func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listene
 	if !recorded {
 		return false
 	}
-	heard, probeErr := probeRelaySubject(ctx, d.clk(), d.client, sessionID)
+	heard, probeErr := probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, sessionID)
 	switch verdict := judgeSession(sessionReading{heard: heard}); {
 	case verdict == sessionUnread:
 		probeUnread(w, sessionID, probeErr)
-	case verdict.runs() || stopped:
+	case verdict == sessionRuns || stopped:
 		info, err := recordedSession(d, hold, sessionID, entry, known, verdict.viewState())
 		if err != nil {
 			writePrivateHoldError(w, err)
@@ -239,30 +232,29 @@ func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listene
 const listProbeConcurrency = 128
 
 // probeEach probes the relay subject of each of ids (probe, probeRelaySubject in the list), at
-// most listProbeConcurrency at once, and answers what each heard, in the order of ids. A probe
-// whose turn comes once ctx has ended is not sent and reads relayFailed with ctx's error, as one
-// ctx cut short does: no session is read silent for want of time to ask it.
+// most listProbeConcurrency at once, and answers what each heard, in the order of ids, with each
+// failed probe's error. A probe whose turn comes once ctx has ended is not sent, and one ctx cut
+// short, whose error is ctx's own, heard nothing either: each reads relayUnprobed, so the end of
+// ctx neither reads a session silent nor fails the list. A probe that failed on its own, with ctx
+// still running, reads relayFailed, and so does one that waited out a reconnect until ctx ended
+// (bus.ErrReconnecting), since that says this listener could not probe, whatever ended its wait.
 func probeEach(ctx context.Context, ids []string, probe func(ctx context.Context, sessionID string) (relayProbe, error)) ([]relayProbe, []error) {
 	heard, errs := make([]relayProbe, len(ids)), make([]error, len(ids))
-	slots := make(chan struct{}, listProbeConcurrency)
-	var probes sync.WaitGroup
+	var probes errgroup.Group
+	probes.SetLimit(listProbeConcurrency)
 	for i, id := range ids {
-		if ctx.Err() != nil {
-			heard[i], errs[i] = relayFailed, ctx.Err()
-			continue
-		}
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
-			heard[i], errs[i] = relayFailed, ctx.Err()
-			continue
-		}
-		probes.Go(func() {
-			defer func() { <-slots }()
+		probes.Go(func() error {
+			if ctx.Err() != nil {
+				return nil
+			}
 			heard[i], errs[i] = probe(ctx, id)
+			if heard[i] == relayFailed && ctx.Err() != nil && errors.Is(errs[i], ctx.Err()) && !errors.Is(errs[i], bus.ErrReconnecting) {
+				heard[i], errs[i] = relayUnprobed, nil
+			}
+			return nil
 		})
 	}
-	probes.Wait()
+	_ = probes.Wait()
 	return heard, errs
 }
 
@@ -273,15 +265,19 @@ func probeEach(ctx context.Context, ids []string, probe func(ctx context.Context
 // reads running, as GET /v1/registry/<session_id> answers it: recordedSession's answer,
 // unresponsive, with the roles of held whose claims name it. ids is every session the copy reads
 // gone that it still knows of (session.SessionRegistry.GoneIDs), or the ids the request names.
-// Each passes the list's directory and title filters on its record, and the private rule
-// (privateHold.hidesStopped), before it is probed.
+// Each passes the list's title filter on its record, and the private rule
+// (privateHold.hidesStopped), before it is probed; a list filtered by directory lists none, since
+// the record holds no directory.
 //
-// The probes run at most listProbeConcurrency at once, each within its own second, inside ctx,
-// the list's bound (roleHolderReadTimeout's 2 s, inside the route's 3.5 s budget), so the list
-// waits two seconds at most for them: a probe answered or met by no responders takes
-// milliseconds, and only a silent subscriber holds its slot for its second. A session the list
-// could not probe - a probe that failed, or one ctx's end left unsent, which takes more than
-// listProbeConcurrency silent sessions in a row - is its error, a sessionUnreadError, which the
+// The probes run at most listProbeConcurrency at once, all within one probe's second
+// (connectionProbeTimeout) from the first, inside ctx, the list's bound (roleHolderReadTimeout's
+// 2 s): Dispatch's roster gives the whole list 2 s from before its request (routeRosterTimeout in
+// internal/dispatch/api), so the probes end well inside that. A probe answered or met by no
+// responders takes milliseconds, and only a silent subscriber holds its slot for the whole second.
+// A probe that second cut or left unsent, which takes more than listProbeConcurrency silent
+// sessions, is no probe (probeEach): its session is the row it would be with no probe, which
+// lists no session with no entry, so the list answers whole. A probe that failed on its own, or
+// waited out a reconnect until that second ended, is its error, a sessionUnreadError, which the
 // route answers the retryable 503 (probeUnread), never a list short of a session that may run. A
 // decision of the private rule it could not make is its error too. writeListedWithoutEntryError
 // answers either.
@@ -290,10 +286,7 @@ func probeEach(ctx context.Context, ids []string, probe func(ctx context.Context
 // whose entry left the bucket before the restart is not among ids until it registers again. A
 // running plugin registers again within one heartbeat (SESSION_HEARTBEAT_MS), and is then a row
 // of entries: that heartbeat bounds how long a restart leaves it off the list.
-func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold, held map[string][]string, ids []string, entries []session.ListEntry, listed []listenerwire.SessionInfo, dir, title string) ([]listenerwire.SessionInfo, error) {
-	if dir != "" {
-		return listed, nil
-	}
+func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold, held map[string][]string, ids []string, entries []session.ListEntry, listed []listenerwire.SessionInfo, title string) ([]listenerwire.SessionInfo, error) {
 	type candidate struct {
 		entry  session.SessionEntry
 		record session.KnownSession
@@ -321,8 +314,10 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 			probed = append(probed, id)
 		}
 	}
-	heard, errs := probeEach(ctx, probed, func(ctx context.Context, id string) (relayProbe, error) {
-		return probeRelaySubject(ctx, d.clk(), d.client, id)
+	probeCtx, cancel := d.clk().WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
+	defer cancel()
+	heard, errs := probeEach(probeCtx, probed, func(ctx context.Context, id string) (relayProbe, error) {
+		return probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, id)
 	})
 	rows := listed
 	for i, id := range probed {
@@ -330,7 +325,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		if verdict == sessionUnread {
 			return nil, &sessionUnreadError{sessionID: id, err: errs[i]}
 		}
-		if !verdict.runs() {
+		if verdict != sessionRuns {
 			continue
 		}
 		each := candidates[id]

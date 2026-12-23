@@ -316,7 +316,7 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 		var heard relayProbe
 		var probeErr error
 		if err := listenerLossAnswered(t, hold, client, "probeRelaySubject", bus.DeliverSubject(sessionID), true, func() error {
-			heard, probeErr = probeRelaySubject(testwait.Context(t), fake, client, sessionID)
+			heard, probeErr = probeRelaySubject(testwait.Context(t), fake, client, nil, sessionID)
 			return nil
 		}); err != nil {
 			t.Fatalf("probeRelaySubject: %v", err)
@@ -324,11 +324,28 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 		if heard != relayFailed || !errors.Is(probeErr, bus.ErrRequestLostWithConnection) {
 			t.Fatalf("probeRelaySubject whose reply the drop lost heard %d with %v, want the failed probe naming %v", heard, probeErr, bus.ErrRequestLostWithConnection)
 		}
-		if verdict := judgeSession(sessionReading{standing: true, heard: heard}); verdict != sessionConnected {
-			t.Fatalf("the rule reads a standing entry whose probe the drop lost as %d, want connected", verdict)
-		}
-		if heard, err := probeRelaySubject(testwait.Context(t), fake, client, sessionID); heard != relayAnswered || err != nil {
+		if heard, err := probeRelaySubject(testwait.Context(t), fake, client, nil, sessionID); heard != relayAnswered || err != nil {
 			t.Fatalf("probeRelaySubject once reconnected heard %d with %v, want the reply", heard, err)
+		}
+	})
+
+	// A probe whose connection is already reconnecting when it starts waits for the connection
+	// until its own second ends, and nothing was sent: that is a probe that failed, naming the
+	// reconnect, never silence, though the caller's context lives on.
+	t.Run("probeRelaySubject while its connection reconnects", func(t *testing.T) {
+		t.Parallel()
+		const sessionID = "ses_probe_reconnecting"
+		proxy := testnats.StartProxy(t, testnats.URL(t))
+		client, err := bus.Connect([]string{proxy.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+		if err != nil {
+			t.Fatalf("connect through the proxy: %v", err)
+		}
+		t.Cleanup(client.Close)
+		proxy.Cut()
+		testwait.Eventually(t, "the client to lose its connection", func() bool { return !client.Connected() })
+		heard, err := probeRelaySubject(testwait.Context(t), clock.Real(), client, nil, sessionID)
+		if heard != relayFailed || !errors.Is(err, bus.ErrReconnecting) {
+			t.Fatalf("a probe made while the connection reconnects heard %d with %v, want the failed probe naming %v", heard, err, bus.ErrReconnecting)
 		}
 	})
 

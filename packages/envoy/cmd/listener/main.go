@@ -163,6 +163,9 @@ type listenerDeps struct {
 	// the request open there while another goroutine acts.
 	afterRegistrationUnlock func(sessionID string)
 	beforeUnsubscribeAnswer func(sessionID string)
+	// probeRequest sends the connection probes d's routes make (probeRelaySubject); nil, the
+	// client's own RequestCore, unless a test sets it (coreRequest).
+	probeRequest coreRequest
 }
 
 // registrationBudgetOr is the registration's budget: the listener's route budget unless

@@ -3,17 +3,20 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rule, row by row: each reading of a session's entry and probe, and what every route makes of
-// it - the send's state and recipient_state (for an entry whose age reads live, gone for no entry),
-// whether the message is stored for the session alone or the session is stopped (hand-off and
-// wake), whether connected_only takes it, and the state a view answers a session with no entry in.
+// The rule, row by row: each reading of a session's entry and probe, the verdict every route acts
+// on (sessionStopped alone is handed off and woken for, sessionUnread alone is asked again), and
+// what each verdict answers - the send's state and recipient_state (for an entry whose age reads
+// live, gone for no entry), whether connected_only takes it, and the state a view answers a session
+// with no entry in.
 func TestTheSessionRuleAnswersEachReadingOfEntryAndProbe(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -22,28 +25,26 @@ func TestTheSessionRuleAnswersEachReadingOfEntryAndProbe(t *testing.T) {
 		want      sessionVerdict
 		state     string
 		recipient session.State
-		runs      bool
-		stopped   bool
 		connected bool
 		view      string
 	}{
-		{"an entry whose probe was answered", sessionReading{standing: true, heard: relayAnswered}, sessionConnected, "connected", session.Live, true, false, true, ""},
-		{"an entry whose probe met silence", sessionReading{standing: true, heard: relaySilent}, sessionConnected, "connected", session.Live, true, false, true, ""},
-		{"an entry whose probe failed", sessionReading{standing: true, heard: relayFailed}, sessionConnected, "connected", session.Live, true, false, true, ""},
-		{"an entry recording no consumer delivery, not probed", sessionReading{standing: true}, sessionConnected, "connected", session.Live, true, false, true, ""},
-		{"an entry with no delivery mode, not probed", sessionReading{standing: true, modeless: true}, sessionConnected, "connected", session.Live, true, false, true, ""},
-		{"an entry with no delivery mode whose probe was answered", sessionReading{standing: true, heard: relayAnswered, modeless: true}, sessionNoReceiver, "no_receiver", "", true, false, true, ""},
-		{"an entry with no delivery mode whose probe met silence", sessionReading{standing: true, heard: relaySilent, modeless: true}, sessionNoReceiver, "no_receiver", "", true, false, true, ""},
-		{"an entry whose probe met no responders", sessionReading{standing: true, heard: relayNoResponders}, sessionUnanswered, "", session.Unresponsive, true, false, false, ""},
-		{"an entry with no delivery mode whose probe met no responders", sessionReading{standing: true, heard: relayNoResponders, modeless: true}, sessionUnanswered, "", session.Unresponsive, true, false, false, ""},
-		{"a task subagent's address whose parent's probe was answered", sessionReading{standing: true, heard: relayAnswered, modeless: true, alias: true}, sessionConnected, "connected", session.Live, true, false, true, ""},
-		{"a task subagent's address whose parent's probe met no responders", sessionReading{standing: true, heard: relayNoResponders, alias: true}, sessionUnanswered, "", session.Unresponsive, true, false, false, ""},
-		{"a task subagent's address whose parent records no consumer delivery", sessionReading{standing: true, alias: true}, sessionUnanswered, "", session.Unresponsive, true, false, false, ""},
-		{"no entry, and a plugin answered the probe", sessionReading{heard: relayAnswered}, sessionRuns, "connected", session.Unresponsive, true, false, true, "unresponsive"},
-		{"no entry, and the probe met silence", sessionReading{heard: relaySilent}, sessionStopped, "stopped", session.Gone, false, true, false, "stopped"},
-		{"no entry, and the probe met no responders", sessionReading{heard: relayNoResponders}, sessionStopped, "stopped", session.Gone, false, true, false, "stopped"},
-		{"no entry, and no probe sent", sessionReading{}, sessionStopped, "stopped", session.Gone, false, true, false, "stopped"},
-		{"no entry, and the probe failed", sessionReading{heard: relayFailed}, sessionUnread, "", "", false, false, true, ""},
+		{"an entry whose probe was answered", sessionReading{standing: true, heard: relayAnswered}, sessionConnected, "connected", session.Live, true, ""},
+		{"an entry whose probe met silence", sessionReading{standing: true, heard: relaySilent}, sessionConnected, "connected", session.Live, true, ""},
+		{"an entry whose probe failed", sessionReading{standing: true, heard: relayFailed}, sessionConnected, "connected", session.Live, true, ""},
+		{"an entry recording no consumer delivery, not probed", sessionReading{standing: true}, sessionConnected, "connected", session.Live, true, ""},
+		{"an entry with no delivery mode, not probed", sessionReading{standing: true, modeless: true}, sessionConnected, "connected", session.Live, true, ""},
+		{"an entry with no delivery mode whose probe was answered", sessionReading{standing: true, heard: relayAnswered, modeless: true}, sessionNoReceiver, "no_receiver", "", true, ""},
+		{"an entry with no delivery mode whose probe met silence", sessionReading{standing: true, heard: relaySilent, modeless: true}, sessionNoReceiver, "no_receiver", "", true, ""},
+		{"an entry whose probe met no responders", sessionReading{standing: true, heard: relayNoResponders}, sessionUnanswered, "", session.Unresponsive, false, ""},
+		{"an entry with no delivery mode whose probe met no responders", sessionReading{standing: true, heard: relayNoResponders, modeless: true}, sessionUnanswered, "", session.Unresponsive, false, ""},
+		{"a task subagent's address whose parent's probe was answered", sessionReading{standing: true, heard: relayAnswered, modeless: true, alias: true}, sessionConnected, "connected", session.Live, true, ""},
+		{"a task subagent's address whose parent's probe met no responders", sessionReading{standing: true, heard: relayNoResponders, alias: true}, sessionUnanswered, "", session.Unresponsive, false, ""},
+		{"a task subagent's address whose parent records no consumer delivery", sessionReading{standing: true, alias: true}, sessionUnanswered, "", session.Unresponsive, false, ""},
+		{"no entry, and a plugin answered the probe", sessionReading{heard: relayAnswered}, sessionRuns, "connected", session.Unresponsive, true, "unresponsive"},
+		{"no entry, and the probe met silence", sessionReading{heard: relaySilent}, sessionStopped, "stopped", session.Gone, false, "stopped"},
+		{"no entry, and the probe met no responders", sessionReading{heard: relayNoResponders}, sessionStopped, "stopped", session.Gone, false, "stopped"},
+		{"no entry, and no probe sent", sessionReading{}, sessionStopped, "stopped", session.Gone, false, "stopped"},
+		{"no entry, and the probe failed", sessionReading{heard: relayFailed}, sessionUnread, "", "", true, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,12 +62,6 @@ func TestTheSessionRuleAnswersEachReadingOfEntryAndProbe(t *testing.T) {
 			if got := verdict.recipient(age); got != row.recipient {
 				t.Errorf("recipient(%s) = %q, want %q", age, got, row.recipient)
 			}
-			if got := verdict.runs(); got != row.runs {
-				t.Errorf("runs = %t, want %t", got, row.runs)
-			}
-			if got := verdict.stopped(); got != row.stopped {
-				t.Errorf("stopped = %t, want %t", got, row.stopped)
-			}
 			if got := verdict.connected(); got != row.connected {
 				t.Errorf("connected = %t, want %t", got, row.connected)
 			}
@@ -80,7 +75,10 @@ func TestTheSessionRuleAnswersEachReadingOfEntryAndProbe(t *testing.T) {
 // The list's probes run at most listProbeConcurrency at once: the first listProbeConcurrency of
 // more sessions than that are held at the probe until all of them have arrived, and no further one
 // arrives meanwhile. Every session's reading comes back in the order the ids name. A probe whose
-// turn comes once the list's context has ended is not sent, and reads failed, never silent.
+// turn comes once the list's context has ended is not sent, and one that context cut short heard
+// nothing either: each reads as no probe, never silent and never failed, while a probe that failed
+// on its own reads failed, and so does one that waited out a reconnect until that context ended,
+// since a reconnect says the listener cannot probe, whatever ended its wait.
 func TestTheListProbesAtMostItsBoundAtOnce(t *testing.T) {
 	t.Parallel()
 	ids := make([]string, 2*listProbeConcurrency+1)
@@ -125,16 +123,41 @@ func TestTheListProbesAtMostItsBoundAtOnce(t *testing.T) {
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	sent := atomic.Int32{}
-	heard, errs := probeEach(ended, ids[:3], func(context.Context, string) (relayProbe, error) {
+	heard, _ = probeEach(ended, ids[:3], func(context.Context, string) (relayProbe, error) {
 		sent.Add(1)
 		return relayAnswered, nil
 	})
-	for i, each := range heard {
-		if each != relayFailed || !errors.Is(errs[i], context.Canceled) {
-			t.Fatalf("a probe on an ended context heard %d with %v, want failed with the context's error", each, errs[i])
-		}
-	}
 	if got := sent.Load(); got != 0 {
 		t.Fatalf("%d probes were sent on an ended context, want none", got)
+	}
+	for _, each := range heard {
+		if each != relayUnprobed {
+			t.Fatalf("a probe the ended context left unsent heard %d, want no probe", each)
+		}
+	}
+
+	cut, cutAll := context.WithCancel(t.Context())
+	denied := make(chan struct{})
+	heard, errs := probeEach(cut, []string{"ses_denied", "ses_cut", "ses_reconnecting"}, func(ctx context.Context, id string) (relayProbe, error) {
+		switch id {
+		case "ses_denied":
+			defer close(denied)
+			return relayFailed, bus.ErrPublishDenied
+		case "ses_reconnecting":
+			<-ctx.Done()
+			return relayFailed, fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, ctx.Err())
+		}
+		<-denied
+		cutAll()
+		return relayFailed, ctx.Err()
+	})
+	if heard[0] != relayFailed || !errors.Is(errs[0], bus.ErrPublishDenied) {
+		t.Fatalf("a probe that failed on its own heard %d with %v, want the failed probe", heard[0], errs[0])
+	}
+	if heard[1] != relayUnprobed {
+		t.Fatalf("a probe its context cut heard %d with %v, want no probe", heard[1], errs[1])
+	}
+	if heard[2] != relayFailed || !errors.Is(errs[2], bus.ErrReconnecting) {
+		t.Fatalf("a probe whose reconnect wait its context ended heard %d with %v, want the failed probe naming %v", heard[2], errs[2], bus.ErrReconnecting)
 	}
 }
