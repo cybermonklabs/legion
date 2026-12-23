@@ -174,7 +174,7 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 			"request", request, "state", found, "error", err)
 		if admissionLanded {
 			return m.retryLaunchAtProbe(ctx, WakeLaunch, func(ctx context.Context) error {
-				return m.launchAfter(ctx, false, exempt, requested, nil, noEnd)
+				return m.launchAfter(ctx, false, exempt, false, nil, noEnd)
 			}, err)
 		}
 		m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
