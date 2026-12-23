@@ -129,3 +129,51 @@ func TestABootRefusesADaemonOnTheSharedBearer(t *testing.T) {
 		}
 	})
 }
+
+// Under dispatch_token_broker the boot's own trade needs the box's machine identity and the broker
+// (daemonBrokerClient), and the boot makes that trade before it builds the tmux runtime, so the
+// runtime does not check them again. A tmux boot without either is refused naming it, builds no
+// runtime and calls no Dispatch. TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken is the
+// pass: the same boot with both settles its credential.
+func TestATmuxBrokerBootWithoutTheMachineIdentityRefusesBeforeItBuildsTheRuntime(t *testing.T) {
+	t.Parallel()
+	for missing, want := range map[string]string{
+		"AGENT_SECRETS_URL":              "AGENT_SECRETS_URL names no secrets broker",
+		"AGENT_SECRETS_MACHINE_IDENTITY": "AGENT_SECRETS_MACHINE_IDENTITY names none",
+	} {
+		t.Run(missing, func(t *testing.T) {
+			t.Parallel()
+			broker := newCredentialBroker(t, mintsTheDaemonsToken)
+			cfg := testConfig(t)
+			dispatchServer := newCredentialDispatch(t, daemonWhoami(cfg.Project))
+			cfg.DispatchURL, cfg.DispatchTokenBroker = dispatchServer.URL, true
+			cfg.DispatchTokenFile = writeSecret(t, "dispatch-token", "pane-dispatch-bearer")
+			identity := podIdentity(t, broker.url)
+			delete(identity, missing)
+			var extra []string
+			for name, value := range identity {
+				extra = append(extra, name+"="+value)
+			}
+			record := &built{}
+			o := fakeRuntime(fake.NewRuntime(), record)
+			o.environ = tmuxBootEnviron(cfg.StateDir, extra...)
+
+			err := run(t.Context(), cfg, quietLogger(), o)
+
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("the boot without %s = %v, want it refused naming it (%q)", missing, err, want)
+			}
+			record.mu.Lock()
+			defer record.mu.Unlock()
+			if record.conns != nil {
+				t.Errorf("the boot without %s built its runtime before it refused", missing)
+			}
+			if trades := broker.trades.Load(); trades != 0 {
+				t.Errorf("the broker was asked %d trades, want none", trades)
+			}
+			if requests := dispatchServer.received(); len(requests) != 0 {
+				t.Errorf("Dispatch received %d requests, want none", len(requests))
+			}
+		})
+	}
+}

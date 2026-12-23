@@ -104,7 +104,7 @@ func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 }
 
 // The tmux boot gate reads, from one help of the configured Oh My Pi as a pane runs it, whether it
-// takes the --resume-in-cwd every pane's resume carries (checkPaneSessionFlags). Help that lists
+// takes the --resume-in-cwd every pane's resume carries (checkPaneResumeInCWD). Help that lists
 // the flag passes. Help that lists no such flag, and help that could not be read, refuse the boot,
 // naming the Oh My Pi's version or that it could not be read, and naming the invocation without
 // the launch prefix's argument, which can carry a credential. A deployment that puts every phase
@@ -146,53 +146,44 @@ func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) 
 				Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 			cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, WorkerBackends: tc.backends}
 
-			err := checkPaneSessionFlags(context.Background(), cfg, image)
+			err := checkPaneResumeInCWD(context.Background(), cfg, image)
 
 			if tc.want == nil {
 				if err != nil {
-					t.Fatalf("checkPaneSessionFlags = %v, want a pass", err)
+					t.Fatalf("checkPaneResumeInCWD = %v, want a pass", err)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatalf("checkPaneSessionFlags passed, want a refusal holding %q", tc.want)
+				t.Fatalf("checkPaneResumeInCWD passed, want a refusal holding %q", tc.want)
 			}
 			for _, want := range tc.want {
 				if !strings.Contains(err.Error(), want) {
-					t.Errorf("checkPaneSessionFlags = %q, want it to hold %q", err, want)
+					t.Errorf("checkPaneResumeInCWD = %q, want it to hold %q", err, want)
 				}
 			}
 			if strings.Contains(err.Error(), token[:10]) {
-				t.Errorf("checkPaneSessionFlags = %q, which quotes the launch prefix's argument", err)
+				t.Errorf("checkPaneResumeInCWD = %q, which quotes the launch prefix's argument", err)
 			}
 		})
 	}
 }
 
-// Under dispatch_token_broker every fresh Oh My Pi pane starts with `--session-id <id>`, the id the
-// launch registers at the secrets broker before the pane opens, so the tmux boot gate reads from
-// the same help whether the configured Oh My Pi takes --session-id too. Help that lists both flags
-// passes; help that lists --resume-in-cwd and no --session-id refuses the boot under the broker,
-// naming the flag, the Oh My Pi's version and the release that takes it, and never the launch
-// prefix's argument; the same help passes a deployment with no broker, whose panes are never handed
-// the flag. A regression that passed it under the broker would open every fresh pane on an Oh My
-// Pi that stops at an unknown flag.
-func TestTheTmuxBootGateUnderTheDispatchBrokerRefusesAnOhMyPiThatDoesNotTakeSessionID(t *testing.T) {
+// Under dispatch_token_broker a fresh Oh My Pi pane starts with `--session-id <id>`, but the boot
+// gate does not check that flag: an Oh My Pi without it fails at the pane's launch with its own
+// error. So help that lists --resume-in-cwd and no --session-id passes the gate under the broker.
+// The --resume-in-cwd check stays the same: help that lists neither flag is refused for
+// --resume-in-cwd under the broker too.
+func TestTheTmuxBootGateUnderTheDispatchBrokerPassesAnOhMyPiThatDoesNotTakeSessionID(t *testing.T) {
 	t.Parallel()
-	const token = "madeUpPrefixToken0123456789"
-	const both = "printf '      --resume-in-cwd  Resume in the current working directory\\n      --session-id <id>  Start a session under this id\\n'"
 	const resumeOnly = "printf '      --resume-in-cwd  Resume in the current working directory\\n'"
+	const neither = "printf '      --resume=<value>  Resume a session\\n'"
 	broker := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
 	for _, tc := range []struct {
-		name, help string
-		cfg        config.Config
-		want       []string
+		name, help, want string
 	}{
-		{"both flags under the broker", both, broker, nil},
-		{"no --session-id under the broker", resumeOnly, broker,
-			[]string{"boot gate: the configured Oh My Pi invocation ", ", version omp/18.18.6, does not take --session-id (its help lists no such flag)",
-				"dispatch_token_broker", "v18.18.6-sami.20261117-074351"}},
-		{"no --session-id with no broker", resumeOnly, config.Config{Runtime: config.Runtime{Name: "tmux"}}, nil},
+		{"no --session-id under the broker", resumeOnly, ""},
+		{"neither flag under the broker", neither, ", version omp/18.18.6, does not take --resume-in-cwd (its help lists no such flag)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -202,28 +193,18 @@ func TestTheTmuxBootGateUnderTheDispatchBrokerRefusesAnOhMyPiThatDoesNotTakeSess
 			if err := execfile.Write(omp, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			prefix := []string{"env", "OMP_TOKEN=" + token}
-			image := capabilities.Image{Launch: omplaunch.WithPrefix(prefix, omp), Shown: omplaunch.WithPrefixShown(prefix, omp), Prefix: prefix,
-				Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
+			image := capabilities.Image{Launch: omp, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 
-			err := checkPaneSessionFlags(context.Background(), tc.cfg, image)
+			err := checkPaneResumeInCWD(context.Background(), broker, image)
 
-			if tc.want == nil {
+			if tc.want == "" {
 				if err != nil {
-					t.Fatalf("checkPaneSessionFlags = %v, want a pass", err)
+					t.Fatalf("the boot gate under dispatch_token_broker = %v, want a pass", err)
 				}
 				return
 			}
-			if err == nil {
-				t.Fatalf("checkPaneSessionFlags passed, want a refusal holding %q", tc.want)
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("checkPaneSessionFlags = %q, want it to hold %q", err, want)
-				}
-			}
-			if strings.Contains(err.Error(), token[:10]) {
-				t.Errorf("checkPaneSessionFlags = %q, which quotes the launch prefix's argument", err)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the boot gate under dispatch_token_broker = %v, want a refusal holding %q", err, tc.want)
 			}
 		})
 	}

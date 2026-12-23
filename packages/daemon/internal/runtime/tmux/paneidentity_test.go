@@ -349,39 +349,30 @@ func TestABrokerPanesEndReleasesItsRegistration(t *testing.T) {
 	}
 }
 
-// A resume of a broker pane registers the session it resumes, so the pane's `dispatch` trades under
-// the session it runs: the id the claim recorded beside the file where it recorded one, else the
-// id the Oh My Pi file's name `<timestamp>_<id>.jsonl` gives. The pane resumes the file the launch
-// found, and starts under no chosen id.
+// A resume of a broker pane registers the session the claim recorded beside its file
+// (runtime.SpawnSpec.ResumeSessionID), so the pane's `dispatch` trades under the session it runs.
+// The id comes from the spec, never from the file's name: here the name gives another id. The pane
+// resumes the file the launch found, and starts under no chosen id.
 func TestABrokerPaneResumeRegistersTheSessionItResumes(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, recorded, want string
-	}{
-		{"the file's name alone", "", resumeSessionID},
-		{"the id the claim recorded", "01a1f5de-4835-7667-b005-e99e3e17ee00", "01a1f5de-4835-7667-b005-e99e3e17ee00"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			b, url := newPaneBrokerLog(t)
-			f, _ := brokerPaneRuntime(t, b, url, nil)
-			spec := f.spec(t, claim.RoleTester)
-			spec.ResumeSessionFile = filepath.Join(t.TempDir(), "sessions", resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
-			spec.ResumeSessionID = tc.recorded
-			writeSession(t, spec.ResumeSessionFile, time.Now())
+	const recorded = "01a1f5de-4835-7667-b005-e99e3e17ee00"
+	b, url := newPaneBrokerLog(t)
+	f, _ := brokerPaneRuntime(t, b, url, nil)
+	spec := f.spec(t, claim.RoleTester)
+	spec.ResumeSessionFile = filepath.Join(t.TempDir(), "sessions", resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
+	spec.ResumeSessionID = recorded
+	writeSession(t, spec.ResumeSessionFile, time.Now())
 
-			if _, err := f.Resume(context.Background(), nil, spec); err != nil {
-				t.Fatalf("Resume: %v", err)
-			}
+	if _, err := f.Resume(context.Background(), nil, spec); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
 
-			registrations := b.received("register")
-			if len(registrations) != 1 || registrations[0].body["session"] != tc.want {
-				t.Fatalf("the broker received %+v, want one registration of the session %s", registrations, tc.want)
-			}
-			if command := openedCommand(f); !strings.Contains(command, "--resume="+spec.ResumeSessionFile) || strings.Contains(command, "--session-id") {
-				t.Errorf("the pane's command = %q, want it to resume %s and start under no chosen id", command, spec.ResumeSessionFile)
-			}
-		})
+	registrations := b.received("register")
+	if len(registrations) != 1 || registrations[0].body["session"] != recorded {
+		t.Fatalf("the broker received %+v, want one registration of the session %s", registrations, recorded)
+	}
+	if command := openedCommand(f); !strings.Contains(command, "--resume="+spec.ResumeSessionFile) || strings.Contains(command, "--session-id") {
+		t.Errorf("the pane's command = %q, want it to resume %s and start under no chosen id", command, spec.ResumeSessionFile)
 	}
 }
 
@@ -532,42 +523,33 @@ func TestARenewalKeptForAPaneNoLongerWatchedIsReleasedAtOnce(t *testing.T) {
 	}
 }
 
-// A runtime under dispatch_token_broker that has no box identity to give its panes is refused when
-// it is built, naming what is missing, rather than at each launch: no machine identity, no broker,
-// and no Dispatch to trade for.
-func TestNewRefusesABrokerRuntimeWithNoIdentityToGiveItsPanes(t *testing.T) {
+// Under dispatch_token_broker the runtime sets the broker variables on each Oh My Pi pane itself, so
+// New refuses a PaneEnv that names one, with the sentence it gives every other name the runtime
+// sets. Without the setting the same PaneEnv builds.
+func TestNewRefusesAPaneVariableTheBrokerSets(t *testing.T) {
 	t.Parallel()
 	_, url := newPaneBrokerLog(t)
 	environ, _ := brokerEnviron(t, url)
-	without := func(name string) []string {
-		return slices.DeleteFunc(slices.Clone(environ), func(entry string) bool { return strings.HasPrefix(entry, name+"=") })
-	}
-	for _, tc := range []struct {
-		name, want, dispatch string
-		environ              []string
-	}{
-		{"no machine identity", "AGENT_SECRETS_MACHINE_IDENTITY", "https://dispatch.example", without("AGENT_SECRETS_MACHINE_IDENTITY")},
-		{"no broker", "AGENT_SECRETS_URL", "https://dispatch.example", without("AGENT_SECRETS_URL")},
-		{"no Dispatch", "dispatch_url", "", environ},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			bin, err := stubTmuxBin()
-			if err != nil {
-				t.Fatal(err)
-			}
-			opts := Options{
-				Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
-				EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-				Conns: fake.NewConns(), Environ: tc.environ, TmuxPath: filepath.Join(bin, "tmux"),
-				Executable: func() (string, error) { return "/opt/legion", nil }, Log: quietLog(), DispatchTokenBroker: true,
-			}
-			if tc.dispatch != "" {
-				opts.DispatchURL, opts.DispatchTokenFile = tc.dispatch, "/state/secrets/dispatch-token"
-			}
-			if _, err := New(opts); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("New under dispatch_token_broker with %s = %v, want a refusal naming %s", tc.name, err, tc.want)
-			}
-		})
+	const want = "tmux runtime: pane variable AGENT_SECRETS_KEY_DIR is one the runtime sets on every pane itself"
+	for _, broker := range []bool{true, false} {
+		bin, err := stubTmuxBin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := Options{
+			Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
+			EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
+			Conns: fake.NewConns(), Environ: environ, TmuxPath: filepath.Join(bin, "tmux"),
+			Executable: func() (string, error) { return "/opt/legion", nil }, Log: quietLog(),
+			DispatchURL: "https://dispatch.example", DispatchTokenFile: "/state/secrets/dispatch-token", DispatchTokenBroker: broker,
+			PaneEnv: map[string]string{"AGENT_SECRETS_KEY_DIR": "/srv/keys"},
+		}
+		_, err = New(opts)
+		switch {
+		case broker && (err == nil || err.Error() != want):
+			t.Errorf("New under dispatch_token_broker = %v, want the refusal %q", err, want)
+		case !broker && err != nil:
+			t.Errorf("New without dispatch_token_broker = %v, want it built", err)
+		}
 	}
 }
