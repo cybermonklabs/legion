@@ -185,6 +185,21 @@ private theorem onlyFourAddresses (merge : OpaqueMerge.State) (a : NativeDrain.A
     change ((if decide (2 = id ∧ _) && _ then _ else none).orElse fun _ => none) = none
     simp [Ne.symm other]
 
+private theorem settledEffects (merge : OpaqueMerge.State) (n : Nat) :
+    ((settledAt merge n).native.drain.rows 0).effects = ((before merge).native.drain.rows 0).effects := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    change NativeDrain.Rows.effects (if (0 : Nat) = 0 then
+      ((settledAt merge n).native.drain.rows 0).dispose (address n) .completed
+      else (settledAt merge n).native.drain.rows 0) = _
+    rw [if_pos rfl]
+    exact ih
+
+private theorem tapeEndEffects (merge : OpaqueMerge.State) :
+    (((tape merge).state 24).native.drain.rows 0).effects = ((before merge).native.drain.rows 0).effects :=
+  settledEffects merge 4
+
 theorem firstDrainOrdinaryCovered (merge : OpaqueMerge.State) :
     let s := (tape merge).state 24
     (s.native.drain.ledger s.fleet 0).covered := by
@@ -193,8 +208,8 @@ theorem firstDrainOrdinaryCovered (merge : OpaqueMerge.State) :
   by_cases listed : ∃ n < 4, a = address n
   · obtain ⟨n, bound, rfl⟩ := listed
     exact ⟨.completed, (firstDrainReceipts merge).1 n bound⟩
-  · change ((before merge).native.drain.rows 0).effects a = some effect at present
-    rw [onlyFourAddresses merge a (fun n h same => listed ⟨n, h, same⟩)] at present
+  · change (((tape merge).state 24).native.drain.rows 0).effects a = some effect at present
+    rw [tapeEndEffects merge, onlyFourAddresses merge a (fun n h same => listed ⟨n, h, same⟩)] at present
     cases present
 
 #print axioms firstDrainOrdinaryCovered
