@@ -211,6 +211,13 @@ func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
 	//    The listener log independently counts refusals of publishes to this role.
 	topic := notify.RoleTopicPrefix + string(rig.token(issue))
 	var lastAttempt, refusals [len(rows)]int
+	bringDue := func(id int64, attempts int) {
+		t.Helper()
+		if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now()
+			where id = $1 and attempts = $2 and lease_token = '' and next_at > now()`, id, attempts); err != nil {
+			t.Fatalf("bring hook row %d due after attempt %d: %v", id, attempts, err)
+		}
+	}
 	idleRigEventually(t, "both hook rows of "+issue.key+" retried twice after the listener refused to keep them", func() bool {
 		for i, id := range rows {
 			var attempts int
@@ -223,6 +230,9 @@ func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
 				refusals[i]++
 			}
 			lastAttempt[i] = attempts
+			if attempts > 0 && refusals[i] < 2 {
+				bringDue(id, attempts)
+			}
 		}
 		return refusals[0] >= 2 && refusals[1] >= 2 && idleRigNoSessionRefusals(rig, topic) >= 4
 	})
@@ -233,6 +243,14 @@ func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
 		t.Fatalf("after two refusals of each prompt, %d hook-prompt rows of %s are left, want both waiting for a session to hold the role", left, issue.key)
 	}
 	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true})
+	lookup := notify.New(rig.listener.url, "")
+	idleRigEventually(t, "the woken session to hold the role at the listener", func() bool {
+		holder, state, err := lookup.RoleHolder(ctx, string(rig.token(issue)))
+		return err == nil && holder == session && state == "live"
+	})
+	for i, id := range rows {
+		bringDue(id, lastAttempt[i])
+	}
 	idleRigEventually(t, "the two hook-prompt rows of "+issue.key+" finished", func() bool {
 		return idleRigHookRows(t, rig, issue) == 0
 	})

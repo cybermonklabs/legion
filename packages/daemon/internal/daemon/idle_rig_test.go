@@ -203,8 +203,9 @@ type idleRigOptions struct {
 	entrySweep time.Duration
 	// podLoadSettle keeps the pod's start gate in use but omits the real session's memory
 	// settling delay for stand-in processes. Zero keeps the production delay.
-	podLoadSettle time.Duration
-	releaseTiming projectReleaseTiming
+	podLoadSettle  time.Duration
+	releaseTiming  projectReleaseTiming
+	parallelStarts bool
 	// workspaces gives each issue pod a workspace made with git and jj from a local remote, where a
 	// pod's provisioning puts one (idleRigWorkspaces), which the pod's role processes read and push.
 	workspaces bool
@@ -309,7 +310,11 @@ func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]i
 		}
 	}
 	rig := newIdleRigWith(t, options, seeds...)
-	rig.launchAll()
+	if options.parallelStarts {
+		rig.launchIssues(rig.issues...)
+	} else {
+		rig.launchAll()
+	}
 	return rig
 }
 
@@ -1185,25 +1190,36 @@ func (idleRigBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]
 // suspended — is nudged with the operator's resume.
 func (r *idleWakeRig) launch(issue idleRigIssue) {
 	r.t.Helper()
+	r.launchIssues(issue)
+}
+
+func (r *idleWakeRig) launchIssues(issues ...idleRigIssue) {
+	r.t.Helper()
 	defer func() {
 		if r.t.Failed() {
 			r.t.Log(r.diagnose())
 		}
 	}()
-	nudged := map[claim.Role]time.Time{}
-	idleRigEventually(r.t, "the pod of "+issue.key+" running its roles, registered and ready", func() bool {
+	nudged := map[claim.Token]time.Time{}
+	names := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		names = append(names, issue.key)
+	}
+	idleRigEventually(r.t, "the pods of "+strings.Join(names, ", ")+" running their roles, registered and ready", func() bool {
 		claims := r.api.claims()
 		up := true
-		for _, role := range issue.roles {
-			token := r.roleToken(issue, role)
-			state := listedClaim(r.t, claims, token)
-			if idleRigWorking(state.State) && r.agents.role(issue.key, string(role)).Registered > 0 {
-				continue
-			}
-			up = false
-			if state.State == string(supervise.StateSuspended) && time.Since(nudged[role]) > 3*time.Second {
-				nudged[role] = time.Now()
-				r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil, true)
+		for _, issue := range issues {
+			for _, role := range issue.roles {
+				token := r.roleToken(issue, role)
+				state := listedClaim(r.t, claims, token)
+				if idleRigWorking(state.State) && r.agents.role(issue.key, string(role)).Registered > 0 {
+					continue
+				}
+				up = false
+				if state.State == string(supervise.StateSuspended) && time.Since(nudged[token]) > 3*time.Second {
+					nudged[token] = time.Now()
+					r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil, true)
+				}
 			}
 		}
 		return up

@@ -99,25 +99,18 @@ const idleRigSender = "idle-rig-sender"
 func TestIdleReleaseAndWake(t *testing.T) {
 	t.Parallel()
 	// The rig is given every plan that sets a field a role process reads as it starts (idleRigPlan):
-	// the topics the two subscribed pods' sessions take, as `envoy_subscribe` does, and how each
-	// just-released pod's process ends. The held-stop pod's session stops as a session whose
-	// plugin still has work on its way out does: it deletes its session record at its SIGTERM and
+	// the topics the two subscribed pods' sessions take, as `envoy_subscribe` does.
+	// The held-stop pod's session deletes its session record at its SIGTERM and
 	// waits for the test to let it exit. The stuck pod's plan is left alone until its own subtest,
 	// which can set it then, since TakeTurn is read at each task (idleRigPlan): a session that
 	// acknowledges a task and takes no turn has a turn due, which is a pod the rule keeps.
-	endsAsReleased := idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
-	rig := newIdleWakeRigWith(t, idleRigOptions{podLoadSettle: tasksRigLoadSettle}, map[string]idleRigPlan{
-		idleRigSubscribed:         {TakeTurn: true, Topics: []string{idleRigSubscribedTopic}},
-		idleRigStopped:            {TakeTurn: true, Topics: []string{idleRigStoppedTopic}},
-		idleRigJustReleasedAgent:  endsAsReleased,
-		idleRigJustReleasedRole:   endsAsReleased,
-		idleRigJustReleasedRouted: endsAsReleased,
-		idleRigJustReleasedOutbox: endsAsReleased,
-		idleRigHeldStop:           {TakeTurn: true, HoldsStop: true},
+	rig := newIdleWakeRigWith(t, idleRigOptions{podLoadSettle: tasksRigLoadSettle, parallelStarts: true}, map[string]idleRigPlan{
+		idleRigSubscribed: {TakeTurn: true, Topics: []string{idleRigSubscribedTopic}},
+		idleRigStopped:    {TakeTurn: true, Topics: []string{idleRigStoppedTopic}},
+		idleRigHeldStop:   {TakeTurn: true, HoldsStop: true},
 	},
 		idleRigDelivery, idleRigChecks, idleRigRoleWake, idleRigAgentWake, idleRigBackstop,
 		idleRigKeepNone, idleRigSubscribed, idleRigStuck, idleRigRestart, idleRigLapsed, idleRigFreed,
-		idleRigJustReleasedAgent, idleRigJustReleasedRole, idleRigJustReleasedRouted, idleRigJustReleasedOutbox,
 		idleRigHeldStop, idleRigStopped, idleRigExitedArchitect)
 
 	held := rig.issue(idleRigHeldStop)
@@ -137,19 +130,6 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// handed it — is what every count below is taken from.
 	rig.markPrompts()
 
-	// First, while the release is moments old: the role claim each of these processes left
-	// standing is freed by the listener's reaper once it has gone a live window unrenewed, and the
-	// role message below must find that claim still naming the released session before then.
-	run("AMessageToAJustReleasedRoleWakesItsPod", func(t *testing.T) {
-		idleRigWakeJustReleased(t, rig)
-	})
-
-	// The daemon's own messages to a released role, two hook prompts, whose rows wake the role's
-	// pod and then publish while its woken session has not claimed the role yet.
-	run("TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce", func(t *testing.T) {
-		idleRigOutboxWakesJustReleased(t, rig)
-	})
-
 	run("AReleasedPodComesBackOnEachOfTheFiveWakes", func(t *testing.T) {
 		idleRigWakeAll(t, rig)
 	})
@@ -157,8 +137,6 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// The task each role was given at the rig's start is its phase's own: the daemon's boot
 	// starts the implementer of an issue at `implementing`, whose phase it is, and gives it that
 	// phase's task.
-	//
-	// A parent of an open child gets no phase task (awaiting_children).
 	t.Run("APhaseTaskReachesItsRole", func(t *testing.T) {
 		idleRigRequireBootPhaseTasks(t, rig)
 	})
@@ -407,9 +385,40 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	rig.kube.requireServed(t)
 }
 
+func TestIdleWakesForMessagesAfterProductionRelease(t *testing.T) {
+	t.Parallel()
+	endsAsReleased := idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
+	rig := newIdleWakeRigWith(t, idleRigOptions{parallelStarts: true}, map[string]idleRigPlan{
+		idleRigJustReleasedAgent:  endsAsReleased,
+		idleRigJustReleasedRole:   endsAsReleased,
+		idleRigJustReleasedRouted: endsAsReleased,
+		idleRigJustReleasedOutbox: endsAsReleased,
+	}, idleRigJustReleasedAgent, idleRigJustReleasedRole, idleRigJustReleasedRouted, idleRigJustReleasedOutbox)
+	rig.awaitReleased(rig.issues...)
+	t.Run("APhaseTaskReachesItsRole", func(t *testing.T) {
+		idleRigRequireBootPhaseTasks(t, rig)
+	})
+	rig.markPrompts()
+	run, wait := subtestsAtOnce(t)
+	// First, while the release is moments old: the role claim each of these processes left
+	// standing is freed by the listener's reaper once it has gone a live window unrenewed, and the
+	// role message below must find that claim still naming the released session before then.
+	run("AMessageToAJustReleasedRoleWakesItsPod", func(t *testing.T) {
+		idleRigWakeJustReleased(t, rig)
+	})
+
+	// The daemon's own messages to a released role, two hook prompts, whose rows wake the role's
+	// pod and then publish while its woken session has not claimed the role yet.
+	run("TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce", func(t *testing.T) {
+		idleRigOutboxWakesJustReleased(t, rig)
+	})
+	wait()
+	rig.kube.requireServed(t)
+}
+
 func TestIdleWakesAfterTreeClose(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRigWith(t, idleRigOptions{podLoadSettle: tasksRigLoadSettle}, nil,
+	rig := newIdleWakeRigWith(t, idleRigOptions{podLoadSettle: tasksRigLoadSettle, parallelStarts: true}, nil,
 		idleRigRetroAfterClose, idleRigClosedTree, idleRigExpiredTree, idleRigPastLinger, idleRigPastLingerChild)
 	rig.awaitReleased(rig.issues...)
 	t.Run("APhaseTaskReachesItsRole", func(t *testing.T) {
