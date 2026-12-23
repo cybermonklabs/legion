@@ -31,7 +31,7 @@ private theorem fleetEndsRunning {s t : Fleet.State} {p event} (step : Fleet.Ste
   by_cases touches : fleetTouch id event
   · cases event <;> try contradiction
     cases step with
-    | engine _ _ _ _ move _ _ =>
+    | engine _ _ _ move _ _ =>
       have ends := worldEndsRunning (Engine.V7.projectsWorldStep move) id key running ended
       cases move <;> try solve | cases ends
       · exact Or.inl (congrArg (fun e => Fleet.Action.engine (.engine e)) ends)
