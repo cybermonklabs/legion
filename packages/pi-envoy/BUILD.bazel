@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
@@ -30,7 +31,12 @@ _PACK_DATA = _SRCS + [
     "//skills:tree",
 ]
 
-_PACKS = ["//:bun_install_inputs"]
+# keep
+tree_files(
+    name = "pack_manifests",
+    srcs = ["//:bun_install_inputs"],
+    names = ["package.json"],
+)
 
 _TEST_DATA = _PACK_DATA + [
     "//packages/contracts:reads_pi_envoy",
@@ -186,7 +192,10 @@ bun_test(
     size = "small",
     srcs = ["scripts/prepack.test.ts"],
     bun_args = _TIMEOUT,
-    data = _TEST_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
+    data = _TEST_DATA + [
+        ":pack_manifests",
+        "//scripts/e2e/lib:pack-plugin.sh",
+    ],
     script = None,
     tools = ["tar"],
 )
@@ -207,7 +216,7 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA + _PACKS,
+    data = _PACK_DATA + [":pack_manifests"],
     tools = ["tar"],
 )
 

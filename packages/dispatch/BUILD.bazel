@@ -414,7 +414,7 @@ filegroup(
     testonly = True,
     srcs = [
         ":e2e_group_inputs",
-        "//:bun_install_inputs",
+        "//:package.json",
         "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_harness",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
