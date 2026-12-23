@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -255,6 +257,39 @@ func (p *deliveryRankProof) readersChain() {
 	board.ordered(answer, []scratchIssue{u, n}, nil)
 }
 
+// The merge bot compares rank only among eligible heads. Record the owner's
+// acceptance through Dispatch as the daemon for this exact issue and pull request.
+func (b *rankBoardRig) acceptRankHead(issue string, number int, head string) {
+	b.t.Helper()
+	project, _, _ := strings.Cut(issue, "-")
+	credentials := rankCredentials{t: b.t}
+	_, sign := credentials.scoped(project)
+	client := dispatch.New(b.server.base, api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		signed := req.Clone(req.Context())
+		sign(signed)
+		return http.DefaultTransport.RoundTrip(signed)
+	}))
+	ctx := b.t.Context()
+	plan := dispatch.PlanWrite{Generation: 1, Source: "default", Tasks: []dispatch.PlanTask{
+		{ID: "work", Steps: []string{"implementer", "acceptance:owner"}, Needs: new([]string{})},
+	}}
+	if err := client.PutPlan(ctx, issue, uuid.NewString(), plan); err != nil {
+		b.t.Fatalf("record plan for %s: %v", issue, err)
+	}
+	id, at := uuid.NewString(), time.Now().UTC()
+	step := dispatch.StepWrite{
+		Task: "work", Step: 2, Kind: "step", Role: "acceptance", Type: "review", Agent: "owner", Generation: 1,
+		StartedAt: &at, EndedAt: &at, Result: new("passed"),
+		StepPullRequest: &dispatch.StepPullRequest{Repo: rankWindowRepo, Number: number},
+	}
+	if err := client.PutStep(ctx, issue, id, step); err != nil {
+		b.t.Fatalf("record acceptance of %s: %v", issue, err)
+	}
+	if err := client.PutStepCommits(ctx, issue, id, step, dispatch.StepCommits{EndCommit: head}); err != nil {
+		b.t.Fatalf("bind acceptance of %s to %s: %v", issue, head, err)
+	}
+}
+
 // readersBot runs the merge bot in print mode over the window's admission list, with a group size
 // N of 2, on readersBotFixture. Its four pull requests conflict with nothing, so the window frees
 // each one, and the bot's own order alone decides which two it takes. Dispatch's order of them, the
@@ -323,6 +358,7 @@ func (p *deliveryRankProof) readersBot() {
 		issue := issues[number]
 		head := win.commit(win.base, issue.Key+" adds its file", map[string]string{issue.Key + ".txt": issue.Key + "\n"})
 		pulls = append(pulls, win.open(number, issue, head, "main", nil))
+		board.acceptRankHead(issue.Key, number, head)
 	}
 	since := time.Now()
 	win.on("DISPATCH_MERGE_BOT_MODES="+rankWindowRepo+"=print", "DISPATCH_MERGE_BOT_GROUP_SIZES="+rankWindowRepo+"=2")

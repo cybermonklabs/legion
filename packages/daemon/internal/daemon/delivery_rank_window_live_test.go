@@ -56,7 +56,7 @@ const (
 	// the row duty.passKey names, <name>/<period in nanoseconds>, and duty.readPeriod skips a
 	// period either row records as served.
 	rankReconcileLease  = "merge-window-reconcile"
-	rankReconcilePeriod = 5 * time.Minute
+	rankReconcilePeriod = 5 * time.Second
 )
 
 // rankWindow is one step's merge window: its git origin, the conflict worker over it, the fake
@@ -116,8 +116,8 @@ func (w *rankWindow) otherRepository(repo string) *rankWindow {
 }
 
 // on stops the step's Dispatch and starts it again on its database and port with its merge window
-// on over acme/widgets. The window's reconcile reads GitHub whole at its first start and once in
-// each five minutes after, a period it records, so the step turns the window on only once every
+// on over acme/widgets. The window's reconcile reads GitHub whole at its first start and once
+// per period after, so the step turns the window on only once every
 // pull request is on the fake GitHub: that first read then reads them all.
 func (w *rankWindow) on(env ...string) {
 	w.t.Helper()
@@ -136,6 +136,7 @@ func (w *rankWindow) turnOn(server *scratchDispatch, env ...string) []string {
 	}
 	w.github.mu.Unlock()
 	server.env = append(append(server.env, "DISPATCH_MERGE_WINDOW_REPOS="+strings.Join(repos, ","), "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker), env...)
+	server.env = append(server.env, "DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_WINDOW_RECONCILE_INTERVAL="+rankReconcilePeriod.String())
 	server.start()
 	w.board.note("started Dispatch at %s again on the step's database with its merge window on over %v", server.base, repos)
 	return repos
@@ -158,7 +159,10 @@ func (w *rankWindow) rollTo(branch *scratchDispatch) {
 		w.t.Fatal("the earlier process did not stop cleanly")
 	}
 	w.board.note("the earlier process stopped")
-	key := rankReconcileLease + "/" + strconv.FormatInt(rankReconcilePeriod.Nanoseconds(), 10)
+	// The earlier process uses the release period. Its served-period row
+	// must exist even though the new test server uses a shorter period.
+	key := rankReconcileLease + "/" + strconv.FormatInt((5*time.Minute).Nanoseconds(), 10)
+	branchKey := rankReconcileLease + "/" + strconv.FormatInt(rankReconcilePeriod.Nanoseconds(), 10)
 	asked := time.Now()
 	periodBound := testwait.Bounded(w.t, rankReconcilePeriod+time.Minute, 5*time.Second)
 	var passes string
@@ -168,8 +172,8 @@ func (w *rankWindow) rollTo(branch *scratchDispatch) {
 		if err := w.board.pool.QueryRow(w.t.Context(), `select count(*),
 				coalesce(string_agg(format('%s period_ns %s boundary %s', lease, period_ns, boundary), '; ' order by lease), ''),
 				coalesce(bool_or(period_ns = $3 and boundary >= $4), false)
-			from duty_passes where lease in ($1, $2)`,
-			rankReconcileLease, key, rankReconcilePeriod.Nanoseconds(), time.Now().UTC().Truncate(rankReconcilePeriod)).Scan(&rows, &passes, &served); err != nil {
+			from duty_passes where lease in ($1, $2, $5)`,
+			rankReconcileLease, key, rankReconcilePeriod.Nanoseconds(), time.Now().UTC().Truncate(rankReconcilePeriod), branchKey).Scan(&rows, &passes, &served); err != nil {
 			w.t.Fatal(err)
 		}
 		if rows == 0 {

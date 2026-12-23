@@ -30,6 +30,20 @@ func (p *deliveryRankProof) scopedRankBoard(binary string, env []string) (*rankB
 	return p.stampedBoard(binary, env...), &rankCredentials{t: p.t}
 }
 
+// The private project's own daemon reads the issue event log at startup.
+// Its named-project token acts for scratchBrokerOperator, not the browser
+// owner or either outsider whose rank answer the proof checks.
+func (b *rankBoardRig) privateProject(r *rankProject) {
+	b.t.Helper()
+	if _, err := b.pool.Exec(b.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, r.cfg.Project); err != nil {
+		b.t.Fatal(err)
+	}
+	if _, err := b.pool.Exec(b.t.Context(), `insert into project_access (project_key, principal_kind, principal, added_by)
+		values ($1, 'person', $2, '{"kind":"user","id":"smoke"}')`, r.cfg.Project, scratchBrokerOperator); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
 // rankCredentials are the DPoP-bound credentials the test presents itself, minted on the package's
 // broker.
 type rankCredentials struct {
@@ -110,9 +124,7 @@ func (p *deliveryRankProof) scopeHidden() {
 	board.order(hidden, e, d)
 	// Production ownership routes require a signed-in team owner. Set the fixture project's
 	// initial visibility in the isolated database, as the rank API fixture does.
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, q.cfg.Project); err != nil {
-		p.t.Fatal(err)
-	}
+	board.privateProject(q)
 	// Make the private input's sequence distinguishable from each visible sequence on the wire.
 	const hiddenSeq = 800001123
 	if _, err := board.pool.Exec(p.t.Context(), `update issues set last_seq=$1 where key=$2`, hiddenSeq, hidden.Key); err != nil {

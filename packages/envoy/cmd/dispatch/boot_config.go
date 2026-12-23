@@ -209,6 +209,10 @@ type bootConfig struct {
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
 	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.
 	DeliveryReconcileInterval time.Duration
+	// WindowReconcileInterval changes the complete-pass period only on a test server.
+	WindowReconcileInterval time.Duration
+	// RankCutoverHold is the handshake directory for the live cutover test.
+	RankCutoverHold string
 	// ParentPullRequestReadEvery is how long the delivery reconcile leaves an open pull request of
 	// a fork's parent after its last read, zero for delivery.ParentPullRequestReadEvery's hour; only
 	// DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY, under the test hooks, sets it, since no

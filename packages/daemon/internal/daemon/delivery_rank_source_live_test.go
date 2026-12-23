@@ -106,9 +106,7 @@ func (p *deliveryRankProof) sourcePrivateBoundary() {
 	board.order(d, n)
 	// As in acrossScope, only initial visibility and ownership use the isolated database.
 	// The browser person smoke owns H; neither of the two other callers belongs to it.
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
-		p.t.Fatal(err)
-	}
+	board.privateProject(h)
 	board.boot(b, h)
 	_, scoped := credentials.scoped(b.cfg.Project)
 	_, person := credentials.person("stranger@example.test")
@@ -205,9 +203,9 @@ func (p *deliveryRankProof) sourceStack() {
 
 	prV.ChangesRequestedAt = time.Now().UTC()
 	win.github.put(prV)
-	// A restart in the same five-minute duty period can skip the full GitHub reconcile.
+	// A restart in the same duty period can skip the full GitHub reconcile.
 	// Wait for the next period before restarting; no facts, pass records or lending are edited.
-	nextPeriod := time.Now().UTC().Truncate(5 * time.Minute).Add(5*time.Minute + time.Second)
+	nextPeriod := time.Now().UTC().Truncate(rankReconcilePeriod).Add(rankReconcilePeriod + time.Second)
 	p.note("V4 now has alice's later request for changes; restart for a full reconcile after %s", nextPeriod)
 	select {
 	case <-time.After(time.Until(nextPeriod)):
@@ -382,9 +380,7 @@ func (p *deliveryRankProof) sourceHiddenStackLending() {
 	r7 := a.file("R7: readable lender", 2, nil)
 	hiddenMixed := h.file("Private lender beside R7", 2, nil)
 	board.order(hiddenRank, hiddenMixed, publicUpper, r7, u2, u1, privateUpper, privateLower, onlyPrivate, l6, l7)
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
-		p.t.Fatal(err)
-	}
+	board.privateProject(h)
 	_, scoped := credentials.scoped(a.cfg.Project)
 	_, person := credentials.person("stranger@example.test")
 	pulls := []rankWindowPull{}
@@ -470,7 +466,7 @@ func (p *deliveryRankProof) sourceHiddenStackLending() {
 	// single-stack persistence check does. The held evaluator cannot replace lending early.
 	privateMixedPull.Stack, privateMixedPull.BaseRef = nil, "main"
 	win.github.put(privateMixedPull)
-	nextPeriod := time.Now().UTC().Truncate(5 * time.Minute).Add(5*time.Minute + time.Second)
+	nextPeriod := time.Now().UTC().Truncate(rankReconcilePeriod).Add(rankReconcilePeriod + time.Second)
 	select {
 	case <-time.After(time.Until(nextPeriod)):
 	case <-p.t.Context().Done():

@@ -101,7 +101,10 @@ func (p *deliveryRankProof) clients() {
 		}
 		p.note("%s: dispatch %s exits 0 and prints %v, Dispatch's order: %s", rankClientNames[client], strings.Join(send.Args, " "), got, rankClientPrinted(send.Output))
 	}
-	p.codexToolTest()
+	// The package's bun_test already runs codex-dispatch-tool.test.ts in Bazel.
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
+		p.codexToolTest()
+	}
 }
 
 // rankClientOrder is the order of keys a send of form printed: next-issue's lines, the one band
