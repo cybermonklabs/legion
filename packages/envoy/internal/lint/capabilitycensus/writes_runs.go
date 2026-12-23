@@ -133,6 +133,8 @@ var methodsRun = map[string]runEntry{
 	"reflect.TypeOf":                {nil, reflectNoMethod},
 	"sync.Map.Load":                 {nil, syncMapReason},
 	"sync.Map.LoadOrStore":          {nil, syncMapReason},
+	"sync.Pool.Get":                 {nil, "it answers a value Put kept, or what the pool's New answers, calling no method of it (pool.go)"},
+	"sync.Pool.Put":                 {nil, "it keeps the value it is handed for a later Get, calling no method of it (pool.go)"},
 	"sync/atomic.Pointer.Store":     {nil, "it stores the pointer it is handed atomically and calls no method of what it points to"},
 	"sync/atomic.Pointer.Load":      {nil, "it loads the pointer atomically and calls no method of what it points to (type.go)"},
 	"net/http.Request.WithContext":  {nil, "it copies the request with the context it is handed, calling no method of the context or of a value the request holds"},

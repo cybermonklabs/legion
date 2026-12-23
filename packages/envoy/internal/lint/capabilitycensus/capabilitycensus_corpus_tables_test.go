@@ -131,11 +131,13 @@ var (
 // writesTeeResultOnly the writestee tree's: frameResultOnly, and io's read to the end of a reader
 // and its reader that copies into a writer; writesHandedResultOnly the writeshanded tree's:
 // frameResultOnly, and the base64 encoder, the byte order and the reader of bytes its rows hand
-// values of the module; and writesRequestResultOnly, writesSliceResultOnly, writesKeptResultOnly
+// values of the module; writesRequestResultOnly, writesSliceResultOnly, writesKeptResultOnly
 // and writesBoxedResultOnly the writesrequest, writesslice, writeskept (and writesmethodexpr) and
 // writesboxed trees': frameResultOnly, and the dump of a request, the gob encoder, the buffered
 // writer and the gob encoder and the buffer it writes into that their rows hand values of the
-// module.
+// module; and writesFuncResultOnly the writesfunc tree's: frameResultOnly, and the registry of
+// zip's compressors, the func that calls another once and the pull of a sequence its rows hand
+// funcs.
 var (
 	writesResultOnly = func() map[string]string {
 		held := maps.Clone(frameResultOnly)
@@ -179,6 +181,13 @@ var (
 		held := maps.Clone(frameResultOnly)
 		held["encoding/gob"] = "it encodes values into the writers its encoder was made with"
 		held["bytes"] = "a Buffer holds what is written into it, in the caller's memory"
+		return held
+	}()
+	writesFuncResultOnly = func() map[string]string {
+		held := maps.Clone(frameResultOnly)
+		held["archive/zip"] = "it registers the compressors an archive writes its files through, and writes into the writers it is given"
+		held["sync.OnceValue"] = "it answers a func that calls the func it is handed once and answers its result"
+		held["iter.Pull"] = "it answers a func that runs the sequence it is handed to its next value, and a func that stops the sequence"
 		return held
 	}()
 )
@@ -569,6 +578,12 @@ var corpusTables = map[string]corpusTable{
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesBoxedResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"writesfunc": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesFuncResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writesmethodexpr": {

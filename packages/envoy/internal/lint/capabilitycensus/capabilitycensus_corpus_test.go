@@ -659,6 +659,17 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "slice-of-module-writers", check: ckWrites, tree: "writesslice"},
 	{kind: "writes", form: "bufio-writer-made-earlier", check: ckWrites, tree: "writeskept"},
 	{kind: "writes", form: "map-of-any-module-value", check: ckWrites, tree: "writesboxed"},
+	// A func a call outside the module is handed hands what its parameters and results can hold, in
+	// a tree where no other call runs a method of a value of the module: the writer
+	// zip.RegisterCompressor's compressor returns, which an archive writes into; the value of the
+	// module a func sync.OnceValue is handed returns, which takes nothing; and the value of the
+	// module a sequence iter.Pull is handed passes to the func Pull passes it, which returns nothing
+	// of the module. A func of a rune that answers a bool hands nothing, though a type of the tree
+	// converted on the walk has an exported method that writes.
+	{kind: "writes", form: "func-result-module-writer", check: ckWrites, tree: "writesfunc"},
+	{kind: "writes", form: "func-result-module-value", check: ckWrites, tree: "writesfunc"},
+	{kind: "writes", form: "func-parameter-module-value", check: ckWrites, tree: "writesfunc"},
+	{kind: "writes", form: "admitted-func-of-no-module-value", check: ckAdmitted, tree: "writesfunc"},
 	// A method expression's first argument is its receiver, so the second is what its first
 	// parameter is handed: a module reader given bufio.Writer.ReadFrom's reader runs its Read, and a
 	// module buffer given as the receiver of the ReadFrom it takes from bufio.Writer is no reader.

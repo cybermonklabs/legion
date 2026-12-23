@@ -349,15 +349,13 @@ type writesWalk struct {
 // runFaults the fault of each that does not resolve; converted each type of the module a
 // declaration of the production closure converts to an interface or gives as a type argument
 // (convertedTypes), the types a value handed as an interface can have; and, once read each, the
-// method names of a type (methodNames), its exported methods as the pass's packages hold it
-// (exportedMethods), and the types of converted whose method set holds an interface's methods
-// (typesHolding).
+// methods of a type (methodsOf) and the types of converted whose method set holds an interface's
+// methods (typesHolding).
 type writeTables struct {
 	through   map[runMethod]types.Type
 	runFaults []finding
 	converted []string
-	names     map[string]map[string]bool
-	exported  map[string][]*types.Func
+	methods   map[string]typeMethods
 	holding   map[string][]string
 }
 
@@ -499,8 +497,8 @@ func (r *run) valueHoldings(table Census, pinned, held holdings) []finding {
 func (c *checker) newWritesWalk(r *run, table Census, mode walkMode) *writesWalk {
 	if c.written == nil {
 		through, faults := c.resolveRuns()
-		c.written = &writeTables{through: through, runFaults: faults, converted: c.convertedTypes(), names: map[string]map[string]bool{},
-			exported: map[string][]*types.Func{}, holding: map[string][]string{}}
+		c.written = &writeTables{through: through, runFaults: faults, converted: c.convertedTypes(), methods: map[string]typeMethods{},
+			holding: map[string][]string{}}
 	}
 	w := &writesWalk{
 		c: c, table: table, mode: mode, sql: c.pass.ResultOf[sqltext.Analyzer].(*sqltext.Result),
