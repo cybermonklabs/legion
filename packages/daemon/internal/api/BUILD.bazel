@@ -442,7 +442,6 @@ go_test(
         "state_golden_test.go",
         "state_observed_test.go",
         "state_seq_test.go",
-
         "status_write_asker_test.go",
         "status_write_helpers_test.go",
         "status_write_lost_log_test.go",
