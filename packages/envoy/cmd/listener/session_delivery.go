@@ -1983,12 +1983,14 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 }
 
 // refollowStrict is refollow for a registration refused for a private project's topic
-// (dropRefusedStored), whose 403 holds only if the consumer no longer filters on the topic the
-// row lost: every failure of the filter write is its error (strictFilterWrite), a lock that was not
-// free and an update the server refused among them, so the route answers the retryable 503 and the
-// client's next registration repairs the filter. A listener that holds no session consumers has no
-// filter to repair. Every other caller keeps refollow, which leaves such a failure to the session's
-// next heartbeat.
+// (dropRefusedStored), which answers its client by how the consumer's filter write ended: every
+// failure of the write, a lock that was not free and an update the server refused among them, is
+// its error (strictFilterWrite), and the route answers the retryable 503 for each but a hold, so
+// the client's next registration repairs the filter. A pass held over a missing row
+// (holdForMissingRow) is errFilterHeld: the consumer keeps its filter and the relay withholds the
+// private project's frames whatever that filter holds (privateWithholds), so the route answers
+// the 403. A listener that holds no session consumers has no filter to repair. Every other caller
+// keeps refollow, which leaves such a failure to the session's next heartbeat.
 func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, sessionID string) error {
 	entry, err := d.sessions.Get(sessionID)
 	if err != nil || entry.Delivery != session.DeliveryConsumer {

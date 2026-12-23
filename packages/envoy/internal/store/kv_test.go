@@ -509,6 +509,9 @@ func coldRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, natsgo.KeyValue) 
 	}
 	still := clocktest.New(registryClockStart)
 	r := &Registry{roleKV: roles, now: still.Now, timers: still, index: newSubjectIndex()}
+	// Its epoch clock follows whatever clock a row gives r.now, so a row that steers one steers
+	// both, as each row of this package that reads its epochs expects.
+	r.epochNow = func() time.Time { return r.now() }
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
 	handle, err := bus.WrapKeyValue(conn, kv)
@@ -608,7 +611,7 @@ func TestReadsWhoseContextHasEndedAnswerOnlyFromTheCache(t *testing.T) {
 		t.Fatalf("warm the cache: %v", err)
 	}
 	const role = "reviewer"
-	if _, err := reg.SetRole("ses_lapsed", "m1", role, false); err != nil {
+	if _, _, err := reg.SetRole("ses_lapsed", "m1", role, false); err != nil {
 		t.Fatalf("seed the role claim: %v", err)
 	}
 	// The release takes the claim its caller read (releaseReadExpiredRoleClaim), so the claim is
@@ -825,7 +828,7 @@ func TestSetRoleClaimsOverUndecodableInterestRecords(t *testing.T) {
 		t.Fatalf("store %s's interest record: %v", claimant, err)
 	}
 	storeUndecodableInterest(t, reg, kv, previous, "reviewer")
-	item, err := reg.SetRole(claimant, "m1", "reviewer", false)
+	item, _, err := reg.SetRole(claimant, "m1", "reviewer", false)
 	if err != nil {
 		t.Fatalf("SetRole over undecodable records: %v", err)
 	}
@@ -1158,7 +1161,7 @@ func TestPlanInterestKeepsTheControllerLaneAHeartbeatOmits(t *testing.T) {
 		lane      = "notifications.legion.acme.controller"
 	)
 	own := contracts.LegacyAgentSubject(sessionID)
-	if _, err := reg.SetRole(sessionID, "m1", role, false); err != nil {
+	if _, _, err := reg.SetRole(sessionID, "m1", role, false); err != nil {
 		t.Fatalf("SetRole: %v", err)
 	}
 	ctx := context.Background()
@@ -1302,7 +1305,7 @@ func TestRemoveAndSetRole_DropStoredTopicsReachingAPrivateStreamSubject(t *testi
 			return []string{"notifications.agent.ses_stale", "notifications.dispatch.issue.KEY-1.>"}, err
 		},
 		"role set": func(reg *Registry) ([]string, error) {
-			_, err := reg.SetRole("ses_stale", "m1", "reviewer", false)
+			_, _, err := reg.SetRole("ses_stale", "m1", "reviewer", false)
 			return []string{"notifications.agent.ses_stale", "notifications.dispatch.issue.KEY-1.>", "notifications.role.reviewer", "topic.gone"}, err
 		},
 	} {
@@ -1352,7 +1355,7 @@ func TestSetRole_ClaimNewRole(t *testing.T) {
 	reg, _ := coldRegistry(t, conn)
 
 	registerBeforeClaim(t, reg, "ses_role_a", "m1")
-	got, err := reg.SetRole("ses_role_a", "m1", "legion-controller", false)
+	got, _, err := reg.SetRole("ses_role_a", "m1", "legion-controller", false)
 	if err != nil {
 		t.Fatalf("SetRole failed: %v", err)
 	}
@@ -1400,7 +1403,7 @@ func TestSetRole_TransferRole(t *testing.T) {
 	}
 
 	registerBeforeClaim(t, reg, "ses_new", "m2")
-	got, err := reg.SetRole("ses_new", "m2", "legion-controller", false)
+	got, _, err := reg.SetRole("ses_new", "m2", "legion-controller", false)
 	if err != nil {
 		t.Fatalf("SetRole failed: %v", err)
 	}
@@ -1460,7 +1463,7 @@ func TestSetRole_Idempotent(t *testing.T) {
 		t.Fatalf("failed to seed role bucket: %v", err)
 	}
 
-	got, err := reg.SetRole("ses_same", "m1", "legion-controller", false)
+	got, _, err := reg.SetRole("ses_same", "m1", "legion-controller", false)
 	if err != nil {
 		t.Fatalf("SetRole failed: %v", err)
 	}
@@ -1506,7 +1509,7 @@ func TestSetRole_OldHolderMissing(t *testing.T) {
 	}
 
 	registerBeforeClaim(t, reg, "ses_fresh", "m1")
-	got, err := reg.SetRole("ses_fresh", "m1", "legion-controller", false)
+	got, _, err := reg.SetRole("ses_fresh", "m1", "legion-controller", false)
 	if err != nil {
 		t.Fatalf("SetRole failed: %v", err)
 	}
@@ -1580,7 +1583,7 @@ func TestReapKeepsRoleClaimsForSessionRecovery(t *testing.T) {
 		role      = "legion-controller"
 	)
 	registerBeforeClaim(t, reg, sessionID, "example-host")
-	if _, err := reg.SetRole(sessionID, "example-host", role, false); err != nil {
+	if _, _, err := reg.SetRole(sessionID, "example-host", role, false); err != nil {
 		t.Fatalf("SetRole: %v", err)
 	}
 	stale, err := reg.Get(context.Background(), sessionID)
@@ -1620,7 +1623,7 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentChange(t 
 	registry, _ := coldRegistry(t, conn)
 	registry.now = clocktest.New(time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)).Now
 	const role = "legion-controller"
-	if _, err := registry.SetRole("ses_lapsed", "example-host", role, false); err != nil {
+	if _, _, err := registry.SetRole("ses_lapsed", "example-host", role, false); err != nil {
 		t.Fatalf("seed lapsed role claim: %v", err)
 	}
 	roleKV := registry.roleKV
@@ -1668,7 +1671,7 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentRemoval(t
 
 	registry, _ := coldRegistry(t, conn)
 	const role = "legion-controller"
-	if _, err := registry.SetRole("ses_lapsed", "example-host", role, false); err != nil {
+	if _, _, err := registry.SetRole("ses_lapsed", "example-host", role, false); err != nil {
 		t.Fatalf("seed lapsed role claim: %v", err)
 	}
 	roleKV := registry.roleKV
@@ -2197,7 +2200,7 @@ func TestSetRoleRollsBackWhenInterestUpsertFails(t *testing.T) {
 		failUpdateAt: 1,
 		err:          errors.New("injected interest write failure"),
 	})
-	if _, err := reg.SetRole(newSession, "example-host", role, false); err == nil {
+	if _, _, err := reg.SetRole(newSession, "example-host", role, false); err == nil {
 		t.Fatal("SetRole must return the failed interest upsert")
 	}
 
@@ -2236,7 +2239,7 @@ func TestSetRoleLeavesInterestWhenRoleWriteFails(t *testing.T) {
 		failUpdateAt: 1,
 		err:          errors.New("injected role write failure"),
 	}, reg.roleKV)
-	if _, err := reg.SetRole(newSession, "example-host", role, false); err == nil {
+	if _, _, err := reg.SetRole(newSession, "example-host", role, false); err == nil {
 		t.Fatal("SetRole must return the failed role update")
 	}
 
@@ -2264,7 +2267,7 @@ func TestSetRoleRollsBackWhenTheRoleWriteOverNoClaimFails(t *testing.T) {
 		failUpdateAt: 1,
 		err:          errors.New("injected role write failure"),
 	}, reg.roleKV)
-	if _, err := reg.SetRole(sessionID, "example-host", role, true); err == nil {
+	if _, _, err := reg.SetRole(sessionID, "example-host", role, true); err == nil {
 		t.Fatal("SetRole must return the failed role write")
 	}
 
@@ -2306,7 +2309,7 @@ func TestSetRoleSucceedsWhenOldHolderCleanupFails(t *testing.T) {
 		failUpdateAt: 1,
 		err:          errors.New("injected old-holder cleanup failure"),
 	})
-	if _, err := reg.SetRole(newSession, "example-host", role, false); err != nil {
+	if _, _, err := reg.SetRole(newSession, "example-host", role, false); err != nil {
 		t.Fatalf("SetRole returned %v after its claim landed, want success", err)
 	}
 
@@ -2469,6 +2472,10 @@ func TestSetRoleConcurrentHardClaimsOfOneRoleAllLand(t *testing.T) {
 	defer cleanup()
 
 	reg, _ := coldRegistry(t, conn)
+	// Every claim after the first is a change of holder, which waits for the registry's epoch clock
+	// to pass the epoch of the claim it replaces, so the claimants raise on the wall clock rather
+	// than on coldRegistry's still one.
+	reg.epochNow = time.Now
 	const (
 		role       = "legion-controller"
 		roleTopic  = "notifications.role.legion-controller"
@@ -2486,7 +2493,7 @@ func TestSetRoleConcurrentHardClaimsOfOneRoleAllLand(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, errs[i] = reg.SetRole(fmt.Sprintf(idTemplate, i), "example-host", role, false)
+			_, _, errs[i] = reg.SetRole(fmt.Sprintf(idTemplate, i), "example-host", role, false)
 		}()
 	}
 	close(start)
@@ -2530,14 +2537,14 @@ func TestSetRoleSoft_TakesUnheldAndSupersedableRolesAndRefusesItsOwnHolderUnless
 	// Unheld: a soft claim takes it.
 	registerBeforeClaim(t, reg, "ses_first", "m1")
 	registerBeforeClaim(t, reg, "ses_resumed", "m1")
-	if _, err := reg.SetRole("ses_first", "m1", role, true); err != nil {
+	if _, _, err := reg.SetRole("ses_first", "m1", role, true); err != nil {
 		t.Fatalf("soft claim of unheld role: %v", err)
 	}
 	assertRoleHolder(t, reg, role, "ses_first")
 
 	// The holder's own session id, unlisted: refused, since this call cannot tell the process
 	// that made the standing claim from a second one that resumed its session id.
-	_, err := reg.SetRole("ses_first", "m1", role, true)
+	_, _, err := reg.SetRole("ses_first", "m1", role, true)
 	var held *ErrRoleHeld
 	if !errors.As(err, &held) || held.Role != role || held.Holder != "ses_first" {
 		t.Fatalf("soft re-assert under the holder's own session id = %+v, %v; want *ErrRoleHeld naming ses_first", held, err)
@@ -2545,13 +2552,17 @@ func TestSetRoleSoft_TakesUnheldAndSupersedableRolesAndRefusesItsOwnHolderUnless
 	assertRoleHolder(t, reg, role, "ses_first")
 
 	// The same claim with that holder listed: the caller vouched for it, and the claim lands.
-	if _, err := reg.SetRole("ses_first", "m1", role, true, "ses_first"); err != nil {
+	// A claim that names no process is a change of holder, which waits for the clock to pass the
+	// standing claim's epoch.
+	passHolderEpoch(t, reg, role)
+	if _, _, err := reg.SetRole("ses_first", "m1", role, true, "ses_first"); err != nil {
 		t.Fatalf("soft re-assert of own role the caller listed: %v", err)
 	}
 	assertRoleHolder(t, reg, role, "ses_first")
 
 	// Supersedable: the caller vouches that ses_first is dead; the claim moves.
-	if _, err := reg.SetRole("ses_resumed", "m1", role, true, "ses_first"); err != nil {
+	passHolderEpoch(t, reg, role)
+	if _, _, err := reg.SetRole("ses_resumed", "m1", role, true, "ses_first"); err != nil {
 		t.Fatalf("soft claim over supersedable holder: %v", err)
 	}
 	assertRoleHolder(t, reg, role, "ses_resumed")
@@ -2565,11 +2576,11 @@ func TestSetRoleSoft_RefusesLiveHolderAndLeavesClaimUntouched(t *testing.T) {
 
 	reg, _ := coldRegistry(t, conn)
 	const role = "sre"
-	if _, err := reg.SetRole("ses_live", "m1", role, false); err != nil {
+	if _, _, err := reg.SetRole("ses_live", "m1", role, false); err != nil {
 		t.Fatalf("seed holder: %v", err)
 	}
 
-	_, err := reg.SetRole("ses_stale_transcript", "m1", role, true)
+	_, _, err := reg.SetRole("ses_stale_transcript", "m1", role, true)
 	var held *ErrRoleHeld
 	if !errors.As(err, &held) {
 		t.Fatalf("expected *ErrRoleHeld, got %v", err)
@@ -2584,7 +2595,8 @@ func TestSetRoleSoft_RefusesLiveHolderAndLeavesClaimUntouched(t *testing.T) {
 	}
 
 	// A hard claim from the same session still wins: soft is opt-in per call.
-	if _, err := reg.SetRole("ses_stale_transcript", "m1", role, false); err != nil {
+	passHolderEpoch(t, reg, role)
+	if _, _, err := reg.SetRole("ses_stale_transcript", "m1", role, false); err != nil {
 		t.Fatalf("hard claim after refusal: %v", err)
 	}
 	assertRoleHolder(t, reg, role, "ses_stale_transcript")
@@ -2602,7 +2614,7 @@ func TestSetRoleOldHolderCleanupDoesNotDeleteNewerClaim(t *testing.T) {
 
 	reg, _ := coldRegistry(t, conn)
 	const role = "release-captain"
-	if _, err := reg.SetRole("ses_a", "m1", role, false); err != nil {
+	if _, _, err := reg.SetRole("ses_a", "m1", role, false); err != nil {
 		t.Fatalf("seed A: %v", err)
 	}
 
@@ -2612,11 +2624,13 @@ func TestSetRoleOldHolderCleanupDoesNotDeleteNewerClaim(t *testing.T) {
 	reg.roleKV = withTwin(racing, reg.roleKV)
 	racing.after = func() {
 		racing.after = nil
-		if _, err := reg.SetRole("ses_a", "m1", role, false); err != nil {
+		passHolderEpoch(t, reg, role)
+		if _, _, err := reg.SetRole("ses_a", "m1", role, false); err != nil {
 			t.Fatalf("A re-claim during B's claim: %v", err)
 		}
 	}
-	if _, err := reg.SetRole("ses_b", "m1", role, false); err != nil {
+	passHolderEpoch(t, reg, role)
+	if _, _, err := reg.SetRole("ses_b", "m1", role, false); err != nil {
 		t.Fatalf("B claim: %v", err)
 	}
 
@@ -2745,6 +2759,10 @@ func (kv *racingDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) err
 	return kv.KeyValue.Delete(key, opts...)
 }
 
+func (kv *racingDeleteKeyValue) DeleteWithHeader(_ context.Context, key string, revision uint64, _ natsgo.Header) error {
+	return kv.Delete(key, natsgo.LastRevision(revision))
+}
+
 // interleavingWriteKeyValue runs afterFirstWrite once the first write through it (Put, Create or
 // Update) has landed, before the registry applies its write-through.
 type interleavingWriteKeyValue struct {
@@ -2850,7 +2868,7 @@ func TestTheRegistryClockStampsWhatItRecords(t *testing.T) {
 	if interest.UpdatedAt != at.UnixMilli() {
 		t.Fatalf("interest UpdatedAt = %d, want the registry clock's %d", interest.UpdatedAt, at.UnixMilli())
 	}
-	if _, err := reg.SetRole("ses_clock", "m1", "clock-role", false); err != nil {
+	if _, _, err := reg.SetRole("ses_clock", "m1", "clock-role", false); err != nil {
 		t.Fatalf("set role: %v", err)
 	}
 	claim, err := reg.RoleClaim(context.Background(), "clock-role")
@@ -2994,7 +3012,7 @@ func TestARewatchWhoseInterestWatcherCannotMoveMovesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if _, err := reg.SetRole("ses_role_holder", "m1", "reviewer", false); err != nil {
+	if _, _, err := reg.SetRole("ses_role_holder", "m1", "reviewer", false); err != nil {
 		t.Fatalf("SetRole: %v", err)
 	}
 	waitForHeld(t, reg, "ses_role_holder", "reviewer")
