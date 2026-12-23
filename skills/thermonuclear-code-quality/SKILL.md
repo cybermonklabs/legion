@@ -7,7 +7,6 @@ disable-model-invocation: true
 # Thermonuclear Code Quality
 
 Audit one diff for maintainability. Recommend fixes that preserve behavior, except for the changes in the table's last two rows.
-Propose removing code or concepts, or moving code so readers need not scan the rest of the file.
 Leave judgment of behavior changes to `skill://thermonuclear-deep-review`.
 
 **Done when:** you have checked every hunk, given evidence for each finding and written the verdict for the head you reviewed.
@@ -24,11 +23,9 @@ Never delete by glob in a shared directory such as `$TMPDIR`.
    A range limits what you must read, not what you report. Include problems you see in code the PR changed before the range starts.
 
 2. **Look for code judo first.** Look for fixes that use the existing architecture to remove whole branches, helpers, modes, conditionals or layers.
-   This change often removes the line-level findings too.
 
 3. **Count concepts in a refactor.** Compare the types, functions, flags and modes a reader of the changed code must know before and after.
    If a move keeps that count, say it does not simplify the code.
-   For a structural problem, ask for a change to the structure rather than a rename.
 
 4. **Apply the table to every hunk.** For file size, compare `git show <base>:<path> | wc -l` with `git show <head>:<path> | wc -l`.
    Use `wc -l <path>` for the head count only if the working file matches the reviewed commit.
@@ -66,16 +63,13 @@ Never delete by glob in a shared directory such as `$TMPDIR`.
 
 ## Approval bar
 
-- Block only for a structural defect (such as a structural regression, a hacky abstraction or a boundary leak), or a correctness or security defect you see.
+- Block only for a structural defect, or a correctness or security defect you see.
 
 - Report improvements to comments, wording, style and other nonblocking code quality as notes, not approval conditions.
-
-- Say directly and without rudeness when a finding blocks. A finding phrased as "maybe" or "consider" reads as optional.
 
 ## Findings
 
 - Rate each finding against the approval bar. Give the evidence, the cost and what the problem depends on.
-  Put only fixes required before the change ships on the must-fix list.
 
 - The lead decides the disposition (act on, consider, noted or dismissed).
 
@@ -85,12 +79,10 @@ Start with the verdict and the short SHA of the commit you reviewed.
 Use `git rev-parse --short=8 HEAD` when `HEAD` is that commit.
 Pass the reviewed commit instead of `HEAD` if the checkout is at a different commit.
 Without a shell, use the SHA from the brief.
-A PR gate reads only this first line:
 
 - `Verdict: APPROVE at <sha>` when no blocking finding stands.
 
 - `Verdict: CHANGES at <sha>` when a blocking finding stands.
 
-Write one entry per finding: `path:line`, the smell, the cost it adds and the remedy. Report few findings, each one you are sure of.
+Write one entry per finding: `path:line`, the smell, the cost it adds and the remedy.
 Order findings by the rubric's cost groups: step 2's structural regressions and missed code-judo moves, then rows 2-3, 7-8, 1, 9-10, then the rest.
-Write each as a plain request: `this adds another special-case branch to an already busy flow. Move it into its own function.`

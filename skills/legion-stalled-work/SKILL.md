@@ -8,10 +8,9 @@ description: "Use when Legion returns the same work more than once or a review o
 Diagnose stalled work from the issue's record and give the architect the evidence and possible remedies.
 
 **Done when:** The architect has a read-only diagnosis that accounts for every row of advice.
-For each match, give the signal, its evidence and the action it suggests.
 If nothing matches, say what you read and that none applies.
 
-The architect weighs each recommendation against the evidence. The advice sets no limit, count or gate.
+The advice sets no limit, count or gate.
 [The third-round rule](#a-pull-request-at-its-third-round) is the person's rule, not advice.
 
 ## Steps
@@ -21,13 +20,10 @@ The architect weighs each recommendation against the evidence. The advice sets n
    Read each other open pull request on the issue, its changed files and merge queue entry.
    For the advice about many open pull requests, check the root issue and its descendants.
    Read the durations of each round and CI run.
-   Keep the investigation read-only.
 
 2. **Separate misreadings from stalls.** List each mistaken reading of a pull request or supposed blocker separately from the advice.
-   For example, a head with merge conflicts and no checks does not mean CI failed.
 
 3. **Match the evidence.** Take every row whose signal the record shows.
-   For a pull request at its third round, use [the third-round rule](#a-pull-request-at-its-third-round) as well.
 
 4. **Report to the architect.** For each match, give the signal, the action it suggests here and the evidence: a round, a comment, a run or a time.
    List the rows you checked that do not match.

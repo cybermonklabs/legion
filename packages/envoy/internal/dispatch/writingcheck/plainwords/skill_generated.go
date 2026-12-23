@@ -9,11 +9,9 @@ const skillFile = "---\n" +
 	"\n" +
 	"# Write so a reader understands it on the first read\n" +
 	"\n" +
-	"Write prose a reader understands on the first read.\n" +
 	"Keep every fact and its degree of certainty when you fix a finding.\n" +
-	"Passing the pattern checks alone does not make dense text clear.\n" +
 	"\n" +
-	"**Done when:** You return only what the mode calls for. A draft or rewrite keeps every source fact, number, name, quote and citation. Add nothing the source or caller did not supply.\n" +
+	"**Done when:** A draft or rewrite keeps every source fact, number, name, quote and citation. Add nothing the source or caller did not supply.\n" +
 	"\n" +
 	"**Boundaries:** Keep code blocks, quoted text, frontmatter, link targets, identifiers, paths, commands, thresholds and any token the caller's contract requires unchanged. Change one only if the user names it as the thing to fix.\n" +
 	"Do not say whether any text was written by a model.\n" +
@@ -25,7 +23,6 @@ const skillFile = "---\n" +
 	"Otherwise choose **author** when there is no draft, **edit** when asked to change a draft, and **detect** when asked to assess a draft.\n" +
 	"\n" +
 	"- **Author.** Apply the tests as you write. Do not return a separate result from this skill.\n" +
-	"  When asked to draft from supplied content, return the draft.\n" +
 	"\n" +
 	"- **Edit.** Fix only failures of a test or applicable catalog rule and return the text.\n" +
 	"  Keep passing sentences as written so a second pass changes nothing.\n" +
@@ -39,26 +36,20 @@ const skillFile = "---\n" +
 	"In author mode, use both on an English passage if the tests alone do not tell you what to flag or fix.\n" +
 	"When the catalog applies, read `skill://plain-words/references/editing.md` before rewriting an existing passage, including in author mode.\n" +
 	"Do not apply the catalog to detect findings or a change line the caller requested.\n" +
-	"For non-English passages, apply only the tests. Skip the references and phrase table for those passages.\n" +
+	"For non-English passages, apply only the tests.\n" +
 	"\n" +
 	"## Register\n" +
-	"\n" +
-	"Choose the register for the reader, but preserve the user's voice when editing their own writing.\n" +
-	"Follow the caller's interaction contract first.\n" +
 	"\n" +
 	"- **Agent talking to the user.** Write as you would speak to a teammate who knows the domain but did not watch the work.\n" +
 	"\n" +
 	"- **Repo or team artifact.** Use a neutral register and match the surrounding document's style.\n" +
 	"  Leave out first person.\n" +
 	"  Keep only the opinions the artifact needs.\n" +
-	"  Use this register by default when no other register applies and no reader is named.\n" +
 	"\n" +
 	"- **The user's own writing.** Preserve the user's voice and make the smallest effective edit.\n" +
 	"  Limit clarity edits to splitting sentences and restoring actors without changing the user's word choice.\n" +
 	"\n" +
 	"## The tests\n" +
-	"\n" +
-	"Check each sentence and the text around it as each test requires. In author mode, write to the tests. In edit and detect modes, use them to find failures.\n" +
 	"\n" +
 	"1. **Mechanism.** Say what the thing does instead of how it feels or what it is like.\n" +
 	"   Replace the feeling or figure with the fact it displaced. Cut it if no fact remains.\n" +
@@ -71,7 +62,6 @@ const skillFile = "---\n" +
 	"7. **Cold reader.** Check that someone without your working context can understand the text.\n" +
 	"   Explain each label and unfamiliar term the reader needs to understand or act.\n" +
 	"8. **Links.** When you refer to a source, give a working link with words that describe it.\n" +
-	"   A bare ID or hash is not an explanation.\n" +
 	"9. **Causes.** Cite evidence for each claimed cause.\n" +
 	"   Distinguish an observed sequence from a cause, and label an inference as an inference.\n" +
 	"\n" +
@@ -213,12 +203,8 @@ const patternReferences = "# Pattern catalog\n" +
 	"# What an edit may change\n" +
 	"\n" +
 	"Identify each test or rule failure before you rewrite anything.\n" +
-	"Return a passing sentence exactly as written, even when you rewrite its neighbor.\n" +
 	"In a failing sentence, change only the span that fails and keep the rest of its words.\n" +
-	"When a deleted span holds a fact, keep the fact in plain words.\n" +
-	"Before returning, compare the rewrite with the source and restore every change no test or rule required.\n" +
-	"\n" +
-	"The usual failure is rewording a passing sentence while fixing its neighbor: swapping a word for a synonym (\"sits on\" to \"is on\", \"Thank you\" to \"Thanks\"), changing tense or voice (\"will stop\" to \"stops\", \"signed off by the reviewer\" to \"the reviewer signs off\"), trimming a qualifier (\"has room for 45 desks\" to \"has 45 desks\"), or splitting or merging a sentence.\n"
+	"Before returning, compare the rewrite with the source and restore every change no test or rule required.\n"
 
 const terminologyReference = "# Terminology\n" +
 	"\n" +

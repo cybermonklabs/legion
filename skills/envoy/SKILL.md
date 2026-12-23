@@ -20,7 +20,6 @@ The Envoy tool descriptions give the topic guide, session states and meanings of
    Set `urgency` only when work waits on the answer; it does not speed delivery.
 3. **Check the result.** Read `recipient`; if it names the wrong session, send to the correct ID.
    For `queued <id> for <recipient>: the session is stopped …`, leave the message queued for that session; another send stores another copy.
-   If `envoy_send` reports that delivery is not confirmed, resend the same message with the `idempotency_key` it names; without the key it can arrive twice.
 
 ```text
 envoy_send(session_id="<id>", message="Review complete: <url>", in_reply_to="<id>", expects_reply=false)
@@ -38,7 +37,7 @@ The listener drops a role message whose source holds that role.
 
 - **Handle redelivery.** Envoy delivers at least once and may deliver out of order across topics.
   Drop a repeated `id`; when two deliveries conflict, act on the one with the later `at`.
-- **Read the live source before you act.** A message gives its sender's account. `at` is when the server accepted the delivery.
+- **Read the live source before you act.** A message gives its sender's account.
   For a claim about a deployment, pull request, ask or other third thing, read that thing's live source first.
 - **Identify the sender.** Use `from` to attribute the delivery, not as proof of who wrote it.
   If `note` says the payload names another session, do not reply to the payload's ID.
@@ -64,11 +63,9 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 ## Subscribe to a topic
 
 1. **Spell the topic.** `envoy_subscribe` and `envoy_unsubscribe` add `notifications.` to short topics that start with a literal namespace.
-   Use `dispatch.issue.<KEY>.>` for a Dispatch issue and `dispatch.document.<PROJECT>.<SLUG>.>` for a Dispatch document.
-   Use one token each for the owner, repository, branch or tag, and workflow filename. Replace dots with `_`. Keep slashes in branch names. For example, `acme/site.io` is `github.acme.site_io`, and `ci.yml` is `workflow.ci_yml`. A dot left in the name prevents delivery.
-   Subscribe to `github.<owner>.<repo>.pr.<n>.>`. Envoy also registers `notifications.github.<owner>.<repo>.pr.<n>` because `>` matches only subtopics.
+   Keep slashes in branch names.
    Read `skill://envoy/references/sources.md` before you subscribe to Slack, Ghost Wispr or WhatsApp, or test their routing.
-2. **Read the subscribe result.** It names the full topic. Use `warnings` to correct spelling or registration errors. A registered topic receives nothing until the stream captures it.
+2. **Read the subscribe result.** Use `warnings` to correct spelling or registration errors.
    For `no GitHub event for <owner>/<repo> in the stream's retention window`, check that the GitHub App that sends Envoy its webhooks is installed on that repository before relying on an event to wake you.
 3. **Confirm the subscription.** Check that `envoy_list` shows the intended topics.
 
@@ -96,7 +93,4 @@ Read `skill://envoy/references/check-settlement.md` before you write or review c
   Read that reference if a role claim did not follow your session after a resume, fork or restart, or if `envoy_role_set` is refused.
 - **Role message.** The listener forwards a role message to its holder alone. Do not subscribe to role topics.
   Publish with `envoy_publish(topic="notifications.role.<role>", ...)`.
-  Without a live holder, Envoy keeps the message for one hour (`kept_until`) for the next live holder. That can be the same session when it returns.
-  A kept result does not release the claim.
 - **Team message.** The team subscribes to `notifications.team.<name>.>`; any member can publish to `notifications.team.<name>.all`.
-  Subscribe before publication to receive a message; a later subscription receives none of the earlier messages.

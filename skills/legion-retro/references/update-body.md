@@ -5,4 +5,3 @@
 
 2. **Edit only the path lines.** List the pull request's changed paths at `<head>` from retro step 1.
    Read `gh api --help`. Write the body back through GitHub's API.
-   The edit changes no commit. Results and approvals stay at the commits they already apply to.

@@ -5,7 +5,6 @@ Use the Legion daemon's implementation as the reference: `CompareAttemptSets`, `
 
 ## What a settlement carries
 
-A commit can settle more than once.
 A later settlement can carry `superseded_settlement: "true"`. An exact copy can arrive. Apply the ordering below either way.
 
 | Field | What it carries |
@@ -21,10 +20,8 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
   Show that word. Order and decide by run IDs and status groups.
   The `skipped` group contains `skipped` and `neutral` runs; neither proves a pass.
   Read the word to tell them apart: a `skipped` run ran nothing on the commit, while a `neutral` run ran and proved nothing.
-  An earlier listener puts a `neutral` run in `passed`.
 - **Read App identity.** `app_id` is the ID of the GitHub App that posted the run.
   An entry omits `conclusion` or `app_id` when the record holds no value for that field. Earlier listeners omit each field from every entry.
-  Earlier listeners also omit `concluded_runs` and `check_runs_by_app`.
 - **Check App-pinned rules.** Use `check_runs_by_app` for checks the base branch's rules pin to Apps (`integration_id`), and require a passing run from each named App.
   A newer run from another App can hide a named App's run in `check_runs`.
   Use `check_runs` when `check_runs_by_app` is absent. A run that does not identify the named App does not prove an App-pinned pass.
@@ -53,7 +50,6 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
 4. **Order statuses separately.** For each context, keep the status with the later `created_at`.
    If times match, the daemon uses the incoming status only when it accepts the whole settlement.
    Apply a later status even from a stale, duplicate or conflicting settlement. It does not move the attempt set.
-   Keep per-App run history separate.
 
 ## Apply a live settlement
 
@@ -86,7 +82,5 @@ Use this section if your consumer reads GitHub's rollup. The Legion daemon does 
 
 | Case | Limit or action |
 | --- | --- |
-| A run changes conclusion in place, on the same run ID. | GitHub's view stands until the next successful, non-skipped read at that set. |
-| GitHub deletes a check's highest run. | The fence keeps that ID. Only a newer run of that name, or GitHub's read, retires its failure. |
 | A legacy in-progress check's completion is never seen. | The head stays unsettled. Rerun the check. |
 | A consumer orders head changes by the pull request's `updated_at` (one-second resolution). | It accepts a stale read of the previous head made in the same second as its replacement, until its next accurate read. |

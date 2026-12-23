@@ -6,7 +6,7 @@
 | Launch, pod or daemon run change | Use `skill://legion-fast-feedback`. Run the live proof that exercises the change yourself. `scripts/e2e/README.md` lists the proofs. |
 | Failed check | `skill://systematic-debugging` |
 
-- **Go test evidence.** Add `-count=1` to each Go test you run for evidence. Go can report `ok` from `GOCACHE` without running the test. Keep the shared `GOCACHE` the pod sets.
+- **Go test evidence.** Add `-count=1` to each Go test you run for evidence. Keep the shared `GOCACHE` the pod sets.
 
 - **Tests that fail only in the pod.** In a gVisor pod, `packages/envoy` tests in `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` fail. Timing tests in that module's `internal/dispatch/pmdoc` read `+Inf` times.
   Cite CI's run at the pushed head for each such test that CI runs. For the rest, use the deployment runner below outside the pod at the pushed head.

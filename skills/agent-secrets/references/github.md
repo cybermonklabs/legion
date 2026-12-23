@@ -1,17 +1,5 @@
 # Use a GitHub credential
 
-## Scope the profile
-
-A GitHub profile is a named broker configuration for a GitHub App credential.
-When you use `--target`, give the profile name as the only secret name in the request.
-Use `--target ACCOUNT` for one account.
-For specific repositories, give one `--target ACCOUNT/REPOSITORY` per repository, all in the same account.
-
-For installation credentials, the profile's `github.value` selects the format the command receives.
-`token` gives one token. The default, `installations`, gives a JSON object of installations.
-GitHub returns `401` if you send the object as the credential.
-Use the example in `agent-secrets --help` to extract one account's token inside the command.
-
 `the profile NAME left out …` names permissions the token lacks.
 GitHub returns `403` for calls that need those permissions.
 
@@ -25,7 +13,6 @@ Send the header on standard input as shown in `skill://agent-secrets`.
 
 GitHub returns `404` for a repository a token cannot see.
 Your session's default token is the one it uses without a profile request for the call.
-A `404` from that token does not show whether a broker profile can see the repository.
 Request the GitHub profile your instructions name and set `--target` for the call's account or repositories.
 Run the call again.
 

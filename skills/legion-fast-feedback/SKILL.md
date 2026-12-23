@@ -9,8 +9,7 @@ Get feedback in minutes, not hours, from the smallest case that shows whether th
 
 **For changes that need the steps below, done when:**
 - Each change has a named case that runs in a few minutes, or a record of why only a slow proof works.
-- The affected tests ran once on the final head. Pass the tests your machine can run and get the other results as step 5 directs.
-- Every required check still applies.
+- The affected tests ran once on the final head.
 
 ## Classify the change
 
@@ -26,7 +25,6 @@ Compilers, linters, type checkers and code generators read directive comments su
 ## Steps
 
 1. **State the behaviour.** Describe in one sentence what a passing job, module, command or page shows.
-   Fix the source of that behaviour, not just the reported example.
    If the fix is outside your writable paths, ask your caller to include the needed paths. Do not add a workaround.
 
 2. **Choose the smallest case.** Take the first row whose case can show the behaviour from step 1.
@@ -44,9 +42,8 @@ Compilers, linters, type checkers and code generators read directive comments su
    See the case fail on that alternative before you use its pass as proof.
 
 3. **Measure the case.** Run it once and read its duration.
-   If it takes longer than a few minutes, find the cost: a cold build of the base, an entire suite or a large fixture, for example.
+   If it takes longer than a few minutes, find the cost.
    Cut it with a narrower target, cached build or smaller fixture.
-   If no case can show the change in a few minutes, follow [When the only proof is slow](#when-the-only-proof-is-slow).
 
 4. **Iterate on the small case.** Make the change. Run the chosen case and read the result.
    Run nothing larger while that case fails.
@@ -56,7 +53,6 @@ Compilers, linters, type checkers and code generators read directive comments su
    Use the CI jobs' commands in your pod or box within its limits. Use the deployment's instructions to route heavy work.
    Use pull-request CI to confirm its required checks and get results for the tests it runs that your machine cannot.
    For a test the repository leaves to the merge group or train, use the deployment's route at the final head if your machine cannot run it.
-   The merge group or train runs it again before merge.
    Reuse the final-head results for review instead of demanding another run of the same suite.
 
 6. **Keep every required check.** Use the small case for fast feedback. It does not replace a required check.
@@ -64,7 +60,7 @@ Compilers, linters, type checkers and code generators read directive comments su
 ## When the only proof is slow
 
 Use the smallest case that can show the change, even if it takes longer than a few minutes.
-Record why no faster case works and what would make one possible: for example, a fixture, stub, split job or cache.
+Record why no faster case works and what would make one possible.
 Put this in the plan if you are the planner, or in the handoff note or pull request body if you are a worker.
 
 Read the run's own progress before you stop or restart it: elapsed time alone does not show that it is stuck.

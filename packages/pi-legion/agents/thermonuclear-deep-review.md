@@ -35,16 +35,13 @@ Use the rubric's “Intended breakage” step to decide which effects to report.
   Do not wait for or poll CI.
   Never run `gh run watch` or `gh pr checks --watch`.
   Do not loop or `sleep` around a CI read.
-  Your caller waits for CI on Envoy events.
 
 - **Shell status.** For the first command's exit status in a pipeline, read `${PIPESTATUS[0]}`.
   For a pipeline status that accounts for failures in any stage, use `set -o pipefail` in a subshell for that pipeline only.
   Never set `-e`, `-u` or `pipefail` at the top level of your shell.
   With `pipefail`, a later `cmd | head` can report failure (exit 141) although it did its job.
-  With `-e`, a later failed command can end the call. With `-u`, a read of an unset variable can end it.
   Never pipe a write or a command whose output says what it did into `head`, `tail` or `grep`.
   This includes a `dispatch` command that records something.
-  Without `pipefail`, the pipeline gives you the filter's status. The filter can cut the line that says what happened.
 
 - **Scratch paths.** Make your scratch directory with `mktemp -d`.
   Delete only paths you made, each by its exact path.

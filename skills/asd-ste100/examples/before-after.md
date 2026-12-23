@@ -60,18 +60,3 @@ The sentence carries three facts in 36 words, over the 20-word cap.
 
 - The last sentence adds content: it tells the agent how to act on the warning.
   Disclose the addition rather than presenting it as source text. Omit it if the source left it out on purpose.
-
-## D. README prose (STE-flavored)
-
-**Before:**
-> Our caching layer is designed to slot seamlessly into your existing stack with minimal friction and no vendor lock-in; it leverages semantic similarity to dramatically reduce the cache misses that traditionally plague LLM workloads.
-
-**Flagged:** Unmeasured marketing claims ("seamlessly", "minimal friction", "dramatically"), a semicolon joining two ideas, and soft phrasing ("is designed to slot into", "leverages").
-The sentence has 34 words.
-
-**After:**
-> A normal cache matches requests by exact text, so a small change in wording causes a cache miss. This cache compares the meaning of a new prompt against the prompts it already holds. It runs alongside your current stack and stores no data outside it.
-
-STE-flavored mode does not enforce one term per concept.
-The rewrite removes the marketing words and the semicolon. Each new sentence is shorter. The whole passage is longer.
-The source gives a design intent, not a verified deployment. It does not specify how other caches match, what this cache stores or where it stores data. Those claims need support.

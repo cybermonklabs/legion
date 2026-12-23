@@ -41,7 +41,7 @@ If the change did not cause the failure, tell the architect once with the train'
 
 ### GitHub merge queue
 
-With `merge_queue`, GitHub squash-merges into `main` through its queue. The pull request title becomes the commit subject.
+With `merge_queue`, GitHub squash-merges into `main` through its queue.
 
 1. **Enqueue an approved pull request at the back.** Labels do not change its place. Never set `jump: true` on `enqueuePullRequest` or ask anyone to jump the queue.
 2. **Read a refusal.** If GitHub refuses because a required check is pending, wait for that check. If a required check failed, read its log at the failing commit and the same check on the base.
@@ -49,7 +49,7 @@ With `merge_queue`, GitHub squash-merges into `main` through its queue. The pull
 
 ### Dispatch merge bot
 
-When a `required_status_checks` rule names the `merge-bot` context, Dispatch's merge bot merges every pull request whose trunk is `main`. Take no queue step and merge nothing into `main`. The bot tests ready pull requests in groups and merges each member of a passed group.
+When a `required_status_checks` rule names the `merge-bot` context, Dispatch's merge bot merges every pull request whose trunk is `main`. Take no queue step and merge nothing into `main`.
 
 1. **Check GitHub on each wake.** If GitHub confirms the pull request merged, report it with `handoff_complete`. Otherwise read the head's required checks and reviews. Read the issue's comments with `dispatch read --ref dispatch://<issue>/comments`.
 2. **Read failed checks and missing reviews.** The bot skips a head with a failed required check other than `merge-bot` or a missing required review. It also skips a head that caused its own staging removal. For a failed required check other than `merge-bot`, read its log at the failing commit and the same check on the base.

@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 Audit a diff for correctness and security across callers, contracts and consumers.
 
-**Done when:** you have completed each applicable check, including the discussion check when it applies, traced and rated every finding, answered each touched security row, and reported the verdict for the head you reviewed.
+**Done when:** you have completed each applicable check and reported the verdict for the head you reviewed.
 
 If you wrote the diff, send it to another session for review instead of reviewing it yourself.
 Use `skill://thermonuclear-code-quality` to create and remove your private scratch directory.
@@ -16,7 +16,6 @@ Use `skill://thermonuclear-code-quality` to create and remove your private scrat
 ## Scope
 
 Audit the supplied range, or the checked-out branch against its base if none is supplied.
-Report defects the PR causes in changed code, in consumers it breaks or in claims in its body.
 Report defects still present at the reviewed head from earlier commits of this PR if you see them, even outside the required range.
 
 ## Checks
@@ -24,10 +23,10 @@ Report defects still present at the reviewed head from earlier commits of this P
 1. **Breakage.** Follow each change through its callers and their contracts, including across packages and modules.
 
 2. **Consumers.** For each changed behavior, name what relies on it. Show which consumers still work and which break.
-   Check changes to log levels, status codes, exception types, metric or field names, payload shapes, identity or uniqueness keys, timing, retries and defaults.
+   Check changes to payload shapes, timing, retries and defaults.
    Look beyond callers. Consumers may live outside the diff, package or repository:
 
-   - Alert and monitor predicates: a monitor on `status:error` stops matching a line when it goes down to WARNING.
+   - Alert and monitor predicates.
 
    - Log-level contracts, structured-log field names and log-derived metric filters.
 
@@ -37,10 +36,10 @@ Report defects still present at the reviewed head from earlier commits of this P
 
    - Dashboards, SLOs, saved queries and downstream parsers.
 
-   If you cannot locate an expected consumer, say so even if you found others.
+   If you cannot locate an expected consumer, say so.
    Rate a change High if it removes the alarm signal that would catch the failure it causes.
 
-3. **Developer experience.** Look for changes to local run and build steps that tests miss.
+3. **Developer experience.**
    Check where or how the code reads secrets, new or renamed environment variables, remapped ports or networking, and new scripts a feature needs to keep working.
    A new run or build option or package-manager dependency is a setup defect only if a required step is missing from all applicable README and AGENTS.md files.
 
@@ -49,7 +48,7 @@ Report defects still present at the reviewed head from earlier commits of this P
 5. **Intended breakage.** A high-risk effect is not itself a defect when the PR body names it, says who it affects and explains how to undo it.
    Report the effect if the PR body omits any of these details. Also report an effect that removes a safeguard or feature gate.
 
-6. **PR body claims.** Test each safety or correctness claim in the PR body. Do not take the diff alone as proof. Start with these cases:
+6. **PR body claims.** Test each safety or correctness claim in the PR body.
 
    - **Order, not coverage.** After a sanitizer runs, can a later step in the pipeline create or recreate what it neutralized?
 
@@ -57,7 +56,7 @@ Report defects still present at the reviewed head from earlier commits of this P
 
 ## Security Guidelines
 
-Answer each row the change affects, even if it leaves the affected control unchanged. Cite the code that supports each answer as `file:line`.
+Answer each row the change affects, even if it leaves the affected control unchanged.
 
 | Tag | If the change affects… | Answer, with file:line |
 | --- | --- | --- |
@@ -72,7 +71,7 @@ Answer each row the change affects, even if it leaves the affected control uncha
 
 - Cite an OWASP ASVS v5.0.0 identifier where one applies (`v5.0.0-1.2.5` style).
 
-- A security concern with no stated exploit path is Minor hardening, not a traced security defect. For a stated exploit path, use the severity the evidence supports.
+- A security concern with no stated exploit path is Minor hardening, not a traced security defect.
 
 - Report at most two ranked hardening items; put the rest in one paragraph.
 
@@ -82,12 +81,11 @@ Answer each row the change affects, even if it leaves the affected control uncha
 
 ## PR discussion
 
-Read the discussion for the PR under review only after your own audit and only if you have a Medium or High finding.
+Read the discussion only after your own audit and only if you have a Medium or High finding.
 
 1. **Read the discussion.** Use `gh` or `glab` to read both PR comments and review comments, including bots' comments.
 
-2. **Check discussion findings in code.** A comment is not evidence. Include valid findings you missed.
-   If you found the same defect independently, add any evidence from the discussion that your finding lacks.
+2. **Check discussion findings in code.** Include valid findings you missed.
 
 3. **Mark the source.** Mark each finding you learned about from the discussion.
 
@@ -101,13 +99,12 @@ Read the discussion for the PR under review only after your own audit and only i
   For a traced defect the change causes, use Minor only if the defect changes no behavior, hides no error and breaks no gate.
   Rate other defects Medium unless the evidence supports High impact.
 
-- Put only fixes for Medium or High findings on the must-fix list. The review lead decides what to do with each finding (act on, consider, noted or dismissed).
+- Put only fixes for Medium or High findings on the must-fix list.
 
 ## Verdict
 
 Start the report with exactly one verdict line below, using the reviewed commit's short SHA or the brief's SHA if you have no shell.
-The PR gate reads only the first line.
 
 - `Verdict: CHANGES at <sha>` when the report has a Medium or High finding.
 
-- `Verdict: APPROVE at <sha>` when it has none. Minor findings do not block.
+- `Verdict: APPROVE at <sha>` when it has none.

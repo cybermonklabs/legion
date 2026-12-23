@@ -1,11 +1,8 @@
 # Inspect a secret without printing it
 
-Each example is the `<command>` of a run, whose form is listed in `agent-secrets --help`.
-
 ## Check a plain value
 
 Check a plain value's shape by its length and expected prefix alone.
-Report only the length and whether the prefix matches. The example checks for `ghp_`:
 
 ```sh
 sh -c 'echo "${#NAME}"; case "$NAME" in ghp_*) echo prefix-ok;; *) echo prefix-no;; esac'

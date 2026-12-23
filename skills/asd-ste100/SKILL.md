@@ -25,7 +25,7 @@ Rewrite English so each sentence has one reading. Keep ambiguous source wording 
 
    When you want worked rewrites, read `skill://asd-ste100/examples/before-after.md` for examples of what to flag and what to keep.
 
-5. **Stop at one reading per sentence.** Meet the rules of the chosen mode without changing the meaning. Shortness is not the stopping condition.
+5. **Stop at one reading per sentence.** Shortness is not the stopping condition.
    If the text already complies, say so instead of rewriting it.
    If it has nothing to say, say so rather than polish it.
 
@@ -58,8 +58,6 @@ Rewrite English so each sentence has one reading. Keep ambiguous source wording 
 
 ## Lexical rules
 
-The Aerospace, Security and Defence Industries Association of Europe (ASD) publishes the dictionary behind these rules. It has about 900 approved words.
-ASD does not let others reproduce the dictionary, so it is not included here.
 Use the lexical rules according to the chosen mode. Never claim dictionary compliance.
 For exact approved wording, get the standard from https://www.asd-ste100.org/ and check word by word.
 
@@ -76,19 +74,9 @@ Modality takes precedence over tense.
 
 ## Scan checklist
 
-Scan for all six before you rewrite. The chosen mode governs the fixes. In STE-flavored mode, a lexical flag stays advisory even when you edit the sentence for a different issue.
+1. **Hedge stacking:** Remove redundant qualifiers in phrases such as "it is important to note that this may potentially help". Keep the claim's uncertainty. Cut the phrase if there is no claim.
 
-1. **Synonym rotation:** Use one term for one thing, not "the user", "the customer" and "the client" for the same person.
-
-2. **Hedge stacking:** Remove redundant qualifiers in phrases such as "it is important to note that this may potentially help". Keep the claim's uncertainty. Cut the phrase if there is no claim.
-
-3. **Nominalization:** Use the verb in place of phrases such as "perform an analysis of" or "provides assistance to".
-
-4. **Marketing adjectives:** Remove marketing adjectives such as seamless, robust, powerful and effortless, or replace them with the measurement.
-
-5. **Run-on sentences:** Separate ideas joined by semicolons or em dashes. Keep one idea per sentence.
-
-6. **Soft phrasal verbs:** Name the actual action. For example, use start, contact, read or begin instead of spin up, reach out, dive into or kick off.
+2. **Marketing adjectives:** Remove marketing adjectives such as seamless, robust, powerful and effortless, or replace them with the measurement.
 
 ## Output
 
@@ -102,7 +90,4 @@ When the user asks for the reasoning ("show the diff", "which rules did it break
 | Rule violated | Original | Simplified |
 |---|---|---|
 | Present perfect tense | "We have received your request." | "We received your request." |
-| Noun cluster (4+ words) | "the agent task queue priority handler" | "the handler that sets task-queue priority" |
-
-Mode: Strict. 7 violations found.
 ```

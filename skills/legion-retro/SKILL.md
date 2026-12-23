@@ -16,10 +16,9 @@ Run every step in your own session, even for a small change.
 The retro is a task with no phase.
 When the plan task's last step passes, Legion starts its retro and merger together.
 On an older run whose `Steps:` line ends `then Legion's retro and merge.`, run the same steps before the merge.
-They also apply after close.
 `<issue>` is your `LEGION_ISSUE`.
 
-Do not edit workspace files, branches or bookmarks. The merger uses the head the last step passed.
+Do not edit workspace files, branches or bookmarks.
 Make no commit or push. Write no handoff report. Complete as step 9 directs.
 For read failures or refused Dispatch or GitHub writes, follow [When the retro stops](#when-the-retro-stops).
 
@@ -35,7 +34,6 @@ For read failures or refused Dispatch or GitHub writes, follow [When the retro s
      Use these records without `--at`.
    - For a `ci_check`, use the CI result that Dispatch reads.
      A failure or a conclusion of `skipped`, `neutral` or `cancelled` is no pass.
-     The merger decides at merge whether the base or the change caused a failed `ci_check`.
    - For an unfinished run, record it as step 3 directs. Continue without waiting or treating it as a pass or fail.
 
 2. **Start the goal check if the plan task has no acceptance step.** Give `task(agent="goal-red-team")` the goal, each requirement in the agreed spec, the plan, the pull request body and the diff.
@@ -44,7 +42,7 @@ For read failures or refused Dispatch or GitHub writes, follow [When the retro s
    If the plan task has no reviewer step, list the pull request's unresolved bot threads.
    Leave a thread that needs a fix open. Report its defect in step 6.
    Reply `Declined: <reason>` to each other thread. Resolve it with `gh api graphql -f owner=<owner>` (`resolveReviewThread`).
-   Use the pull request repository's owner for `<owner>`: the thread's node ID does not select the credential.
+   Use the pull request repository's owner for `<owner>`.
    For the comment in step 7, record each declined thread's node ID and reason.
    Also record each unfinished run from step 1 and when you read it: it may open more threads.
 
@@ -54,7 +52,6 @@ For read failures or refused Dispatch or GitHub writes, follow [When the retro s
      Search the repository's docs and the skills and role prompts the lesson would change.
      Drop lessons those sources already hold.
    - Cite the file and symbol or quote the relevant text from the file, and name the commit you read.
-     Use the symbol or text rather than a line number that later edits can move.
 
 5. **Cross-check the lessons.** Give `task(agent="fresh-reader")` the issue, the pull request body, the diff and your points.
    Ask it to try to show each point wrong or true of this issue alone, and to name a reusable lesson you missed.
@@ -68,7 +65,6 @@ For read failures or refused Dispatch or GitHub writes, follow [When the retro s
    | What you found | What to do |
    | --- | --- |
    | An unmet requirement from step 2 | Report it unless another open child of the same parent covers it. If so, leave it pending without a report. |
-   | An existing, unfinished run from step 1 | List it in step 7. |
    | A failed `ci_check` from step 1 | Leave it to the merger. |
    | Another `before_merge` check from step 1 with no pass at `<head>` | Report a defect. If `ci_check` names `ci-ok`, a test job or a run absent at `<head>`, or `run` is a whole test suite, send a finding to the architect's topic on your `Legion addressing` line instead. |
    | A defect you see in the work, such as a bot thread that needs a fix | Report it. |
@@ -76,7 +72,7 @@ For read failures or refused Dispatch or GitHub writes, follow [When the retro s
 
    Give `report_defect` the issue, the defect, its evidence and `<head>`.
    For a check defect, give the check's block ID from `dispatch results`.
-   An answer of `recorded`, `same` or `joined` records the defect for the issue's next change without starting a change or moving a phase.
+   An answer of `recorded`, `same` or `joined` records the defect for the issue's next change.
    Continue without calling `request_backward_move` or waiting for the architect.
 
 7. **Post one comment with the lessons and other findings.**
@@ -105,7 +101,7 @@ For read failures or refused Dispatch or GitHub writes, follow [When the retro s
    Give `plan_rating` from 1 (the plan hindered the work) to 5 (the plan fit the work).
    Give `plan_reason` in one nonblank sentence of at most 2,000 characters that cites the step records.
    Send both fields together. Omit them only if the tool takes neither field.
-   If the tool or daemon refuses the rating, correct it and try again. A refusal records nothing.
+   If the tool or daemon refuses the rating, correct it and try again.
 
 ## When the retro stops
 
@@ -118,6 +114,6 @@ Send the command and its output to the architect's topic on your `Legion address
   Use `$LEGION_WORKSPACE` if the line names none.
   `jj -R "<copy>" diff --from <head> --to @ --name-only` must succeed and list no paths.
 
-- Every defect is reported. The pull request still has the head you saw in step 1.
+- The pull request still has the head you saw in step 1.
 
 - The comment is posted or your summary says there was nothing to record.

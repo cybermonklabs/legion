@@ -5,11 +5,9 @@ description: "Use when sending or publishing an ask, spec, comment, message, pul
 
 # Write so a reader understands it on the first read
 
-Write prose a reader understands on the first read.
 Keep every fact and its degree of certainty when you fix a finding.
-Passing the pattern checks alone does not make dense text clear.
 
-**Done when:** You return only what the mode calls for. A draft or rewrite keeps every source fact, number, name, quote and citation. Add nothing the source or caller did not supply.
+**Done when:** A draft or rewrite keeps every source fact, number, name, quote and citation. Add nothing the source or caller did not supply.
 
 **Boundaries:** Keep code blocks, quoted text, frontmatter, link targets, identifiers, paths, commands, thresholds and any token the caller's contract requires unchanged. Change one only if the user names it as the thing to fix.
 Do not say whether any text was written by a model.
@@ -21,7 +19,6 @@ If the request gives a `mode:` token, use that mode.
 Otherwise choose **author** when there is no draft, **edit** when asked to change a draft, and **detect** when asked to assess a draft.
 
 - **Author.** Apply the tests as you write. Do not return a separate result from this skill.
-  When asked to draft from supplied content, return the draft.
 
 - **Edit.** Fix only failures of a test or applicable catalog rule and return the text.
   Keep passing sentences as written so a second pass changes nothing.
@@ -35,26 +32,20 @@ For English edit and detect, read both `skill://plain-words/references/patterns.
 In author mode, use both on an English passage if the tests alone do not tell you what to flag or fix.
 When the catalog applies, read `skill://plain-words/references/editing.md` before rewriting an existing passage, including in author mode.
 Do not apply the catalog to detect findings or a change line the caller requested.
-For non-English passages, apply only the tests. Skip the references and phrase table for those passages.
+For non-English passages, apply only the tests.
 
 ## Register
-
-Choose the register for the reader, but preserve the user's voice when editing their own writing.
-Follow the caller's interaction contract first.
 
 - **Agent talking to the user.** Write as you would speak to a teammate who knows the domain but did not watch the work.
 
 - **Repo or team artifact.** Use a neutral register and match the surrounding document's style.
   Leave out first person.
   Keep only the opinions the artifact needs.
-  Use this register by default when no other register applies and no reader is named.
 
 - **The user's own writing.** Preserve the user's voice and make the smallest effective edit.
   Limit clarity edits to splitting sentences and restoring actors without changing the user's word choice.
 
 ## The tests
-
-Check each sentence and the text around it as each test requires. In author mode, write to the tests. In edit and detect modes, use them to find failures.
 
 1. **Mechanism.** Say what the thing does instead of how it feels or what it is like.
    Replace the feeling or figure with the fact it displaced. Cut it if no fact remains.
@@ -67,7 +58,6 @@ Check each sentence and the text around it as each test requires. In author mode
 7. **Cold reader.** Check that someone without your working context can understand the text.
    Explain each label and unfamiliar term the reader needs to understand or act.
 8. **Links.** When you refer to a source, give a working link with words that describe it.
-   A bare ID or hash is not an explanation.
 9. **Causes.** Cite evidence for each claimed cause.
    Distinguish an observed sequence from a cause, and label an inference as an inference.
 

@@ -1,7 +1,5 @@
 # Envoy in a Legion pane
 
-Read this in a Legion pane before you touch a role claim or publish to a role, or when a Legion role message fails.
-
 ## Claims
 
 - **Let the plugin claim the role.** The plugin uses a daemon-minted token.

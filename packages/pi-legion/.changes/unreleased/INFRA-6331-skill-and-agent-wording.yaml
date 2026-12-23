@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Make shipped skills and task-agent instructions easier to scan. Put conditional
-  instructions behind links without changing skill invocation or agent responsibilities.
+  Shorten shipped skills and task-agent instructions by removing repeated guidance
+  without changing skill invocation or agent responsibilities.
 time: 2026-12-23T00:25:36Z
 custom:
   Issue: INFRA-6331

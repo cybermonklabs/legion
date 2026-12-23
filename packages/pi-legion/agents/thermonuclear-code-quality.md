@@ -45,7 +45,6 @@ Report issues still present at the reviewed head if you see them in code the pul
   With `-e`, a later failed command can end the call. With `-u`, a read of an unset variable can end it.
   Never pipe a write or a command whose output says what it did into `head`, `tail` or `grep`.
   This includes a `dispatch` command that records something.
-  By default the pipeline returns the filter's status. The filter can also cut the line that says what happened.
 
 - **Scratch paths.** Make your scratch directory with `mktemp -d`.
   Delete only paths you made, each by its exact path.
