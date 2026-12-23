@@ -32,9 +32,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/lockwaittest"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -141,14 +138,26 @@ func (r *podUpdateRig) wantSettledByTheRelease(mark *projectRelease) {
 func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
 	r.t.Helper()
 	next := r.restart()
+	// The next boot is another process, whose release mark is clear: a release leaves its mark set
+	// until its own process ends, and restart copies the first daemon's plan.
+	next.s.plan.release = &projectRelease{}
 	next.rt.ScriptIssuePod(podUpdateIssue, "")
 	claims, err := next.s.sweepClaims(next.ctx)
 	if err != nil {
 		r.t.Fatalf("read the claims at the next boot: %v", err)
 	}
 	// The scheduler's walk reads the standing records and finishes them (standingReplacements,
-	// finishStanding), as the next boot's first walk pass does.
-	next.s.walkAndStart(next.ctx, claims, make(chan struct{}, 1), func(op func()) { op() })
+	// finishStanding), as the next boot's first walk pass does. Its read is held until it is seen,
+	// so a walk that reads no record fails here instead of finding no notice.
+	letGo := next.holdRecords(recordReads)
+	walked := make(chan struct{})
+	go func() {
+		defer close(walked)
+		next.s.walkAndStart(next.ctx, claims, make(chan struct{}, 1), func(op func()) { op() })
+	}()
+	next.awaitRecordsHeld(recordReads)
+	letGo()
+	testwait.Receive(r.t, "the next boot's walk to end", walked)
 	if told := next.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
 		r.t.Errorf("the next boot told the architect %+v, want no notice: no recorded replacement took the pod the release deleted", told)
 	}
@@ -302,42 +311,34 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 	}
 }
 
-// sweepInFlightWindow is how long TestProjectReleaseWaitsForAPodUpdateSweepInFlight holds a pass
-// of the pod-update scheduler, or a replacement it started, in flight once the release has set its
-// mark: a release that does not wait for it deletes the rig's pod well within it, since nothing of
-// the pod has it wait (no role process runs there, and its one claim is suspended already).
-const sweepInFlightWindow = 2 * time.Second
+// inFlightWindow is how long the in-flight release tests hold a pass of the sweep or of the
+// pod-update scheduler, or a replacement the scheduler started, once the release has set its mark:
+// a release that does not wait for it records itself, and deletes the rig's pod, well within it,
+// since nothing of the pod has it wait (no role process runs there, and its one claim is suspended
+// already).
+const inFlightWindow = 2 * time.Second
 
-// holdRecordReads has the store hold every read of the records of replacements (pod_replacements)
-// until the func it answers lets them go, as holdRecordWrites holds the writes: a transaction of
-// the test's own holds the table in access exclusive mode. The walk reads them holding its turn
-// (standingReplacements), so a walk held there is a walk in flight.
-func (r *podUpdateRig) holdRecordReads() (letGo func()) {
-	r.t.Helper()
-	tx, err := r.pool.BeginTx(context.Background(), pgx.TxOptions{})
-	if err != nil {
-		r.t.Fatalf("begin the transaction that holds the record reads: %v", err)
-	}
-	var once sync.Once
-	letGo = func() { once.Do(func() { _ = tx.Rollback(context.Background()) }) }
-	r.t.Cleanup(letGo)
-	if _, err := tx.Exec(context.Background(), `lock table pod_replacements in access exclusive mode`); err != nil {
-		r.t.Fatalf("lock the records of pod replacements: %v", err)
-	}
-	return letGo
+// heldOrphansRuntime holds every orphan reconciliation (ReconcileOrphans), the first act of a pass
+// of the sweep that the release's mark holds (sweepOnce), until letGo.
+type heldOrphansRuntime struct {
+	*fake.Runtime
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	letOnce sync.Once
 }
 
-// awaitRecordReadHeld waits until a read of the records of replacements waits for the lock that
-// holdRecordReads holds.
-func (r *podUpdateRig) awaitRecordReadHeld() {
-	r.t.Helper()
-	testwait.Eventually(r.t, "a read of the replacements' records to wait for the lock", func() bool {
-		var waiting int
-		err := r.pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and query ilike '%from pod_replacements%'`).Scan(&waiting)
-		return err == nil && waiting > 0
-	})
+func (r *heldOrphansRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
+	r.once.Do(func() { close(r.entered) })
+	select {
+	case <-r.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return r.Runtime.ReconcileOrphans(ctx, known, grace)
 }
+
+func (r *heldOrphansRuntime) letGo() { r.letOnce.Do(func() { close(r.release) }) }
 
 // walkPassInFlight runs the scheduler's walk pass (walkAndStart) over the claims as they stand on
 // a goroutine of its own, on a hold mark of its own, with each operation it starts on a goroutine
@@ -370,16 +371,15 @@ func (r *podUpdateRig) walkPassInFlight() <-chan struct{} {
 // record is still to be written. Either way its settle reads no record and deletes the pod, the
 // call then finds the pod taken and answers nil, and the round ends as a replacement made, telling
 // the issue's architect of a replacement that never took the pod.
-func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
+func TestProjectReleaseWaitsForAPodUpdatePassInFlight(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// hold holds the pass at one point, and held waits until it is held there.
-		hold func(*podUpdateRig) func()
-		held func(*podUpdateRig)
+		// lock holds the pass at one point.
+		lock recordLock
 	}{
-		{name: "a walk pass in flight", hold: (*podUpdateRig).holdRecordReads, held: (*podUpdateRig).awaitRecordReadHeld},
-		{name: "a replacement the walk started in flight", hold: (*podUpdateRig).holdRecordWrites, held: (*podUpdateRig).awaitRecordWriteHeld},
+		{name: "a walk pass in flight", lock: recordReads},
+		{name: "a replacement the walk started in flight", lock: recordWrites},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -392,10 +392,10 @@ func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
 			// only after the release has set the mark.
 			rig.rt.FailReplaceIssuePod(runtime.ErrProjectReleased)
 
-			letGo := tc.hold(rig)
+			letGo := rig.holdRecords(tc.lock)
 			passed := rig.walkPassInFlight()
 			t.Cleanup(func() { letGo(); <-passed })
-			tc.held(rig)
+			rig.awaitRecordsHeld(tc.lock)
 
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
@@ -411,7 +411,7 @@ func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
 			// The release's first act once it has waited is its record, which its start's answer
 			// follows, and its last is the pod's delete; with the wait, neither comes while the pass is
 			// held.
-			if testwait.Holds(sweepInFlightWindow, testwait.Poll, func() bool { return len(started) > 0 || len(rig.rt.CallsOf("EndIssuePod")) > 0 }) {
+			if testwait.Holds(inFlightWindow, testwait.Poll, func() bool { return len(started) > 0 || len(rig.rt.CallsOf("EndIssuePod")) > 0 }) {
 				t.Errorf("the release recorded itself or deleted the pod while %s; without that wait its settle reads no record and deletes the pod, and the round ends as a replacement made, with a notice to the architect, over the pod the release deleted", tc.name)
 			}
 			letGo()
@@ -440,60 +440,140 @@ func TestProjectReleaseWaitsForAPodUpdateSweepInFlight(t *testing.T) {
 	}
 }
 
-// A release whose request is cancelled while a replacement the scheduler started is held in flight
-// ends its wait for that replacement at once (supervision.awaitPodUpdates), answers the
-// cancellation, clears the mark so a later pass of the sweep runs the acts the mark holds, and
-// records no release.
-func TestProjectReleaseCancelsItsWaitForASweepInFlight(t *testing.T) {
+// heldReplacement holds a replacement that a pass of the pod-update scheduler started in its record
+// write (recordRoundReplacement), and answers the func that lets it go and a channel closed once
+// the pass and the replacement have ended.
+func heldReplacement(t *testing.T, rig *podUpdateRig) (letGo func(), passed <-chan struct{}) {
+	t.Helper()
+	letGo = rig.holdRecords(recordWrites)
+	passed = rig.walkPassInFlight()
+	t.Cleanup(func() { letGo(); <-passed })
+	rig.awaitRecordsHeld(recordWrites)
+	return letGo, passed
+}
+
+// heldSweepPass runs a pass of the sweep (sweepOnce) on a goroutine of its own, holds it in its
+// orphan reconciliation, and answers the func that lets it go and a channel closed once the pass has
+// ended. The pass reaches its orphan reconciliation only where it read the release's mark clear.
+func heldSweepPass(t *testing.T, rig *podUpdateRig) (letGo func(), passed <-chan struct{}) {
+	t.Helper()
+	held := &heldOrphansRuntime{Runtime: rig.rt, entered: make(chan struct{}), release: make(chan struct{})}
+	rig.s.runtime = held
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
+	}()
+	t.Cleanup(func() { held.letGo(); <-swept })
+	testwait.Receive(t, "the sweep pass to reach its orphan reconciliation", held.entered)
+	return held.letGo, swept
+}
+
+// A pass of the sweep that read the release's mark clear before the mark was set runs on into the
+// acts the mark holds (sweepOnce): orphan reconciliation, the repository cache pass, pod
+// replacement hold recovery and stale-plugin refresh. The release waits for that pass to end those
+// acts once it has set its mark (projectRelease.awaitSweep), and records nothing until then. Here
+// the pass is held in its orphan reconciliation.
+//
+// The negative control is Start without its wait for the sweep: it records the release while the
+// pass is held.
+func TestProjectReleaseWaitsForASweepPassInFlight(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
 	mark := &projectRelease{}
 	rig.s.plan.release = mark
+	letGo, passed := heldSweepPass(t, rig)
 
-	letGo := rig.holdRecordWrites()
-	passed := rig.walkPassInFlight()
-	t.Cleanup(func() { letGo(); <-passed })
-	rig.awaitRecordWriteHeld()
-
-	releaseCtx, cancelRelease := context.WithCancel(context.Background())
-	t.Cleanup(cancelRelease)
-	reqCtx, cancelReq := context.WithCancel(context.Background())
-	t.Cleanup(cancelReq)
-	type startAnswer struct {
-		started bool
-		err     error
-	}
-	answered := make(chan startAnswer, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	started := make(chan error, 1)
 	go func() {
-		_, ok, err := rig.roundReleaser(releaseCtx, mark).Start(reqCtx, time.Second, false)
-		answered <- startAnswer{started: ok, err: err}
+		_, ok, err := rig.roundReleaser(ctx, mark).Start(ctx, time.Second, false)
+		if err == nil && !ok {
+			err = errors.New("the start answered without recording a release")
+		}
+		started <- err
 	}()
 	testwait.Eventually(t, "the release to set its mark", mark.held)
-
-	cancelReq()
-	// The replacement stays held across this wait, so Start answers only if the wait for it ends
-	// on reqCtx.
-	got := testwait.Receive(t, "the cancelled start to answer while the replacement stays held", answered)
-	if got.started || !errors.Is(got.err, context.Canceled) {
-		t.Fatalf("Start = started %t, %v; want started false, %v", got.started, got.err, context.Canceled)
+	if testwait.Holds(inFlightWindow, testwait.Poll, func() bool { return len(started) > 0 }) {
+		t.Errorf("the release recorded itself while a pass of the sweep that read the mark clear was still in its orphan reconciliation, want it to wait for that pass")
 	}
-	if mark.held() {
-		t.Errorf("the project release mark stayed held after the cancelled start answered, want it cleared")
-	}
-
 	letGo()
-	testwait.Receive(t, "the held replacement to end", passed)
-	// A later pass runs the acts the mark holds (ReconcileOrphans among them) only if the
-	// cancelled start cleared the mark.
-	rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
-	if reconciled := len(rig.rt.CallsOf("ReconcileOrphans")); reconciled != 1 {
-		t.Errorf("the sweep after the cancelled start called ReconcileOrphans %d time(s), want once: the cancelled start clears the mark", reconciled)
+	testwait.Receive(t, "the sweep pass to end", passed)
+	if err := testwait.Receive(t, "the release's start to answer once the pass ended", started); err != nil {
+		t.Fatalf("Start = %v; want the release recorded", err)
 	}
-	if _, found, err := rig.st.ReadProjectRelease(context.Background(), podUpdateProject); err != nil || found {
-		t.Errorf("ReadProjectRelease = found %t, %v; want no release recorded", found, err)
-	}
-	if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 0 {
-		t.Errorf("the cancelled release ended pods %+v, want none", ended)
+	rig.roundReleaseLine()
+}
+
+// A release whose request is cancelled while a pass it waits for is held in flight ends its wait at
+// once (projectRelease.awaitSweep, supervision.awaitPodUpdates), answers the cancellation, clears
+// the mark so a later pass of the sweep runs the acts the mark holds, and records no release.
+//
+// The negative controls are Start without its wait for the scheduler's operations, which fails the
+// first case, and Start without its wait for the sweep, which fails the second: each answers a
+// recorded release while its pass is held.
+func TestProjectReleaseCancelsItsWaitForAPassInFlight(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		hold func(*testing.T, *podUpdateRig) (func(), <-chan struct{})
+		// reconciled is how many orphan reconciliations the held pass makes once let go.
+		reconciled int
+	}{
+		{name: "a replacement the scheduler started", hold: heldReplacement},
+		{name: "a sweep pass", hold: heldSweepPass, reconciled: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := podlessBreakingRound(t)
+			mark := &projectRelease{}
+			rig.s.plan.release = mark
+			letGo, passed := tc.hold(t, rig)
+
+			releaseCtx, cancelRelease := context.WithCancel(context.Background())
+			t.Cleanup(cancelRelease)
+			reqCtx, cancelReq := context.WithCancel(context.Background())
+			t.Cleanup(cancelReq)
+			type startAnswer struct {
+				started bool
+				err     error
+			}
+			answered := make(chan startAnswer, 1)
+			go func() {
+				_, ok, err := rig.roundReleaser(releaseCtx, mark).Start(reqCtx, time.Second, false)
+				answered <- startAnswer{started: ok, err: err}
+			}()
+			testwait.Eventually(t, "the release to set its mark", mark.held)
+			if testwait.Holds(inFlightWindow, testwait.Poll, func() bool { return len(answered) > 0 }) {
+				t.Fatalf("the start answered %+v while %s was held, want it waiting for that pass", <-answered, tc.name)
+			}
+
+			cancelReq()
+			// The pass stays held across this wait, so Start answers only if its wait ends on reqCtx.
+			got := testwait.Receive(t, "the cancelled start to answer while the pass stays held", answered)
+			if got.started || !errors.Is(got.err, context.Canceled) {
+				t.Fatalf("Start = started %t, %v; want started false, %v", got.started, got.err, context.Canceled)
+			}
+			if mark.held() {
+				t.Errorf("the project release mark stayed held after the cancelled start answered, want it cleared")
+			}
+
+			letGo()
+			testwait.Receive(t, "the held pass to end", passed)
+			// A later pass runs the acts the mark holds (ReconcileOrphans among them) only if the
+			// cancelled start cleared the mark.
+			rig.s.sweepOnce(pg.ForConcurrentWorker(context.Background()))
+			if reconciled := len(rig.rt.CallsOf("ReconcileOrphans")); reconciled != tc.reconciled+1 {
+				t.Errorf("the sweeps called ReconcileOrphans %d time(s), want %d: the cancelled start clears the mark", reconciled, tc.reconciled+1)
+			}
+			if _, found, err := rig.st.ReadProjectRelease(context.Background(), podUpdateProject); err != nil || found {
+				t.Errorf("ReadProjectRelease = found %t, %v; want no release recorded", found, err)
+			}
+			if ended := rig.rt.CallsOf("EndIssuePod"); len(ended) != 0 {
+				t.Errorf("the cancelled release ended pods %+v, want none", ended)
+			}
+		})
 	}
 }
 
