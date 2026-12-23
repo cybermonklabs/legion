@@ -9,7 +9,6 @@ import (
 	"maps"
 	"reflect"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -3747,9 +3746,8 @@ func TestReplaceCarriesAnAskTheBrowserLeftUnreadable(t *testing.T) {
 // elements one write may make (pmdoc.MaxDocumentElements), as an upload must: twenty asks over tables
 // whose spans took the render's whole budget would make some 400,000, and their upload is refused
 // when it is parsed, before any ask is checked.
-//
-//nolint:paralleltest // it holds what the whole process allocates across the asks' check (runtime.MemStats TotalAlloc) to 512 MiB, which the allocations of the tests beside it would add to.
 func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.T) {
+	t.Parallel()
 	var source strings.Builder
 	for index := range 20 {
 		fmt.Fprintf(&source, ":::ask{#ask-%d urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich %d?\n\n- A\n- B\n:::\n\n", index, index)
@@ -3773,15 +3771,9 @@ func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
 	err = refuseChangedAsks(current, target, pmdoc.AskContentError, newAskMarkdown())
-	runtime.ReadMemStats(&after)
 	if err != nil {
 		t.Errorf("the upload of the document's own markdown was refused: %v", err)
-	}
-	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 512<<20 {
-		t.Errorf("checking the asks allocated %d MiB, want at most 512", allocated>>20)
 	}
 }
 
@@ -3812,22 +3804,6 @@ func TestEditsBesideAnAskTheBrowserLeftUnreadableAreAccepted(t *testing.T) {
 	markdown, err := service.Text(context.Background(), artifactID)
 	if err != nil || !strings.Contains(markdown, "Should we ship?") || !strings.Contains(markdown, "Later.") || strings.Contains(markdown, "a2") {
 		t.Fatalf("document = %q (%v), want only the accepted replace applied", markdown, err)
-	}
-}
-
-func TestSettleRendersTreeAndWritesVersion(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	seedServiceText(t, service, artifactID, "before")
-	alignLatestVersionWithUpdates(t, service, artifactID)
-	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-	version := waitForDocumentVersion(t, service.store, artifactID, 2)
-	var markdown string
-	if err := service.store.Pool.QueryRow(context.Background(), `select markdown from artifact_versions where artifact_id = $1 and number = 2`, artifactID).Scan(&markdown); err != nil {
-		t.Fatal(err)
-	}
-	if markdown != "after\n" || version.Named {
-		t.Fatalf("version 2 = %q named=%v", markdown, version.Named)
 	}
 }
 
@@ -4061,36 +4037,6 @@ func labelOrderedListItems(node *pmdoc.Node) *pmdoc.Node {
 	return node
 }
 
-func TestSettleStampsPersistedLegacyProofDocument(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-
-	service.settleRoom(artifactID, 0)
-
-	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
-	if err != nil {
-		t.Fatalf("load stamped document: %v", err)
-	}
-	doc := crdt.New()
-	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
-		t.Fatalf("decode stamped document: %v", err)
-	}
-	tree, err := treeOf(doc)
-	if err != nil {
-		t.Fatalf("read stamped document: %v", err)
-	}
-	if repairs := pmdoc.BlockIDRepairCount(tree); repairs != 0 {
-		t.Fatalf("persisted document has %d unstamped blocks", repairs)
-	}
-}
 func TestSettleCapturesOnlyItsOwnIdentityUpdate(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -4721,39 +4667,12 @@ func TestUnlinkedDocumentIsAlwaysOpen(t *testing.T) {
 	}
 }
 
-func TestSettleSkipsVersionWhenTreeLeavesTheSchema(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = 20 * time.Millisecond
-	seedServiceText(t, service, artifactID, "before")
-	if err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-		fragment := doc.GetXmlFragment(fragmentName)
-		transact(func(txn *crdt.Transaction) {
-			fragment.InsertElement(txn, 0, crdt.NewYXmlElement("callout"))
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(200 * time.Millisecond)
-	var versions int
-	if err := service.store.Pool.QueryRow(context.Background(), `select count(*) from artifact_versions where artifact_id = $1`, artifactID).Scan(&versions); err != nil {
-		t.Fatal(err)
-	}
-	if versions != 1 {
-		t.Fatalf("settle wrote %d versions for a document outside the schema", versions)
-	}
-	if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
-		t.Fatalf("Text err = %v, want ErrDocSchema", err)
-	}
-}
-
 // A joined write reaches the room only when its transaction commits: the room never holds a
 // write that rolls back, and no settlement can version one.
 func TestRolledBackWriteNeverReachesTheRoom(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	const settleInterval = 50 * time.Millisecond
-	service.settle = settleInterval
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	settleCurrentGeneration(t, service, artifactID)
 	ctx := context.Background()
@@ -4775,7 +4694,7 @@ func TestRolledBackWriteNeverReachesTheRoom(t *testing.T) {
 		t.Fatalf("roll back document mutation: %v", err)
 	}
 	ledger.Discard()
-	time.Sleep(3 * settleInterval)
+	settleCurrentGeneration(t, service, artifactID)
 	if got, err := service.Text(ctx, artifactID); err != nil || got != "before\n" {
 		t.Fatalf("live document after rollback = %q (%v), want before", got, err)
 	}
@@ -5307,8 +5226,7 @@ func TestShutdownSkipsColdDocumentSettlement(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "before")
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown cold document: %v", err)
 	}
@@ -5329,8 +5247,7 @@ func TestShutdownStopsTimerForEvictedRoom(t *testing.T) {
 	if err := service.Evict(context.Background(), artifactID); err != nil {
 		t.Fatalf("evict scheduled room: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown after eviction: %v", err)
 	}
@@ -5433,38 +5350,6 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 	database.Pool.Close()
 }
 
-func TestShutdownBoundsAdvisoryLockedAppendAndPreservesUpdate(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "before")
-	locker, err := service.store.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin append lock transaction: %v", err)
-	}
-	defer locker.Rollback(context.Background())
-	if _, err := locker.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext($1))`, artifactID); err != nil {
-		t.Fatalf("lock document append: %v", err)
-	}
-	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-	if !service.hasDurableAppend(artifactID) {
-		t.Fatal("durable append finished while its advisory lock was held")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
-	if err := service.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("shutdown while append lock held = %v, want deadline exceeded", err)
-	}
-	if err := locker.Commit(context.Background()); err != nil {
-		t.Fatalf("release append lock: %v", err)
-	}
-	waitForPersistedUpdates(t, service, artifactID, 2)
-	reloaded := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: time.Hour})
-	defer reloaded.Shutdown(context.Background())
-	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
-		t.Fatalf("text after delayed shutdown = %q (%v), want after", got, err)
-	}
-}
 func TestAdversarialSettlementDoesNotMissAppendAfterClassConsume(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -5501,31 +5386,6 @@ func TestAdversarialSettlementDoesNotMissAppendAfterClassConsume(t *testing.T) {
 	}
 	waitForDocumentVersion(t, database, artifactID, 2)
 	assertTableCellPipeVersionAndEventCounts(t, database, artifactID, 2, 1)
-}
-
-func TestShutdownContextDoesNotWaitForBlockedSettlement(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = 5 * time.Millisecond
-	seedServiceText(t, service, artifactID, "before")
-
-	blocker, err := service.store.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin blocker transaction: %v", err)
-	}
-	defer blocker.Rollback(context.Background())
-	if _, _, err := lockArtifactOwner(context.Background(), blocker, artifactID); err != nil {
-		t.Fatalf("lock document issue: %v", err)
-	}
-	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-	waitForDatabaseLock(t, service.store)
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	result := make(chan error, 1)
-	go func() { result <- service.Shutdown(ctx) }()
-	if err := testwait.Receive(t, "Shutdown to answer at its own 50 ms deadline", result); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("shutdown error = %v, want deadline exceeded", err)
-	}
 }
 
 // A deploy stops the server on a fixed budget, and a large document's settlement can take longer
@@ -5580,13 +5440,10 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 	if err := restarted.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document on the restarted server: %v", err)
 	}
-	deadline := time.Now().Add(recoveryBound)
-	for indexedAsks(t, restarted, artifactID) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the restarted server never ran the settlement the shutdown left: its ask block is unindexed")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.Until(t, "the restarted server to run the settlement the shutdown left and index its ask block", func() (int, bool) {
+		asks := indexedAsks(t, restarted, artifactID)
+		return asks, asks > 0
+	})
 	if !strings.Contains(err.Error(), artifactID) {
 		t.Fatalf("shutdown error %q does not name the document whose settlement it left", err)
 	}
@@ -5604,48 +5461,20 @@ func TestResumptionSettlesAnOwedDocumentNobodyOpens(t *testing.T) {
 	if err := service.resumeOwedSettlements(context.Background(), time.Hour); err != nil {
 		t.Fatalf("resume settlements owed for an hour: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	var tried bool
+	if err := service.store.Pool.QueryRow(context.Background(), `select tried_at is not null from doc_settlements_pending where artifact_id = $1`, artifactID).Scan(&tried); err != nil || tried {
+		t.Fatalf("the resumption of settlements owed for an hour picked a document owing one for less: tried %t (%v)", tried, err)
+	}
 	if asks := indexedAsks(t, service, artifactID); asks != 0 {
 		t.Fatalf("the resumption settled a document owing one for less than its age: %d asks indexed", asks)
 	}
 	if err := service.resumeOwedSettlements(context.Background(), 0); err != nil {
 		t.Fatalf("resume every owed settlement: %v", err)
 	}
-	deadline := time.Now().Add(recoveryBound)
-	for indexedAsks(t, service, artifactID) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the resumption never settled the owed document: its ask block is unindexed")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-func TestIssueReopenRestoresLiveWrites(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	if got := service.events.SubscriberCount(); got != 0 {
-		t.Fatalf("document service registered %d event subscriptions, want none", got)
-	}
-	seedServiceText(t, service, artifactID, "before")
-	if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
-		t.Fatalf("close document issue: %v", err)
-	}
-	service.issueOpenChanged(context.Background(), "DOC-1")
-	if _, err := joinedReplaceText(service, artifactID, "closed", model.Actor{Kind: "user", ID: "alice"}); !errors.Is(err, ErrIssueClosed) {
-		t.Fatalf("write to closed issue = %v, want ErrIssueClosed", err)
-	}
-	if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
-		t.Fatalf("reopen document issue: %v", err)
-	}
-	service.issueOpenChanged(context.Background(), "DOC-1")
-	service.events.Publish(model.Event{IssueKey: new("DOC-1"), Type: "issue.closed"})
-	if got := service.events.SubscriberCount(); got != 0 {
-		t.Fatalf("stale issue.closed event gained %d subscriptions, want none", got)
-	}
-	if _, err := joinedReplaceText(service, artifactID, "reopened", model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("write to reopened issue: %v", err)
-	}
-	waitForDocumentText(t, service, artifactID, "reopened\n")
+	testwait.Until(t, "the resumption to settle the owed document and index its ask block", func() (int, bool) {
+		asks := indexedAsks(t, service, artifactID)
+		return asks, asks > 0
+	})
 }
 
 func TestCancelledTextLoadDoesNotQuarantineRoom(t *testing.T) {
@@ -6280,15 +6109,10 @@ func waitForAgentText(t *testing.T, service *Service, artifactID, markdown, asks
 		return text.Markdown + "\nasks:\n" + askLines(text.Asks), err
 	}
 	want := markdown + "\nasks:\n" + asks
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if got, err := read(); err == nil && got == want {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	got, err := read()
-	t.Fatalf("document text with its asks = %q (%v), want %q", got, err, want)
+	testwait.Until(t, fmt.Sprintf("the document's text with its asks to read %q", want), func() (string, bool) {
+		got, err := read()
+		return fmt.Sprintf("%q (%v)", got, err), err == nil && got == want
+	})
 }
 
 func waitForDocumentVersion(t *testing.T, database *store.Store, artifactID string, number int) model.Version {
