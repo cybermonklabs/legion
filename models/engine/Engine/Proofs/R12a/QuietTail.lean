@@ -262,8 +262,8 @@ private theorem quietServices {variant : Variant} {r : Runner variant.rules} {cu
   · exact (noNativeService (variant := variant) (s := f) move native).elim
   · exact (noTimedService (variant := variant) (s := f) move seen timed).elim
 
-private theorem selectedFinalization {variant : Variant} {s : Frame} {p key outcome owed t}
-    (move : RuleRunner.Step variant.rules s.state p (.duties (.finalized key outcome owed)) t) :
+private theorem selectedFinalization {variant : Variant} {s : Frame} {key outcome owed t}
+    (move : RuleRunner.Step variant.rules s.state .dispatch (.duties (.finalized key outcome owed)) t) :
     s.pendingRecord = some (key, outcome) := by
   have actual {next fleet train} (taken : NativeDuties.Step s.state.native.duties s.state.fleet
       s.state.native.finalization .dispatch (.finalized key outcome owed) next fleet train) :
