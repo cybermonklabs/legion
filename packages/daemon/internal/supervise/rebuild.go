@@ -76,12 +76,13 @@ func (m *Machine) refused() error {
 // writeDelivery, revive's admission and ReleaseNames' release.
 //
 // The window holds back no claim write of a request a person, the controller or an architect asked
-// (askedNow): an end they asked, and a start they asked, with the preparation of an asked retry
-// (PrepareAskedRetry). It is the decision, not the request's own write: withheld answers by the
-// event the decision runs (Machine.Deciding), or by the locked section of that preparation, and
-// handle sets the event before the repair at the decision's head, so the repair of an earlier owed
-// write passes the window too. That repair writes what memory already holds, which the window's
-// end would write anyway, so such a decision makes at most one write more than the request's own.
+// (asked): an end they asked, and a start they asked, with the preparation of an asked retry
+// (PrepareAskedRetry). The permission is the decision's, not the request's own write's
+// (Machine.askedWrites): handle grants it from the event it decides before the repair at the
+// decision's head, so the repair of an earlier owed write passes the window too, PrepareAskedRetry
+// grants it for its own section, and unlock takes it back. That repair writes what memory already
+// holds, which the window's end would write anyway, so such a decision makes at most one write
+// more than the request's own.
 // An asked start still starts no process inside the window: its admission and the claim written
 // launching are made at once, and its launch at the window's end (revive).
 //
@@ -98,17 +99,10 @@ func (m *Machine) withheld() error {
 	if err := m.refused(); err != nil {
 		return err
 	}
-	if _, waits := m.writesWait(); waits && !m.askedNow() {
+	if _, waits := m.writesWait(); waits && !m.askedWrites {
 		return errWritesWait
 	}
 	return nil
-}
-
-// askedNow is whether the decision now running handles a request a person, the controller or an
-// architect asked (asked), or the locked section now running is an asked retry's preparation
-// (PrepareAskedRetry), which only such a request runs. The caller holds mu.
-func (m *Machine) askedNow() bool {
-	return asked(m.Deciding()) || m.section == prepareAskedRetrySection
 }
 
 // asked is whether ev is a request a person, the controller or an architect asked of the claim:
@@ -360,6 +354,8 @@ func (m *Machine) giveBackHeld() {
 // Kept as they are, each for its reason:
 //
 //   - mu, idle, decidingMu, deciding: the lock the decision holds, and its waiters.
+//   - askedWrites: the permission of the decision or section that holds the lock to write inside
+//     the window (withheld), which that decision set and unlock clears.
 //   - ctx, deps, log: the values NewMachine was given.
 //   - onDurableState: the daemon installs it after NewMachine (internal/daemon's supervisor.add).
 //   - keptPlace: the position a stop kept for the claim's next launch (keepWakePlace), still held

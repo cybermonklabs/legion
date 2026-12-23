@@ -5,9 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -40,88 +39,44 @@ func (s *refusedOnceStore) PutClaim(ctx context.Context, c supervise.Claim) (boo
 	return s.Store.PutClaim(ctx, c)
 }
 
-// windowClock is the route harness's clock for the window after a refused claim write. It stands
-// still until the test moves it (advance), and a move fires each relaunch and window-end timer a
-// machine armed that is due by then, in the order they fall due, on the test's goroutine. Every
-// other timer stays armed and never fires, as on stillClock, so the test sees what the window's
+// windowClock is the route harness's clock for the window after a refused claim write: the
+// daemon's fake clock (clocktest.Fake), which stands still until the test moves it (Advance) and
+// fires each timer due by then, told the kind of each timer a machine arms (supervise.KindClock)
+// so that it holds the relaunch and window-end timers alone. Every other timer is never armed and
+// never fires, and a sleep returns at once, as on stillClock, so the test sees what the window's
 // end did and nothing else.
 type windowClock struct {
-	stillClock
-	mu     sync.Mutex
-	now    time.Time
-	timers []*windowTimer
+	*clocktest.Fake
 }
 
-// windowTimer is one timer a machine armed on a windowClock.
-type windowTimer struct {
-	clock *windowClock
-	due   time.Time
-	f     func()
+func newWindowClock() windowClock { return windowClock{clocktest.New(stillClock{}.Now())} }
+
+// heldByWindowClock is whether windowClock arms a timer of kind: the relaunch and the window's end.
+func heldByWindowClock(kind supervise.TimerKind) bool {
+	return kind == supervise.TimerRelaunch || kind == supervise.TimerWindowEnd
 }
 
-func (t *windowTimer) Stop() bool {
-	t.clock.mu.Lock()
-	defer t.clock.mu.Unlock()
-	i := slices.Index(t.clock.timers, t)
-	if i < 0 {
-		return false
-	}
-	t.clock.timers = slices.Delete(t.clock.timers, i, i+1)
-	return true
-}
+func (windowClock) AfterFunc(time.Duration, func()) supervise.Cancel { return stopped{} }
 
-func newWindowClock() *windowClock { return &windowClock{now: stillClock{}.Now()} }
+func (windowClock) At(time.Time, func()) supervise.Cancel { return stopped{} }
 
-func (c *windowClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
+func (windowClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
-func (c *windowClock) AfterFuncKind(kind supervise.TimerKind, d time.Duration, f func()) supervise.Cancel {
-	return c.AtKind(kind, c.Now().Add(d), f)
-}
-
-func (c *windowClock) AtKind(kind supervise.TimerKind, at time.Time, f func()) supervise.Cancel {
-	if kind != supervise.TimerRelaunch && kind != supervise.TimerWindowEnd {
+func (c windowClock) AfterFuncKind(kind supervise.TimerKind, d time.Duration, f func()) supervise.Cancel {
+	if !heldByWindowClock(kind) {
 		return stopped{}
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	t := &windowTimer{clock: c, due: at, f: f}
-	c.timers = append(c.timers, t)
-	return t
+	return c.Fake.AfterFunc(d, f)
 }
 
-// advance moves the clock d forward and fires each timer due by then, the earliest first, a timer
-// a firing arms due by then among them.
-func (c *windowClock) advance(d time.Duration) {
-	c.mu.Lock()
-	c.now = c.now.Add(d)
-	c.mu.Unlock()
-	for {
-		c.mu.Lock()
-		next := -1
-		for i, t := range c.timers {
-			if !t.due.After(c.now) && (next < 0 || t.due.Before(c.timers[next].due)) {
-				next = i
-			}
-		}
-		if next < 0 {
-			c.mu.Unlock()
-			return
-		}
-		due := c.timers[next]
-		c.timers = slices.Delete(c.timers, next, next+1)
-		c.mu.Unlock()
-		due.f()
-	}
+func (c windowClock) AtKind(kind supervise.TimerKind, at time.Time, f func()) supervise.Cancel {
+	return c.AfterFuncKind(kind, at.Sub(c.Now()), f)
 }
 
 // heldWindow is the route harness over a store that refuses the next claim write once armed, and
 // a windowClock, both set before any claim is created, since a machine takes its dependencies
 // when it is built.
-func heldWindow(t *testing.T, h *harness) (*refusedOnceStore, *windowClock) {
+func heldWindow(t *testing.T, h *harness) (*refusedOnceStore, windowClock) {
 	t.Helper()
 	refusing := &refusedOnceStore{Store: h.supervisor.deps.Store}
 	h.supervisor.deps.Store = refusing
@@ -145,7 +100,7 @@ func holdWrites(t *testing.T, refusing *refusedOnceStore, m *supervise.Machine) 
 // refused each of the harness's three launches, so no refused answer is left scripted for a later
 // launch. Its claim's writes are then held after a claim write the store refused. The window, a
 // probe interval long, stays open until the test moves the clock.
-func heldFailedArchitect(t *testing.T) (*harness, *windowClock) {
+func heldFailedArchitect(t *testing.T) (*harness, windowClock) {
 	t.Helper()
 	h := newHarness(t)
 	refusing, clock := heldWindow(t, h)
@@ -186,14 +141,14 @@ func wantAdmittedForTheWindowsEnd(t *testing.T, h *harness, recorder *httptest.R
 // wantLaunchedAtTheWindowsEnd moves the clock through the window's end and a probe interval past
 // it: no process starts before the end, the claim's launch starts one there, and nothing starts
 // after it.
-func wantLaunchedAtTheWindowsEnd(t *testing.T, h *harness, clock *windowClock, token claim.Token, launches int) {
+func wantLaunchedAtTheWindowsEnd(t *testing.T, h *harness, clock windowClock, token claim.Token, launches int) {
 	t.Helper()
 	probe := h.supervisor.deps.Timeouts.Probe
-	clock.advance(probe - time.Second)
+	clock.Advance(probe - time.Second)
 	if got := launchesOf(h) - launches; got != 0 {
 		t.Fatalf("%d processes started before the window's end, want none", got)
 	}
-	clock.advance(time.Second)
+	clock.Advance(time.Second)
 	if got := launchesOf(h) - launches; got != 1 {
 		t.Fatalf("at the window's end %d processes started, want the launch made once", got)
 	}
@@ -201,7 +156,7 @@ func wantLaunchedAtTheWindowsEnd(t *testing.T, h *harness, clock *windowClock, t
 	if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator == nil {
 		t.Fatalf("at the window's end the claim is %s with process %+v, want launching with the process it started", c.State, c.Locator)
 	}
-	clock.advance(probe)
+	clock.Advance(probe)
 	if got := launchesOf(h) - launches; got != 1 {
 		t.Fatalf("a probe interval after the window %d processes started, want the one launch alone", got)
 	}

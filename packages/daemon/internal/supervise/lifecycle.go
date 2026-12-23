@@ -223,11 +223,11 @@ func (m *Machine) specialStartHolds(ctx context.Context, start StartWork) (bool,
 // write and answers the window's wait (writesHeldUntil), so whoever raised it makes it again at the
 // window's end: the outbox runs a start's row again then, the end of a decision of the boot's
 // relaunch arms that relaunch at the window's end (endBootRelaunch), and a launch the machine makes
-// for itself waits for it (admitForOpenRun). A start a person, the controller or an architect asked
-// (askedNow) is done when asked: its admission passes the window (withheld), and its launch is made
-// at the window's end, as a launch whose launching write the window held is made after it
-// (relaunchLater): the claim is written launching with no process at once, so a restart inside the
-// window relaunches it, and no process starts inside the window.
+// for itself waits for it (admitForOpenRun). A start a person, the controller or an architect
+// asked (Machine.askedWrites) is done when asked: its admission passes the window (withheld), and
+// its launch is made at the window's end, as a launch whose launching write the window held is
+// made after it (relaunchLater): the claim is written launching with no process at once, so a
+// restart inside the window relaunches it, and no process starts inside the window.
 //
 // from is where the launch the revive raises came from (LaunchFrom), which the launch gate weighs
 // at each of its tries (admitTry).
@@ -240,7 +240,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 			return err
 		}
 	}
-	if until, waits := m.writesWait(); waits && !m.askedNow() {
+	if until, waits := m.writesWait(); waits && !m.askedWrites {
 		return writesHeldUntil(until)
 	}
 	// The admission writes the claim row alone, so a take-back the claim must carry goes first

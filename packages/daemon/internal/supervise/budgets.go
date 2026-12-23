@@ -619,10 +619,6 @@ func (m *Machine) endLaunchFailureHold() {
 	m.arm(TimerRelaunch, 0, "")
 }
 
-// prepareAskedRetrySection is the name of PrepareAskedRetry's locked section (Machine.section),
-// which withheld reads as an asked request's (askedNow).
-const prepareAskedRetrySection = "PrepareAskedRetry"
-
 // PrepareAskedRetry is what a retry asked outside the workflow does to the claim before it reaches
 // the machine as the workflow's own: the API's retry of a phase worker that runs nothing by a
 // person or the controller starts the issue's phase again (internal/api's retryStart), and an
@@ -642,9 +638,11 @@ const prepareAskedRetrySection = "PrepareAskedRetry"
 //     nothing then (RunsNothingState, no process recorded): one that started between the caller's
 //     read and this lock is refused (RefusedError), with nothing changed.
 //
-// It is asked, so its write passes the window after a refused claim write (withheld, askedNow):
-// the start the asker's route writes next finds the reset in the claim's row, in the window too. A
-// claim with no failed launch counted and no session to leave is written nowhere.
+// It is asked, by the routes of a phase worker's retry and of a review assignment (internal/api's
+// retryStart and retryFailedReviewer), so it grants its own section the permission to write inside
+// the window after a refused claim write (Machine.askedWrites, withheld): the start the asker's
+// route writes next finds the reset in the claim's row, in the window too. A claim with no failed
+// launch counted and no session to leave is written nowhere.
 //
 // by is who asked, the source of a person's or the controller's
 // retry or the architect's claim, which the lines and the abandoned record name. It is a locked
@@ -652,7 +650,7 @@ const prepareAskedRetrySection = "PrepareAskedRetry"
 func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
 	m.mu.Lock()
 	defer m.unlock()
-	m.section = prepareAskedRetrySection
+	m.section, m.askedWrites = "PrepareAskedRetry", true
 	if err := m.rereadWait(); err != nil {
 		return "", err
 	}

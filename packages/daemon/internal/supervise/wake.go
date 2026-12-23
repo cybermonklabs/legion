@@ -1228,9 +1228,9 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // lifecycle read, so either the held try or a retry of that read belongs to the operator.
 //
 // The retry is asked, so its writes pass the window after a refused claim write (withheld,
-// askedNow), but no process starts inside the window: there the takeover is written and the
-// launch is made at the window's end (relaunchLater), as an asked start's is (revive), with the
-// same run of the dropped wake, unpaced.
+// Machine.askedWrites), but no process starts inside the window: there the takeover is written
+// and the launch is made at the window's end (relaunchLater), as an asked start's is (revive),
+// with the same run of the dropped wake, unpaced.
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
 	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != AskedByOperator || dropped == nil {
 		return false, nil

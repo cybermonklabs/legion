@@ -9,7 +9,7 @@ import (
 )
 
 // An end a person or the controller asks for is written when they ask, whatever the window after
-// a refused claim write holds back for the daemon's own decisions (withheld, askedNow). The
+// a refused claim write holds back for the daemon's own decisions (withheld, asked). The
 // daemon reads the claim's row again after a refusal and paces its own writes at one probe
 // interval, so that a claim whose every write the store refuses starts no process; a request of a
 // person's cannot run hot, and holding it back costs what the window was never for: the asker is

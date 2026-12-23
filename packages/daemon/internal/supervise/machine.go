@@ -2635,6 +2635,12 @@ type Machine struct {
 	// clears it. A drop line written in such a section names it as its cause, since it decides no
 	// event (decisionCause).
 	section string
+	// askedWrites is the permission of the decision or locked section that holds mu now to write
+	// the claim inside the window after a refused claim write (withheld): it runs a request a
+	// person, the controller or an architect asked. handle sets it from the event it decides
+	// (asked), PrepareAskedRetry sets it for its own section, and unlock clears it before it lets
+	// mu go, so no other section inherits it.
+	askedWrites bool
 	// launchWritten is the channel of the decision HandleStart runs, which the first try of a
 	// launch that decision writes closes once the store took the claim launching (writeTry), and
 	// nil for every other decision. It is set and read under mu, by that one decision alone, so no
@@ -3162,6 +3168,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 	}()
 	m.decide(ev)
+	m.askedWrites = asked(ev)
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
@@ -4323,7 +4330,7 @@ func (m *Machine) stoppingProcess() func() {
 // list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.evicted.Load() {
-		m.section = ""
+		m.section, m.askedWrites = "", false
 		m.mu.Unlock()
 		return
 	}
@@ -4340,7 +4347,7 @@ func (m *Machine) unlock() {
 		m.publish()
 	}
 	m.decide(nil)
-	m.section = ""
+	m.section, m.askedWrites = "", false
 	callback := m.quiescentLocked()
 	over, turnOver := m.turnOverLocked()
 	m.mu.Unlock()
