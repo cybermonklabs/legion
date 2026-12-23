@@ -682,7 +682,15 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           clientInstanceID,
         })
         .catch((error: unknown) => {
-          if (options.controllerClaim !== true || !claimStandsWithoutHandover(error)) throw error;
+          // A soft restore must retry with its predecessor before it can settle the hold.
+          // The explicit controller bridge retries even when the listener already moved the role.
+          if (
+            options.soft ||
+            options.controllerClaim !== true ||
+            !claimStandsWithoutHandover(error)
+          ) {
+            throw error;
+          }
           handoverError = error;
           return { claimed: true as const, warnings: [] };
         });

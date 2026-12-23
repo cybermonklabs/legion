@@ -3,7 +3,7 @@ import { legacyDispatchIssueSubject, type SessionAnswer } from "@legion/contract
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
-import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
+import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { userTextMessage } from "@legion/pi-shared/context-request";
 import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
@@ -15,6 +15,7 @@ import {
   interestEntry,
   peer,
   SESSION,
+  STREAM,
 } from "../test/consumer-delivery-session";
 import {
   configDirectory,
@@ -598,6 +599,7 @@ for (const { name, role, allowed } of [
         });
         const claim = wire.findIndex(({ kind }) => kind === "claim");
         expect(claim).toBeGreaterThan(0);
+        expect(wire.filter(({ kind }) => kind === "claim")).toHaveLength(1);
         for (const row of wire.slice(0, claim)) {
           expect(row.capabilities).toContain("aside");
           expect(row.capabilities).not.toContain(preference);
@@ -754,5 +756,96 @@ test(
     envoyPluginInterface().controllerSession = OTHER;
     await second.stop();
     expect(envoyPluginInterface().controllerSession).toBe(OTHER);
+  })
+);
+
+test(
+  "a controller branch retries unrecorded handover and delivers each unread direct message once",
+  inRow(async () => {
+    const restore = captureEnvironment(["LEGION_PROJECT"]);
+    process.env.LEGION_PROJECT = "demo";
+    try {
+      let id = OTHER;
+      let holder = OTHER;
+      let handoverRecorded = false;
+      const predecessors: (string | undefined)[] = [];
+      const received = ["predecessor-direct-one", "predecessor-direct-two"];
+      const session = await bootConsumer("controller-branch-handover-unrecorded", {
+        hostSessionID: () => id,
+        entries: [
+          {
+            type: "custom",
+            customType: "envoy-role-claim",
+            data: {
+              role: ROLE,
+              session_id: OTHER,
+              client_instance_id: "11111111111111111111111111111111",
+            },
+          },
+        ],
+        respond: (url, init) => {
+          if (url.pathname === "/v1/interests/subscribe") {
+            const body = JSON.parse(String(init?.body));
+            return response({
+              session_id: body.session_id,
+              machine_id: "test",
+              dir: "/tmp",
+              topics: body.topics,
+              delivery: consumerDelivery(body.session_id, { streamID: STREAM }),
+            });
+          }
+          if (url.pathname === `/v1/roles/${ROLE}`) {
+            return response({ role: ROLE, holder, last_seen: 1, state: "live" });
+          }
+          if (url.pathname === "/v1/roles/set") {
+            const body = JSON.parse(String(init?.body));
+            holder = body.session_id;
+            if (holder === SESSION) {
+              predecessors.push(body.previous_session_id);
+              // The HTTP client retries once before it reports the 503.
+              if (predecessors.length <= 2) {
+                return Response.json(
+                  { error: "handover was not recorded", code: "handover_unrecorded" },
+                  { status: 503 }
+                );
+              }
+              handoverRecorded = body.previous_session_id === OTHER;
+            }
+            return response({ session_id: holder, machine_id: "test", dir: "/tmp", topics: [] });
+          }
+          return undefined;
+        },
+      });
+      expect(envoyPluginInterface().controllerSession).toBe(OTHER);
+      await session.fixture.handlers.get("session_before_branch")?.({}, session.context);
+      id = SESSION;
+      await session.fixture.handlers.get("session_branch")?.({}, session.context);
+      expect(predecessors).toEqual([OTHER, OTHER]);
+      expect(handoverRecorded).toBe(false);
+
+      await session.navigate();
+      expect(predecessors).toEqual([OTHER, OTHER, OTHER]);
+      expect(handoverRecorded).toBe(true);
+      expect(envoyPluginInterface().controllerSession).toBe(SESSION);
+
+      // The stand-in only relays the old queue once the receiver records that handover.
+      const inboxes = received.flatMap((label, index) => {
+        if (!handoverRecorded) return [];
+        const seq = 20 + index;
+        return [session.relay(seq, peer(label)), session.relay(seq, peer(label), { delivered: 2 })];
+      });
+      for (const inbox of inboxes) {
+        await until(
+          "the handover delivery to settle",
+          rowProbe(() => session.replies(inbox).includes("done"))
+        );
+      }
+      for (const label of received) {
+        expect(session.cards(`evt-${label}`)).toHaveLength(1);
+      }
+      await session.stop();
+    } finally {
+      restore();
+    }
   })
 );
