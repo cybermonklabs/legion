@@ -280,7 +280,7 @@ func TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey(t *testing.T) {
 // version adds is held to this too.
 func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	t.Parallel()
-	expires, kept := int64(1795191372979), int64(1795191371999)
+	expires, kept, holderEpoch := int64(1795191372979), int64(1795191371999), int64(1795191371979000)
 	want := contracts.Envelope{
 		// A format above 1 waits for a newer reader, so the copy must keep it as written.
 		Format:            2,
@@ -294,6 +294,7 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 		IssuedAt:          1795191371979,
 		ExpiresAt:         &expires,
 		KeptAt:            &kept,
+		HolderEpoch:       &holderEpoch,
 		MentionDedupeKeys: map[string]string{"ses_mentioned": "mention-key"},
 		Role:              "reader",
 		PayloadSummary:    "every field",

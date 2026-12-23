@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "natsversion_test",
+    size = "small",
     srcs = [
         "hubbuild_test.go",
         "hubrule_untagged_test.go",

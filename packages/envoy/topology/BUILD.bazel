@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "topology_test",
+    size = "small",
     srcs = [
         "fixed_infra-8632_test.go",
         "topology_test.go",
@@ -26,10 +27,10 @@ go_test(
     data = glob(["testdata/**"]),
     deps = [
         ":topology",
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/topology",
-        "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",

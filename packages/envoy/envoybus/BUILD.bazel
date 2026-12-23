@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "envoybus_test",
+    size = "small",
     srcs = [
         "api_test.go",
         "private_projects_test.go",

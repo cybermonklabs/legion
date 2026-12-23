@@ -26,6 +26,7 @@ go_library(
 
 go_test(
     name = "natsgrant_test",
+    size = "small",
     srcs = [
         "catchup_served_test.go",
         "catchup_subjects_test.go",

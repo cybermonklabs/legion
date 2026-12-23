@@ -196,6 +196,15 @@ func isServerWritten(entry nats.KeyValueEntry) bool {
 	return false
 }
 
+// leaderHeader returns the headers stored with entry, or nil when none were carried.
+func leaderHeader(entry nats.KeyValueEntry) nats.Header {
+	read, ok := entry.(leaderEntry)
+	if !ok || len(read.header) == 0 {
+		return nil
+	}
+	return read.header
+}
+
 // LeaderKind classifies a key's newest message read from the bucket's stream leader.
 type LeaderKind uint8
 
@@ -212,14 +221,15 @@ const (
 
 // LeaderEntry is a key's newest message read from the bucket's stream leader (ReadFromLeader),
 // classified: its kind, the sequence it is stored at (Revision, 0 for an absent key, the true
-// stored sequence otherwise and never a copied one), and the value and the stored headers of a
-// writer's put (nil for every other kind), so a reader tells a put its own conditional write
-// stored, which keeps that write's Nats-Expected-Last-Subject-Sequence, from another. It is the
-// reading every caller of ReadFromLeader that decides a delete, or the revision a write is fenced
-// on, shares. GetLatestFromLeader, the leader read of internal/session's registration writes,
-// builds none: it answers a LatestEntry, with a put the server wrote as Entry nil beside
-// nats.ErrKeyNotFound at the revision that put is stored at. Both judge a put by isServerWritten,
-// so a new kind of server-written message is classified in one place.
+// stored sequence otherwise and never a copied one), and the value of a writer's put (nil for every
+// other kind), plus Header, the stored message's headers (nil when the message carries none), so a
+// reader tells a put its own conditional write stored, which keeps that write's
+// Nats-Expected-Last-Subject-Sequence, from another. It is the reading every caller of
+// ReadFromLeader that decides a delete, or the revision a write is fenced on, shares.
+// GetLatestFromLeader, the leader read of internal/session's registration writes, builds none: it
+// answers a LatestEntry, with a put the server wrote as Entry nil beside nats.ErrKeyNotFound at the
+// revision that put is stored at. Both judge a put by isServerWritten, so a new kind of
+// server-written message is classified in one place.
 type LeaderEntry struct {
 	Kind     LeaderKind
 	Revision uint64
@@ -245,15 +255,11 @@ func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry,
 	case err != nil:
 		return LeaderEntry{}, err
 	case newest.Operation() != nats.KeyValuePut:
-		return LeaderEntry{Kind: LeaderMarker, Revision: newest.Revision()}, nil
+		return LeaderEntry{Kind: LeaderMarker, Revision: newest.Revision(), Header: leaderHeader(newest)}, nil
 	case isServerWritten(newest):
-		return LeaderEntry{Kind: LeaderServerWritten, Revision: newest.Revision()}, nil
+		return LeaderEntry{Kind: LeaderServerWritten, Revision: newest.Revision(), Header: leaderHeader(newest)}, nil
 	default:
-		entry := LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value()}
-		if read, ok := newest.(leaderEntry); ok {
-			entry.Header = read.header
-		}
-		return entry, nil
+		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value(), Header: leaderHeader(newest)}, nil
 	}
 }
 

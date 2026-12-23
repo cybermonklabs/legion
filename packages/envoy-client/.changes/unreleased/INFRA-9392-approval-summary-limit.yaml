@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `dispatch request-approval` rejects summaries longer than 1,000 UTF-16 code units before sending a request.
+time: 2026-12-22T17:52:10Z
+custom:
+    Issue: INFRA-9392

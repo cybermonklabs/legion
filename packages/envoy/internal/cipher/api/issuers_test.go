@@ -28,19 +28,20 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // withNamedIssuers names the test server's issuers as BROKER_K8S_OIDC_ISSUER's
 // first=<URL>,second=<URL> does: first is the server's own issuer, which mints every token the
 // server's helpers mint, and second is the given one. The kubernetes provider reads both itself,
-// as a broker does, and builds the server's pod, registration and caller verifiers over them. The
-// service logins', the listed callers' and the edge listeners' entries each name the issuers
-// names holds.
+// as a broker does, its reads waiting at t's give-up (testwait.BoundArm) as every caller's server
+// waits, and builds the server's pod, registration and caller verifiers over them. The service
+// logins', the listed callers' and the edge listeners' entries each name the issuers names holds.
 func withNamedIssuers(t *testing.T, second *oidctest.Issuer, names []string) func(*api.Deps) {
 	return func(d *api.Deps) {
 		t.Helper()
 		issuers := []oidc.NamedIssuer{{Name: "first", URL: d.Enroll.Issuers[0].URL}, {Name: "second", URL: second.URL()}}
-		pods, err := kubernetes.New(kubernetes.Config{Issuers: issuers, Audiences: []string{podAudience}})
+		pods, err := kubernetes.New(kubernetes.Config{Issuers: issuers, Audiences: []string{podAudience}, WaitArm: testwait.BoundArm(t)})
 		if err != nil {
 			t.Fatalf("kubernetes.New: %v", err)
 		}
@@ -324,13 +325,15 @@ func TestTheOperatorIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 }
 
 // withNamedIssuers has r's routes verify the operator's token over two named issuers, first, r's
-// own, and second, as the auth service's verifier of a broker that names both does, and take the
-// operator's token from the issuers operatorIssuers names, as its entry names them.
+// own, and second, as the auth service's verifier of a broker that names both does, its reads
+// waiting at t's give-up as newHoldRig's verifier's do, and take the operator's token from the
+// issuers operatorIssuers names, as its entry names them.
 func (r *holdRig) withNamedIssuers(t *testing.T, second *oidctest.Issuer, operatorIssuers []string) {
 	t.Helper()
 	pods, err := kubernetes.New(kubernetes.Config{
 		Issuers:   []oidc.NamedIssuer{{Name: "first", URL: r.issuer.URL()}, {Name: "second", URL: second.URL()}},
 		Audiences: []string{holdNATSAudience},
+		WaitArm:   testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
@@ -353,7 +356,7 @@ func TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread(t *testing.T) {
 	second.FailDiscovery(http.StatusServiceUnavailable)
 	google := oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
-	googleKeys, err := oidc.NewKeys(context.Background(), google.URL())
+	googleKeys, err := oidc.NewKeys(context.Background(), google.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,6 +389,7 @@ func TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread(t *testing.T) {
 		pods, err := kubernetes.New(kubernetes.Config{
 			Issuers:   []oidc.NamedIssuer{{Name: "first", URL: ts.podIssuer.URL()}, {Name: "second", URL: second.URL()}},
 			Audiences: []string{podAudience},
+			WaitArm:   testwait.BoundArm(t),
 		})
 		if err != nil {
 			t.Fatalf("kubernetes.New: %v", err)
