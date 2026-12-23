@@ -578,7 +578,14 @@ private theorem reportHistoryValid (merge : OpaqueMerge.State) (n : Nat) (within
   · have original := (lostPrefix merge .original).valid n early
     rw [retryStateBefore merge false n (by omega), retryStateBefore merge false (n + 1) (by omega)]
     simp only [retryEvent, retryOwner, ite_eq_left early]
-    exact ⟨initialReportHistoryStep merge n early, original.2.1, original.2.2⟩
+    have allowed := original.2.2
+    change RuleRunner.NativeUrgency.permits Original (sample merge n) (event n) at allowed
+    refine ⟨initialReportHistoryStep merge n early, original.2.1, ?_⟩
+    cases pending : (sample merge n).native.pendingInput with
+    | none => exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, pending]))
+    | some incoming =>
+      cases incoming <;> simpa [RuleRunner.NativeUrgency.permits, RuleRunner.Rules.allowsNormal,
+        reportFault, Original, pending] using allowed
   · have index : n = 17 ∨ n = 18 ∨ n = 19 := by omega
     rcases index with rfl | rfl | rfl
     · exact ⟨.request _ rfl (.retry _ 5 duty rfl (Or.inl ⟨⟨rfl, rfl, rfl⟩, by decide⟩)),
