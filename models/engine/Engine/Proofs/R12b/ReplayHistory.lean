@@ -80,14 +80,14 @@ private def captured (s : RuleRunner.State) (e : TimedFleet.Event) (t : TimedFle
     native := s.native.captureFleet s.fleet e t
     gap := some ((cursor.withFleet s.fleet).afterFleet p t).cursor }
 
-private theorem offLineFleet {s : RuleRunner.State} {t : TimedFleet.State} {cursor p e}
-    (v : GapControls.Variant) (owner : p ≠ .daemon) (known : s.gap = some cursor)
+private theorem trackedFleet {s : RuleRunner.State} {t : TimedFleet.State} {cursor p e}
+    (v : GapControls.Variant) (online : p ≠ .daemon ∨ cursor.connected = true) (known : s.gap = some cursor)
     (configured : s.native.limits.isSome = true) (unattached : s.modeIssue = none)
     (actual : TimedFleet.Step s.fleet p e t) (guard : (cursor.withFleet s.fleet).actGuard e)
     (native : (gapRules v).permitsNativeFleet s e t) (drain : (gapRules v).permitsDrainFleet s e t) :
     RuleRunner.Step (gapRules v) s p (.gap (.fleet e)) (captured s e t cursor p) := by
   have step : GapControls.Step v (cursor.withFleet s.fleet) p (.fleet e)
-      ((cursor.withFleet s.fleet).afterFleet p t) := .native _ actual (Or.inl owner) (Or.inl guard)
+      ((cursor.withFleet s.fleet).afterFleet p t) := .native _ actual online (Or.inl guard)
   have mode : s.keepsMode t := by
     intro _ h
     rw [unattached] at h
@@ -132,7 +132,7 @@ private theorem submitWhileOffline (merge : OpaqueMerge.State) (v : GapControls.
         simp [Ne.symm exactId] at captured
     · rintro i ⟨kind, id⟩ committed
       cases kind <;> cases committed
-  exact offLineFleet v (by decide) rfl rfl rfl submit trivial ⟨trivial, trivial⟩ drain
+  exact trackedFleet v (Or.inl (by decide)) rfl rfl rfl submit trivial ⟨trivial, trivial⟩ drain
 
 private def stoppedWorld (merge : OpaqueMerge.State) := (world (submitted merge)).stopFamily key active (.person 0)
 private def stoppedFleet (merge : OpaqueMerge.State) : TimedFleet.State := {
@@ -181,7 +181,7 @@ private theorem stopWhileOffline (merge : OpaqueMerge.State) (v : GapControls.Va
         subst effect
         exact ⟨active, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
       · simp [NativeDrain.captureCommit, stopLabel, Ne.symm exactId] at committed
-  exact offLineFleet v (by decide) rfl rfl rfl dispatch trivial ⟨trivial, trivial⟩ drain
+  exact trackedFleet v (Or.inl (by decide)) rfl rfl rfl dispatch trivial ⟨trivial, trivial⟩ drain
 
 private def resumedWorld (merge : OpaqueMerge.State) := (stoppedWorld merge).resume 0 parked
 private def resumedFleet (merge : OpaqueMerge.State) : TimedFleet.State := {
@@ -213,7 +213,7 @@ private theorem resumeWhileOffline (merge : OpaqueMerge.State) (v : GapControls.
       cases kind <;> cases captured
     · rintro i ⟨kind, id⟩ committed
       cases kind <;> cases committed
-  exact offLineFleet v (by decide) rfl rfl rfl actual trivial ⟨trivial, trivial⟩ drain
+  exact trackedFleet v (Or.inl (by decide)) rfl rfl rfl actual trivial ⟨trivial, trivial⟩ drain
 
 /-- Same real start, disconnect, authorized stop and resume under both
 policies. The old architect is still marked running when the link returns. -/
@@ -334,5 +334,117 @@ theorem stopResumeCarry (merge : OpaqueMerge.State) (faulty : Bool) :
 #print axioms stopResumePrefix
 #print axioms sameStopHistory
 #print axioms stopResumeCarry
+
+private def nextKey : EscalationKey := ⟨0, 1⟩
+private def fresh := { parked with row := parked.row.edit .todo false }
+private def reservation : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
+
+private def reconnected (merge : OpaqueMerge.State) (faulty : Bool) : GapControls.Cursor :=
+  let gap := reconnectSource merge
+  if faulty then ({ gap with connected := true, acknowledged := 5 } : GapControls.State).cursor
+  else gap.reconcile.cursor
+
+private def retired (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  let s := afterReconnect merge faulty
+  { s with fleet := NativeTiming.retireOlder s.fleet 3 awakeAttempt }
+
+private theorem retireOld (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (gapRules (selectedGap faulty)) (afterReconnect merge faulty) .daemon
+      (.retireOlder 3) (retired merge faulty) := by
+  cases faulty <;> exact .retireOlder _ 3 awakeAttempt fresh rfl rfl (by decide) (by decide)
+
+private def releaseLabel : TimedFleet.Event := .base (.admission (.release 3))
+private def releasedFleet (merge : OpaqueMerge.State) (faulty : Bool) : TimedFleet.State :=
+  let s := retired merge faulty
+  { s.fleet with fleet := { (fleet s) with
+    engine := { (fleet s).engine with world := { (world s) with
+      daemon := { (world s).daemon with slots := [] } } }
+    occupied := [] } }
+
+private def released (merge : OpaqueMerge.State) (faulty : Bool) :=
+  captured (retired merge faulty) releaseLabel (releasedFleet merge faulty) (reconnected merge faulty) .daemon
+
+private theorem releaseOld (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (gapRules (selectedGap faulty)) (retired merge faulty) .daemon
+      (.gap (.fleet releaseLabel)) (released merge faulty) := by
+  let s := retired merge faulty
+  let f := releasedFleet merge faulty
+  have actual : TimedFleet.Step s.fleet .daemon releaseLabel f := by
+    cases faulty <;> exact .base _ _ _ _ (.admission _ _ _ _
+      (.release _ reservation (List.mem_cons_self ..) (Or.inr ⟨fresh, rfl, Or.inl (by decide)⟩))
+      trivial trivial) trivial trivial
+  have drain : (gapRules (selectedGap faulty)).permitsDrainFleet s releaseLabel f := by
+    cases faulty <;>
+      first | refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals first
+      | (rintro _ ⟨kind, id⟩ effect captured; cases kind <;> cases captured)
+      | (rintro _ ⟨kind, id⟩ recorded; cases kind <;> cases recorded)
+  cases faulty <;> exact trackedFleet _ (Or.inr rfl) rfl rfl rfl actual trivial ⟨trivial, trivial⟩ drain
+
+private def settleLabel : TimedFleet.Event := .base (.admission (.stopWaiting 0))
+private def settledFleet (merge : OpaqueMerge.State) (faulty : Bool) : TimedFleet.State :=
+  let s := released merge faulty
+  { s.fleet with fleet := { (fleet s) with
+    engine := { (fleet s).engine with world := (world s).stopFamily nextKey fresh (.person 0) } } }
+
+private def settledGap (merge : OpaqueMerge.State) (faulty : Bool) : GapControls.Cursor :=
+  { reconnected merge faulty with published := 6 }
+private def parkedAgain (merge : OpaqueMerge.State) (faulty : Bool) :=
+  captured (released merge faulty) settleLabel (settledFleet merge faulty) (reconnected merge faulty) .dispatch
+
+private theorem otherIssueMissing (merge : OpaqueMerge.State) (i : IssueId) (different : i ≠ 0) :
+    (resumedWorld merge).dispatch.issues i = none := by
+  have before : (world (submitted merge)).dispatch.issues i = none := by
+    change put (put (fun _ : IssueId => none) 0 (some _)) 0 (some active) i = none
+    simp [put, different]
+  have noParent : (world (submitted merge)).dispatch.parents i = none := by
+    change put (fun _ : IssueId => none) 0 none i = none
+    simp [put]
+  simp [resumedWorld, stoppedWorld, World.resume, World.stopFamily, World.stopDescendant,
+    key, put, different, before, noParent]
+
+private theorem settleAfterRelease (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (gapRules (selectedGap faulty)) (released merge faulty) .dispatch
+      (.gap (.fleet settleLabel)) (parkedAgain merge faulty) := by
+  let s := released merge faulty
+  let f := settledFleet merge faulty
+  have actual : TimedFleet.Step s.fleet .dispatch settleLabel f := by
+    cases faulty <;> exact .base _ _ _ _ (.admission _ _ _ _
+      (.stopWaiting _ 0 fresh (.person 0) rfl rfl rfl) trivial trivial) trivial trivial
+  have drain : (gapRules (selectedGap faulty)).permitsDrainFleet s settleLabel f := by
+    cases faulty <;> refine ⟨?_, ?_, ?_⟩
+    all_goals first
+      | (intro i row found
+         by_cases same : i = 0
+         · subst i
+           have exactRow : fresh = row := Option.some.inj found
+           subst row
+           exact ⟨fresh.withStop nextKey (.person 0), rfl, rfl, rfl⟩
+         · change (resumedWorld merge).dispatch.issues i = some row at found
+           rw [otherIssueMissing merge i same] at found
+           cases found)
+      | (rintro _ ⟨kind, id⟩ effect captured; cases kind <;> cases captured)
+      | (rintro _ ⟨kind, id⟩ recorded; cases kind <;> cases recorded)
+  cases faulty <;> exact trackedFleet _ (Or.inl (by decide)) rfl rfl rfl actual trivial ⟨trivial, trivial⟩ drain
+
+def commonSettlement (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := parkedAgain merge false
+  let cursor := ((settledGap merge false).withFleet s.fleet).reconcile.cursor
+  { s with gap := some cursor, native := s.native.captureGap s.fleet (.receive 6) s.fleet }
+
+private theorem consumeSettledSnapshot (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (gapRules (selectedGap faulty)) (parkedAgain merge faulty) .daemon
+      (.gap (.receive 6)) (commonSettlement merge) := by
+  cases faulty <;>
+    exact .gap _ rfl (.receive _ rfl rfl) (by intro ix impossible; cases impossible) trivial trivial trivial
+
+/-- Even after the fault, retiring the obsolete attempt and consuming the
+next ordinary publication can bring the two arms back to the same cut. -/
+theorem reconnectCanSettle (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Path (gapRules (selectedGap faulty)) (afterReconnect merge faulty) (commonSettlement merge) := by
+  exact .next (.next (.next (.next .initial (retireOld merge faulty)) (releaseOld merge faulty))
+    (settleAfterRelease merge faulty)) (consumeSettledSnapshot merge faulty)
+
+#print axioms reconnectCanSettle
 
 end Engine.V7.Proofs.R12b.ReplayTrace

@@ -29,7 +29,12 @@ private theorem trackedNative {s : RuleRunner.State} {t : TimedFleet.State} {e :
     cases e <;> try exact native.2
     case start key id => exact ⟨native.2.1, gapEpoch native.2.2 v⟩
     case worker key id => exact ⟨native.2.1, gapEpoch native.2.2 v⟩
-    case base action => cases action <;> exact native.2
+    case base action =>
+      cases action <;> try exact native.2
+      case admission a => cases a <;> exact native.2
+      case engine a =>
+        cases a <;> try exact native.2
+        case engine e => cases e <;> exact native.2
     case send id =>
       refine ⟨native.2.1, ?_⟩
       intro attempt found
