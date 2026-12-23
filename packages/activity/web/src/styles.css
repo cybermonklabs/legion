@@ -1,0 +1,17 @@
+@import "tailwindcss";
+@import "@legion/design/theme.css";
+@source "../../../design/src";
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  color: var(--color-text);
+  background: var(--color-bg);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
