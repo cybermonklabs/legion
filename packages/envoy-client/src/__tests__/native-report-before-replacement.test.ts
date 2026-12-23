@@ -3,19 +3,28 @@ import { createHash } from "node:crypto";
 import { agentSubject, issueReloadHints, SUBJECT_MAX_BYTES } from "@legion/contracts";
 import {
   CATCHUP_LIMITS,
+  CATCHUP_RECOVERY_METADATA_PREFIX,
+  type CatchupContextHead,
   type CatchupRegisterRequest,
   type CatchupRegisterResult,
+  contextHeadKeySubject,
   decodeCatchup,
   decodeEnvoyContextChallenge,
   decodeEnvoyContextCommitAnswer,
   decodeEnvoyContextRefusal,
   ENVOY_CONTEXT_CHANGE_VERSION,
+  ENVOY_CONTEXT_RECORDS_BUCKET,
+  ENVOY_CONTEXT_SYNC_KEY_SUBJECT,
+  ENVOY_CONTEXT_SYNC_SUBJECT,
   type EnvoyContextBinding,
   type EnvoyContextRefusal,
   encodeCatchup,
+  encodeEnvoyContextChallenge,
   envoyContextCkey,
   gapChallengeRecordKey,
   gapLossRecordKey,
+  NATS_TTL_HEADER,
+  registrationStream,
   sessionMailboxSubject,
   type TokenAnswer,
   tokenAnswerContextId,
@@ -23,7 +32,14 @@ import {
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
+import { jetstream, jetstreamManager } from "@nats-io/jetstream";
+import {
+  type ConnectionOptions,
+  headers,
+  type NatsConnection,
+  type SubscriptionOptions,
+} from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import {
   catchupRigMissing,
   catchupService,
@@ -35,9 +51,11 @@ import {
   type CatchupStandIn,
   catchupStandIn,
 } from "../../test/native/catchup-stand-in";
-import { fillRecords } from "../../test/native/catchup-states";
+import { failHistoryRead, fillRecords } from "../../test/native/catchup-states";
 import {
+  kvStream,
   type NativeSessionUser,
+  NOTIFICATIONS_STREAM,
   nativeCluster,
   storeFanoutMarker,
   useNativeClusterDirectory,
@@ -45,19 +63,32 @@ import {
 import { connectionGate } from "../../test/native/connection-gate";
 import {
   collectHead,
+  headRecords,
   loseHead,
   readHead,
   retireHead,
   writeHead,
 } from "../../test/native/context-heads";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
-import { mintingStart, writeGenerationKey } from "../../test/native/generation-key";
+import { registrationMarkerSource } from "../../test/native/frame-builders";
+import {
+  mintingStart,
+  recordsGeneration,
+  writeGenerationKey,
+} from "../../test/native/generation-key";
 import {
   type HostCrashPoint,
   type HostStandIn,
   hostStandIn,
 } from "../../test/native/host-stand-in";
+import {
+  dropHeadRecordsAbove,
+  purgeNotificationsBelow,
+  restoreStream,
+  streamState,
+} from "../../test/native/notifications-restore";
 import { refuseTails } from "../../test/native/refused-tails";
+import { requestLog } from "../../test/native/request-log";
 import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
@@ -65,6 +96,7 @@ import {
   readPosition,
   requestsAnswered,
   START_MS,
+  sessionOptions,
   sessionUser,
   startSession,
   storeCopy,
@@ -72,54 +104,34 @@ import {
 } from "../../test/native/session-harness";
 import { rowDrivesRetries } from "../../test/native/unavailable-retries";
 import { type NativePeriods, nativePeriods } from "../native/clock";
+import { randomId128 } from "../native/ids";
+import { changeNativeScope } from "../native/scope";
 import type { NativeSession } from "../native/session";
 import { endNativeSession } from "../native/session-end";
-
-// R5 on the three-server cluster with the catch-up service (test/native/catchup-service.ts) and a
-// host stand-in that records each report and answers success only once it recorded it, and
-// answers contextIsNew `new` only when its minting, its age, the challenge's generation_seen and no
-// begun registration allow it: no recovery state is replaced before the host reported it, or
-// answered `new` over a missing head; each challenge's report names the context and the binding's
-// record key, and is asked again after `wait`, a throw or no answer; the registration again goes
-// under a new change id with `acknowledges`; a missing head (no value, or the creation record a
-// registration in parts writes) asks contextIsNew first, except the creation record of the
-// context's own acknowledged registration after `new` in the same run, and any other unknown
-// challenge is reported without asking; and a `context_unknown` marker, in a context's own mailbox
-// or through another context's merged view, is reported for the context it names, keyed by its
-// loss, with that context's applied follows. Each recovery state is the service's own, from heads
-// written in envoy_context_records as the service's live tests write them
-// (test/native/context-heads.ts). The last describe holds the one row the service cannot serve, on
-// the catch-up stand-in. Run it alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-report-before-replacement.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-report-before-replacement-host");
 const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** No heartbeat or presence put falls inside a row's moves of the clock unless it means one. */
 const periods = nativePeriods({
   heartbeatMs: DAY_MS,
   presenceMs: DAY_MS,
   hostAnswerWaitMs: 30_000,
 });
 
-/** Follows whose reload lists differ: an event filter of one project each. */
 const SEED = "notifications.dispatch.issue.QA.*.comment.created";
 const COMMITTED = "notifications.dispatch.issue.OPS.*.comment.created";
 const PENDING = "notifications.dispatch.issue.HOLD.*.comment.created";
 
-/** A token whose authority spans three parts, so a registration goes in parts. */
 const LARGE_TOKEN: TokenAnswer = {
   ...TOKEN,
   projects: Array.from({ length: 45_000 }, (_, i) => `P${String(i).padStart(9, "0")}`),
 };
-/** 256 topics of the longest subject, each byte past its prefix one JSON writes as two. */
 const LARGE_TOPICS = Array.from({ length: CATCHUP_LIMITS.topics }, (_, i) => {
   const prefix = `notifications.${String(i).padStart(3, "0")}.`;
   return prefix + '"'.repeat(SUBJECT_MAX_BYTES - prefix.length);
 });
-/** A second context's token in a session: another project list. */
 const SIBLING_TOKEN: TokenAnswer = { ...TOKEN, projects: ["INFRA", "OPS"] };
 
 const START = sessionUser("sess-rbr-start");
@@ -143,7 +155,6 @@ const CREATED = {
   sid: "sess-rbr-created",
   ctx: tokenAnswerContextId(LARGE_TOKEN, "sess-rbr-created"),
 };
-/** The most tries (f) makes, each a session of its own with two new contexts. */
 const PAIR_TRIES = 20;
 const PAIRS = Array.from({ length: PAIR_TRIES }, (_, i) => {
   const sid = `sess-rbr-pair-${i}`;
@@ -159,24 +170,52 @@ const LOSS_A: NativeSessionUser = {
   sid: LOSS_C.sid,
   ctx: tokenAnswerContextId(SIBLING_TOKEN, LOSS_C.sid),
 };
-
-/** The SHA-256 of `bytes`, of a text's UTF-8 bytes for a text, as a binding names a head's
- *  state. */
+const MARKER_LOST = sessionUser("sess-rbr-marker-lost");
+const COMPETING = sessionUser("sess-rbr-competing");
+const STALE_UNEQUAL = sessionUser("sess-rbr-stale-unequal");
+const STALE_COLLECTED = sessionUser("sess-rbr-stale-collected");
+const STALE_AGED = sessionUser("sess-rbr-stale-aged");
+const PARTS_LOSS = {
+  sid: "sess-rbr-parts-loss",
+  ctx: tokenAnswerContextId(LARGE_TOKEN, "sess-rbr-parts-loss"),
+};
+const PARTS_COLLECT = {
+  sid: "sess-rbr-parts-collect",
+  ctx: tokenAnswerContextId(LARGE_TOKEN, "sess-rbr-parts-collect"),
+};
+const UNFOLLOW_UNAVAIL = sessionUser("sess-rbr-unfollow-unavail");
+const RET_UNRESOLVED = sessionUser("sess-rbr-ret-unresolved");
+const RET_EXPIRED = sessionUser("sess-rbr-ret-expired");
+const RET_COLLECTED = sessionUser("sess-rbr-ret-collected");
+const COLLECTED_BEGUN = sessionUser("sess-rbr-collected-begun");
+const SCOPE_OLD = sessionUser("sess-rbr-scope-aged");
+const SCOPE_NEW: NativeSessionUser = {
+  sid: SCOPE_OLD.sid,
+  ctx: tokenAnswerContextId(SIBLING_TOKEN, SCOPE_OLD.sid),
+};
+const NOTIF_RESTORED = sessionUser("sess-rbr-notif-restored");
+const UNAVAIL_LOST = sessionUser("sess-rbr-unavail-lost");
+const UNAVAIL_MISSING_ID = sessionUser("sess-rbr-unavail-missing-id");
+const UNAVAIL_WITNESS_ID = sessionUser("sess-rbr-unavail-witness-id");
+const UNAVAIL_WITNESS_DIFF = sessionUser("sess-rbr-unavail-witness-diff");
+const UNAVAIL_BEFORE_RELAND = sessionUser("sess-rbr-unavail-before-reland");
+const UNAVAIL_CORRUPT = sessionUser("sess-rbr-unavail-corrupt");
+const STALE_BUCKET = sessionUser("sess-rbr-stale-bucket");
+const UNAVAIL_UNCONFIRMED = sessionUser("sess-rbr-unavail-unconfirmed");
+const E1_E2 = sessionUser("sess-rbr-e1-e2");
+const FOUND_LOST = sessionUser("sess-rbr-found-lost");
 function sha256(bytes: string | Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** A loss identity of 64 lowercase hexadecimal characters. */
 function lossOf(digit: string): string {
   return digit.repeat(64);
 }
 
-/** `host`'s events of `item` at `step`. */
 function steps(host: HostStandIn, item: "gap" | "context", step: string) {
   return host.events().filter((event) => event.item === item && event.step === step);
 }
 
-/** Waits until `clock` holds a wait of `ms`, then moves it past that wait. */
 async function pass(clock: DrivenClock, ms: number, what: string): Promise<void> {
   await until(what, () => clock.pending().some((timer) => timer.ms === ms));
   clock.advance(ms);
@@ -194,6 +233,7 @@ interface BeginOptions {
   readonly token?: TokenAnswer;
   readonly directory?: string;
   readonly clock?: DrivenClock;
+  readonly clockMarginMs?: number;
   readonly prepare?: (host: HostStandIn) => void;
   readonly periods?: NativePeriods;
   readonly connect?: (options: ConnectionOptions) => Promise<NatsConnection>;
@@ -226,18 +266,44 @@ interface BeginOptions {
         RELOAD,
         LOSS_C,
         LOSS_A,
+        MARKER_LOST,
+        COMPETING,
+        STALE_UNEQUAL,
+        STALE_COLLECTED,
+        STALE_AGED,
+        PARTS_LOSS,
+        PARTS_COLLECT,
+        UNFOLLOW_UNAVAIL,
+        RET_UNRESOLVED,
+        RET_EXPIRED,
+        RET_COLLECTED,
+        COLLECTED_BEGUN,
+        SCOPE_OLD,
+        SCOPE_NEW,
+        NOTIF_RESTORED,
+        UNAVAIL_LOST,
+        UNAVAIL_MISSING_ID,
+        UNAVAIL_WITNESS_ID,
+        UNAVAIL_WITNESS_DIFF,
+        UNAVAIL_BEFORE_RELAND,
+        UNAVAIL_CORRUPT,
+        STALE_BUCKET,
+        UNAVAIL_UNCONFIRMED,
+        E1_E2,
+        FOUND_LOST,
       ],
     });
     const sessions: NativeSession[] = [];
     let harness: NatsConnection;
-    /** Where each row's driven clock starts: a host mints the session id there, after the
-     *  generation key, so the first registration of a new context it minted is answered new. */
+    // A newly minted session must postdate the server's generation key.
+    let generationAt = START_MS;
     let origin = START_MS;
 
     clusterHooks(cluster, {
       async ready(store) {
         harness = await store("harness");
-        origin = mintingStart(await writeGenerationKey(harness));
+        generationAt = await writeGenerationKey(harness);
+        origin = mintingStart(generationAt);
       },
       async close() {
         await Promise.all(sessions.splice(0).map((session) => session.close()));
@@ -248,14 +314,13 @@ interface BeginOptions {
       await Promise.all(sessions.splice(0).map((session) => session.close()));
     });
 
-    /** `user`'s session on a driven clock, its host following `follows` (SEED unless given) and
-     *  minting the session id unless told not to; `prepare` sets the host up before the start. */
     async function begin(user: NativeSessionUser, options: BeginOptions = {}): Promise<Begun> {
       const clock = options.clock ?? drivenClock(origin);
       const host = hostStandIn({
         directory: options.directory ?? hostDirectory(),
         now: () => clock.now(),
         follows: options.follows ?? [SEED],
+        ...(options.clockMarginMs === undefined ? {} : { clockMarginMs: options.clockMarginMs }),
       });
       options.prepare?.(host);
       const session = await startSession({
@@ -272,13 +337,10 @@ interface BeginOptions {
       return { clock, host, session };
     }
 
-    /** Takes `session` out of the row's list, for a row that ends or closes it itself. */
     function forget(session: NativeSession): void {
       sessions.splice(sessions.indexOf(session), 1);
     }
 
-    /** The registration requests of `user`'s context catch-up got from the `from`th on, a
-     *  manifest's in place of its part requests, whose bodies are no JSON. */
     function registrations(user: NativeSessionUser, from = 0): ServedRequest[] {
       return service
         .requestsOf("register", user)
@@ -286,19 +348,15 @@ interface BeginOptions {
         .slice(from);
     }
 
-    /** The binding a registration request acknowledges, if any. */
     function acknowledgesOf(request: ServedRequest | undefined): EnvoyContextBinding | undefined {
       return (request?.body as { readonly acknowledges?: EnvoyContextBinding } | undefined)
         ?.acknowledges;
     }
 
-    /** The change id a registration request names. */
     function changeOf(request: ServedRequest | undefined): string | undefined {
       return (request?.body as { readonly change?: string } | undefined)?.change;
     }
 
-    /** The registration requests of `user`'s context from the `from`th on that acknowledge a
-     *  challenge. */
     function acknowledged(user: NativeSessionUser, from = 0): ServedRequest[] {
       return registrations(user, from).filter((request) => acknowledgesOf(request) !== undefined);
     }
@@ -322,8 +380,6 @@ interface BeginOptions {
       );
     }
 
-    /** What catch-up answered `request`, as `decode` reads it, or undefined for an answer of
-     *  another form or none yet. */
     function answerAs<T>(request: ServedRequest, decode: (answer: string) => T): T | undefined {
       if (request.answer === undefined) return undefined;
       try {
@@ -348,8 +404,6 @@ interface BeginOptions {
       });
     }
 
-    /** The registrations catch-up committed for `user`'s context, each once however often it
-     *  answered it, in the order it first answered them. */
     function commits(user: NativeSessionUser): CatchupRegisterResult[] {
       const results = new Map<string, CatchupRegisterResult>();
       for (const request of service.requestsOf("register", user)) {
@@ -363,9 +417,6 @@ interface BeginOptions {
       return [...results.values()];
     }
 
-    /** Registers `user`'s context through a session of its own, on a host directory of its own,
-     *  and suspends it once its first read was answered, so its head holds a registration in
-     *  force that the row then changes. */
     async function registerFirst(
       user: NativeSessionUser,
       options: Pick<BeginOptions, "token" | "follows"> = {}
@@ -450,9 +501,75 @@ interface BeginOptions {
       expect(steps(host, "gap", "recorded")).toHaveLength(2);
     });
 
+    test("(4, exact E1/E2) an acknowledgement of E1 after another instance registers R1 and a restore makes R1 unresolvable is answered with E2, which is reported before replacement", async () => {
+      await registerFirst(E1_E2);
+      await loseHead(harness, E1_E2, "kept");
+      const before = registrations(E1_E2).length;
+      const first = await begin(E1_E2, {
+        follows: [COMMITTED],
+        prepare: (host) => host.answerReports(["wait"]),
+      });
+      await until("E1 report held", () => steps(first.host, "gap", "called").length === 1);
+      await reportRetryArmed(first.clock, E1_E2, before);
+      const rival = await begin(E1_E2);
+      await until("R1 committed", () => commits(E1_E2).length === 2);
+      forget(rival.session);
+      await rival.session.close();
+      const r1 = commits(E1_E2)[1]?.commit.registration_seq ?? 0;
+      await dropHeadRecordsAbove(harness, E1_E2, r1 - 1);
+      await restoreStream(harness, NOTIFICATIONS_STREAM, { restoredThrough: r1 - 1 });
+      await purgeNotificationsBelow(harness, r1 + 1);
+      await landSync();
+      await pass(first.clock, periods.hostRetryMs, "E1 report success");
+      await until("replacement after E2", () => commits(E1_E2).length === 3);
+      const sent = registrations(E1_E2, before);
+      const stale = sent.find(
+        (request) =>
+          acknowledgesOf(request)?.revision !== undefined &&
+          answerAs(request, decodeEnvoyContextChallenge) !== undefined
+      );
+      expect(stale).toBeDefined();
+      const e2 = answerAs(stale as ServedRequest, decodeEnvoyContextChallenge)?.challenge;
+      expect(e2?.revision).not.toBe(acknowledgesOf(stale)?.revision);
+      expect(first.host.reports().at(-1)).toMatchObject({
+        recordKey: gapChallengeRecordKey(e2 as EnvoyContextBinding),
+        kind: "context_unknown",
+      });
+      expect(acknowledgesOf(acknowledged(E1_E2).at(-1))).toEqual(e2);
+    });
+
+    test("(11, found change over lost head) retrying a committed registration whose answer was lost meets a lost head and reports its challenge before committing under a new change id", async () => {
+      await registerFirst(FOUND_LOST);
+      await loseHead(harness, FOUND_LOST, "kept");
+      const gate = connectionGate();
+      gate.dropAnswer("register", {
+        which: (body) => new TextDecoder().decode(body).includes("acknowledges"),
+      });
+      const run = await begin(FOUND_LOST, { connect: gate.connect });
+      await until("acknowledged registration committed", () => commits(FOUND_LOST).length === 2);
+      await until("commit answer lost", () => gate.droppedAnswers("register") === 1);
+      const before = registrations(FOUND_LOST).length;
+      const lost = await loseHead(harness, FOUND_LOST, "kept");
+      run.host.answerReports(["wait"]);
+      await pass(run.clock, periods.catchupAnswerWaitMs, "registration answer wait");
+      await until("the found change's challenge reported", () => run.host.reports().length === 2);
+      await reportRetryArmed(run.clock, FOUND_LOST, before);
+      const retry = registrations(FOUND_LOST, before)[0];
+      expect(changeOf(retry)).toBe(commits(FOUND_LOST)[1]?.commit.change);
+      expect(
+        answerAs(retry as ServedRequest, decodeEnvoyContextChallenge)?.challenge
+      ).toMatchObject({
+        revision: lost.revision,
+        state: sha256(lost.bytes),
+      });
+      expect(commits(FOUND_LOST)).toHaveLength(2);
+      await pass(run.clock, periods.hostRetryMs, "the found change's report retry");
+      await until("replacement after found change", () => commits(FOUND_LOST).length === 3);
+      expect(changeOf(acknowledged(FOUND_LOST).at(-1))).not.toBe(changeOf(retry));
+    });
+
     test("(9, second history) a context that registers, retires, is collected and registers again once its head's delete marker has expired meets two challenges whose bindings differ in their time alone, and each gets a report under its own key", async () => {
       const directory = hostDirectory();
-      // A host that minted nothing answers each missing head known, so each challenge is reported.
       const first = await begin(HISTORY, { directory, minted: false });
       await until("registered", () => commits(HISTORY).length === 1);
       forget(first.session);
@@ -531,8 +648,6 @@ interface BeginOptions {
     test("(9, a later run) a first registration whose acknowledged attempt never reached catch-up, retried in a later run of the session, asks contextIsNew, is answered known, and reports context_unknown once before it registers", async () => {
       const { sid, ctx } = RETRIED;
       const directory = hostDirectory();
-      // The earlier run's acknowledged registration, sent after its host answered new, never
-      // leaves the session's connection.
       const gate = connectionGate();
       gate.hold("register", {
         which: (body) => new TextDecoder().decode(body).includes("acknowledges"),
@@ -667,8 +782,6 @@ interface BeginOptions {
             replay: false,
           })
         ).toBe("applied");
-        // The host answers the first report `wait`, so only the report asked again, at which it
-        // crashes, could let a registration go.
         const { clock, host, session } = await begin(user, {
           directory,
           prepare: (stand) => {
@@ -699,13 +812,10 @@ interface BeginOptions {
       await loseHead(harness, COMMIT_LOST, "kept");
       const directory = hostDirectory();
       const before = registrations(COMMIT_LOST).length;
-      // The answer is lost on the session's own connection, after catch-up committed it.
       const gate = connectionGate();
       gate.dropAnswer("register", {
         which: (body) => new TextDecoder().decode(body).includes("acknowledges"),
       });
-      // The host answers the first report `wait`, so only the report asked again, which it records
-      // and answers success, lets the registration go.
       const { clock, host, session } = await begin(COMMIT_LOST, {
         directory,
         connect: gate.connect,
@@ -754,8 +864,6 @@ interface BeginOptions {
       forget(first.session);
       await first.session.close();
 
-      // The restart's registration, in parts, meets a retirement between its part requests and
-      // its manifest, which the gate holds while the retirement lands.
       const parts = () =>
         service.requestsOf("register", PARTS).filter((request) => request.body === undefined);
       const partsBefore = parts().length;
@@ -785,7 +893,6 @@ interface BeginOptions {
 
     test("(8, 10) an unfollow refused unknown takes the tail check, answered unavailable once and asked again after its interval, then its challenge's report, the registration again and the unfollow applied", async () => {
       const { clock, host, session } = await begin(UNFOLLOWED);
-      // The row counts and times the tail checks the service answers `unavailable`.
       rowDrivesRetries(clock);
       await until("registered", () => commits(UNFOLLOWED).length === 1);
       await requestsAnswered(clock, periods);
@@ -815,8 +922,6 @@ interface BeginOptions {
     });
 
     test("(e) a challenge's report while a follow is committed and another pending names the follows the registration again carries: the committed one, never the pending one", async () => {
-      // The pending follow waits on the session's own connection, so catch-up has not seen it when
-      // the heartbeat's tail check meets the challenge.
       const gate = connectionGate();
       const { clock, host, session } = await begin(RELOAD, {
         periods: nativePeriods({
@@ -854,7 +959,6 @@ interface BeginOptions {
       gate.hold("follow");
       const pending = c.session.follow([PENDING]);
       await until("C's pending follow sent", () => gate.held().length === 1);
-      // A reads its merged view up to its own marker, which the row stores after the loss markers.
       service.leaveUnmarked(LOSS_A);
       const a = await begin(LOSS_A, {
         directory,
@@ -881,6 +985,7 @@ interface BeginOptions {
       await until("A's reports", () => a.host.reports().length === 2);
       await loseHead(harness, LOSS_C, "kept");
       const reregistered = registrations(LOSS_C).length;
+      const log = await requestLog(cluster, harness, LOSS_C);
       await marker(LOSS_C, LOSS_C.ctx, lossOf("1"));
       await until("C's report of the marker", () =>
         c.host.reports().some((report) => report.kind === "context_unknown")
@@ -905,16 +1010,14 @@ interface BeginOptions {
       ]);
       const cReports = c.host.reports();
       expect(cReports[0]).toEqual(loss);
-      // The challenge's report comes after the marker's and before the registration again.
       expect(cReports[1]).toMatchObject({ kind: "context_unknown", ctx: LOSS_C.ctx });
       expect(registrations(LOSS_C).length).toBeGreaterThan(reregistered);
-      // One record for the loss, whichever mailbox's marker came first: the second answer is
-      // already-applied, and shows nothing.
+      expect(log.verbs().find((verb) => verb === "tail" || verb === "register")).toBe("tail");
+      log.stop();
       const lossKey = `context ${LOSS_C.ctx} ${gapLossRecordKey(lossOf("1"))}`;
       expect(
         c.host.events().filter((event) => event.key === lossKey && event.step === "effect")
       ).toHaveLength(1);
-      // C took the copy stored after the loss only once its challenge's report was recorded.
       const events = c.host.events();
       const challengeRecorded = events.findIndex(
         (event) =>
@@ -946,8 +1049,6 @@ interface BeginOptions {
         const begun = await Promise.all(
           pair.map(({ user, token }) => begin(user, { directory, token }))
         );
-        // Catch-up can answer either context's registration unavailable, and the library sends it
-        // again only once that interval has passed on its clock.
         await until(`try ${n + 1}: both contexts registered`, () => {
           for (const { clock } of begun) {
             if (clock.pending().some((timer) => timer.ms === periods.unavailableRetryMs)) {
@@ -969,8 +1070,6 @@ interface BeginOptions {
             return session.close();
           })
         );
-        // A context's own acknowledged registration over its missing head answered with a challenge
-        // over the creation record it wrote, which only a commit it did not make leaves standing.
         const exercised = pair.some(({ user }) =>
           acknowledged(user).some(
             (request) =>
@@ -989,8 +1088,6 @@ interface BeginOptions {
       const { sid, ctx } = CREATED;
       const directory = hostDirectory();
       const creation = encodeCatchup("CatchupContextCreation", { create: true });
-      // The earlier run's part requests write the creation record, and its acknowledged manifest,
-      // sent after its host answered new, never leaves the session's connection.
       const gate = connectionGate();
       gate.hold("register", {
         which: (body) => new TextDecoder().decode(body).includes("acknowledges"),
@@ -1027,6 +1124,791 @@ interface BeginOptions {
           recordKey: gapChallengeRecordKey(binding),
         }),
       ]);
+    });
+
+    async function writeDeleteMarker(user: NativeSessionUser, ttl: string): Promise<number> {
+      const { revision } = await readHead(harness, user);
+      const marker = headers();
+      marker.set("KV-Operation", "DEL");
+      marker.set(NATS_TTL_HEADER, ttl);
+      const ack = await jetstream(harness).publish(
+        contextHeadKeySubject(user.sid, user.ctx),
+        new Uint8Array(),
+        { headers: marker, expect: { lastSubjectSequence: revision } }
+      );
+      return ack.seq;
+    }
+
+    // Source progress must prove earlier heads landed before a resolution may replace them.
+    async function landSync(): Promise<number> {
+      const ack = await jetstream(harness).publish(
+        ENVOY_CONTEXT_SYNC_KEY_SUBJECT,
+        encodeCatchup("CatchupContextSync", { nonce: randomId128() })
+      );
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const recordsStream = kvStream(ENVOY_CONTEXT_RECORDS_BUCKET);
+      await until(`sync revision ${ack.seq} landed`, async () => {
+        const msg = await jsm.streams
+          .getMessage(NOTIFICATIONS_STREAM, { last_by_subj: ENVOY_CONTEXT_SYNC_SUBJECT })
+          .catch(() => null);
+        const source = msg?.header?.get("Nats-Stream-Source") ?? "";
+        return source.startsWith(recordsStream) && Number(source.split(" ")[1]) >= ack.seq;
+      });
+      return ack.seq;
+    }
+
+    async function restoreBucketGeneration(nextGeneration: string): Promise<void> {
+      const recordsStream = kvStream(ENVOY_CONTEXT_RECORDS_BUCKET);
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const { config, state } = await jsm.streams.info(recordsStream);
+      const previous = config.metadata?.envoy_stream_id ?? "";
+      const record = encodeCatchup("CatchupBucketRecoveryRecord", {
+        recovery_id: randomId128(),
+        previous_stream_id: previous,
+        stream_id: nextGeneration,
+        restored_through: state.last_seq,
+        epoch: 1,
+        sync_completed: true,
+      });
+      await jsm.streams.update(recordsStream, {
+        ...config,
+        metadata: {
+          ...config.metadata,
+          [`${CATCHUP_RECOVERY_METADATA_PREFIX}${nextGeneration}`]: record,
+          envoy_stream_id: nextGeneration,
+        },
+      });
+    }
+
+    function ageFirstChallenge(ageMs: number) {
+      let aged = false;
+      return async (options: ConnectionOptions): Promise<NatsConnection> => {
+        const connection = await connect(options);
+        const subscribe = connection.subscribe.bind(connection);
+        connection.subscribe = (subject: string, options?: SubscriptionOptions) => {
+          const callback = options?.callback;
+          if (callback === undefined) return subscribe(subject, options);
+          return subscribe(subject, {
+            ...options,
+            callback(error, message) {
+              let answer: ReturnType<typeof decodeEnvoyContextChallenge> | undefined;
+              if (error === null && !aged) {
+                try {
+                  answer = decodeEnvoyContextChallenge(message.data);
+                } catch {}
+              }
+              if (answer === undefined) return callback(error, message);
+              const older = new Date(Date.parse(answer.challenge.at) - ageMs)
+                .toISOString()
+                .replace(/\.\d{3}Z$/, answer.challenge.at.slice(-11));
+              const data = new TextEncoder().encode(
+                encodeEnvoyContextChallenge({
+                  ...answer,
+                  challenge: { ...answer.challenge, at: older },
+                })
+              );
+              aged = true;
+              callback(
+                null,
+                new Proxy(message, {
+                  get(target, key) {
+                    if (key === "data") return data;
+                    const value = Reflect.get(target, key, target);
+                    return typeof value === "function" ? value.bind(target) : value;
+                  },
+                })
+              );
+            },
+          });
+        };
+        return connection;
+      };
+    }
+
+    test("(2) a registration started by a marker whose commit answer is lost, followed by a library restart: the first run reports before registering, and the restarted library registers over the committed head with no second gap", async () => {
+      const directory = hostDirectory();
+      const gate = connectionGate();
+      const first = await begin(MARKER_LOST, { directory, connect: gate.connect });
+      await until("registered", () => commits(MARKER_LOST).length === 1);
+      await activated(MARKER_LOST, first.clock);
+      await requestsAnswered(first.clock, periods);
+      await loseHead(harness, MARKER_LOST, "kept");
+      const before = registrations(MARKER_LOST).length;
+      first.host.answerReports(["wait"]);
+      gate.dropAnswer("register", {
+        which: (body) => new TextDecoder().decode(body).includes("acknowledges"),
+      });
+      const log = await requestLog(cluster, harness, MARKER_LOST);
+      const { identity, last } = await streamState(harness, NOTIFICATIONS_STREAM);
+      await storeFanoutMarker(harness, {
+        kind: "registration",
+        mailboxSubject: sessionMailboxSubject(MARKER_LOST.sid, MARKER_LOST.ctx),
+        ...registrationMarkerSource(identity, BigInt(last + 1_000)),
+      });
+      await until(
+        "the marker's challenge report",
+        () => steps(first.host, "gap", "called").length === 1
+      );
+      await reportRetryArmed(first.clock, MARKER_LOST, before);
+      expect(acknowledged(MARKER_LOST, before)).toEqual([]);
+      await pass(first.clock, periods.hostRetryMs, "the report's retry");
+      await until("committed", () => commits(MARKER_LOST).length === 2);
+      expect(log.verbs().find((verb) => verb === "tail" || verb === "register")).toBe("tail");
+      log.stop();
+      const committedChange = commits(MARKER_LOST)[1]?.commit.change;
+      expect(steps(first.host, "gap", "recorded")).toHaveLength(1);
+      forget(first.session);
+      await first.session.close();
+
+      const sent = service.requestsOf("register", MARKER_LOST).length;
+      const restarted = await begin(MARKER_LOST, { directory });
+      const result = await until("restarted registration answered", () =>
+        service
+          .requestsOf("register", MARKER_LOST)
+          .slice(sent)
+          .map((request) =>
+            answerAs(request, (answer) => decodeCatchup("CatchupRegisterResult", answer))
+          )
+          .find((answer) => answer !== undefined)
+      );
+      expect(result.commit.change).toBe(committedChange);
+      expect(commits(MARKER_LOST)).toHaveLength(2);
+      expect(restarted.host.reports()).toEqual([]);
+      expect(steps(restarted.host, "gap", "recorded")).toHaveLength(1);
+    });
+
+    test("(3) another instance sends an unequal registration while the first holds a challenge: each reports before committing, and both commit in order", async () => {
+      await registerFirst(COMPETING);
+      await loseHead(harness, COMPETING, "kept");
+      const before = registrations(COMPETING).length;
+      const first = await begin(COMPETING, {
+        follows: [SEED],
+        prepare: (stand) => stand.answerReports(["wait"]),
+      });
+      await until("first instance's report", () => steps(first.host, "gap", "called").length === 1);
+      await reportRetryArmed(first.clock, COMPETING, before);
+      expect(acknowledged(COMPETING, before)).toEqual([]);
+
+      const second = await begin(COMPETING, {
+        follows: [COMMITTED],
+        prepare: (stand) => stand.answerReports(["wait"]),
+      });
+      await until(
+        "second instance's report",
+        () => steps(second.host, "gap", "called").length === 1
+      );
+      expect(acknowledged(COMPETING, before)).toEqual([]);
+      await pass(second.clock, periods.hostRetryMs, "second instance's report retry");
+      await until("second instance committed", () => commits(COMPETING).length === 2);
+      expect(steps(second.host, "gap", "recorded")).toHaveLength(1);
+
+      await pass(first.clock, periods.hostRetryMs, "first instance's report retry");
+      await until("first instance committed", () => commits(COMPETING).length === 3);
+      expect(steps(first.host, "gap", "recorded")).toHaveLength(1);
+      expect(commits(COMPETING)).toHaveLength(3);
+    });
+
+    test("(6, unequal registration) an acknowledgement made stale by another instance's unequal registration classifies registered and takes the registration in force with no second challenge", async () => {
+      await registerFirst(STALE_UNEQUAL, { follows: [COMMITTED] });
+      await loseHead(harness, STALE_UNEQUAL, "kept");
+      const before = registrations(STALE_UNEQUAL).length;
+      const first = await begin(STALE_UNEQUAL, {
+        follows: [COMMITTED],
+        prepare: (stand) => stand.answerReports(["wait"]),
+      });
+      await until(
+        "first holds its challenge",
+        () => steps(first.host, "gap", "called").length === 1
+      );
+      await reportRetryArmed(first.clock, STALE_UNEQUAL, before);
+      expect(acknowledged(STALE_UNEQUAL, before)).toEqual([]);
+
+      const rival = await begin(STALE_UNEQUAL, { follows: [SEED] });
+      await until("rival committed", () => commits(STALE_UNEQUAL).length === 2);
+      forget(rival.session);
+      await rival.session.close();
+      const equal = await begin(STALE_UNEQUAL, { follows: [COMMITTED] });
+      await until("equal registration in force", () => commits(STALE_UNEQUAL).length === 3);
+      const inForce = commits(STALE_UNEQUAL)[2]?.commit.change;
+      forget(equal.session);
+      await equal.session.close();
+
+      const sent = service.requestsOf("register", STALE_UNEQUAL).length;
+      await pass(first.clock, periods.hostRetryMs, "first instance's report retry");
+      const result = await until("stale acknowledgement answered registered", () =>
+        service
+          .requestsOf("register", STALE_UNEQUAL)
+          .slice(sent)
+          .map((request) =>
+            answerAs(request, (answer) => decodeCatchup("CatchupRegisterResult", answer))
+          )
+          .find((answer) => answer !== undefined)
+      );
+      expect(result.commit.change).toBe(inForce);
+      expect(commits(STALE_UNEQUAL)).toHaveLength(3);
+      expect(steps(first.host, "gap", "recorded")).toHaveLength(1);
+    });
+
+    test("(6, collection of retired head) an acknowledgement made stale by a collection of a retired head meets a new unknown challenge, reported under its own key before committing under a new change id", async () => {
+      await registerFirst(STALE_COLLECTED);
+      await retireHead(harness, STALE_COLLECTED);
+      const before = registrations(STALE_COLLECTED).length;
+      const { clock, host } = await begin(STALE_COLLECTED, {
+        minted: false,
+        prepare: (stand) => stand.answerReports(["wait"]),
+      });
+      await until("retired report", () => steps(host, "gap", "called").length === 1);
+      expect(host.reports()[0]).toMatchObject({
+        kind: "context_retired",
+        ctx: STALE_COLLECTED.ctx,
+      });
+      const deletedRev = await writeDeleteMarker(STALE_COLLECTED, "72h");
+      await pass(clock, periods.hostRetryMs, "the retired report's retry");
+      await until("registered after collection", () => commits(STALE_COLLECTED).length === 2);
+      const sent = registrations(STALE_COLLECTED, before);
+      expect(sent).toHaveLength(3);
+      expect(new Set(sent.map(changeOf)).size).toBe(3);
+      const [, earlier, later] = sent.map(acknowledgesOf);
+      expect(earlier?.reason).toBe("retired");
+      expect(later).toMatchObject({ reason: "unknown", revision: deletedRev });
+      expect(steps(host, "gap", "recorded")).toHaveLength(2);
+    });
+
+    test("(6, acknowledgement older than 72 hours) a stale acknowledgement whose at is more than 72 hours old is answered with a fresh challenge, reported under its own key before committing under a new change id", async () => {
+      await registerFirst(STALE_AGED);
+      await loseHead(harness, STALE_AGED, "kept");
+      const before = registrations(STALE_AGED).length;
+      const { clock, host } = await begin(STALE_AGED, {
+        connect: ageFirstChallenge(73 * 60 * 60 * 1000),
+        prepare: (stand) => stand.answerReports(["wait"]),
+      });
+      await until("aged binding report waiting", () => steps(host, "gap", "called").length === 1);
+      await reportRetryArmed(clock, STALE_AGED, before);
+      expect(acknowledged(STALE_AGED, before)).toEqual([]);
+      expect(commits(STALE_AGED)).toHaveLength(1);
+      await pass(clock, periods.hostRetryMs, "the aged binding report retry");
+      await until("registered after aged acknowledgement", () => commits(STALE_AGED).length === 2);
+      const sent = registrations(STALE_AGED, before);
+      expect(sent).toHaveLength(3);
+      expect(new Set(sent.map(changeOf)).size).toBe(3);
+      const [, aged, fresh] = sent.map(acknowledgesOf) as [
+        undefined,
+        EnvoyContextBinding,
+        EnvoyContextBinding,
+      ];
+      expect({ ...aged, at: "" }).toEqual({ ...fresh, at: "" });
+      expect(Date.parse(fresh.at) - Date.parse(aged.at)).toBeGreaterThan(72 * 60 * 60 * 1000);
+      const keys = host
+        .reports()
+        .map((report) => (report.mailbox === "context" ? report.recordKey : ""));
+      expect(keys).toEqual([
+        gapChallengeRecordKey(aged),
+        gapChallengeRecordKey(aged),
+        gapChallengeRecordKey(fresh),
+      ]);
+      expect(steps(host, "gap", "recorded")).toHaveLength(2);
+    });
+
+    for (const [kind, user] of [
+      ["loss-mark", PARTS_LOSS],
+      ["collection", PARTS_COLLECT],
+    ] as const) {
+      test(`(7, ${kind}) a registration in parts without acknowledges whose manifest meets a ${kind} between its part requests and step 2 is answered an unknown challenge, commits nothing, reports context_unknown and commits only with acknowledges`, async () => {
+        const directory = hostDirectory();
+        const first = await begin(user, { token: LARGE_TOKEN, follows: LARGE_TOPICS, directory });
+        await until("registered", () => commits(user).length === 1);
+        forget(first.session);
+        await first.session.close();
+
+        const parts = () =>
+          service.requestsOf("register", user).filter((request) => request.body === undefined);
+        const partsBefore = parts().length;
+        const gate = connectionGate();
+        gate.hold("register", { which: (body) => body[0] !== ENVOY_CONTEXT_CHANGE_VERSION });
+        const restarted = await begin(user, {
+          token: LARGE_TOKEN,
+          follows: LARGE_TOPICS,
+          directory,
+          connect: gate.connect,
+        });
+        await until("the manifest held", () => gate.held().length === 1);
+        expect(parts().length).toBeGreaterThan(partsBefore);
+        if (kind === "loss-mark") await loseHead(harness, user, "kept");
+        else await writeDeleteMarker(user, "72h");
+        expect(gate.release()).toBe(1);
+        await until("registered again", () => commits(user).length === 2);
+        const bindings = acknowledged(user).map(acknowledgesOf) as EnvoyContextBinding[];
+        expect(bindings.at(-1)).toMatchObject({ reason: "unknown" });
+        expect(restarted.host.reports()).toEqual(
+          bindings.slice(1).map((binding) =>
+            expect.objectContaining({
+              kind: "context_unknown",
+              ctx: user.ctx,
+              recordKey: gapChallengeRecordKey(binding),
+            })
+          )
+        );
+      });
+    }
+
+    test("(8, unfollow unavailable) an unfollow over a registration that resolves unavailable is answered unavailable, retried after its interval under the same change id and a new request id, and commits once", async () => {
+      const { clock, session } = await begin(UNFOLLOW_UNAVAIL);
+      await until("registered", () => commits(UNFOLLOW_UNAVAIL).length === 1);
+      await requestsAnswered(clock, periods);
+      rowDrivesRetries(clock);
+      const restore = await failHistoryRead(harness);
+      let refusal: EnvoyContextRefusal;
+      const unfollowing = session.unfollow([SEED]);
+      try {
+        refusal = await until("unfollow answered unavailable", () =>
+          service
+            .requestsOf("unfollow", UNFOLLOW_UNAVAIL)
+            .map((request) => answerAs(request, decodeEnvoyContextRefusal))
+            .find((answer) => answer !== undefined)
+        );
+      } finally {
+        await restore();
+      }
+      expect(refusal).toMatchObject({ refused: "unavailable" });
+      await pass(clock, refusal.retry_after_ms ?? 0, "the unfollow retry interval");
+      await settled("the unfollow", unfollowing);
+      const sent = service.requestsOf("unfollow", UNFOLLOW_UNAVAIL);
+      expect(sent).toHaveLength(2);
+      expect(changeOf(sent[1])).toBe(changeOf(sent[0]));
+      expect((sent[1]?.body as { readonly request_id?: string } | undefined)?.request_id).not.toBe(
+        (sent[0]?.body as { readonly request_id?: string } | undefined)?.request_id
+      );
+    });
+
+    test("(9, collected, late scope change) a collected context whose registration the host began and a change of scope 48 hours after minting are each answered known and report context_unknown", async () => {
+      const collectedDir = hostDirectory();
+      const first = await begin(COLLECTED_BEGUN, { directory: collectedDir });
+      await until("registered", () => commits(COLLECTED_BEGUN).length === 1);
+      expect(first.host.reports()).toEqual([]);
+      forget(first.session);
+      await endNativeSession([first.session]);
+      await collectHead(harness, COLLECTED_BEGUN, "1s");
+      const again = await begin(COLLECTED_BEGUN, { directory: collectedDir });
+      await until("registered again", () => commits(COLLECTED_BEGUN).length === 2);
+      expect(steps(again.host, "context", "answered").map((e) => e.outcome)).toEqual([
+        "new",
+        "known",
+      ]);
+      expect(again.host.reports()).toEqual([
+        expect.objectContaining({ kind: "context_unknown", ctx: COLLECTED_BEGUN.ctx }),
+      ]);
+
+      const scopeDir = hostDirectory();
+      const scopeClock = drivenClock(origin);
+      const old = await begin(SCOPE_OLD, { directory: scopeDir, clock: scopeClock });
+      await until("old scope registered", () => commits(SCOPE_OLD).length === 1);
+      await requestsAnswered(scopeClock, periods);
+      expect(old.host.reports()).toEqual([]);
+      scopeClock.advance(2 * DAY_MS);
+      const newHost = hostStandIn({
+        directory: scopeDir,
+        now: () => scopeClock.now(),
+        follows: [SEED],
+      });
+      const moved = await changeNativeScope(
+        old.session,
+        sessionOptions({
+          cluster,
+          user: SCOPE_NEW,
+          token: SIBLING_TOKEN,
+          clock: scopeClock,
+          host: newHost,
+          periods,
+        })
+      );
+      forget(old.session);
+      sessions.push(moved.context);
+      await settled("old scope retired", moved.retirement);
+      expect(steps(newHost, "context", "answered").at(-1)).toMatchObject({ outcome: "known" });
+      expect(newHost.reports()).toEqual([
+        expect.objectContaining({ kind: "context_unknown", ctx: SCOPE_NEW.ctx }),
+      ]);
+    });
+
+    test("(c, ENVOY_NOTIFICATIONS restore) an unknown resolution after a restore of ENVOY_NOTIFICATIONS keeping the bucket and its generation is reported context_unknown without asking contextIsNew", async () => {
+      await registerFirst(NOTIF_RESTORED);
+      const regSeq = commits(NOTIF_RESTORED)[0]?.commit.registration_seq ?? 0;
+      await dropHeadRecordsAbove(harness, NOTIF_RESTORED, regSeq - 1);
+      await restoreStream(harness, NOTIFICATIONS_STREAM, { restoredThrough: regSeq - 1 });
+      await purgeNotificationsBelow(harness, regSeq + 1);
+      await landSync();
+      const head = await readHead(harness, NOTIF_RESTORED);
+      expect(head.head?.lost).toBeUndefined();
+      // Fresh minted directory: a library that asked contextIsNew would get `new`.
+      const { host } = await begin(NOTIF_RESTORED);
+      await until("registered again", () => commits(NOTIF_RESTORED).length === 2);
+      expect(steps(host, "context", "called")).toEqual([]);
+      expect(host.reports()).toEqual([
+        expect.objectContaining({ kind: "context_unknown", ctx: NOTIF_RESTORED.ctx }),
+      ]);
+      expect(acknowledgesOf(acknowledged(NOTIF_RESTORED).at(-1))).toMatchObject({
+        reason: "unknown",
+        revision: head.revision,
+        state: sha256(head.bytes),
+      });
+    });
+
+    test("(8, retirement histories) a retirement over an unresolved registration, a retirement whose own record left ENVOY_NOTIFICATIONS (with no head write), and a collection of a retired head each classify unknown and report context_unknown before registering", async () => {
+      await registerFirst(RET_UNRESOLVED);
+      {
+        const { revision, head } = await readHead(harness, RET_UNRESOLVED);
+        if (head === undefined) throw new Error("RET_UNRESOLVED holds no head");
+        const unresolved: CatchupContextHead = {
+          ...head,
+          registration: {
+            ...head.registration,
+            identity: {
+              ...head.registration.identity,
+              revision: head.registration.identity.revision ?? revision,
+            },
+            stream: registrationStream(randomId128()),
+            witness: null,
+          },
+          change: {
+            ...head.change,
+            identity: {
+              ...head.change.identity,
+              revision: head.change.identity.revision ?? revision,
+            },
+          },
+          expected_revision: revision,
+        };
+        await writeHead(
+          harness,
+          RET_UNRESOLVED,
+          encodeCatchup("CatchupContextHead", unresolved),
+          revision
+        );
+        await dropHeadRecordsAbove(harness, RET_UNRESOLVED, 0);
+        await retireHead(harness, RET_UNRESOLVED);
+        const before = registrations(RET_UNRESOLVED).length;
+        const { clock, host } = await begin(RET_UNRESOLVED, {
+          prepare: (stand) => stand.answerReports(["wait"]),
+        });
+        await until("8a report", () => steps(host, "gap", "called").length === 1);
+        await reportRetryArmed(clock, RET_UNRESOLVED, before);
+        expect(acknowledged(RET_UNRESOLVED, before)).toEqual([]);
+        await pass(clock, periods.hostRetryMs, "8a report retry");
+        await until("8a registered", () => commits(RET_UNRESOLVED).length === 2);
+        expect(acknowledgesOf(acknowledged(RET_UNRESOLVED, before)[0])).toMatchObject({
+          reason: "unknown",
+        });
+        expect(host.reports()).toEqual([
+          expect.objectContaining({ kind: "context_unknown", ctx: RET_UNRESOLVED.ctx }),
+          expect.objectContaining({ kind: "context_unknown", ctx: RET_UNRESOLVED.ctx }),
+        ]);
+      }
+
+      await registerFirst(RET_EXPIRED);
+      {
+        const retiredRev = await retireHead(harness, RET_EXPIRED);
+        const retRecord = (await headRecords(harness, RET_EXPIRED)).find(
+          (each) => each.revision === retiredRev
+        );
+        if (retRecord === undefined) throw new Error("retirement record not found");
+        await purgeNotificationsBelow(harness, retRecord.seq + 1);
+        const before = registrations(RET_EXPIRED).length;
+        const retryPeriods = nativePeriods({ ...periods, hostRetryMs: 3_000 });
+        const { clock, host } = await begin(RET_EXPIRED, {
+          periods: retryPeriods,
+          prepare: (stand) => stand.answerReports(["wait"]),
+        });
+        await until("8b report", () => {
+          if (clock.pending().some((timer) => timer.ms === periods.unavailableRetryMs)) {
+            clock.advance(periods.unavailableRetryMs);
+          }
+          return steps(host, "gap", "called").length === 1;
+        });
+        expect((await readHead(harness, RET_EXPIRED)).revision).toBe(retiredRev);
+        expect(acknowledged(RET_EXPIRED, before)).toEqual([]);
+        await pass(clock, retryPeriods.hostRetryMs, "8b report retry");
+        await until("8b registered", () => commits(RET_EXPIRED).length === 2);
+        expect(acknowledgesOf(acknowledged(RET_EXPIRED, before)[0])).toMatchObject({
+          reason: "unknown",
+          revision: retiredRev,
+        });
+        expect(host.reports()).toEqual([
+          expect.objectContaining({ kind: "context_unknown", ctx: RET_EXPIRED.ctx }),
+          expect.objectContaining({ kind: "context_unknown", ctx: RET_EXPIRED.ctx }),
+        ]);
+      }
+
+      await registerFirst(RET_COLLECTED);
+      {
+        await retireHead(harness, RET_COLLECTED);
+        const deletedRev = await writeDeleteMarker(RET_COLLECTED, "72h");
+        const before = registrations(RET_COLLECTED).length;
+        const { clock, host } = await begin(RET_COLLECTED, {
+          minted: false,
+          prepare: (stand) => stand.answerReports(["wait"]),
+        });
+        await until("8c report", () => steps(host, "gap", "called").length === 1);
+        await reportRetryArmed(clock, RET_COLLECTED, before);
+        expect(acknowledged(RET_COLLECTED, before)).toEqual([]);
+        await pass(clock, periods.hostRetryMs, "8c report retry");
+        await until("8c registered", () => commits(RET_COLLECTED).length === 2);
+        expect(acknowledgesOf(acknowledged(RET_COLLECTED, before)[0])).toMatchObject({
+          reason: "unknown",
+          revision: deletedRev,
+        });
+        expect(host.reports()).toEqual([
+          expect.objectContaining({ kind: "context_unknown", ctx: RET_COLLECTED.ctx }),
+          expect.objectContaining({ kind: "context_unknown", ctx: RET_COLLECTED.ctx }),
+        ]);
+      }
+    });
+
+    test("(10, failed history read and case-8 unavailable inputs) a lost head whose history read fails and each store-state unavailable input of case 8 answers unavailable and advances no position", async () => {
+      await registerFirst(UNAVAIL_LOST);
+      const lostPosition = await readPosition(harness, UNAVAIL_LOST);
+      await loseHead(harness, UNAVAIL_LOST, "kept");
+      const beforeLost = registrations(UNAVAIL_LOST).length;
+      const restore = await failHistoryRead(harness);
+      let lostRun: Begun;
+      let lostRefusal: EnvoyContextRefusal;
+      try {
+        const clock = drivenClock(origin);
+        rowDrivesRetries(clock);
+        lostRun = await begin(UNAVAIL_LOST, { clock });
+        lostRefusal = await until("lost head answered unavailable", () =>
+          registrations(UNAVAIL_LOST, beforeLost)
+            .map((request) => answerAs(request, decodeEnvoyContextRefusal))
+            .find((answer) => answer !== undefined)
+        );
+        expect(lostRefusal).toMatchObject({ refused: "unavailable" });
+        expect(lostRun.host.reports()).toEqual([]);
+        expect((await readPosition(harness, UNAVAIL_LOST))?.position).toEqual(
+          lostPosition?.position
+        );
+      } finally {
+        await restore();
+      }
+      await pass(lostRun.clock, lostRefusal.retry_after_ms ?? 0, "retry after history restored");
+      await until("lost head recovered", () => commits(UNAVAIL_LOST).length === 2);
+      expect(lostRun.host.reports()).toEqual([
+        expect.objectContaining({ kind: "context_unknown", ctx: UNAVAIL_LOST.ctx }),
+      ]);
+
+      const js = jetstream(harness);
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      for (const [label, user] of [
+        ["missing-identity", UNAVAIL_MISSING_ID],
+        ["witness-other-identity", UNAVAIL_WITNESS_ID],
+        ["witness-differs-birth", UNAVAIL_WITNESS_DIFF],
+        ["before-reland", UNAVAIL_BEFORE_RELAND],
+        ["corrupt-record", UNAVAIL_CORRUPT],
+        ["before-reland-unconfirmed", UNAVAIL_UNCONFIRMED],
+      ] as const) {
+        const run = await begin(user);
+        await until(`${label} registered`, () => commits(user).length === 1);
+        await activated(user, run.clock);
+        await requestsAnswered(run.clock, periods);
+        const posBefore = (await readPosition(harness, user))?.position;
+        if (posBefore === undefined) throw new Error(`${label} has no position`);
+        const { revision, head } = await readHead(harness, user);
+        if (head === undefined) throw new Error(`${label} has no head`);
+        let restoreSource: (() => Promise<unknown>) | undefined;
+        if (label === "missing-identity") {
+          const ack = await js.publish(
+            contextHeadKeySubject(user.sid, user.ctx),
+            '{"v":2,"status":"registered"}',
+            { expect: { lastSubjectSequence: revision } }
+          );
+          await until("missing-identity landed", async () =>
+            (await headRecords(harness, user)).some((each) => each.revision === ack.seq)
+          );
+        } else if (label === "witness-other-identity") {
+          const witness = head.registration.witness;
+          if (witness === null) throw new Error("expected confirmed witness");
+          const bad: CatchupContextHead = {
+            ...head,
+            registration: {
+              ...head.registration,
+              witness: {
+                ...witness,
+                identity: {
+                  ...witness.identity,
+                  revision: (witness.identity.revision ?? revision) + 1,
+                },
+              },
+            },
+            expected_revision: revision,
+          };
+          await writeHead(harness, user, encodeCatchup("CatchupContextHead", bad), revision);
+        } else if (label === "witness-differs-birth") {
+          const witness = head.registration.witness;
+          if (witness === null) throw new Error("expected confirmed witness");
+          const bad: CatchupContextHead = {
+            ...head,
+            registration: {
+              ...head.registration,
+              witness: { ...witness, seq: (head.registration.seq ?? 1) + 1 },
+            },
+            expected_revision: revision,
+          };
+          await writeHead(harness, user, encodeCatchup("CatchupContextHead", bad), revision);
+        } else if (label === "before-reland") {
+          const regSeq = posBefore.registration_seq;
+          await dropHeadRecordsAbove(harness, user, regSeq - 1);
+          await restoreStream(harness, NOTIFICATIONS_STREAM, { restoredThrough: regSeq - 1 });
+          await landSync();
+        } else if (label === "before-reland-unconfirmed") {
+          const generation = await recordsGeneration(harness);
+          const unconfirmed: CatchupContextHead = {
+            ...head,
+            registration: {
+              ...head.registration,
+              identity: { origin: generation, revision: null },
+              seq: null,
+              stream: null,
+              witness: null,
+            },
+            change: {
+              ...head.change,
+              id: head.registration.id,
+              kind: "registration",
+              identity: { origin: generation, revision: null },
+            },
+            expected_revision: revision,
+          };
+          const own = await writeHead(
+            harness,
+            user,
+            encodeCatchup("CatchupContextHead", unconfirmed),
+            revision
+          );
+          const ownSeq = (await headRecords(harness, user)).find(
+            (record) => record.revision === own
+          )?.seq;
+          if (ownSeq === undefined) throw new Error("unconfirmed own record missing");
+          await dropHeadRecordsAbove(harness, user, ownSeq - 1);
+          await restoreStream(harness, NOTIFICATIONS_STREAM, { restoredThrough: ownSeq - 1 });
+          const { plan } = await service.layout();
+          const { config } = await jsm.streams.info(NOTIFICATIONS_STREAM);
+          const durable = "envoy_context_heads_2";
+          const deliver = "envoy.context.heads.2";
+          await jsm.consumers.add(plan.head_source.stream, {
+            ...plan.head_source.consumer,
+            durable_name: durable,
+            deliver_subject: deliver,
+            opt_start_seq: own,
+            pause_until: new Date(Date.now() + DAY_MS).toISOString(),
+          });
+          await jsm.streams.update(NOTIFICATIONS_STREAM, {
+            ...config,
+            sources: [
+              { ...plan.head_source.source, consumer: { name: durable, deliver_subject: deliver } },
+            ],
+          });
+          restoreSource = () => jsm.streams.update(NOTIFICATIONS_STREAM, config);
+        } else {
+          const originGen = await recordsGeneration(harness);
+          const unconfirmed: CatchupContextHead = {
+            status: "registered",
+            status_before: "unknown",
+            registration: {
+              ...head.registration,
+              identity: { origin: originGen, revision: null },
+              seq: null,
+              stream: null,
+              witness: null,
+            },
+            follows: head.follows,
+            change: {
+              ...head.change,
+              id: head.registration.id,
+              identity: { origin: originGen, revision: null },
+              kind: "registration",
+            },
+            parts: head.parts,
+            expected_revision: revision,
+          };
+          const ownRev = await writeHead(
+            harness,
+            user,
+            encodeCatchup("CatchupContextHead", unconfirmed),
+            revision
+          );
+          const ownSeq = (await headRecords(harness, user)).find((r) => r.revision === ownRev)?.seq;
+          if (ownSeq === undefined) throw new Error("own unconfirmed record missing");
+          const corruptAck = await js.publish(
+            contextHeadKeySubject(user.sid, user.ctx),
+            '{"v":2,"status":"registered"}',
+            { expect: { lastSubjectSequence: ownRev } }
+          );
+          await until("corrupt record landed", async () =>
+            (await headRecords(harness, user)).some((r) => r.revision === corruptAck.seq)
+          );
+          const validAfter: CatchupContextHead = {
+            ...unconfirmed,
+            registration: {
+              ...unconfirmed.registration,
+              identity: { origin: originGen, revision: ownRev },
+            },
+            change: {
+              ...unconfirmed.change,
+              identity: { origin: originGen, revision: ownRev },
+            },
+            expected_revision: corruptAck.seq,
+          };
+          await writeHead(
+            harness,
+            user,
+            encodeCatchup("CatchupContextHead", validAfter),
+            corruptAck.seq
+          );
+          await jsm.streams.deleteMessage(NOTIFICATIONS_STREAM, ownSeq, false);
+        }
+        rowDrivesRetries(run.clock);
+        const tailsBefore = service.requestsOf("tail", user).length;
+        run.clock.advance(periods.heartbeatMs);
+        const answer = await until(`${label} tail answered unavailable`, () =>
+          service
+            .requestsOf("tail", user)
+            .slice(tailsBefore)
+            .map((request) => answerAs(request, (raw) => decodeCatchup("CatchupTailAnswer", raw)))
+            .find((decoded) => decoded !== undefined)
+        );
+        expect(answer).toMatchObject({ refusal: { code: "unavailable" } });
+        expect(run.host.reports()).toEqual([]);
+        expect((await readPosition(harness, user))?.position).toMatchObject({
+          mailbox_seq: posBefore.mailbox_seq,
+          read_seq: posBefore.read_seq,
+        });
+        await restoreSource?.();
+      }
+    });
+
+    test("(6, bucket restore reusing revisions) an acknowledgement made stale by a restore of the bucket that reuses revision 0 meets a new challenge under the new generation, reported under its own key before committing", async () => {
+      const before = registrations(STALE_BUCKET).length;
+      const { clock, host } = await begin(STALE_BUCKET, {
+        minted: false,
+        prepare: (stand) => stand.answerReports(["wait"]),
+      });
+      await until("initial challenge reported", () => steps(host, "gap", "called").length === 1);
+      await reportRetryArmed(clock, STALE_BUCKET, before);
+      const g2 = randomId128();
+      await restoreBucketGeneration(g2);
+      await pass(clock, periods.hostRetryMs, "report retry after bucket restore");
+      await until("registered under new generation", () => commits(STALE_BUCKET).length === 1);
+      const sent = registrations(STALE_BUCKET, before);
+      expect(sent).toHaveLength(3);
+      expect(new Set(sent.map(changeOf)).size).toBe(3);
+      const [, earlier, later] = sent.map(acknowledgesOf) as [
+        undefined,
+        EnvoyContextBinding,
+        EnvoyContextBinding,
+      ];
+      expect(earlier.revision).toBe(0);
+      expect(later.revision).toBe(0);
+      expect(later.generation).toBe(g2);
+      expect(later.generation).not.toBe(earlier.generation);
+      expect(steps(host, "gap", "recorded")).toHaveLength(2);
     });
   }
 );

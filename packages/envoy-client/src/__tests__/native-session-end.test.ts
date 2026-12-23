@@ -25,11 +25,17 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
-import { collectHead } from "../../test/native/context-heads";
+import { collectHead, readHead } from "../../test/native/context-heads";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
 import { takesServiceRows } from "../../test/native/row-kinds";
-import { clusterHooks, START_MS, startSession, TOKEN } from "../../test/native/session-harness";
+import {
+  clusterHooks,
+  requestsAnswered,
+  START_MS,
+  startSession,
+  TOKEN,
+} from "../../test/native/session-harness";
 import { type StallProxy, startStallProxy } from "../../test/stall-proxy";
 import { CatchupClient } from "../native/catchup-client";
 import { nativePeriods } from "../native/clock";
@@ -38,20 +44,7 @@ import { ContextInbox } from "../native/inbox";
 import type { NativeSession } from "../native/session";
 import { endNativeSession, type NativeSessionEndReport } from "../native/session-end";
 
-// The end of a native session on the three-server cluster with the catch-up service
-// (test/native/catchup-service.ts): one operation retires every context of a session at once,
-// reports each answer with its send and answer time on the injected clock, the retried ones
-// included, and then closes each context's connection; a suspension retires nothing; and once the
-// end has begun, no tail answer or reconnect registers a context again. Every period is on a clock
-// the row drives. The service answers each request at once, so a row that needs an answer held or
-// lost, or a request held, holds or loses it on the session's connection (`connection-gate.ts`);
-// a route that a row cuts is a proxy whose close cuts the connections through it
-// (`stall-proxy.ts`); a head the service holds retired is one another instance of the session
-// retired through the service, and one it holds no registration of is a head key deleted as the
-// service's collection pass deletes one (`context-heads.ts`). The row that fills the service's
-// context store and the row that expires ENVOY_NOTIFICATIONS' records each run in a cluster of
-// their own, since either state holds for every context of its cluster. Run it alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-end.test.ts`.
+// Full-store and expiry cases need separate clusters because their state affects every context.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-session-end-host");
@@ -499,13 +492,19 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
       const first = present(FAILED[0], "the first context").user;
       const second = present(FAILED[1], "the second context").user;
       gate.hold("retire", { count: 1 });
+      const answerWaits = () =>
+        clock.pending().filter((timer) => timer.ms === periods.catchupAnswerWaitMs).length;
+      const waitsBefore = answerWaits();
       const endedAt = clock.now();
       const ending = endNativeSession(every(contexts));
+      // The service records its answer before the answer reaches the library, so the clock moves
+      // only once the second context's wait of R is cleared.
       await until(
-        "the second retirement answered while the first waits",
+        "the second retirement's answer taken while the first waits",
         () =>
           gate.held("retire").length === 1 &&
-          service.requestsOf("retire", second)[0]?.answer !== undefined
+          service.requestsOf("retire", second)[0]?.answer !== undefined &&
+          answerWaits() === waitsBefore + 1
       );
       clock.advance(periods.catchupAnswerWaitMs);
       const report = await settled("the end", ending);
@@ -640,7 +639,10 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
 
     test("a running session given the same retired and unknown tail answers registers each context again", async () => {
       const clock = drivenClock(START_MS);
-      await begin(RUNNING, clock);
+      const { hosts } = await begin(RUNNING, clock);
+      await requestsAnswered(clock, periods);
+      const reportsBefore = hosts.map((host) => host.reports().length);
+      const recordedBefore = hosts.map((host) => host.record());
       const registeredBefore = RUNNING.map(
         ({ user }) => service.requestsOf("register", user).length
       );
@@ -648,7 +650,36 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
       const second = present(RUNNING[1], "the second context");
       await retiredElsewhere(first.user);
       await collectHead(harness(), second.user, COLLECTED_MARKER_TTL);
+      const heads = await Promise.all(RUNNING.map(({ user }) => readHead(harness(), user)));
+      for (const host of hosts) host.authorityUnavailable(true);
       clock.advance(periods.heartbeatMs);
+      for (const [index, { user }] of RUNNING.entries()) {
+        const host = present(hosts[index], "the context's host");
+        const registered = registeredBefore[index] ?? 0;
+        try {
+          await until(
+            "the report's retry armed, or a registration sent before the report succeeded",
+            () =>
+              (host.reports().length > (reportsBefore[index] ?? 0) &&
+                clock.pending().some((timer) => timer.ms === periods.hostRetryMs)) ||
+              service.requestsOf("register", user).length > registered
+          );
+          await requestsAnswered(clock, periods);
+          expect(service.requestsOf("register", user)).toHaveLength(registered);
+          expect(await readHead(harness(), user)).toEqual(heads[index]);
+          expect(host.record()).toEqual(recordedBefore[index]);
+          expect(host.reports().slice(reportsBefore[index])).toEqual([
+            expect.objectContaining({
+              mailbox: "context",
+              ctx: user.ctx,
+              kind: index === 0 ? "context_retired" : "context_unknown",
+            }),
+          ]);
+        } finally {
+          host.authorityUnavailable(false);
+        }
+      }
+      clock.advance(periods.hostRetryMs);
       for (const [index, { user }] of RUNNING.entries()) {
         await untilRetried("the context registered again", clock, () =>
           service
@@ -656,6 +687,20 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
             .slice(registeredBefore[index] ?? 0)
             .some((request) => committed(request.answer) !== undefined)
         );
+        const host = present(hosts[index], "the context's host");
+        const reports = host.reports().slice(reportsBefore[index]);
+        expect(reports).toHaveLength(2);
+        expect(reports[1]).toEqual(reports[0]);
+        expect(
+          host
+            .events()
+            .filter(
+              (event) =>
+                event.item === "gap" &&
+                event.step === "recorded" &&
+                !Object.hasOwn(recordedBefore[index]?.sessions[user.sid]?.gaps ?? {}, event.key)
+            )
+        ).toHaveLength(1);
       }
     });
   }

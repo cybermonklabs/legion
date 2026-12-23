@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { agentSubject, issueReloadHints } from "@legion/contracts";
 import {
+  type CatchupContextHead,
   type CatchupRegisterResult,
   decodeCatchup,
+  ENVOY_CONTEXT_RECORDS_BUCKET,
+  ENVOY_CONTEXT_SYNC_KEY_SUBJECT,
+  ENVOY_CONTEXT_SYNC_SUBJECT,
   ENVOY_MAILBOXES_STREAM,
   type EnvoyContextBinding,
   type EnvoyNativePosition,
@@ -15,6 +19,7 @@ import {
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
+import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
 import {
   type CatchupPlan,
@@ -23,6 +28,7 @@ import {
   type ServedRequest,
 } from "../../test/native/catchup-service";
 import {
+  kvStream,
   type NativeSessionUser,
   NOTIFICATIONS_STREAM,
   nativeCluster,
@@ -30,7 +36,7 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import {
-  loseHead,
+  headRecords,
   readHead,
   relandHead,
   retireHead,
@@ -38,7 +44,11 @@ import {
 } from "../../test/native/context-heads";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { registrationMarkerSource } from "../../test/native/frame-builders";
-import { mintingStart, writeGenerationKey } from "../../test/native/generation-key";
+import {
+  mintingStart,
+  recordsGeneration,
+  writeGenerationKey,
+} from "../../test/native/generation-key";
 import { answered, type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
 import {
   dropHeadRecordsAbove,
@@ -62,20 +72,6 @@ import {
 import { nativePeriods } from "../native/clock";
 import { randomId128 } from "../native/ids";
 import type { NativeSession } from "../native/session";
-
-// R6 on the three-server cluster with the catch-up service (test/native/catchup-service.ts): a
-// registration marker of the context's own mailbox that names another pair than its position
-// makes the library ask catch-up with a tail check, which commits nothing; on `registered` with
-// another pair it writes `registered` with that pair, the answer's first watermark and read_seq 0
-// and reads its merged view again from 0, a sibling context's copies among it, activating only at
-// a marker stored above the mailbox_seq it kept; a marker of its own pair, a rebuilt one included,
-// changes nothing, and a marker a restore kept at or below restored_through activates nothing; on
-// a challenge it reports before it registers again; and an equal registration answered with the
-// registration in force's change id keeps read_seq and the position. Each pair the service
-// resolves comes from ENVOY_NOTIFICATIONS' own state: a restore's recovery record, the records it
-// kept, and the head the next epoch of the bucket's source stores again
-// (test/native/notifications-restore.ts), as the service's live tests make them. Run it alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-pair-change.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-pair-change-host");
@@ -105,11 +101,14 @@ const BACK = sessionUser("sess-pair-back");
 const BACK_RESTART = sessionUser("sess-pair-back-restart");
 const UNKNOWN = sessionUser("sess-pair-unknown");
 const UNKNOWN_RESTART = sessionUser("sess-pair-unknown-restart");
-/** The unknown histories: a head a restore of the bucket marked lost as kept, and as stale; a head
- *  a collection left as a creation record with its collect; and a registration whose witness and
- *  birth pair a restore of ENVOY_NOTIFICATIONS from another lineage leaves unreached, with its
- *  own record gone. */
-const HISTORIES = (["lost", "stale", "collected", "unresolvable"] as const).map((name) => ({
+const HISTORIES = (
+  [
+    "no-witness-or-birth",
+    "unreached-witness",
+    "expired-above-b",
+    "archive-before-first-restore",
+  ] as const
+).map((name) => ({
   name,
   user: sessionUser(`sess-pair-history-${name}`),
 }));
@@ -119,7 +118,6 @@ const LATE = sessionUser("sess-pair-late-marker");
 const KEPT = contextOf(NAMED, "sess-pair-kept-marker");
 const KEPT_SIBLING = contextOf(SIBLING, KEPT.sid);
 
-/** A position's fields less its watermark, which a registration replaces. */
 function withoutWatermark(position: EnvoyNativePosition) {
   const { accounted_seq: _seq, accounted_at: _at, ...rest } = position;
   return rest;
@@ -166,11 +164,7 @@ function retryingClock(start: number): DrivenClock {
     const sessions: NativeSession[] = [];
     let harness: NatsConnection;
     let plan: CatchupPlan;
-    /** Where each row's driven clock starts: a host mints the session id there, after the
-     *  generation key, so the first registration of a new context it minted is answered new. */
     let origin = START_MS;
-    /** The epoch of the bucket's source ENVOY_NOTIFICATIONS takes the heads from: each head stored
-     *  again begins the next. */
     let epoch = 1;
 
     clusterHooks(cluster, {
@@ -188,12 +182,11 @@ function retryingClock(start: number): DrivenClock {
       await Promise.all(sessions.splice(0).map((session) => session.close()));
     });
 
-    /** `user`'s session under `token` on a driven clock with a host following SEED on `directory`,
-     *  once its context passed its activation point and its first read was answered. */
     async function active(
       user: NativeSessionUser,
       directory: string = hostDirectory(),
-      token: TokenAnswer = TOKEN
+      token: TokenAnswer = TOKEN,
+      follows: readonly string[] = [SEED]
     ): Promise<{
       readonly clock: DrivenClock;
       readonly host: HostStandIn;
@@ -201,7 +194,7 @@ function retryingClock(start: number): DrivenClock {
       readonly position: EnvoyNativePosition;
     }> {
       const clock = retryingClock(origin);
-      const host = hostStandIn({ directory, now: () => clock.now(), follows: [SEED] });
+      const host = hostStandIn({ directory, now: () => clock.now(), follows });
       const session = await startSession({ cluster, user, clock, host, periods, token });
       sessions.push(session);
       const position = await positionWhen(
@@ -214,8 +207,6 @@ function retryingClock(start: number): DrivenClock {
       return { clock, host, session, position };
     }
 
-    /** The registration requests of `user`'s context catch-up got from the `from`th on, a
-     *  manifest's in place of its part requests, whose bodies are no JSON. */
     function registrations(user: NativeSessionUser, from = 0): ServedRequest[] {
       return service
         .requestsOf("register", user)
@@ -314,6 +305,61 @@ function retryingClock(start: number): DrivenClock {
       await dropHeadRecordsAbove(harness, user, registrationSeq - 1);
       await restoreStream(harness, NOTIFICATIONS_STREAM, { restoredThrough: registrationSeq - 1 });
       await purgeNotificationsBelow(harness, registrationSeq + 1);
+    }
+
+    // Source progress must prove earlier heads landed before a resolution may replace them.
+    async function landSync(): Promise<number> {
+      const ack = await jetstream(harness).publish(
+        ENVOY_CONTEXT_SYNC_KEY_SUBJECT,
+        encodeCatchup("CatchupContextSync", { nonce: randomId128() })
+      );
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const recordsStream = kvStream(ENVOY_CONTEXT_RECORDS_BUCKET);
+      await until(`sync revision ${ack.seq} landed`, async () => {
+        const msg = await jsm.streams
+          .getMessage(NOTIFICATIONS_STREAM, { last_by_subj: ENVOY_CONTEXT_SYNC_SUBJECT })
+          .catch(() => null);
+        const source = msg?.header?.get("Nats-Stream-Source") ?? "";
+        return source.startsWith(recordsStream) && Number(source.split(" ")[1]) >= ack.seq;
+      });
+      return ack.seq;
+    }
+
+    async function writeUnconfirmedHead(
+      user: NativeSessionUser
+    ): Promise<{ readonly revision: number; readonly seq: number }> {
+      const { revision, head } = await readHead(harness, user);
+      if (head === undefined) throw new Error(`${user.sid}.${user.ctx} holds no head`);
+      const origin = await recordsGeneration(harness);
+      const unconfirmed: CatchupContextHead = {
+        status: "registered",
+        status_before: "unknown",
+        registration: {
+          ...head.registration,
+          identity: { origin, revision: null },
+          seq: null,
+          stream: null,
+          witness: null,
+        },
+        follows: head.follows,
+        change: {
+          ...head.change,
+          id: head.registration.id,
+          identity: { origin, revision: null },
+          kind: "registration",
+        },
+        parts: head.parts,
+        expected_revision: revision,
+      };
+      const nextRev = await writeHead(
+        harness,
+        user,
+        encodeCatchup("CatchupContextHead", unconfirmed),
+        revision
+      );
+      const record = (await headRecords(harness, user)).find((each) => each.revision === nextRev);
+      if (record === undefined) throw new Error(`unconfirmed head revision ${nextRev} not found`);
+      return { revision: nextRev, seq: record.seq };
     }
 
     test("(1) a marker naming another pair is answered by a tail check: the library writes registered with the tail's pair, its first watermark and read_seq 0, keeping mailbox_seq, reads its merged view again from 0, its host gets a sibling context's copy below the new pair's sequence through that read, and it activates at that marker", async () => {
@@ -564,27 +610,63 @@ function retryingClock(start: number): DrivenClock {
       });
     }
 
-    test("(8) a tail check answering an unknown challenge in each unknown history is reported context_unknown with the follows the host holds before the registration again, which goes with acknowledges under a new change id", async () => {
+    test("(8) a tail check answering an unknown challenge in each of the four unknown histories of registration-resolution case 8 is reported context_unknown with the follows the host holds before the registration again, which goes with acknowledges under a new change id", async () => {
       for (const { name, user } of HISTORIES) {
         const { ctx } = user;
+        const beforeFirst =
+          name === "archive-before-first-restore"
+            ? await streamState(harness, NOTIFICATIONS_STREAM)
+            : undefined;
+        const afterFirst =
+          beforeFirst === undefined
+            ? undefined
+            : await restoreStream(harness, NOTIFICATIONS_STREAM, {
+                restoredThrough: beforeFirst.last,
+              });
         const run = await active(user);
         const committed = commits(user).length;
         const before = registrations(user).length;
-        // The host answers the challenge's first report `wait`: only the report asked again,
-        // which it records and answers success, lets the registration go.
-        run.host.answerReports(["wait"]);
-        if (name === "lost" || name === "stale") {
-          await loseHead(harness, user, name === "lost" ? "kept" : name);
-        } else if (name === "collected") {
-          const { revision } = await readHead(harness, user);
-          const collected = encodeCatchup("CatchupContextCreation", {
-            create: true,
-            collect: { keys: 2 },
+        if (name === "no-witness-or-birth") {
+          const own = await writeUnconfirmedHead(user);
+          await purgeNotificationsBelow(harness, own.seq + 1);
+          const synced = await landSync();
+          expect(synced).toBeGreaterThan(own.revision);
+        } else if (name === "unreached-witness") {
+          const moved = await movePair(user, run.position.registration_seq);
+          run.clock.advance(periods.heartbeatMs);
+          await until(
+            "the witness written under the moved identity",
+            async () =>
+              (await readHead(harness, user)).head?.registration.witness?.stream ===
+              registrationStream(moved.identity)
+          );
+          await requestsAnswered(run.clock, periods);
+          await dropHeadRecordsAbove(harness, user, 0);
+          await restoreStream(harness, NOTIFICATIONS_STREAM, {
+            previous: randomId128(),
+            restoredThrough: run.position.registration_seq - 1,
           });
-          await writeHead(harness, user, collected, revision);
+          await landSync();
+        } else if (name === "expired-above-b") {
+          const moved = await movePair(user, run.position.registration_seq);
+          await purgeNotificationsBelow(harness, moved.seq + 1);
+          await landSync();
         } else {
-          await unresolve(user, run.position.registration_seq);
+          await until(
+            "the witness written in the first restore's identity",
+            async () =>
+              (await readHead(harness, user)).head?.registration.witness?.stream ===
+              registrationStream(afterFirst as string)
+          );
+          await dropHeadRecordsAbove(harness, user, beforeFirst?.last ?? 0);
+          await restoreStream(harness, NOTIFICATIONS_STREAM, {
+            previous: beforeFirst?.identity,
+            restoredThrough: beforeFirst?.last ?? 0,
+          });
+          await landSync();
         }
+        expect((await readHead(harness, user)).head?.lost).toBeUndefined();
+        run.host.answerReports(["wait"]);
         run.clock.advance(periods.heartbeatMs);
         await until(
           `registered again after the ${name} history`,

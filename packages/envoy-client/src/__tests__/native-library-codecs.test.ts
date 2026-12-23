@@ -1,13 +1,34 @@
-import { afterAll, beforeAll, expect, mock } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  expect,
+  mock,
+  describe as serviceDescribe,
+  test as serviceTest,
+} from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import * as contracts from "@legion/contracts";
 import * as native from "@legion/contracts/envoy-native";
+import { hostGate } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import { type Msg, type NatsConnection, headers as natsHeaders } from "@nats-io/nats-core";
 import ts from "typescript";
+import { catchupRigMissing } from "../../test/native/catchup-service";
+import { CREATION_CODEC_CASE, CREATION_CODEC_RUN } from "../../test/native/codec-creation-case";
+import {
+  CODEC_SWAP_PRELOAD,
+  ENVOY_NATIVE_CODEC_SWAP,
+  type NamedCodecSwap,
+} from "../../test/native/codec-swap-preload";
 import { drivenClock } from "../../test/native/driven-clock";
 import { CTX, SID } from "../../test/native/frame-builders";
-import { otherDescribe as describe, otherTest as test } from "../../test/native/row-kinds";
+import {
+  otherDescribe as describe,
+  takesServiceRows,
+  otherTest as test,
+} from "../../test/native/row-kinds";
 import {
   CatchupClient,
   type CatchupClientVerb,
@@ -23,23 +44,12 @@ import { natsPositionStore } from "../native/positions";
 import { presenceEntry } from "../native/presence";
 import { inboxRoleServiceTransport } from "../native/receipts";
 import { readRoleCatchup } from "../native/role-catchup";
-
-// The library reaches each native wire form only through the codecs of @legion/contracts and keeps
-// none of its own. Each form comes from the contracts' shared vector files rather than from what
-// the library imports, so a form the library writes or reads itself is still listed. For a form
-// the library reaches, the swap puts a mutant in place of the contracts' codec of that form, in
-// the module the library imports, and the library's own path runs against the form's vectors:
-// each must come out otherwise under the mutant and as the vector says without it. A form it does
-// not reach is listed with the search that shows no file of src/native/ imports its codec, and the
-// census at the end holds src/native/ to the JSON and bytes it handles itself today, so a path that
-// starts to write or read a form on its own fails there.
+import { spawnWatched } from "../process-group";
 
 const NATIVE_VECTORS = path.join(import.meta.dir, "../../../contracts/fixtures/envoy-native");
 const CATCHUP_VECTORS = path.join(import.meta.dir, "../../../envoy/listenerwire/testdata/catchup");
 const LIBRARY = path.join(import.meta.dir, "../native");
 
-// The real exports, taken before any swap: mock.module puts a swap in place inside the module's
-// own namespace, so these copies are what the swap stands in for and what the rows expect.
 const REAL_NATIVE = { ...native };
 const REAL_CONTRACTS = { ...contracts };
 const NATIVE_EXPORTS: Readonly<Record<string, unknown>> = REAL_NATIVE;
@@ -1266,50 +1276,81 @@ const SWAPPED_EXPORTS = new Set(
   )
 );
 
-/**
- * The forms whose case is a named row of another file under src/__tests__/: a scenario of the
- * library under a mutant of the row's own, for a form whose vectors no library path takes alone.
- * Each entry names the file and the row, which must be there.
- */
-const NAMED_CASES: Readonly<Record<string, { readonly file: string; readonly row: string }>> = {
+interface NamedCase {
+  readonly file: string;
+  readonly row: string;
+  readonly label: string;
+  /** Below the parent's 45 s guard so a wait-deadline failure finishes inside the parent row. */
+  readonly timeoutMs: number;
+  readonly failure: RegExp;
+}
+
+const NAMED_CASES: Readonly<Record<NamedCodecSwap, NamedCase>> = {
   CatchupContextCreation: {
-    file: "native-report-before-replacement.test.ts",
-    row: "(7, codecs creation record) a registration in parts over a missing head writes the creation record and asks contextIsNew over its manifest's challenge; a later registration in parts a retirement lands under between its first part and its manifest is reported, then sent again with acknowledges",
+    file: "native-term-marker.test.ts",
+    row: CREATION_CODEC_CASE,
+    label: "the in-parts creation-record scenario",
+    timeoutMs: 35_000,
+    failure: /"outcome": "new"|context_unknown/,
   },
   "frames.json#mailbox_predecessors": {
     file: "native-term-marker.test.ts",
     row: "(3) a live copy whose Envoy-Mailbox-Predecessor does not parse is dropped and counted before any catch-up read, reaches no host and moves no position; a copy with no such header is then taken",
+    label: "(3) of native-term-marker.test.ts",
+    timeoutMs: 20_000,
+    failure: /waiting for the copy dropped/,
   },
 };
 
-/** The name of each `test` row of `file`, a `test.*` row's too. */
-function rowNames(file: string): string[] {
-  const source = ts.createSourceFile(
-    file,
-    readFileSync(path.join(import.meta.dir, file), "utf8"),
-    ts.ScriptTarget.Latest,
-    true
-  );
-  const names: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node)) {
-      const callee = ts.isPropertyAccessExpression(node.expression)
-        ? node.expression.expression
-        : node.expression;
-      const [first] = node.arguments;
-      if (
-        ts.isIdentifier(callee) &&
-        callee.text === "test" &&
-        first !== undefined &&
-        ts.isStringLiteralLike(first)
-      ) {
-        names.push(first.text);
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return names;
+const PACKAGE_ROOT = path.join(import.meta.dir, "../..");
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
+
+async function runNamedCase(
+  named: NamedCase,
+  tmpdir: string,
+  swap: NamedCodecSwap | undefined
+): Promise<{ readonly exitCode: number; readonly output: string }> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) env[key] = value;
+  }
+  env["LEGION_TEST_NATIVE_ROWS"] = "service";
+  env["TMPDIR"] = tmpdir;
+  env["BUN_RUNTIME_TRANSPILER_CACHE_PATH"] = "0";
+  if (named.row === CREATION_CODEC_CASE) env[CREATION_CODEC_RUN] = "1";
+  else delete env[CREATION_CODEC_RUN];
+  if (swap === undefined) delete env[ENVOY_NATIVE_CODEC_SWAP];
+  else env[ENVOY_NATIVE_CODEC_SWAP] = swap;
+  const args = [
+    process.execPath,
+    "test",
+    "--timeout",
+    String(named.timeoutMs),
+    ...(swap === undefined ? [] : ["--preload", CODEC_SWAP_PRELOAD]),
+    `src/__tests__/${named.file}`,
+    "-t",
+    named.row.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+  ];
+  const { child, endGroup } = spawnWatched(args, {
+    cwd: PACKAGE_ROOT,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  try {
+    const [exitCode, stdout, stderr] = await settled(
+      `${named.file} (${swap ?? "no swap"})`,
+      Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ])
+    );
+    return { exitCode, output: `${stdout}\n${stderr}` };
+  } finally {
+    endGroup();
+    await child.exited.catch(() => {});
+  }
 }
 
 /** The module's exports with a stand-in for each swapped one, which runs the mutant in place. */
@@ -1355,13 +1396,7 @@ describe("the library reaches each wire form only through the contracts' codec",
   for (const shared of FORMS) {
     const kase = CASES[shared.name];
     const codecs = codecsOf(shared) ?? [];
-    const named = NAMED_CASES[shared.name];
-    if (named !== undefined) {
-      test(`${shared.name}: its named case is the row "${named.row}" of ${named.file}`, () => {
-        expect(rowNames(named.file)).toContain(named.row);
-      });
-      continue;
-    }
+    if (shared.name in NAMED_CASES) continue;
     if (kase === undefined) {
       test(`${shared.name}: no file of src/native/ imports its codec (${codecs.map(codecName).join(", ")})`, () => {
         expect(
@@ -1405,3 +1440,30 @@ describe("the library reaches each wire form only through the contracts' codec",
     }).toEqual({ sites: [...OWN_SITES].sort(), wireStrings: [] });
   });
 });
+
+(takesServiceRows ? catchupGate.describe : serviceDescribe.skip)(
+  "the named library cases under swapped contracts codecs",
+  () => {
+    const childTmpdirs = temporaryDirectories("native-library-codecs-swap");
+
+    for (const [formName, named] of Object.entries(NAMED_CASES) as [NamedCodecSwap, NamedCase][]) {
+      serviceTest(`${formName}: ${named.label} passes without the swap`, async () => {
+        const run = await runNamedCase(named, childTmpdirs(), undefined);
+        expect(run.exitCode, run.output).toBe(0);
+        expect(run.output).toMatch(/\b1 pass\b/);
+        expect(run.output).toMatch(/\b0 fail\b/);
+      });
+
+      serviceTest(
+        `${formName}: ${named.label} fails when the contracts' codec is swapped`,
+        async () => {
+          const run = await runNamedCase(named, childTmpdirs(), formName);
+          expect(run.exitCode, run.output).not.toBe(0);
+          expect(run.output).toMatch(/\b0 pass\b/);
+          expect(run.output).toMatch(/\b1 fail\b/);
+          expect(run.output).toMatch(named.failure);
+        }
+      );
+    }
+  }
+);

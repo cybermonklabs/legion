@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A native session's follow or unfollow that catch-up commits while the context registers again
+  now stays in the follow set the next registration sends: the library applies a commit answer
+  only once no registration is under way. A superseded follow or unfollow resends only topics
+  not reversed by a later opposite call, under a new change id. With none left, it returns its
+  exact known historical commit without applying its topics or registration pair. If no operation
+  commit is known, an actual unknown refusal followed by a registered tail instead rejects with
+  NativeChangeRefused preserving that refusal.
+time: 2026-12-23T18:40:00Z
+custom:
+  Issue: INFRA-9025

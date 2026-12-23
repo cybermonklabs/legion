@@ -239,12 +239,25 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
     test("after the context's activation a tail check that offers predecessor mail sends an inherited read: the host gets P's copies in stream order, the same copy as a live frame and a catch-up frame of P's mailbox outside a pending read are dropped and counted, the next tail check reports P's last sequence, no position of the context's own moves, and the context's grant refuses a write of the progress key", async () => {
       const { sid, ctx } = AFTER;
       const log = await requestLog(cluster, harness, AFTER);
+      const key = predecessorProgressKeySubject(sid, ctx, PRED_AFTER.sid);
+      const published: string[] = [];
+      const gate = connectionGate();
+      const connect = gate.connect;
+      gate.connect = async (options) => {
+        const connection = await connect(options);
+        const publish = connection.publish.bind(connection);
+        connection.publish = (subject, payload, options) => {
+          published.push(subject);
+          publish(subject, payload, options);
+        };
+        return connection;
+      };
       const { clock, host, session, controls, running } = await beginOn(
         cluster,
         sessions,
         AFTER,
         hostDirectory(),
-        { token: PREDECESSOR_TOKEN }
+        { token: PREDECESSOR_TOKEN, gate }
       );
       await positionWhen(
         harness,
@@ -298,6 +311,7 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
       await fence(harness, sid, controls);
       expect(session.counters().frames.unreadable_mailbox).toBe(unreadable + 2);
       expect(host.events()).toHaveLength(events);
+      expect(published).not.toContain(key);
 
       await requestsAnswered(clock, periods);
       heartbeat(clock);
@@ -319,10 +333,10 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
       expect(after?.position.read_seq).toBe(before?.position.read_seq as number);
       expect(after?.position.mailbox_seq).toBe(before?.position.mailbox_seq as number);
       expect(shown(host, sid).filter((digest) => digest === first.digest)).toHaveLength(1);
+      expect(published).not.toContain(key);
 
       // Catch-up alone writes the progress key: the context's own grant does not reach it, the
       // server refuses the write, and the key keeps the service's record.
-      const key = predecessorProgressKeySubject(sid, ctx, PRED_AFTER.sid);
       const kept = await predecessorProgressOf(harness, AFTER, PRED_AFTER.sid);
       const own = await cluster.connectSession(sid, ctx);
       open.push(own);

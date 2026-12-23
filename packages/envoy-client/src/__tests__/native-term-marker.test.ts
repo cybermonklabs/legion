@@ -27,6 +27,10 @@ import {
   publishFanout,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
+import {
+  CREATION_CODEC_RUN,
+  registerCreationCodecCase,
+} from "../../test/native/codec-creation-case";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { republished } from "../../test/native/frame-builders";
 import {
@@ -82,6 +86,13 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-term-marker-host");
 const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
+
+if (process.env[CREATION_CODEC_RUN] === "1") {
+  (takesServiceRows ? catchupGate.describe : describe.skip)(
+    "the in-parts creation codec scenario",
+    registerCreationCodecCase
+  );
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** No heartbeat or presence put falls due, so no tail check reads catch-up during a row. */
@@ -163,6 +174,7 @@ interface GapItemRun {
       readonly host: HostStandIn;
       readonly session: NativeSession;
       readonly controls: AgentStreamControl[];
+      readonly clock: DrivenClock;
       readonly reads: number;
     }> {
       const clock = drivenClock(START_MS);
@@ -179,7 +191,7 @@ interface GapItemRun {
       });
       sessions.push(session);
       await positionWhen(harness, user, "the context activated", (p) => p.read_seq > 0);
-      return { host, session, controls, reads: service.requestsOf("catchup", user).length };
+      return { host, session, controls, clock, reads: service.requestsOf("catchup", user).length };
     }
 
     /** The headers fan-out writes on a term marker of `user`'s mailbox under `identity`
@@ -297,6 +309,23 @@ interface GapItemRun {
 
     test("(3) a live copy whose Envoy-Mailbox-Predecessor does not parse is dropped and counted before any catch-up read, reaches no host and moves no position; a copy with no such header is then taken", async () => {
       const run = await activated(UNPARSED);
+      await requestsAnswered(run.clock, periods);
+      const accounted = await until("the activation read's answer", () => {
+        for (const request of [...service.requestsOf("catchup", UNPARSED)].reverse()) {
+          if (request.answer === undefined) continue;
+          const answer = decodeCatchup("CatchupCatchupAnswer", request.answer);
+          if ("result" in answer) return answer.result;
+        }
+        return undefined;
+      });
+      await positionWhen(
+        harness,
+        UNPARSED,
+        "the activation read's accounted watermark durable",
+        (position) =>
+          position.accounted_seq === accounted.tail_seq &&
+          position.accounted_at === accounted.tail_at
+      );
       const first = await storeCopy(cluster, harness, UNPARSED, { label: "first" });
       const before = await positionWhen(
         harness,
@@ -304,6 +333,7 @@ interface GapItemRun {
         "the first copy handled",
         (p) => p.mailbox_seq === first.seq
       );
+      const readsBefore = service.requestsOf("catchup", UNPARSED).length;
       const jsm = await jetstreamManager(harness, { checkAPI: false });
       const { tail } = await mailboxesState(jsm);
       const mailbox = sessionMailboxSubject(UNPARSED.sid, UNPARSED.ctx);
@@ -325,7 +355,7 @@ interface GapItemRun {
         () => run.session.counters().frames.invalid_header === dropped + 1
       );
       await fence(harness, UNPARSED.sid, run.controls);
-      expect(service.requestsOf("catchup", UNPARSED)).toHaveLength(run.reads);
+      expect(service.requestsOf("catchup", UNPARSED)).toHaveLength(readsBefore);
       expect((await readPosition(harness, UNPARSED))?.position).toEqual(before);
       expect(shown(run.host, UNPARSED.sid)).toEqual([first.digest]);
       const next = await storeCopy(cluster, harness, UNPARSED, { label: "with no header" });

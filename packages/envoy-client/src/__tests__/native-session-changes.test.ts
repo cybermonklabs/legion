@@ -43,20 +43,7 @@ import { changeNativeScope } from "../native/scope";
 import { NativeChangeRefused, type NativeSession } from "../native/session";
 import { endNativeSession } from "../native/session-end";
 
-// A context's follow and unfollow on the three-server cluster: each is one change under a change
-// id every retry keeps, applied by its commit answer, one at a time in call order; a change
-// refused `retired` or `unknown` takes the tail check first, then the challenge's report and the
-// registration again with `acknowledges`, or no gap where another instance registered the context
-// in between; a retry whose change record aged out is applied as a new change; and a retirement
-// refused `unknown` for a lost retired head takes the same path while the session runs on in a new
-// context, and is only reported at the session's end. The rows of the refusal words and of the
-// change cases run on the catch-up stand-in; the order of changes, a follow refused retired or
-// unknown and the end's refused retirement run on the catch-up service
-// (test/native/catchup-service.ts), each in a cluster of its own. On the service a context is
-// retired by another instance of its session, carries a restore's loss mark on its head for
-// unknown, and a change kept out is held on the session's connection (`connectionGate`), a late
-// answer on the wire. Run it alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-changes.test.ts`.
+// The service answers immediately, so refusal-order cases hold requests on the session's wire.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-session-changes-host");
@@ -190,16 +177,38 @@ describe.skipIf(!takesStandInRows)(
         .filter((verb) => verb !== "catchup");
     }
 
-    /** Has `user`'s context registered again through the next heartbeat's tail check, answered
-     *  `unknown`. The clock moves to that heartbeat and no further, so the check's own wait for its
-     *  answer does not fall due in the same move. */
-    async function registerAgain(user: NativeSessionUser, clock: DrivenClock): Promise<void> {
-      const registrations = catchup.requestsOf("register", user).length;
-      catchup.tailState(user.sid, user.ctx, { state: "unknown" });
+    async function registerAgain(
+      user: NativeSessionUser,
+      clock: DrivenClock,
+      host: HostStandIn
+    ): Promise<void> {
       await requestsAnswered(clock, periods);
+      const registrations = catchup.requestsOf("register", user).length;
+      const durable = catchup.registered(user.sid, user.ctx);
+      catchup.tailState(user.sid, user.ctx, { state: "unknown" });
+      host.authorityUnavailable(true);
       const heartbeat = clock.pending().find((timer) => timer.ms === periods.heartbeatMs);
       if (heartbeat === undefined) throw new Error("no heartbeat is armed");
       clock.advance(heartbeat.dueAt - clock.now());
+      try {
+        await until(
+          "the report's retry armed, or a registration sent before the report succeeded",
+          () =>
+            clock.pending().some((timer) => timer.ms === periods.hostRetryMs) ||
+            catchup.requestsOf("register", user).length > registrations
+        );
+        await requestsAnswered(clock, periods);
+        expect(catchup.requestsOf("register", user)).toHaveLength(registrations);
+        expect(catchup.registered(user.sid, user.ctx)).toEqual(durable);
+        expect(host.reports().at(-1)).toMatchObject({
+          mailbox: "context",
+          ctx: user.ctx,
+          kind: "context_unknown",
+        });
+      } finally {
+        host.authorityUnavailable(false);
+      }
+      clock.advance(periods.hostRetryMs);
       await until(
         "the registration again",
         () => catchup.requestsOf("register", user).length === registrations + 1
@@ -243,7 +252,7 @@ describe.skipIf(!takesStandInRows)(
 
       // The host's follows are not what a registration sends from now on: the library's set is.
       host.setFollows([]);
-      await registerAgain(APPLIED, clock);
+      await registerAgain(APPLIED, clock, host);
       expect(catchup.requestsOf("register", APPLIED).at(-1)?.request).toMatchObject({
         topics: [SEED, TOPIC_A, TOPIC_B],
       });
@@ -251,7 +260,7 @@ describe.skipIf(!takesStandInRows)(
 
     test("an unfollow is applied by its commit answer, its retries after unavailable and after a lost answer go under the same change id and new request ids and apply it once, and a new unfollow draws a new change id", async () => {
       const { sid, ctx } = UNFOLLOWED;
-      const { clock, session } = await begin(UNFOLLOWED);
+      const { clock, host, session } = await begin(UNFOLLOWED);
       catchup.refuse("unfollow", { refused: "unavailable", retry_after_ms: 1_000 });
       const unfollowing = session.unfollow([SEED]);
       await until("the wait the refusal names", () =>
@@ -278,7 +287,7 @@ describe.skipIf(!takesStandInRows)(
 
       const again = await settled("a second unfollow", session.unfollow([TOPIC_A]));
       expect(again.change).not.toBe(commit.change);
-      await registerAgain(UNFOLLOWED, clock);
+      await registerAgain(UNFOLLOWED, clock, host);
       expect(catchup.requestsOf("register", UNFOLLOWED).at(-1)?.request).toMatchObject({
         topics: [],
       });
@@ -288,17 +297,25 @@ describe.skipIf(!takesStandInRows)(
       const { sid, ctx } = RECOVERY;
       const { clock, host, session } = await begin(RECOVERY);
       const registrations = catchup.requestsOf("register", RECOVERY).length;
+      const durable = catchup.registered(sid, ctx);
       host.authorityUnavailable(true);
       catchup.tailState(sid, ctx, { state: "retired", retirementSeq: 17 });
       const following = session.follow([TOPIC_A]);
       const unfollowing = session.unfollow([SEED]);
       try {
-        await until("the gap waiting on the host", () => gaps(host, sid, "called").length > 0);
+        await until(
+          "the report's retry armed, or a registration sent before the report succeeded",
+          () =>
+            clock.pending().some((timer) => timer.ms === periods.hostRetryMs) ||
+            catchup.requestsOf("register", RECOVERY).length > registrations
+        );
         await requestsAnswered(clock, periods);
         expect(catchup.applied(sid, ctx)).toEqual([]);
         expect(catchup.requestsOf("follow", RECOVERY)).toHaveLength(1);
         expect(catchup.requestsOf("unfollow", RECOVERY)).toEqual([]);
         expect(catchup.requestsOf("register", RECOVERY)).toHaveLength(registrations);
+        expect(catchup.registered(sid, ctx)).toEqual(durable);
+        expect(contextGaps(host, sid)).toEqual(["context_retired 17"]);
       } finally {
         host.authorityUnavailable(false);
         clock.advance(periods.hostRetryMs);
@@ -319,7 +336,7 @@ describe.skipIf(!takesStandInRows)(
 
     test("a follow refused bare with a word that is no retry and neither retired nor unknown, or answered with a Services error, is returned to the caller with nothing changed, a follow of no topic is refused before anything is sent, and the next change goes on", async () => {
       const { sid, ctx } = REFUSED;
-      const { clock, session } = await begin(REFUSED);
+      const { clock, host, session } = await begin(REFUSED);
       catchup.refuse("follow", { refused: "too_many_topics" });
       const refused = await settled(
         "the refused follow",
@@ -359,7 +376,7 @@ describe.skipIf(!takesStandInRows)(
       expect(catchup.applied(sid, ctx)).toEqual([
         { verb: "follow", topics: [TOPIC_B], answer: later },
       ]);
-      await registerAgain(REFUSED, clock);
+      await registerAgain(REFUSED, clock, host);
       expect(catchup.requestsOf("register", REFUSED).at(-1)?.request).toMatchObject({
         topics: [SEED, TOPIC_B],
       });
@@ -444,9 +461,28 @@ describe.skipIf(!takesStandInRows)(
       const following = session.follow([TOPIC_A]);
       await until("the follow applied", () => catchup.applied(sid, ctx).length === 1);
       const from = verbsOf(AGED_RETIRED).length;
+      const registrations = catchup.requestsOf("register", AGED_RETIRED).length;
+      const durable = catchup.registered(sid, ctx);
       catchup.ageOutChanges(sid, ctx);
       catchup.tailState(sid, ctx, { state: "retired", retirementSeq: 11 });
+      host.authorityUnavailable(true);
       clock.advance(periods.catchupAnswerWaitMs);
+      try {
+        await until(
+          "the report's retry armed, or a registration sent before the report succeeded",
+          () =>
+            clock.pending().some((timer) => timer.ms === periods.hostRetryMs) ||
+            catchup.requestsOf("register", AGED_RETIRED).length > registrations
+        );
+        await requestsAnswered(clock, periods);
+        expect(catchup.requestsOf("register", AGED_RETIRED)).toHaveLength(registrations);
+        expect(catchup.registered(sid, ctx)).toEqual(durable);
+        expect(gaps(host, sid, "effect")).toEqual([]);
+        expect(contextGaps(host, sid)).toEqual(["context_retired 11"]);
+      } finally {
+        host.authorityUnavailable(false);
+      }
+      clock.advance(periods.hostRetryMs);
       const commit = await settled("the follow", following);
 
       expect(changeVerbs(AGED_RETIRED, from)).toEqual([
@@ -472,7 +508,7 @@ describe.skipIf(!takesStandInRows)(
       ]);
       expect(catchup.follows(sid, ctx)).toEqual([SEED, TOPIC_A]);
       await until("the gap shown", () => gaps(host, sid, "effect").length > 0);
-      expect(contextGaps(host, sid)).toEqual(["context_retired 11"]);
+      expect(contextGaps(host, sid)).toEqual(["context_retired 11", "context_retired 11"]);
     });
 
     test("a change of scope's retirement of the old context refused unknown for a retired head that carries lost takes the tail check, reports context_unknown, registers the old context again with its follow set and `acknowledges`, and sends the retirement again under its change id, applied", async () => {
@@ -487,11 +523,15 @@ describe.skipIf(!takesStandInRows)(
       await until("O's first read", () => catchup.requestsOf("catchup", SCOPE_OLD).length > 0);
       await requestsAnswered(clock, periods);
       const from = verbsOf(SCOPE_OLD).length;
+      const registrations = catchup.requestsOf("register", SCOPE_OLD).length;
+      const durable = catchup.registered(SCOPE_OLD.sid, SCOPE_OLD.ctx);
+      const reported = gaps(host, SCOPE_OLD.sid, "effect").length;
       catchup.tailState(SCOPE_OLD.sid, SCOPE_OLD.ctx, {
         state: "retired",
         retirementSeq: 13,
         lost: true,
       });
+      host.authorityUnavailable(true);
       const change = await changeNativeScope(
         old,
         sessionOptions({
@@ -504,6 +544,22 @@ describe.skipIf(!takesStandInRows)(
         })
       );
       sessions.push(change.context);
+      try {
+        await until(
+          "the report's retry armed, or a registration sent before the report succeeded",
+          () =>
+            clock.pending().some((timer) => timer.ms === periods.hostRetryMs) ||
+            catchup.requestsOf("register", SCOPE_OLD).length > registrations
+        );
+        await requestsAnswered(clock, periods);
+        expect(catchup.requestsOf("register", SCOPE_OLD)).toHaveLength(registrations);
+        expect(catchup.registered(SCOPE_OLD.sid, SCOPE_OLD.ctx)).toEqual(durable);
+        expect(gaps(host, SCOPE_OLD.sid, "effect")).toHaveLength(reported);
+        expect(contextGaps(host, SCOPE_OLD.sid)).toEqual(["context_unknown"]);
+      } finally {
+        host.authorityUnavailable(false);
+      }
+      clock.advance(periods.hostRetryMs);
       const retirement = await settled("O's retirement", change.retirement);
 
       const retires = catchup.requestsOf("retire", SCOPE_OLD);
@@ -526,8 +582,8 @@ describe.skipIf(!takesStandInRows)(
           {
             type: "answer",
             requestId,
-            sentAt: START_MS,
-            answeredAt: START_MS,
+            sentAt: START_MS + periods.hostRetryMs,
+            answeredAt: START_MS + periods.hostRetryMs,
             reply: { result: expect.objectContaining({ change: changeOf(retires[0]) }) },
           },
         ],
@@ -538,7 +594,7 @@ describe.skipIf(!takesStandInRows)(
         topics: [SEED],
         acknowledges: { reason: "unknown" },
       });
-      expect(contextGaps(host, SCOPE_OLD.sid)).toEqual(["context_unknown"]);
+      expect(contextGaps(host, SCOPE_OLD.sid)).toEqual(["context_unknown", "context_unknown"]);
     });
   }
 );
@@ -692,11 +748,34 @@ describe.skipIf(!takesStandInRows)(
     test("a follow refused retired takes the tail check first, then one context_retired report of the challenge's retirement pair, then the registration again with the follow set still without it and `acknowledges`, and the follow sent again under its change id and applied", async () => {
       const { sid } = RETIRED;
       const log = await requestLog(cluster, harness, RETIRED);
-      const { host, session, firstReports } = await begin(RETIRED);
+      const { clock, host, session, firstReports } = await begin(RETIRED);
       // Another instance of the session ends and retires the context.
       const retirementSeq = await retireByAnotherInstance(RETIRED);
       const from = log.requests.length;
-      const commit = await settled("the follow", session.follow([TOPIC_A]));
+      const registrations = service.requestsOf("register", RETIRED).length;
+      const durable = await readHead(harness, RETIRED);
+      const recorded = host.record();
+      host.authorityUnavailable(true);
+      const following = session.follow([TOPIC_A]);
+      try {
+        await until(
+          "the report's retry armed, or a registration sent before the report succeeded",
+          () =>
+            clock.pending().some((timer) => timer.ms === periods.hostRetryMs) ||
+            service.requestsOf("register", RETIRED).length > registrations
+        );
+        await requestsAnswered(clock, periods);
+        expect(service.requestsOf("register", RETIRED)).toHaveLength(registrations);
+        expect(await readHead(harness, RETIRED)).toEqual(durable);
+        expect(host.record()).toEqual(recorded);
+        expect(contextGaps(host, sid).slice(firstReports)).toEqual([
+          `context_retired ${retirementSeq}`,
+        ]);
+      } finally {
+        host.authorityUnavailable(false);
+      }
+      clock.advance(periods.hostRetryMs);
+      const commit = await settled("the follow", following);
       await positionWhen(
         harness,
         RETIRED,
@@ -705,6 +784,7 @@ describe.skipIf(!takesStandInRows)(
       );
       // The cases leave out the reports of the first registration's challenges.
       expect(contextGaps(host, sid).slice(firstReports)).toEqual([
+        `context_retired ${retirementSeq}`,
         `context_retired ${retirementSeq}`,
       ]);
 
@@ -733,11 +813,32 @@ describe.skipIf(!takesStandInRows)(
     test("a follow refused unknown takes the tail check first, then one context_unknown report, then the registration again with `acknowledges`, and the follow sent again under its change id and applied", async () => {
       const { sid } = UNKNOWN;
       const log = await requestLog(cluster, harness, UNKNOWN);
-      const { host, session, firstReports } = await begin(UNKNOWN);
+      const { clock, host, session, firstReports } = await begin(UNKNOWN);
       // A restore of the context records leaves the head marked lost.
       await loseHead(harness, UNKNOWN, "kept");
       const from = log.requests.length;
-      const commit = await settled("the follow", session.follow([TOPIC_A]));
+      const registrations = service.requestsOf("register", UNKNOWN).length;
+      const durable = await readHead(harness, UNKNOWN);
+      const recorded = host.record();
+      host.authorityUnavailable(true);
+      const following = session.follow([TOPIC_A]);
+      try {
+        await until(
+          "the report's retry armed, or a registration sent before the report succeeded",
+          () =>
+            clock.pending().some((timer) => timer.ms === periods.hostRetryMs) ||
+            service.requestsOf("register", UNKNOWN).length > registrations
+        );
+        await requestsAnswered(clock, periods);
+        expect(service.requestsOf("register", UNKNOWN)).toHaveLength(registrations);
+        expect(await readHead(harness, UNKNOWN)).toEqual(durable);
+        expect(host.record()).toEqual(recorded);
+        expect(contextGaps(host, sid).slice(firstReports)).toEqual(["context_unknown"]);
+      } finally {
+        host.authorityUnavailable(false);
+      }
+      clock.advance(periods.hostRetryMs);
+      const commit = await settled("the follow", following);
 
       expect(
         log
@@ -759,7 +860,10 @@ describe.skipIf(!takesStandInRows)(
       expect(await headFollows(UNKNOWN)).toEqual(digests([SEED, TOPIC_A]));
       // The cases leave out the reports of the first registration's challenges.
       await until("the gap shown", () => gaps(host, sid, "effect").length > firstReports);
-      expect(contextGaps(host, sid).slice(firstReports)).toEqual(["context_unknown"]);
+      expect(contextGaps(host, sid).slice(firstReports)).toEqual([
+        "context_unknown",
+        "context_unknown",
+      ]);
       log.stop();
     });
 

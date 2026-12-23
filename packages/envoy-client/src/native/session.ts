@@ -269,14 +269,6 @@ import { wireText } from "./wire-text";
  * reported, which costs a copy shown again, or a gap item told again, and the host answers it
  * already-applied.
  *
- * `follow` and `unfollow` change the follow set, each one change sent on the context's catch-up
- * endpoint under a change id every retry of it keeps, one at a time in call order and each only
- * once the context is registered. A change is applied when its commit answer comes, and only then
- * does the follow set take it. A change refused `retired` or `unknown` runs the tail check first:
- * a challenge recovers the context as above, with the follow set still without the change, and
- * the change is then sent again; a check that answers the tail, the context registered again by
- * another instance of the session, sends the change again with no gap.
- *
  * The context sends on its own connection (`prepareSend`, `./publish`). The session ends through
  * `endNativeSession` (`./session-end`), which retires every context of the session; `close()` is
  * a suspension, which retires nothing.
@@ -422,13 +414,14 @@ export interface NativeSession {
    */
   prepareSend(subject: string, body: Uint8Array): PreparedSendResult;
   /**
-   * Adds `topics` to the follow set of the context: one change, under a change id drawn once and
-   * sent again by every retry of it (after a lost answer, a retry refusal, a reconnect, and the
-   * resend once the context is registered again). It resolves with the change's commit answer once
-   * catch-up applied it, and only then does the follow set, which every later registration sends,
-   * take the topics. The changes of the context go one at a time, in call order. It rejects with
-   * `NativeChangeRefused`, nothing changed, on a refusal that is no retry and neither `retired` nor
-   * `unknown`, and with an error when the session stops before the change is applied.
+   * Adds `topics` to the context's follow set. Calls run one at a time, in call order, and retries
+   * keep their change id. If a later registration superseded the commit, only topics not reversed
+   * by a later opposite call are resent, under a new change id. With none left, the exact known
+   * historical commit resolves the call without changing the follow set or registration pair.
+   * An `unknown` refusal followed by a registered tail also restages only still-desired topics.
+   * With none left and no operation commit known, it rejects with `NativeChangeRefused` preserving
+   * that refusal; this does not prove the operation never committed historically. Other terminal
+   * refusals also reject with `NativeChangeRefused`. Stopping before completion rejects with an error.
    */
   follow(topics: readonly string[]): Promise<EnvoyContextCommitAnswer>;
   /** Drops `topics` from the follow set of the context, one change, as `follow` adds them. */
@@ -581,9 +574,15 @@ class RefusedRequest extends Error {
 /** The changes of a context's follow set. */
 export type NativeChangeVerb = "follow" | "unfollow";
 
-/** A follow or an unfollow that catch-up refused for good: a refusal that is no retry and neither
- *  `retired` nor `unknown` (`too_many_topics`, ...), or a Services error answer
- *  (`private_subject`, ...). Nothing changed. */
+type PendingChange = {
+  readonly verb: NativeChangeVerb;
+  readonly topics: readonly string[];
+  desiredTopics: readonly string[];
+};
+
+/** A follow or unfollow's terminal refusal or Services error. An `unknown` refusal is terminal
+ *  when a registered tail supersedes the operation, no still-desired topics remain and no
+ *  operation commit is known; it does not prove that the operation never committed historically. */
 export class NativeChangeRefused extends Error {
   readonly verb: NativeChangeVerb;
   readonly answer: ContextChangeRefusal;
@@ -698,6 +697,7 @@ class Session implements NativeSession {
   private follows: readonly string[] | undefined;
   /** The last follow or unfollow called, which the next one waits out. */
   private changes: Promise<unknown> = Promise.resolve();
+  private readonly pendingChanges = new Set<PendingChange>();
   private attempt: Attempt | undefined;
   /** Another attempt is owed once the outstanding one ends. */
   private catchupAgain = false;
@@ -1415,31 +1415,33 @@ class Session implements NativeSession {
 
   // ---- changes of the follow set ----
 
-  /** Runs `verb` of `topics` once every change called before it has settled. */
+  /** Later opposite calls must guard an older resend even while they wait behind that call. */
   private queueChange(
     verb: NativeChangeVerb,
     topics: readonly string[]
   ): Promise<EnvoyContextCommitAnswer> {
-    const change = this.changes.then(() => this.applyChange(verb, [...topics]));
+    const requested = [...topics];
+    const pending: PendingChange = { verb, topics: requested, desiredTopics: requested };
+    for (const earlier of this.pendingChanges) {
+      if (earlier.verb !== verb) {
+        earlier.desiredTopics = earlier.desiredTopics.filter((topic) => !requested.includes(topic));
+      }
+    }
+    this.pendingChanges.add(pending);
+    const change = this.changes
+      .then(() => this.applyChange(pending))
+      .finally(() => this.pendingChanges.delete(pending));
     this.changes = change.catch(() => {});
     return change;
   }
 
-  /**
-   * One follow or unfollow, once the context's first registration is answered: one change id,
-   * drawn once, and a new request id each attempt. The change is sent again at once after a lost
-   * answer, after the interval of a retry refusal or of no responder, and after the refusal path
-   * of `retired` or `unknown` (`recheck`); each attempt waits out a registration again under way.
-   * Its commit answer applies it (`applied`); any other refusal, and a Services error answer, ends
-   * it with nothing changed.
-   */
-  private async applyChange(
-    verb: NativeChangeVerb,
-    topics: readonly string[]
-  ): Promise<EnvoyContextCommitAnswer> {
+  private async applyChange(pending: PendingChange): Promise<EnvoyContextCommitAnswer> {
+    const { verb } = pending;
+    let topics = pending.topics;
+    let knownCommit: EnvoyContextCommitAnswer | undefined;
     await this.firstRegistration.promise;
     const client = this.client as CatchupClient;
-    const staged = client.stageChange(verb, { change: client.newChangeId(), topics });
+    let staged = client.stageChange(verb, { change: client.newChangeId(), topics });
     for (;;) {
       await this.recovery;
       if (this.stopped) throw stoppedBefore(verb);
@@ -1449,13 +1451,26 @@ class Session implements NativeSession {
         case "answer": {
           const reply = outcome.value;
           if ("result" in reply) {
-            this.applied(verb, topics, reply.result);
-            return reply.result;
+            knownCommit = reply.result;
+            if (await this.applyCommit(verb, topics, reply.result)) return reply.result;
+            topics = pending.desiredTopics;
+            if (topics.length === 0) return reply.result;
+            staged = client.stageChange(verb, { change: client.newChangeId(), topics });
+            break;
           }
           if ("serviceError" in reply) throw new NativeChangeRefused(verb, reply);
           const { refusal } = reply;
-          if (refusal.refused === "retired" || refusal.refused === "unknown") await this.recheck();
-          else if (isRetryChangeRefusal(refusal)) await this.sleep(refusal.retry_after_ms);
+          if (refusal.refused === "retired" || refusal.refused === "unknown") {
+            const registered = await this.recheck();
+            if (refusal.refused === "unknown" && registered) {
+              topics = pending.desiredTopics;
+              if (topics.length === 0) {
+                if (knownCommit !== undefined) return knownCommit;
+                throw new NativeChangeRefused(verb, reply);
+              }
+              staged = client.stageChange(verb, { change: client.newChangeId(), topics });
+            }
+          } else if (isRetryChangeRefusal(refusal)) await this.sleep(refusal.retry_after_ms);
           else throw new NativeChangeRefused(verb, reply);
           break;
         }
@@ -1471,17 +1486,51 @@ class Session implements NativeSession {
   }
 
   /**
-   * A change refused `retired` or `unknown`: the tail check first, never a registration without it.
-   * A check answered with a challenge, or refused `retired` or `unknown`, recovers the context
-   * (`recover`) with the follow set still without the change, and this resolves once it is
-   * registered again; a check answered with the tail resolves at once and reports nothing, since
-   * another instance of the session registered the context again, and that registration is the
-   * context's from then on (`takeTailRegistration`).
+   * Applies `commit` once no registration again is under way: such a registration sends the
+   * follow set it read at its start, and its answer, a retry's after a lost answer included, puts
+   * that set back, so a commit applied while it is under way would be lost. A commit under the
+   * registration the position holds is applied, and so is one under a registration a tail check
+   * names in force, as another instance of the session made it. False, with nothing applied, for a
+   * commit under any other registration: a later registration replaced the follow set without the
+   * change, so the change is in force on no registration and its pair is not the context's.
    */
-  private async recheck(): Promise<void> {
+  private async applyCommit(
+    verb: NativeChangeVerb,
+    topics: readonly string[],
+    commit: EnvoyContextCommitAnswer
+  ): Promise<boolean> {
+    for (;;) {
+      while (this.recovery !== undefined) await this.recovery;
+      if (this.stopped) throw stoppedBefore(verb);
+      const position = (this.keeper as PositionKeeper).current();
+      if (
+        position.registration_seq === commit.registration_seq &&
+        position.registration_stream === commit.registration_stream
+      ) {
+        this.applied(verb, topics, commit);
+        return true;
+      }
+      const reply = await this.tailDecides(() => this.sendTail());
+      if (this.recovery !== undefined) continue;
+      if (this.stopped) throw stoppedBefore(verb);
+      const inForce =
+        reply !== undefined && "result" in reply ? reply.result.registration : undefined;
+      if (
+        inForce?.seq !== commit.registration_seq ||
+        inForce.stream !== commit.registration_stream
+      ) {
+        return false;
+      }
+      this.applied(verb, topics, commit);
+      return true;
+    }
+  }
+
+  private async recheck(): Promise<boolean> {
     const reply = await this.tailDecides(() => this.sendTail());
     if (reply !== undefined && "result" in reply) this.takeTailRegistration(reply.result);
     await this.recovery;
+    return reply !== undefined && "result" in reply;
   }
 
   /** The registration a tail check named in force, where it is of another pair than the

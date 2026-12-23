@@ -77,6 +77,7 @@ import {
   sessionUser,
   startSession,
   storeCopy,
+  TOKEN,
   watchPosition,
 } from "../../test/native/session-harness";
 import { nativePeriods } from "../native/clock";
@@ -123,6 +124,10 @@ const PAIRS = sessionUser("sess-positions-pairs");
 const INCARNATION = sessionUser("sess-positions-incarnation");
 const HEAD_PAIR = sessionUser("sess-positions-head-pair");
 const OTHER_PAIR = sessionUser("sess-positions-other-pair");
+const OTHER_PAIR_EARLIER = {
+  sid: OTHER_PAIR.sid,
+  ctx: contextId(OTHER_PAIR.sid, "session", true, [PROJECT]),
+};
 const OWN_FIRST = sessionUser("sess-positions-own-first");
 const HEADERLESS = sessionUser("sess-positions-headerless");
 const STALE_REGISTERED = sessionUser("sess-positions-stale-registered");
@@ -1378,7 +1383,7 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
   () => {
     const service = catchupService(clusterDirectory);
     const cluster = nativeCluster(clusterDirectory, {
-      sessions: [DUPLICATE, AHEAD, READ_AGAIN, OTHER_PAIR],
+      sessions: [DUPLICATE, AHEAD, READ_AGAIN, OTHER_PAIR, OTHER_PAIR_EARLIER],
       catchup: service,
     });
     const periods = nativePeriods();
@@ -1398,10 +1403,10 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
       await Promise.all(sessions.splice(0).map((session) => session.close()));
     });
 
-    async function begin(user: NativeSessionUser, host?: HostStandIn) {
+    async function begin(user: NativeSessionUser, host?: HostStandIn, token = TOKEN) {
       const clock = drivenClock(START_MS);
       const stand = host ?? hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
-      const session = await startSession({ cluster, user, clock, host: stand, periods });
+      const session = await startSession({ cluster, user, clock, host: stand, periods, token });
       sessions.push(session);
       return { clock, host: stand, session };
     }
@@ -1419,16 +1424,34 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
       });
     }
 
-    /**
-     * `user`'s context activated at its registration's marker and then suspended once no request
-     * waits; then its position record is deleted and ENVOY_NOTIFICATIONS restored under a new
-     * identity, which keeps the service's context records.
-     */
     async function activatedThenRestored(user: NativeSessionUser) {
       const mailbox = sessionMailboxSubject(user.sid, user.ctx);
+      service.leaveUnmarked(OTHER_PAIR_EARLIER);
+      const earlierContext = await begin(OTHER_PAIR_EARLIER, undefined, {
+        ...TOKEN,
+        read_only: true,
+      });
+      // Its first watermark is ENVOY_MAILBOXES' tail when it registers, below every copy and
+      // marker the row stores after it.
+      await positionWhen(
+        harness,
+        OTHER_PAIR_EARLIER,
+        "the earlier context's watermark",
+        (position) => position.accounted_at !== undefined
+      );
+      await requestsAnswered(earlierContext.clock, periods);
+      await earlierContext.session.close();
       const first = await begin(user);
-      await until("the registration's marker", () => service.markersOf(user).length > 0);
-      const rebuilt = await storeFanoutMarker(harness, {
+      const [marker] = await until("the registration's marker", () => {
+        const markers = service.markersOf(user);
+        return markers.length > 0 && markers;
+      });
+      if (marker === undefined) throw new Error("the context has no registration marker");
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const stored = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, { seq: marker });
+      const sourceStreamId = stored?.header.get(SOURCE_STREAM_ID_HEADER);
+      if (sourceStreamId === undefined) throw new Error("the registration marker has no source");
+      const beforeRestore = await storeFanoutMarker(harness, {
         kind: "rebuild_complete",
         mailboxSubject: mailbox,
         recoveryId: `recovery-${randomId128()}`,
@@ -1437,18 +1460,50 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
         harness,
         user,
         "the marker after activation moved the own mailbox position",
-        (position) => position.mailbox_seq === rebuilt
+        (position) => position.mailbox_seq === beforeRestore
       );
-      // A write still on its way would land after the deletion and give the restart a position.
+      for (
+        let elapsed = 0;
+        elapsed < periods.watermarkMinIntervalMs;
+        elapsed += periods.heartbeatMs
+      ) {
+        await requestsAnswered(first.clock, periods);
+        first.clock.advance(periods.heartbeatMs);
+      }
+      const retained = await positionWhen(
+        harness,
+        user,
+        "the first registration's higher durable watermark",
+        (position) => position.accounted_seq >= beforeRestore && position.accounted_at !== undefined
+      );
       await requestsAnswered(first.clock, periods);
       await first.session.close();
       const answer = registrationsOf(user)[0];
       if (answer === undefined) throw new Error("the context has no registration");
-      const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
-      await kv.delete(envoyNativePositionKey(user.sid, user.ctx));
+      expect(retained.accounted_seq).toBeGreaterThan(answer.accounted_seq);
       const restored = await cluster.replaceNotifications();
+      // The earlier marker must be above the retained mailbox floor so its identity, not the
+      // floor, prevents activation.
+      const earlier = await storeFanoutMarker(harness, {
+        kind: "registration",
+        mailboxSubject: mailbox,
+        nonce: randomId128(),
+        ...registrationMarkerSource(sourceStreamId, BigInt(answer.commit.registration_seq)),
+      });
+      const rebuilt = await storeFanoutMarker(harness, {
+        kind: "rebuild_complete",
+        mailboxSubject: mailbox,
+        recoveryId: `recovery-${randomId128()}`,
+      });
+      expect(earlier).toBeGreaterThan(retained.mailbox_seq);
       const { registration_seq, registration_stream } = answer.commit;
-      return { mailbox, rebuilt, head: { registration_seq, registration_stream }, restored };
+      return {
+        mailbox,
+        rebuilt,
+        head: { registration_seq, registration_stream },
+        restored,
+        retained,
+      };
     }
 
     /**
@@ -1510,6 +1565,8 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
         // The stored copy's republish again, as a server sends it a second time.
         const jsm = await jetstreamManager(harness, { checkAPI: false });
         const message = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, { seq: copy.seq });
+        const clockBefore = clock.now();
+        const wallBefore = performance.now();
         harness.publish(sessionLiveSubject(DUPLICATE.sid, DUPLICATE.ctx), copy.envelope, {
           headers: msgHeaders(
             republished(headerEntries(message?.header), BigInt(copy.seq), BigInt(copy.previous), {
@@ -1517,12 +1574,16 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
             })
           ),
         });
-        // No clock moves and no other mail comes: the write is made at once.
+        // No clock moves and no other mail comes: the write is durable within one second.
         const after = await until("the repeat counted", () =>
           watch.writes.find((write) => write.repeats === 1)
         );
+        const durable = await readPosition(harness, DUPLICATE);
+        expect(performance.now() - wallBefore).toBeLessThan(1000);
+        expect(clock.now() - clockBefore).toBe(0);
         expect(watch.writes.indexOf(after)).toBe(watch.writes.indexOf(first) + 1);
         expect(after).toEqual({ ...first, repeats: 1 });
+        expect(durable?.position).toEqual({ ...first, repeats: 1 });
         expect(session.counters().frames.repeat).toBe(1);
         expect(session.counters().positionWriteFailures).toBe(0);
         expect(shown(host, DUPLICATE.sid)).toHaveLength(1);
@@ -1553,13 +1614,37 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
       ).toBe("applied");
       const copy = await storeCopy(cluster, harness, AHEAD, { label: "known", publicationId });
       // The read's accounted writes follow the copy's: the row reads the copy's own write.
+      let alreadyAppliedAt: { readonly clockMs: number; readonly wallMs: number } | undefined;
+      const observedHost: HostStandIn = {
+        ...host,
+        async handle(item) {
+          const outcome = await host.handle(item);
+          if (outcome === "already-applied" && alreadyAppliedAt === undefined) {
+            alreadyAppliedAt = { clockMs: clock.now(), wallMs: performance.now() };
+          }
+          return outcome;
+        },
+      };
       const watch = await watchPosition(harness, AHEAD);
       try {
-        const { session } = await begin(AHEAD, host);
+        const session = await startSession({
+          cluster,
+          user: AHEAD,
+          clock,
+          host: observedHost,
+          periods,
+        });
+        sessions.push(session);
         const position = await until("the repeat's write", () =>
           watch.writes.find((write) => write.mailbox_seq === copy.seq)
         );
+        const durable = await readPosition(harness, AHEAD);
+        expect(alreadyAppliedAt).toBeDefined();
+        expect(performance.now() - (alreadyAppliedAt?.wallMs ?? 0)).toBeLessThan(1000);
+        expect(clock.now() - (alreadyAppliedAt?.clockMs ?? 0)).toBeLessThanOrEqual(1000);
         expect(position).toMatchObject({ outcome: "repeat", repeats: 1, read_seq: copy.seq });
+        expect(durable?.position.mailbox_seq).toBeGreaterThanOrEqual(copy.seq);
+        expect(durable?.position.repeats).toBeGreaterThanOrEqual(1);
         expect(shown(host, AHEAD.sid)).toEqual([digest]);
         expect(session.counters().positionWriteFailures).toBe(0);
       } finally {
@@ -1601,7 +1686,8 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
     });
 
     test("a registration again answered with another pair, the same registration_seq under the restored identity's registration_stream, is the pair the library keeps: the earlier pair's marker activates nothing, and the context activates only once the answered pair's marker arrives", async () => {
-      const { mailbox, rebuilt, head, restored } = await activatedThenRestored(OTHER_PAIR);
+      const { mailbox, rebuilt, head, restored, retained } =
+        await activatedThenRestored(OTHER_PAIR);
       const other = {
         registration_seq: head.registration_seq,
         registration_stream: registrationStream(restored),
@@ -1618,14 +1704,28 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
       try {
         const { session } = await begin(OTHER_PAIR);
         const registered = await until("the registration again's write", () =>
-          watch.writes.find((write) => write.outcome === "registered")
+          watch.writes.find(
+            (write) =>
+              write.outcome === "registered" &&
+              write.registration_stream === other.registration_stream
+          )
         );
         const again = await until(
           "the registration again's answer",
           () => registrationsOf(OTHER_PAIR)[1]
         );
         expect(again.commit).toMatchObject(other);
-        expect(registered).toMatchObject({ ...other, mailbox_seq: 0, read_seq: 0 });
+        expect(again.mailbox_stream_id).toBe(retained.mailbox_stream_id);
+        expect(retained.accounted_seq).toBeGreaterThan(again.accounted_seq);
+        expect(retained.accounted_at).not.toBe(again.accounted_at);
+        expect(registered).toMatchObject({
+          ...other,
+          mailbox_stream_id: retained.mailbox_stream_id,
+          mailbox_seq: retained.mailbox_seq,
+          read_seq: 0,
+        });
+        expect(registered.accounted_seq).toBe(again.accounted_seq);
+        expect(registered.accounted_at).toBe(again.accounted_at);
         // Activation at the earlier pair's marker would move mailbox_seq with the marker after it.
         const merged = await positionWhen(
           harness,
@@ -1633,7 +1733,7 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
           "the merged read past the earlier pair's markers",
           (position) => position.read_seq >= rebuilt
         );
-        expect(merged).toMatchObject({ ...other, mailbox_seq: 0 });
+        expect(merged).toMatchObject({ ...other, mailbox_seq: retained.mailbox_seq });
         const own = await storeFanoutMarker(harness, {
           kind: "registration",
           mailboxSubject: mailbox,

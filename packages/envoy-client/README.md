@@ -594,15 +594,22 @@ that discards new messages makes `publish()` answer `refused` with the reason `s
 `refused`, nothing is sent again and nothing the stream holds is dropped, and a `publish()` again
 once the stream has room stores the message under the same id. `follow(topics)` and
 `unfollow(topics)` change the context's follow set, each one change on the context's catch-up
-endpoint under a change id every retry keeps (a lost answer, `unavailable`, the resend after a
-registration again), one at a time in call order. Each resolves with the change's commit answer,
-and only then does the follow set, which every later registration sends, take it; a refusal that
-is no retry and neither `retired` nor `unknown` rejects with `NativeChangeRefused`, nothing
-changed. A change refused `retired` or `unknown` runs the tail check first: where it answers a
-challenge, the challenge is reported and the context registered again with the follow set still
-without the change, and the change is sent again; where it answers the tail, another instance of
-the session registered the context, and the change is sent again with no gap. A tail check or a
-registration over a head that holds no registration answers a challenge, and the context replaces
+endpoint under one change id for retries after a lost answer, `unavailable` or recovery. Changes
+run in call order. A commit answer changes the library's follow set only once any registration
+under way has answered, since that registration sends the set it read at its start.
+
+A change refused `retired` or `unknown` takes a tail check first. A challenge is reported before
+the context registers again with its follow set still without the pending change. A registered
+tail answer needs no gap report. When a returned own commit belongs to a registration that was
+replaced, or an `unknown` refusal meets a registered tail answer, the library retries under a new
+change id. It retries only the topics that no later opposite call reversed.
+If none remain, a known own commit resolves the call unchanged, without applying its topics or
+adopting its historical registration pair. With an actual `unknown` refusal and no known operation
+commit, the call instead rejects with `NativeChangeRefused`, preserving that refusal. The refusal
+does not prove that the operation never committed historically. Other non-retry refusals and
+Services errors also reject with `NativeChangeRefused`.
+
+A tail check or a registration over a head that holds no registration answers a challenge. The context replaces
 no such state before its host reported it: the library hands its host the report and only after
 `applied` or `already-applied` registers again, under a new change id with `acknowledges` set to
 the challenge's binding. `endNativeSession` is the one operation that ends a session: it retires

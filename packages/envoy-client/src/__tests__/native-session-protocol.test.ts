@@ -42,7 +42,7 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { connectionGate } from "../../test/native/connection-gate";
-import { loseHead } from "../../test/native/context-heads";
+import { loseHead, readHead } from "../../test/native/context-heads";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { firstRegistrationReports } from "../../test/native/first-registration-reports";
 import { catchupFrame, republished } from "../../test/native/frame-builders";
@@ -84,19 +84,8 @@ import { randomId128 } from "../native/ids";
 import { type AgentStreamControl, headerEntries, type NativeSession } from "../native/session";
 import { endNativeSession } from "../native/session-end";
 
-// The native session's protocol on the three-server cluster, with the catch-up service
-// (test/native/catchup-service.ts) and a host whose durable record is a file: republished frames
-// reach the host once each in stored order, the position moving after each; a frame of another
-// stream, a forbidden header, an injected PubAck and an answer of another type or request id are
-// dropped and counted, and so is a frame from another session's mailbox; the agent-stream
-// controls; the heartbeat's repair of a lost republish; agent-input copies and copies whose body
-// holds no envelope, refused before the position passes them; and the tail check answered
-// retired or unknown. The service answers each request at once, so a row that keeps a request
-// out holds it on the session's connection (`connectionGate`); a retired context is retired by
-// another instance of its session, and an unknown one carries a restore's loss mark on its head.
-// The registration answered transfer_pending runs on the catch-up stand-in, which the check names
-// for it, in a cluster of its own. Run it alone:
-// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-protocol.test.ts`.
+// The service answers immediately, so lost or delayed requests are held on the session's wire.
+// Only the transfer_pending case uses a catch-up stand-in.
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-session-host");
@@ -1466,19 +1455,39 @@ function recording(host: HostStandIn): {
       const registered = [RETIRED, UNKNOWN].map(
         (user) => service.requestsOf("register", user).length
       );
+      const heads = await Promise.all([RETIRED, UNKNOWN].map((user) => readHead(harness, user)));
+      retired.host.authorityUnavailable(true);
+      unknown.host.authorityUnavailable(true);
       retired.clock.advance(periods.heartbeatMs);
       unknown.clock.advance(periods.heartbeatMs);
-      for (const [index, [user, host, gap]] of (
+      for (const [index, [user, host, clock, gap]] of (
         [
           [
             RETIRED,
             retired.host,
+            retired.clock,
             { kind: "context_retired", ctx: RETIRED.ctx, retirementSeq: BigInt(retirementSeq) },
           ],
-          [UNKNOWN, unknown.host, { kind: "context_unknown", ctx: UNKNOWN.ctx }],
+          [UNKNOWN, unknown.host, unknown.clock, { kind: "context_unknown", ctx: UNKNOWN.ctx }],
         ] as const
       ).entries()) {
         const before = registered[index] ?? 0;
+        try {
+          await until(
+            "the report's retry armed, or a registration sent before the report succeeded",
+            () =>
+              clock.pending().some((timer) => timer.ms === periods.hostRetryMs) ||
+              service.requestsOf("register", user).length > before
+          );
+          await requestsAnswered(clock, periods);
+          expect(service.requestsOf("register", user)).toHaveLength(before);
+          expect(await readHead(harness, user)).toEqual(heads[index]);
+          expect(contextGapsShown(host, user.sid)).toHaveLength(leftOut[index] ?? 0);
+          expect(host.reports().at(-1)).toMatchObject({ mailbox: "context", ...gap });
+        } finally {
+          host.authorityUnavailable(false);
+        }
+        clock.advance(periods.hostRetryMs);
         await until(
           "the context registered again",
           () => service.requestsOf("register", user).length === before + 1
@@ -1504,7 +1513,10 @@ function recording(host: HostStandIn): {
             .reports()
             .filter((report) => report.mailbox === "context")
             .slice(firstReports)
-        ).toEqual([expect.objectContaining({ mailbox: "context", ...gap })]);
+        ).toEqual([
+          expect.objectContaining({ mailbox: "context", ...gap }),
+          expect.objectContaining({ mailbox: "context", ...gap }),
+        ]);
       }
       // A later check, of the registered context, reports nothing more.
       for (const [user, clock] of [
