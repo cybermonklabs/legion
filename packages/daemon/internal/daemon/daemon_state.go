@@ -496,6 +496,9 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
+	if err := projectIssueRunEpochs(ctx, tx, s.project, "", state.Issues); err != nil {
+		return api.State{}, nil, err
+	}
 	return state, claims, nil
 }
 
@@ -553,6 +556,9 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		},
 	})
 	if err != nil {
+		return api.State{}, nil, err
+	}
+	if err := projectIssueRunEpochs(ctx, tx, s.project, key, state.Issues); err != nil {
 		return api.State{}, nil, err
 	}
 	view, shown := state.Issues[key]

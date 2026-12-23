@@ -1227,6 +1227,7 @@ const legionSubmittedReview = z.object({
 const legionIssue = z.object({
   key: nonEmptyString.optional(),
   generation: z.number().int().nonnegative().optional(),
+  runEpoch: z.number().int().nonnegative().optional(),
   phase: z.enum(LEGION_PHASES),
   /** The phase a completion by the claim named in `GET /legion/v1/issues/{key}/record?claim=<token>`
    * is of (entry 20261207105549 (completion-phase), read as entry 20261214065839
@@ -2408,6 +2409,8 @@ export const LegionStateResponse = z.object({
         role: z.string(),
         sessionId: z.string().optional(),
         state: z.string(),
+        runEpoch: z.number().int().nonnegative().optional(),
+        cause: z.string().optional(),
       })
     )
     .optional(),

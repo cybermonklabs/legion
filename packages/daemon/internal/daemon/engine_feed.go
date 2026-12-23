@@ -34,13 +34,18 @@ func openEngineFeed(ctx context.Context, js jetstream.JetStream, project string)
 }
 
 func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
-	watermark, err := record.EngineWatermark(ctx, w.pool, w.dispatchProject)
-	if err != nil {
-		return fmt.Errorf("read saved engine watermark: %w", err)
-	}
-	watermark, err = w.loadEngineSnapshot(ctx, watermark)
-	if err != nil {
-		return fmt.Errorf("load engine snapshot at boot: %w", err)
+	var watermark int64
+	if snapshot := w.engineSnapshotAtBoot; snapshot != nil {
+		w.engineSnapshotAtBoot = nil
+		if err := w.wantSnapshotSessions(ctx, *snapshot); err != nil {
+			return fmt.Errorf("recover engine requests at boot: %w", err)
+		}
+		watermark = snapshot.Watermark
+	} else {
+		var err error
+		if watermark, err = w.initialEngineWatermark(ctx); err != nil {
+			return err
+		}
 	}
 	messages, err := w.engineFeed.Messages(jetstream.PullMaxMessages(1))
 	if err != nil {
@@ -74,21 +79,62 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 	return nil
 }
 
+func (w *workflowRuntime) readEngineSnapshotAtBoot(ctx context.Context) error {
+	minimum, err := record.EngineWatermark(ctx, w.pool, w.dispatchProject)
+	if err != nil {
+		return fmt.Errorf("read saved engine watermark: %w", err)
+	}
+	snapshot, err := w.projectEngineSnapshot(ctx, minimum)
+	if err != nil {
+		return fmt.Errorf("load engine snapshot at boot: %w", err)
+	}
+	w.engineSnapshotAtBoot = &snapshot
+	return nil
+}
+
+func (w *workflowRuntime) initialEngineWatermark(ctx context.Context) (int64, error) {
+	minimum, err := record.EngineWatermark(ctx, w.pool, w.dispatchProject)
+	if err != nil {
+		return 0, fmt.Errorf("read saved engine watermark: %w", err)
+	}
+	return w.loadEngineSnapshot(ctx, minimum)
+}
+
 type engineSnapshotReader interface {
 	Snapshot(context.Context, string) (engineevent.EngineSnapshot, error)
 }
 
 func (w *workflowRuntime) loadEngineSnapshot(ctx context.Context, minimum int64) (int64, error) {
-	reader, ok := w.dispatch.(engineSnapshotReader)
-	if !ok {
-		return 0, errors.New("Dispatch client does not read engine snapshots")
-	}
-	snapshot, err := reader.Snapshot(ctx, w.dispatchProject)
+	snapshot, err := w.projectEngineSnapshot(ctx, minimum)
 	if err != nil {
 		return 0, err
 	}
+	return snapshot.Watermark, w.wantSnapshotSessions(ctx, snapshot)
+}
+
+func (w *workflowRuntime) wantSnapshotSessions(ctx context.Context, snapshot engineevent.EngineSnapshot) error {
+	// A covered request may never be delivered again. Wanting it again is safe when
+	// an earlier delivery already persisted the attempt.
+	for _, request := range snapshot.SessionRequests {
+		if err := w.wantA2Session(ctx, request); err != nil {
+			return err
+		}
+	}
+	w.signalEngineWait()
+	return nil
+}
+
+func (w *workflowRuntime) projectEngineSnapshot(ctx context.Context, minimum int64) (engineevent.EngineSnapshot, error) {
+	reader, ok := w.dispatch.(engineSnapshotReader)
+	if !ok {
+		return engineevent.EngineSnapshot{}, errors.New("Dispatch client does not read engine snapshots")
+	}
+	snapshot, err := reader.Snapshot(ctx, w.dispatchProject)
+	if err != nil {
+		return engineevent.EngineSnapshot{}, err
+	}
 	if snapshot.Watermark < minimum {
-		return 0, fmt.Errorf("Dispatch snapshot watermark %d does not cover sequence %d", snapshot.Watermark, minimum)
+		return engineevent.EngineSnapshot{}, fmt.Errorf("Dispatch snapshot watermark %d does not cover sequence %d", snapshot.Watermark, minimum)
 	}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := record.ReplaceEngineSnapshot(ctx, tx, snapshot); err != nil {
@@ -96,17 +142,9 @@ func (w *workflowRuntime) loadEngineSnapshot(ctx context.Context, minimum int64)
 		}
 		return record.RetireEngineRuns(ctx, tx, w.records, w.dispatchProject, "", w.clockNow())
 	}); err != nil {
-		return 0, err
+		return engineevent.EngineSnapshot{}, err
 	}
-	// A covered request may never be delivered again, so use the outstanding requests in the
-	// snapshot. Wanting the same request again is safe if the attempt already reached the store.
-	for _, request := range snapshot.SessionRequests {
-		if err := w.wantA2Session(ctx, request); err != nil {
-			return 0, err
-		}
-	}
-	w.signalEngineWait()
-	return snapshot.Watermark, nil
+	return snapshot, nil
 }
 
 func (w *workflowRuntime) consumeEngineDelivery(ctx context.Context, watermark *int64, subject string, wire []byte) error {

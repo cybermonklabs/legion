@@ -804,6 +804,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 					return workflow.connect(attempt, cfg, plan.nats)
 				}, programbound.Of(&bootTimeout), plan.nats.credential.WaitsOut))
 		}
+		if err == nil && workflow.engineFeed != nil {
+			err = bootprobe.Run(probing, "read the Dispatch engine snapshot before restoring work", readinessRetry, log,
+				readinessAttempt(workflow.readEngineSnapshotAtBoot, programbound.Of(&bootTimeout), dispatch.Unreachable))
+		}
 		// The gateway-class mark's lane, under a runtime that writes the mark
 		// (gatewayClassWriter), starts before the listing: the runtime is told this boot's id, the
 		// counter of every write of the controller's mark, and the boot's own runner of the lane

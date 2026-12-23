@@ -580,9 +580,9 @@ func stateFor(state State, restore, strip int, took *tookOff) State {
 			state = applyValueStrip(took, place, row.state, state, restore)
 		}
 	}
-	// Every row of shapeIssue is below this daemon's own contract, so a caller at it takes none
-	// of them and is served the issue map the source answered, with no copy made of it.
-	if restore < DaemonAPIVersion() || strip < DaemonAPIVersion() {
+	// The issue projection adds a wire-only flag. Keep the source untouched for a
+	// simultaneous reader using the legacy contract.
+	if len(state.Issues) != 0 {
 		issues := make(map[string]Issue, len(state.Issues))
 		for key, issue := range state.Issues {
 			issues[key] = shapeIssue(issue, restore, strip, took)
@@ -605,6 +605,7 @@ func stateFor(state State, restore, strip int, took *tookOff) State {
 // The issue is a value of its own, and each pointer and map it carries is copied before it is
 // written, so the state the source answered is left as it was.
 func shapeIssue(issue Issue, restore, strip int, took *tookOff) Issue {
+	issue.hideLegacyRunFacts = true
 	for _, row := range standIns() {
 		if row.issue != nil && restore < row.contract {
 			issue = row.issue(issue)
@@ -639,10 +640,7 @@ func shapeIssue(issue Issue, restore, strip int, took *tookOff) Issue {
 // with no line here. The whole state's mark (ContractView) is no member of the view and is left
 // out with the rest of the whole state's keys.
 //
-// A caller at this daemon's own contract takes no band and no value strip, and stateFor copies no
-// issue map for it. That is every read Dispatch makes, since it states no contract and asks from
-// no pod. The shaping records nothing in the log, where recordShaping writes the whole state's
-// lines alone.
+// The observed read uses the same issue projection as state. It records no narrowing log.
 func observedFor(state State, restore, strip int) ObservedState {
 	return observedOf(stateFor(state, restore, strip, nil))
 }

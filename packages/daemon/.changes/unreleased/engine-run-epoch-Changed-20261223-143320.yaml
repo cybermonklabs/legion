@@ -1,0 +1,5 @@
+kind: Changed
+body: The daemon checks the current Dispatch run before launching, retrying or accepting a session. A stopped run's queued work cannot run in the next epoch. Current state readers get run epochs and attempt causes; older readers keep their versioned fields.
+time: 2026-12-23T14:33:20Z
+custom:
+    Issue: INFRA-3570

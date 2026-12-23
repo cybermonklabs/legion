@@ -303,6 +303,11 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 // reserved, or whose bound epoch is no longer the open one, starts nothing and changes nothing, so
 // a relaunch refused here charges no budget.
 func (m *Machine) checkLaunch(ctx context.Context) error {
+	if m.deps.CheckEngineLaunch != nil {
+		if err := m.deps.CheckEngineLaunch(ctx, m.claim); err != nil {
+			return err
+		}
+	}
 	return m.deps.Store.CheckLaunch(ctx, m.claim)
 }
 

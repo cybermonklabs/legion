@@ -40,13 +40,14 @@ func TestEngineAttemptStateShowsCurrentAttemptAndRequest(t *testing.T) {
 			return err
 		}
 		var response struct {
-			Attempts []map[string]string `json:"engineAttempts"`
+			Attempts []api.EngineAttemptView `json:"engineAttempts"`
 		}
 		if err := json.Unmarshal(wire, &response); err != nil {
 			return err
 		}
-		if len(response.Attempts) != 1 || response.Attempts[0]["attemptId"] != "00000000-0000-4000-8000-000000000012" ||
-			response.Attempts[0]["requestId"] != fact.Payload.RequestID || response.Attempts[0]["state"] != "wanted" {
+		if len(response.Attempts) != 1 || response.Attempts[0].AttemptID != "00000000-0000-4000-8000-000000000012" ||
+			response.Attempts[0].RequestID != fact.Payload.RequestID || response.Attempts[0].State != "wanted" ||
+			response.Attempts[0].RunEpoch == nil || *response.Attempts[0].RunEpoch != 2 {
 			t.Fatalf("operator state did not expose the current engine attempt: %+v", response.Attempts)
 		}
 		return nil

@@ -1598,6 +1598,7 @@ type Deps struct {
 	Limits   Limits
 	Timeouts Timeouts
 
+	CheckEngineLaunch   func(context.Context, Claim) error
 	PrepareEngineLaunch func(context.Context, Claim) (runtime.SessionStart, error)
 	RecordEngineReceipt func(context.Context, Claim) error
 	RecordEngineEnd     func(context.Context, Claim, string, string) error
@@ -6421,6 +6422,11 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	}
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
+	}
+	if m.deps.CheckEngineLaunch != nil {
+		if err := m.deps.CheckEngineLaunch(ctx, building); err != nil {
+			return runtime.SpawnSpec{}, err
+		}
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role
 	spec.Generation, spec.BootToken = m.claim.Generation, token

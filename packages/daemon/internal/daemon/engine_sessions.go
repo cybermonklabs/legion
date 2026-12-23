@@ -111,11 +111,23 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 }
 
 func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.Claim) error {
+	if c.Issue == "" || c.Role == claim.RoleController {
+		return nil
+	}
 	var attempt record.SessionAttempt
 	var factID string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		current, err := engineClaimRunCurrent(ctx, tx, c)
+		if err != nil {
+			return err
+		}
+		if !current {
+			if enginefault.SkipReceiptEpoch() {
+				return nil
+			}
+			return claim.SameAgentRefusal
+		}
 		var found bool
-		var err error
 		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
 		if err != nil {
 			return err

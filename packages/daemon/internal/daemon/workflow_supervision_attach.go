@@ -149,6 +149,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	}
 	w.outboxWake.Store(w.outbox)
 	if _, ok := w.dispatch.(engineRequestWriter); ok {
+		supervision.supervisor.deps.CheckEngineLaunch = w.checkEngineLaunch
 		supervision.supervisor.deps.PrepareEngineLaunch = w.prepareEngineLaunch
 		supervision.supervisor.deps.RecordEngineReceipt = w.recordEngineReceipt
 		supervision.supervisor.deps.RecordEngineEnd = w.recordEngineEnd

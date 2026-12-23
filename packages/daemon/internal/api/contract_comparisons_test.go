@@ -119,10 +119,6 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "Value strips", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "fieldArrivals.heldBack", "restore < arrival"),
 	}},
-	{row: "The copy of the issue map", compares: []comparisonSite{
-		comparedIn("internal/api/shaping.go", "stateFor", "restore < DaemonAPIVersion()"),
-		comparedIn("internal/api/shaping.go", "stateFor", "strip < DaemonAPIVersion()"),
-	}},
 	{row: "A pod's claims that state their contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "podContracts", "c.PluginContract >= shapedAnswersContract"),
 		comparedIn("internal/api/shaping.go", "podContracts", "c.PluginContract < lowest"),

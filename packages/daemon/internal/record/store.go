@@ -1534,6 +1534,8 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 // claimRowSQL is ClaimRow's update, built once from the outbox's rules (outboxClaimable).
 var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
 		where outbox.id = $8 and ` + outboxClaimable + `
+		and (outbox.run_epoch is null or outbox.run_epoch = (
+			select run_epoch from engine_issues where issue_key = outbox.issue))
 		returning ` + outboxColumns
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,

@@ -44,6 +44,8 @@ type EngineAttemptView struct {
 	Role      string `json:"role"`
 	SessionID string `json:"sessionId,omitempty"`
 	State     string `json:"state"`
+	RunEpoch  *int64 `json:"runEpoch,omitempty"`
+	Cause     string `json:"cause,omitempty"`
 }
 
 // State is the daemon's own facts, and nothing another system owns (spec: State and store).
@@ -855,9 +857,11 @@ func AdmissionOf(block record.AdmissionBlock) Admission {
 }
 
 type Issue struct {
-	Key        string      `json:"key"`
-	Generation uint64      `json:"generation"`
-	Phase      phase.Phase `json:"phase"`
+	Key                string `json:"key"`
+	Generation         uint64 `json:"generation"`
+	RunEpoch           *int64 `json:"runEpoch,omitempty"`
+	hideLegacyRunFacts bool
+	Phase              phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
 	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
 	// the issue's plan, which no phase names, so the phase alone does not say who works the issue.
@@ -1532,6 +1536,26 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	}
 	if i.startWaitsHidden {
 		out.StartWaitsForPod = nil
+	}
+	if i.hideLegacyRunFacts {
+		out.Ancestry, out.PullRequests, out.ProductionChecks = nil, nil, nil
+		out.PullRequest, out.Check, out.MergeWait = nil, nil, nil
+		if out.CloseWait != nil {
+			close := *out.CloseWait
+			close.Beneath, close.OpenChildren, close.PullRequests, close.Checks = nil, nil, nil, nil
+			close.Production, close.ProductionChecks, close.Unapproved, close.Unread = nil, nil, nil, nil
+			out.CloseWait = &close
+		}
+		if len(out.Tasks) > 0 {
+			out.Tasks = slices.Clone(out.Tasks)
+			for j := range out.Tasks {
+				out.Tasks[j].PullRequest, out.Tasks[j].MergeWait = nil, nil
+			}
+		}
+		return json.Marshal(struct {
+			wire
+			Generation *uint64 `json:"generation,omitempty"`
+		}{wire: out})
 	}
 	return json.Marshal(out)
 }
