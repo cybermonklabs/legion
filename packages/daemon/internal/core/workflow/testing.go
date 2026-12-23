@@ -190,9 +190,6 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 		move = testingMove{Head: head, WaitsFor: WaitsForSet}
 	default:
 		movedTo := ""
-		if observed {
-			movedTo = former
-		}
 		waiting, failing := judgeStates(ts, st.s.LeavesCI, movedTo)
 		switch {
 		case len(waiting) > 0:
