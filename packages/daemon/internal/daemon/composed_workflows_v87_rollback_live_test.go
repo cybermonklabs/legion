@@ -19,16 +19,15 @@ import (
 
 const pausedV87Predecessor = "7a5969af083f634b7d189a758c6760cabd0dbead"
 
-// v87NoWayBackShapes are the migrations after legion-v28.13.1 whose headers say they carry no way
-// back, in version order: the answer loop's seven, the two claims-index migrations, the project
-// release's 20261221094715, and main's 20261222161500_dismissed_reviews and
-// 20261222212959_terminal_capability_hash. It pins main's one-way migrations as a fixed list, as
-// main's own way-back tests do (store's migration_20261217084903_test.go and
-// migration_20261221020000_test.go apply those last three by name after their ways back), so a
-// migration that comes to carry no way back fails the comparison with this list by name. The
-// documented ways back leave each one's schema. The reference is a fresh v28.13.1 schema with
-// the fixed definitions those migrations change (v87ExpectedWayBackSchema), and the schema diff
-// allows nothing else.
+// v87NoWayBackShapes pins the migrations the early way back (proveV87EarlyWayBack, from the
+// candidate to legion-v28.13.1) must leave in place because their headers carry no way back, in
+// version order. It is a fixed list, as main's own way-back tests name such migrations one by one
+// (store's migration_20261217084903_test.go and migration_20261221020000_test.go), and is never
+// derived from the candidate's headers: a list read from those headers would agree with any
+// migration that came to drop its way back, so such a migration would pass unseen; against this
+// list it fails by name. The documented ways back leave each one's schema. The reference is a
+// fresh v28.13.1 schema with the fixed definitions those migrations change
+// (v87ExpectedWayBackSchema), and the schema diff allows nothing else.
 var v87NoWayBackShapes = []int{
 	20261202073000, 20261202073001, 20261202073002, 20261202073003, 20261202073004, 20261202073005,
 	20261202073007, 20261211045931, 20261212194018, 20261221094715, 20261222161500, 20261222212959,
@@ -114,8 +113,9 @@ func proveV87EarlyWayBack(t *testing.T, db earlyV87Databases, pausedBefore v87Sn
 		t.Fatalf("v87 way back left migrations %v with no way back, want exactly %v", retainedSet, v87NoWayBackShapes)
 	}
 	// The older database under test keeps whatever the documented ways back left, including
-	// records; the empty reference is compared with it only after the fixed change of the twelve
-	// migrations and sign_off_placeholder, never their SQL as the candidate embeds it.
+	// records; the empty reference is compared with it only after the fixed change of the
+	// migrations of v87NoWayBackShapes and sign_off_placeholder, never their SQL as the candidate
+	// embeds it.
 	want, got := v87ExpectedWayBackSchema(t, v87Schema(t, old)), v87Schema(t, db.pausedDaemon)
 	v87SchemaArtifact(t, "v87-expected-way-back-schema.json", want)
 	v87SchemaArtifact(t, "v87-observed-way-back-schema.json", got)
