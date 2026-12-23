@@ -1,0 +1,40 @@
+name: Main CI completion cue
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+cache-mode: none
+permissions: {}
+
+jobs:
+  dispatch-release:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event.action == 'completed' &&
+      github.event.workflow_run.status == 'completed' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
+      github.event.workflow_run.repository.full_name == github.repository &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch release to check main independently
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+          CI_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          # Actions expressions ignore case. Require the exact file and refs.
+          [[ "$CI_WORKFLOW_PATH" == .github/workflows/ci.yaml && "$CI_HEAD_BRANCH" == main && "$GITHUB_REF" == refs/heads/main ]]
+          # Sending ci_run_id would select the intake's relay for manually dispatched CI instead.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/dispatches" -f ref=main

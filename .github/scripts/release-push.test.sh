@@ -28,8 +28,7 @@
 # put the checkout back on the run's commit, name the tarball and print the
 # steps' outputs; for `release-push.sh plugin-pair`, through release.yaml's
 # plugin pair step; for `release-push.sh legion-targets`, with release.yaml's
-# legion archive check (`release-push.sh legion-assets`) and
-# go-release-notices.sh run over what it prints and refuses; for `release-push.sh
+# legion archive check (`release-push.sh legion-assets`); for `release-push.sh
 # no-credential`, the build job's tripwire; for `release-push.sh fold-notes`,
 # `fold-check` and `fold-orphans`, the changelog fragments; for
 # release.yaml's worker_image_release step, which needs the checkout this
@@ -169,7 +168,7 @@
 # whatever its log lines show.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
-# CI runs it as //.github/scripts:release_push_test, in a test leg of ci.yaml.
+# CI runs it as //:release_push_test.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -186,8 +185,8 @@ release_push="$script_dir/release-push.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$script_dir/../../bazel/sh/test-lib.sh"
 
 # The leak guard's engine seam. .github/scripts/release-push.sh runs this
 # repository's private-name rules over what each write to GitHub publishes,
@@ -289,9 +288,9 @@ change() {
   git -C "$clone" commit -q -m "$subject"
 }
 
-# The deploy key push-tag pushes with. The script under test writes it under
-# TMPDIR; each case gives it a fresh one and checks it is left empty.
-ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
+# The synthetic push uses a local Git URL. The remote hook checks the key file's mode and
+# bytes, not SSH authentication, so the supplied bytes need not be an SSH key.
+deploy_key='release-push test data; not an SSH key'
 
 # The origin's pre-receive hook lists what lies under TMPDIR while the push runs. With
 # PUSH_NEED_KEY, which deploy_run sets, it exits 1 when no owner-only key file is there, as GitHub
@@ -302,6 +301,10 @@ record_hook() {
 #!/usr/bin/env bash
 find "$TMPDIR" -type f -printf '%m %f\n' | sort > "$PUSH_SEEN"
 [ -z "${PUSH_NEED_KEY:-}" ] || grep -qx '600 key' "$PUSH_SEEN" || exit 1
+if [ -n "${PUSH_NEED_KEY:-}" ]; then
+  key=$(find "$TMPDIR" -type f -name key)
+  [ -n "$key" ] && [ "$(<"$key")" = "$PUSH_NEED_KEY" ] || exit 1
+fi
 [ -z "${PUSH_REJECT:-}" ]
 HOOK
   chmod +x "$1/hooks/pre-receive"
@@ -319,8 +322,8 @@ deploy_run() {
   rm -rf "$dir/tmp" && mkdir "$dir/tmp"
   : > "$dir/seen"
   set +e
-  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" PUSH_NEED_KEY=1 \
-    GITHUB_REPOSITORY=example/repo DEPLOY_KEY="$(<"$work/deploy")" GIT_CONFIG_COUNT=1 \
+  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" PUSH_NEED_KEY="$deploy_key" \
+    GITHUB_REPOSITORY=example/repo DEPLOY_KEY="$deploy_key" GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0="url.$dir/origin.git.insteadOf" GIT_CONFIG_VALUE_0="git@github.com:example/repo.git" \
     "${vars[@]}" "$release_push" "$@" 2>&1)
   rc=$?
@@ -2471,13 +2474,16 @@ push_pin() {
   shift
   deploy_run "$pp/a" GITHUB_SHA="$release" "$@" -- push-pin "$tag"
 }
-# The origin's hook refuses a push under deploy_run's PUSH_NEED_KEY with no key file in TMPDIR,
-# and takes one with the key there.
+# The origin's hook refuses a missing or wrong key and accepts owner-only test bytes.
 hook_push() {
   rm -rf "$pp/hook-tmp" && mkdir "$pp/hook-tmp"
-  [ "$1" = keyless ] || (umask 077 && : > "$pp/hook-tmp/key")
+  case "$1" in
+    keyless) ;;
+    wrong) (umask 077 && printf '%s\n' different > "$pp/hook-tmp/key") ;;
+    key) (umask 077 && printf '%s\n' "$deploy_key" > "$pp/hook-tmp/key") ;;
+  esac
   set +e
-  TMPDIR="$pp/hook-tmp" PUSH_SEEN="$pp/hook-seen" PUSH_NEED_KEY=1 \
+  TMPDIR="$pp/hook-tmp" PUSH_SEEN="$pp/hook-seen" PUSH_NEED_KEY="$deploy_key" \
     git -C "$pp/a" push -q "$pp/origin.git" "$release:refs/heads/hook-probe" 2> /dev/null
   rc=$?
   set -e
@@ -2486,6 +2492,9 @@ hook_push() {
 }
 hook_push keyless
 check "the origin's hook: a push with no key file is refused" \
+  "$([ "$rc" != 0 ] && is "$probe" none || echo false)"
+hook_push wrong
+check "the origin's hook: a push with different key bytes is refused" \
   "$([ "$rc" != 0 ] && is "$probe" none || echo false)"
 hook_push key
 check "the origin's hook: the same push with the key file is taken" "$(is "$rc|$probe" "0|$release")"
@@ -3533,159 +3542,6 @@ check "an argument: refused naming the usage, printing nothing else" \
   "$(is "$rc|$out" '1|::error::release-push.sh plugin-pair: takes no argument, reading PI_ENVOY_* and PI_LEGION_* from the environment; usage: release-push.sh plugin-pair')"
 
 echo
-echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
-# The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
-# whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
-# notices themselves need Go and the modules; //.github/scripts:go_release_notices writes them.)
-nf="$work/notices-empty"
-mkdir -p "$nf/.github/scripts"
-ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
-ln -s "$release_push" "$nf/.github/scripts/release-push.sh"
-ln -s "$script_dir/release-build-legion.sh" "$nf/.github/scripts/release-build-legion.sh"
-printf '{\n  "legion": [],\n  "envoy": []\n}\n' > "$nf/.github/go-release-targets.json"
-set +e
-out=$("$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>&1)
-rc=$?
-set -e
-check "an empty legion list: exits 1 with legion-targets' message, writing no notice" \
-  "$(is "$rc|$(contains "$out" "^$empty_list\$")|$(find "$nf/notices" -type f 2>/dev/null | wc -l)" '1|true|0')"
-
-echo "Case: go-release-notices.sh refuses each failed target list read"
-# The go on PATH is a stub, which logs each call and lists the two envoy-infra commands: a real go
-# would stop on the fixture's packages/daemon, which holds no go.mod, or be missing where a CI test
-# leg runs this harness, before its setup-go. The notices stub logs each call and fails for the
-# target FAIL_NOTICES names.
-mkdir -p "$nf/packages/daemon" "$nf/packages/envoy/infra" "$nf/scripts" "$nf/bin"
-cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
-#!/usr/bin/env bash
-printf 'notices %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$1" >> "$CALLS"
-if [ "$GOOS/$GOARCH" = "${FAIL_NOTICES:-}" ]; then exit 1; fi
-printf 'notice\n' > "$1"
-NOTICES
-chmod +x "$nf/scripts/go-third-party-notices.sh"
-cat > "$nf/bin/go" <<'GO'
-#!/usr/bin/env bash
-printf 'go %s\n' "$*" >> "$CALLS"
-if [ "$*" = '-C packages/envoy/infra list ./cmd/...' ]; then
-  printf '%s\n' github.com/sjawhar/envoy/infra/cmd/envoy-infra \
-    github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra
-fi
-GO
-chmod +x "$nf/bin/go"
-printf '{"legion":["linux/amd64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
-printf '{"agent-secrets-client":[]}\n' > "$nf/.github/agent-secrets-client-targets.json"
-printf '{"envoy-infra":[]}\n' > "$nf/.github/envoy-infra-targets.json"
-cat > "$nf/bin/jq" <<'JQ'
-#!/usr/bin/env bash
-# Match the loop's read, not the separate legion-targets read of the same file.
-if [ "$#" = 3 ] && [ "$3" = "$FAIL_TARGETS" ]; then exit 42; fi
-exec "$REAL_JQ" "$@"
-JQ
-chmod +x "$nf/bin/jq"
-for target_list in go-release-targets agent-secrets-client-targets envoy-infra-targets; do
-  set +e
-  out=$(REAL_JQ="$(command -v jq)" FAIL_TARGETS=".github/$target_list.json" \
-    CALLS=/dev/null PATH="$nf/bin:$PATH" \
-    "$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>"$nf/err")
-  rc=$?
-  set -e
-  check "a failed $target_list read prints no notice summary (got $rc|$out)" \
-    "$(is "$rc|$out" '1|')"
-  check "names the unread file" "$(contains "$(<"$nf/err")" "could not read targets from .github/$target_list.json")"
-done
-
-# notices_run <name> [<variable>=<value>...]: the script over the records in $nf/built named by
-# the array records, writing into $nf/<name>, with the stubs' calls in $calls, its standard output
-# in $out, its standard error in $err and its status in $rc. Each run's environment holds
-# CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0 and target are set inside, by
-# the loop's export. LEGION_RELEASE_LDFLAGS is the -X list the release links, as the target sets
-# it, unless the run gives its own.
-release_ldflags='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:'
-digest=$(printf '%064d' 7)
-mkdir -p "$nf/built"
-for name in legion_linux_amd64 legion_darwin_arm64 cipher_darwin_arm64 envoy-infra_linux_amd64 \
-  pulumi-resource-envoy-infra_linux_amd64; do
-  printf '%s\n' "$digest" > "$nf/built/$name"
-done
-notices_run() {
-  local name=$1 paths=() record
-  shift
-  for record in "${records[@]}"; do paths+=("$nf/built/$record"); done
-  rm -rf "$nf/$name"
-  mkdir -p "$nf/$name"
-  nd=$(cd "$nf/$name" && pwd)
-  : > "$nf/$name.calls"
-  set +e
-  out=$(env REAL_JQ="$(command -v jq)" CALLS="$nf/$name.calls" CGO_ENABLED=1 GOOS=plan9 GOARCH=386 \
-    LEGION_RELEASE_LDFLAGS="$release_ldflags" PATH="$nf/bin:$PATH" "$@" \
-    "$nf/.github/scripts/go-release-notices.sh" "$nf/$name" "${paths[@]}" 2>"$nf/$name.err")
-  rc=$?
-  set -e
-  calls=$(<"$nf/$name.calls")
-  err=$(<"$nf/$name.err")
-}
-written() { find "$nd" -type f | wc -l | tr -d ' '; }
-
-echo "Case: go-release-notices.sh holds release-build-legion.sh's link command to the built legion's, then writes each target's notices"
-# Bazel built the binaries before the test, so the script runs no go build: it runs link mode with
-# a recording go of its own, which the logging go on PATH never sees.
-printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
-records=(legion_linux_amd64 legion_darwin_arm64)
-notices_run notices-legion
-check "two legion targets with a record each: exits 0 (got $rc: $err)" "$(is "$rc" 0)"
-check "each target's notices, with CGO_ENABLED 0 and its GOOS and GOARCH, and no go command (calls: ${calls//$'\n'/; })" \
-  "$(is "$calls" "$(printf 'notices 0 linux amd64 %s\nnotices 0 darwin arm64 %s' "$nd/legion-linux-amd64" "$nd/legion-darwin-arm64")")"
-check "names each record it read, with its SHA-256" \
-  "$(is "$(grep -c "^legion_\(linux_amd64\|darwin_arm64\) sha256:$digest\$" <<<"$out")" 2)"
-
-echo "Case: a link command the built legion does not match stops the script before any notice"
-notices_run notices-ldflags LEGION_RELEASE_LDFLAGS="${release_ldflags% -X *}"
-check "an -X list without the contract order: exits 1 (got $rc)" "$(is "$rc" 1)"
-check "names the link mode and the target" "$(contains "$err" '^::error::go-release-notices\.sh: release-build-legion\.sh link linux/amd64 runs')"
-check "shows the release's -X it lacks" "$(contains "$err" 'api\.contractOrder=v1:')"
-check "writes no notice and runs no notices script (calls: ${calls//$'\n'/; })" "$(is "$(written)|$calls" '0|')"
-notices_run notices-no-ldflags LEGION_RELEASE_LDFLAGS=
-check "an empty LEGION_RELEASE_LDFLAGS: exits 1, naming it (got $rc)" \
-  "$(is "$rc|$(contains "$err" 'LEGION_RELEASE_LDFLAGS')|$(written)" '1|true|0')"
-
-echo "Case: a target list and the built binaries that differ stop the script before any notice"
-records=(legion_linux_amd64)
-notices_run notices-missing
-check "a legion target with no record: exits 1 (got $rc)" "$(is "$rc" 1)"
-check "names the missing binary" "$(contains "$err" '^  legion_darwin_arm64$')"
-check "writes no notice (calls: ${calls//$'\n'/; })" "$(is "$(written)|$calls" '0|')"
-records=(legion_linux_amd64 legion_darwin_arm64 cipher_darwin_arm64)
-notices_run notices-unlisted
-check "a record no target list names: exits 1 (got $rc)" "$(is "$rc" 1)"
-check "names the unlisted binary" "$(contains "$err" '^  cipher_darwin_arm64$')"
-check "writes no notice" "$(is "$(written)" 0)"
-
-echo "Case: each command of packages/envoy/infra/cmd needs its binary for each envoy-infra target"
-printf '{"envoy-infra":["linux/amd64"]}\n' > "$nf/.github/envoy-infra-targets.json"
-records=(legion_linux_amd64 legion_darwin_arm64 envoy-infra_linux_amd64 pulumi-resource-envoy-infra_linux_amd64)
-notices_run notices-infra
-check "both listed commands built: exits 0 (got $rc: $err)" "$(is "$rc" 0)"
-check "lists the commands, then writes each command's notices with CGO_ENABLED 0 (calls: ${calls//$'\n'/; })" \
-  "$(is "$(grep -v '^notices 0 \(linux amd64\|darwin arm64\) .*/legion-' <<<"$calls")" \
-    "$(printf 'go -C packages/envoy/infra list ./cmd/...\nnotices 0 linux amd64 %s\nnotices 0 linux amd64 %s' \
-      "$nd/pulumi-resource-envoy-infra-linux-amd64" "$nd/envoy-infra-linux-amd64")")"
-records=(legion_linux_amd64 legion_darwin_arm64 envoy-infra_linux_amd64)
-notices_run notices-infra-missing
-check "a listed command with no binary: exits 1, naming it, writing no notice (got $rc)" \
-  "$(is "$rc|$(contains "$err" '^  pulumi-resource-envoy-infra_linux_amd64$')|$(written)" '1|true|0')"
-printf '{"envoy-infra":[]}\n' > "$nf/.github/envoy-infra-targets.json"
-
-echo "Case: a failed notices write stops the script"
-records=(legion_linux_amd64 legion_darwin_arm64)
-notices_run notices-fail FAIL_NOTICES=darwin/arm64
-check "a failed darwin/arm64 notices write: exits non-zero printing nothing (got $rc|$out)" \
-  "$(is "$([ "$rc" -ne 0 ] && echo failed)|$out" 'failed|')"
-check "its last call is the failed write (calls: ${calls//$'\n'/; })" \
-  "$(is "${calls##*$'\n'}" "notices 0 darwin arm64 $nd/legion-darwin-arm64")"
-check "linux/amd64's notices are written, darwin/arm64's are not" \
-  "$(is "$([ -f "$nd/legion-linux-amd64" ] && echo written)|$([ -e "$nd/legion-darwin-arm64" ] && echo written)" 'written|')"
-
-echo
 echo "Case: no-credential names a reachable credential and never shows it"
 nc="$work/nc"
 setup "$nc"
@@ -4568,4 +4424,4 @@ check "  an index no read finds: exit 1 after waits of 1, 2, 4, 8 and 16 seconds
   "$(is "$rc|$sleeps|$(contains "$out" "^::error::buildx could not read $readback_image@$readback_digest, the index this step pushed")" \
     "1|1 2 4 8 16 |true")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-gaps, release-section, aws-provider-decision, aws-provider-notes, push-tag, push-pin, pin-commit, the leak guard over all eight of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, the image read of release-envoy-listener.yaml's Determine latest step, and the read-back of the two version tag steps and the index step"
+summary "release commands, archive handovers, credential and leak controls, changelog rendering and image read-backs"

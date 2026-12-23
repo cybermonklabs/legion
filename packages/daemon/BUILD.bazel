@@ -38,6 +38,50 @@ rig_binaries(
 )
 
 # keep
+filegroup(
+    name = "release_worker_image_inputs",
+    srcs = [
+        "docker/worker.Dockerfile",
+        ":context_tree",
+        "//:.dockerignore",
+        "//:.omp-pin",
+        "//:bun_install_inputs",
+        "//:go.work",
+        "//:go.work.sum",
+        "//packages/cipher-client:tree",
+        "//packages/claude-envoy:tree",
+        "//packages/contracts:context_files",
+        "//packages/envoy:context_tree",
+        "//packages/envoy-client:tree",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-legion:context_tree",
+        "//packages/pi-shared:tree",
+        "//scripts:assemble-third-party-notices.sh",
+        "//scripts:bundled-dependencies.ts",
+        "//scripts:daemon-contract.sh",
+        "//scripts:go-third-party-notices.sh",
+        "//scripts:pi-plugin-prepack.sh",
+        "//scripts:third-party-notices.ts",
+        "//skills:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
+        "//tools:pinned/gopls/go.mod",
+        "//tools:pinned/gopls/go.sum",
+        "//tools:pinned_go_licenses",
+        "//tools/moves/cmd/legion-carry:context_files",
+        "//tools/moves/internal/carry:context_files",
+        "//tools/moves/internal/check:context_files",
+        "//tools/moves/internal/gitx:context_files",
+        "//tools/moves/internal/manifest:context_files",
+        "//tools/moves/internal/refuse:context_files",
+        "//tools/moves/internal/registryinputs:context_files",
+        "//tools/moves/internal/transform:context_files",
+        "//tools/moves/internal/tsbridge:context_files",
+        "//tools/moves/internal/vcs:context_files",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
 bun_script_test(
     name = "codegraph_text_test",
     size = "medium",
@@ -77,7 +121,7 @@ go_vet(
     name = "go_vet_darwin",
     tag_sources = vet_tag_sources(PACKAGES),
     variants = {"darwin_arm64": [
-        "e2e,legion_prepush_fixture",
+        "e2e,legion_move_fixture,legion_prepush_fixture",
     ]},
 )
 
@@ -100,7 +144,7 @@ exports_files(
         "docker/azure-cli/requirements.in",
         "docker/azure-cli/requirements.txt",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep
@@ -120,7 +164,6 @@ exports_files(
         "docker/worker.Dockerfile",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//bazel/go:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
@@ -205,7 +248,6 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -219,22 +261,13 @@ exports_files(
 )
 
 # keep
-go_srcs(
-    name = "legion_go_srcs",
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-    deps = ["//packages/daemon/cmd/legion"],
-)
-
-# keep
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep

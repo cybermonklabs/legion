@@ -6,7 +6,7 @@ load("//bazel/sh:defs.bzl", "deadline_test", "service_deadline_test", "test_tags
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 
 _SERVICE_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
-_TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
+_TAGGED_TESTS = "//tools/tagged-tests"
 
 def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None):
     """The public tests that run the go_test `inner` with inner_args: one, `name`, or with shards

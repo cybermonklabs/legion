@@ -1,21 +1,22 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { compile } from "tailwindcss";
+import tailwindCss from "tailwindcss/index.css" with { type: "text" };
 
 test("typography excludes not-prose without restyling descendants on unrelated class changes", async () => {
+  const require = createRequire(import.meta.url);
   const compiler = await compile('@import "tailwindcss"; @plugin "@tailwindcss/typography";', {
     base: import.meta.dir,
-    async loadModule(id, base) {
-      const require = createRequire(join(base, "package.json"));
-      const path = require.resolve(id);
-      return { base: dirname(path), module: require(path), path };
+    async loadModule(id) {
+      if (id !== "@tailwindcss/typography") throw new Error(`Unexpected Tailwind plugin: ${id}`);
+      const path = require.resolve("@tailwindcss/typography");
+      return { base: dirname(path), module: require("@tailwindcss/typography"), path };
     },
-    async loadStylesheet(id, base) {
-      const require = createRequire(join(base, "package.json"));
-      const path = require.resolve(id === "tailwindcss" ? "tailwindcss/index.css" : id);
-      return { base: dirname(path), content: readFileSync(path, "utf8"), path };
+    async loadStylesheet(id) {
+      if (id !== "tailwindcss") throw new Error(`Unexpected Tailwind stylesheet: ${id}`);
+      const path = require.resolve("tailwindcss/index.css");
+      return { base: dirname(path), content: tailwindCss, path };
     },
   });
   const css = compiler.build(["prose"]);

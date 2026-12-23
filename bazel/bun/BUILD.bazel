@@ -3,9 +3,12 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 exports_files(
     [
         "build.sh",
+        "ci-fault-proxy.py",
         "finalize-cyclic-bins.mjs",
         "install-key.ts",
         "output.sh",
+        "proof-sdk-offline.sh",
+        "proof_sdk_offline.bzl",
         "runner.sh",
     ],
     visibility = ["//visibility:public"],
