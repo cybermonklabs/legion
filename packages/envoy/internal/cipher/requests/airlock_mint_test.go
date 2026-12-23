@@ -673,7 +673,7 @@ func pairDocument(t *testing.T, held requests.AirlockName) {
 // TestEveryAirlockValueKindHasAMetadataRow: every type of policy.Types, and a stored object, has a
 // row of metadataRows, so TestSlotsComeFromEachTypesMetadata holds the slots of each; the rig's
 // broker has a minter and a metadata reader of each type, as cmd/cipherd's typeMinters does
-// (TestTypeMinters); and the session's release of each row's name behind the airlock answers its
+// (TestTheRequestMachineCarriesTheServicesByAccount); and the session's release of each row's name behind the airlock answers its
 // placeholders with no upstream asked for a credential: no token request, no revoke and no call
 // at any other type's upstream. Only a row of a GitHub App type, github-app or github-app-kms,
 // reads its App's installations listing, at most once, which mints nothing: the broker holds the

@@ -1,235 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/dev-broker.sh
-#
-# The local dev surface a human can drive without AWS, Dispatch or a cluster. Boots Postgres
-# (the dispatch-pg container, through dev-postgres.sh), builds the
-# broker, its three clients (agent-secrets, agent-secrets-helper and agent-secrets-devrelay),
-# dev-oidc-issuer and dev-airlock-stands, writes a memory secrets file the broker reads as its
-# store (BROKER_SECRETS_STORE=memory; DEMO_READ_TOKEN,
-# tagged owner=APPROVER_LOGIN tier=agent, so APPROVER_LOGIN's sessions get it without asking,
-# DEMO_API_KEY, tagged tier=human, which APPROVER_LOGIN approves, DEMO_SERVICE_TOKEN, tagged
-# owner=SERVICE tier=agent, which every pod session of that registered service gets without
-# asking and no person's session sees, and the five github-app secrets below). It writes a
-# profiles file with the github kind, the demo namespace and the GitHub profiles, and starts
-# cmd/cipherd against both files. It prints the exports a second shell needs to drive the clients.
-#
-# The GitHub a github-app secret is minted against is a stand-in this script starts:
-# cmd/dev-proxy-stands, of whose ten stands this stack uses the two GitHub ones: github, plain
-# http, where the broker mints (BROKER_AIRLOCK_TEST_GITHUB_API_BASE names it), and github-tls, the
-# same GitHub over TLS, where a command behind the broker's proxy spends what was minted. It
-# records every call it was sent, at the recording routes the banner names, and the answer it
-# gives a token request is set while it runs, at the answer route the banner names too: the
-# ordinary mint, the HTTP 422 that mints nothing, the two refusals that answer that same 422 to
-# one part of a request and mint every other - the repository the answer names, and any
-# permissions at all - a token wider than the body asked for, and one HTTP 503 before the
-# ordinary mint, which the broker's minter retries. The App is installed on three accounts, each
-# with an installation id of its own, and each installation holds the stand's own map of
-# permissions, or what DEV_BROKER_GITHUB_PERMISSIONS names for its owner (below).
-#
-# Five github-app secrets are written for it, each holding that stand's App id and private key
-# as its stored value. Four are owned by the registered service, as DEMO_SERVICE_TOKEN is, so a
-# pod session of that service gets them without asking. DEMO_GITHUB_APP's github-owners tag names
-# the one account acme-org. DEMO_GITHUB_APP_CASE_PAIR's names ada, on which the App has two
-# installations whose logins differ only in case (ada and Ada): GitHubApp.Mint keys the released
-# object by the login GitHub answered with and compares a profile's account without regard to
-# case (internal/cipher/secrets/githubapp.go), so a profile of ada mints for both and the
-# released object holds two installations, which is no one token to hand over. GitHub itself
-# allows no two accounts whose logins differ only in case: this pair exists to drive that case
-# and stands for nothing real.
-#
-# DEMO_GITHUB_APP_HUMAN is APPROVER_LOGIN's own at human tier, and its github-owners
-# tag names acme-org as well. It is the one github-app secret of this stack a request for reaches
-# a person: policy.Set.Evaluate answers a service's own secret Automatic for that service's own
-# session and Deny for every other, never Approval, so a secret a service owns is approved by
-# nobody. A request put to a person, and the check mint before the person is asked, are driven
-# against this one.
-#
-# The fourth, DEMO_GITHUB_APP_PROXIED, is a copy of DEMO_GITHUB_APP: the same App, owner, tier
-# and github-owners tag, and the tag proxy=github as well. A stored secret is behind the broker's
-# proxy when its proxy tag names a kind of the profiles file, and then each profile it is the
-# source of is behind that kind too. DEMO_GITHUB_APP's own profile gives its JSON of
-# installations to the command, so DEMO_GITHUB_APP carries no proxy tag, and the two proxied
-# profiles below take the tagged copy as their source. A profile's proxy key can also name a kind
-# as a string, for a source with no tag, but that form is a transitional one the broker is to
-# drop, so this stack does not use it.
-#
-# A github-app secret with an uppercase name is served only through a profile: with none, the
-# broker refuses its own name (github-app-by-name). The profiles file (profiles.json in WORK_DIR,
-# BROKER_PROFILES_FILE) names six profiles, declares the namespace demo and declares one kind,
-# github: the one host api.github.test, GET and HEAD alone, the token in Authorization, and the
-# way mint, which is how a github-app secret's credential goes into a call (policy.WayOf).
-# DEMO_GITHUB_APP is a profile of its own name whose release is the JSON of installations
-# (value: installations). DEMO_GITHUB_APP_PROXIED is the source of two: DEMO_GITHUB_READ and
-# DEMO_GITHUB_ADMIN_READ, each the one account's bare token (value: token) behind the github kind,
-# the first with GitHub's eight reads and the second with those and administration, members and
-# organization_administration at read. Each takes the kind's own allow, and has no allow of its
-# own. DEMO_GITHUB_APP_CASE_PAIR and DEMO_GITHUB_APP_HUMAN are each a profile of its own name.
-#
-# The fifth, github.demo, is a dotted App with the tags of DEMO_GITHUB_APP_PROXIED, so it is
-# behind the github kind too. Its namespace is demo, which the file declares: a service owns it,
-# and a namespace the file does not declare takes a person's secret alone. No profile of the file
-# names its five access words (github.demo.read, github.demo.admin-read, github.demo.review,
-# github.demo.push and github.demo.write): each is the one account's bare token with the word's
-# permissions. The file names one profile of it, github.demo.app, whose github block has
-# value: app, the App's own JSON Web Token, which the proxy puts into a GET or a HEAD under /app
-# on the host BROKER_AIRLOCK_TEST_GITHUB_API_HOST names (api.github.test here). The broker asks
-# GitHub for each profile's and each word's permissions cut to what the installation holds, and
-# names what the cut left out in the release and in its log. The stored secrets of no type are
-# named by no profile and carry no proxy tag, and are served by their own names, as before.
-#
-# A profiles file that declares a kind needs the broker's proxy, so the broker binds a proxy port
-# too (BROKER_AIRLOCK_LISTEN_ADDR of 127.0.0.1:0) and signs each bound host's certificate with the
-# stands' certificate authority. A release names the proxy's URL (BROKER_AIRLOCK_PROXY_URL), which
-# the broker must hold at boot while its port is known only once it has bound, so this script
-# binds one TCP front first (dev-airlock-stands front), names the broker's proxy by the front's
-# address, and points the front at the port the broker logs, as dev-airlock.sh's fronts are
-# pointed. The broker is started with KUBERNETES_SERVICE_HOST empty: a broker with a proxy that
-# sees it is one in a cluster and refuses to start without that cluster's ranges, and this broker
-# is a local process, in a Legion pod as anywhere else.
-#
-# The proxy reaches the GitHub stand only when DEV_BROKER_PROXIED_GITHUB_IP names a loopback
-# address of 127.0.0.0/8, on whose port 443 the stands then serve github-tls under the name
-# api.github.test: the proxy decrypts a bound host's port 443 alone, and the broker is told where
-# that name is (BROKER_AIRLOCK_TEST_RESOLVE), that it may dial it there
-# (BROKER_AIRLOCK_TEST_DIAL_ALLOW) and that it is the GitHub API host, the one host the App's own
-# token goes to (BROKER_AIRLOCK_TEST_GITHUB_API_HOST). Binding port 443 needs a machine that lets
-# this user bind it, so the stack leaves it out unless asked, and a call through the proxy to
-# api.github.test is then refused, since the name resolves nowhere. github-profile-check.sh sets
-# it, and sets DEV_BROKER_GITHUB_PERMISSIONS: what the App's installations hold, as one or more
-# space-separated <owner>=<permission>:<level>[,<permission>:<level>...], which the stands take as
-# --installation-permissions. DEV_BROKER_BROKER_BIN names a broker binary this script starts in
-# place of building one, which is how a check's control swaps the broker. A binary from before the
-# namespaces list reads no file that declares it (its profiles check refuses the member), so the
-# control that swaps one in sets DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 as well: with it, set to
-# any non-empty value, the profiles file is written without the namespaces list and without
-# github.demo.app, the profile of the App's own token.
-#
-# The broker's approval routes, and its introspection route, take the calling service's own
-# Kubernetes ServiceAccount token (BROKER_API_ACCOUNTS, verified against BROKER_K8S_OIDC_ISSUER),
-# and so does the RFC 8693 token exchange's subject token. With no cluster to mint one, this
-# script starts cmd/dev-oidc-issuer, the Go tests' local issuer (internal/oidc/oidctest) served on
-# a loopback port, which keeps seven tokens in WORK_DIR and rewrites each before it lapses, as a
-# kubelet does a pod's projected token: account-token, for API_ACCOUNT, the caller "dispatch" the
-# broker lists, which agent-secrets-devrelay presents in Dispatch's place to decide a machine
-# login; listener-token, for LISTENER_ACCOUNT, the caller "listener", which the broker lists for
-# introspection alone, so a person can see a listed caller refused a route its name does not
-# carry (403 ACCOUNT_LACKS_POWER); exchange-token, for EXCHANGE_ACCOUNT's pod, which the broker's
-# exchange takes for a Dispatch access token; read-token, for READ_ACCOUNT's pod, which the
-# broker's exchange takes for a Dispatch access token that only reads; job-token, for
-# JOB_ACCOUNT's pod, which the broker's exchange takes for a job's Dispatch access token (below);
-# pod-token, EXCHANGE_ACCOUNT's pod's token for the broker's own audience, which names it in its
-# registration; and registrar-token, for REGISTRAR_ACCOUNT, the service login
-# (BROKER_SERVICE_LOGINS) that stands in for the deployment's daemon and registers the pod under
-# the session name it writes as. The broker trusts that issuer for all seven. A login alone
-# registers nothing: BROKER_POD_REGISTRARS pairs REGISTRAR_ACCOUNT with EXCHANGE_ACCOUNT, the one
-# registrar and pod account pair this stack's registration needs, and a broker whose list holds
-# no such entry (or is unset) refuses that registration 403 POD_REGISTRAR_NOT_LISTED.
-#
-# READ_ACCOUNT is a read entry (BROKER_EXCHANGE_READ_ACCOUNTS) beside the one example entry
-# (BROKER_EXCHANGE_ACCOUNTS). The token its pod exchanges for holds the scope read alone, the
-# project scope none, the service READ_SERVICE and the session READ_SESSION, and names no person
-# and no project. Dispatch serves it on GET routes it classes as reads and on
-# caller-introspection routes, currently GET /api/v2/openapi. Other routes refuse it with
-# 403 READ_ONLY_TOKEN. The read-token proof (packages/dispatch/e2e/read-token-live.ts) runs
-# against this stack and a local Dispatch. A read entry fixes its session, so its pod needs no
-# registration below, and the broker refuses one with 409 SESSION_FIXED.
-#
-# Two job entries are listed beside them, each a job that writes for no person. JOB_ACCOUNT is a job
-# pod (BROKER_EXCHANGE_JOB_ACCOUNTS): its pod token, job-token, exchanges under JOB_SESSION for a
-# token that names that account as its service, no person, and the project EXAMPLE alone. The
-# workflow JOB_WORKFLOW of JOB_REPOSITORY on JOB_REF is a job workflow
-# (BROKER_EXCHANGE_JOB_WORKFLOWS): its run's token exchanges under WORKFLOW_SESSION for a token of
-# the project scope public that names <repository>/<workflow path>@<ref> as its service. The same
-# issuer stands in for GitHub there (--actions-token): it is BROKER_EXCHANGE_GITHUB_ISSUER, the
-# run asks it for WORKFLOW_AUDIENCE (BROKER_EXCHANGE_GITHUB_AUDIENCE), and it writes the run's
-# request token into actions-request-token and logs the request URL the banner prints, the two
-# values GitHub puts in a job's ACTIONS_ID_TOKEN_REQUEST_TOKEN and ACTIONS_ID_TOKEN_REQUEST_URL.
-# Both entries fix their sessions, so neither needs a registration. packages/dispatch/e2e/
-# job-token-live.ts drives both through `dispatch api` against this stack and a
-# `bun run dispatch:local` Dispatch, with the example entry's token as the control.
-#
-# SERVICE is registered under both halves a service needs: BROKER_SERVICE_LOGINS names the
-# account that logs in as it, and BROKER_SERVICES names the account its pods run as
-# (EXCHANGE_ACCOUNT's, the pod this script registers). Both are needed for a service-owned
-# secret: the policy serves a secret tagged owner=<service> only for a service the deployment
-# registered in BROKER_SERVICES, and refuses every other one as owner-tag-malformed on every
-# reread, so without that half DEMO_SERVICE_TOKEN would reach nobody and a pod enrolled under
-# the service login would have no secret of its own to ask for.
-#
-# A secret request is approved on the broker's own page, <broker>/approve/<record>, by a person
-# signed in to the broker (BROKER_SIGNIN_*). The same issuer process stands in for that person's
-# identity provider: --code-flow serves the broker's sign-in client, whose secret this script
-# generates into WORK_DIR and whose one callback is the approval page's on loopback, taken at the
-# port the broker binds, and --sign-in-as signs every authorization in as APPROVER_LOGIN with no
-# page to fill in, so a browser on this machine approves a secret request on that page.
-#
-# Each invocation creates and drops its own isolated Postgres database (named from this run's own
-# WORK_DIR, below) and binds OS-assigned ephemeral ports for its API and its metrics
-# (BROKER_LISTEN_ADDR and BROKER_METRICS_LISTEN_ADDR of 127.0.0.1:0), so two
-# agent sessions each running their own dev broker stack never see each other's enrollments,
-# requests or grants. The database lives in the shared dispatch-pg container, which
-# dev-postgres.sh creates, starts or reuses, and refuses when it runs an image other than that
-# script's pinned pgvector one, or, with DEV_BROKER_POSTGRES_URL set
-# (postgres://<user>@<host>:<port>/<database>, a role that may create databases), on that server
-# through psql, with no Docker at all. cmd/cipherd binds before it reports anything and
-# logs the address it actually bound; this script waits for that line and reads the real port from
-# it, so a curl success can only ever mean this instance's own broker answered. It reads the
-# metrics port from the broker's "broker metrics listening" line the same way, and prints it in
-# the banner. The broker is
-# started with BROKER_DRAIN_SECONDS=0 so this stack's cleanup stays instant: the default
-# five-second drain exists to outlast a Kubernetes EndpointSlice propagation nothing here has, so
-# here it would be pure delay on every Ctrl-C and every restart.
-#
-# The helper a second shell runs keeps its socket, records file and log in WORK_DIR too: the
-# printed exports name WORK_DIR's helper.sock, operator file (written here), machine file and
-# sessions.json, so a walk through the stack leaves nothing in the caller's directory and
-# nothing of an installed helper's. The records file is named outright
-# (AGENT_SECRETS_STATE_FILE): the helper keeps its records beside its machine login by default,
-# and an export that named only the socket would leave this helper writing the records of the
-# helper installed under this HOME, whose named sessions' signing keys are in them.
-#
-# The exports also name a sign-in store in WORK_DIR (AGENT_SECRETS_SIGNIN_DIR, which nothing
-# here creates, so it holds no sign-in) and no machine identity (AGENT_SECRETS_MACHINE_IDENTITY
-# empty), since a shell of a person who uses another broker can carry both. An identity named in
-# ~/.config/agent-secrets/config is read all the same, since agent-secrets takes the file's value
-# where the variable is empty (cmd/cipher/config.go, clientGetenv); agent-secrets-helper reads
-# its environment alone. The clients take a
-# person's sign-in before the helper (cmd/cipher/chain.go), so with that person's store a session
-# registered here signs as that person at this broker, which takes no Google sign-in, and every
-# call of the session is refused. With that identity the helper trades this machine's own token
-# at this broker, and keeps the key it trades with under HOME, beside the installed helper's
-# machine login. This stack's helper holds the machine login its operator approves, and nothing
-# else.
-#
-# DEV_BROKER_GCP_PREFIX and DEV_BROKER_GCP_KMS_KEY_NAME, set together, make the broker's store
-# Google Cloud Secret Manager (BROKER_SECRETS_STORE=gcp-secret-manager) under that secrets prefix
-# (projects/<project number>/secrets/<id prefix>) and that agent-secrets key, with no memory
-# secrets file. The broker then reads the real Secret Manager under Application Default
-# Credentials, which need the roles the operate page's Google Cloud Secret Manager row lists
-# (docs/site/src/content/docs/broker/operate.md, "What it depends on"): with no application-default
-# login, or without secretmanager.secrets.list on the project, it does not boot. It serves that
-# prefix's secrets, owner=shared ones among them, to this stack's sessions, which dev-oidc-issuer
-# signs in with no page, so point it at a scratch project that holds nothing anyone needs kept.
-# GET /v1/settings describes that store, so `agent-secrets secret` forms run against the real
-# Secret Manager under whatever Google credential their own caller chose. None of the demo secrets
-# below is served, since they are the memory store's. Unset, the stack is the memory one above.
-# One set without the other is a usage error (exit 2).
-#
-# DEV_BROKER_ONEPASSWORD_VAULT (a vault id) and DEV_BROKER_ONEPASSWORD_TOKEN_FILE (the file holding
-# a service account token that may read that vault), set together, make the broker's store that
-# 1Password vault (BROKER_SECRETS_STORE=onepassword) under the title prefix agent-secrets-, with no
-# memory secrets file, at a daily budget of DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS requests, 900
-# where it is unset: `agent-secrets secret` forms then write that vault, signed in as 1Password's own
-# tools sign in, OP_SERVICE_ACCOUNT_TOKEN or the person's op, while the broker serves none of the demo
-# secrets below. One of the two set without the other, the budget without the vault, and a vault
-# beside the DEV_BROKER_GCP_* settings are each a usage error (exit 2).
-#
-# Needs bash, go, curl and jq, and a Postgres server. With DEV_BROKER_POSTGRES_URL it reaches
-# that server through psql, which is given the URL without its password and the password in
-# PGPASSWORD (scripts/lib/pg-url.sh), and without it, it starts the dispatch-pg container through
-# dev-postgres.sh, which needs Docker. It builds the memory secrets file and the profiles file
-# with jq -n and reads the stand's report and the broker's JSON log with jq, so a box without jq
-# fails once Postgres is up and the six builds have run.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -239,35 +8,21 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 POSTGRES_CONTAINER="dispatch-pg"
 
-# The kernel never hands out a port a live listener already holds, so binding 127.0.0.1:0 (an
-# OS-assigned ephemeral port) makes a same-port collision between two dev instances impossible.
-# BROKER_PUBLIC_URL mirrors it (also port 0): cmd/cipherd/main.go treats a BROKER_PUBLIC_URL whose
-# port is 0 as "derive my public URL from whatever address I actually bind," since
-# BROKER_PUBLIC_URL must be set before boot but the real port is only known once Listen succeeds.
-# Both roles' real, reachable value is read from the broker's own "broker listening" log line
-# once it's running (below).
 LISTEN_ADDR="127.0.0.1:0"
 PUBLIC_URL="http://127.0.0.1:0"
 APPROVER_LOGIN="ada@example.com"
 
-# DEV_BROKER_POSTGRES_URL is checked before anything is created, so a malformed one leaves nothing
-# behind.
 if [ -n "${DEV_BROKER_POSTGRES_URL:-}" ] && ! [[ "$DEV_BROKER_POSTGRES_URL" =~ ^(postgres(ql)?://[^/?]+)/[^/?]*(\?.*)?$ ]]; then
   echo "dev-broker: DEV_BROKER_POSTGRES_URL must be postgres://<user>@<host>:<port>/<database>" >&2
   exit 2
 fi
 POSTGRES_SERVER="${BASH_REMATCH[1]:-}"
 POSTGRES_QUERY="${BASH_REMATCH[3]:-}"
-# The two GCP store settings are checked before anything is created as well: neither means
-# anything without the other.
 if { [ -n "${DEV_BROKER_GCP_PREFIX:-}" ] && [ -z "${DEV_BROKER_GCP_KMS_KEY_NAME:-}" ]; } ||
   { [ -z "${DEV_BROKER_GCP_PREFIX:-}" ] && [ -n "${DEV_BROKER_GCP_KMS_KEY_NAME:-}" ]; }; then
   echo "dev-broker: DEV_BROKER_GCP_PREFIX and DEV_BROKER_GCP_KMS_KEY_NAME are set together or not at all" >&2
   exit 2
 fi
-# The 1Password store's settings are checked before anything is created too: the vault and the
-# token file mean nothing apart, the budget nothing without them, and the GCP settings choose
-# another store.
 if { [ -n "${DEV_BROKER_ONEPASSWORD_VAULT:-}" ] && [ -z "${DEV_BROKER_ONEPASSWORD_TOKEN_FILE:-}" ]; } ||
   { [ -z "${DEV_BROKER_ONEPASSWORD_VAULT:-}" ] && [ -n "${DEV_BROKER_ONEPASSWORD_TOKEN_FILE:-}" ]; }; then
   echo "dev-broker: DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE are set together or not at all" >&2
@@ -281,9 +36,6 @@ if [ -n "${DEV_BROKER_GCP_PREFIX:-}" ] && [ -n "${DEV_BROKER_ONEPASSWORD_VAULT:-
   echo "dev-broker: DEV_BROKER_GCP_* and DEV_BROKER_ONEPASSWORD_* each choose the broker's store: set one of them" >&2
   exit 2
 fi
-# The proxied GitHub's address and the broker to start in place of a build are checked before
-# anything is created too (the header): a stack that came up without the one, or on a broker
-# nobody meant, would answer a check for some other stack than the one it asked for.
 if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ] && ! [[ "$DEV_BROKER_PROXIED_GITHUB_IP" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
   echo "dev-broker: DEV_BROKER_PROXIED_GITHUB_IP must be a loopback address of 127.0.0.0/8, on whose port 443 the stands serve the proxied GitHub" >&2
   exit 2
@@ -297,11 +49,6 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-secrets-dev.XXXXXX")"
 BIN_DIR="$WORK_DIR/bin"
 BROKER_BIN="$BIN_DIR/broker"
 MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
-# The namespace the demo secrets sit under, and the store the broker reads them from: the memory
-# store over that file. DEV_BROKER_GCP_* replaces both with a Secret Manager prefix and a Cloud
-# KMS key name, and the store with Secret Manager; DEV_BROKER_ONEPASSWORD_* with a title prefix
-# and a 1Password vault (the header). Either is a real store, which this script tells from the
-# memory one by SECRETS_STORE.
 SECRETS_STORE="memory"
 SECRETS_PREFIX="example/agent-secrets/"
 SECRETS_KMS_KEY_NAME=""
@@ -327,22 +74,13 @@ if [ -n "${DEV_BROKER_ONEPASSWORD_VAULT:-}" ]; then
 fi
 BROKER_LOG="$WORK_DIR/broker.log"
 OPERATOR_FILE="$WORK_DIR/operator"
-# The profiles file (the header), and the front the broker's proxy is named by before it binds:
-# its report, its log, and the file it reads its one backend from.
 PROFILES_FILE="$WORK_DIR/profiles.json"
 PROXY_FRONT_JSON="$WORK_DIR/proxy-front.json"
 PROXY_FRONT_LOG="$WORK_DIR/proxy-front.log"
-# The front the broker's own API sits behind on a real store (DEV_BROKER_GCP_* or
-# DEV_BROKER_ONEPASSWORD_*), bound before the broker and pointed at its port once it logs it: with a
-# real store the broker refuses a BROKER_PUBLIC_URL of port 0, which is what the memory stack uses.
 API_FRONT_JSON="$WORK_DIR/api-front.json"
 API_FRONT_LOG="$WORK_DIR/api-front.log"
 API_BACKENDS="$WORK_DIR/api-backends"
 PROXY_BACKENDS="$WORK_DIR/proxy-backends"
-# The stand-in GitHub, its files and the accounts it answers as installations of the App. The
-# three are one account for a check that narrows a token to a repository of it, and the pair
-# whose logins differ only in case, which is the one way a release covers two installations
-# of one account (see the header).
 STANDS_BIN="$BIN_DIR/dev-airlock-stands"
 STANDS_DIR="$WORK_DIR/stands"
 STANDS_JSON="$WORK_DIR/stands.json"
@@ -353,31 +91,14 @@ GITHUB_CASE_OWNER="ada"
 GITHUB_CASE_INSTALLATION=8
 GITHUB_CASE_OTHER_OWNER="Ada"
 GITHUB_CASE_OTHER_INSTALLATION=9
-# The one host of the github kind, which the two proxied profiles are served behind and the
-# github-tls stand's certificate carries: a .test name no resolver answers, so the proxy reaches it
-# only where the broker is told where it is (DEV_BROKER_PROXIED_GITHUB_IP, the header).
 GITHUB_PROXIED_HOST="api.github.test"
-# The kind's name, which is the value of the proxy tag on the secret those two profiles are
-# served from.
 GITHUB_KIND="github"
-# The three uppercase github-app secrets that are each a profile of its own name, named for the
-# account each one's github-owners tag names. The human one is the approver's own, and the only
-# one whose release a person decides. The fourth is the first one's copy behind the github kind,
-# and the source of the two proxied profiles (the header). The fifth, github.demo, is the dotted
-# App, which the memory file writes under its store id, github_demo.
 GITHUB_SECRET="DEMO_GITHUB_APP"
 GITHUB_CASE_SECRET="DEMO_GITHUB_APP_CASE_PAIR"
 GITHUB_HUMAN_SECRET="DEMO_GITHUB_APP_HUMAN"
 GITHUB_PROXIED_SECRET="DEMO_GITHUB_APP_PROXIED"
 GITHUB_READ_PROFILE="DEMO_GITHUB_READ"
 GITHUB_ADMIN_READ_PROFILE="DEMO_GITHUB_ADMIN_READ"
-# The local issuer and what it mints for (above): the audience every enrolment and listed caller's
-# token carries, the exchange's own audience, and the four accounts, as internal/cipher/ciphertest's
-# rig names them, beside the read entry's account below. The exchange entry fixes no session, so
-# a pod names its own — and a pod of such an entry exchanges only under a name its deployment
-# registered for it, which here is the registrar account's one call below. The pod's two token
-# files are one pod: dev-oidc-issuer binds one pod uid per service account, as a pod's projected
-# tokens for two audiences carry one uid.
 ISSUER_BIN="$BIN_DIR/dev-oidc-issuer"
 ISSUER_LOG="$WORK_DIR/issuer.log"
 BROKER_AUDIENCE="legion-broker-pod"
@@ -386,27 +107,12 @@ API_ACCOUNT="system:serviceaccount:example-ns:example-dispatch"
 LISTENER_ACCOUNT="system:serviceaccount:example-ns:example-listener"
 EXCHANGE_ACCOUNT="system:serviceaccount:example-ns:example-worker"
 REGISTRAR_ACCOUNT="system:serviceaccount:example-ns:example-daemon"
-# The one registered service this stack has, under both halves a service needs: the name the
-# registrar account logs in as (BROKER_SERVICE_LOGINS) and the name the pod account is bound to
-# (BROKER_SERVICES). A secret tagged owner=<service> is served only when the deployment
-# registered that service, so without the second half the policy refuses this stack's
-# service-owned secret as owner-tag-malformed on every reread; with it, the pod a daemon enrolls
-# under that service gets the secret without asking, as a Legion worker pod gets its daemon's.
 SERVICE="legion-daemon"
 EXCHANGE_PROJECT="EXAMPLE"
-# The session name this stack's pod is registered for, the one it exchanges under.
 EXCHANGE_SESSION="example-worker-session"
-# The read entry (see the header), named as BROKER_EXCHANGE_READ_ACCOUNTS' own example in
-# internal/cipher/config names it. Its account is a pod account of its own, so dev-oidc-issuer
-# binds its token to a pod of its own, and it is listed in no other setting: the broker refuses an
-# account that both exchange settings name, since one account mints one kind of token.
 READ_ACCOUNT="system:serviceaccount:example-ns:example-reader"
 READ_SERVICE="example-reader"
 READ_SESSION="example-reader-session"
-# The two job entries (see the header). The job pod's account is a pod account of its own, listed
-# in no other setting, as the read entry's is; it writes EXCHANGE_PROJECT. The workflow's run is
-# the one dev-oidc-issuer answers a token request for in GitHub's place, for WORKFLOW_AUDIENCE.
-# Each entry fixes its session.
 JOB_ACCOUNT="system:serviceaccount:example-ns:example-job"
 JOB_SESSION="example-job-session"
 JOB_REPOSITORY="example-org/example-repo"
@@ -423,16 +129,9 @@ JOB_TOKEN_FILE="$WORK_DIR/job-token"
 ACTIONS_REQUEST_TOKEN_FILE="$WORK_DIR/actions-request-token"
 REGISTRAR_TOKEN_FILE="$WORK_DIR/registrar-token"
 POD_TOKEN_FILE="$WORK_DIR/pod-token"
-# The broker's own sign-in client at that issuer (BROKER_SIGNIN_*), through which a person signs in
-# to the broker's approval page, and the file holding its secret (generated below). The issuer
-# takes no domain of its own: it puts each signed-in person's own email domain in their hd claim,
-# so the domain the broker holds them to is APPROVER_LOGIN's.
 SIGNIN_CLIENT_ID="dev-broker"
 SIGNIN_SECRET_FILE="$WORK_DIR/signin-client-secret"
 SIGNIN_DOMAIN="${APPROVER_LOGIN#*@}"
-# This instance's own database, named from WORK_DIR's mktemp-generated random suffix (already
-# unique per invocation). Postgres unquoted identifiers fold to lowercase anyway, but lowercase
-# explicitly rather than rely on that.
 DB_NAME="dev_broker_$(printf '%s' "${WORK_DIR##*.}" | tr '[:upper:]' '[:lower:]')"
 if [ -n "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   POSTGRES_URL="${POSTGRES_SERVER}/${DB_NAME}${POSTGRES_QUERY}"
@@ -449,12 +148,8 @@ ISSUER_PID=""
 STANDS_PID=""
 PROXY_FRONT_PID=""
 API_FRONT_PID=""
-# Set once this run's own create database succeeded: a run whose create failed (the name taken by
-# another run) must never drop that other run's database.
 CREATED_DB=false
 cleanup() {
-  # The broker first, then the fronts before its API and its proxy, the issuer whose keys it
-  # reads and the stand-in GitHub it mints at.
   local pid
   for pid in "$BROKER_PID" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$ISSUER_PID" "$STANDS_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
@@ -463,9 +158,6 @@ cleanup() {
     fi
   done
   if [ "$CREATED_DB" = true ]; then
-    # Best-effort: cleanup runs on every exit path and must never itself fail, even if the server
-    # is already gone or the drop fails for some other reason. It says which way the drop went, so
-    # a database a failed drop leaves behind is named and not called dropped.
     if admin_psql -c "drop database if exists ${DB_NAME};" 2>/dev/null; then
       echo "dev-broker: dropped this instance's database $DB_NAME in $POSTGRES_WHERE" >&2
     else
@@ -479,12 +171,6 @@ trap cleanup EXIT
 echo "dev-broker: workdir $WORK_DIR" >&2
 
 if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
-  # --- Postgres: dev-postgres.sh creates, starts or reuses dispatch-pg, and refuses one on an
-  # image other than its pinned one before this run creates anything. On a container's first start,
-  # the image's entrypoint runs a setup server on the Unix socket alone to create the dispatch
-  # database, then stops it and starts the real server, so a probe over the socket can answer
-  # from the setup server while Postgres's TCP port, which the broker connects to, is still
-  # closed. ---
   echo "dev-broker: Postgres via dev-postgres.sh..." >&2
   "$SCRIPT_DIR/dev-postgres.sh" >&2
   pg_ready=(docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres)
@@ -500,13 +186,10 @@ if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   fi
 fi
 
-# --- Create this instance's own isolated database (never the shared "dispatch" database). ---
 admin_psql -c "create database ${DB_NAME};"
 CREATED_DB=true
 echo "dev-broker: created isolated database $DB_NAME" >&2
 
-# A dbname= in DEV_BROKER_POSTGRES_URL's query string overrides the URL's own database, which
-# would point the broker, and its migrations, at a database this run neither created nor drops.
 if [ -n "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   connected="$(pg_url_run "$POSTGRES_URL" psql -v ON_ERROR_STOP=1 -Atqc 'select current_database()')"
   if [ "$connected" != "$DB_NAME" ]; then
@@ -514,16 +197,12 @@ if [ -n "${DEV_BROKER_POSTGRES_URL:-}" ]; then
     exit 1
   fi
 fi
-# The banner names the database without any password the URL carries.
 DISPLAY_URL="$(pg_url_without_password "$POSTGRES_URL")"
 
-# --- Build the broker, the local issuer, the stand-ins, and the clients a second shell drives it
-# with. Each entry is <binary>=<command directory under cmd/>. ---
 echo "dev-broker: building broker, dev-oidc-issuer, dev-airlock-stands, agent-secrets, agent-secrets-helper and agent-secrets-devrelay..." >&2
 mkdir -p "$BIN_DIR"
 for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=dev-proxy-stands \
   agent-secrets=cipher agent-secrets-helper=cipher-helper agent-secrets-devrelay=cipher-devrelay; do
-  # DEV_BROKER_BROKER_BIN stands in for the broker's build.
   if [ "${entry%%=*}" = broker ] && [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
     cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
     continue
@@ -531,18 +210,12 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
   # Follow the module's toolchain, even when CI's environment sets GOTOOLCHAIN=local.
   ( cd "$ENVOY_DIR" && GOTOOLCHAIN=auto go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
 done
-# The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
-# cold build cache the six builds take far longer than the start of what they built.
 if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
   echo "dev-broker: built five into $BIN_DIR, and the broker is a copy of DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN)" >&2
 else
   echo "dev-broker: built all six into $BIN_DIR" >&2
 fi
 
-# await <what> <seconds> <log file> <grep -E pattern> [pid to watch]
-# Waits for a line one process logs, and fails the run the moment that process dies instead of
-# looping until the wait gives up. scripts/dev-airlock.sh has the same helper, and the two
-# scripts' waits read alike.
 await() {
   local what="$1" seconds="$2" file="$3" pattern="$4" watch="${5:-}" waited=0
   while [ "$waited" -lt "$((seconds * 2))" ]; do
@@ -560,15 +233,6 @@ await() {
   exit 1
 }
 
-# --- The stand-in GitHub the five github-app secrets are minted against. dev-airlock-stands
-# serves ten stands and this stack uses the two GitHub ones; the others cost a loopback port each
-# and nothing points at them. It writes this run's App key and the certificate authority the
-# broker's proxy signs with, and prints one JSON report naming those files, the App id and every
-# address, which is where the secrets below, the broker and the banner get theirs. Its output is
-# teed as the issuer's and the broker's are, so a human sees its lines live. The github-tls stand
-# carries the github kind's host in its certificate, and with DEV_BROKER_PROXIED_GITHUB_IP it
-# binds that address's port 443, where the proxy dials it (the header); what each installation
-# holds is DEV_BROKER_GITHUB_PERMISSIONS', one --installation-permissions per owner it names. ---
 STANDS_ARGS=(--dir "$STANDS_DIR"
   --installation "$GITHUB_OWNER=$GITHUB_INSTALLATION"
   --installation "$GITHUB_CASE_OWNER=$GITHUB_CASE_INSTALLATION"
@@ -586,13 +250,8 @@ echo "dev-broker: starting dev-airlock-stands (its GitHub stand mints the github
 "$STANDS_BIN" "${STANDS_ARGS[@]}" \
   >"$STANDS_JSON" 2> >(trap '' TERM INT; exec tee -a "$STANDS_LOG" >&2) &
 STANDS_PID=$!
-# The stands write their report and then log this line, so once it is in STANDS_LOG the JSON is
-# whole and every stand is listening.
 await "dev-airlock-stands" 30 "$STANDS_LOG" 'stands listening records=' "$STANDS_PID"
 stand() { jq -r "$1" "$STANDS_JSON"; }
-# The GitHub stand is reached by the broker's own minter, which trusts the host's roots and
-# nothing else, so it is served over plain http on a port the system picked and is named by that
-# address. Its TLS twin is named by the proxied profiles' host, which is how a command reaches it.
 GITHUB_URL="$(stand '.stands.github.url')"
 GITHUB_RECORDS_URL="$(stand '.stands.github.records_url')"
 GITHUB_TLS_RECORDS_URL="$(stand '.stands["github-tls"].records_url')"
@@ -604,16 +263,6 @@ GITHUB_COMMIT_SHA="$(stand .github_commit_sha)"
 CA_CERT_FILE="$(stand .ca_cert_file)"
 CA_KEY_FILE="$(stand .ca_key_file)"
 
-# --- The memory store's file: one agent-tier secret its owner's sessions get without asking, two
-# human-tier secrets its owner approves, one of them a github-app secret, one agent-tier secret
-# the registered service owns, which every pod session of that service gets without asking and
-# no person's session sees, and the four other github-app secrets, which that same service owns
-# for the same reason, two of them tagged proxy=github, which puts each behind the kind of that
-# name (the header): DEMO_GITHUB_APP's copy, and the dotted github.demo. The service-owned ones
-# are what BROKER_SERVICES makes servable: a secret owned by a service the deployment never
-# registered is refused owner-tag-malformed by the policy and reaches nobody. Written with jq, so
-# the App's PEM is escaped once and correctly. On a real store no file is written: the demo secrets
-# sit under the memory store's prefix, which a real store's policy would refuse. ---
 if [ -n "$MEMORY_SECRETS_FILE" ]; then
   jq -n \
     --arg prefix "$SECRETS_PREFIX" \
@@ -647,19 +296,6 @@ if [ -n "$MEMORY_SECRETS_FILE" ]; then
 fi
 echo "$APPROVER_LOGIN" >"$OPERATOR_FILE"
 
-# --- The profiles file (the header): the github kind, the github-tls stand's name for GET and
-# HEAD alone, so a request of any other method carries no token; the namespace demo, which the
-# service-owned github.demo needs; each uppercase github-app secret but the tagged copy a profile
-# of its own name; the two proxied profiles, whose source is that copy, and github.demo.app,
-# whose source is github.demo, which are behind the kind their source's proxy tag names. The rows
-# each would allow are the kind's own, so none carries an allow of its own, and no source carries
-# a proxy-narrowed tag. The permissions are each profile's ask, which the broker cuts to what the
-# installation holds at every mint: DEMO_GITHUB_APP's write set leaves out what the stand's own
-# map does not hold (issues, workflows, statuses at write), so even a stack driven with no
-# DEV_BROKER_GITHUB_PERMISSIONS names a cut in its release. On a real store the file declares no
-# kind and names no profile, as the store holds no secret of this stack's: the demo github-app
-# secrets are not there for a profile to name. DEV_BROKER_PROFILES_WITHOUT_NAMESPACES (the header)
-# leaves out the namespaces list and github.demo.app. ---
 if [ -z "$MEMORY_SECRETS_FILE" ]; then
   printf '{"profiles": []}\n' >"$PROFILES_FILE"
 else
@@ -693,17 +329,8 @@ else
     >"$PROFILES_FILE"
 fi
 
-# --- The broker's sign-in client's secret, which the issuer and the broker each read from this
-# file (neither takes it on its command line or in its environment). Written under umask 077, so
-# it is never readable by anyone else, even for a moment. ---
 ( umask 077 && od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$SIGNIN_SECRET_FILE" )
 
-# --- Start the local issuer, teed like the broker below. It writes every token file before it
-# logs its URL, so once that line is in ISSUER_LOG the files are there for devrelay and a pod to
-# read, and the URL is the issuer the broker discovers at boot, for ServiceAccount tokens, for the
-# workflow run's GitHub token and for a person's sign-in alike. Every sign-in it serves signs
-# APPROVER_LOGIN in: nothing here queues another person at its POST /_dev/sign-in-as control
-# route. ---
 echo "dev-broker: starting dev-oidc-issuer..." >&2
 : >"$ISSUER_LOG"
 "$ISSUER_BIN" \
@@ -726,7 +353,6 @@ for _ in $(seq 1 30); do
     wait "$ISSUER_PID" || true
     exit 1
   fi
-  # `|| true`, as for the broker's address below: no line yet is the normal case, not a failure.
   ISSUER_URL="$(grep -o 'issuer listening url=[^ ]*' "$ISSUER_LOG" 2>/dev/null | head -n1 | cut -d= -f2- || true)"
   if [ -n "$ISSUER_URL" ]; then
     break
@@ -738,9 +364,6 @@ if [ -z "$ISSUER_URL" ]; then
   exit 1
 fi
 
-# issuer_value reads the marked value from the issuer's own line for a token file. The file path is
-# compared as literal text, not interpolated into a regular expression: TMPDIR may contain regex
-# characters as well as spaces and quotes.
 issuer_value() {
   ISSUER_FILE="$1" ISSUER_MARKER="$2" awk '
     {
@@ -757,29 +380,17 @@ issuer_value() {
   ' "$ISSUER_LOG"
 }
 
-# The uid dev-oidc-issuer bound to the pod it minted POD_TOKEN_FILE for, off its own line for
-# that file: `<file> holds <account>'s token for audience <audience> (pod <uid>)`. An enrolment
-# of that pod names it, so the banner below prints the one command that takes
-# DEMO_SERVICE_TOKEN rather than leaving a reader to find the uid in the issuer's log. The
-# issuer writes every token file and logs every such line before it logs its URL, so the line is
-# there by now.
 POD_UID="$(issuer_value "$POD_TOKEN_FILE" pod)"
 if [ -z "$POD_UID" ]; then
   echo "dev-broker: dev-oidc-issuer logged no pod uid for $POD_TOKEN_FILE" >&2
   exit 1
 fi
-# The workflow run's request URL, off the issuer's own line for its request token file:
-# `<file> holds the request token of <run>'s Actions run (request URL <URL>)`, logged before its
-# URL as the token lines are. The banner prints it, as GitHub hands it to a job.
 ACTIONS_REQUEST_URL="$(issuer_value "$ACTIONS_REQUEST_TOKEN_FILE" 'request URL')"
 if [ -z "$ACTIONS_REQUEST_URL" ]; then
   echo "dev-broker: dev-oidc-issuer logged no request URL for $ACTIONS_REQUEST_TOKEN_FILE" >&2
   exit 1
 fi
 
-# --- The front the broker's proxy is named by (the header), bound before the broker so its
-# address is the BROKER_AIRLOCK_PROXY_URL every release names. It reads its one backend from
-# PROXY_BACKENDS, which is written once the broker logs the port its proxy bound. ---
 echo "dev-broker: starting the proxy's front..." >&2
 : >"$PROXY_FRONT_LOG"
 : >"$PROXY_BACKENDS"
@@ -788,10 +399,6 @@ echo "dev-broker: starting the proxy's front..." >&2
 PROXY_FRONT_PID=$!
 await "the proxy's front" 30 "$PROXY_FRONT_LOG" 'front listening addr=' "$PROXY_FRONT_PID"
 PROXY_URL="$(jq -r .url "$PROXY_FRONT_JSON")"
-# On a real store (DEV_BROKER_GCP_* or DEV_BROKER_ONEPASSWORD_*) the start is a production start:
-# a BROKER_PUBLIC_URL of port 0 and the airlock's test settings are refused with any store but
-# the memory one. A second front, bound here as the proxy's is and pointed at the broker's own
-# port once the broker logs it, gives that start a public URL with a real port.
 API_FRONT_URL=""
 if [ "$SECRETS_STORE" != "memory" ]; then
   : >"$API_FRONT_LOG"
@@ -803,16 +410,12 @@ if [ "$SECRETS_STORE" != "memory" ]; then
   API_FRONT_URL="$(jq -r .url "$API_FRONT_JSON")"
   PUBLIC_URL="$API_FRONT_URL"
 fi
-# Where the proxy finds the github-tls stand, and that it may dial it there although it is a
-# loopback address, when the stands bound it on port 443 (the header); empty is neither.
 GITHUB_RESOLVE=""
 GITHUB_DIAL_ALLOW=""
 if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ]; then
   GITHUB_RESOLVE="$GITHUB_PROXIED_HOST=$DEV_BROKER_PROXIED_GITHUB_IP"
   GITHUB_DIAL_ALLOW="$GITHUB_PROXIED_HOST:443"
 fi
-# The airlock's test settings are a local run's, which a start on a real store may not set; with
-# one, the stands' GitHub and CA are left out, and no profile of such a run names a proxy block.
 TEST_GITHUB_URL="$GITHUB_URL"
 TEST_GITHUB_HOST="$GITHUB_PROXIED_HOST"
 TEST_CA_FILE="$CA_CERT_FILE"
@@ -824,21 +427,8 @@ if [ "$SECRETS_STORE" != "memory" ]; then
   GITHUB_DIAL_ALLOW=""
 fi
 
-# --- Start the broker: BROKER_LISTEN_ADDR/BROKER_PUBLIC_URL of port 0 (above); its own log names
-# the real address once Listen succeeds. Output is teed to BROKER_LOG (read below) and to this
-# script's own stderr, so a human watching this script sees the broker's log lines live (it keeps
-# no per-request access log). tee ignores SIGTERM and SIGINT: a signal to this script's process
-# group (Ctrl-C, or a kill of the group) reaches the broker and tee together,
-# and a tee that died first would leave the broker writing its shutdown into a closed pipe and
-# dying of SIGPIPE before it drained. tee ends once the broker exits and closes the pipe. ---
 echo "dev-broker: starting broker..." >&2
 : >"$BROKER_LOG"
-# BROKER_MACHINE_LOGIN_URL is a placeholder: no Dispatch runs here, and devrelay stands in for it
-# (it approves a login by its code without a page). BROKER_DRAIN_SECONDS=0 turns the drain off
-# (see the header). The BROKER_AIRLOCK_* block is the proxy the profiles file's kind needs
-# (the header): its port, the front's URL, the stands' authority, which it signs with and trusts
-# upstream, and the github-tls stand's address; KUBERNETES_SERVICE_HOST is empty so a run in a pod
-# starts it as the local process it is.
 BROKER_DATABASE_URL="$POSTGRES_URL" \
 BROKER_PUBLIC_URL="$PUBLIC_URL" \
 BROKER_MACHINE_LOGIN_URL="http://127.0.0.1/credentials/machine" \
@@ -883,8 +473,6 @@ KUBERNETES_SERVICE_HOST='' \
 "$BROKER_BIN" > >(trap '' TERM INT; exec tee -a "$BROKER_LOG" >&2) 2>&1 &
 BROKER_PID=$!
 
-# --- Both readiness loops below poll this instance's own process; fail loudly the moment it
-# dies instead of looping until either wait's own timeout finally gives up. ---
 die_if_broker_exited() {
   if ! kill -0 "$BROKER_PID" 2>/dev/null; then
     echo "dev-broker: broker exited during startup" >&2
@@ -893,20 +481,10 @@ die_if_broker_exited() {
   fi
 }
 
-# --- Wait for one of the broker's own "... listening" log lines and set LOGGED_ADDR to the
-# address it names: only once a bind has actually succeeded does the broker report an address, so
-# this can only ever name this instance's own socket, never a different, already-running one. The
-# broker logs one JSON object per line, and the address is that line's addr field; a line still
-# being written parses as nothing, so half an address is never read as the whole one. It sets a
-# variable rather than printing, since die_if_broker_exited's exit has to end this script and
-# not a command substitution's subshell. ---
-await_logged_addr() { # <message>
+await_logged_addr() {
   LOGGED_ADDR=""
   for _ in $(seq 1 30); do
     die_if_broker_exited
-    # `|| true`: under this script's set -e, a jq that failed would end the script here, since
-    # the assignment takes the command substitution's status, before the loop could sleep and
-    # read again. Before the broker has logged the line, jq prints nothing and exits 0.
     LOGGED_ADDR="$(jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$BROKER_LOG" 2>/dev/null || true)"
     if [ -n "$LOGGED_ADDR" ]; then
       return 0
@@ -922,25 +500,15 @@ fi
 BOUND_ADDR="$LOGGED_ADDR"
 PUBLIC_URL="http://${BOUND_ADDR}"
 LISTEN_ADDR="$BOUND_ADDR"
-# With a real store the broker sits behind the front bound above, whose address it was started
-# with: the front now learns the port the broker bound, and the clients are given the front's
-# URL, which is the broker's own public URL.
 if [ -n "$API_FRONT_URL" ]; then
   printf '%s\n' "$BOUND_ADDR" >"$API_BACKENDS"
   PUBLIC_URL="$API_FRONT_URL"
 fi
-# The metrics port, bound by the same boot after the API's and logged just after it.
 if ! await_logged_addr 'broker metrics listening'; then
   echo "dev-broker: broker never logged its metrics address within 15s" >&2
   exit 1
 fi
 METRICS_URL="http://${LOGGED_ADDR}/metrics"
-# The proxy's port, which the broker binds with the API's and logs between the two lines above,
-# so by now its line is there; the front is pointed at it, and rereads its backends file when it
-# changes. The broker binds it only when its profiles file declares a kind or holds a dpop block
-# (config.AirlockSubjects), and the file on a real store does neither (the profiles file's
-# header), so the line is waited for only then; a broker that logged none for such a file never
-# bound the proxy its kinds need.
 PROXY_BANNER="none  (the profiles file declares no kind and holds no dpop block, so the broker binds no proxy port)"
 if jq -e '(.kinds // []) != [] or any(.profiles[]; .proxy | type == "object" and .kind == "dpop")' "$PROFILES_FILE" >/dev/null; then
   if ! await_logged_addr 'airlock proxy listening'; then
@@ -966,16 +534,6 @@ if [ "$ready" != true ]; then
   exit 1
 fi
 
-# --- Register this stack's pod for the session name it exchanges under. The broker binds a
-# session name to the listed account and never to a pod, so two pods of one account are one
-# identity there; what keeps them apart is this row, which the deployment's daemon writes as it
-# starts a pod. Here the registrar account stands in for that daemon: it logs in as the service
-# (BROKER_SERVICE_LOGINS), BROKER_POD_REGISTRARS lists it for the pod's account, and the body
-# carries the pod's own broker-audience token, the one a daemon enrolls that pod with. Without
-# it the exchange below is refused invalid_grant, naming the session. Both tokens stay out of
-# every command line: the body reaches curl on standard input from a here-string, which the
-# shell writes before curl starts, so no pipeline's status can hide curl's, and the header from a
-# file curl reads. ---
 registration=$(printf '{"pod_token": "%s", "session": "%s"}' "$(cat "$POD_TOKEN_FILE")" "$EXCHANGE_SESSION")
 if ! curl -sf -X POST "${PUBLIC_URL}/v1/oauth/exchange/pod-sessions" \
   -H @<(printf 'Authorization: Bearer %s' "$(cat "$REGISTRAR_TOKEN_FILE")") \
@@ -986,8 +544,6 @@ if ! curl -sf -X POST "${PUBLIC_URL}/v1/oauth/exchange/pod-sessions" \
 fi
 echo "dev-broker: registered the exchange pod to write under $EXCHANGE_SESSION" >&2
 
-# Two banner lines that depend on a setting, worded here: bash reads a quote inside a ${...}
-# of a here-document as unclosed.
 PROXIED_GITHUB_WHERE="nowhere, since DEV_BROKER_PROXIED_GITHUB_IP is unset"
 if [ -n "${DEV_BROKER_PROXIED_GITHUB_IP:-}" ]; then
   PROXIED_GITHUB_WHERE="at $DEV_BROKER_PROXIED_GITHUB_IP:443"
@@ -997,10 +553,6 @@ if [ -n "${DEV_BROKER_GITHUB_PERMISSIONS:-}" ]; then
   GITHUB_HOLDS="$DEV_BROKER_GITHUB_PERMISSIONS"
 fi
 
-# Each path an export or a command below names is printed with printf %q, so it is one shell word
-# for the shell that sources or runs the line, whatever TMPDIR's own name holds.
-# The last line below is DEV_BROKER_BANNER's terminator in lib/rig-banner.sh; readers wait for it.
-# Keep that terminator and this banner's last line in sync.
 cat <<EOF
 
 dev-broker: ready.

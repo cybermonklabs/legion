@@ -501,7 +501,10 @@ test("each control stays inside its row in order on a narrow screen", async ({ p
       continue;
     }
     const wideNames = wide[row]?.map(({ name }) => name);
-    expect(items.map(({ name }) => name), `${row} order`).toEqual(wideNames);
+    expect(
+      items.map(({ name }) => name),
+      `${row} order`
+    ).toEqual(wideNames);
     for (const { name, gap, right, frameRight } of items) {
       if (gap < -0.5 || right > frameRight + 0.5) outside.push(`${row}: ${name}`);
     }
