@@ -140,7 +140,7 @@ func (rig *relayRig) requireRelay(t *testing.T) {
 func (rig *relayRig) deps(t *testing.T) Deps {
 	t.Helper()
 	rig.requireRelay(t)
-	holders := standInRoles{Windows: roles.Windows{Now: roleRigNow}, listener: rig.listener}
+	holders := standInRoles{Buckets: &roles.Buckets{Windows: roles.Windows{Now: roleRigNow}}, listener: rig.listener}
 	return Deps{
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
 		RoleClaims: holders, Sessions: holders, Intents: rig.relay,
@@ -961,7 +961,7 @@ func sendsAnsweredOtherThan(sends []standInSend, answered string) []standInSend 
 // resolution through the listener names. It judges that session on the package's own windows, as
 // heldRoles does.
 type standInRoles struct {
-	roles.Windows
+	*roles.Buckets
 	listener *standInListener
 }
 
@@ -972,8 +972,6 @@ func (r standInRoles) RoleClaim(_ context.Context, role string) (envoystore.Role
 func (r standInRoles) Holder(context.Context, string) (session.SessionEntry, error) {
 	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
 }
-
-func (standInRoles) LastSeen(string) int64 { return 0 }
 
 // errHeldBack is the failure a test's publisher answers a copy it holds back with: a send that
 // failed, which backs its event off and holds its key's later events.
