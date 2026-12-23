@@ -116,11 +116,12 @@ func errRunNeedsPersonCredential() *apiError {
 		"start a run with your own sign-in or personal agent token")
 }
 
-// goingGrantCheck is where a call checks its run's grant (goingGrantCaller): q reads the grant's,
-// the token's and the person's rows. With no transaction open, held is false and the check locks
-// nothing. Inside a storing call's write transaction, held is true: the check reads the grant's
-// and the token's rows for share, so they stand until the commit, and reads the generation of the
-// person's sign-ins again after the membership check.
+// goingGrantCheck is where a call checks its run's grant (goingGrantCaller): q reads the grant's
+// and the token's rows and the generation of the person's sign-ins, and the membership check the
+// call names reads the membership (goingMembershipCheck). With no transaction open, held is false
+// and the check locks nothing. Inside a storing call's write transaction, held is true: the check
+// reads the grant's and the token's rows for share, so they stand until the commit, and reads the
+// generation of the person's sign-ins again after the membership check.
 type goingGrantCheck struct {
 	q    queryer
 	held bool
@@ -200,8 +201,8 @@ func (s *server) goingSignInStands(ctx context.Context, check goingGrantCheck, m
 		return err
 	}
 	if check.held {
-		// The transaction commits after the membership check, which can wait: neither the earlier
-		// generation read nor the locked grant row proves that the cookie is still live now.
+		// The transaction locks no row of the person's, so the generation is read again, last,
+		// as close to the commit as the check comes.
 		return goingSignInCurrent(ctx, check.q, grant)
 	}
 	return nil

@@ -213,23 +213,23 @@ func (b *planBackend) priorityParent(ctx context.Context, parent string, earlier
 }
 
 // claimPermitted judges a claim change of the plan against issue's claim as this transaction read
-// it, with what the call read about that claim's holder before the transaction (holders), while
-// that read is still of the holder the row names. A holder no entry speaks for is not judged here,
-// since the listener is asked only with nothing held: that is errHolderUnjudged. A claim let go
-// since the read is judged as it stands.
+// it. Only a holder the taking rule needs the listener's answer about is judged with what the call
+// read about that holder before the transaction (holders), and only while that read is still of
+// the holder the row names; a holder no entry speaks for is not judged here, since the listener is
+// asked only with nothing held: that is errHolderUnjudged. A claim let go since the read is judged
+// as it stands.
 func (b *planBackend) claimPermitted(issue model.Issue, release bool) error {
 	if !release && issue.ClosedAt != nil {
 		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
 	}
 	rule := planClaimRule(b.writer.credential, release)
-	judge := judgement{holder: issue.Claim}
-	if held, read := b.holders[issue.Key]; read && sameHolder(held.judged.holder, issue.Claim) {
+	err := claimBlockedBy(issue.Claim, b.writer.actor, rule, judgement{holder: issue.Claim}, time.Now())
+	if held, read := b.holders[issue.Key]; errors.Is(err, errHolderUnjudged) && read && sameHolder(held.judged.holder, issue.Claim) {
 		if held.err != nil {
 			return held.err
 		}
-		judge = held.judged
+		err = claimBlockedBy(issue.Claim, b.writer.actor, rule, held.judged, time.Now())
 	}
-	err := claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
 		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
@@ -245,9 +245,12 @@ func planClaimRule(credential *model.Credential, release bool) personRule {
 
 // readPlanClaimHolders reads, with no transaction open, the holder of each issue a claim change of
 // proposal names, and what the listener answers about each holder the taking rule needs that for
-// (judgeHolder), into holders, so the plan's first build already judges those claims and only a
-// holder that moves after this read costs the call its one redo. A change or a reference the build
-// will refuse is left for the build to answer.
+// (judgeHolder), into holders, so the plan's first build already judges those claims. It stops at
+// the first read that fails; a claim it did not reach, like a holder that moves after its read,
+// costs the call its one redo, whose read asks about every holder the build left unjudged. A
+// change whose arguments do not decode, or whose reference issueRefKeysOn rejects, is left for the
+// build to refuse; an issue the person cannot see and a closed issue are still read, and the build
+// refuses the first, and a claim, not a release, of the second, before it uses the read.
 func (s *server) readPlanClaimHolders(ctx context.Context, actor model.Actor, proposal agentwire.PlanProposal, holders map[string]planHolder) error {
 	for _, change := range proposal.Changes {
 		if change.Tool != "dispatch_claim" {
@@ -279,6 +282,9 @@ func (s *server) readPlanClaimHolders(ctx context.Context, actor model.Actor, pr
 			}
 			judged.live, err = s.fetchHolderLiveness(ctx, *claim)
 			holders[key] = planHolder{judged: judged, err: err}
+			if err != nil {
+				return nil
+			}
 		}
 	}
 	return nil

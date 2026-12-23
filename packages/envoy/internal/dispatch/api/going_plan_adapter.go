@@ -25,8 +25,9 @@ var errPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed
 // holder is read with nothing held too: before the first build, about the holders of the issues
 // the proposal's claims name (readPlanClaimHolders), so that build already judges them, as a claim
 // route's first write does (claimCycle). A build whose every change passed but that met a holder
-// it has no answer for, one that moved since that read (planClaimsUnjudged), rolls back, the call
-// reads those holders, and builds the plan again, once (resolveThenLock).
+// it has no answer for (planClaimsUnjudged), one that moved since that read or a claim that read
+// did not reach after a failed read, rolls back, the call reads every such holder, and builds the
+// plan again, once (resolveThenLock).
 func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -583,7 +584,9 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 // listener answers, in turn: "session:<id>", "user:<login>", or "" for none. A holder that lets the
 // issue go, or that moves to a person or to the caller, while the listener is asked is judged as
 // it stands, with no read of a holder that is no session; a holder that moves to another session
-// is read once more and judged on the second build; one that moves again is refused as contended.
+// is read once more and judged on the second build, even where the read of the first holder failed,
+// since that failure speaks for the first holder alone; one that moves again is refused as
+// contended.
 func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -604,6 +607,8 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 			[]string{"session:s-live-2", "session:s-live-3"}, []string{"s-live", "s-live-2"}, contended},
 		{"a holder that moves to a person is refused as held by someone else", "s-live", []string{"user:carol"}, []string{"s-live"}, heldElsewhere},
 		{"a holder that moves to the caller leaves the claim to the caller", "s-live", []string{"user:bob"}, []string{"s-live"}, ""},
+		{"a holder whose read fails and that moves to another session is read again and judged", "s-failing",
+			[]string{"session:s-gone"}, []string{"s-failing", "s-gone"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -621,6 +626,10 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 						http.Error(w, err.Error(), http.StatusInternalServerError)
 						return
 					}
+				}
+				if session == "s-failing" {
+					http.Error(w, "the registry cannot be read", http.StatusInternalServerError)
+					return
 				}
 				writeSessionRecord(t, w, `[{"session_id":"s-live","title":"working"},{"session_id":"s-live-2","title":"working"},
 					{"session_id":"s-live-3","title":"working"}]`, session)
@@ -676,12 +685,14 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 }
 
 // A build whose change fails answers that failure, though a claim before it has a holder the call
-// holds no listener answer for: of a plan's two claims, the first one's session holder moves to
+// holds no listener answer for: of a plan's three claims, the first one's session holder moves to
 // another session each time the listener is asked about it, and the read of the second one's holder
-// fails, so the call answers the failed read, CALL_FAILED, and not the contended refusal.
+// fails, so the call answers the failed read, CALL_FAILED, and not the contended refusal. The
+// failed read already decides the call, so the listener is asked about no later holder.
 func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
 	t.Parallel()
 	next := map[string]string{"s-moving-1": "s-moving-2", "s-moving-2": "s-moving-3", "s-moving-3": "s-moving-4"}
+	asked := make(chan string, 8)
 	var move atomic.Pointer[func(context.Context, string) error]
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		session, found := strings.CutPrefix(r.URL.Path, "/v1/registry/")
@@ -689,6 +700,7 @@ func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+		asked <- session
 		if session == "s-failing" {
 			http.Error(w, "the registry cannot be read", http.StatusInternalServerError)
 			return
@@ -705,8 +717,9 @@ func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
 	mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	moving := createTestIssue(t, mux, "TAKE", "Its holder moves while the listener is asked")
 	failing := createProjectIssue(t, mux, "TAKE", "Its holder cannot be read", "")
+	later := createProjectIssue(t, mux, "TAKE", "Its holder is never asked about", "")
 	seedMember(t, db, deps, "bob", "full", "")
-	for issue, holder := range map[string]string{moving: "s-moving-1", failing: "s-failing"} {
+	for issue, holder := range map[string]string{moving: "s-moving-1", failing: "s-failing", later: "s-later"} {
 		seedExec(t, db, "give the issue's claim to a session", `update issues
 			set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, issue, holder)
 	}
@@ -717,12 +730,34 @@ func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
 	move.Store(&hand)
 	id := e4StartRun(t, mux, db, "bob")
 	client, req := e4Lease(t, served, id)
-	req.Proposal = &agentwire.PlanProposal{Summary: "Claim both held issues", Changes: []agentwire.PlanChange{
-		e4Claim(t, moving), e4Claim(t, failing),
+	req.Proposal = &agentwire.PlanProposal{Summary: "Claim the three held issues", Changes: []agentwire.PlanChange{
+		e4Claim(t, moving), e4Claim(t, failing), e4Claim(t, later),
 	}}
 	reply, err := client.Call(testwait.Context(t), req)
 	e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallFailed, "")
 	e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+	var sessions []string
+	for len(asked) > 0 {
+		sessions = append(sessions, <-asked)
+	}
+	if want := []string{"s-moving-1", "s-failing"}; !slices.Equal(sessions, want) {
+		t.Errorf("the listener was asked about %v, want %v", sessions, want)
+	}
+}
+
+// claimPermitted asks the taking rule before it uses what the call read about a claim's holder: a
+// release by a credential that holds the person scope acts over any holder, so a failed read of
+// that holder does not refuse it.
+func TestClaimPermittedAsksTheTakingRuleBeforeItUsesAHolderRead(t *testing.T) {
+	t.Parallel()
+	claim := model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-unread"}, At: time.Now()}
+	b := &planBackend{
+		writer:  issueWriter{actor: model.Actor{Kind: "user", ID: "bob"}, credential: personCredential},
+		holders: map[string]planHolder{"TAKE-1": {judged: judgement{holder: &claim}, err: errors.New("the listener did not answer")}},
+	}
+	if err := b.claimPermitted(model.Issue{Key: "TAKE-1", Claim: &claim}, true); err != nil {
+		t.Errorf("a person-scope release of a session's claim whose holder read failed: %v, want it permitted", err)
+	}
 }
 
 func e4Claim(t *testing.T, issue string) agentwire.PlanChange {
@@ -983,25 +1018,12 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 					t.Fatalf("the sign-in under another key moved the generation: before=%d after=%d found=%t err=%v", generation, current, found, err)
 				}
 			case "age the confirmation":
-				seedExec(t, db, "age the confirmation past the bound",
-					`update people set confirmed_at = clock_timestamp() - make_interval(secs => $2) - interval '1 second' where email = $1`,
-					login, identity.MembershipMaxAge.Seconds())
+				// An hour and a second old at the plan transaction's start.
+				e4AgeConfirmation(t, ctx, db, login, `plan.xact_start - make_interval(secs => $2) - interval '1 second'`)
 			case "age the confirmation since the transaction began":
 				// Halfway between the plan transaction's start and now, less the bound: older than
 				// the bound at any later read, younger than it at the transaction's start.
-				var youngAtStart bool
-				err := db.Pool.QueryRow(ctx, `update people p
-					set confirmed_at = plan.xact_start + (clock_timestamp() - plan.xact_start) / 2 - make_interval(secs => $2)
-					from (select a.xact_start from pg_stat_activity a join pg_locks l on l.pid = a.pid
-						where l.locktype='relation' and l.granted and l.mode='RowExclusiveLock'
-							and l.database=(select oid from pg_database where datname=current_database())
-							and l.relation='going_run_events'::regclass) plan
-					where p.email = $1
-					returning plan.xact_start - p.confirmed_at < make_interval(secs => $2)`,
-					login, identity.MembershipMaxAge.Seconds()).Scan(&youngAtStart)
-				if err != nil || !youngAtStart {
-					t.Fatalf("age the confirmation since the plan transaction began: young at its start=%t (%v)", youngAtStart, err)
-				}
+				e4AgeConfirmation(t, ctx, db, login, `plan.xact_start + (clock_timestamp() - plan.xact_start) / 2 - make_interval(secs => $2)`)
 			case "sign out":
 				ended, err := people.EndSubject(ctx, login, "")
 				if err != nil || !ended {
@@ -1293,6 +1315,22 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 			e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeStaleLease, "")
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 		})
+	}
+}
+
+// e4AgeConfirmation dates login's confirmation at, an expression of plan.xact_start, the start of
+// the plan call's transaction (the one that holds the run's grant for share), and of $2, the
+// bound in seconds, and requires that it found that transaction.
+func e4AgeConfirmation(t *testing.T, ctx context.Context, db *store.Store, login, at string) {
+	t.Helper()
+	tag, err := db.Pool.Exec(ctx, `update people p set confirmed_at = `+at+`
+		from (select a.xact_start from pg_stat_activity a join pg_locks l on l.pid = a.pid
+			where l.locktype='relation' and l.granted and l.mode='RowShareLock'
+				and l.database=(select oid from pg_database where datname=current_database())
+				and l.relation='going_run_grants'::regclass) plan
+		where p.email = $1`, login, identity.MembershipMaxAge.Seconds())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("date the confirmation from the plan transaction's start: %s, %v", tag, err)
 	}
 }
 
