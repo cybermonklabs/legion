@@ -110,10 +110,9 @@ type startupState struct {
 	leases       startupLeases
 	appCtx       *routes.AppContext
 
-	outboxPublisher   *outbox.Outbox
-	outboxStopped     chan struct{}
-	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
-	writerJudge       atomic.Pointer[func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error)]
+	outboxPublisher *outbox.Outbox
+	outboxStopped   chan struct{}
+	writerJudge     atomic.Pointer[func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error)]
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes

@@ -49,7 +49,7 @@ func (c *copyReach) allows(subject, way string) (bool, error) {
 		}
 	}
 	// A project form or wildcard does not name one destination the writer can be judged against.
-	if id == "" || strings.ContainsAny(id, ".*>") || strings.IndexFunc(id, unicode.IsSpace) >= 0 {
+	if id == "" || strings.ContainsAny(id, ".*>") || strings.ContainsFunc(id, unicode.IsSpace) {
 		return false, nil
 	}
 	route := model.Route{Kind: kind, ID: id}
@@ -71,6 +71,7 @@ func (c *copyReach) allows(subject, way string) (bool, error) {
 		}
 		c.logger.Info(message, "event", c.event.ID, "type", c.event.Type, "route", route.Kind+":"+route.ID, "way", way)
 	}
-	c.judged[route] = copyVerdict{allowed: allowed && err == nil, err: err}
-	return allowed && err == nil, err
+	verdict := copyVerdict{allowed: allowed && err == nil, err: err}
+	c.judged[route] = verdict
+	return verdict.allowed, verdict.err
 }

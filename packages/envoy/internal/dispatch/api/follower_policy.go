@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -184,12 +185,10 @@ func (s *server) followerRoleJudge(ctx context.Context, viewer model.Viewer, iss
 		if err != nil {
 			return false, err
 		}
-		for _, unseen := range hidden {
-			if unseen == project {
-				// The post's own project already authorized the write.
-				posted, err := postProject()
-				return err == nil && posted == project, err
-			}
+		if slices.Contains(hidden, project) {
+			// The post's own project already authorized the write.
+			posted, err := postProject()
+			return err == nil && posted == project, err
 		}
 		return true, nil
 	}, nil

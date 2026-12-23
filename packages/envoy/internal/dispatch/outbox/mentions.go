@@ -1653,7 +1653,6 @@ func decideFallbackCopy(
 		// session it may yet be pinned to. The row waits, bounded by that attempt's own lease.
 		return fallbackWaits, fallbackSend{}, nil
 	}
-	// A row can predate the check that now guards the batch and the writer's access can change.
 	if allowed, err := event.reach.allows(held.destination, "publish mention fallback to"); err != nil {
 		return 0, fallbackSend{}, err
 	} else if !allowed {

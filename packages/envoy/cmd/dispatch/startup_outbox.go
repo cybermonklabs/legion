@@ -20,7 +20,6 @@ func (startup *startupState) startOutbox() {
 	// shutdown waits for before it closes the pool; it stays nil with no outbox.
 	var outboxPublisher *outbox.Outbox
 	var outboxStopped chan struct{}
-	postSystemMessage := &startup.postSystemMessage
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
@@ -43,13 +42,7 @@ func (startup *startupState) startOutbox() {
 		deps.Broker = broker
 		deps.Listen = database.Pool.Listener
 		deps.KeptLanes = natsClient
-		deps.PostIssueMessage = func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
-			post := postSystemMessage.Load()
-			if post == nil {
-				return "", errors.New("the API server is not registered yet")
-			}
-			return (*post)(ctx, actor, message)
-		}
+		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Metrics = met

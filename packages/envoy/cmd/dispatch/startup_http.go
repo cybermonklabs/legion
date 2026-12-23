@@ -137,7 +137,6 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	postSystemMessage := &state.postSystemMessage
 	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
 	leases := state.leases
 	textVersionsLeases := leases.textVersions
@@ -171,7 +170,6 @@ func (state *startupState) prepareServer() {
 		waitIntakes()
 		state.exitBoot()
 	}
-	postSystemMessage.Store(&background.PostSystemMessage)
 	state.writerJudge.Store(&background.WriterJudge)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
