@@ -1453,9 +1453,14 @@ theorem alternatingRequestService (merge : OpaqueMerge.State) (owner : Part) (ev
   intro n label next chosen move
   subst label
   have absent := (alternatingCutFacts merge n).noCursorRequest
-  cases move
-  have impossible : none = some ‹RequestTransport.Cursor› := absent.symm.trans (by assumption)
-  cases impossible
+  have tracking {s t : RuleRunner.State} {p event}
+      (actual : RuleRunner.Step Original s p (.request event) t) : s.request ≠ none := by
+    cases actual
+    rename_i cursor next tracked _
+    intro missing
+    rw [missing] at tracked
+    cases tracked
+  exact tracking move absent
 
 theorem alternatingQueueService (merge : OpaqueMerge.State) (id : SessionId) :
     Services (alternatingSettledTail merge) .daemon (· = .queueExpired id) := by
@@ -1463,8 +1468,7 @@ theorem alternatingQueueService (merge : OpaqueMerge.State) (id : SessionId) :
   intro n label next chosen move
   subst label
   have noStart := (alternatingCutFacts merge n).noStart id
-  cases move
-  have pending : (((alternatingSettledTail merge).state n).fleet.pending id _) := by assumption
+  obtain ⟨_, ticket, pending, _⟩ := move.queueExpiry
   cases noStart.symm.trans pending.1
 
 theorem alternatingSavedReadyServices (merge : OpaqueMerge.State) (id : SessionId) :
