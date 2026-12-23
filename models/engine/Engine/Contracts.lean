@@ -839,10 +839,6 @@ def DepartedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
       ∃ ask, CurrentWait (r.state (m + 1)) key ask ∧ (world (r.state (m + 1))).dispatch.personAnswers ask = none ∧
         (fleet (r.state (m + 1))).hasAdmittedSlot key ∧ WaitDeliveryDebt r b (m + 1) key duty)
 
-def LiveDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  ∀ n key duty attempt, FirstExecutable r n key duty → (world (r.state n)).currentArchitect key attempt →
-    DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt ∨ DutyModeDisposition r n key duty
-
 def RuntimeAvailable {rules : Rules} (r : Runner rules) (b : Boundary) (send : Nat)
     (id : SessionId) (ticket : StartClock) : Prop :=
   (timed (r.state send)).starts id = some ticket ∧ StartSent r send id ticket.key ∧
@@ -907,10 +903,6 @@ def WorkSubmission {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n (duty : DispatchDuty), duty.effect.ready (world (r.state n)) →
     ∃ m ≥ n, (∃ id, (fleet (r.state m)).workRequests id = some duty) ∨
       duty.effect.completed (world (r.state m)) ∨ ¬ duty.effect.ready (world (r.state m))
-
-def r9A {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  StartProgress r b ∧ ReleaseGap r b ∧ ReadyFrameService r b ∧ WorkSubmission r ∧ OutboxProgress r ∧
-  SourceAtomic r b ∧ ReportAtomic r ∧ LiveDelivery r b ∧ FreshDelivery r b
 
 def Enabled {rules : Rules} (s : RuleRunner.State) (p : Part) (e : TimedFleet.Event) : Prop :=
   ∃ output, RuleRunner.Step rules s p (.fleet e) output ∨ RuleRunner.Step rules s p (.gap (.fleet e)) output
@@ -1286,6 +1278,59 @@ def LegacyDeciderOwns {rules : Rules} (r : Runner rules) (n : Nat) (key : Escala
       CutoverConclusion r m key.issue epoch old target abort ∧
       (if abort then old else target) = .a1 ∧
       (if abort then epoch + 1 else epoch) = row.modeEpoch
+
+/-- Returning to A2 does not deliver the duty. It must still have a delivery,
+valid disposition, an owed architect, or a permitted wait. A current reader
+counts only in the installed generation. -/
+def ResumedNativeDelivery {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) : Prop :=
+  RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key ∧
+  (DeliveryOutcome r b n key duty ∨
+    (∃ attempt, (world (r.state n)).currentArchitect key attempt ∧
+      ActiveDeliveryReader (r.state n) key attempt ∧ DepartedDuty r b n key duty attempt) ∨
+    (∃ old fence, n ≤ fence ∧ DutyModeDispositionAt r n key duty old fence) ∨
+    ArchitectOwed (r.state n) key ∨
+    ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none ∧
+      (fleet (r.state n)).hasAdmittedSlot key ∧ WaitDeliveryDebt r b n key duty)
+
+/-- A source written after the A2 fence is not an old duty disposition.
+The exact source remains open with its original clock through the covered
+compare-and-set on the same run and slot. A1 takes responsibility there;
+an abort keeps the native delivery obligation. -/
+def LateDutyCutover {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) : Prop :=
+  ∃ old fence source settled res debt abort,
+    fence < source ∧ source < n ∧ n ≤ settled ∧ DutyFenceAt r key.issue old fence ∧
+    CutoverRunAt (r.state fence) key old res ∧
+    let address : NativeDutyDrain.Address := (key.issue, old, duty.native)
+    let generation := if abort then old + 2 else old + 1
+    r.owner source = .dispatch ∧ ¬ DutyOpen (r.state source) key duty ∧ debt.key = key ∧
+    NativeDutyDrain.source (timed (r.state source)) duty.native = none ∧
+    NativeDutyDrain.source (timed (r.state (source + 1))) duty.native = some debt ∧
+    (∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧
+      DutyDrainAt (r.state k) key.issue old ∧
+      (r.state k).native.dutyDrain.snapshots address = none ∧
+      (r.state k).native.dutyDrain.proposals address = none ∧
+      (r.state k).native.dutyDrain.dispositions address = none) ∧
+    (∀ k, source < k → k ≤ settled + 1 →
+      DutyOpen (r.state k) key duty ∧ DutyClock (r.state k) duty = some (debt.since, debt.deadline)) ∧
+    CutoverConclusion r settled key.issue (old + 1) .a2 .a1 abort ∧
+    CutoverRunAt (r.state (settled + 1)) key generation res ∧
+    (r.state (settled + 1)).native.dutyDrain.dispositions address = none ∧
+    (r.state (settled + 1)).native.dutyDrain.successors address = none ∧
+    if abort then ResumedNativeDelivery r b (settled + 1) key duty
+    else ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
+      row.key key.issue = key ∧ row.modeEpoch = generation ∧ row.stepless = false
+
+def LiveDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  ∀ n key duty attempt, FirstExecutable r n key duty → (world (r.state n)).currentArchitect key attempt →
+    DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt ∨ DutyModeDisposition r n key duty ∨
+      LateDutyCutover r b n key duty
+
+def r9A {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  StartProgress r b ∧ ReleaseGap r b ∧ ReadyFrameService r b ∧ WorkSubmission r ∧ OutboxProgress r ∧
+  SourceAtomic r b ∧ ReportAtomic r ∧ LiveDelivery r b ∧ FreshDelivery r b
 
 def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n key x, Working (r.state n) key → (world (r.state n)).dispatch.issues key.issue = some x →
