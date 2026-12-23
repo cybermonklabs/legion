@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_decision_test.go
-// The model judge's own decisions against the real database: what an approval of its leaves on
-// the record, the request and the grant, what a verdict that decides nothing leaves, what its
-// keys' judge tags refuse it, and what happens when a person and the judge both answer one request.
 package requests
 
 import (

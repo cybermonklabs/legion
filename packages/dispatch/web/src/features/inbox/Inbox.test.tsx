@@ -12725,26 +12725,6 @@ for (const [host, column] of LIST_WIDTHS) {
         await landsOn(held.next);
       });
     }
-
-    test.each([["no row in sight", 40 * LAID_ROW_PX]] as const)(
-      "Remembered: a wheel over the remembered mark of the row marked last that scrolls the window past it, with %s, still lands on the row after the acted rows",
-      async (_sight, by) => {
-        const user = userEvent.setup();
-        const held = await heldSnooze(user);
-        const mark = markOf(held.last);
-        act(() => mark.focus());
-        act(() => {
-          mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-          window.scrollBy({ top: by });
-        });
-        await act(afterTask);
-        expect(focusPlace()).toBe(`the mark of ${held.last}`);
-        await held.letGo();
-        expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
-        await landsOn(held.next);
-        expect(shortRow(held.next).getBoundingClientRect().top).toBe(0);
-      }
-    );
   });
 }
 

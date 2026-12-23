@@ -28,13 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// firstTTL is the lifetime session A's request asks for, and otherTTL another lifetime.
 const firstTTL, otherTTL = "10m", "20m"
 
-// pendingRig is a sign-in's rig whose broker counts the asks it takes (POST /v1/requests) and
-// records the grant of each release (POST /v1/grants/{id}/values), and in which session A's
-// request for a human-tier secret, of firstTTL, waits for its person: TEST_SECRET, unless the rig
-// was made for another (newPendingRigOf).
 type pendingRig struct {
 	*renewalRig
 	asks     *atomic.Int32
@@ -48,8 +43,6 @@ func newPendingRig(t *testing.T) *pendingRig {
 	return newPendingRigOf(t, "TEST_SECRET", nil)
 }
 
-// newPendingRigOf is newPendingRig for session A's request of secret, with the broker's options
-// given, and setup run on the rig before A asks.
 func newPendingRigOf(t *testing.T, secret string, setup func(*renewalRig), options ...ciphertest.Option) *pendingRig {
 	t.Helper()
 	asks := &atomic.Int32{}
@@ -80,42 +73,32 @@ func newPendingRigOf(t *testing.T, secret string, setup func(*renewalRig), optio
 	return r
 }
 
-// releasedGrants is the grant of each release the broker took, in order.
 func (r *pendingRig) releasedGrants() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.released)
 }
 
-// as runs the binary with args as session.
 func (r *pendingRig) as(session string, args ...string) (int, string, string) {
 	r.t.Helper()
 	r.machine.env["OMP_SESSION_ID"] = session
 	return r.machine.run(args...)
 }
 
-// useTestSecret is a use command for TEST_SECRET for the lifetime and with the wait given; its
-// child prints the length of the value it got.
 func useTestSecret(ttl, wait string) []string {
 	return []string{"TEST_SECRET", "--reason", "read the invoices", "--ttl", ttl, "--wait", wait, "--", "sh", "-c", "echo ${#TEST_SECRET}"}
 }
 
-// ranWithTheValue reports whether a use command's child printed the length of TEST_SECRET's value.
 func ranWithTheValue(stdout string) bool {
 	return strings.TrimSpace(stdout) == strconv.Itoa(len(renewalSecretValue))
 }
 
-// The lines a use command says about a request it did not make: joinedLine where the broker joined
-// it to that request, behindLine and stillBehindLine where it waits behind it.
 const (
 	joinedLine      = "the broker joined this command to pending request"
 	behindLine      = "this command asks for its own once it is decided"
 	stillBehindLine = ", which holds one or more of these secrets, is still waiting for approval; no new request was made and nothing was run"
 )
 
-// TestAUseCommandIsServedByItsLiveGrantBeforeAnotherLifetimesPendingRequest: session A holds a
-// live grant when another command of that session leaves a request for a different lifetime.
-// The grant still serves commands that ask for the original lifetime.
 func TestAUseCommandIsServedByItsLiveGrantBeforeAnotherLifetimesPendingRequest(t *testing.T) {
 	t.Parallel()
 	rig := newPendingRig(t)
@@ -146,16 +129,10 @@ func TestAUseCommandIsServedByItsLiveGrantBeforeAnotherLifetimesPendingRequest(t
 	}
 }
 
-// TestAUseCommandJoinsAPendingRequestOfItsLifetime: while session A's request waits for its person
-// and no grant is live, another use command of the same session asks once for the same names,
-// target and lifetime. The broker joins it to the pending request. With --wait 0s it exits 75;
-// while it waits, the person's approval runs its child with the value, and a denial exits
-// 77. The enrollment holds A's request alone.
 func TestAUseCommandJoinsAPendingRequestOfItsLifetime(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// decide is the person's answer to A's request while B waits, nil for a --wait 0s row.
+		name   string
 		decide *bool
 		exit   int
 		asks   int32
@@ -195,14 +172,6 @@ func TestAUseCommandJoinsAPendingRequestOfItsLifetime(t *testing.T) {
 	}
 }
 
-// TestAUseCommandOfAnotherLifetimeWaitsBehindAPendingRequestAndAsksForItsOwn: while session A's
-// request waits for its person, another command of that session asks for a different lifetime.
-// The broker refuses that ask REQUEST_PENDING naming the first request. The command waits for its
-// decision, asking nothing more meanwhile. With --wait 0s, run 21 times in a row as a session
-// that must not block reruns it, each run asks the broker once, exits 75 naming A's request and
-// makes no request: no run holds back its ask. Once A's request is approved, B asks for its own,
-// of its own lifetime, and runs its child only once a person approves that one: A's grant never
-// runs B's command.
 func TestAUseCommandOfAnotherLifetimeWaitsBehindAPendingRequestAndAsksForItsOwn(t *testing.T) {
 	t.Parallel()
 	rig := newPendingRig(t)
@@ -230,9 +199,6 @@ func TestAUseCommandOfAnotherLifetimeWaitsBehindAPendingRequestAndAsksForItsOwn(
 	}
 }
 
-// A command for another lifetime is refused over its session's pending request. When a grant of
-// the command's lifetime becomes live, the next run asks once and uses it, despite its earlier
-// refusal.
 func TestALiveGrantThatAppearsAfterARefusalServesTheNextRun(t *testing.T) {
 	t.Parallel()
 	rig := newPendingRig(t)
@@ -263,13 +229,6 @@ func TestALiveGrantThatAppearsAfterARefusalServesTheNextRun(t *testing.T) {
 	}
 }
 
-// TestAnAskIsSentWhileARefusalRecordNamesAPendingRequest: session A holds a live grant of its
-// lifetime, session B's request for another lifetime waits for its person, and the machine's state
-// holds the record an earlier agent-secrets kept after a REQUEST_PENDING refusal of A's exact ask
-// over B's request, its wait an hour off (the fixture writes it, in that client's format). A's next
-// use command with --wait 0s still asks the broker once and runs its child on A's live grant: no
-// state on the machine holds back an ask, even while the request it names is pending. A client
-// that waited out such a record would exit 75 without asking.
 func TestAnAskIsSentWhileARefusalRecordNamesAPendingRequest(t *testing.T) {
 	t.Parallel()
 	rig := newPendingRig(t)
@@ -300,11 +259,6 @@ func TestAnAskIsSentWhileARefusalRecordNamesAPendingRequest(t *testing.T) {
 	}
 }
 
-// writeRefusalRecord writes, in the rig's state directory, the record the agent-secrets of
-// cybermonklabs/legion 3f95cc2d kept after a REQUEST_PENDING refusal of session's ask for
-// TEST_SECRET under ttl over request: ${XDG_STATE_HOME}/agent-secrets/backoff/<key>, where key is
-// the SHA-256 of the broker's address, the session, the sorted names, the sorted locations (none)
-// and the --ttl seconds, and the record's wait ends an hour from now.
 func writeRefusalRecord(t *testing.T, rig *pendingRig, session, ttl, request string) {
 	t.Helper()
 	lifetime, err := time.ParseDuration(ttl)
@@ -329,7 +283,6 @@ func writeRefusalRecord(t *testing.T, rig *pendingRig, session, ttl, request str
 	}
 }
 
-// lockedBuffer is a command's output, which its copying goroutine writes while the test reads it.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	out bytes.Buffer
@@ -347,20 +300,17 @@ func (b *lockedBuffer) String() string {
 	return b.out.String()
 }
 
-// waitingUse is session B's use command started, and not yet waited for.
 type waitingUse struct {
 	cmd            *exec.Cmd
 	stdout, stderr lockedBuffer
 	ended          chan struct{}
 }
 
-// startB starts a second use command in the session that made the first request.
 func (r *pendingRig) startB(ttl, wait string) *waitingUse {
 	r.t.Helper()
 	return r.start("session-a", useTestSecret(ttl, wait)...)
 }
 
-// start starts the binary with args as session; the test's end kills one still running.
 func (r *pendingRig) start(session string, args ...string) *waitingUse {
 	r.t.Helper()
 	r.machine.env["OMP_SESSION_ID"] = session
@@ -375,8 +325,6 @@ func (r *pendingRig) start(session string, args ...string) *waitingUse {
 	return use
 }
 
-// exited reports whether the command has exited; once it has, its output is whole, since Wait
-// returns only once the copying goroutines have ended.
 func (u *waitingUse) exited() bool {
 	select {
 	case <-u.ended:
@@ -386,8 +334,6 @@ func (u *waitingUse) exited() bool {
 	}
 }
 
-// says waits until the command's stderr carries want, and fails at once, with its exit status and
-// output, where it exits without saying it.
 func (u *waitingUse) says(t *testing.T, want string) {
 	t.Helper()
 	said := testwait.Until(t, "session B's use command to say "+strconv.Quote(want)+" or exit", func() (string, bool) {
@@ -400,16 +346,12 @@ func (u *waitingUse) says(t *testing.T, want string) {
 	}
 }
 
-// end waits for the command to exit, and answers its status.
 func (u *waitingUse) end(t *testing.T) int {
 	t.Helper()
 	testwait.Until(t, "session B's use command to exit", func() (struct{}, bool) { return struct{}{}, u.exited() })
 	return u.cmd.ProcessState.ExitCode()
 }
 
-// approveB approves session B's own request, the sign-in's second, once it waits for its person,
-// and requires that it asked for ttl and that B's use command then runs its child on that
-// request's grant alone. It fails at once, with B's exit status and output, where B exits first.
 func (r *pendingRig) approveB(use *waitingUse, ttl string) {
 	r.t.Helper()
 	own := testwait.Until(r.t, "session B's own request to wait for its person, or B's use command to exit", func() (requestRow, bool) {
@@ -444,11 +386,6 @@ func (r *pendingRig) approveB(use *waitingUse, ttl string) {
 	}
 }
 
-// TestAUseCommandAsksOnceWhenTheRequestItJoinedEndsUndecided: session B's use command is joined to
-// session A's request of its lifetime, which then ends with nobody's decision: the broker's sweep
-// expires it once its deadline has passed (a request past its deadline reads as pending until
-// then), or A cancels it. B then asks once for its own request, which waits for its person, who
-// approves it.
 func TestAUseCommandAsksOnceWhenTheRequestItJoinedEndsUndecided(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -485,9 +422,6 @@ func TestAUseCommandAsksOnceWhenTheRequestItJoinedEndsUndecided(t *testing.T) {
 	}
 }
 
-// heldGitHub is a stand-in GitHub for one App installed on acme. It counts the installation
-// tokens it mints, and while hold is set it holds each mint until free is called, saying so on
-// entered. The test's end frees any mint still held before the server closes, which waits for it.
 type heldGitHub struct {
 	server  *httptest.Server
 	tokens  atomic.Int32
@@ -497,7 +431,6 @@ type heldGitHub struct {
 	freed   sync.Once
 }
 
-// free lets every held mint, and every later one, go on.
 func (g *heldGitHub) free() {
 	g.hold.Store(false)
 	g.freed.Do(func() { close(g.release) })
@@ -533,8 +466,6 @@ func newHeldGitHub(t *testing.T) *heldGitHub {
 	return g
 }
 
-// newAppPendingRig is a pendingRig whose broker serves the human-tier GitHub App profile APP_KEY
-// through g, and in which session A's request for APP_KEY, of firstTTL, waits for its person.
 func newAppPendingRig(t *testing.T, g *heldGitHub) *pendingRig {
 	t.Helper()
 	return newPendingRigOf(t, "APP_KEY", func(rig *renewalRig) {
@@ -553,9 +484,6 @@ func newAppPendingRig(t *testing.T, g *heldGitHub) *pendingRig {
 	)
 }
 
-// An identical second command from the same session joins the first pending request without a
-// GitHub check. When the first request is approved, the command runs on its grant and no second
-// card appears. The requests package covers the ordering of approval and the locked reread.
 func TestAnIdenticalAskBesideAPendingRequestRunsOnItsGrant(t *testing.T) {
 	t.Parallel()
 	g := newHeldGitHub(t)
@@ -591,8 +519,6 @@ func TestAnIdenticalAskBesideAPendingRequestRunsOnItsGrant(t *testing.T) {
 	}
 }
 
-// A command that waits behind an overlapping request of the same session spends no GitHub
-// checks on its retries. Once the first request ends, the command makes one checked request.
 func TestRerunsBehindAPendingRequestMintNothingAtGitHub(t *testing.T) {
 	t.Parallel()
 	g := newHeldGitHub(t)

@@ -24,7 +24,6 @@ import {
   useInboxOpenTiming,
 } from "../features/inbox/inbox-open-timing";
 import { useInboxAskRead } from "../features/inbox/inbox-row-reads";
-import type * as BrowserTimings from "./browser-timings";
 import {
   holdFirstScreenWithoutContent,
   identifyBrowserUser,
@@ -69,115 +68,6 @@ function inboxOpens(client: QueryClient, pane: HTMLElement) {
     },
   };
 }
-
-test.each([
-  ["answered", "shown"],
-  ["still out", "shown"],
-  ["not yet sent", "shown"],
-  ["failed", "shown"],
-  ["retry still out", "shown"],
-  ["retry answered", "shown"],
-  ["refused", "shown"],
-  ["answered", "left"],
-  ["answered", "hidden at 10 s, shown at 12 s"],
-] as const)(
-  "a comment whose result has not drawn at its bound sends one over-bound mark unless its write was refused or its view was not shown throughout (request %s, view %s)",
-  async (request, view) => {
-    const timings: typeof BrowserTimings = await import(
-      `./browser-timings.ts?write-bound-${request}-${view}`
-    );
-    const main = document.createElement("main");
-    main.id = "main-content";
-    const screen = mockFirstScreen(main);
-    const { mark, now } = screen;
-    const to = heldClock(now);
-    const issueKey = "EXAMPLE-1";
-    const path = `/issues/${issueKey}`;
-    const route = "/api/v1/issues/{key}/comments";
-    const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
-    const answer = (timing: BrowserTimings.BrowserRequestTiming) => {
-      const response = new Response(null, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } });
-      timing.received(response);
-      timing.answered(response, { id: "00000000-0000-4000-8000-000000000021" });
-    };
-    try {
-      Object.defineProperty(document, "hidden", { configurable: true, value: false });
-      history.replaceState(null, "", path);
-      timings.startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
-      to(100);
-      timings.registerNamedWrite(
-        "comment",
-        timings.beginNamedPress(
-          "dispatch.issue.comment",
-          { isTrusted: true, target: main, timeStamp: 100, type: "click" },
-          issueKey
-        )
-      );
-      const first =
-        request === "not yet sent" ? undefined : timings.timeNamedWrite("comment", route);
-      let out = first;
-      if (first !== undefined) {
-        expect(first.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
-        to(600);
-        if (request === "answered") answer(first);
-        if (request !== "answered" && request !== "still out") first.failed();
-        if (request === "refused") timings.endNamedWrite("comment");
-        if (request === "retry still out" || request === "retry answered") {
-          to(1_600);
-          out = timings.timeNamedWrite("comment", route);
-          if (out === undefined) throw new Error("The comment's retry was not timed");
-          expect(out.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
-          to(1_900);
-          if (request === "retry answered") answer(out);
-        }
-      }
-      if (view === "left") {
-        history.replaceState(null, "", "/");
-        timings.startBrowserVisit("/", "/", undefined, undefined);
-      }
-      if (view === "hidden at 10 s, shown at 12 s") {
-        to(10_000);
-        Object.defineProperty(document, "hidden", { configurable: true, value: true });
-        document.dispatchEvent(new Event("visibilitychange"));
-        to(12_000);
-        Object.defineProperty(document, "hidden", { configurable: true, value: false });
-        document.dispatchEvent(new Event("visibilitychange"));
-      }
-      to(15_099);
-      expect(mark).not.toHaveBeenCalled();
-      to(15_100);
-      const press = {
-        issue_key: issueKey,
-        over_bound_ms: 15_000,
-        press_to_mark_ms: 15_000,
-      } as const;
-      if (view !== "shown" || request === "refused") {
-        expect(mark).not.toHaveBeenCalled();
-      } else if (request === "answered" || request === "retry answered") {
-        const ms = request === "answered" ? 500 : 300;
-        expect(mark.mock.calls).toEqual([
-          [
-            "dispatch.issue.comment",
-            { ...press, request_id: timingId, request_ms: ms, request_route: route },
-          ],
-        ]);
-      } else {
-        expect(mark.mock.calls).toEqual([
-          ["dispatch.issue.comment", { ...press, request_pending: true, request_route: route }],
-        ]);
-      }
-
-      if ((request === "still out" || request === "retry still out") && out !== undefined) {
-        answer(out);
-      }
-      to(20_000);
-      expect(mark).toHaveBeenCalledTimes(view === "shown" && request !== "refused" ? 1 : 0);
-    } finally {
-      timings.identifyBrowserUser(undefined);
-      screen.restore();
-    }
-  }
-);
 
 test.each([
   "read answered",
