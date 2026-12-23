@@ -8,9 +8,6 @@ const prefix = store + sep;
 const installedStore = realpathSync(store);
 const info = JSON.parse(readFileSync(checkpoint, "utf8"));
 
-// The checkpoint build has its own copy of the install. The test uses the
-// declared install through a symlink. Preserve file IDs and content hashes:
-// TypeScript still checks those hashes when it opens the checkpoint.
 if (installedStore === store) throw new Error("expected a symlink to the declared Bun store");
 if (!Array.isArray(info.fileNames) || !info.fileNames.every((name) => typeof name === "string")) {
   throw new Error("TypeScript checkpoint has no file-name table");
