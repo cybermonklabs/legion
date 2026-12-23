@@ -24,7 +24,7 @@ func workList[T any](items []T) []T {
 func workTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 func (s *server) getWorkRecord(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
+	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -55,7 +55,7 @@ func (s *server) getWorkRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
-	person := human || actor.Proven && actor.Credential.Holds(model.ScopePerson)
+	_, person := personLogin(actor)
 	custodian := actor.Proven && credentialProvesSession(actor) && actor.ID == issue.Custodian &&
 		!actor.Credential.Holds(model.ScopeLegionStatus) && (actor.Credential == nil || !actor.Credential.Delegated)
 	if !person && !custodian && !workRuntimeActor(actor, issue.Project) {
