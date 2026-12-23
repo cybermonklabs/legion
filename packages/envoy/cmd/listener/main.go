@@ -1956,7 +1956,7 @@ func main() {
 		if verifyErr != nil {
 			log.Fatal(verifyErr)
 		}
-		logger.Info("listener CI settlement guard on", "verify_via_dispatch", verify)
+		logger.Info("listener CI settlement guard on", slog.Bool("verify_via_dispatch", verify))
 		mergeWindowApp := webhookCfg.GitHub.MergeWindowAppID
 		if mergeWindowApp != "" {
 			logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window check run of this App is the merge window's own, and takes no claim away from a head", slog.String("app_id", mergeWindowApp))
