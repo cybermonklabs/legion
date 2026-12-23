@@ -590,11 +590,8 @@ func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
 }
 
-// oneTripBatch is the SQL of each statement queued in the batch a SendBatchInOneTrip sends,
-// argument, in source order: the address of a local batch n's body declares with no value, whose
-// every other use is a direct Queue (directBatchQueue), so nothing else can queue a statement in
-// it or replace the SQL queued. known is false for any other batch, such as one handed to another
-// function, a parameter or one set through its fields.
+// oneTripBatch reads a batch whole only where nothing else can queue a statement in it or replace
+// the SQL queued: a local batch declared with no value, used only by direct Queue calls.
 func (b *builder) oneTripBatch(n *node, argument ast.Expr) (statements []SQL, known bool) {
 	address, ok := ast.Unparen(argument).(*ast.UnaryExpr)
 	if !ok || address.Op != token.AND {
@@ -640,10 +637,8 @@ func (b *builder) oneTripBatch(n *node, argument ast.Expr) (statements []SQL, kn
 	return statements, true
 }
 
-// directBatchQueue takes the ancestors of a batch identifier, the innermost last, and is the
-// batch.Queue(sql, ...) call it is the receiver of, where that call's result is discarded or only
-// registers a callback (Query, QueryRow, Exec), so the SQL queued cannot be replaced; nil for any
-// other use.
+// directBatchQueue accepts a Queue whose result is discarded or only registers a callback, so the
+// SQL queued cannot be replaced.
 func directBatchQueue(stack []ast.Node) *ast.CallExpr {
 	if len(stack) < 3 {
 		return nil

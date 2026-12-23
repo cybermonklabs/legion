@@ -71,7 +71,8 @@ const (
 var RuleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpace + `*(?:` + sqlIdentifier +
 	sqlSpace + `*\.` + sqlSpace + `*)*(?:asked_of(?:[^` + sqlIdentifierCont + `]|$)|(?:u&)?(?-i:"asked_of"))`)
 
-// The needle rather than the whole join: AskOwnerProject cuts it from inboxsql's OwnerProjectJoin.
+// The join's condition, not the whole join: a read uses it apart from the join (inboxsql's
+// AskOwnerProject), and a copy of it spelled there would pass a match of the whole join.
 var ruleJoin = regexp.MustCompile(`p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
 
 var spellings = []struct {

@@ -23,11 +23,11 @@
 // read-only, and a statement whose SQL the rule cannot read at all, since it cannot be told from a
 // write. The shared pool's SendBatchInOneTrip sends its batch on a bare connection at the present,
 // so each statement queued in it is judged as a bare statement is, and a batch whose statements
-// the rule cannot read (one not queued in a local batch by direct Queue calls) is reported. A
-// statement's SQL is read as package sqltext folds it, through the caller that names it where its
-// function takes it as a parameter it never assigns, and a statement that calls a SQL function of
-// WritingSQLFunctions counts as a write. Allowed names the bare writes a keyed route may make,
-// each with its reason.
+// the rule cannot read (any but a local batch declared with no value and filled by direct Queue
+// calls) is reported. A statement's SQL is read as package sqltext folds it, through the caller
+// that names it where its function takes it as a parameter it never assigns, and a statement that
+// calls a SQL function of WritingSQLFunctions counts as a write. Allowed names the bare writes a
+// keyed route may make, each with its reason.
 //
 // A statement sent through an interface that may hold a pool (an Exec, a Query or a QueryRow of
 // an interface that has no Commit, such as api's queryer) is judged the same way on each keyed
@@ -432,11 +432,10 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 			case "CopyFrom", "SendBatch":
 				refuse(fn, statement.At, "%s, which writes outside a transaction", what)
 			case "SendBatchInOneTrip":
-				// At the present the batch is sent on a bare connection, so each statement queued in
-				// it is judged as a bare statement is; at a cut the store sends it in a read-only
-				// transaction of its own, which no keyed write's context carries.
+				// At a cut the store sends the batch in a read-only transaction of its own, which no
+				// keyed write's context carries.
 				if !statement.BatchKnown {
-					refuse(fn, statement.At, "%s of a batch whose SQL the rule cannot read, so cannot tell from a write: queue each statement into a local batch with a constant", what)
+					refuse(fn, statement.At, "%s of a batch whose SQL the rule cannot read, so cannot tell from a write: declare a local batch with no value and queue each statement into it directly", what)
 					continue
 				}
 				g.pool[fn] += len(statement.Batch)
