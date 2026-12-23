@@ -166,7 +166,7 @@ func goalNeedsMainRecord(legs map[int64]goalBaseLeg) bool {
 			continue
 		}
 		for _, target := range leg.cause.Targets {
-			if !leg.mismatch[target.Label] && len(target.Keys) != 0 {
+			if len(target.Keys) != 0 {
 				return true
 			}
 		}

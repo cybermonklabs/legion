@@ -63,6 +63,9 @@ func (c *apiClient) pinnedWorkflowAttempt(ctx context.Context, repo string, id i
 }
 
 func collectCause(ctx context.Context, c *apiClient, o options, record *causeRecord) error {
+	if err := replayCauseAttempt(o.attempt); err != nil {
+		return err
+	}
 	run, err := c.pinnedWorkflowAttempt(ctx, o.repo, o.run, o.attempt)
 	if err != nil {
 		return err
@@ -78,16 +81,11 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 		return err
 	}
 	seconds, nanos := stagingID.Time().UnixTime()
-	day := time.Unix(seconds, nanos).UTC().Format(time.DateOnly)
-	var stages stagingDay
-	if err := c.dispatchGet(ctx, "staging", o.repo, day, &stages); err != nil {
+	created := time.Unix(seconds, nanos).UTC()
+	staging, err := c.causeStaging(ctx, o.repo, id, run, created)
+	if err != nil {
 		return err
 	}
-	idx := slices.IndexFunc(stages.Stagings, func(s stagingRead) bool { return s.ID == id && s.SHA == run.HeadSHA })
-	if idx < 0 {
-		return fmt.Errorf("no staging record identifies run %d at %s", o.run, run.HeadSHA)
-	}
-	staging := stages.Stagings[idx]
 	push := slices.IndexFunc(staging.Pushes, func(p stagingPushRead) bool { return p.N == pushNumber && p.Run == o.run })
 	if push < 0 || staging.BaseSHA == "" {
 		return fmt.Errorf("staging %s does not record the push for run %d and its base", id, o.run)
@@ -136,10 +134,39 @@ func collectCause(ctx context.Context, c *apiClient, o options, record *causeRec
 	return err
 }
 
+func (c *apiClient) causeStaging(ctx context.Context, repo, id string, run workflowRun, created time.Time) (stagingRead, error) {
+	// The UUID marks when the bot chose the group; the database records the
+	// staging when it inserts the row, possibly on the next UTC day.
+	for day := 0; day <= 1; day++ {
+		var stages stagingDay
+		date := created.AddDate(0, 0, day).Format(time.DateOnly)
+		if err := c.dispatchGet(ctx, "staging", repo, date, &stages); err != nil {
+			return stagingRead{}, err
+		}
+		for _, stage := range stages.Stagings {
+			if stage.ID == id && stage.SHA == run.HeadSHA {
+				return stage, nil
+			}
+		}
+	}
+	return stagingRead{}, fmt.Errorf("no staging record identifies run %d at %s", run.ID, run.HeadSHA)
+}
+
+func replayCauseAttempt(attempt int) error {
+	if attempt != 1 {
+		return fmt.Errorf("the staging report records base attempts only for attempt 1, not attempt %d", attempt)
+	}
+	return nil
+}
+
 func checkCause(record *causeRecord, _ options) result {
 	var out result
 	if record.Run.ID <= 0 || record.Run.Attempt <= 0 || len(record.Changes) == 0 {
 		out.unread("the replay has no recorded run attempt or member changes")
+		return out
+	}
+	if err := replayCauseAttempt(record.Run.Attempt); err != nil {
+		out.unread("%v", err)
 		return out
 	}
 	base, err := filesForRecordedBase(record.BaseRuns, record.BaseEvidence)
@@ -156,11 +183,9 @@ func checkCause(record *causeRecord, _ options) result {
 		failures.Jobs = append(failures.Jobs, mergebot.FailedJob{Name: job.Name, Evidence: evidence, SetupOnly: job.Setup})
 	}
 	cause := failures.StagingCause(record.Changes, base)
-	if record.Run.Attempt == 1 {
-		if err := unmatchedRecordedBase(record.BaseRuns, cause.BaseRuns); err != nil {
-			out.unread("%v", err)
-			return out
-		}
+	if err := unmatchedRecordedBase(record.BaseRuns, cause.BaseRuns); err != nil {
+		out.unread("%v", err)
+		return out
 	}
 	for _, target := range cause.Omitted {
 		var refs []string

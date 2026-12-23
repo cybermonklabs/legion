@@ -327,7 +327,7 @@ func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []
 		}
 		for _, target := range leg.cause.Targets {
 			switch {
-			case leg.mismatch[target.Label]:
+			case leg.mismatch[target.Label] && !leg.cause.Complete:
 				out.fail("%s added failed target %s: its failure records differ from the recorded base", who, target.Label)
 			case !leg.cause.Complete:
 				out.unread("landed commit %s evidence job %s has no complete failed-target file after comparison with the base", land.Commit, job.Name)

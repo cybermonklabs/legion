@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
 const (
@@ -97,7 +98,13 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 		case repoPath + "/pulls/12269/files":
 			fmt.Fprintf(w, `[{"filename":%q,"status":"modified"}]`, incidentMD)
 		case "/api/v2/merge-bot/staging":
-			if req.URL.Query().Get("day") != "2026-12-23" {
+			switch req.URL.Query().Get("day") {
+			case "2026-12-23":
+				_, _ = fmt.Fprint(w, `{"stagings":[]}`)
+				return
+			case "2026-12-24":
+				// The staging row was inserted the day after the UUID was minted.
+			default:
 				t.Errorf("staging query: %s", req.URL)
 			}
 			fmt.Fprintf(w, `{"stagings":[{"id":%q,"sha":%q,"base_sha":%q,"members":[{"number":12269,"head":%q}],"pushes":[{"n":1,"run":%d,"base_runs":[{"run":%d,"attempt":1}]}]}]}`, incidentStaging, incidentHead, incidentBase, incidentMember, incidentRun, incidentBaseRun)
@@ -120,7 +127,25 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 	}
 }
 
+func TestCauseRefusesUnrecordedRerun(t *testing.T) {
+	r := causeRecord{
+		Run:      workflowRun{ID: incidentRun, Attempt: 2},
+		Changes:  []mergebot.MemberChange{{Number: 12269, Files: []string{incidentMD}}},
+		Jobs:     []causeJob{{Name: incidentLeg, File: incidentFailedTargets()}},
+		BaseRuns: []mergebot.BaseRun{{Run: incidentBaseRun, Attempt: 1}},
+		BaseEvidence: []archivedBaseFile{{
+			BaseRun: mergebot.BaseRun{Run: incidentBaseRun, Attempt: 1}, Job: incidentLeg, File: incidentFailedTargets(),
+		}},
+	}
+	got := checkCause(&r, options{})
+	if len(got.unknown) != 1 || !strings.Contains(got.unknown[0], "only for attempt 1") {
+		t.Fatalf("attempt 2 replay = %+v; want UNKNOWN because only attempt 1 has a recorded verdict", got)
+	}
+}
+
 func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
+	const retained = "retained_failure_reads_main"
+	const newFailure = "retained_failure_without_main_key"
 	for _, tc := range []struct {
 		name    string
 		attempt int
@@ -130,12 +155,25 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 	}{
 		{"matching_attempt", 1, incidentPart, 0, "PASS: goal"},
 		{"different_failure", 1, "another hunk", 1, "added failed target //:gazelle_test"},
+		{retained, 1, "another hunk", 0, "PASS: goal"},
+		{newFailure, 1, "another hunk", 1, "added failed target //:gazelle_test at input key " + goalNewTestKey},
 		{"later_attempt_not_substituted", 2, incidentPart, 3, "recorded base run 51269423827 attempt 1"},
 		{"artifact_unreadable", 0, "", 3, "recorded base run 51269423827 attempt 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := goalWeekRecord(t)
 			goalFailedJob(incidentFailedTargets())(r)
+			if tc.name == retained || tc.name == newFailure {
+				file := r.Landed[0].Evidence.FailedTargets["31"]
+				file.Complete = true
+				file.Targets[0].Defects = nil
+				file.Targets[0].FailedInputKeys = []string{goalNewTestKey}
+			}
+			if tc.name == retained {
+				goalMainRecord(func(main *mergebotgithub.MainRecord) {
+					main.FailingOnMain = append(main.FailingOnMain, mergebotgithub.MainFailure{Target: incidentTarget, InputKey: goalNewTestKey, SinceRun: 190})
+				})(r)
+			}
 			got := replayGoal(t, r, func(raw map[string]any) {
 				staging := raw["stagings"].([]any)[0].(map[string]any)
 				staging["base_sha"] = incidentBase
