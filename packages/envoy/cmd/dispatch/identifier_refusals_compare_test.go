@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 type identifierComparisonMode string
@@ -1252,7 +1253,7 @@ func TestIdentifierTokenExpiryBindsToEachSidesOwnFixtureToken(t *testing.T) {
 			row := r4TableRow{Key: key, Columns: map[string]any{"operation": "added", "after": map[string]any{
 				"id": "0195d1a0-3242-7000-8000-0000000000e1", "created_at": at(created), "expires_at": at(expires),
 			}}}
-			delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"agent_tokens": {row}}, Probes: map[string]int64{}, Window: win}
+			delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"agent_tokens": {row}}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win}
 			if end != "" {
 				delta.TokenLifetimeEnds = map[string]string{key: end}
 			}
@@ -1340,7 +1341,7 @@ func TestIdentifierStandInOwnPathsBindAsRunValues(t *testing.T) {
 			"id": "r1", "cause": "GET /" + own + "/repos/acme/widgets/commits/abc: status 404: Not Found",
 		}}}
 		return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"),
-			RequestEffects: &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"github_read_attempts": {row}}, Probes: map[string]int64{}}}
+			RequestEffects: &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"github_read_attempts": {row}}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}}}
 	}
 	compare := func(rightOwn string, bind bool) identifierComparisonResult {
 		binder := newIdentifierIDBinder()
@@ -1382,6 +1383,131 @@ func TestIdentifierStandInOwnPathsBindAsRunValues(t *testing.T) {
 	}
 	if err := identifierBindStandInPaths("http://127.0.0.1:1", "http://127.0.0.1:2", newIdentifierIDBinder()); err != nil {
 		t.Fatalf("two fronts with no path must bind nothing and pass: %v", err)
+	}
+}
+
+// identifierOwnPathFinding is a text of an R4 observation, named by where, that holds own, a
+// GitHub stand-in's own path, or that could not be read (err).
+type identifierOwnPathFinding struct {
+	where, own string
+	err        error
+}
+
+// identifierR4OwnPathFindings names each text of obs that holds one of owns, the own paths of the
+// GitHub stand-ins the process has served (githubtest.OwnPaths): each answer whole with its body,
+// its paired GET's body and the body of the request it answered, each table's rows and each log
+// stream's lines. A text that does not encode is a finding of its own.
+func identifierR4OwnPathFindings(obs r4Observation, owns []string) []identifierOwnPathFinding {
+	texts := map[string][]byte{}
+	var out []identifierOwnPathFinding
+	keep := func(where string, value any, raw ...[]byte) {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			out = append(out, identifierOwnPathFinding{where: where, err: err})
+			return
+		}
+		texts[where] = slices.Concat(append([][]byte{encoded}, raw...)...)
+	}
+	for name, answer := range obs.Answers {
+		var sent, paired []byte
+		if answer.Sent != nil {
+			sent = answer.Sent.Body
+		}
+		if answer.PairedGET != nil {
+			paired = answer.PairedGET.Body
+		}
+		keep("answer:"+name, answer, answer.Body, sent, paired)
+	}
+	for table, rows := range obs.Tables {
+		keep("table:"+table, rows)
+	}
+	for stream, entries := range obs.Logs {
+		keep("log:"+stream, entries)
+	}
+	for _, where := range slices.Sorted(maps.Keys(texts)) {
+		for _, own := range owns {
+			if bytes.Contains(texts[where], []byte(own)) {
+				out = append(out, identifierOwnPathFinding{where: where, own: own})
+			}
+		}
+	}
+	return out
+}
+
+// identifierR4OwnPathDifferences adds to res a difference for each text of either observation
+// that holds a GitHub stand-in's own path (identifierR4OwnPathFindings). An R4 stack's Dispatch
+// reaches its stand-in only through a front: a prepared stack through its case's one front
+// (r4CaseGitHubFrontOf), a native stack through a front of its own (r4StartGitHubFront), and
+// the front adds the own path only on its hop to the stand-in (r4ServeGitHubFront). So no R4 text
+// names one and the R4 comparison binds none; a text that does fails by name.
+func identifierR4OwnPathDifferences(left, right r4Observation, roles [2]string, owns []string, res *identifierComparisonResult) {
+	for i, obs := range [2]r4Observation{left, right} {
+		for _, found := range identifierR4OwnPathFindings(obs, owns) {
+			at := "observation:" + roles[i] + ":" + found.where
+			if found.err != nil {
+				res.differ(fmt.Sprintf("%s cannot be read for a GitHub stand-in's own path: %v", at, found.err), identifierDifferenceFact{
+					Kind: "stand-in-own-path", Location: at, Detail: "text that cannot be read for a stand-in's own path",
+					Left: identifierFactPresence(i == 0, found.err.Error()), Right: identifierFactPresence(i == 1, found.err.Error()),
+				})
+				continue
+			}
+			res.differ(fmt.Sprintf("%s holds the own path %s of a GitHub stand-in, which no R4 stack's Dispatch calls and no rule binds", at, found.own), identifierDifferenceFact{
+				Kind: "stand-in-own-path", Location: at, Detail: "a GitHub stand-in's own path, which no R4 Dispatch process calls",
+				Left: identifierFactPresence(i == 0, found.own), Right: identifierFactPresence(i == 1, found.own),
+			})
+		}
+	}
+}
+
+// TestIdentifierR4ObservationsHoldNoStandInOwnPath holds the R4 comparison to its guard
+// (identifierR4OwnPathDifferences): two observations that name only their fronts pass it, and an
+// own path of a stand-in this process served, planted in an H answer's body, a table row or a
+// log line, fails it naming the place and the path.
+func TestIdentifierR4ObservationsHoldNoStandInOwnPath(t *testing.T) {
+	t.Parallel()
+	base, err := url.Parse(githubtest.Server(t, githubtest.Spec{Handle: func(http.ResponseWriter, *http.Request) {}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := strings.TrimPrefix(base.Path, "/")
+	if !slices.Contains(githubtest.OwnPaths(), own) {
+		t.Fatalf("githubtest.OwnPaths() = %q lacks the stand-in's own path %q", githubtest.OwnPaths(), own)
+	}
+	front := "http://127.0.0.1:9/repos/acme/arch/contents"
+	observe := func(body, row, line string) r4Observation {
+		return r4Observation{
+			Role:    "H",
+			Answers: map[string]identifierObservedAnswer{"sync": {Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte(body)}},
+			Tables:  map[string][]r4TableRow{"architecture_sources": {{Key: "id=1", Columns: map[string]any{"last_error": row}}}},
+			Logs:    map[string][]r4LogEntry{"architecture-log": {{Attrs: map[string]any{"msg": "dispatch architecture: sync failed", "error": line}}}},
+		}
+	}
+	clean := observe(`{"error":"GET `+front+`: 404"}`, "GET "+front+": 404", "GET "+front+": 404")
+	compare := func(h r4Observation) identifierComparisonResult {
+		b := clean
+		b.Role = "B"
+		return compareR4ObservationsUnrecorded(b, h, r4ComparisonConfig{Mode: compareBToH, IDBinder: newIdentifierIDBinder()})
+	}
+	ownPathDiffs := func(res identifierComparisonResult) []string {
+		return slices.DeleteFunc(slices.Clone(res.Differences), func(d string) bool { return !strings.Contains(d, "own path") })
+	}
+	if got := ownPathDiffs(compare(clean)); len(got) > 0 {
+		t.Fatalf("observations that name only their fronts must pass the guard: %v", got)
+	}
+	planted := "GET http://127.0.0.1:9/" + own + "/repos/acme/arch/contents: 404"
+	for _, c := range []struct {
+		name, want string
+		h          r4Observation
+	}{
+		{"an-answer-body", "observation:H:answer:sync holds the own path " + own, observe(`{"error":"`+planted+`"}`, "GET "+front+": 404", "GET "+front+": 404")},
+		{"a-table-row", "observation:H:table:architecture_sources holds the own path " + own, observe(`{"error":"GET `+front+`: 404"}`, planted, "GET "+front+": 404")},
+		{"a-log-line", "observation:H:log:architecture-log holds the own path " + own, observe(`{"error":"GET `+front+`: 404"}`, "GET "+front+": 404", planted)},
+	} {
+		got := ownPathDiffs(compare(c.h))
+		if !slices.ContainsFunc(got, func(d string) bool { return strings.HasPrefix(d, c.want) }) {
+			t.Fatalf("%s holding a stand-in's own path must fail naming %q: %v", c.name, c.want, got)
+		}
+		t.Logf("must-fail control %s: %v", c.name, got)
 	}
 }
 
@@ -9244,6 +9370,7 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 			Left: identifierFactOf(fault.Left), Right: identifierFactOf(fault.Right),
 		})
 	}
+	identifierR4OwnPathDifferences(left, right, roles, githubtest.OwnPaths(), &res)
 	scoped, pathsUsed := identifierScopedPathRules(cfg.CompatPaths)
 	ownLeft, ownRight := identifierObservationTakeOuts(left, right, cfg, &res)
 	if cfg.TableRaces != nil {
