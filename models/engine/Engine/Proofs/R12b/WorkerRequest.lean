@@ -46,10 +46,9 @@ theorem originalWorldRetainsWorkerRequest {s t : World} {p action issue req work
 private theorem grantAnswerRetainsWork (s : Admission.State) (r : Admission.Reservation) :
     (s.answer r).2.dispatch.work = s.world.dispatch.work := by
   unfold Admission.State.answer
-  cases s.world.dispatch.issues r.key.issue with
-  | none => rfl
-  | some x =>
-    split
+  split
+  · rfl
+  · split
     · split <;> rfl
     · rfl
 
