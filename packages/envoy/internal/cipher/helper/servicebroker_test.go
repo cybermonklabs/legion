@@ -52,9 +52,10 @@ type brokerTree struct {
 
 // startBrokerTree starts a brokerTree and fails, rather than going on, when the stand-in is not
 // what procServiceBroker takes for omp's service broker: a test of the broker rule needs a broker.
-// It returns once each child of the tree has exec'd its command: until then the child is a copy of
-// the sh that started it, with that sh's argv, executable and environment, so the helper reads a
-// service as the broker itself.
+// It returns once each child of the tree has exec'd its command and published its post-exec
+// environment (the broker itself has already exec'd by the time its script prints its services):
+// until then a child still carries the broker sh's argv and environment, or an empty environment
+// while exec finishes copying envp.
 func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, services ...string) brokerTree {
 	t.Helper()
 	sh, err := exec.LookPath("sh")
@@ -126,10 +127,8 @@ wait`)
 	if tree.broker == 0 || tree.plain == 0 || len(tree.services) != len(services) {
 		t.Fatalf("the tree started broker %d, plain %d and %d services, want %d", tree.broker, tree.plain, len(tree.services), len(services))
 	}
-	untilExecd(t, tree.broker, func(argv []string) bool { return len(argv) == 2 && argv[1] == serviceBrokerArg })
-	sleeps := func(argv []string) bool { return slices.Equal(argv, []string{"sleep", lives}) }
 	for _, pid := range slices.Concat([]int{tree.plain}, inners, tree.services) {
-		untilExecd(t, pid, sleeps)
+		untilExecd(t, pid, lives)
 	}
 	if broker, err := procServiceBroker(tree.broker); !broker || err != nil {
 		t.Fatalf("procServiceBroker(%d) = %v, %v for the stand-in; want it taken for omp's service broker", tree.broker, broker, err)
@@ -137,12 +136,27 @@ wait`)
 	return tree
 }
 
-func untilExecd(t *testing.T, pid int, execd func(argv []string) bool) {
+// untilExecd waits until pid's /proc cmdline shows `sleep <lives>` and its /proc environ then
+// publishes LIVES=<lives>. Linux's create_elf_tables sets arg_end before it finishes copying envp
+// and updating env_end, so cmdline can show the new argv while environ still reads empty; checking
+// environ only after cmdline matches avoids matching the parent shell's LIVES before exec.
+func untilExecd(t *testing.T, pid int, lives string) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("pid %d's exec of its command", pid), func() ([]string, bool) {
+	want := []string{"sleep", lives}
+	testwait.Until(t, fmt.Sprintf("pid %d's exec of sleep %s", pid, lives), func() ([]string, bool) {
 		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err != nil {
+			t.Fatalf("read /proc/%d/cmdline: %v", pid, err)
+		}
 		argv := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
-		return argv, err == nil && execd(argv)
+		return argv, slices.Equal(argv, want)
+	})
+	testwait.Until(t, fmt.Sprintf("pid %d's post-exec LIVES environment entry", pid), func() (string, bool) {
+		got, err := procEnvValue(pid, "LIVES")
+		if err != nil {
+			t.Fatalf("read /proc/%d/environ: %v", pid, err)
+		}
+		return got, got == lives
 	})
 }
 
