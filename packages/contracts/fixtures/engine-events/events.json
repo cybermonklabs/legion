@@ -13,11 +13,11 @@
       "committed_at": "2026-01-01T00:00:00Z",
       "payload": {
         "ask_id": "00000000-0000-4000-8000-000000000011",
-        "asker_session": "00000000-0000-4000-8000-000000000005",
+        "asker_session": null,
         "obligation_id": null,
         "id": "00000000-0000-4000-8000-000000000011",
         "issue_key": "DEMO-1",
-        "author": { "kind": "session", "id": "00000000-0000-4000-8000-000000000005" },
+        "author": { "kind": "user", "id": "user" },
         "kind": "question",
         "question": "Which baseline?",
         "options": [{ "id": "first", "label": "First" }],
@@ -57,7 +57,7 @@
       "committed_at": "2026-01-01T00:00:00Z",
       "payload": {
         "ask_id": "00000000-0000-4000-8000-000000000011",
-        "asker_session": "00000000-0000-4000-8000-000000000005",
+        "asker_session": null,
         "obligation_id": null
       }
     }
@@ -164,7 +164,7 @@
         "defect_id": "00000000-0000-4000-8000-000000000017",
         "task_id": "build",
         "check_id": "check-build",
-        "reporter": { "session": "00000000-0000-4000-8000-000000000005", "agent_key": "builder" },
+        "reporter": { "session": null, "agent_key": null },
         "summary": "The test exits early.",
         "evidence_link": "https://example.test/log",
         "state": "open",
@@ -203,7 +203,7 @@
         "defect_id": "00000000-0000-4000-8000-000000000017",
         "task_id": "build",
         "check_id": "check-build",
-        "reporter": { "session": "00000000-0000-4000-8000-000000000005", "agent_key": "builder" },
+        "reporter": { "session": null, "agent_key": null },
         "summary": "The test exits early.",
         "evidence_link": "https://example.test/log",
         "state": "withdrawn",
@@ -659,6 +659,54 @@
         "in_delivery_set": false,
         "obligation_id": "00000000-0000-4000-8000-000000000016"
       }
+    },
+    {
+      "event_id": "dispatch-54",
+      "event_seq": 54,
+      "type": "pull_request.finalized",
+      "issue_key": "DEMO-2",
+      "project": "DEMO",
+      "revision": 33,
+      "run_epoch": 2,
+      "mode": "a1",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "repo": "example/demo",
+        "number": 42,
+        "task_id": "build",
+        "outcome": "merged",
+        "unread_reason": null,
+        "merged_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "base_ref": "main",
+        "protected_base": true,
+        "in_delivery_set": false,
+        "obligation_id": null
+      }
+    },
+    {
+      "event_id": "dispatch-55",
+      "event_seq": 55,
+      "type": "pull_request.finalized",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 64,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "repo": "example/demo",
+        "number": 43,
+        "task_id": "build",
+        "outcome": "unread",
+        "unread_reason": "No outcome from GitHub yet.",
+        "merged_commit": null,
+        "base_ref": "main",
+        "protected_base": true,
+        "in_delivery_set": false,
+        "obligation_id": null
+      }
     }
   ],
   "pull_request.finalized.engine": [
@@ -950,26 +998,6 @@
       }
     },
     {
-      "event_id": "dispatch-41",
-      "event_seq": 41,
-      "type": "request.answered",
-      "issue_key": "DEMO-1",
-      "project": "DEMO",
-      "revision": 47,
-      "run_epoch": 2,
-      "mode": "a2",
-      "mode_epoch": 3,
-      "committed_at": "2026-01-01T00:00:00Z",
-      "payload": {
-        "request_id": "00000000-0000-4000-8000-000000000041",
-        "request_kind": "review_verdict",
-        "answer": "committed",
-        "reason": null,
-        "current_revision": 5,
-        "result": { "evidence_id": "00000000-0000-4000-8000-000000000015", "round_state": "ready" }
-      }
-    },
-    {
       "event_id": "dispatch-42",
       "event_seq": 42,
       "type": "request.answered",
@@ -988,7 +1016,7 @@
         "current_revision": 5,
         "result": {
           "defect_id": "00000000-0000-4000-8000-000000000017",
-          "obligation_id": "00000000-0000-4000-8000-000000000013"
+          "obligation_id": null
         }
       }
     },
