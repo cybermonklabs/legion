@@ -33,3 +33,5 @@ import Engine.Proofs.R9A.CursorCoherence
 import Engine.Proofs.R9A.ProtectedSettlement
 import Engine.Proofs.R9A.StableArchitect
 import Engine.Proofs.R9A.CurrentRunFrame
+import Engine.Proofs.R9A.LaunchStampFrame
+import Engine.Proofs.R9A.StartProgressArchitect
