@@ -442,7 +442,7 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 		pending := 0
 		for _, table := range []string{"comment_deliveries", "message_deliveries"} {
 			if exists(table) {
-				pending += count(identifierOwedDeliveriesQuery(table))
+				pending += count(identifierOwedDeliveriesQuery(table, exists("delivery_intents")))
 			}
 		}
 		if reason, owed := identifierPendingDeliveriesBusy(r4HeldOf(s.Pool), pending); owed {
@@ -689,6 +689,11 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	for _, table := range drop {
 		delete(delta.Tables, table)
 	}
+	keyed := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
+		return identifierRowsByColumn(identifierSnapshotRowsOf(snap, table), identifierImageKeyColumn[table])
+	}
+	own := identifierOwnRowsOf(keyed(w.before, "server_processes"), keyed(after, "server_processes"), keyed(w.before, "duty_holds"), w.before.At)
+	identifierDropRelayRenewals(delta, keyed(w.before, "duty_holds"), keyed(after, "duty_holds"), own, identifierTimeWindow{Start: w.before.At, End: closed})
 	if len(changes) > 0 {
 		delta.Tables[identifierProcessChangesTable] = identifierProcessChangeRows(changes)
 	}
@@ -1926,9 +1931,83 @@ var identifierDeliveryOwedSQL = `state = 'pending' and (claimed_at > now() - ` +
 	` or (claimed_at is null and created_at > now() - ` + model.DeliveryClaimLapseInterval + `))`
 
 // identifierOwedDeliveriesQuery counts the attempts of table, comment_deliveries or
-// message_deliveries, that something running ends (identifierDeliveryOwedSQL).
-func identifierOwedDeliveriesQuery(table string) string {
-	return `select count(*) from ` + pgx.Identifier{"public", table}.Sanitize() + ` where ` + identifierDeliveryOwedSQL
+// message_deliveries, that something running ends (identifierDeliveryOwedSQL), less, on a database
+// with delivery_intents (intents), each whose intent waits for a later try
+// (identifierIntentWaitsSQL).
+func identifierOwedDeliveriesQuery(table string, intents bool) string {
+	query := `select count(*) from ` + pgx.Identifier{"public", table}.Sanitize() + ` d where ` + identifierDeliveryOwedSQL
+	if intents {
+		query += ` and not ` + identifierIntentWaitsSQL(table, "d")
+	}
+	return query
+}
+
+// identifierIntentWaitsSQL holds for the attempt of table, comment_deliveries or
+// message_deliveries, that ref names whose delivery intent is pending with its next try after now.
+// B's relay dates that try when a try fails (recordIntentRetry, api/relay_intent.go:420-434 at B
+// d00d0711) and renews the attempt's claim while the intent waits (intentClaimMirrorSQL, :447-463),
+// so nothing ends the attempt before that time and no settle may wait for it; the renewals a later
+// window catches are judged there (identifierRelayRenewals).
+func identifierIntentWaitsSQL(table, ref string) string {
+	match := map[string]string{
+		"comment_deliveries": `i.post_kind = 'comment' and i.post_id = %[1]s.comment_id and i.target = %[1]s.target and i.attempt = %[1]s.attempt`,
+		"message_deliveries": `i.post_kind in ('message', 'broadcast') and i.post_id = %[1]s.message_id and i.attempt = %[1]s.attempt`,
+	}[table]
+	return `exists (select from public.delivery_intents i where ` + fmt.Sprintf(match, ref) + ` and i.state = 'pending' and i.next_attempt_at > now())`
+}
+
+// r4NativeAttemptIdleSQL is the expression, over a message attempt named d, that holds where no
+// send of it is under way: the attempt unclaimed, as a build that waits for a role holder leaves
+// it, or, where pool's database has delivery_intents, claimed by B's relay while its intent waits
+// for a later try (identifierIntentWaitsSQL).
+func r4NativeAttemptIdleSQL(t *testing.T, pool r4FactReader) string {
+	t.Helper()
+	var intents bool
+	if err := pool.QueryRow(context.Background(), `SELECT to_regclass('public.delivery_intents') IS NOT NULL`).Scan(&intents); err != nil {
+		t.Fatalf("read whether the database has delivery_intents: %v", err)
+	}
+	if !intents {
+		return "d.claimed_at IS NULL"
+	}
+	return "(d.claimed_at IS NULL OR " + identifierIntentWaitsSQL("message_deliveries", "d") + ")"
+}
+
+// TestIdentifierWaitingIntentStatementsReadTheHeadsSchema runs, on a database of the head's schema,
+// each statement that leaves out an attempt whose intent waits (identifierIntentWaitsSQL): the
+// quiesce's count of owed attempts, a settle wait's read of one attempt and the R4 claim waits'
+// read, each against an attempt row whose intent waits, one whose intent's try is due, and none.
+// The quiesce counts only the attempt whose try is due, the settle reads only the waiting one as
+// settled, and the claim waits read only the waiting one as idle.
+func TestIdentifierWaitingIntentStatementsReadTheHeadsSchema(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seed := func(query string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, query, args...); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	const waiting, due = "0195d1a0-3242-7000-8000-00000000a901", "0195d1a0-3242-7000-8000-00000000a902"
+	seed(`insert into messages (id, target, body, author) values ($1, 'session:s1', 'b', '{"kind":"system","id":"t"}'), ($2, 'session:s1', 'b', '{"kind":"system","id":"t"}')`, waiting, due)
+	seed(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at) values ($1, 1, 'aside', 's1', 'pending', now()), ($2, 1, 'aside', 's1', 'pending', now())`, waiting, due)
+	seed(`insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, next_attempt_at)
+		values ('message', $1, 'session:s1', 1, 's1', 'direct', 'aside', 'k1', now() + interval '1 hour'),
+		       ('message', $2, 'session:s1', 1, 's1', 'direct', 'aside', 'k2', now() - interval '1 second')`, waiting, due)
+	var owed int
+	if err := database.Pool.QueryRow(ctx, identifierOwedDeliveriesQuery("message_deliveries", true)).Scan(&owed); err != nil || owed != 1 {
+		t.Errorf("the quiesce must count the attempt whose try is due and not the waiting one: %d, %v", owed, err)
+	}
+	for id, want := range map[string]bool{waiting: true, due: false} {
+		var settled, idle bool
+		if err := database.Pool.QueryRow(ctx, `select coalesce((select (state <> 'pending') or `+identifierIntentWaitsSQL("message_deliveries", "message_deliveries")+
+			` from public.message_deliveries where message_id::text = $1 and attempt::text = '1'), true)`, id).Scan(&settled); err != nil || settled != want {
+			t.Errorf("attempt %s: settled=%v, %v; want %v", id, settled, err, want)
+		}
+		if err := database.Pool.QueryRow(ctx, `SELECT `+r4NativeAttemptIdleSQL(t, database.Pool)+` FROM message_deliveries d WHERE d.message_id = $1 AND d.attempt = 1`, id).Scan(&idle); err != nil || idle != want {
+			t.Errorf("attempt %s: idle=%v, %v; want %v", id, idle, err, want)
+		}
+	}
 }
 
 // identifierPendingDeliveriesBusy is the busy reason of a database that holds delivery attempts
@@ -2323,6 +2402,9 @@ func r4UnsettledRows(delta *identifierRequestEffectDelta, after identifierEffect
 					return r4SpecVectorOwes(row, after, left)
 				}
 				settled = r4SpecVectorSettledSQL(left)
+			}
+			if _, intents := after.Rows["delivery_intents"]; intents && rule.worker == "delivery" {
+				settled = "(" + settled + ") or " + identifierIntentWaitsSQL(table, table)
 			}
 			for _, row := range delta.Tables[table] {
 				image, _ := row.Columns["after"].(map[string]any)

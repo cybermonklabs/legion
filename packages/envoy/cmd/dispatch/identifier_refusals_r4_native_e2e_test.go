@@ -4078,11 +4078,12 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				ID string `json:"id"`
 			}
 			_ = json.Unmarshal(mAns.body, &mOut)
+			idle := r4NativeAttemptIdleSQL(t, eph.Stack.Pool)
 			r4NativeWaitUntil(t, 10*time.Second, role+" role-marked send awaiting role holder", func() bool {
 				var st string
-				var claimedNil bool
+				var waits bool
 				return eph.Stack.Pool.QueryRow(context.Background(),
-					`SELECT state, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, mOut.ID).Scan(&st, &claimedNil) == nil && st == "pending" && claimedNil
+					`SELECT d.state, `+idle+` FROM message_deliveries d WHERE d.message_id = $1 AND d.attempt = 1`, mOut.ID).Scan(&st, &waits) == nil && st == "pending" && waits
 			})
 			createEffects := createWindow.end(t)
 			// The sweep is held off (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) because the aging below makes the attempt owed, and a sweep send claiming it first would move the compared Retry onto a second attempt.
@@ -5531,12 +5532,13 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			_ = json.Unmarshal(mAns.body, &mOut)
 			var mPtr *string
 			var settledState string
-			var claimedNil bool
+			var waits bool
+			idle := r4NativeAttemptIdleSQL(t, eph.Stack.Pool)
 			// A cut that misses the target read can leave the listener's role_not_kept answer, which awaitRoleHolder keeps pending with no error for an hour.
 			r4NativeWaitUntil(t, 12*time.Second, role+" D06 message_deliveries outcome", func() bool {
 				return eph.Stack.Pool.QueryRow(context.Background(),
-					`SELECT state, error, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 ORDER BY attempt ASC LIMIT 1`, mOut.ID).Scan(&settledState, &mPtr, &claimedNil) == nil &&
-					((mPtr != nil && *mPtr != "") || (settledState == "pending" && claimedNil && eph.Stack.Probes.ListenerProxy.sendRequests.Load() > sendsBefore))
+					`SELECT d.state, d.error, `+idle+` FROM message_deliveries d WHERE d.message_id = $1 ORDER BY d.attempt ASC LIMIT 1`, mOut.ID).Scan(&settledState, &mPtr, &waits) == nil &&
+					((mPtr != nil && *mPtr != "") || (settledState == "pending" && waits && eph.Stack.Probes.ListenerProxy.sendRequests.Load() > sendsBefore))
 			})
 			landing := natsProxy.CutLanding()
 			// Whether the try hit the target read is the listener's own answer to the send:

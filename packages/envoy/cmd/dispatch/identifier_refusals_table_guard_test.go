@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1039,8 +1040,9 @@ func identifierProjectWindowPartition(before, after identifierEffectSnapshot) st
 // own judges in place of the fingerprint, by the key expression of their rows: the stack's own
 // renewals (identifierOwnRowTables, identifierOwnRowChanges), the persisted event horizon
 // (identifierEventHorizonViolations), the worker cursors (identifierCursorTables,
-// identifierCursorViolations), the CI intake's position (identifierCIPositionViolations) and what a
-// request's own credential writes (identifierOwnRequestTables, identifierOwnRequestRowChanges).
+// identifierCursorViolations), the CI intake's position (identifierCIPositionViolations), what a
+// request's own credential writes (identifierOwnRequestTables, identifierOwnRequestRowChanges) and
+// the claim renewals of B's relay (identifierRelayRenewalTables, identifierRelayRenewals).
 var identifierJudgedTables = map[string]string{
 	"duty_holds":                "r.name",
 	"duty_passes":               "r.lease",
@@ -1054,6 +1056,9 @@ var identifierJudgedTables = map[string]string{
 	"agent_read_tokens":         "r.id::text",
 	"people":                    "r.email",
 	"session_owners":            "r.ctid::text",
+	"comment_deliveries":        "r.comment_id::text || ' ' || r.target || ' ' || r.attempt::text",
+	"message_deliveries":        "r.message_id::text || ' ' || r.attempt::text",
+	"delivery_intents":          "r.id::text",
 }
 
 // identifierOwnRowTables are the tables a Dispatch process's own background loops write on a
@@ -1260,6 +1265,20 @@ func identifierJudgedViolations(table string, before, after identifierEffectSnap
 			return nil, false
 		}
 		return identifierCursorViolations(table, old, next, horizonBefore, horizonAfter, identifierFillHolders(before.At, nil, holds(after), holds(before)), window), true
+	case identifierRelayRenewalTables[table]:
+		rows := func(snap identifierEffectSnapshot, table string) map[string]map[string]any {
+			if image, err := identifierSnapshotImage(snap, table); err == nil {
+				return image.Rows
+			}
+			return nil
+		}
+		own := identifierOwnRowsOf(rows(before, "server_processes"), rows(after, "server_processes"), rows(before, "duty_holds"), before.At)
+		var changed []identifierRelayRow
+		for relayTable := range identifierRelayRenewalTables {
+			changed = append(changed, identifierRelayRowsOfImages(relayTable, rows(before, relayTable), rows(after, relayTable))...)
+		}
+		renewed := identifierRelayRenewals(changed, rows(before, "duty_holds"), rows(after, "duty_holds"), own, window)
+		return identifierRelayRowViolations(table, old.Rows, next.Rows, renewed[table]), true
 	default:
 		read := func() identifierAccessSpan {
 			if old.Database != next.Database {
@@ -1272,6 +1291,244 @@ func identifierJudgedViolations(table string, before, after identifierEffectSnap
 		}
 		span := identifierAwaitAccessSpan(read, owed, identifierAccessLineBound)
 		return identifierOwnRequestRowChanges(table, old.Rows, next.Rows, span, window, false), true
+	}
+}
+
+// identifierRelayRenewalTables are the tables of B's delivery attempts and their intents, whose
+// claim B's relay renews while an intent waits (identifierRelayRenewals).
+var identifierRelayRenewalTables = map[string]bool{"comment_deliveries": true, "message_deliveries": true, "delivery_intents": true}
+
+// identifierRelayRow is a row a window changed of a table of identifierRelayRenewalTables: its key
+// in the reading that holds it and its images before and after.
+type identifierRelayRow struct {
+	table, key    string
+	before, after map[string]any
+}
+
+// identifierRelayRowsOfImages is each row of table keyed alike in before and after whose image
+// differs between them; an insert and a delete are no renewal and stay out.
+func identifierRelayRowsOfImages(table string, before, after map[string]map[string]any) []identifierRelayRow {
+	var rows []identifierRelayRow
+	for _, key := range sortedMapKeys(before, after) {
+		old, had := before[key]
+		next, has := after[key]
+		if had && has && !reflect.DeepEqual(old, next) {
+			rows = append(rows, identifierRelayRow{table: table, key: key, before: old, after: next})
+		}
+	}
+	return rows
+}
+
+// identifierRelayRowsOfDelta is each changed row of delta's tables of identifierRelayRenewalTables,
+// keyed as the delta keys it.
+func identifierRelayRowsOfDelta(delta *identifierRequestEffectDelta) []identifierRelayRow {
+	var rows []identifierRelayRow
+	for _, table := range slices.Sorted(maps.Keys(identifierRelayRenewalTables)) {
+		for _, row := range delta.Tables[table] {
+			old, _ := row.Columns["before"].(map[string]any)
+			next, _ := row.Columns["after"].(map[string]any)
+			if row.Columns["operation"] == "changed" && old != nil && next != nil {
+				rows = append(rows, identifierRelayRow{table: table, key: row.Key, before: old, after: next})
+			}
+		}
+	}
+	return rows
+}
+
+// identifierRelayRenewals is the rows of changed that are claim renewals of the stack's own relay,
+// by table and key: an attempt row of comment_deliveries or message_deliveries and its delivery
+// intent's row, each changed in claimed_at alone, forward from a claim to one stamp inside the
+// window, the attempt and the intent pending before and after. Those are the two updates of the
+// relay's renewal statement, which stamps both with one now() (intentClaimMirrorSQL,
+// api/relay_intent.go:447-463 at B d00d0711, which renews with no further column from
+// api/relay_message_intent.go:78 and api/relay_comment_intent.go:95). The relay runs under the
+// dispatch-outbox hold (publisherHold, outbox/lease.go:23 at B), so its holder must be an own holder
+// (own.Holders) before the window and after it. A row renewed without its pair, a column changed
+// beside claimed_at, a renewal while another holder holds the outbox and every other write are no
+// renewal.
+func identifierRelayRenewals(changed []identifierRelayRow, holdsBefore, holdsAfter map[string]map[string]any, own identifierOwnRows, window identifierTimeWindow) map[string]map[string]bool {
+	renewed := map[string]map[string]bool{}
+	holder := func(holds map[string]map[string]any) (string, bool) {
+		row, held := holds[identifierRelayHold]
+		if !held {
+			return "", false
+		}
+		return fmt.Sprint(row["holder"]), true
+	}
+	hb, heldBefore := holder(holdsBefore)
+	ha, heldAfter := holder(holdsAfter)
+	if !heldBefore || !heldAfter || !own.Holders[hb] || !own.Holders[ha] {
+		return renewed
+	}
+	stamp := func(row identifierRelayRow) (string, bool) {
+		for column := range maps.Keys(row.after) {
+			if column != "claimed_at" && !reflect.DeepEqual(row.before[column], row.after[column]) {
+				return "", false
+			}
+		}
+		if row.before["state"] != "pending" || row.after["state"] != "pending" {
+			return "", false
+		}
+		was, errWas := time.Parse(time.RFC3339Nano, fmt.Sprint(row.before["claimed_at"]))
+		now, errNow := time.Parse(time.RFC3339Nano, fmt.Sprint(row.after["claimed_at"]))
+		if errWas != nil || errNow != nil || !now.After(was) || now.Before(window.Start) || now.After(window.End) {
+			return "", false
+		}
+		return fmt.Sprint(row.after["claimed_at"]), true
+	}
+	intents := map[string]identifierRelayRow{}
+	for _, row := range changed {
+		if row.table != "delivery_intents" {
+			continue
+		}
+		if at, ok := stamp(row); ok {
+			kind := fmt.Sprint(row.after["post_kind"])
+			if kind == "broadcast" {
+				kind = "message"
+			}
+			target := fmt.Sprint(row.after["target"])
+			if kind == "message" {
+				target = ""
+			}
+			intents[strings.Join([]string{kind, fmt.Sprint(row.after["post_id"]), target, fmt.Sprint(row.after["attempt"]), at}, "\x00")] = row
+		}
+	}
+	for _, row := range changed {
+		var kind, post, target string
+		switch row.table {
+		case "comment_deliveries":
+			kind, post, target = "comment", fmt.Sprint(row.after["comment_id"]), fmt.Sprint(row.after["target"])
+		case "message_deliveries":
+			kind, post = "message", fmt.Sprint(row.after["message_id"])
+		default:
+			continue
+		}
+		at, ok := stamp(row)
+		if !ok {
+			continue
+		}
+		intent, paired := intents[strings.Join([]string{kind, post, target, fmt.Sprint(row.after["attempt"]), at}, "\x00")]
+		if !paired {
+			continue
+		}
+		for _, r := range []identifierRelayRow{row, intent} {
+			if renewed[r.table] == nil {
+				renewed[r.table] = map[string]bool{}
+			}
+			renewed[r.table][r.key] = true
+		}
+	}
+	return renewed
+}
+
+// identifierRelayHold is the hold the outbox, and with it the relay, runs under (publisherHold,
+// outbox/lease.go:23 at B d00d0711).
+const identifierRelayHold = "dispatch-outbox"
+
+// identifierRelayRowViolations is each write to table between its rows before and after, keyed
+// alike, that renewed (identifierRelayRenewals) does not name: an insert, a delete and every other
+// change, each named with its key.
+func identifierRelayRowViolations(table string, before, after map[string]map[string]any, renewed map[string]bool) []string {
+	var violations []string
+	for _, key := range sortedMapKeys(before, after) {
+		old, had := before[key]
+		next, has := after[key]
+		switch {
+		case !had:
+			violations = append(violations, fmt.Sprintf("%s row %s inserted", table, key))
+		case !has:
+			violations = append(violations, fmt.Sprintf("%s row %s deleted", table, key))
+		case !reflect.DeepEqual(old, next) && !renewed[key]:
+			violations = append(violations, fmt.Sprintf("%s row %s changed, which is no claim renewal of the stack's own relay", table, key))
+		}
+	}
+	return violations
+}
+
+// identifierDropRelayRenewals takes out of delta each row that is a claim renewal of the stack's
+// own relay (identifierRelayRenewals), which a window can catch while an intent of an earlier write
+// waits for its next try; every other row of those tables stays in the delta.
+func identifierDropRelayRenewals(delta *identifierRequestEffectDelta, holdsBefore, holdsAfter map[string]map[string]any, own identifierOwnRows, window identifierTimeWindow) {
+	renewed := identifierRelayRenewals(identifierRelayRowsOfDelta(delta), holdsBefore, holdsAfter, own, window)
+	for table, keys := range renewed {
+		delta.Tables[table] = slices.DeleteFunc(delta.Tables[table], func(row r4TableRow) bool { return keys[row.Key] })
+		if len(delta.Tables[table]) == 0 {
+			delete(delta.Tables, table)
+		}
+	}
+}
+
+// TestIdentifierRelayClaimRenewalsAreTheOwnRelaysAlone holds the relay renewal rule
+// (identifierRelayRenewals) to a message attempt and its intent each moved in claimed_at alone, to
+// one stamp inside the window, pending, while an own holder holds the outbox: the delta loses both
+// rows and an outside-the-compared-set judgment finds nothing. Each control keeps both rows and
+// fails the judgment naming the table and the row: the outbox held by another holder, the intent
+// also moving attempt_count, the intent also moving last_error, a stamp after the window, the
+// attempt settled, and an attempt renewed with no intent renewed beside it.
+func TestIdentifierRelayClaimRenewalsAreTheOwnRelaysAlone(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	window := identifierTimeWindow{Start: start, End: start.Add(20 * time.Second)}
+	stamp := func(d time.Duration) string { return start.Add(d).Format(time.RFC3339Nano) }
+	own := identifierOwnRows{Holders: map[string]bool{"holder-own": true}}
+	holds := func(holder string) map[string]map[string]any {
+		return map[string]map[string]any{identifierRelayHold: {"name": identifierRelayHold, "holder": holder}}
+	}
+	attempt := func(state, claimed string) map[string]any {
+		return map[string]any{"message_id": "m-1", "attempt": json.Number("1"), "state": state, "claimed_at": claimed, "error": nil}
+	}
+	intent := func(claimed, count, lastError string) map[string]any {
+		return map[string]any{"id": "i-1", "post_kind": "message", "post_id": "m-1", "target": "session:s", "attempt": json.Number("1"),
+			"state": "pending", "claimed_at": claimed, "attempt_count": json.Number(count), "last_error": lastError}
+	}
+	type tables struct{ attempts, intents [2]map[string]map[string]any }
+	build := func(attemptAfter, intentAfter map[string]any) tables {
+		var out tables
+		out.attempts = [2]map[string]map[string]any{{"m-1 1": attempt("pending", stamp(-10*time.Second))}, {"m-1 1": attemptAfter}}
+		out.intents = [2]map[string]map[string]any{{"i-1": intent(stamp(-10*time.Second), "1", "unknown session")}, {"i-1": intentAfter}}
+		if intentAfter == nil {
+			out.intents[1] = out.intents[0]
+		}
+		return out
+	}
+	judge := func(tb tables, holder string) (map[string]map[string]bool, []string) {
+		changed := append(identifierRelayRowsOfImages("message_deliveries", tb.attempts[0], tb.attempts[1]),
+			identifierRelayRowsOfImages("delivery_intents", tb.intents[0], tb.intents[1])...)
+		renewed := identifierRelayRenewals(changed, holds(holder), holds(holder), own, window)
+		violations := append(identifierRelayRowViolations("message_deliveries", tb.attempts[0], tb.attempts[1], renewed["message_deliveries"]),
+			identifierRelayRowViolations("delivery_intents", tb.intents[0], tb.intents[1], renewed["delivery_intents"])...)
+		return renewed, violations
+	}
+	renewal := build(attempt("pending", stamp(5*time.Second)), intent(stamp(5*time.Second), "1", "unknown session"))
+	if renewed, violations := judge(renewal, "holder-own"); len(violations) > 0 || !renewed["message_deliveries"]["m-1 1"] || !renewed["delivery_intents"]["i-1"] {
+		t.Fatalf("the own relay's renewal of an attempt and its intent must pass: renewed=%v violations=%v", renewed, violations)
+	}
+	delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{
+		"message_deliveries": {{Key: "message_id=m-1,attempt=1", Columns: map[string]any{"operation": "changed",
+			"before": renewal.attempts[0]["m-1 1"], "after": renewal.attempts[1]["m-1 1"]}}},
+		"delivery_intents": {{Key: "id=i-1", Columns: map[string]any{"operation": "changed",
+			"before": renewal.intents[0]["i-1"], "after": renewal.intents[1]["i-1"]}}},
+		"events": {{Key: "id=9"}},
+	}}
+	identifierDropRelayRenewals(delta, holds("holder-own"), holds("holder-own"), own, window)
+	if _, kept := delta.Tables["message_deliveries"]; kept || len(delta.Tables["delivery_intents"]) > 0 || len(delta.Tables["events"]) != 1 {
+		t.Errorf("the window's delta must lose the renewal's two rows and keep every other: %v", delta.Tables)
+	}
+	for name, c := range map[string]struct {
+		tables tables
+		holder string
+	}{
+		"another-holder":      {renewal, "holder-other"},
+		"attempt-count-moved": {build(attempt("pending", stamp(5*time.Second)), intent(stamp(5*time.Second), "2", "unknown session")), "holder-own"},
+		"last-error-moved":    {build(attempt("pending", stamp(5*time.Second)), intent(stamp(5*time.Second), "1", "listener refused")), "holder-own"},
+		"stamp-after-window":  {build(attempt("pending", stamp(30*time.Second)), intent(stamp(30*time.Second), "1", "unknown session")), "holder-own"},
+		"attempt-settled":     {build(attempt("sent", stamp(5*time.Second)), intent(stamp(5*time.Second), "1", "unknown session")), "holder-own"},
+		"no-intent-renewed":   {build(attempt("pending", stamp(5*time.Second)), nil), "holder-own"},
+	} {
+		renewed, violations := judge(c.tables, c.holder)
+		if len(renewed) > 0 || !slices.ContainsFunc(violations, func(v string) bool { return strings.HasPrefix(v, "message_deliveries row m-1 1 changed") }) {
+			t.Errorf("%s: the attempt's change must stay a difference named by its table and row: renewed=%v violations=%v", name, renewed, violations)
+		}
 	}
 }
 
