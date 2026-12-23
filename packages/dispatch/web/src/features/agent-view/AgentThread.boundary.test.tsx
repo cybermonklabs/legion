@@ -25,7 +25,7 @@ import { AgentThread, TOOL_TEXT_NAMES } from "./AgentThread";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
 import type { LivePlace } from "./live-views";
-import { LIVE_SCROLL_FLOOR_ATTRIBUTE } from "./use-live-follow";
+import { LIVE_SCROLL_FLOOR } from "./use-live-follow";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -435,12 +435,34 @@ test("reasoning whose turn leaves the band around the reader is held again with 
   }
 });
 
-test("the thread's viewport draws the one spacer the follow hook writes its scroll floor on, as its own child", () => {
-  render(<Harness messages={[reasoningTurn(false)]} />);
-  const viewport = screen.getByTestId("agent-thread");
-  // The hook finds the spacer by this selector, so a floor written with no such child is lost.
-  expect(viewport.querySelectorAll(`:scope > [${LIVE_SCROLL_FLOOR_ATTRIBUTE}]`)).toHaveLength(1);
-  cleanup();
+test("the follow hook writes its scroll floor on the thread's spacer, whose height reads it", () => {
+  const view = render(<Harness messages={[reasoningTurn(false)]} />);
+  try {
+    const viewport = screen.getByTestId("agent-thread");
+    let top = 0;
+    Object.defineProperties(viewport, {
+      clientHeight: { configurable: true, get: () => 500 },
+      scrollHeight: { configurable: true, get: () => 2_000 },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = value;
+        },
+      },
+    });
+    // A turn that arrives while the reader follows the live end moves them to it, and the floor
+    // keeps that range until the hook reconciles the end.
+    view.rerender(<Harness messages={[reasoningTurn(false), ...laterTurns()]} />);
+    const floored = [...viewport.children].filter(
+      (child) =>
+        child instanceof HTMLElement && child.style.getPropertyValue(LIVE_SCROLL_FLOOR) !== ""
+    );
+    expect(floored).toHaveLength(1);
+    expect(floored[0]?.className).toContain(`var(${LIVE_SCROLL_FLOOR})`);
+  } finally {
+    view.unmount();
+  }
 });
 
 test("a folded part stays folded as its turn leaves the band around the reader and comes back", async () => {

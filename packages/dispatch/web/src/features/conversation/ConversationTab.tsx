@@ -80,6 +80,7 @@ import {
   useHeldSends,
   useHeldSendsUnder,
 } from "./held-sends";
+import { CONVERSATION_CARDS } from "./held-until-near";
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
@@ -451,7 +452,7 @@ export const ConversationTab = memo(function ConversationTab({
   );
   // Which cards have come near the screen: a card far from it holds the reads of the references
   // it draws until it does (`lib/near-cards.ts`).
-  const nearCards = useNearCards(turnList);
+  const nearCards = useNearCards(turnList, CONVERSATION_CARDS);
   const follow = useFollowLatest({
     enabled: visible,
     latestItemSeq,

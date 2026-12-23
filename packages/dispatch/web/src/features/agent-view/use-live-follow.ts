@@ -27,10 +27,9 @@ import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scro
 import type { LivePlace } from "./live-views";
 
 const END_TOLERANCE_PX = 1;
-/** The custom property AgentThread's inert spacer adds this range with, without sizing the
- *  transcript; the spacer carries `LIVE_SCROLL_FLOOR_ATTRIBUTE` and is a child of the viewport. */
+/** The custom property AgentThread's inert spacer (`useLiveFollow`'s `spacer`) adds this range
+ *  with, without sizing the transcript. */
 export const LIVE_SCROLL_FLOOR = "--live-scroll-floor";
-export const LIVE_SCROLL_FLOOR_ATTRIBUTE = "data-live-scroll-floor";
 const TURN_ID_ATTRIBUTE = "data-message-id";
 const DISPATCH_TURN_ATTRIBUTE = "data-dispatch-turn";
 const TURN_SELECTOR = `[${TURN_ID_ATTRIBUTE}]`;
@@ -125,21 +124,35 @@ export function restoreKeyboardLiveEnd(element: HTMLElement): void {
 }
 
 /**
- * The turn the viewport shows `offset` px under its top edge. A hit test rather than a
- * `getBoundingClientRect` scan over every turn, the choice `features/shell/ViewportAnchor.tsx`'s
- * `rowAtCenter` documents for the issue list and for the same reason: this runs on every scroll
- * event a scrolled-back reader makes, and a scan forces a layout read per turn above them. A
- * point that lands between two turns walks downward in small steps, so the answer there is the
- * turn below - the one being read into.
+ * What `found` answers for the first point down the middle of the viewport `rect`, from `from` px
+ * under its top edge in small steps as far as `to`, that it answers anything for. A hit test
+ * rather than a `getBoundingClientRect` scan over every turn, the choice
+ * `features/shell/ViewportAnchor.tsx`'s `rowAtCenter` documents for the issue list and for the
+ * same reason: this runs on every scroll event a scrolled-back reader makes, and a scan forces a
+ * layout read per turn above them. A point that lands between two turns walks downward, so the
+ * answer there is the turn below - the one being read into.
  */
-function turnAt(element: HTMLElement, rect: DOMRect, offset: number): HTMLElement | null {
+function probeDown<T>(
+  rect: DOMRect,
+  from: number,
+  to: number,
+  found: (at: Element) => T | null
+): T | null {
   const x = rect.left + rect.width / 2;
-  for (let step = 0; step <= PROBE_STEPS; step += 1) {
-    const at = document.elementFromPoint(x, rect.top + offset + step * PROBE_STEP_PX);
-    const turn = at?.closest<HTMLElement>(TURN_SELECTOR) ?? null;
-    if (turn !== null && element.contains(turn)) return turn;
+  for (let offset = from; offset <= to; offset += PROBE_STEP_PX) {
+    const at = document.elementFromPoint(x, rect.top + offset);
+    const answer = at === null ? null : found(at);
+    if (answer !== null) return answer;
   }
   return null;
+}
+
+/** The turn the viewport shows at its top edge. */
+function turnAt(element: HTMLElement, rect: DOMRect): HTMLElement | null {
+  return probeDown(rect, PROBE_INSET_PX, PROBE_INSET_PX + PROBE_STEPS * PROBE_STEP_PX, (at) => {
+    const turn = at.closest<HTMLElement>(TURN_SELECTOR);
+    return turn !== null && element.contains(turn) ? turn : null;
+  });
 }
 
 /** The topmost turn the viewport shows any part of, with its offset from the viewport's top
@@ -149,8 +162,7 @@ function rememberTurn(element: HTMLElement): LivePlace | null {
   // Every probe missing is a viewport nothing can hit-test - one scrolled off the screen, or a
   // DOM with no layout at all - where the first turn is still a place to remember: losing the
   // place outright would send the reader to the live end at the next rebuild.
-  const turn =
-    turnAt(element, rect, PROBE_INSET_PX) ?? element.querySelector<HTMLElement>(TURN_SELECTOR);
+  const turn = turnAt(element, rect) ?? element.querySelector<HTMLElement>(TURN_SELECTOR);
   const id = turn?.getAttribute(TURN_ID_ATTRIBUTE) ?? null;
   if (turn === null || id === null) return null;
   const top = turn.getBoundingClientRect().top - rect.top;
@@ -194,13 +206,29 @@ const THE_TOP = "top";
 function lineAt(element: HTMLElement): HeldLine | typeof THE_TOP | null {
   if (element.scrollTop <= 0) return THE_TOP;
   const rect = element.getBoundingClientRect();
-  const x = rect.left + rect.width / 2;
-  for (let offset = rect.height / 2; offset <= rect.height * 0.75; offset += PROBE_STEP_PX) {
-    const at = document.elementFromPoint(x, rect.top + offset);
-    const line = at === null ? null : lineThrough(element, at);
-    if (line !== null) return line;
-  }
-  return null;
+  return probeDown(rect, rect.height / 2, rect.height * 0.75, (at) => lineThrough(element, at));
+}
+
+/** How far the line's element `kept` stands below where the line holds it, in px. */
+function offsetOf(element: HTMLElement, kept: HeldLine[number]): number {
+  return kept.element.getBoundingClientRect().top - element.getBoundingClientRect().top - kept.top;
+}
+
+/**
+ * Moves the box so that `kept`, the nearest of the line's elements still on the page, stands where
+ * the line holds it, and answers the line as it stands then. What grew inside an ancestor above
+ * the kept element stays where it now stands, should the kept element go and that ancestor be held
+ * in its place. A move the scroll range cut short leaves the kept element off its place: the line
+ * is still where the reader had it, and each ancestor is held where the whole move would have put
+ * it.
+ */
+function holdTheLine(element: HTMLElement, held: HeldLine, kept: HeldLine[number]): HeldLine {
+  moveTheBox(element, offsetOf(element, kept));
+  const short = offsetOf(element, kept);
+  return measuredLine(
+    element,
+    held.map(({ element: on }) => on)
+  ).map(({ element: on, top }) => ({ element: on, top: top - short }));
 }
 
 function renderedIds(element: HTMLElement): readonly string[] {
@@ -254,6 +282,7 @@ export function useLiveFollow({
   onPlace,
   ownSendCount,
   replayCount,
+  spacer,
   storedPending = false,
   viewport,
 }: {
@@ -291,6 +320,9 @@ export function useLiveFollow({
   ownSendCount: number;
   /** Bumped once per replay merged into the transcript. */
   replayCount: number;
+  /** The inert child of `viewport` whose `LIVE_SCROLL_FLOOR` keeps a minimum scroll range while
+   *  the reader follows the live end. */
+  spacer: HTMLElement | null;
   /** A waking Send may need the first Dispatch read even after the live replay has arrived. */
   storedPending?: boolean;
   /** The scroller itself, not a ref holding it: the view renders it inside an error boundary,
@@ -349,21 +381,22 @@ export function useLiveFollow({
   // Where to report the place held: read from the commit that is current, never from the render
   // a listener was made in.
   const report = useRef(onPlace);
+  const floorSpacer = useRef(spacer);
   useLayoutEffect(() => {
+    floorSpacer.current = spacer;
     ids.current = contentIds;
     olderIds.current = earlierIds;
     inFront.current = front;
     report.current = onPlace;
   });
 
-  const setScrollFloor = useCallback((element: HTMLElement, extent: number) => {
+  const setScrollFloor = useCallback((extent: number) => {
     if (scrollFloor.current === extent) return;
     scrollFloor.current = extent;
-    const spacer = element.querySelector<HTMLElement>(`:scope > [${LIVE_SCROLL_FLOOR_ATTRIBUTE}]`);
     if (extent === 0) {
-      spacer?.style.removeProperty(LIVE_SCROLL_FLOOR);
+      floorSpacer.current?.style.removeProperty(LIVE_SCROLL_FLOOR);
     } else {
-      spacer?.style.setProperty(LIVE_SCROLL_FLOOR, `${extent}px`);
+      floorSpacer.current?.style.setProperty(LIVE_SCROLL_FLOOR, `${extent}px`);
     }
   }, []);
 
@@ -400,7 +433,7 @@ export function useLiveFollow({
       lastScrollTop.current = top;
       const extent = inFront.current ? top : 0;
       const raised = extent > scrollFloor.current;
-      setScrollFloor(element, extent);
+      setScrollFloor(extent);
       if (raised && !reconciled) {
         // A later commit can return to the last observed size before paint. Request a callback
         // even then, so a reservation raised between observations cannot leave a blank gap.
@@ -449,7 +482,7 @@ export function useLiveFollow({
       // reservation and the position until ResizeObserver has checked for a reader's scroll.
       if (floor > 0 && scrollHeight - element.clientHeight <= Math.ceil(floor)) {
         if (reconcileShrink) {
-          setScrollFloor(element, 0);
+          setScrollFloor(0);
           scrollHeight = element.scrollHeight;
         } else if (element.scrollTop === floor) {
           follow(element, floor);
@@ -507,7 +540,7 @@ export function useLiveFollow({
       }
 
       // Drop the reservation before reading where the browser clamps the position.
-      if (wasFollowing) setScrollFloor(element, 0);
+      if (wasFollowing) setScrollFloor(0);
       const top = wasFollowing ? element.scrollTop : observedTop;
       if (current.kind !== "anchored" && atLiveEnd(element, top)) {
         if (top !== observedTop) thePageLeftIt(element);
@@ -620,21 +653,8 @@ export function useLiveFollow({
       if (held === THE_TOP) return;
       const kept = held?.find(({ element: on }) => on.isConnected && element.contains(on));
       if (held != null && kept !== undefined) {
-        moveTheBox(
-          element,
-          kept.element.getBoundingClientRect().top - element.getBoundingClientRect().top - kept.top
-        );
+        line.current = holdTheLine(element, held, kept);
         heldAt.current = element.scrollTop;
-        // What grew inside an ancestor above the kept element stays where it now stands, should
-        // the kept element go and that ancestor be held in its place. A move the scroll range cut
-        // short leaves the kept element off its place: the line is still where the reader had
-        // it, and each ancestor is held where the whole move would have put it.
-        const short =
-          kept.element.getBoundingClientRect().top - element.getBoundingClientRect().top - kept.top;
-        line.current = measuredLine(
-          element,
-          held.map(({ element: on }) => on)
-        ).map(({ element: on, top }) => ({ element: on, top: top - short }));
         // The reader's turn can move with the box, or with a row above the line: the place kept
         // for a rebuild and for the view's next waking is where it stands now.
         const now = rememberTurn(element);
@@ -720,7 +740,7 @@ export function useLiveFollow({
         restorePlace(element, place);
       }
     }
-    return () => setScrollFloor(element, 0);
+    return () => setScrollFloor(0);
   }, [moveToLiveEnd, restorePlace, setScrollFloor, settleRebuild, viewport]);
 
   // The turns are not always this hook's to await: assistant-ui applies a rebuilt transcript in a
@@ -882,7 +902,7 @@ export function useLiveFollow({
       // A view the reader is not looking at: whatever arrives for it is counted, and nothing
       // of its geometry is read, because the shell is laying it out over the page rather than
       // in it. It keeps its place until the reader comes back to it.
-      setScrollFloor(element, 0);
+      setScrollFloor(0);
       countUnseen();
       return;
     }
@@ -907,7 +927,7 @@ export function useLiveFollow({
       // that does not follow reserves no range.
       landing.current = { kind: "pending", padded: captured.current.padded };
       following.current = false;
-      setScrollFloor(element, 0);
+      setScrollFloor(0);
       remember(captured.place);
       setAtEnd(false);
     }

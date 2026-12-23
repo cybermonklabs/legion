@@ -98,21 +98,15 @@ import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
-import { readDispatchMarks, turnKey, useTurnKey } from "./dispatch-marks";
+import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
-import {
-  NearTurns,
-  ReadersLine,
-  ReasoningBody,
-  ReasoningColumn,
-  ReasoningTurn,
-} from "./reasoning-body";
+import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
-import { LIVE_SCROLL_FLOOR_ATTRIBUTE, useLiveFollow } from "./use-live-follow";
+import { useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
@@ -272,6 +266,15 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
     </div>
   );
 };
+
+/**
+ * The key this turn keeps across a rebuild of the transcript, which every rendered turn carries in
+ * `data-message-id` so `useLiveFollow` can find the turn a reader was on. One selector returning
+ * the string, for the `Object.is` reason `AssistantMessage` documents below.
+ */
+function useTurnKey(): string {
+  return useAuiState((state) => turnKey(state.message.metadata.custom, state.message.id));
+}
 
 /**
  * The marks the turn's stored Dispatch message carries once its author corrected it. Three
@@ -1189,6 +1192,7 @@ export function AgentThread({
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
   // listener and its observers to whichever node it is given.
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const [floorSpacer, setFloorSpacer] = useState<HTMLDivElement | null>(null);
   const follow = useLiveFollow({
     contentIds,
     earlierIds,
@@ -1199,6 +1203,7 @@ export function AgentThread({
     onPlace,
     ownSendCount,
     replayCount,
+    spacer: floorSpacer,
     storedPending,
     viewport,
   });
@@ -1212,6 +1217,11 @@ export function AgentThread({
     release: TURNS_RELEASE,
     root: viewport,
   });
+  const columnWidth = useColumnWidth(turnList);
+  const reasoningThread = useMemo(
+    () => ({ holdLine: follow.holdLine, turns: nearTurns, width: columnWidth }),
+    [columnWidth, follow.holdLine, nearTurns]
+  );
   const renderMessage = useCallback(
     ({ message }: { message: MessageState }) => {
       if (message.role !== "user" && message.role !== "assistant") return null;
@@ -1390,20 +1400,16 @@ export function AgentThread({
                 <SendAgainContext.Provider
                   value={sendAgain === undefined ? null : { ...sendAgain, held }}
                 >
-                  <NearTurns.Provider value={nearTurns}>
-                    <ReadersLine.Provider value={follow.holdLine}>
-                      <ReasoningColumn element={turnList}>
-                        <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
-                      </ReasoningColumn>
-                    </ReadersLine.Provider>
-                  </NearTurns.Provider>
+                  <ReasoningThread.Provider value={reasoningThread}>
+                    <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                  </ReasoningThread.Provider>
                 </SendAgainContext.Provider>
               </SendControls.Provider>
             </div>
             <div
               aria-hidden="true"
               className="pointer-events-none invisible absolute top-0 left-0 h-[calc(100%_+_var(--live-scroll-floor))] w-px"
-              {...{ [LIVE_SCROLL_FLOOR_ATTRIBUTE]: "" }}
+              ref={setFloorSpacer}
             />
           </ThreadPrimitive.Viewport>
           {follow.atEnd ? null : (

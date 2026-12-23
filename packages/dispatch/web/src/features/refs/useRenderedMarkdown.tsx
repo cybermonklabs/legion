@@ -30,6 +30,7 @@ import { TextAskCard } from "./markdown-cards";
 import {
   type MarkdownEngine,
   type MarkdownRendering,
+  type ParseDraft,
   type RawHtml,
   renderWithEngine,
   type SoftBreaks,
@@ -295,7 +296,7 @@ export type RenderedMarkdownOptions = {
   onRendered?: (current: boolean) => void;
   /** Called when a paint that keeps the element's nodes (`buildInSlices`) throws and no newer
    *  answer waits to paint after it. The body keeps its own text or what was painted before,
-   *  unless the throw came in the paint's last step, after its `onRendered`. */
+   *  unless the throw came after the paint was attached (its decorations or `onRendered`). */
   onPaintFailed?: () => void;
   /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
    *  when turned on, those of the last paint at once; off by default. Only a body on a page that
@@ -522,7 +523,9 @@ interface PreservingPaintJob {
   readonly slices: Generator<SliceYield>;
   readonly inSlices: boolean;
   readonly afterPageBatch: () => void;
-  readonly abandon: (failed: boolean) => void;
+  /** Ends the paint: `failed` where it threw, and `queued` where a newer answer waits to paint
+   *  after it. */
+  readonly abandon: (failed: boolean, queued: boolean) => void;
 }
 
 /** One runner per retained element. The same timer slot advances a paint and hands off to the
@@ -563,7 +566,7 @@ class PreservingPaintRunner {
     try {
       job.slices.return(undefined);
     } finally {
-      job.abandon(failed);
+      job.abandon(failed, this.latest !== undefined);
     }
   }
 
@@ -765,6 +768,7 @@ export function useRenderedMarkdown(
   const renders = useRef(0);
   const readyRender = useRef(0);
   const replacingPaint = useRef<(() => void) | undefined>(undefined);
+  const parseDraft = useRef<ParseDraft>({});
   /** A running preserving paint and the latest ready answer, if one arrived while it ran. */
   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
@@ -1029,7 +1033,7 @@ export function useRenderedMarkdown(
         reconciling = false;
         finish(bound, openFence);
       })();
-      const abandon = (failed: boolean): void => {
+      const abandon = (failed: boolean, queued: boolean): void => {
         try {
           releasePlace();
         } finally {
@@ -1047,7 +1051,7 @@ export function useRenderedMarkdown(
               }
             } finally {
               // A newer answer waiting behind this paint paints next, and it reports itself.
-              if (!retained.runner.busy) onPaintFailedRef.current?.();
+              if (!queued) onPaintFailedRef.current?.();
             }
           }
         }
@@ -1090,8 +1094,9 @@ export function useRenderedMarkdown(
       },
       // The frame the worker is holding is the newest parse a streaming turn can be shown
       // before it pauses, so this element is still given that answer after it has asked for a
-      // newer frame (`markdown-engine.ts`).
-      { keepAPostedParse: true }
+      // newer frame, and of its frames' answers the cache keeps only the last to land
+      // (`markdown-engine.ts`).
+      { draft: parseDraft.current, keepAPostedParse: true }
     );
     return cancelRender;
   }, [

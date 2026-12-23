@@ -9,7 +9,6 @@ import type { LivePlace } from "./live-views";
 import {
   atLiveEnd,
   LIVE_SCROLL_FLOOR,
-  LIVE_SCROLL_FLOOR_ATTRIBUTE,
   type LiveFollowControl,
   restoreKeyboardLiveEnd,
   useLiveFollow,
@@ -115,7 +114,7 @@ function installGeometry(node: HTMLElement, geometry: Geometry): void {
   // none of its position - which is the whole difficulty a replaced viewport makes.
   geometry.scrollTop = 0;
   const floor = () => {
-    const spacer = node.querySelector<HTMLElement>(`[${LIVE_SCROLL_FLOOR_ATTRIBUTE}]`);
+    const spacer = node.querySelector<HTMLElement>("[data-floor-spacer]");
     return Number.parseFloat(spacer?.style.getPropertyValue(LIVE_SCROLL_FLOOR) ?? "") || 0;
   };
   const clamp = (top: number) => {
@@ -221,6 +220,7 @@ function Harness({
   // The element itself, held the way `AgentThread` holds it: a callback ref into state, so a
   // replaced node reaches the hook.
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const [spacer, setSpacer] = useState<HTMLDivElement | null>(null);
   // The geometry must be on the element before the hook's own layout effects read it, and React
   // attaches a child's ref before the parent's effects run.
   const attach = useCallback(
@@ -244,6 +244,7 @@ function Harness({
     ),
     ownSendCount,
     replayCount,
+    spacer,
     storedPending,
     viewport,
   });
@@ -255,7 +256,7 @@ function Harness({
           <div data-message-id={id} key={id} />
         ))}
       </div>
-      <div {...{ [LIVE_SCROLL_FLOOR_ATTRIBUTE]: "" }} />
+      <div data-floor-spacer="" ref={setSpacer} />
     </div>
   );
 }

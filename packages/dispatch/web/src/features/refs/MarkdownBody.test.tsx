@@ -3354,6 +3354,67 @@ describe("A long body parsed in the worker", () => {
       back.unmount();
     }
   });
+
+  // The turn streaming among the band's parts is one body the worker parses frame after frame,
+  // more frames than the cache holds answers: some land once the turn has moved on, some while it
+  // waits on them, and each takes the place of the one before. So the parts' answers stay kept,
+  // and each part the reader comes back near still formats at once.
+  test("formats each long part of the band drawn again after a turn among them streamed through 35 worker frames, asking the worker nothing", async () => {
+    const worker = installFakeParseWorker();
+    // Two paragraphs each, so a kept answer paints whole in the commit that draws it.
+    const band = Array.from(
+      { length: 18 },
+      (_, at) => `Part ${at + 1} of the band\n\n${"word ".repeat(450)}`
+    );
+    const frames = Array.from(
+      { length: 35 },
+      (_, at) => `A turn streaming among the band\n\n${"word ".repeat(450)}${"\n\nmore".repeat(at)}`
+    );
+    const parts = render(
+      band.map((markdown) => (
+        <MarkdownBody key={markdown} taskComments={WHOLE_TEXT} markdown={markdown} />
+      ))
+    );
+    try {
+      for (let at = 0; at < band.length; at += 1) {
+        await act(() => worker.answer(at));
+      }
+    } finally {
+      parts.unmount();
+    }
+
+    const turn = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[0]} />);
+    try {
+      await act(() => worker.answer(band.length));
+      await waitFor(() => expect(pendingMark(turn.container)).toBeNull());
+      for (let frame = 1; frame < frames.length; frame += 2) {
+        // The stream writes a frame past the one the worker was posted, whose answer lands for
+        // a frame the turn has moved on from.
+        turn.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[frame]} />);
+        turn.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[frame + 1]} />);
+        await act(() => worker.answer(band.length + frame));
+        // Then it pauses, and the frame the turn is on lands.
+        await act(() => worker.answer(band.length + frame + 1));
+        await waitFor(() => expect(pendingMark(turn.container)).toBeNull());
+      }
+    } finally {
+      turn.unmount();
+    }
+    expect(worker.requests.map(({ markdown }) => markdown)).toEqual([...band, ...frames]);
+
+    for (const markdown of band) {
+      const back = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
+      try {
+        expect(pendingMark(back.container)).toBeNull();
+        expect(sourceMark(back.container)).toBeNull();
+        expect(topParagraphs(back.container)).toHaveLength(2);
+      } finally {
+        back.unmount();
+      }
+    }
+    await flushTasks();
+    expect(worker.requests).toHaveLength(band.length + frames.length);
+  });
 });
 
 /**
