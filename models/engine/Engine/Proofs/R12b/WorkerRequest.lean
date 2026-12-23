@@ -43,6 +43,16 @@ theorem originalWorldRetainsWorkerRequest {s t : World} {p action issue req work
 
 #print axioms originalWorldRetainsWorkerRequest
 
+private theorem grantAnswerRetainsWork (s : Admission.State) (r : Admission.Reservation) :
+    (s.answer r).2.dispatch.work = s.world.dispatch.work := by
+  unfold Admission.State.answer
+  cases s.world.dispatch.issues r.key.issue with
+  | none => rfl
+  | some x =>
+    split
+    · split <;> rfl
+    · rfl
+
 theorem originalFleetRetainsWorkerRequest {s t : Fleet.State} {p action issue req work}
     (step : Fleet.Step s p action t) (present : s.engine.world.dispatch.work issue req = some work) :
     t.engine.world.dispatch.work issue req = some work := by
@@ -50,7 +60,14 @@ theorem originalFleetRetainsWorkerRequest {s t : Fleet.State} {p action issue re
   case engine => exact originalWorldRetainsWorkerRequest (V7.projectsWorldStep ‹V7.Step _ _ _ _›) present
   case admission =>
     expose_names
-    cases ‹Admission.Step _ _ _ _› <;> first | exact present | exact (show False from allowed).elim
+    cases ‹Admission.Step _ _ _ _› <;> try solve
+      | exact present
+      | exact (show False from allowed).elim
+    case answer =>
+      expose_names
+      change (s.admission.answer r).2.dispatch.work issue req = some work
+      rw [grantAnswerRetainsWork]
+      exact present
   case work =>
     expose_names
     cases ‹WorkStep _ _ _ _› <;> first
