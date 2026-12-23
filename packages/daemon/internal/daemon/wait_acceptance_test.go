@@ -166,8 +166,6 @@ func (w *waitAcceptWalk) runTimer(id string, at time.Time) {
 
 func waitTimeText(id string) string { return "The time of your wait " + id + " came." }
 
-// sentTimeTask drains the Envoy tasks c's pane holds and reports whether it received the task
-// for wait id's wake time.
 func sentTimeTask(c *stepClaimant, id string) bool {
 	sent := false
 	for {

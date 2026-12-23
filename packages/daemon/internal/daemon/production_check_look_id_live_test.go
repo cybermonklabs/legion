@@ -99,9 +99,6 @@ const lookIDWait = 2 * time.Minute
 
 const lookIDOutboxSweep = time.Second
 
-// lookIDQuietSends is how many of the daemon's bounds for the take of a published task
-// (Config.WorkerRPCTimeout) a step watches the checking role for a task the daemon must not
-// publish.
 const lookIDQuietSends = 3
 
 var (
@@ -110,7 +107,6 @@ var (
 	lookIDNumber     = regexp.MustCompile(`Look (\d+), woken by`)
 )
 
-// assertions the running step failed at, and the record the step `id hidden` searches.
 type lookIDLive struct {
 	t         *testing.T
 	at        string
@@ -198,7 +194,6 @@ func (r *lookIDLive) note(format string, args ...any) {
 	fmt.Printf("   "+format+"\n", args...)
 }
 
-// text of each task Envoy handed a role's session (task) with the look id it gave, and each
 type lookIDSeen struct {
 	mu    sync.Mutex
 	ids   []seenLookID
@@ -215,8 +210,6 @@ type lookIDRead struct {
 	body          []byte
 }
 
-// task records text, a task Envoy handed a role's session where, and answers the look id it
-// gives, "" for a task that gives none.
 func (s *lookIDSeen) task(where, text string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -366,8 +359,6 @@ func (f *lookIDFixture) seedRoot() {
 	})
 }
 
-// seed records issue standing at its phase, as this package's tests seed an issue through the
-// workflow's one writer (putOutboxIssue).
 func (f *lookIDFixture) seed(issue record.Issue) {
 	f.t.Helper()
 	putOutboxIssue(f.t, f.st.Pool(), f.records, issue)
@@ -460,9 +451,6 @@ func (f *lookIDFixture) seedTwinChild(twin string) {
 	f.prompts(twin)
 }
 
-// runsImplementerThenTester gives the project the default steps `implementer tester`, and the
-// checked child's generation 1 the project's default plan of those steps: keyless steps
-// 20261128145833_plan_step_agent named the rows it found.
 func (f *lookIDFixture) runsImplementerThenTester() {
 	f.t.Helper()
 	steps, err := planwords.ParseSteps("implementer tester")
@@ -533,7 +521,6 @@ func (f *lookIDFixture) exec(what, statement string, args ...any) {
 	}
 }
 
-// (readProductionCheck).
 func (f *lookIDFixture) check() record.ProductionCheck {
 	f.t.Helper()
 	return readProductionCheck(f.t, f.st.Pool(), f.records, f.key)
@@ -594,8 +581,6 @@ func (f *lookIDFixture) launches(role claim.Role) int {
 
 func (f *lookIDFixture) logMark() int { return f.logged.count() }
 
-// whose message starts with prefix and whose attributes hold attrs, and returns it with its index
-// in the log, the mark a later read of the log can start after.
 func (f *lookIDFixture) awaitLogged(what string, from int, role claim.Role, prefix string, attrs map[string]any) (loggedRecord, int) {
 	f.t.Helper()
 	token := string(f.token(role))
@@ -617,28 +602,19 @@ func (f *lookIDFixture) awaitLogged(what string, from int, role claim.Role, pref
 	return f.loggedAt(at), at
 }
 
-// lookIDMoment is a moment of a part: the wall time, and how many tasks the daemon had published
-// to the checking role by then (noticeListener.sentTo), from which a later read of what it
-// published counts (sentSince).
 type lookIDMoment struct {
 	at   time.Time
 	sent int
 }
 
-// moment is now, as a moment of role's claim on the checked issue (lookIDMoment).
 func (f *lookIDFixture) moment(role claim.Role) lookIDMoment {
 	return lookIDMoment{at: time.Now(), sent: len(f.notices.sentTo(f.token(role)))}
 }
 
-// sentSince is every task the daemon published to role's claim after since: stored for the
-// holder, answered as a repeat of a message the holder holds, or refused for want of a holder.
-// Each is a send of that task, whether or not it reached a session.
 func (f *lookIDFixture) sentSince(role claim.Role, since lookIDMoment) []rigTask {
 	return f.notices.sentTo(f.token(role))[since.sent:]
 }
 
-// awaitSent waits for the daemon to have published delivery to role's claim at least n times in
-// all, and answers how many times it has.
 func (f *lookIDFixture) awaitSent(what string, role claim.Role, delivery string, n int) int {
 	f.t.Helper()
 	sent := 0
@@ -654,8 +630,6 @@ func (f *lookIDFixture) awaitSent(what string, role claim.Role, delivery string,
 	return sent
 }
 
-// event of its sequence. The board stores the event, which the daemon reads back by its id
-// (publishDispatch, whose id is dispatch-<id>).
 func (f *lookIDFixture) move(key, status string) string {
 	f.t.Helper()
 	issue := f.issues[key]
@@ -705,11 +679,6 @@ func (f *lookIDFixture) grant(session *liveSession) string {
 	return granted.GrantID
 }
 
-// boot relaunched, comes up ready and takes the card of the implementing task the daemon publishes
-// to it at that ready (liveClaimant.takeTask), and in that task's turn completes implementing at
-// lookIDHead, naming a handoff record of its own, which hands the testing phase to the tester; the
-// turn then ends. The tester registers, takes the card of the testing task and works it. It
-// answers the tester, in the turn of that task.
 func (f *lookIDFixture) toTesting() *lookIDAgent {
 	t := f.t
 	t.Helper()
@@ -774,12 +743,6 @@ func (f *lookIDFixture) closeRootMerged(tester *lookIDAgent) (*lookIDAgent, reco
 	return f.resume(claim.RoleTester, "ses_tester", launched, "look 1's start to resume the tester the linger suspended"), check
 }
 
-// lookIDAgent is one role's claim as the step plays its agent: the registered session
-// (liveClaimant), whose worker stream it reads on a goroutine of its own (listen), answering the
-// daemon's state probe with whether the agent is in a turn; and each task Envoy hands the session
-// as a card (liveSession.tasks), read on a goroutine of its own (receive), recorded for the step
-// `id hidden` and handed to the step, which takes its card (take), leaves it untaken while the
-// agent works a turn of its own (turnBeside), or never takes it.
 type lookIDAgent struct {
 	*liveClaimant
 	f      *lookIDFixture
@@ -788,8 +751,6 @@ type lookIDAgent struct {
 	inTurn bool
 }
 
-// agent plays session, a registered session of the fixture's, and reads its connection and the
-// tasks Envoy hands it from now on (listen, receive).
 func (f *lookIDFixture) agent(session *liveSession) *lookIDAgent {
 	a := &lookIDAgent{liveClaimant: &liveClaimant{liveSession: session}, f: f, handed: make(chan rigTask, 256)}
 	a.listen()
@@ -798,9 +759,6 @@ func (f *lookIDFixture) agent(session *liveSession) *lookIDAgent {
 	return a
 }
 
-// and Oh My Pi answer them. No task comes on the worker stream, so it takes no other frame. An
-// answer that fails to write fails the step unless the daemon has begun to stop, whose stop
-// closes the connection under it.
 func (a *lookIDAgent) listen() {
 	sh, d := a.sh, a.f.d
 	reply := func(frame shimwire.Frame) {
@@ -832,10 +790,6 @@ func (a *lookIDAgent) listen() {
 	})
 }
 
-// receive reads each task Envoy hands the agent's session (liveSession.tasks) on a goroutine of
-// its own until the part ends, records it for the step `id hidden` and hands it to the step (task,
-// next). The queue closes when another session takes the role, as a relaunch's registration does,
-// and receive then ends: the session it read for holds the role no more.
 func (a *lookIDAgent) receive() {
 	done := make(chan struct{})
 	a.f.t.Cleanup(func() { close(done) })
@@ -859,7 +813,6 @@ func (a *lookIDAgent) receive() {
 	}()
 }
 
-// The session holds its role through the restart, so the tasks Envoy hands it come on as before.
 func (a *lookIDAgent) reconnect() {
 	t := a.f.t
 	t.Helper()
@@ -870,7 +823,6 @@ func (a *lookIDAgent) reconnect() {
 	a.listen()
 }
 
-// next is the next task Envoy handed the session within, and whether one came.
 func (a *lookIDAgent) next(within time.Duration) (rigTask, bool) {
 	select {
 	case task := <-a.handed:
@@ -880,7 +832,6 @@ func (a *lookIDAgent) next(within time.Duration) (rigTask, bool) {
 	}
 }
 
-// task is the next task Envoy handed the session, which must say want: what names it.
 func (a *lookIDAgent) task(what, want string) rigTask {
 	t := a.f.t
 	t.Helper()
@@ -895,8 +846,6 @@ func (a *lookIDAgent) task(what, want string) rigTask {
 	return task
 }
 
-// take is the agent taking task's card (card), and returns once the daemon has recorded the take:
-// the claim working, task its confirmed pending task.
 func (a *lookIDAgent) take(task rigTask) {
 	t := a.f.t
 	t.Helper()
@@ -907,10 +856,6 @@ func (a *lookIDAgent) take(task rigTask) {
 	})
 }
 
-// card writes task's card into the session, as Oh My Pi writes the card's message_end (envoyCard)
-// when its session reads the card: in the turn the agent is in, or, where it is in none, ahead of
-// the run that reads it (shimwire.AgentStart). From here the agent is in a turn. It does not wait
-// for the daemon, since the claim may hold the card's task no more.
 func (a *lookIDAgent) card(task rigTask) {
 	a.mu.Lock()
 	running := a.inTurn
@@ -922,9 +867,6 @@ func (a *lookIDAgent) card(task rigTask) {
 	}
 }
 
-// begin is the agent beginning a turn of its own, for an Envoy message or a result of its own
-// background work, which takes no card (liveClaimant.startTurn): from here its answer to the state
-// probe is that it streams. It returns once the daemon has recorded the claim working.
 func (a *lookIDAgent) begin() {
 	a.f.t.Helper()
 	a.mu.Lock()
@@ -933,10 +875,6 @@ func (a *lookIDAgent) begin() {
 	a.startTurn()
 }
 
-// finish attempts the agent's activity report and logs any failure to post it, then ends the turn
-// as a run that worked ends it: the model's answer (workedAnswer), which a turn that took a card
-// needs for its task to count as worked, and agent_end. It does not wait for the daemon to record
-// the end.
 func (a *lookIDAgent) finish() {
 	a.f.t.Helper()
 	if err := a.f.d.reportActivity(a.token, a.session, a.secret, claim.BackgroundWork{}); err != nil {
@@ -957,13 +895,11 @@ func (a *lookIDAgent) awaitIdle(what string) {
 	})
 }
 
-// lookRead is what the agent read of a look's task: the check's opening time and the look's id.
 type lookRead struct {
 	opened time.Time
 	id     string
 }
 
-// readLook reads the check's opening time and the look's id from task, a look's task, as the
 func (a *lookIDAgent) readLook(task rigTask) lookRead {
 	t := a.f.t
 	t.Helper()
@@ -982,8 +918,6 @@ func (a *lookIDAgent) readLook(task rigTask) lookRead {
 	return lookRead{opened: at, id: found[1]}
 }
 
-// check's opening time (none for a zero opened), the look's id (none for ""), and wake, when not
-// nil. It answers the status and the refusal, and keeps the answer for the step `id hidden`.
 func (a *lookIDAgent) report(opened time.Time, lookID, verdict string, wake *time.Time) (int, api.Failure) {
 	t := a.f.t
 	t.Helper()
@@ -1026,8 +960,6 @@ func lookTask(text string, n int) bool {
 	return strings.Contains(text, checkTaskLeadText) && strings.Contains(text, fmt.Sprintf("Look %d, woken by", n))
 }
 
-// publishing that task and clears the claim's prompt counts. Each part runs on a daemon and a
-// check of its own.
 func (r *lookIDLive) lateTurn() {
 	r.part(1, "the look-2 task is published, the agent leaves its card untaken and works a turn of its own, and that turn reports look 2", func() {
 		f, tester := r.secondLook("late turn part 1", nil)
@@ -1092,8 +1024,6 @@ func (r *lookIDLive) lateTurn() {
 	})
 }
 
-// turn; the turn ends, the tester takes look 1's card, and that turn reports pending with a wake,
-// The same shim reconnects, and the named wake publishes look 2's task to the same session.
 func (r *lookIDLive) secondLook(where string, tune func(*overrides)) (*lookIDFixture, *lookIDAgent) {
 	f := r.fixture(where, tune)
 	f.seedImplementing()
@@ -1131,8 +1061,6 @@ func (f *lookIDFixture) awaitWaiting(role claim.Role, what string) {
 	})
 }
 
-// reads the routes a role reads while the look's task cannot have been published yet, and reports
-// the agent ready.
 func (f *lookIDFixture) resume(role claim.Role, session string, launched int, what string) *lookIDAgent {
 	f.t.Helper()
 	return f.comeUp(role, session, "/sessions/"+session+".jsonl", launched, what)
@@ -1167,11 +1095,6 @@ func (f *lookIDFixture) stopAgent(a *lookIDAgent) {
 	f.live = slices.DeleteFunc(f.live, func(live *lookIDAgent) bool { return live == a })
 }
 
-// turnBeside is the turn match failing for task, a look's task Envoy handed a's session while the
-// agent was in no turn: the agent begins a turn of its own, for an Envoy message or a result of its
-// own background work, and takes no card of the task in it, as a long step of a running turn holds
-// a card back. The daemon takes that turn for no task's, and task waits for its take, read and
-// unconfirmed. The step reads the routes a role reads while it waits.
 func (r *lookIDLive) turnBeside(f *lookIDFixture, a *lookIDAgent, task rigTask) {
 	f.t.Helper()
 	a.begin()
@@ -1183,11 +1106,6 @@ func (r *lookIDLive) turnBeside(f *lookIDFixture, a *lookIDAgent, task rigTask) 
 	f.surfaces("while the look's task waits untaken beside a turn of the agent's own")
 }
 
-// in the turn it is in, the tester reports look 2 pending with a new wake, check_opened_at and the
-// look id the look-2 task gave (read). The daemon answers 200; GET /legion/v1/state shows look 2
-// not open with the new wake as nextWakeAt; the claim holds no task of look 2; its prompt failures
-// and prompt retirements both read 0; and the daemon publishes no text of look 2 after the report,
-// for lookIDQuietSends of the daemon's bounds for a take.
 func (r *lookIDLive) lateTurnReport(f *lookIDFixture, tester *lookIDAgent, read lookRead) {
 	t := f.t
 	t.Helper()
@@ -1285,11 +1203,6 @@ func (f *lookIDFixture) seedImplementerCheck() time.Time {
 	return opened
 }
 
-// its testing phase when the child closes merged (closeMerged); the daemon publishes the look-1
-// task, and the tester's testing turn starts while that task's card waits untaken in its session
-// (turnBeside). From that turn the tester reads check.openedAt with read_record and sends a
-// then ends, the tester takes the look-1 card, and a report with check_opened_at and the look id
-// from that task is answered 200.
 func (r *lookIDLive) testingTurnBehindTheClose() {
 	f := r.fixture("testing turn behind the close", nil)
 	f.seedImplementing()
@@ -1388,13 +1301,6 @@ func (r *lookIDLive) refusedNamingLookOne(assertion string, status int, failure 
 	}
 }
 
-// endedLook is c-ended-look, in two parts on one check. Part 1: the look-1 task reaches the agent's
-// session and the agent works a turn beside it, the turn match failing, as in part 1 of `late
-// turn` (turnBeside); while that turn runs the driver brings the bound of look 1 forward (SQL on
-// the next_at of its check_look row), so look 1 ends; before look 2 starts, a report from that turn
-// with check_opened_at, look 1's id, pending and a wake is answered 200 and recorded against look
-// 1. Part 2: look 2 has started, and a report with check_opened_at and look 1's id is answered 409
-// from the id of the replaced look.
 func (r *lookIDLive) endedLook() {
 	f, tester, _ := r.firstLook("ended look", nil)
 	task := tester.task("the look-1 task", checkTaskLeadText)
@@ -1455,20 +1361,6 @@ func (f *lookIDFixture) lookReports(n int, verdict string) int {
 	return count
 }
 
-// publish look 1's task to the tester, the turn match failing for it, and end look 1 one of five
-// ways; each passes when the daemon publishes no text of the ended look to the tester's role after
-// the look ended, and the task of the next look, with its own number and look id, reaches the
-// tester's session and is the claim's pending task. Part 6 is the next look's task taking the place
-// of an untaken task of the ended look, whose card the agent then takes late. Parts 7 to 10 set the
-// checked issue, whose work merged, back to todo while the turn beside look 1's task runs — a root
-// inside its tree's linger, a child under its live tree — which starts the issue's next change, and
-// the change closes the open check not_run (D17 and D6 of the done-by-checks plan,
-// ran beside its task, once that turn has ended, and hold it refused CHECK_NOT_OPEN with nothing
-// recorded; part 8 then takes the new run to testing, whose pass of look 1 is refused the same way,
-// and to its next merge. Parts 9 and 10 hold that the change's next merge, and a move to backlog
-// before any merge, leave the old check as the change closed it, and that the move queues the
-// issue_close and suspension rows the same move of a twin with no check queues. A last part, which
-// no check numbers, is the ready after a fresh session.
 func (r *lookIDLive) taskEndsWithItsLook() {
 	r.part(1, "look 1 ends by its report, made in the turn beside its task", r.endsByReport)
 	r.part(2, "look 1 ends by its bound, brought forward while a turn the daemon took for no task's runs", r.endsByBound)
@@ -1484,8 +1376,6 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	r.partNamed("fresh session", "the tester's claim gets a fresh session after look 1 ended", r.freshSessionReady)
 }
 
-// look 1 and publishes look 1's task to the idle tester. It answers the fixture, the tester and
-// the check.
 func (r *lookIDLive) firstLook(where string, prepare func(*lookIDFixture)) (*lookIDFixture, *lookIDAgent, record.ProductionCheck) {
 	f := r.fixture(where, nil)
 	if prepare != nil {
@@ -1534,9 +1424,6 @@ func isLook(text string, n int, opened time.Time) bool {
 	return ok && got == n && at.Equal(opened)
 }
 
-// silent fails the running part at assertion when the daemon published the task of any look but
-// look n of the check opened at opened to the tester's role after since: the text of a look that
-// had ended, sent again. Look 0 is none, so with it every look's task counts.
 func (r *lookIDLive) silent(f *lookIDFixture, assertion string, since lookIDMoment, n int, opened time.Time) {
 	r.t.Helper()
 	for _, sent := range f.sentSince(claim.RoleTester, since) {
@@ -1547,13 +1434,6 @@ func (r *lookIDLive) silent(f *lookIDFixture, assertion string, since lookIDMome
 	r.note("the daemon published no text of an ended look to the tester's role after it ended")
 }
 
-// nextLook waits for the task of look n of the check opened at opened to reach a's session and
-// holds it to what the step passes on (ownLook). A text of another look that reaches the session
-// first is the text of a look that ended, sent again: with one, the part fails at next-look once
-// the start row of look n names what it waits on (startRowError), and with none once the wait runs
-// out, naming those texts, what the claim holds and that start row's last error. A task that is no
-// look's the agent takes and works in a turn of its own (workNoLooksTask), and look n's task
-// follows it.
 func (r *lookIDLive) nextLook(f *lookIDFixture, a *lookIDAgent, n int, opened time.Time, ended ...string) lookRead {
 	r.t.Helper()
 	deadline := time.Now().Add(lookIDWait)
@@ -1577,10 +1457,6 @@ func (r *lookIDLive) nextLook(f *lookIDFixture, a *lookIDAgent, n int, opened ti
 	}
 }
 
-// ownLook holds task, the task of look n of the check opened at opened, to what the step passes
-// on: it gives a look id of its own — none an ended look's task gave (ended), and the one the store
-// holds for look n of that check (storedLookID) — and it is the claim's pending task, whose stored
-// look id is that id. It answers what the agent read of it.
 func (r *lookIDLive) ownLook(f *lookIDFixture, a *lookIDAgent, task rigTask, n int, opened time.Time, ended []string) lookRead {
 	r.t.Helper()
 	read := a.readLook(task)
@@ -1598,7 +1474,6 @@ func (r *lookIDLive) ownLook(f *lookIDFixture, a *lookIDAgent, task rigTask, n i
 	return read
 }
 
-// (production_checks.look_id for that look and check instance), "" for none.
 func (f *lookIDFixture) storedLookID(n int, opened time.Time) string {
 	f.t.Helper()
 	var id string
@@ -1615,8 +1490,6 @@ func (f *lookIDFixture) storedLookID(n int, opened time.Time) string {
 	return id
 }
 
-// pendingTask is the text of role's pending task as the claim store holds it, and the look id it
-// carries (pending_task_deliveries.look_id): "" for no task.
 func (f *lookIDFixture) pendingTask(role claim.Role) (string, string) {
 	f.t.Helper()
 	var task, lookID string
@@ -1680,8 +1553,6 @@ func (f *lookIDFixture) awaitSuspensionsRan(what string) {
 	})
 }
 
-// nextLookOnWaitingTester delivers the next scheduled look to the live waiting session, and holds
-// that the daemon published no text of the ended look after ended.
 func (r *lookIDLive) nextLookOnWaitingTester(f *lookIDFixture, tester *lookIDAgent, n int, opened time.Time, ended lookIDMoment, endedIDs ...string) {
 	r.t.Helper()
 	f.awaitWaiting(claim.RoleTester, fmt.Sprintf("the end of look %d to leave the tester waiting", n-1))
@@ -1690,9 +1561,6 @@ func (r *lookIDLive) nextLookOnWaitingTester(f *lookIDFixture, tester *lookIDAge
 	r.silent(f, "silent", ended, n, opened)
 }
 
-// endsByReport is part 1: look 1's task reaches the tester, which works a turn beside it, so the
-// turn match fails for it (turnBeside), and in that turn the tester reports look 1 pending with its
-// look id, which ends it. Look 2's task reaches the same session.
 func (r *lookIDLive) endsByReport() {
 	f, tester, check := r.firstLook("task ends with its look part 1", nil)
 	task := tester.task("the look-1 task", checkTaskLeadText)
@@ -1711,9 +1579,6 @@ func (r *lookIDLive) endsByReport() {
 	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
 }
 
-// endsByBound is part 2: look 1's task reaches the tester, which works a turn beside it
-// (turnBeside), and look 1's bound, brought forward, ends the look while that turn runs; the turn
-// then ends. Look 2's task reaches the same session.
 func (r *lookIDLive) endsByBound() {
 	f, tester, check := r.firstLook("task ends with its look part 2", nil)
 	task := tester.task("the look-1 task", checkTaskLeadText)
@@ -1727,7 +1592,6 @@ func (r *lookIDLive) endsByBound() {
 	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
 }
 
-// turn of its own, look 1's task untaken (holdInATurn); look 1's bound ends it, and look 2's start
 func (r *lookIDLive) endsByOperatorHold() {
 	f, tester, check := r.firstLook("task ends with its look part 3", nil)
 	task := tester.task("the look-1 task", checkTaskLeadText)
@@ -1743,8 +1607,6 @@ func (r *lookIDLive) endsByOperatorHold() {
 	r.silent(f, "silent", ended, 3, check.OpenedAt)
 }
 
-// look 1's task, reached the tester, which works that turn beside it (turnBeside); the operator's
-// suspension is held to that turn's end and lands there, with look 1's task untaken, and stops the
 func (r *lookIDLive) holdInATurn(f *lookIDFixture, tester *lookIDAgent, task rigTask) {
 	r.t.Helper()
 	r.turnBeside(f, tester, task)
@@ -1769,13 +1631,6 @@ func (r *lookIDLive) secondLookMeetsTheHold(f *lookIDFixture) {
 	f.awaitSuspensionsRan("the suspensions the ends of looks 1 and 2 queued to run")
 }
 
-// endsByFailedClaim is part 4, on the wall clock, so the daemon's bound for the take of a published
-// task runs: look 1's task reaches the tester, which works a turn beside it (turnBeside); once that
-// turn ends, the agent takes no card of the task at all, so each bound for its take runs out, which
-// the daemon charges as a missed turn and answers by publishing the task again (supervise's noTake),
-// until the prompt failures run out, which retires the process and relaunches its session, and run
-// out again, which spends the last prompt retirement and fails the claim. The failure ends look 1,
-// and look 2's start retries the claim, whose relaunched session takes look 2's task.
 func (r *lookIDLive) endsByFailedClaim() {
 	f, tester, check := r.firstLook("task ends with its look part 4", func(f *lookIDFixture) {
 		f.tune = func(o *overrides) { o.clock = nil }
@@ -1815,8 +1670,6 @@ func (r *lookIDLive) endsByFailedClaim() {
 	r.silent(f, "silent", ended, 2, check.OpenedAt)
 }
 
-// endsByTheNextChange is part 5: look 1's task reaches the tester, which works a turn beside it
-// (turnBeside); while that turn runs a person sets the child, whose work merged, back to todo
 func (r *lookIDLive) endsByTheNextChange() {
 	f, tester, check := r.firstLook("task ends with its look part 5", nil)
 	task := tester.task("the look-1 task", checkTaskLeadText)
@@ -1831,13 +1684,6 @@ func (r *lookIDLive) endsByTheNextChange() {
 	r.silent(f, "silent", ended, 1, next.OpenedAt)
 }
 
-// TestAnEndedLooksTaskGivesWayToTheNextTask holds on a machine: look 1's task is published to the
-// tester, which takes no card of it; a todo on the merged child starts its next change, and its
-// next merge's check opens, whose look-1 task, the next look's, takes the place of look 1's and
-// reaches the tester. The agent then takes look 1's card late, which opens a turn: that take names
-// a task the claim holds no more and confirms nothing (late-take), and the next look's task stays
-// the claim's, untaken. Once that turn ends the agent takes the next look's card, which the daemon
-// confirms.
 func (r *lookIDLive) nextTaskBehindALateTurn() {
 	f, tester, check := r.firstLook("task ends with its look part 6", nil)
 	old := tester.task("the look-1 task", checkTaskLeadText)
@@ -1870,12 +1716,6 @@ func (r *lookIDLive) nextTaskBehindALateTurn() {
 	r.silent(f, "silent", asked, 1, next.OpenedAt)
 }
 
-// rootRunsAgain is part 7: look 1's task reaches the root's tester, which works a turn beside it
-// (turnBeside); while that turn runs a person sets the root, whose work merged, back to todo inside
-// ends look 1's task (D17's column S, and D6: closedByTheChange); the turn then ends. The daemon
-// publishes nothing of look 1 after the turn, and the tester's report of look 1 from that session,
-// posted only after the driver watched the role for lookIDQuietSends bounds for a take, is refused
-// 409 CHECK_NOT_OPEN and records nothing (refusedFromThatSession).
 func (r *lookIDLive) rootRunsAgain() {
 	f, tester, check := r.rootLook("task ends with its look part 7", nil)
 	read, asked, ended := r.lateTurnAcrossTheRerun(f, tester)
@@ -1884,8 +1724,6 @@ func (r *lookIDLive) rootRunsAgain() {
 	r.silent(f, "silent", ended, 0, time.Time{})
 }
 
-// todo under its live tree while the turn beside look 1's task runs (D17's row "Child, its tree
-// live"). The
 func (r *lookIDLive) childRunsAgain() {
 	f, tester, check := r.firstLook("task ends with its look part 8", (*lookIDFixture).runsImplementerThenTester)
 	implementer := f.launches(claim.RoleImplementer)
@@ -2031,10 +1869,6 @@ func (f *lookIDFixture) boardStatus(key string) string {
 	return f.board.issues[key].status
 }
 
-// freshSessionReady is the part no check numbers: look 1's task reaches the tester, which works a
-// turn beside it (turnBeside). Look 1's bound ends it, and the turn ends.
-// The daemon publishes nothing of look 1 to the role, and look 2's task arrives only once it is
-// due.
 func (r *lookIDLive) freshSessionReady() {
 	f, tester, check := r.firstLook("task ends with its look fresh session", nil)
 	task := tester.task("the look-1 task", checkTaskLeadText)
@@ -2081,9 +1915,6 @@ func (f *lookIDFixture) freshSession(role claim.Role) string {
 	return answered.PhaseNotRestarted
 }
 
-// tester, which works a turn beside it, so the turn match fails for it (turnBeside); while that
-// turn runs a person sets the checked issue, whose work merged, back to todo — a child under its
-// live tree, a root inside its tree's linger — which starts its next change (rerun); the turn then
 func (r *lookIDLive) lateTurnAcrossTheRerun(f *lookIDFixture, tester *lookIDAgent) (lookRead, time.Time, lookIDMoment) {
 	r.t.Helper()
 	task := tester.task("the look-1 task", checkTaskLeadText)
@@ -2121,7 +1952,6 @@ func (r *lookIDLive) closedByTheChange(f *lookIDFixture, check record.Production
 	return closed
 }
 
-// row, the whole row as PostgreSQL writes it as JSON, so two reads compare every column.
 type lookIDCheckRow struct {
 	opened   time.Time
 	closedAt *time.Time
@@ -2141,12 +1971,6 @@ func (f *lookIDFixture) checkRow(opened time.Time) lookIDCheckRow {
 	return read
 }
 
-// refusedFromThatSession is the tester's report of look 1 from the session whose turn ran beside its
-// the look id from the task. Where watch is set it is posted only after the driver watched the
-// tester's role for lookIDQuietSends of the daemon's bounds for a take past ended, so a publish of
-// a look's task that the change failed to end comes before the report (silent). The check the
-// report names is closed (closedByTheChange), so the part passes only when the report is refused
-// and records nothing (refusedOnTheClosedCheck).
 func (r *lookIDLive) refusedFromThatSession(f *lookIDFixture, tester *lookIDAgent, read lookRead, ended time.Time, watch bool) {
 	r.t.Helper()
 	if watch {
@@ -2235,9 +2059,6 @@ func (f *lookIDFixture) replacedBy(old record.ProductionCheck) record.Production
 	return next
 }
 
-// before the re-entry were implementerLaunches), which takes its task's card, opens the next pull
-// request at lookIDHead2 and completes. The testing task then reaches tester's session, alive in
-// the session it worked look 1 in and launched no more since, which takes its card and works it.
 func (r *lookIDLive) newRunToTesting(f *lookIDFixture, tester *lookIDAgent, implementerLaunches int) {
 	r.t.Helper()
 	testerLaunches := f.launches(claim.RoleTester)
@@ -2331,12 +2152,6 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 	return -1
 }
 
-// when the daemon publishes no text that release left — the tester's pending task, and in part 6
-// the task of that release's start row of the look — to the tester's role (notOlder, noOlderText);
-// and when the task of the open look, giving check_opened_at and the look's id, reaches the
-// tester's session (upgradedLook) and a report with both is answered 200 (reportUpgraded). Part 6
-// runs in both orders, the older start row after the boot's row, as the check names it, and before
-// it.
 func (r *lookIDLive) upgrade() {
 	r.part(1, "an open look with no look id, the text of that look with no look id pending on a tester the release before registered", func() {
 		r.upgradeOpenLook("upgrade part 1", false, true)
@@ -2361,10 +2176,6 @@ func (r *lookIDLive) upgrade() {
 	r.part(10, "a root that runs again, whose tester holds look 1's id from its task; the way back keeps the id, and the boot leaves it to the tester's report", r.upgradeRunningRoot)
 }
 
-// from the build's own numbering (api.NumberedEntries), since the entry's constant is unexported.
-// It is not the running daemon's contract, so the boot's stale-plugin lane relaunches a live claim
-// registered on it, and it is below the contract whose session reads its tasks from Envoy cards,
-// so the daemon publishes that claim no task (supervise's sendPending).
 func lookIDOldContract() int {
 	for _, entry := range api.NumberedEntries() {
 		if entry.Slug == "report-gives-its-look-id" {
@@ -2405,8 +2216,6 @@ func (f *lookIDFixture) olderTask(check record.ProductionCheck, n int, woken str
 
 const lookIDMigration = 20261127171352
 
-// this change leaves it. The way back of this release runs first (wayBack), as an
-// and the tester's claim is registered on that release's contract (lookIDOldContract).
 func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 	f.t.Helper()
 	target := f.check().OpenedAt
@@ -2433,7 +2242,6 @@ func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 	f.exec("take the look id off the tester's pending task", "update pending_task_deliveries set look_id = null where claim_token = $1", token)
 }
 
-// look report gives its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), says what it does.
 func (f *lookIDFixture) wayBack() {
 	f.t.Helper()
 	wayBack, err := migrations.WayBack(lookIDMigration)
@@ -2473,8 +2281,6 @@ func (f *lookIDFixture) olderLookStarts(check record.ProductionCheck, n int, rea
 	})
 }
 
-// stop, after which a part reads what the daemon published to the tester's role, and how many
-// launches of the tester the run had made by then.
 func (r *lookIDLive) bootOver(f *lookIDFixture, tester *lookIDAgent, seed lookIDSeed, more func()) (lookIDMoment, int) {
 	r.t.Helper()
 	f.awaitStartsRan("every start row of the checked issue to run before the daemon's stop")
@@ -2512,8 +2318,6 @@ func (f *lookIDFixture) awaitStartsRan(what string) {
 	})
 }
 
-// opened at opened, with the look open, and gave that look a look id of its own: the store holds
-// one made for look n of that check (storedLookID, by SQL), and not stale, the id the seed left.
 func (r *lookIDLive) lookGivenAnID(f *lookIDFixture, n int, opened time.Time, stale string) {
 	r.t.Helper()
 	var check record.ProductionCheck
@@ -2539,8 +2343,6 @@ func (r *lookIDLive) cameUpOnThisContract(f *lookIDFixture, launched int, what s
 	return a
 }
 
-// notOlder fails the running part at who+"seeded-text" when text, a task the daemon published to
-// role's claim (how says when), carries one of older, the texts the release before left.
 func (r *lookIDLive) notOlder(who string, role claim.Role, text string, older []string, how string) {
 	r.t.Helper()
 	for _, left := range older {
@@ -2550,9 +2352,6 @@ func (r *lookIDLive) notOlder(who string, role claim.Role, text string, older []
 	}
 }
 
-// noOlderText fails the running part at who+"seeded-text" when the daemon published one of older,
-// the texts the release before left, to the tester's role after since, the daemon's stop: stored
-// for a session, a repeat, or refused for want of a holder.
 func (r *lookIDLive) noOlderText(f *lookIDFixture, who string, since lookIDMoment, older []string) {
 	r.t.Helper()
 	for _, sent := range f.sentSince(claim.RoleTester, since) {
@@ -2561,7 +2360,6 @@ func (r *lookIDLive) noOlderText(f *lookIDFixture, who string, since lookIDMomen
 	r.note("the daemon published no text the release before left after the daemon's stop")
 }
 
-// workNoLooksTask is the agent taking and working task, a task that is no look's — the daemon's
 func (r *lookIDLive) workNoLooksTask(a *lookIDAgent, task rigTask) {
 	r.t.Helper()
 	a.take(task)
@@ -2569,13 +2367,6 @@ func (r *lookIDLive) workNoLooksTask(a *lookIDAgent, task rigTask) {
 	r.note("the %s took and worked a task that is no look's: %s", a.role, firstLine(task.Message))
 }
 
-// upgradedLook waits for the task of look n of the check opened at opened to reach a's session
-// after the boot, and holds it to what the step passes on (ownLook): it gives the look id the store
-// holds for that look, not stale, the id the seed left, and it is the claim's pending task. A text
-// the release before left (older) must never come: the part fails at who+"seeded-text" the moment
-// one reaches the session, and at who+"upgraded-task" at the task of any other look, or when look
-// n's does not come. A task that is no look's the agent takes and works (workNoLooksTask). It
-// answers the task and what the agent read of it.
 func (r *lookIDLive) upgradedLook(f *lookIDFixture, a *lookIDAgent, n int, opened time.Time, who, stale string, older ...string) (rigTask, lookRead) {
 	r.t.Helper()
 	var ended []string
@@ -2604,10 +2395,6 @@ func (r *lookIDLive) upgradedLook(f *lookIDFixture, a *lookIDAgent, n int, opene
 	return rigTask{}, lookRead{}
 }
 
-// olderTextStaysAway reads what reaches a's session for lookIDQuietSends of the daemon's bounds
-// for a take after the agent came up while no look is open, and fails the running part at
-// seeded-text when a text the release before left (older) reaches it, and at quiet when the task
-// of any look does. A task that is no look's the agent takes and works.
 func (r *lookIDLive) olderTextStaysAway(f *lookIDFixture, a *lookIDAgent, older ...string) {
 	r.t.Helper()
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
@@ -2658,14 +2445,6 @@ func (r *lookIDLive) refusedOtherID(f *lookIDFixture, a *lookIDAgent, assertion 
 	r.note("the check is the same as before that call, and the intake processed no report of it")
 }
 
-// agent takes no card of it. With the daemon stopped, the store is left as the release before
-// leaves it (bootOver), the check with no look id (seedOlder), the tester's pending task the text
-// of look 1 that release wrote — with check_opened_at (namesCheck), as that release writes it, or
-// with none, as an earlier daemon wrote it before its task named the check's opening time — and,
-// where last, the look marked the last of its check. Once the boot has given the look an id, the
-// look's task with that id reaches it; the agent takes its card, and the report it gives is
-// answered 200, a pass for a last look, which closes the check as recorded, and a pending
-// otherwise.
 func (r *lookIDLive) upgradeOpenLook(where string, last, namesCheck bool) {
 	f, tester, check := r.firstLook(where, nil)
 	tester.task("the look-1 task", checkTaskLeadText)
@@ -2692,8 +2471,6 @@ func (r *lookIDLive) upgradeOpenLook(where string, last, namesCheck bool) {
 	r.noOlderText(f, "", stopped, []string{older})
 }
 
-// is brought due, and the look's task with its id reaches the agent, which takes its card; a
-// pending with that id is answered 200.
 func (r *lookIDLive) upgradeHeldLook() {
 	f, tester, check := r.firstLook("upgrade part 3", nil)
 	task := tester.task("the look-1 task", checkTaskLeadText)
@@ -2712,7 +2489,6 @@ func (r *lookIDLive) upgradeHeldLook() {
 	r.noOlderText(f, "", stopped, []string{older})
 }
 
-// checkLookHeld).
 func (r *lookIDLive) reissueWaitsOnTheHold(f *lookIDFixture, opened time.Time) {
 	r.t.Helper()
 	given := f.storedLookID(1, opened)
@@ -2740,10 +2516,6 @@ func (r *lookIDLive) reissueWaitsOnTheHold(f *lookIDFixture, opened time.Time) {
 	r.note("the boot's start row of look 1 met the operator's hold and waits (%d attempts, last error %q); look 1 stays open with the id the boot gave it, and the tester stays held", attempts, why)
 }
 
-// upgradeRolledBackLook is part 4, on a root's check: look 1's task reaches the tester, which takes
-// its card, and that turn reports it pending with a wake and its look id. The root stays
-// look 2's task reaches it, which takes its card; from its turn a pass with look 1's id is answered
-// 409 CHECK_LOOK_NOT_OPEN, and a pending with look 2's new id 200.
 func (r *lookIDLive) upgradeRolledBackLook() {
 	f, tester, check := r.rootLook("upgrade part 4", nil)
 	first := tester.task("the look-1 task", checkTaskLeadText)
@@ -2774,9 +2546,6 @@ func (r *lookIDLive) upgradeRolledBackLook() {
 	r.noOlderText(f, "", stopped, []string{older})
 }
 
-// upgradeStrippedLookTask is part 9: on a root's check, the root out
-// this release runs the row before the daemon stops, and its task reaches the tester's session
-// then, and the tester takes no card of it; with the daemon stopped the way back runs and keeps
 func (r *lookIDLive) upgradeStrippedLookTask() {
 	f, tester, check := r.rootLook("upgrade part 9", nil)
 	task := tester.task("the look-1 task", checkTaskLeadText)
@@ -2807,12 +2576,6 @@ func (r *lookIDLive) upgradeStrippedLookTask() {
 	r.noOlderText(f, "", stopped, []string{given})
 }
 
-// upgradeRunningRoot is part 10: a root that still runs again with its
-// release delivered. Look 1's task reaches the root's tester, which works a turn beside it, and
-// while that turn runs a person sets the root back to todo inside its tree's linger
-// open look its id (workflow.Engine.RepairOpenChecks). The part passes when the daemon publishes no
-// task of a look to the tester's role for lookIDQuietSends of the daemon's bounds for a take after
-// the boot (silent); when the tester's report of look 1 from that session, pending with that id, is
 func (r *lookIDLive) upgradeRunningRoot() {
 	f, tester, check := r.rootLook("upgrade part 10", nil)
 	read, asked, ended := r.lateTurnAcrossTheRerun(f, tester)
@@ -2850,10 +2613,6 @@ func (f *lookIDFixture) readmittedBeforeTheDoors(closed lookIDCheckRow) {
 		`update issues set next_change = null, tree_generation = generation where key = $1`, f.key)
 }
 
-// pendingTakenFromThatSession is the tester's report of look 1 from the session whose turn ran
-// beside its task: pending, with a wake 30 minutes out, check_opened_at and the look id from the
-// task. It fails the running part at report unless the report is answered 200, and answers the
-// wake.
 func (r *lookIDLive) pendingTakenFromThatSession(f *lookIDFixture, tester *lookIDAgent, read lookRead) time.Time {
 	r.t.Helper()
 	wake := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond)
@@ -2867,7 +2626,6 @@ func (r *lookIDLive) pendingTakenFromThatSession(f *lookIDFixture, tester *lookI
 	return wake
 }
 
-// tester, which takes its card, and a pending with that id is answered 200.
 func (r *lookIDLive) upgradeEndedLook() {
 	f, tester, check := r.firstLook("upgrade part 5", nil)
 	task := tester.task("the look-1 task", checkTaskLeadText)
@@ -2885,8 +2643,6 @@ func (r *lookIDLive) upgradeEndedLook() {
 	r.noOlderText(f, "", stopped, []string{older})
 }
 
-// tester, whose agent takes no card of it. With the daemon stopped, the store is left as the release
-// claim's; the agent takes its card, and a pending with the look's id is answered 200.
 func (r *lookIDLive) upgradeOlderStart(who string, due time.Duration) {
 	f, tester, check := r.firstLook("upgrade part 6, "+strings.TrimSpace(who), nil)
 	tester.task("the look-1 task", checkTaskLeadText)
@@ -2933,8 +2689,6 @@ func (f *lookIDFixture) olderStart(check record.ProductionCheck, text string, du
 	return id
 }
 
-// tester's session, delivery (`outbox:<row>`), and the order is that of the daemon's line of the
-// older row's finish and its first line naming that delivery.
 func (r *lookIDLive) olderStartRanInOrder(f *lookIDFixture, who string, id int64, delivery string, first bool) {
 	r.t.Helper()
 	finished := -1
@@ -2957,9 +2711,6 @@ func (r *lookIDLive) olderStartRanInOrder(f *lookIDFixture, who string, id int64
 		r.fails(who+"older-row", "the older start row %d finished because %q, and stands in the outbox: %t; want it finished without acting because it gives no look id", id, why, left)
 	}
 	r.note("the older start row of look 1 finished without acting: it gives no look id")
-	// task takes the place of the older one, written before the task is published; with no older
-	// task left to replace, the first such line can be the publish's own (supervise: the task was
-	// published to the claim's role). So the read waits for one, up to the bound.
 	boot := -1
 	testwait.Holds(lookIDWait, 50*time.Millisecond, func() bool {
 		boot = f.loggedIndex(0, func(kept loggedRecord) bool { return kept.Attrs["delivery"] == delivery })
@@ -2986,10 +2737,6 @@ func (f *lookIDFixture) loggedAt(i int) loggedRecord {
 	return f.logged.records[i]
 }
 
-// upgradeReplacedCheck is part 7: look 1's task reaches the tester, which works a turn beside it
-// (turnBeside); while that turn runs a person sets the child back to
-// change's contract, which takes its card; from its turn a pass with the replaced check's id is
-// answered 409 CHECK_LOOK_NOT_OPEN, and a pending with the new id 200.
 func (r *lookIDLive) upgradeReplacedCheck() {
 	f, tester, check := r.firstLook("upgrade part 7", nil)
 	task := tester.task("the look-1 task", checkTaskLeadText)
@@ -3011,15 +2758,6 @@ func (r *lookIDLive) upgradeReplacedCheck() {
 	r.noOlderText(f, "", stopped, []string{older})
 }
 
-// idHidden is c-id-hidden, at the end of the run: every look id a task Envoy handed a role's
-// session gave in the run (lookIDSeen) is searched for in every body the steps read of GET
-// published, while it waits untaken beside a turn, after its report and after the next look starts
-// — and in every answer to a report, and in the whole of the daemon's log of the run, which every
-// daemon of the run appended to. The step passes when none holds one. Its own control is its
-// search run over the task texts Envoy handed the sessions, which must find each id there, so a
-// search that finds nothing is one that finds a look id where it is. Its input must hold what a
-// search would find a leak in: at least one body read carries check.openedAt, and the log holds
-// the line `workflow: production check opened`, which every run writes.
 func (r *lookIDLive) idHidden() {
 	r.seen.mu.Lock()
 	ids, texts, reads := slices.Clone(r.seen.ids), slices.Clone(r.seen.texts), slices.Clone(r.seen.reads)

@@ -636,12 +636,8 @@ func (r *issueRig) sayReady(token claim.Token, m *supervise.Machine) {
 	}
 }
 
-// sent is every task the daemon published to token's role, refused or not, in order.
 func (r *issueRig) sent(token claim.Token) []rigTask { return tasksOf(r.sup).to(token) }
 
-// take is token's agent taking the task the daemon published under delivery: the card that names
-// the message the publish stored, which opens the task's turn, that turn's first run, and the
-// model's answer in it, so the turn's end settles the task (workedAnswered).
 func (r *issueRig) take(token claim.Token, m *supervise.Machine, delivery string) {
 	r.t.Helper()
 	event := tasksOf(r.sup).eventOf(delivery)

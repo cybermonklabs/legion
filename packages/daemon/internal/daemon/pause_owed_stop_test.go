@@ -111,9 +111,6 @@ func (r *podUpdateRig) standingHolds() (int, error) {
 	return held, err
 }
 
-// repairOwed drives a stale answer through role's machine, as owedWriteRig's nudge does.
-// The event generation cannot belong to this claim, so the event writes nothing of its own.
-// The repair at the head of the decision still tries the owed stop's transaction.
 func (r *podUpdateRig) repairOwed(role claim.Role) {
 	r.t.Helper()
 	_ = r.machineOf(role).Handle(r.ctx, supervise.StreamAnswered{

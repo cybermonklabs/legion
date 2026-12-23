@@ -44,8 +44,6 @@ func (p *peer) sendChunked(chunkID string, frame []byte) {
 	}
 }
 
-// getState runs GetState against the peer through the negotiation it sends first, and returns
-// the get_state frame the peer received and the channel GetState's return lands on.
 func (h *harness) getState(p *peer) (shimwire.GetState, <-chan error) {
 	h.t.Helper()
 	conn := h.conn()
@@ -107,7 +105,6 @@ func TestARequestHonoursItsContextAndTheRPCTimeout(t *testing.T) {
 	q.expect(shimwire.TypeHelloAck)
 	short.next()
 	quiet := short.conn()
-	// The peer answers nothing, so the negotiation ahead of the get_state is what runs out.
 	err := awaitResult(t, async(func() error { _, err := quiet.GetState(context.Background()); return err }))
 	if !errors.Is(err, runtime.ErrNoAnswer) {
 		t.Fatalf("GetState whose negotiation got no answer = %v, want runtime.ErrNoAnswer", err)
@@ -546,7 +543,7 @@ func TestNegotiationIsSentOnceAheadOfTheFirstAgentRequest(t *testing.T) {
 		t.Fatalf("a second Negotiate: %v", err)
 	}
 	result = async(func() error { _, err := conn.GetState(context.Background()); return err })
-	frame := p.expect(shimwire.TypeGetState).(shimwire.GetState) // no second negotiate_protocol first
+	frame := p.expect(shimwire.TypeGetState).(shimwire.GetState)
 	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeGetState, Success: true,
 		Data: mustJSON(t, map[string]any{"isStreaming": false})})
 	if err := awaitResult(t, result); err != nil {
@@ -777,7 +774,6 @@ func TestWhatTheWorkersOhMyPiWroteIsCarriedCutToTheBound(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)
 	p.send(shimwire.Raw{Type: "extension_error", JSON: mustJSON(t, map[string]string{"type": "extension_error", "extensionPath": "/opt/legion/pi-legion/dist/legion.js", "event": "session_start", "error": wrote})})
-	// The stream reads frames in order, so the line is logged once the next frame's event is out.
 	p.send(shimwire.AgentStart{})
 	nextAs[TurnStart](t, h)
 	cutOnTheLine(t, h.logged("worker-stream: an extension of the worker's Oh My Pi failed"), mark, "Q", len(wrote))
@@ -1680,7 +1676,6 @@ func TestAModelTotalsReadEndsWithItsContextWhileItsSendIsBlocked(t *testing.T) {
 		conn, shimEnd := pipeConn(t, time.Hour)
 		held := shimwire.GetState{ID: "held-1"}
 		written := async(func() error { return conn.write(held) })
-		// One byte read: the held frame's write has begun, holds the writer and waits for the rest.
 		first := make([]byte, 1)
 		if err := awaitReturn(t, async(func() error { _, err := io.ReadFull(shimEnd, first); return err }),
 			"the held frame's write did not begin"); err != nil {
@@ -1700,7 +1695,6 @@ func TestAModelTotalsReadEndsWithItsContextWhileItsSendIsBlocked(t *testing.T) {
 			t.Fatalf("ModelTotals after its context ended = %v, want context.Canceled", err)
 		}
 
-		// The rest of the held frame's line, and then nothing: the read wrote no frame.
 		shim := bufio.NewReader(shimEnd)
 		var line string
 		if err := awaitReturn(t, async(func() (err error) { line, err = shim.ReadString('\n'); return err }),
@@ -1803,7 +1797,6 @@ func TestARequestWhoseBoundEndsBeforeItsWriteWritesNoFrame(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("GetState whose context ended while it waited for the writer = %v, want the deadline", err)
 	}
-	// quiet. A get_state written after the compaction would be read here too.
 	if err := shimEnd.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
 		t.Fatalf("set the shim's read deadline: %v", err)
 	}

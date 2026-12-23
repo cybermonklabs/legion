@@ -235,10 +235,6 @@ func (r *parentWaitsCloseLive) restart(between func()) {
 	})
 }
 
-// questions on the new connection from then on, streaming while inTurn. Each task Envoy hands the
-// session while that connection is open is logged and not taken: what the parent's work must keep
-// is judged on the store (parentWork, noParentEffects), not on what reached the session. The
-// connection's end, as the next restart's stop ends it, hands that log to the next reconnect.
 func (c *liveSession) reconnect(inTurn bool) {
 	t := c.p.t
 	t.Helper()

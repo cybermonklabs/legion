@@ -51,8 +51,6 @@ control_what=''
 control_failures=()
 case "$control" in
   no-look-id)
-    # Each step and each part reads the look id from a look's task before anything else the patch
-    # could change, so each fails there.
     control_file=packages/daemon/internal/workflow/check.go
     control_what="the look's task gives no look id"
     no_look_id="the look's task gives no look id"
@@ -88,12 +86,6 @@ case "$control" in
     )
     ;;
   route-ignores-look-id)
-    # The steps whose report is held to its look id over the turn match. A report from a turn that
-    # took no card of its look's task serves no look (CHECK_LOOK_NOT_SERVED); a claim left serving
-    # look 1 has look 2's report taken for look 1, the pending already recorded
-    # (HANDOFF_ALREADY_RECORDED); and a pass with a stale look id from the turn of the current
-    # look's task is taken (200). Every other step reports from the turn that took its look's card,
-    # or on a closed check, which the patch leaves as it was.
     control_file=packages/daemon/internal/api/handoff.go
     control_what="the completion route takes a report's look from the turn match and ignores its lookId"
     control_failures=(
@@ -125,12 +117,6 @@ failed_line() {
   grep -m1 -E "^FAIL $1 at " "$control_evidence/proof.log" || true
 }
 
-# assertion_line is the driver's t.Fatalf line of assertion inside step's own output, between its
-# `== <step>` and `FAIL <step>` lines; for an assertion `part <n> <name>` or `fresh session <name>`
-# of a step of parts, it is the line of <name> inside that part's own output, between its
-# `-- <part>:` and `FAIL <part>` lines. Two steps, and two parts, can fail one assertion; for a
-# label two parts share (the halves of part 6 of upgrade, of part 10 of task ends with its look),
-# it is the line of the first.
 assertion_line() {
   awk -v step="$1" -v assertion="$2" '
     BEGIN {
@@ -165,7 +151,6 @@ negative_control() {
   unset PGHOSTADDR PGSERVICE PGSERVICEFILE
   require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops a database there" ||
     refuse "$db_host"
-  # Only the direct control run needs checkout files outside the sealed test's inputs.
   # shellcheck source-path=SCRIPTDIR source=lib/copy-checkout.sh
   . "$root/scripts/e2e/lib/copy-checkout.sh"
   patch_file=$root/scripts/e2e/controls/production-check-look-id/$control.patch
@@ -185,7 +170,6 @@ negative_control() {
   (
     set -e
     root=$control_work
-    # Build from the patched tree, not a driver handed in for the unmodified checkout.
     unset LEGION_E2E_DRIVER LEGION_E2E_CHECKOUT_ROOT
     live_daemon_proof "production check look id with the control $control" production-check-look-id-control "$test_name" "$control_evidence"
   )

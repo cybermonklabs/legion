@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# See docs/approved-version-news.md for the proof and control commands.
 
 set -euo pipefail
 
@@ -22,10 +21,6 @@ part_one_checks=(
 )
 control_step=a2-the-reviewer-is-told-the-changed-sections
 control_setup_checks=6
-# The words that check fails with under the planted fault, as an extended regular expression: the
-# news the reviewer was handed names no changed section. The control bites on these words alone. A
-# failure at that check in other words is something else stopping the run, such as the driver's
-# harness when the daemon dies, and says nothing about the fault.
 control_failure='the reviewer of [^ ]+'\''s task names .*, want the changed section "Design", not the unchanged "Summary", and versions 2 and 1: '
 
 part_two_minutes=9
@@ -126,11 +121,6 @@ news_base() {
   note "the base: $base_sha, the parent of $news_change, the change this proof measures"
 }
 
-# jwt_exp TOKEN prints the exp claim of the JWT TOKEN, the second it ends at, read from its payload
-# with no check of its signature, which is the gateway's to check. It prints nothing and fails
-# where the payload holds no exp claim. Like every reader of a secret here, it turns the shell's
-# xtrace off for itself (`local -`) before it expands TOKEN, so a run under `bash -x` writes no
-# part of the token into its transcript.
 jwt_exp() {
   local -
   set +x
@@ -502,7 +492,6 @@ if [ -n "$control" ]; then
   begin control-tree
   control_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-control.XXXXXXXX")
   copy_checkout "$root" "$control_tree" || fail "could not copy this checkout into $control_tree"
-  # The ceiling keeps git from taking a repository above the scratch tree for the tree's own.
   (cd "$control_tree" && GIT_CEILING_DIRECTORIES=$(dirname "$control_tree") git apply --verbose "$root/$control_patch") ||
     fail "$control_patch does not apply to the copy of this checkout in $control_tree"
   build_tree=$control_tree

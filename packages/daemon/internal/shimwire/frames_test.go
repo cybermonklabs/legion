@@ -43,7 +43,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			Response{ID: "r2", Command: TypePrompt, Success: false, Error: "busy"},
 		},
 		{
-			// trip (Response.Code).
 			"busy refusal response",
 			`{"type":"response","id":"r2","command":"prompt","success":false,"error":"` + agentBusyMessage + `","code":"session_busy"}`,
 			Response{ID: "r2", Command: TypePrompt, Success: false, Error: agentBusyMessage, Code: "session_busy"},
@@ -209,7 +208,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			}
 		})
 	}
-	// The Oh My Pi answer states whether a turn is running (worker-rpc.ts:476-479).
 	var state StateData
 	if err := json.Unmarshal(json.RawMessage(`{"isStreaming":true}`), &state); err != nil {
 		t.Fatalf("Unmarshal state data: %v", err)

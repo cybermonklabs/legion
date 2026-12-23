@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// releaseStoppedClaims holds claims the boot found stopped by a project release. For claims
-// the boot brings back, notices wait until Envoy names the claim's own session as the live holder.
-// A claim leaves the set when that holder is observed or when the claim fails, retires or is
-// suspended by another source. A nil set holds no claims.
 type releaseStoppedClaims struct {
 	mu     sync.Mutex
 	tokens map[claim.Token]struct{}
@@ -40,8 +36,6 @@ func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project stri
 				"release", release.ID, "error", err)
 		}
 		for _, line := range view.Result.Claims {
-			// The result also lists intended stops that did not happen. An unknown outcome
-			// must keep the gate: a later boot can find such a claim already started.
 			if line.Ended == "" || line.Ended == api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) {
 				stopSet[line.Token] = true
 			}
@@ -50,8 +44,6 @@ func readReleaseStoppedClaims(ctx context.Context, st *store.Store, project stri
 	return newReleaseStoppedClaims(claims, stopSet), nil
 }
 
-// Rebuild the set even for a claim an earlier boot already started: neither a ready nor a turn
-// records whether the session took the role before the daemon restarted.
 func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]bool) *releaseStoppedClaims {
 	stopped := &releaseStoppedClaims{tokens: map[claim.Token]struct{}{}}
 	for _, c := range claims {
@@ -62,8 +54,6 @@ func newReleaseStoppedClaims(claims []supervise.Claim, stopSet map[claim.Token]b
 	return stopped
 }
 
-// contains releases the set's lock before any caller reads the listener. The boot fills the
-// set once; later calls only remove claims.
 func (s *releaseStoppedClaims) contains(token claim.Token) bool {
 	if s == nil {
 		return false
@@ -74,9 +64,6 @@ func (s *releaseStoppedClaims) contains(token claim.Token) bool {
 	return stopped
 }
 
-// releaseComingBack waits for a release-stopped claim that has started, without making a new
-// start. A ready or running agent does not prove ownership: its claim of the Envoy role may
-// still be in flight. A claim still stopped by the release is handled by bootStartComing.
 func (r *outbox) releaseComingBack(ctx context.Context, held supervise.ClaimView) (bool, error) {
 	if held.ProjectReleased() || !r.releaseStopped.contains(held.Token) {
 		return false, nil
@@ -103,7 +90,6 @@ func (r *outbox) releaseComingBack(ctx context.Context, held supervise.ClaimView
 	return false, nil
 }
 
-// settled removes a claim whose release start no longer holds deliveries.
 func (s *releaseStoppedClaims) settled(token claim.Token) {
 	if s == nil {
 		return
@@ -124,12 +110,6 @@ func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, 
 	return bootStartWait(detail, held)
 }
 
-// gives a claim the project release stopped (awaitsBootStart, claimWake.bootStart). Two claims
-// wait:
-//
-//	(releaseComingBack): while wake pacing parks the launch (launchParked), while it comes up,
-//	and while the listener names no matching live holder. After the park, the row retries on
-//	its own backoff.
 func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) (bool, error) {
 	if waits, err := r.releaseComingBack(ctx, held); waits || err != nil {
 		return waits, err
@@ -197,7 +177,6 @@ func (r *outbox) bootStartsOutOfWorkflow(ctx context.Context, issue record.Issue
 	return starts, nil
 }
 
-// bootStartWait leaves the row pending on its normal retry backoff.
 func bootStartWait(detail string, held supervise.ClaimView) error {
 	return wait.Errorf("%s waits for %s's %s to hold its role again after the start the daemon's boot gives a claim the project release stopped",
 		detail, held.Issue, held.Role)

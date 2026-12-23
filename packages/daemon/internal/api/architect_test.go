@@ -732,9 +732,6 @@ func newLiveClaimIn(t *testing.T, h *harness, tree, issue string, role claim.Rol
 	return c
 }
 
-// working hands the claim a task of the run the issue is on and has the agent take it in a turn,
-// which is what a pane looks like when it calls handoff complete. A test that wants a worker still
-// holding an older run's task delivers that one itself.
 func working(t *testing.T, h *harness, token claim.Token, issue string) {
 	t.Helper()
 	machine, ok := h.supervisor.Machine(token)

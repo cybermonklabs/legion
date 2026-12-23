@@ -427,8 +427,6 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			m.awaitHeldStart(t, rd)
 			m.awaitHeldMessage(t)
 			r.stopDaemon()
-			// Stopping the worker leaves its Envoy role claim live for a while.
-			// Free that claim so the resumed session can prove the message waits for ownership.
 			session := rd.before[r.token(m.clean)].session
 			if session == "" {
 				t.Fatal("the clean pod's implementer had no session before release")

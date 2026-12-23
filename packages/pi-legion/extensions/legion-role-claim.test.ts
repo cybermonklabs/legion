@@ -164,7 +164,6 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   const heartbeatOutage = Promise.withResolvers<string>();
   const registrations: { readonly session_id: string; readonly topics: readonly string[] }[] = [];
   const heartbeatRegistration = Promise.withResolvers<void>();
-  // The role claim refreshes registration after it takes the role, independently of the host.
   const roleClaimed = Promise.withResolvers<void>();
   const tree = "REPO-42";
   const sessionID = "ses_legion_root";
@@ -280,7 +279,6 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
 
   await roleClaimed.promise;
 
-  // The boot's three managed intervals and the role claimant's heartbeat.
   expect(intervals).toHaveLength(4);
   expect(registrations).toHaveLength(2);
   const heartbeats = intervals.filter(({ delayMs }) => delayMs === DEFAULT_HEARTBEAT_MS);

@@ -2361,9 +2361,6 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 	}
 }
 
-// launches its agent. The first tick after the agent says it is ready asks it. A ready session's
-// plugin claims its topic as soon as the ready is answered (supervise.SaidReady), so an ask in
-// that short window can still end at notify.ErrNoHolder, and the claim is then asked again
 func (s *supervision) askRound(ctx context.Context, issue string, group []supervise.Claim, round, pod string, clock roundClock) {
 	var asking []supervise.Claim
 	for _, c := range unaskedClaims(group, round, clock) {

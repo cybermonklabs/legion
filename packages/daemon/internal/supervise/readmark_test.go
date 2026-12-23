@@ -1,9 +1,5 @@
 package supervise
 
-// completion from a turn that took no card of it be attributed to that task (Claim.ServingRun).
-// These tests pin when the mark is set and kept, and the run and the entry a claim serves because
-// of it and of the take.
-
 import (
 	"testing"
 	"time"
@@ -21,10 +17,8 @@ import (
 func TestOnlyAStoredPublicationMarksTheTaskRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// answer is what the listener answers each publish, nil for the claim's own session.
-		answer func(taskPublish) (string, error)
-		// after is what happens once the task is delivered, nil for nothing.
+		name      string
+		answer    func(taskPublish) (string, error)
 		after     func(h *harness)
 		read      bool
 		publishes int
@@ -266,8 +260,6 @@ func TestTheRetroRunAClaimServes(t *testing.T) {
 	}
 }
 
-// servingEntryOne walks h's ready claim through entry 1's task to its turn's end, so the claim
-// serves entry 1 when entry 2's task comes.
 func servingEntryOne(t *testing.T, h *harness) {
 	t.Helper()
 	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1})

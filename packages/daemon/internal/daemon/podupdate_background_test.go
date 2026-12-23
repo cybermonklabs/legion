@@ -20,8 +20,6 @@ const (
 	backgroundNotDueLine  = "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open"
 )
 
-// The answer waits for the machine to have handled each event posted to it, a send's outcome
-// (supervise.TaskPublished) among them, before it is sent (podUpdateRig.signal).
 func (r *podUpdateRig) answersWithoutReport(role claim.Role, head string) {
 	r.t.Helper()
 	m, ok := r.sup.Machine(r.tokens[role])

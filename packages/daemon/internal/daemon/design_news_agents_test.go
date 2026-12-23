@@ -189,7 +189,6 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 			}
 			switch {
 			case tc.takenBack:
-				// The turn's last answer stops on the provider's failure, and the turn ends on it.
 				if err := tester.Handle(r.ctx, supervise.StreamAnswered{Claim: testerToken, Model: workedProvider + "/" + workedModel,
 					StopReason: "error", Generation: tester.Claim().Generation}); err != nil {
 					t.Fatalf("report the provider error of the tester's turn: %v", err)

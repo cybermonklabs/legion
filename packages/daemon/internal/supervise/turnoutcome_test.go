@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// report is one turn's outcome as its producer reports it, at the claim's current generation,
-// not marked unprompted: turnOutcome keeps it in the claim's window of reports and judges nothing
-// of it.
 func (h *harness) report(sequence uint64, refused bool, message string) {
 	h.t.Helper()
 	h.must(RequestTurnOutcome{
@@ -50,10 +47,6 @@ func TestTheRefusedRunIsTheSameWhateverOrderTheReportsArriveIn(t *testing.T) {
 	}
 }
 
-// refusedTurn ends the turn the claim is working on the task it took, as an Oh My Pi worker's
-// refused turn ends: the run's last answer stopped on the provider's error, which keeps the task
-// (taskErrored), and the turn's producer reports it refused with the status the provider
-// answered, which alone decides what the error does (unpromptedTurnEnded).
 func (h *harness) refusedTurn(sequence uint64, status int, message string) {
 	h.t.Helper()
 	h.errorTurn(RequestTurnOutcome{Sequence: sequence, Message: message, HTTPStatus: status})

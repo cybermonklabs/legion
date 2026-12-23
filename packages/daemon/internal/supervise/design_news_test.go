@@ -172,8 +172,6 @@ func TestATaskWithNothingLeftToSayARestartHoldsIsRetiredUnsent(t *testing.T) {
 	}
 }
 
-// the approved design that no publication carried (Delivery.EventID and Delivery.Carried empty): a
-// task that has never had a send attempt, or one whose publish failed. The connection is registered.
 func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *harness {
 	t.Helper()
 	restored := queuedClaim()
@@ -535,8 +533,6 @@ func TestARestartCreditsTheNewsOfATaskPublishedIntoATurnOfTheAgentsOwn(t *testin
 //     (relaunchAfterDrop), which is published at once, the sentence alone.
 func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	t.Parallel()
-	// delivery of what that death ended, whose publish at the ready the listener did not take, so
-	// no publication of it stands.
 	relaunched := func(t *testing.T, answer *designNewsAnswer) *harness {
 		t.Helper()
 		h := newsHarness(t, answer)

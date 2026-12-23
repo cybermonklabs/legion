@@ -175,8 +175,6 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 			t.Fatalf("the implementer was told %q, want nothing: it runs no process in the pod", messages)
 		}
 
-		// The held task's turn, which its card's take opens, runs and ends, and nobody is told
-		// again.
 		rig.clock.advance(time.Minute)
 		rig.awaitClaim(claim.RoleArchitect, "the held task to be published", func(c supervise.Claim) bool {
 			return c.Pending != nil && c.Pending.ID == roundHeldTask && !c.Pending.DeliveredAt.IsZero()

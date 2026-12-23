@@ -580,14 +580,6 @@ func (r *lateCompletionLive) rollbackReleaseCompletion(call *paneCall, role clai
 	return handoff
 }
 
-// rollbackDelivered holds that role's claim holds its next start of want, queued and confirmed:
-// ConfirmedAt is the agent's take of the task, the one mark that says the task arrived
-// (supervise.Delivery), under the support release (the turn the task's prompt started) and under
-// this head (the card's take) alike. DeliveredAt says no such thing under either: under the
-// support release it is the prompt's acknowledgement, which that daemon leaves unset when the
-// turn's start reaches it first, and under this head it is the listener's answer to the publish,
-// which says the card was stored for the session and not that the agent read it. So it is noted as
-// observed and not required.
 func (r *lateCompletionLive) rollbackDelivered(role claim.Role, want phase.Phase) {
 	r.t.Helper()
 	c := r.claim(r.token(role))

@@ -177,8 +177,6 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		t.Fatalf("claim after the replacement start = %+v, want a new launch", held)
 	}
 	ready()
-	// Every task of the claim goes to its role, whichever launch holds it, so this one publish in
-	// all is also the old launch's being published nothing after its replacement.
 	sent := tasksOf(sup).to(token)
 	got := machine.Claim().Pending
 	if len(sent) != 1 || got == nil || sent[0].DeliveryID != got.ID || got.Entry != entry+1 ||

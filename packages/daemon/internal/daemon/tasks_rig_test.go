@@ -93,7 +93,6 @@ type taskRow struct {
 	open  bool
 }
 
-// takenPrompt is a task an agent was given, with that agent.
 type takenPrompt struct {
 	agent  *stepClaimant
 	prompt rigTask
@@ -631,8 +630,6 @@ var (
 	joinRepairHeads        = regexp.MustCompile(joinRepairRef)
 )
 
-// taskStepOf reads task's text as a step of a task; ok is false for a task that names no working
-// copy, no phase or no task.
 func taskStepOf(task rigTask) (taskStep, bool) {
 	message := task.Message
 	step := taskStep{text: message}
@@ -715,7 +712,6 @@ func resumedSession(spec runtime.SpawnSpec) string {
 	return strings.TrimSuffix(path.Base(spec.ResumeSessionFile), ".jsonl")
 }
 
-// every pane begins the turn of a task that arrives while it is in no turn at once
 func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	t := r.t
 	t.Helper()
@@ -753,9 +749,6 @@ func (r *tasksRig) keepSessionFile(issue, session string) {
 	}
 }
 
-// nextPrompt waits for the next task any agent of the issue is given, meeting each launch on
-// the way (attach), and answers it with its agent: a task held back first (queue), then the
-// agents in token order. It observes the tasks at the task's arrival (observe).
 func (r *tasksRig) nextPrompt(what string) (*stepClaimant, rigTask) {
 	r.t.Helper()
 	if len(r.queue) > 0 {
@@ -858,9 +851,6 @@ func (r *tasksRig) observe() {
 	}
 }
 
-// take is c's turn on prompt, which tells step: the turn the pane began as the task arrived
-// then (walked), and the working copy a task's first step names (told) and the needs GitHub refused
-// to join for it then (conflictsAtStart).
 func (r *tasksRig) take(c *stepClaimant, prompt rigTask, step taskStep) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
@@ -888,8 +878,6 @@ func workingCopyBranch(task string) (string, bool) {
 	return branch, more == ""
 }
 
-// runtime to change none: before the first run for a branch its copy is not on the pod's disk.
-// A task on the issue's own branch, or one that
 func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 	r.t.Helper()
 	branch, offered := workingCopyBranch(step.text)
@@ -906,8 +894,6 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 	}
 }
 
-// once, as an agent that has nothing to do for it: the turn the pane began as the task arrived,
-// or else one it starts now with the task's card.
 func (r *tasksRig) passOver(c *stepClaimant, prompt rigTask) {
 	r.t.Helper()
 	if _, begun := c.begunAt(prompt); !begun {

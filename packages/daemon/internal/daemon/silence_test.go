@@ -1,8 +1,5 @@
 package daemon
 
-// the task a test reads from the rig's stand-in for the Envoy listener is the one the daemon's
-// lifecycle lane really publishes.
-
 import (
 	"context"
 	"encoding/json"
@@ -167,10 +164,6 @@ func aSilentPhaseWorker(t *testing.T, beside ...podUpdateRole) *podUpdateRig {
 	return rig
 }
 
-// assertPublishedItsPhasesTask waits for the task the repair sent to be published to role's claim
-// and holds it to the task the record builds for the issue, the phase's resume task a claim level
-// with the entry its run names is sent, on the row that carried it. before is how many tasks the
-// claim had been published before the repair.
 func assertPublishedItsPhasesTask(t *testing.T, rig *podUpdateRig, role claim.Role, before int) {
 	t.Helper()
 	want := resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue)
@@ -183,9 +176,6 @@ func assertPublishedItsPhasesTask(t *testing.T, rig *podUpdateRig, role claim.Ro
 	}
 }
 
-// ready published at once, and saying says: the card it takes, the turn that card opens, the
-// model's answer and the turn's end. That turn is all the delivery asks of it, and its end retires
-// the delivery, so the worker holds nothing again and is the one nothing will give a task.
 func (r *podUpdateRig) takesRelaunchSentence(role claim.Role, says string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the relaunched "+string(role)+" to be published the relaunch's sentence", func() bool {

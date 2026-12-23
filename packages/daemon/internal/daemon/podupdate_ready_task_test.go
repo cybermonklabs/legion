@@ -1,7 +1,5 @@
 package daemon
 
-// its pod relaunches nothing, and so gives nobody a task.
-
 import (
 	"context"
 	"testing"
@@ -21,8 +19,6 @@ func (r *podUpdateRig) readiesAsTheBootBinds() {
 	r.sup.OnDurableState(podUpdateWorkflow(r.pool, r.records, r.clock, r.log).claimDurableState)
 }
 
-// it, which is published to its claim: the assignment it holds when the round opens. It answers
-// the task.
 func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
 	t.Helper()
 	rig := aSilentPhaseWorker(t)
@@ -53,9 +49,6 @@ func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
 	return rig, task
 }
 
-// answersInsideItsTask is role's agent taking the task it holds from its card, the round opening
-// over its pod (open, then the sweep), the worker answering the round from inside that turn, and
-// the turn's end, which retires the task though the phase is not complete.
 func (r *podUpdateRig) answersInsideItsTask(role claim.Role, open func()) {
 	r.t.Helper()
 	delivery := r.claimOf(role).Pending.ID
@@ -103,8 +96,6 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	before := len(rig.published(worker))
 	rig.replacedAndBack(worker)
 
-	// The clock has not moved: what is published to the new process is the ready's, not the
-	// silence sweep's.
 	testwait.Eventually(t, "the ready to queue the worker's task", func() bool { return len(rig.starts()) > 0 })
 	rig.drain()
 	testwait.Eventually(t, "the worker's task to be published to its new process", func() bool { return len(rig.published(worker)) > before })

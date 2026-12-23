@@ -309,7 +309,6 @@ func (r *fleetRig) machineOf(issue string, role claim.Role) *supervise.Machine {
 	return m
 }
 
-// published is every task the daemon published to issue's role, refused or not, in order.
 func (r *fleetRig) published(issue string, role claim.Role) []rigTask {
 	r.t.Helper()
 	return tasksOf(r.sup).to(r.token(issue, role))
@@ -680,7 +679,6 @@ func TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn(t *testi
 		t.Fatalf("the implementer in its turn holds %+v once its round opened, want its own phase task", c.Pending)
 	}
 
-	// The terminal end retires the task its card took. It does not turn an update ask into a task.
 	rig.sup.post(implementer, workedAnswered(implementer, rig.claimOf(fleetIssueA, claim.RoleImplementer).Generation))
 	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
 	testwait.Eventually(t, "the implementer's phase task to retire with its turn", func() bool {

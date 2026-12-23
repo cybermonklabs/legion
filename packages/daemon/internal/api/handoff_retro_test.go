@@ -301,7 +301,6 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	h, engine, facts := newEntryHarness(t)
 	implementer, run := seedRetroBesideMergeClaim(t, h)
 
-	// entry could adopt the untaken returned task's entry instead of reaching the entry fence.
 	seedEntry(t, h, key, claim.RoleImplementer, 1)
 	machine := implementer.worksTask(t, supervise.RequestDeliver{ID: "outbox:implement:1", Task: "implement LEGION-208",
 		Phase: phase.Implementing, Generation: run, Entry: 1})

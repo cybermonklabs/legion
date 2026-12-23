@@ -54,8 +54,6 @@ const releaseAskUnwritten = "the ask to its running roles could not be written"
 
 const releaseAskAtBound = "the ask to its running roles was written only at the bound, which left them no time to answer"
 
-// running roles before the bound but reached no session by then. Nobody was asked to push the
-// pod's work (wait, takePod).
 const releaseAskUnreached = "the ask reached no session of its running roles by the bound"
 
 const releaseNoRoleAtLastRead = "no role process other than the reviewer's ran at the last read"
@@ -167,7 +165,6 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 	return r
 }
 
-// projectReleaseTiming controls the release clock in fixtures.
 type projectReleaseTiming struct {
 	boundClock         clock.Clock
 	settleOnBoundClock bool

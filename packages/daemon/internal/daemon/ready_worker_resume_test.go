@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The task owed to a worker is published within the ready-to-task bound of INFRA-714 A9.
 const taskWithinOfReady = 2 * time.Minute
 
 type readyWorkerRig struct {
@@ -47,7 +46,6 @@ type readyWorkerRig struct {
 	logs    *syncBuffer
 }
 
-// newReadyWorkerRig starts the tester of a testing issue and publishes it the start's task.
 func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	t.Helper()
 	ctx := context.Background()
@@ -142,10 +140,6 @@ func (r *readyWorkerRig) bootSession(session string) {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-// workTheTask is the tester's agent taking the delivered task from its card and working it in the
-// turn that take opens, to a last answer that stopped as a reply stops: the turn's end retires the
-// task with its completion (supervise's endTaskTurn). The tester is then the phase holder the issue
-// waits on, idle with nothing pending, where CI, a review or an operator's resume leaves one.
 func (r *readyWorkerRig) workTheTask() {
 	r.t.Helper()
 	r.endTheTasksTurn("stop")
@@ -154,12 +148,6 @@ func (r *readyWorkerRig) workTheTask() {
 	}
 }
 
-// endTheTasksTurn is the tester's agent taking the delivered task from its card and ending the
-// turn that take opens on a last answer that stopped on stopReason, or on no answer of a model at
-// all where stopReason is "". Only a reply's stop proves the task worked: an abort retires it with
-// no completion, and an error or a turn with no answer keeps it owed (supervise's endTaskTurn,
-// turnLeftTaskUnworked). The session then reports that nothing of its own runs, as Oh My Pi's does
-// at every turn's end, so a come-back ends no work of it.
 func (r *readyWorkerRig) endTheTasksTurn(stopReason string) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -179,8 +167,6 @@ func (r *readyWorkerRig) endTheTasksTurn(stopReason string) {
 	r.report()
 }
 
-// takeTheTask is the tester's agent taking the task its claim holds from the task's card, once its
-// publish has been answered, and starting the run that reads it: the turn the take opens runs on.
 func (r *readyWorkerRig) takeTheTask() {
 	r.t.Helper()
 	ctx := context.Background()
@@ -200,8 +186,6 @@ func (r *readyWorkerRig) takeTheTask() {
 	testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 }
 
-// published is every task published to the tester's claim, refused or not, in order, across
-// every launch and restart of it (rigTasks.heldThrough).
 func (r *readyWorkerRig) published() []rigTask { return tasksOf(r.sup).to(r.token) }
 
 func (r *readyWorkerRig) report(kinds ...string) {
@@ -422,8 +406,6 @@ func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
 	failed := workedAnswered(rig.token, rig.claim().Generation)
 	failed.StopReason = "error"
 	for _, event := range []supervise.Event{
-		// An earlier answer of the run that stopped as a reply cannot turn the run's failure into
-		// completion: its last answer stopped on the provider's error.
 		workedAnswered(rig.token, rig.claim().Generation),
 		failed,
 		supervise.StreamTurnEnd{Claim: rig.token},
@@ -512,7 +494,6 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 		t.Fatalf("stored claim = %+v, found %v, err %v; want the suspended tester", saved, found, err)
 	}
 	rig.sup.stop()
-	// The restarted daemon publishes to the same listener, which holds what the first one stored.
 	tasks := tasksOf(rig.sup)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Tasks = tasks

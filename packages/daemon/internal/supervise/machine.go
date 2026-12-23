@@ -106,73 +106,55 @@ const (
 )
 
 type Claim struct {
-	Token           claim.Token
-	Project         string
-	Tree            string
-	Issue           string
-	Role            claim.Role
-	Generation      uint64
-	TreeEpoch       uint64
-	WakePlace       *wakepace.SavedPlace `json:"-"`
-	Session         string
-	SessionFile     string
-	AnsweredModel   string `json:"-"`
-	CompletedPhase  PhaseCompletion
-	WorkRevision    WorkRevision
-	WorkRevisionOp  string
-	WorkAdvance     WorkAdvance
-	CompletionWrite PhaseCompletion
-	SessionAgent    plan.AgentID
-	StepSuspended   bool
-	Abandoned       AbandonedSession
-	SessionRun      SessionRun
-	// message that tells it can be a relaunch, a wake and a daemon restart away, and a newer
-	EndedWork         EndedWork
-	ServingGeneration uint64
-	GivenEntry        int64
-	ServedEntry       int64
-	RoleEntries       RoleEntries
-	// its worker first took one (EntryHandshake). It outlasts the task it was read from, which the
-	// end of the turn that took it retires, so it is what the state reads an issue's two times from
-	// (api.Issue.EntryQueuedAt and EntryConfirmedAt), and for a tree's own root it is its
-	// architect's in every phase the root stands in. The zero value names no entry, which every
-	// claim of a daemon upgraded in place is until its role's next start: the two times read as
-	// absent there. Four decisions write it, each beside GivenEntry or the delivery it records:
-	// queue and EntryGiven, where the claim is given an entry's work; confirmCarrying, where the
-	// agent takes a task of that entry; and the take-back of that confirmation after the turn that
-	// took it ended on a provider error or with no answer of a model (taskErrored, takeBackPending),
-	// which clears the handshake's own. A queue of another entry replaces it, and nothing else
-	// clears it: a retirement, a turn's end, a hold and a let-go's take-back of a confirmation
-	// (interrupted) each leave it.
-	Handshake            EntryHandshake
-	ServingCheckLook     CheckLook
-	ServingRetroRun      RetroRun
-	LastStartRow         int64
-	Start                StartWork
-	DeliveredRows        []int64
-	Locator              *runtime.Locator
-	WorkingRepository    *ghrepo.Repository
-	Enrollment           *Enrollment
-	PodSessionRegistered string
-	State                ClaimState
-	Budgets              Budgets
-	LaunchFailureTimes   []time.Time
-	Readmissions         Readmissions
-	Failure              string
-	PodEnd               string
-	FailureCause         FailureCause
-	FailedAt             time.Time
-	LeakCheckCause       string
-	PendingCause         FailureCause
-	Pending              *Delivery
-	// agent_start (beginTurn); the agent's take of a task's card on a ready or idle claim, which
-	// opens that task's turn (takeTask); or an agent_start while the claim is already working
-	// for a compaction (turnStartedWhileBusy). Each start records its own date.
-	// A turn's end is dated where the agent ends it
-	LastTurnStart time.Time
-	LastTurnEnd   time.Time
-	TurnOutcomes  []TurnOutcome
-	// LastReady is when the agent last said it could take a task. LastDeathAt dates the death: a
+	Token                        claim.Token
+	Project                      string
+	Tree                         string
+	Issue                        string
+	Role                         claim.Role
+	Generation                   uint64
+	TreeEpoch                    uint64
+	WakePlace                    *wakepace.SavedPlace `json:"-"`
+	Session                      string
+	SessionFile                  string
+	AnsweredModel                string `json:"-"`
+	CompletedPhase               PhaseCompletion
+	WorkRevision                 WorkRevision
+	WorkRevisionOp               string
+	WorkAdvance                  WorkAdvance
+	CompletionWrite              PhaseCompletion
+	SessionAgent                 plan.AgentID
+	StepSuspended                bool
+	Abandoned                    AbandonedSession
+	SessionRun                   SessionRun
+	EndedWork                    EndedWork
+	ServingGeneration            uint64
+	GivenEntry                   int64
+	ServedEntry                  int64
+	RoleEntries                  RoleEntries
+	Handshake                    EntryHandshake
+	ServingCheckLook             CheckLook
+	ServingRetroRun              RetroRun
+	LastStartRow                 int64
+	Start                        StartWork
+	DeliveredRows                []int64
+	Locator                      *runtime.Locator
+	WorkingRepository            *ghrepo.Repository
+	Enrollment                   *Enrollment
+	PodSessionRegistered         string
+	State                        ClaimState
+	Budgets                      Budgets
+	LaunchFailureTimes           []time.Time
+	Readmissions                 Readmissions
+	Failure                      string
+	PodEnd                       string
+	FailureCause                 FailureCause
+	FailedAt                     time.Time
+	LeakCheckCause               string
+	PendingCause                 FailureCause
+	Pending                      *Delivery
+	LastTurnStart                time.Time
+	LastTurnEnd                  time.Time
+	TurnOutcomes                 []TurnOutcome
 	LastDeathCause               string
 	LastDeathAt                  time.Time
 	LastStartFailure             string
@@ -217,18 +199,13 @@ type Claim struct {
 	UpdateHead                   string
 	UpdateToldAt                 *time.Time
 	UpdateLeftRound              string
-	// for a claim whose last turn ended with none. A refused turn is counted from its turn-outcome
-	// report (unpromptedTurnEnded), unless a clean report of a later turn arrived before it
-	// (cleanTurnAfter). A clean report ends the run when it is the newest report the window holds
-	// and is new to the window and of the generation the claim runs now (turnOutcome). At
-	// providerErrorRunTold the run is handed once
-	ProviderErrorRun        int
-	Step                    StepRecord
-	ActivityAt              time.Time
-	ActivityBackground      bool
-	ActivityBackgroundSince time.Time
-	ActivityKinds           []string
-	ActivityNextReminderAt  time.Time
+	ProviderErrorRun             int
+	Step                         StepRecord
+	ActivityAt                   time.Time
+	ActivityBackground           bool
+	ActivityBackgroundSince      time.Time
+	ActivityKinds                []string
+	ActivityNextReminderAt       time.Time
 }
 
 type EntryHandshake struct {
@@ -254,9 +231,6 @@ func (h EntryHandshake) confirmed(d Delivery) EntryHandshake {
 	return h
 }
 
-// changed h: the turn that took d ended on a provider error or with no answer of a model
-// (taskErrored, takeBackPending), and d goes again. Where that confirmation is the one h
-// task's next take is recorded in its place, and the answer is true. Any other
 func (h EntryHandshake) unconfirmed(d Delivery) (EntryHandshake, bool) {
 	if d.Entry == 0 || d.Role != "" || d.Entry != h.Entry || d.Generation != h.Generation ||
 		d.ConfirmedAt.IsZero() || !d.ConfirmedAt.Equal(h.ConfirmedAt) {
@@ -441,9 +415,6 @@ type Store interface {
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
 	PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error
 	RetireDelivery(ctx context.Context, c Claim, deliveryID string) error
-	// MarkDeliveryRan records on the claim's row that the turn that took the delivery ended with
-	// no provider error (Delivery.Ran), and writes nothing else of the row: it is the write of that
-	// clean end (endTaskTurn, markDeliveryRan).
 	MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error
 	PutClaimStep(ctx context.Context, token claim.Token, step StepRecord) (bool, error)
 	HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error)
@@ -531,27 +502,14 @@ type Deps struct {
 	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
 	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	// every send of such a task (startSend), the one place a task goes out, and nil leaves every
-	WorkingCopy    func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	TreeClosable   func(ctx context.Context, c Claim) (bool, error)
-	ClaimActivity  func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
-	PluginContract int
-	// EnvoyTaskContract is the first plugin contract whose session reads its tasks from Envoy
-	// cards (api.DaemonAPIEnvoyTaskDelivery): a claim whose plugin registered below it is sent no
-	// task, charged nothing, and waits for the process the stale-plugin refresh starts on this
-	// daemon's plugin (sendPending). 0 sends to every claim.
-	EnvoyTaskContract int
-	// Tasks publishes each task to the role its claim holds (startSend): the Envoy listener's
-	// publish route, under the delivery id as the dedupe key, answered with the holder and the
-	// event id of the message it stored for that holder (notify.Stored). nil is a daemon with no
-	// Envoy listener, whose every send is refused, charged nothing, and waits.
-	Tasks              notify.TaskPublisher
-	PluginRelaunchable bool
-	NoPluginInstall    func(c Claim) bool
-	// ProjectReleaseHolds reports whether a project release blocks new starts. While it holds,
-	// sendPending leaves tasks queued rather than publishing work to a pod that may be deleted.
-	// The next boot can send those tasks; if the release failed to begin, ProjectReleaseCleared
-	// reconsiders them in this process. Nil holds nothing.
+	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
+	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	PluginContract          int
+	EnvoyTaskContract       int
+	Tasks                   notify.TaskPublisher
+	PluginRelaunchable      bool
+	NoPluginInstall         func(c Claim) bool
 	ProjectReleaseHolds     func() bool
 	PaneDataDirs            func(c Claim) []string
 	TaskConfirmed           func(c Claim)
@@ -669,58 +627,32 @@ type Machine struct {
 
 	keptPlace wakepace.KeptPlace
 
-	timers map[TimerKind]armed
-	seq    uint64
-	// send is the send in flight, from the moment its goroutine starts to the moment its
-	send            *sending
-	lastSend        *sending
-	helloDuringSend bool
-	publishRetry    taskPublishRetry
-	// published is the pending delivery this machine was answered for a publish of
-	// (taskPublished), and lapsed the one whose publication stands no more: its bound ran out with
-	// no take (noTake), the process it was published for was let go (letGo), or a provider's
-	// failure took it back for its next attempt (taskErrored). Together with the event id the
-	// delivery keeps (Delivery.EventID) they say whether a publication of it stands
-	// (publicationStands). Both are memory only: a machine built from the store over a delivery
-	// that keeps an event id holds its publication standing.
-	published, lapsed string
-	// cards holds possible takes until a publish answer names the stored copy, including
-	// after a lost answer (seenCard). A take, a let-go and a retirement clear it.
-	cards []seenCard
-	// runStopReason is the last answer's stop reason in the current run (answered). The terminal
-	// end uses it to decide whether to retry the task or retire it (classifyTaskTurnEnd).
-	runStopReason string
-	// runEnded says the last run ended but its turn went on (StreamTurnEnd.Continues), so the next
-	// run's start writes its start line (turnStartedWhileBusy).
-	runEnded bool
-	// repeatEventID is the event id the listener answered the last publish of the pending task
-	// with where that publish was a repeat (taskPublished): the bound that runs out after it gives
-	// the task a key of its own (noTake). "" where the last publish stored a message. It is memory
-	// only.
-	repeatEventID string
-	// answeredSinceTake is whether a model answered since the agent took the pending task
-	// (takeTask, answered): a turn that took it and ends with none left it unworked
-	// (classifyTaskTurnEnd). It is memory only.
-	answeredSinceTake bool
-	// belowEnvoyContract is the pending delivery whose send this machine held for a plugin that
-	// reads no task from an Envoy card (sendPending, Deps.EnvoyTaskContract), so the line that says
-	// so is written once for it. It is memory only.
-	belowEnvoyContract string
-	unsaved            bool
-	owedWrite          *owedClaimWrite
-	rowState           ClaimState
-	refusal            *claimRefusal
-	rereadOwed         string
-	rereadDropped      map[eventKind]int
-	writesWaitUntil    time.Time
-	askDelivered       string
-	awaitingRecord     afterRecord
-	openCalls          map[string]openCall
-	steppedAt          time.Time
-	answer             atomic.Pointer[sessionAnswer]
-	sessionFrom        uint64
-	// the agent that comes up is told in its first task that it does not continue the session the
-	// the session it replaces. It is memory only: a restart loses it and the task's sentence with
+	timers                map[TimerKind]armed
+	seq                   uint64
+	send                  *sending
+	lastSend              *sending
+	helloDuringSend       bool
+	publishRetry          taskPublishRetry
+	published, lapsed     string
+	cards                 []seenCard
+	runStopReason         string
+	runEnded              bool
+	repeatEventID         string
+	answeredSinceTake     bool
+	belowEnvoyContract    string
+	unsaved               bool
+	owedWrite             *owedClaimWrite
+	rowState              ClaimState
+	refusal               *claimRefusal
+	rereadOwed            string
+	rereadDropped         map[eventKind]int
+	writesWaitUntil       time.Time
+	askDelivered          string
+	awaitingRecord        afterRecord
+	openCalls             map[string]openCall
+	steppedAt             time.Time
+	answer                atomic.Pointer[sessionAnswer]
+	sessionFrom           uint64
 	lostCause             SessionLoss
 	launchProfiles        atomic.Pointer[launchProfileAt]
 	reviewRaising         bool
@@ -733,84 +665,61 @@ type Machine struct {
 	carryPending          bool
 	turnOutcomeFailed     bool
 	turnOutcomeDecided    func()
-	// restoredTurn asks whether a working claim's turn still runs after a daemon restart.
-	// It is never a condition for publishing or taking a task.
-	restoredTurn bool
-	// unansweredAsks counts unanswered probes of a restored turn.
-	unansweredAsks int
-	held           *RequestSuspend
-	heldLaunch     bool
-	staleRelaunch  *string
-	turnRepoint    *runtime.Observation
-	// turnsDelivery is the delivery the turn now running is the turn of, and "" for a turn that is
-	// no task's. It is set where the turn's start line names it (startTurn: the agent's take of a
-	// card on a ready or idle claim, which opens the task's turn) and where the agent takes the task
-	// inside a turn already running (takeTask), read where that turn ends (endTurn), and cleared with
-	// the turn, so the end line names the task the turn took rather than what the claim is left
-	// holding. It is memory only: a daemon restarted mid-turn holds none, and the
-	// end line of that turn then names no delivery rather than guessing one, unless a take in it
-	// names one, which is the safe answer — the empty value says "this turn names no delivery" for
-	// both a turn that is no task's and a turn this daemon never saw begin, and both are lines a
-	// reader can trust.
-	turnsDelivery string
-	// turnStartedWhileBusy), cleared with the turn (endTurn) and with the process
-	turnStartRead bool
-	// confirmation, and it takes back a task whose turn ended under an update round's replacement
-	// (podReplacementHolds) as it takes back one whose turn runs, so this, rather than the confirmation
-	cutTurnOf string
-	// carried is which of the claim's two untold records a message this machine sent to the claim's
-	// abandoned, and what its last let-go ended, each marked only where the message's text carries
-	// take of a message published before a record existed — the takeover of a process another
-	// let-go, with that record (recordEnd), since a newer record is words no earlier message
-	// carried. It is memory only: a daemon restarted before the take of such a message reads none
-	carried        sentences
-	compacting     *compacting
-	lostCompaction *compacting
-	heldStopBack   ClaimState
-	// and asks the agent whether a turn stored as working has ended (askTurnOver).
-	// What was charged for that process's
-	processGone         bool
-	goneDeath           runtime.Observation
-	previous            *runtime.Locator
-	stopUnconfirmed     bool
-	relaunch            *waitingRelaunch
-	launchCheckWaiting  bool
-	bootRelaunchOwed    bool
-	startMu             sync.Mutex
-	cancelStart         context.CancelCauseFunc
-	startStopped        bool
-	storeFaultTold      time.Time
-	podRoundWaiting     bool
-	awaitsPod           *podRoundWait
-	registeredPods      RegisteredPods
-	podLoad             *podHold
-	podPark             *podHold
-	wake                *wake
-	queueTold           bool
-	parkedWake          parkedWake
-	pluginRelaunch      *pluginIntent
-	refreshCredit       *RefreshCredit
-	identity            *heldIdentity
-	enrollmentSent      bool
-	heldNames           map[Hold]bool
-	unheldDelivery      string
-	refusalLogged       string
-	unagedSession       string
-	admitted            atomic.Pointer[admittedSession]
-	registration        *podRegistration
-	registrationRefused registrationKey
-	helloKey            helloKey
-	stale               map[string]bool
-	goroutines          int
-	idle                *sync.Cond
-	registrationEvents  atomic.Int64
-	view                atomic.Pointer[publishedView]
-	stopping            bool
-	decidingMu          sync.Mutex
-	deciding            Event
-	section             string
-	launchWritten       chan struct{}
-	answering           *answering
+	restoredTurn          bool
+	unansweredAsks        int
+	held                  *RequestSuspend
+	heldLaunch            bool
+	staleRelaunch         *string
+	turnRepoint           *runtime.Observation
+	turnsDelivery         string
+	turnStartRead         bool
+	cutTurnOf             string
+	carried               sentences
+	compacting            *compacting
+	lostCompaction        *compacting
+	heldStopBack          ClaimState
+	processGone           bool
+	goneDeath             runtime.Observation
+	previous              *runtime.Locator
+	stopUnconfirmed       bool
+	relaunch              *waitingRelaunch
+	launchCheckWaiting    bool
+	bootRelaunchOwed      bool
+	startMu               sync.Mutex
+	cancelStart           context.CancelCauseFunc
+	startStopped          bool
+	storeFaultTold        time.Time
+	podRoundWaiting       bool
+	awaitsPod             *podRoundWait
+	registeredPods        RegisteredPods
+	podLoad               *podHold
+	podPark               *podHold
+	wake                  *wake
+	queueTold             bool
+	parkedWake            parkedWake
+	pluginRelaunch        *pluginIntent
+	refreshCredit         *RefreshCredit
+	identity              *heldIdentity
+	enrollmentSent        bool
+	heldNames             map[Hold]bool
+	unheldDelivery        string
+	refusalLogged         string
+	unagedSession         string
+	admitted              atomic.Pointer[admittedSession]
+	registration          *podRegistration
+	registrationRefused   registrationKey
+	helloKey              helloKey
+	stale                 map[string]bool
+	goroutines            int
+	idle                  *sync.Cond
+	registrationEvents    atomic.Int64
+	view                  atomic.Pointer[publishedView]
+	stopping              bool
+	decidingMu            sync.Mutex
+	deciding              Event
+	section               string
+	launchWritten         chan struct{}
+	answering             *answering
 }
 
 type answering struct {
@@ -818,11 +727,6 @@ type answering struct {
 	written chan struct{}
 }
 
-// sending identifies one publish attempt, independent of the task id that retries share.
-// The send's outcome reaches the machine from the send's own goroutine, and the agent's take of
-// the message it stores, and the turn that reads it, reach it from the stream's queue, so the take
-// can be decided before the outcome: such a card is kept for the outcome to match
-// (Machine.cards).
 type sending struct {
 	id         string
 	generation uint64
@@ -861,14 +765,6 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	return m, nil
 }
 
-// claim stored working asks its agent whether that turn is still running (askTurnOver). The pods an agent of the claim
-// A delivery the row holds confirmed was taken by the agent's own card (takeTask), so it needs no
-// question: a working claim's turn ends it, and in any other state settle retires it. One the row
-// holds unconfirmed with the event id of a publication (Delivery.EventID) is one an earlier daemon
-// published and the agent may still take: that publication stands (publicationStands), so it is
-// not published again, and the bound for its take is armed at the next decision that sends
-// (sendPending); the shim's backlog carries a card the agent wrote while no daemon was connected
-// to the next connection, in the order the agent wrote it.
 func (m *Machine) build(c Claim) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
@@ -1130,7 +1026,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	return err
 }
 
-// (holdSuspension); a claim that holds none may not.
 func (m *Machine) outsideRow(r rule, from ClaimState, held bool) error {
 	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) {
 		return fmt.Errorf("supervise: row %q moved %s from %s to %s, %w %v",
@@ -1393,14 +1288,6 @@ func deliveredEntry(d Delivery) int64         { return d.Entry }
 func deliveredCheckLook(d Delivery) CheckLook { return d.CheckLook }
 func deliveredRetroRun(d Delivery) RetroRun   { return d.RetroRun }
 
-// task it holds, unless a send of that task has already come to nothing (Delivery.Prompted)
-// A turn confirms the task only where the agent takes the task's own card in it (takeTask), so
-// a turn of the agent's own confirms nothing; and a turn an Envoy message starts can run the
-// whole phase before the phase's task is sent at all, which is what INFRA-264's tester did — it
-// one the listener stored for the agent's session, is the only work such a claim can be on, and
-// cannot be mistaken for older work, because there is none this claim served. A task whose send
-// came to nothing carries the mark of a send and no publication, so the claim answers for
-// nothing until one is published. The
 func serving[T comparable](pending *Delivery, carried func(Delivery) T, retired T, servedOlder, held bool) T {
 	var none T
 	if pending == nil {
@@ -1545,7 +1432,6 @@ func (m *Machine) stoppingProcess() func() {
 	return func() { m.stopping = false }
 }
 
-// (armWindowEnd); holds the
 func (m *Machine) unlock() {
 	if m.evicted.Load() {
 		m.section = ""
@@ -1657,7 +1543,6 @@ const turnStartedLine = "supervise: a turn started"
 
 const turnEndedLine = "supervise: a turn ended"
 
-// logTurn writes the turn line with the claim's generation and, where the turn is a task's,
 func (m *Machine) logTurn(line, delivery string, attrs ...any) {
 	if delivery != "" {
 		attrs = append([]any{"delivery", delivery}, attrs...)
@@ -1665,10 +1550,6 @@ func (m *Machine) logTurn(line, delivery string, attrs ...any) {
 	m.log.Info(line, append([]any{"generation", m.claim.Generation}, attrs...)...)
 }
 
-// goes through here, a start that names no delivery included, so a turn that is no task's
-// read. A take inside the turn names its task for the turn's end (takeTask).
-// end: a pending delivery that is confirmed is the running turn's in one case and a leftover of
-// an earlier turn in the other.
 func (m *Machine) startTurn(delivery string) {
 	m.clearTurnUndo()
 	m.claim.LastTurnStart = m.deps.Clock.Now()
@@ -1676,12 +1557,6 @@ func (m *Machine) startTurn(delivery string) {
 	m.logTurn(turnStartedLine, delivery)
 }
 
-// endTurn writes the turn's end line, naming what its own start line named or the task a take in
-// it confirmed, and forgets the turn with it, so nothing of a turn that is over is left for the
-// next turn's end to read. A turn this daemon never saw begin — a restart mid-turn, or a turn the
-// agent reported whose own start was never read — holds no identity here unless a take in it named
-// one, and its end line names no delivery rather than the claim's pending task, which is the safe
-// answer for a turn nobody can say the task of.
 func (m *Machine) endTurn() {
 	m.logTurn(turnEndedLine, m.turnsDelivery)
 	m.turnsDelivery, m.turnStartRead = "", false
@@ -1698,9 +1573,6 @@ func (m *Machine) Wait() {
 	}
 }
 
-// about, the generation of a hello or an answer or a send's outcome or a request, the session a
-// request comes from, the delivery a send's outcome or a timer names, and the arming a timer came
-// from. A card's take is fenced by the event id it names (cardTaken). It reports whether the event goes on to the table.
 func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	pending := m.claim.Pending
 	switch ev := ev.(type) {
@@ -1773,8 +1645,6 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	return true, nil
 }
 
-// timesADelivery identifies timers fenced on the pending delivery as well as the process.
-// A timer for a task that was replaced cannot decide anything about its replacement.
 func timesADelivery(kind TimerKind) bool {
 	switch kind {
 	case TimerTurn, TimerPromptRetry, TimerPublishRetry:
@@ -1784,8 +1654,6 @@ func timesADelivery(kind TimerKind) bool {
 	}
 }
 
-// fenceOutcome is the fence on a send's outcome. The send it belongs to is over either way; an
-// claim is one sendPending sends to.
 func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string, send *sending) (bool, error) {
 	current := m.send
 	if current == nil {
@@ -2606,7 +2474,6 @@ func (m *Machine) LaunchProfileAt(generation uint64) string {
 
 var errForgetUnwritten = errors.New("the forget of a session another role profile ran was not written")
 
-// told in its first task rather than left to infer it from an empty transcript.
 func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	line, kept := forgetLine(cause), ""
 	fields = append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)
@@ -2709,9 +2576,6 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 	return nil
 }
 
-// sends, the relaunched agent's own first task — is told why this claim's process ended rather
-// turn ended under an update round's replacement included, so a confirmed task is marked as taken
-// by this decision before the record is read (Machine.cutTurnOf), and the record says its turn was cut
 func (m *Machine) died(ctx context.Context, observation runtime.Observation) error {
 	m.log.Warn("supervise: process died", "incarnation", m.claim.Locator.Incarnation, "observed", string(observation.Kind),
 		"detail", observation.Detail, "podEnd", observation.PodEnd, "chargedBefore", m.claim.DeathCharged)
@@ -2903,7 +2767,6 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 	m.admitted.Store(nil)
 }
 
-// always one of the fresh session's own processes, and each reader tells both: the message's
 func forgetStored(c *Claim, abandoned AbandonedSession) {
 	if abandoned.Session != "" {
 		c.Abandoned = abandoned
@@ -2996,20 +2859,6 @@ const (
 	releaseOwed = false
 )
 
-// (endRefreshLane) — no send talks to it, no bound waits for a take of
-// the pending task from it (TimerTurn: the process that would take its card is gone, and the next
-// one is sent the task anew), no suspension is held for its turn,
-// naming the delivery of a turn that died with its process. What the runtime last reported goes
-// found it running (EndedWork.SentAgain): the next process is sent the task anew, and its message
-// says nothing of a process read wrongly as ended. So do the marks of the sentences a message to
-// it carried (carried): the next process has been sent nothing yet. So do unmatched cards
-// (Machine.cards) and the last run's stop reason (runStopReason).
-// The pending task's publication stands no more (Machine.lapsed): the next process is published
-// the task again under its key, which reaches a fresh session's new holder as a message of its
-// own, and a resumed session's holder as a repeat the listener answers from the message it holds,
-// whose card the resumed session takes if it did not already. A confirmation stands: the agent's
-// card was its take, whatever became of the process after it. A path that takes the task back
-// from a turn its process could not finish (interrupted) does so before this.
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	if keepsWakePlace(cause) {
 		m.keepWakePlace()
@@ -3091,8 +2940,6 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		return alive(ctx)
 	case runtime.Gone, runtime.NotRecordedProcess:
 		m.compactionLostProcess()
-		// A gone process takes no card, so the bound for the take of a published task ends
-		// timer armed would charge a missed take for a process that no longer exists — for
 		m.disarm(TimerTurn)
 		if observation.Displaced {
 			return m.displaced(ctx, observation)
@@ -3127,16 +2974,6 @@ func (m *Machine) recordProcessVerdict(observation runtime.Observation) (cleared
 	return cleared, delivery, outlived
 }
 
-// by no delivery (EndedWork.Outlived), so no message to the process, no relaunch task and no
-// the verdict puts that record back as it stood, in place of the death's. One that no take had
-// yet confirmed a message carrying (Tells) goes back untold, so the next message tells the earlier
-// stored untold, where it cleared the confirmation that told it with no clean end of the task's
-// turn before it (interrupted, Delivery.Ran). One told otherwise goes back told, by the
-// confirmation that told it: where the take-back was refused, the end of the turn that took the
-// task on a provider error or with no answer of a model takes the telling back too
-// (taskErrored, takeBackPending, untellBy), so the retry tells that end again in its own sentence, with its
-// TookBackEarlierOutOfMemory). The take-back saves them only where no turn of the task ended clean
-// before it (Delivery.Ran): a turn that ended clean was not interrupted. Where the take-back
 func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, delivery bool) {
 	switch processReadOf(observation.Kind) {
 	case ProcessGone:
@@ -3369,7 +3206,6 @@ func (m *Machine) disarmAll() {
 	}
 }
 
-// or none, has no memory of the old one's sends or of the question a restart left.
 func (m *Machine) forgetSend() {
 	m.send, m.helloDuringSend, m.restoredTurn = nil, false, false
 	m.resetPublishRetry()
@@ -3469,14 +3305,10 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 	return m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))
 }
 
-// mark of a task's turn done is written apart (markDeliveryRan).
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
 	return m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) })
 }
 
-// memory has set, to the claim's row alone (Store.MarkDeliveryRan): the write of the clean end of
-// the turn that took it (endTaskTurn). It is fenced on the delivery's id, where a write of the whole delivery
-// — in the settle that ends this decision, or at a later decision where the retirement waited —
 func (m *Machine) markDeliveryRan(ctx context.Context) error {
 	if m.unsaved {
 		return nil
@@ -3489,7 +3321,6 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 	return m.saved(m.writeFailed("MarkDeliveryRan", err))
 }
 
-// taken it, beside the claim its take-back changed; providerErrorClears,
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
 		return err
@@ -3499,14 +3330,6 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 	return nil
 }
 
-// Its callers are the decisions that write both of memory's own rows: confirmCarrying, settle's
-// write of a delivery an earlier write left unsaved, repair's branch for a claim that holds a
-// pending delivery, retirePending's write of a project pause's stop it owes before the retirement,
-// writeCleared's write of what a verdict that found the process running cleared where it changed
-// the pending delivery's marks (reportedProcess), putClaim and writeCarried while a take-back
-// obliges a claim write to carry the delivery (carriesPending), and recordSessionAgent, which
-// taskPublished calls where the listener's store of the task takes the session's agent. Each has a
-// pending delivery by the time it calls,
 func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	c, pending := m.stored(), *m.claim.Pending
 	if len(m.owedStops()) > 0 {

@@ -356,10 +356,6 @@ func TestASuspensionAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testi
 	h.wantPrompts(sent)
 }
 
-// process was in ends, the task the death took back is published again as a task sent again, no
-// card of it is taken, and the process's activity report says nothing runs. So the next end of the
-// process cuts off nothing, and the judgement it is types the record the cleared death left
-// (unjudgedRecord, retype) rather than recording afresh (EndedWork.Outlived).
 func idleAfterARunningRead(t *testing.T) (*harness, runtime.Locator) {
 	t.Helper()
 	h, ended := workingOverTheProcessItsRefusedRelaunchKept(t)
@@ -719,7 +715,6 @@ func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *te
 func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T) {
 	t.Parallel()
 	const oomDetail = "the pod's roles container was OOMKilled"
-	// message the claim was sent after the restart, and the task the claim holds at the end.
 	sends := func(t *testing.T, cause runtime.DeathCause, falseDeath, landed, answerFirst bool) (string, []string, Delivery) {
 		t.Helper()
 		h := newHarness(t)
@@ -735,7 +730,6 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 			t.Fatalf("premise: G's turn holds the task %+v under the record %+v, want it confirmed with G-1's marks and G-1's record told", p, e)
 		}
 		h.restart()
-		// ran is the task G's turn took.
 		sent, ran := len(h.prompts()), h.pending().ID
 		failed := func() {
 			h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: stopReasonError, Generation: h.generation()})
@@ -824,8 +818,6 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 	}
 }
 
-// landsAFalseDeath is a death of G, read neither way, that takes back the task whose card the turn
-// took (ran): its take-back lands, its relaunch is refused by the lifecycle recheck, and a read
 func landsAFalseDeath(t *testing.T, h *harness, ran string) string {
 	t.Helper()
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -922,8 +914,6 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 		endFromOutside
 		nothing
 	)
-	// sends compares the messages after a false death with the messages from the same steps
-	// without it. The task id identifies the copy notice when the resumed session has both copies.
 	sends := func(t *testing.T, inTurn, errored bool, next then, falseDeath bool) (EndedWork, []string, string, string, string) {
 		t.Helper()
 		h := newHarness(t)
@@ -1006,15 +996,11 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 		t.Run(row.name, func(t *testing.T) {
 			_, want, note, _, _ := sends(t, row.inTurn, row.errored, row.next, false)
 			earlier, got, _, falseCause, id := sends(t, row.inTurn, row.errored, row.next, true)
-			// The run with no false death, less the note of the provider error of the turn the
 			if note != "" {
 				for i := range want {
 					want[i] = strings.Replace(want[i], note+"\n\n", "", 1)
 				}
 			}
-			// said is what each message says in place of the false death's sentence: G-1's end,
-			// the task G-1 took back or of a task it did not; and, in the next process's message
-			// after a later death, that death's end, as the run with no false death tells it.
 			g1 := relaunchSentence(earlier.inFrontOf(Delivery{Interrupted: row.inTurn}), true) + "\n\n"
 			if row.inTurn {
 				g1 += outOfMemoryNote(earlier)
@@ -1231,8 +1217,6 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 				}
 				sent = len(h.prompts())
 				if v.waits {
-					// G is still in its turn, so the sweep's question of a restored claim finds it
-					// streaming, and the working claim is published the task it owes.
 					h.conn.SetStreaming(true)
 					h.observe(runtime.Alive)
 					h.conn.SetStreaming(false)

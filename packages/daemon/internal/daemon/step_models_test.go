@@ -397,7 +397,6 @@ func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("the completion answers once the read's bound fires", func(t *testing.T) {
 		proof := newLiveProofOn(t, workflowNATS(t))
-		// The request the held socket never takes must not end on the worker stream's own bound.
 		proof.cfg.WorkerRPCTimeout = time.Hour
 		r := newStepRecordsRigWith(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1)
 		clock := holdReadClock(r)

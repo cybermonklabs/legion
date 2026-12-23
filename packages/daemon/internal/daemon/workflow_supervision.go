@@ -83,8 +83,6 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 	}
 }
 
-// ready, and the woken role took its work at the first turn (podResume). Only a failure removes
-// the claim from releaseStopped here: ready and working do not prove Envoy role ownership.
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
 	if state == supervise.StateFailed {
 		w.releaseStopped.settled(c.Token)

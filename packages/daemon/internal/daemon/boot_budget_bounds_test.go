@@ -485,8 +485,6 @@ func requireBootTimers(t *testing.T, clock *clocktest.Fake, want ...time.Time) {
 
 const bootEndGuard = 5 * time.Second
 
-// activityUnreadLine is the line a let-go logs for the activity read of the process it lets go
-// (supervise's launchActivity), a store call whose failure it only logs.
 const activityUnreadLine = "supervise: the activity report of the process being let go could not be read; its end records no report"
 
 const activityRead = "%select activity_at, activity_background, activity_background_since, activity_kinds from claims%"
@@ -765,10 +763,6 @@ func pendTask(t *testing.T, st *store.Store, token claim.Token, d supervise.Deli
 	}
 }
 
-// confirmedTask is a task of a finished phase that its agent took from its card (ConfirmedAt)
-// and whose turn ended clean (Ran), as a daemon that stopped before a settle retired it leaves the
-// task: the next decision of a claim that is not working retires it in the settle before the
-// decision's row (supervise's settle: its turn is over).
 func confirmedTask() supervise.Delivery {
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	return supervise.Delivery{ID: "outbox:41", Task: "Implement the change.", Phase: phase.Implementing, Generation: 1,

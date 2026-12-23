@@ -91,11 +91,6 @@ func fakeOMPCopyRefusal() error {
 	return nil
 }
 
-// fakeOMP answers the RPC frames the shim forwards to it as Oh My Pi does — a get_state — records
-// every line it reads, and reports on its stdout what the tests need to see from inside the child:
-// that it started, that a SIGTERM reached it, and a burst of frames on SIGUSR1. A fake_end_turn
-// line ends a turn. With FAKE_OMP_SCRIPT it also runs a script of frames once it is ready
-// (runScript).
 func fakeOMP() int {
 	var mu sync.Mutex
 	emit := func(lines ...string) {

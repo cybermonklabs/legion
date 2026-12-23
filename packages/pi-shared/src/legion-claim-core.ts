@@ -15,7 +15,6 @@ export interface LegionClaimHost {
   readonly daemon: LegionDaemonClient;
   readonly registration: RegisterInput;
   readonly afterRegister?: (claim: LegionRegistration) => Promise<void>;
-  /** Records the capability before `claims/ready`, so it is available when a delivery arrives. */
   readonly setCapability: (capability: ClaimCapability) => void;
   readonly claimRole: (role: string, replaces?: string) => Promise<void>;
   readonly roleClaimRetryFirstDelayMs?: number;
@@ -26,8 +25,6 @@ export interface LegionClaimHost {
   readonly stop: () => void;
 }
 
-/** What the boot answers once ready: the outcome of the role claim, whose retries do not hold
- * the host's startup. */
 export interface LegionClaimBoot {
   readonly claimed: Promise<void>;
 }
@@ -87,7 +84,6 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
   return { claimed: claimReadyRole(host, claim.claimToken, claim.replaces) };
 }
 
-/** A failure after registration stops the session so the daemon can relaunch it. */
 function stopAfterRegistration(host: LegionClaimHost, role: string, error: unknown): void {
   host.log(
     `claim boot failed after claims/register registered ${role}; ${host.stopping}: ${messageFor(error)}`

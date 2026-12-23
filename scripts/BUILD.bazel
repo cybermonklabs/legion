@@ -8,7 +8,6 @@ load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
 # The live proofs of scripts/e2e, each entry script a test on declared inputs (proofs.bzl).
 live_proofs()
 
-# Part two needs a model gateway and a prompt baseline from git history.
 daemon_proof_test(
     "approved-version-news.sh",
     args = ["--part", "one"],

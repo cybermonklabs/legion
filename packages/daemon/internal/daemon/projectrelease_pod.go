@@ -172,7 +172,6 @@ func (r *projectReleaser) background(ctx context.Context, claims []supervise.Cla
 	return hold
 }
 
-// asked to push. A pod whose every role stopped running after a try of its ask failed
 func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *releasePod) {
 	switch pod.class {
 	case releaseLeaves:

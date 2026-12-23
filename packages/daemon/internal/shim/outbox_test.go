@@ -36,7 +36,6 @@ func (c *lineConn) Close() error {
 	return nil
 }
 
-// outboxShim needs no process setup: the pump's totals and locks can start at zero,
 func outboxShim() *shim {
 	s := &shim{log: log.New(io.Discard, "", 0)}
 	s.out.log = s.log

@@ -60,10 +60,6 @@ func (c Claim) LastRefusal() string {
 	return ""
 }
 
-// it counts in the claim's one run of provider-error turns (ProviderErrorRun), so the run is
-// handed to Deps.ProviderErrorRunReached once when it reaches
-// The latest clean report ends that run. Older reports cannot end a run that started later,
-// and a report from another launch can be kept without charging the current launch.
 func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
 	m.turnOutcomeFailed = false

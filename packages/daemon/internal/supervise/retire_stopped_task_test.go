@@ -49,8 +49,6 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 		t.Fatalf("the stopped phase's task is still pending as %+v", p)
 	}
 
-	// The relaunched agent connects and says it is ready: nothing of the stopped phase is
-	// published.
 	h.conns.Register(testToken, h.conn)
 	h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
 	h.wantPrompts(0)
@@ -178,12 +176,10 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *te
 			t.Fatal("the bound for the retired task's take is still armed")
 		}
 
-		// The return's own start is published at once, behind nothing of the retired task.
 		h.must(returned)
 		if sent := h.wantPrompts(2)[1]; sent.Message != returned.Task || sent.DeliveryID != h.pending().ID {
 			t.Fatalf("published after the retirement = %+v, want the return's task under its pending id", sent)
 		}
-		// The agent takes the retired task's card in a turn: that card takes nothing.
 		h.must(StreamTurnStart{Claim: testToken})
 		h.must(StreamCardTaken{Claim: testToken, EventID: retiredEvent})
 		if p := h.pending(); p.Task != returned.Task || !p.ConfirmedAt.IsZero() {
@@ -209,7 +205,6 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *te
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("the stopped phase's task is still pending as %+v", p)
 		}
-		// The claim keeps the turn that took the task; its end publishes nothing.
 		h.wantState(StateWorking)
 		h.must(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
@@ -227,7 +222,6 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *te
 		if p := h.pending(); !p.Interrupted || p.Phase != phase.Implementing {
 			t.Fatalf("the relaunching claim holds %+v, want the stopped phase's task its death took back", p)
 		}
-		// The relaunched process says it is ready while no connection carries a task to it, so
 		h.wantState(StateLaunching)
 		h.connect()
 		h.register()

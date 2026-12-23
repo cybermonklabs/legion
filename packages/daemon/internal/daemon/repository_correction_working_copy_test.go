@@ -186,8 +186,6 @@ func (r *workingCopyRig) corrects() {
 	correctRecord(r.t, r.pool, r.records, workingCopyIssue, "zeta/tools", "release/v9", time.Now())
 }
 
-// published is the text of the nth task published to the implementer's claim, failing unless it
-// was published exactly n.
 func (r *workingCopyRig) published(n int) string {
 	r.t.Helper()
 	sent := tasksOf(r.sup).to(r.token)
@@ -197,11 +195,6 @@ func (r *workingCopyRig) published(n int) string {
 	return sent[n-1].Message
 }
 
-// wantNewCopy fails unless the second publish of the implementer's task, the relaunched send, is a
-// copy of its own: the same delivery under a key of its own, the delivery id and a mark of the new
-// text, unlike the first publish's. The relaunch resumes the session the first publish stored a
-// message for, and the listener answers a repeat of that key from that message, which names the
-// workspace the process left.
 func (r *workingCopyRig) wantNewCopy() {
 	r.t.Helper()
 	sent := tasksOf(r.sup).to(r.token)
@@ -212,9 +205,6 @@ func (r *workingCopyRig) wantNewCopy() {
 	}
 }
 
-// wantSent fails unless sent, a publish of the implementer's task, and the task the claim holds
-// with that line, then a line break and its continue line, and the publish holds the same: notes
-// can stand before the task in a publish, so the publish is read for that text anywhere. A send that
 func (r *workingCopyRig) wantSent(sent, works, other string) {
 	r.t.Helper()
 	want, wrong := r.line(works), r.line(other)

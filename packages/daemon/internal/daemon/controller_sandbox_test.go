@@ -581,9 +581,7 @@ type controllerSandboxPods struct {
 	tools     string
 	daemonURL string
 	pool      *store.Pool
-	// tasks is the listener the daemon publishes the controller's tasks to, where each
-	// generation's session takes its role (controllerSandboxShim.register).
-	tasks *noticeListener
+	tasks     *noticeListener
 
 	mu    sync.Mutex
 	shims map[uint64]*controllerSandboxShim
@@ -710,14 +708,6 @@ func (p *controllerSandboxPods) shimsLine() string {
 	return "[" + strings.Join(lines, ", ") + "]"
 }
 
-// stalePluginInstall), takes the controller's role for its tasks on the rig's listener, and
-// reports it ready, as registeredLaunch and the controller launch tests do; it answers the
-// daemon's frames as the idle rig's role process answers them, and works each task Envoy hands its
-// session in a whole turn (takeTasks); and it dials again whenever the stream drops, as `legion
-// worker-shim` does, so a daemon that boots again finds the generation's shim back. It lives as
-// long as its generation: once the launcher has removed the generation's private directory, which
-// it does once the generation's process has ended, the shim closes its connection and dials no
-// more.
 type controllerSandboxShim struct {
 	pods       *controllerSandboxPods
 	address    string
@@ -731,8 +721,7 @@ type controllerSandboxShim struct {
 	acks       int
 	registered bool
 	ended      bool
-	// queue is each task Envoy hands the generation's session, once it took its role (register).
-	queue <-chan rigTask
+	queue      <-chan rigTask
 }
 
 func (s *controllerSandboxShim) state() controllerSandboxShimState {
@@ -858,10 +847,6 @@ func (s *controllerSandboxShim) connect() error {
 	}
 }
 
-// takeTasks works each task Envoy hands the generation's session in a whole turn on writer, as
-// Oh My Pi works a card: the card's message_end, the turn's start, the model's answer and the
-// run's end, the last of the turn. It ends with the connection (done) or the session's hold of
-// the role.
 func (s *controllerSandboxShim) takeTasks(writer *shimwire.Writer, done <-chan struct{}) {
 	s.mu.Lock()
 	queue := s.queue
@@ -947,8 +932,6 @@ func (s *controllerSandboxShim) post(path string, body, answer any) (int, error)
 	return response.StatusCode, json.NewDecoder(response.Body).Decode(answer)
 }
 
-// (idleRigRoleProcess.serve): the state as not streaming, the protocol as accepted, and a
-// shutdown by having the generation's process exit.
 func (s *controllerSandboxShim) answer(writer *shimwire.Writer, frame shimwire.Frame) error {
 	switch f := frame.(type) {
 	case shimwire.NegotiateProtocol:

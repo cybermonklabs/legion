@@ -72,9 +72,6 @@ func deploymentPlanOf(steps ...string) string {
 	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\n" + deploymentTaskText + "\n:::\n"
 }
 
-// takeTask waits for the next task Envoy delivers to the claim's session. It sends the card's
-// message_end, the run start and the model's answer on the worker stream, then returns the task
-// text once the daemon records the take.
 func takeTask(c *stepClaimant) string {
 	c.r.t.Helper()
 	return c.take().Message

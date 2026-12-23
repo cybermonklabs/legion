@@ -35,7 +35,6 @@ func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 			got.State, got.Pending, turn.sent)
 	}
 
-	// The bound for the take runs out: the task is published again under its key, a repeat.
 	if fired := turn.clock.fireKind(supervise.TimerTurn); fired != 1 {
 		t.Fatalf("firing the bound for the take ran %d timers, want 1", fired)
 	}
@@ -46,8 +45,6 @@ func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 	}
 	r.wantHeldBy(turn.ref, turn.sent)
 
-	// It runs out again after the repeat: the task goes under a key of its own, a message the
-	// agent is shown again, naming the decision under the same delivery id.
 	if fired := turn.clock.fireKind(supervise.TimerTurn); fired != 1 {
 		t.Fatalf("firing the bound for the take after the repeat ran %d timers, want 1", fired)
 	}
@@ -65,7 +62,6 @@ func TestADecisionToldInATurnWhoseConfirmationFailedIsToldAgain(t *testing.T) {
 		t.Fatalf("the architect holds %+v, want %s sent again under %s", p, turn.sent, again.DedupeKey)
 	}
 
-	// The agent takes that card, and its confirmation's write tells the decision.
 	r.turnOn(machine, turn.sent)
 	if kept := keptDecisions(t, r.pool, r.records, heldTaskRoot); len(kept) != 0 {
 		t.Fatalf("%s keeps %s after the take of the task sent again, want %s told by its confirmation's write", heldTaskRoot, keptRefs(kept), turn.ref)
@@ -80,12 +76,6 @@ type refusedConfirmationTurn struct {
 	sent    string
 }
 
-// toldInATurnWhoseConfirmationIsRefused publishes a start task naming one kept decision to the
-// root's architect, and runs its take and turn while the database refuses the telling of that
-// decision. The clock stands still, so it ends inside the window the refusal opened, and its timers
-// run only when the test fires them. Each bound that runs out with no take is charged a missed
-// turn (supervise's noTake), and the test lets two run out: the budget holds three, so neither
-// charge relaunches the architect.
 func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn {
 	t.Helper()
 	clock := &heldClock{at: time.Now()}
@@ -111,8 +101,6 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 		}
 	}
 	machine, _ := r.sup.Machine(r.token)
-	// The agent takes the task's card, which is what confirms the delivery (supervise's takeTask),
-	// works it, and ends the turn.
 	sent := machine.Claim().Pending.ID
 	for _, ev := range tookAndWorked(r.token, machine.Claim().Generation, tasks[0].EventID) {
 		_ = machine.Handle(r.ctx, ev)
@@ -129,7 +117,6 @@ func toldInATurnWhoseConfirmationIsRefused(t *testing.T) refusedConfirmationTurn
 	return refusedConfirmationTurn{rig: r, clock: clock, machine: machine, ref: ref, sent: sent}
 }
 
-// it: the sweep's observation of the architect's process.
 func (turn refusedConfirmationTurn) repairAfterTheWindow(t *testing.T) {
 	t.Helper()
 	r := turn.rig

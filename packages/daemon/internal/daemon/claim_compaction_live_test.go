@@ -370,11 +370,6 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		t.Fatalf("the turn after the compaction counts providerErrorRun %v, want 1: the compaction put the run back to zero",
 			again.Attrs["providerErrorRun"])
 	}
-	// Once: the daemon's own record of every turn that took this task and ended on the provider's
-	// error. The stand-in's request count is the host's behaviour — a turn carries side requests of
-	// Oh My Pi's own, and a later release can carry others — where the daemon writes down each turn
-	// the worker stream showed take the task. That record comes over the worker stream and the
-	// report over the plugin's post, in either order, so it is waited for.
 	var turns []loggedRecord
 	r.await("the daemon's record of the owed task's turn after the compaction", time.Minute, func() bool {
 		turns = r.erroredTurns(token)
@@ -877,7 +872,6 @@ func (r *claimCompactionLive) awaitStartTaskAnswered(token claim.Token) {
 		token, task)
 }
 
-// none). It answers the task's marker and the record the daemon wrote of the turn's report.
 func (r *claimCompactionLive) erroredTurn(token claim.Token, run int) (string, *loggedRecord) {
 	r.t.Helper()
 	marker := "REFUSED-" + randomSuffix(r.t)
@@ -887,18 +881,12 @@ func (r *claimCompactionLive) erroredTurn(token claim.Token, run int) (string, *
 	return marker, r.awaitErroredTurnFrom(token, run, from, 4*time.Minute)
 }
 
-// erroredTurns is every turn of the claim that took its task and ended in a provider error, oldest
-// first: the daemon's own count of the times its agent took the claim's task and the provider
-// refused the turn, which is what "the task was sent once" is a statement about.
 func (r *claimCompactionLive) erroredTurns(token claim.Token) []loggedRecord {
 	return r.logs(func(record loggedRecord) bool {
 		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
 	})
 }
 
-// awaitErroredTurnFrom waits for the report of a turn of the claim that ended in a provider error,
-// written from the mark from on, and holds that it names the 529 the stand-in answers and, where
-// run is more than 0, that the claim's run of such turns is run.
 func (r *claimCompactionLive) awaitErroredTurnFrom(token claim.Token, run, from int, within time.Duration) *loggedRecord {
 	r.t.Helper()
 	errored := r.awaitLogFrom("a turn of "+string(token)+" to end in a provider error", from, within, func(record loggedRecord) bool {
@@ -1263,7 +1251,6 @@ func (r *claimCompactionLive) writeOverlays(work string) map[claim.Token][]strin
 type turnAnswer int
 
 const (
-	// turnReplies streams one short assistant message and ends the turn.
 	turnReplies turnAnswer = iota
 	turnErrors
 	turnFails

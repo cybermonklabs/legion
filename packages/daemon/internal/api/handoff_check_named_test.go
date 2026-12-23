@@ -258,7 +258,6 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 				}
 				look()
 			case "unconfirmed look":
-				// No card of the look's task was taken: the look id, not the turn, names the look.
 				finishesTurn(t, m, c.token)
 				id := "outbox:look:2"
 				if err := m.Handle(t.Context(), supervise.RequestDeliver{Claim: c.token, ID: id, Task: "check production", Generation: 1, CheckLook: supervise.CheckLook{Look: 2, OpenedAt: checkOpenedAt}, LookID: checkLookID}); err != nil {

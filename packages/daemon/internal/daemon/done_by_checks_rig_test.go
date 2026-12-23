@@ -418,9 +418,6 @@ func (r *doneByChecksRig) reviewOf(issue string, number int, head string, next p
 	r.waitPhaseOf(issue, next)
 }
 
-// does, and answers the task. A claim the daemon launched again since c's pane came up is met in
-// its new pane first (relaunched), so the task that launch carries reaches the walk. The barrier
-// is the card the pane wrote.
 func (r *doneByChecksRig) taskOf(c *stepClaimant) rigTask {
 	r.t.Helper()
 	return r.taskWithin(c, stepRecordsWait)

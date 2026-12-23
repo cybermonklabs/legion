@@ -88,9 +88,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 		Generation: 1, CheckLook: look2, LookID: look2ID,
 	}
 
-	// setupPublishedL1 reaches StateReady and publishes L1, so the bound for its take (TimerTurn)
-	// is armed and its publication stands, then moves the fence to look 2 (L1 ended). It answers
-	// the event id of the message L1's publish stored.
 	setupPublishedL1 := func(t *testing.T) (*harness, string) {
 		t.Helper()
 		h, fence := newLookHarness(t, queuedClaim())
@@ -159,8 +156,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				gate.release <- struct{}{}
 				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-				// Second half: once L1's send is answered, L2's retry replaces L1 as row 3. The gate
-				// still stands, so L2's publish is let through ahead.
 				gate.release <- struct{}{}
 				h.must(reqL2)
 				p := h.pending()
@@ -206,8 +201,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				h.must(reqL2)
 				h.wantPrompts(2)
 
-				// The agent takes L1's card in a turn: that card names a task the claim holds no
-				// more, and the turn is no take of L2.
 				h.must(StreamTurnStart{Claim: testToken})
 				h.must(StreamCardTaken{Claim: testToken, EventID: l1Event})
 				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
@@ -232,8 +225,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				}
 				waitFor(t, "L2 publish", gate.entered)
 
-				// The agent takes L1's card in a turn while L2's publish is in flight: the card is
-				// kept for L2's answer to match, and that answer names another message.
 				if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 					t.Fatalf("turn start during L2's publish: %v", err)
 				}
@@ -258,8 +249,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 		{
 			name: "7 L1's card after L2 is pending changes nothing",
 			run: func(t *testing.T) {
-				// L2's start replaces L1 as in row 3, so L1 is neither pending nor published for the
-				// claim, and a card of its message names no task the claim waits on.
 				h, l1Event := setupPublishedL1(t)
 				h.must(reqL2)
 				h.wantPrompts(2)
@@ -280,8 +269,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 		{
 			name: "8 taken L1 turn running replaced by L2 published into that turn",
 			run: func(t *testing.T) {
-				// queue retires a taken delivery as served and publishes the replacement at once,
-				// into the running turn, naming the task it replaces.
 				h, fence := newLookHarness(t, queuedClaim())
 				fence.open(look1, look1ID)
 				h.reach(StateReady)
@@ -378,7 +365,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			name: "11 L2 replaced L1 before restart unsent L2 is published at the hello and no turn takes it",
 			run: func(t *testing.T) {
 				h, _ := setupPublishedL1(t)
-				// Disconnect before queuing L2 so L2 replaces L1 without being published.
 				h.conns.Remove(testToken)
 				h.must(reqL2)
 				if p := h.pending(); p.ID != reqL2.ID || !p.DeliveredAt.IsZero() || p.EventID != "" {
@@ -499,8 +485,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 		{
 			name: "16 L1 confirmed stays until turn ends and Reported clears budgets",
 			run: func(t *testing.T) {
-				// The restored L1 is taken (confirmed), so the end of its turn retires it, whatever
-				// RetireLookTask answered meanwhile.
 				working := fixture(StateWorking)
 				working.Budgets = Budgets{PromptFailures: 2, PromptRetires: 1}
 				working.Pending = &Delivery{
@@ -719,7 +703,6 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 			}
 		}
 	}
-	// retiredInStore is whether the store retired the delivery id (memStore.deliveryLog).
 	retiredInStore := func(h *harness, id string) bool {
 		return slices.Contains(h.store.deliveryLog(), "retire "+id)
 	}
@@ -757,8 +740,6 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 			h.t.Fatalf("the claim is suspended by %s, want %s", got, by)
 		}
 	}
-	// published brings h to deliver's task published to a ready claim while its look is open, with
-	// no card of it taken: its publication stands.
 	published := func(h *harness, fence *lookFence, deliver RequestDeliver) {
 		h.t.Helper()
 		fence.open(deliver.CheckLook, deliver.LookID)
@@ -772,8 +753,6 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				p, pendingPublicationStands(h), deliver.ID)
 		}
 	}
-	// taken brings h to deliver's task taken by the agent's card in a turn while its look is open:
-	// the claim is working, and the stored delivery is confirmed with no run of it recorded yet.
 	taken := func(h *harness, fence *lookFence, deliver RequestDeliver) {
 		h.t.Helper()
 		published(h, fence, deliver)
@@ -805,18 +784,12 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 			h.t.Fatalf("fixture: the suspension by %s of a claim in a turn answered %v, want it held for the turn's end", req.By, err)
 		}
 	}
-	// landsAtTheTurnsEnd holds the suspension req and ends the turn that took the task, so the
-	// suspension lands at that end (turnEnded, suspendHeldAtEnd) and the task the turn took is
-	// retired with it (settle).
 	landsAtTheTurnsEnd := func(h *harness, req RequestSuspend) {
 		h.t.Helper()
 		holdsSuspension(h, req)
 		h.must(StreamTurnEnd{Claim: h.token})
 		wantSuspendedBy(h, req.By)
 	}
-	// ready: no publish from then on carries look 1's delivery id or task, and the claim holds no
-	// task of look 1. It counts no publishes, since the ready may publish the daemon's own delivery
-	// of the let-go's record (finishReady).
 	resumesWithNothingOfLook1 := func(h *harness) {
 		h.t.Helper()
 		before := len(h.prompts())
@@ -1020,9 +993,6 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				}
 				fence.end()
 
-				// No suspension lands: the turn's end retires the task the turn took (turnOver), and
-				// nothing is published (sendPending). The decision runs settle in working, before
-				// the row, and in idle, after it, and neither reads the fence for a taken task.
 				before := reads()
 				keptByTheReport(h, 0)
 				h.must(StreamTurnEnd{Claim: h.token})
@@ -1089,8 +1059,6 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 				fence.open(look1, look1ID)
 				h.reach(StateReady)
 				gate := h.tasks.holdPublishes()
-				// A check that fails while the publish waits at the gate lets it through when the
-				// test ends, so the send's goroutine does not wait at the gate after the test.
 				t.Cleanup(func() {
 					select {
 					case gate.release <- struct{}{}:
@@ -1116,7 +1084,6 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 					t.Fatalf("fixture: pending while L1 is sent = %+v, want L1 (%s) unconfirmed", p, reqL1.ID)
 				}
 
-				// The look ends before any suspension, while the publish still waits at the gate.
 				fence.end()
 				seed(h)
 				before := h.claim()

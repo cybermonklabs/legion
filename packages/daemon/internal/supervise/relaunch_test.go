@@ -1,8 +1,5 @@
 package supervise
 
-// error's, told only when the agent takes the card of a message that carried it, and told again
-// when that take is taken back. The daemon package drives the same against the real workflow (its
-
 import (
 	"context"
 	"errors"
@@ -268,7 +265,6 @@ func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 		}
 
 		base := len(h.prompts())
-		// The listener stores the fresh agent's messages for the session it registered.
 		h.tasks.answerWith(func(taskPublish) (string, error) { return replacingSession, nil })
 		h.registerFresh()
 		first := h.wantPrompts(base + 1)[base]
@@ -359,7 +355,6 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 			h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
 			h.must(RequestRetry{Claim: testToken, FreshSession: true})
 			h.wantState(StateLaunching)
-			// The listener stores the fresh agent's messages for the session it registered.
 			h.tasks.answerWith(func(taskPublish) (string, error) { return replacingSession, nil })
 			h.registerFresh()
 			fresh := h.generation()
@@ -527,8 +522,6 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 		h.relaunched()
 		h.wantPrompts(2)
 
-		// The daemon restarts with the relaunched task's publication standing, and the card the
-		// agent wrote of it reaches the new daemon, which published nothing of it.
 		h.restart()
 		h.connect()
 		h.wantPrompts(2)
@@ -550,7 +543,6 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 	})
 }
 
-// returns the message that task goes as: the record's sentence in front of the task.
 func heldAtRelaunch(t *testing.T, task string) (*harness, string) {
 	t.Helper()
 	c := queuedClaim()
@@ -696,9 +688,8 @@ func TestARelaunchSentenceToldByASettledTaskIsNotJoinedIntoTheNextLetGo(t *testi
 	t.Parallel()
 	const task = "implement the plan"
 	for _, end := range []struct {
-		name  string
-		cause string
-		// idle lets the idle process go; resend brings the claim back to send again.
+		name         string
+		cause        string
 		idle, resend func(t *testing.T, h *harness)
 	}{
 		{name: "the process dies", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
@@ -774,7 +765,6 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 
 	t.Run("no publication of it stands", func(t *testing.T) {
 		h := relaunchedHoldingNothing(t)
-		// The listener does not store the delivery the ready publishes.
 		h.tasks.answerWith(func(taskPublish) (string, error) { return "", errBoom })
 		h.relaunched()
 		h.tasks.answerWith(nil)

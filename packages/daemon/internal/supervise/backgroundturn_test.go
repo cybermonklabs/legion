@@ -21,8 +21,7 @@ import (
 func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// start brings the claim to the moment the background result's turn begins.
+		name  string
 		start func(h *harness)
 	}{
 		{name: "before the daemon publishes the task", start: func(h *harness) {
@@ -44,8 +43,6 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 			h.reach(StateReady)
 			tc.start(h)
 
-			// The background result's turn: an agent_start the daemon did not ask for, and an
-			// agent_end, with no card of the task between them.
 			h.must(StreamTurnStart{Claim: testToken})
 			h.wantState(StateWorking)
 			h.must(StreamTurnEnd{Claim: testToken})
@@ -55,8 +52,6 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 			if p == nil || !p.ConfirmedAt.IsZero() {
 				t.Fatalf("after the background result's turn the claim holds %+v, want the task untaken: that turn read no card of it", p)
 			}
-			// Whichever order it came in, the task has now been published exactly once: before the
-			// turn, or at the turn's end.
 			if sent := h.wantPrompts(1)[0]; sent.DeliveryID != p.ID {
 				t.Fatalf("the publish is %+v, want the task %s", sent, p.ID)
 			}
@@ -64,7 +59,6 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 				t.Fatal("the task was published but the claim does not hold it as delivered")
 			}
 
-			// The task's own turn, the one after the background result's, which takes its card.
 			h.must(StreamTurnStart{Claim: testToken})
 			h.take()
 			if got := h.claim().ServingRun(); got != 7 {
@@ -85,7 +79,6 @@ func TestABackgroundResultsTurnIsNotTheTasksTurn(t *testing.T) {
 			if _, ok := h.store.delivery(testToken); ok {
 				t.Error("the store still holds the delivery whose turn ended")
 			}
-			// The role was handed this task exactly once, whichever order it came in.
 			h.wantPrompts(1)
 		})
 	}
@@ -154,7 +147,7 @@ func TestATaskPublishedIntoATurnOfTheAgentsOwnIsChargedNothingWhileThatTurnRuns(
 	h := newHarness(t)
 	h.reach(StateReady)
 	base := len(h.prompts())
-	h.must(StreamTurnStart{Claim: testToken}) // the turn Oh My Pi is already in
+	h.must(StreamTurnStart{Claim: testToken})
 	h.must(RequestDeliver{Claim: testToken, Task: "the catch-up", Generation: 7})
 	h.wantPrompts(base + 1)
 
@@ -245,8 +238,6 @@ func TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask(t *testing.T) {
 	case kept.DeliveredAt.IsZero():
 		t.Error("the kept task lost its read mark: the turn took it, so the agent read it")
 	}
-	// The agent took the task and ran the turn; nothing about the provider's failure is the
-	// send's, so no budget is charged.
 	h.wantBudgets(Budgets{})
 
 	h.advance(30 * time.Second)

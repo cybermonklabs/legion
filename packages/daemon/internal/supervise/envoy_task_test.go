@@ -16,35 +16,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// taskPublish is one task the daemon published to a claim's role topic over Envoy.
 type taskPublish struct {
 	Topic     string
 	Message   string
 	Payload   map[string]any
 	DedupeKey string
 	Deadline  time.Time
-	// EventID is the event id of the message the publish stored, "" for a repeat or a refusal.
-	EventID string
-	// Answer is what the publisher answered, zero if no usable answer reached the caller.
-	Answer notify.Stored
+	EventID   string
+	Answer    notify.Stored
 }
 
-// taskPublisher stands in for the Envoy listener's publish route (notify.HTTPPublisher.PublishStored):
-// it records each publish and answers what the listener stores, for the harness's session unless
-// answer says otherwise. A first publish of a key to a holder stores a message under a fresh event
-// id; a repeat of that key to that holder stores nothing and answers with the stored message's
-// event id and the repeat mark (notify.Stored.Duplicate).
 type taskPublisher struct {
-	mu        sync.Mutex
-	publishes []taskPublish
-	answer    func(taskPublish) (string, error)
-	// gate holds every publish at the door until the test lets it through, nil for none
-	// (holdPublishes).
-	gate *publishGate
-	// stored is the event id of the message stored under each key for each holder.
-	stored map[string]string
-	minted int
-	// next is the event id the next stored message takes, "" for a minted one (storeNextAs).
+	mu         sync.Mutex
+	publishes  []taskPublish
+	answer     func(taskPublish) (string, error)
+	gate       *publishGate
+	stored     map[string]string
+	minted     int
 	next       string
 	loseAnswer error
 }
@@ -127,15 +115,12 @@ func (p *taskPublisher) loseNextStoredAnswer(err error) {
 	p.loseAnswer = err
 }
 
-// storeNextAs makes event the event id of the next message the publisher stores, so a test can
-// write the card of a message before the publish that stores it has answered.
 func (p *taskPublisher) storeNextAs(event string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.next = event
 }
 
-// eventOf is the event id of the newest message stored for delivery, "" where none is.
 func (p *taskPublisher) eventOf(delivery string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -149,15 +134,11 @@ func (p *taskPublisher) eventOf(delivery string) string {
 
 var _ notify.TaskPublisher = (*taskPublisher)(nil)
 
-// publishGate holds each publish at the door until the test lets it through (release), and says
-// which delivery reached the door (entered), so a test can land a stream event while a send is in
-// flight.
 type publishGate struct {
 	entered chan string
 	release chan struct{}
 }
 
-// holdPublishes gates every later publish (publishGate).
 func (p *taskPublisher) holdPublishes() *publishGate {
 	gate := &publishGate{entered: make(chan string, 8), release: make(chan struct{}, 8)}
 	p.mu.Lock()
@@ -166,7 +147,6 @@ func (p *taskPublisher) holdPublishes() *publishGate {
 	return gate
 }
 
-// handedTask is one publish of a task to the claim's role, whatever the listener answered.
 type handedTask struct {
 	DeliveryID, Message string
 }
@@ -270,8 +250,6 @@ func TestATaskIsPublishedToItsClaimsRoleUnderItsDeliveryIDAndPublicationIsNoTake
 	if first.Payload["delivery_id"] != "row-1" || first.Payload["claim"] != string(testToken) || first.Payload["generation"] != float64(h.generation()) {
 		t.Fatalf("payload %v, want the delivery id, the claim and its generation", first.Payload)
 	}
-	// The listener keeps a message's text only as its one-line summary where a payload is given, so
-	// the card shows the task whole only from the payload.
 	if first.Payload["task"] != first.Message || first.Message == "" {
 		t.Fatalf("payload task %q, want the task's whole text %q", first.Payload["task"], first.Message)
 	}
@@ -292,8 +270,6 @@ func TestATaskIsPublishedToItsClaimsRoleUnderItsDeliveryIDAndPublicationIsNoTake
 		t.Fatalf("budgets %+v once the bound passed with no take, want it charged as a missed turn", got)
 	}
 
-	// The next bound passes too, and its publish meets no live holder: the bound is charged, and
-	// the publish no session holds is not.
 	h.tasks.answerWith(func(taskPublish) (string, error) { return "", notify.ErrNoHolder })
 	h.advance(testRPC)
 	if got := h.budgets(); got != (Budgets{PromptFailures: 2}) {
@@ -302,10 +278,6 @@ func TestATaskIsPublishedToItsClaimsRoleUnderItsDeliveryIDAndPublicationIsNoTake
 	h.tasks.answerWith(nil)
 	h.observe(runtime.Alive)
 
-	// The second publish was a repeat of the first, which stored nothing for the holder: the bound
-	// that ran out after it gives the task a key of its own, named for the event id that repeat
-	// was answered with, and the card says it is the same task again. The delivery id stays on
-	// every publish.
 	last := h.tasks.all()
 	if len(last) < 4 {
 		t.Fatalf("published %+v, want the task again after a publish no live session held", last)
@@ -357,8 +329,6 @@ func TestAnUntakenTaskGetsAFullBoundAfterAnUnrelatedTurn(t *testing.T) {
 				h.must(StreamTurnStart{Claim: h.token})
 			}
 
-			// End the unrelated turn before the publication's deadline. The next bound
-			// must run from the end of the turn, not from the publication.
 			h.advance(testRPC / 2)
 			h.must(StreamTurnEnd{Claim: h.token})
 			h.wantState(StateIdle)
@@ -446,8 +416,6 @@ func TestTakeBoundChargesWhenTheAgentDoesNotReportStreaming(t *testing.T) {
 	}
 }
 
-// publishedTask delivers a task to a ready claim and answers the event id of the message its
-// publish stored.
 func publishedTask(h *harness, id string) string {
 	h.t.Helper()
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: id, Generation: 7})
@@ -458,7 +426,6 @@ func publishedTask(h *harness, id string) string {
 	return event
 }
 
-// wantTaskUnsettled holds that the claim still holds id, taken where taken says so.
 func wantTaskUnsettled(h *harness, id string, taken bool, after string) {
 	h.t.Helper()
 	p := h.claim().Pending
@@ -467,7 +434,6 @@ func wantTaskUnsettled(h *harness, id string, taken bool, after string) {
 	}
 }
 
-// wantTaskSettled holds that id is retired from the claim and from the store.
 func wantTaskSettled(h *harness, id, after string) {
 	h.t.Helper()
 	if p := h.claim().Pending; p != nil && p.ID == id {
@@ -551,8 +517,6 @@ func TestATakenTaskSettlesAtTheEndOfTheTurnThatReadItsCard(t *testing.T) {
 		h.reach(StateReady)
 		gate := h.tasks.holdPublishes()
 		h.tasks.storeNextAs("event-d")
-		// The decision is handled without waiting for the send it starts, which the gate holds
-		// (handle waits for every goroutine of the machine).
 		if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "task-d", Generation: 7}); err != nil {
 			t.Fatal(err)
 		}
@@ -863,8 +827,6 @@ func TestATaskWhoseTextChangedGoesUnderAKeyOfItsTextAndEitherCopyIsItsTake(t *te
 		events := workerFacts(h)
 		h.reach(StateReady)
 		publishedTask(h, "row-1")
-		// A turn of the agent's own is running when its process dies, so the relaunch records the
-		// work it cut off, and the task's next text opens with what the relaunch ended.
 		h.must(StreamTurnStart{Claim: testToken})
 		h.observe(runtime.Gone)
 		h.relaunched()

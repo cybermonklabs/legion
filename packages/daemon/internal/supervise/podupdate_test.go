@@ -40,21 +40,11 @@ func (h *harness) openUpdate(round, reasons string) {
 	h.must(PodUpdateOpen{Claim: h.token, Round: round, Reasons: reasons})
 }
 
-// asked round with a task and sent it as a prompt on the worker stream: a delivery under an id of
-// the round's own (updateTaskID), UpdateTaskedAt stamped as that daemon stamped it when it queued
-// the task (markAsked), and the delivery marked read and put to the agent. This daemon queues no
-// such task and sends none (sendPending drops it). The deploy then replaces the daemon (restart),
-// so the claim comes back holding the ask pending and unconfirmed, with no publication of it
-// standing: no Envoy message carried it, so no card the agent takes names it, and no turn takes
-// it. The claim is in round already, ready or idle.
 func (h *harness) leftAsk(round string) Delivery {
 	h.t.Helper()
 	return h.olderDaemonsAsk(round, true)
 }
 
-// takenAsk is leftAsk for an ask whose turn the older daemon saw start: the agent's turn runs,
-// and that daemon recorded the ask confirmed by it before the deploy replaced it, so the claim
-// comes back working that turn, holding the ask taken, and the end of the turn retires it.
 func (h *harness) takenAsk(round string) Delivery {
 	h.t.Helper()
 	if h.state() != StateWorking {
@@ -68,7 +58,6 @@ func (h *harness) unsentAsk(round string) Delivery {
 	return h.olderDaemonsAsk(round, false)
 }
 
-// the confirmation of the turn it saw start (takenAsk).
 func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery)) Delivery {
 	h.t.Helper()
 	h.markAsked(round)
@@ -91,7 +80,6 @@ func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery
 	return ask
 }
 
-// carriesAsk is whether a publish carries ask or any other ask of an update round: an update
 func carriesAsk(p handedTask, ask Delivery) bool {
 	_, asks := updateRoundOf(p.DeliveryID)
 	return asks || strings.Contains(p.Message, ask.Task)
@@ -1086,9 +1074,6 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 	sent := len(h.prompts())
 	round := PluginRoundPrefix + strconv.Itoa(PodUpdateContract+1)
 	h.openUpdate(round, testReasons)
-	// The worker reads the ask in a turn the older daemon saw take it, answers it and ends that
-	// turn, which retires the round's own task. The next phase task then arrives while the round
-	// holds it back.
 	h.takenAsk(round)
 	h.wantPrompts(sent)
 	h.signalUpdate("c0ffee")
@@ -1134,9 +1119,6 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 			h.reach(StateIdle)
 			sent := len(h.prompts())
 			h.m.deps.PluginContract = PodUpdateContract + 1
-			// The round an earlier daemon opened, answered by the worker in the turn that daemon
-			// saw take its ask, and holding the task the claim was handed next: the state this
-			// boot finds the claim in.
 			h.openUpdate(round, testReasons)
 			h.takenAsk(round)
 			if daemon, plugin := h.m.deps.PluginContract, h.claim().PluginContract; daemon != PodUpdateContract+1 || plugin != PodUpdateContract {
@@ -1175,7 +1157,6 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 				h.relaunched()
 			}
 
-			// of what it may have ended; the live claim's process was
 			want := next
 			if tc.suspend {
 				want = relaunchSentence(h.claim().EndedWork, true) + "\n\n" + next
@@ -1724,9 +1705,6 @@ func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateReady)
 			h.openUpdate(testRound, testReasons)
-			// The worker reads the round's ask in the turn the older daemon saw take it, and
-			// answers in it or not; the end of that turn retires the ask, so the phase's task is
-			// delivered behind it.
 			h.takenAsk(testRound)
 			h.wantPrompts(0)
 			if tc.answers {

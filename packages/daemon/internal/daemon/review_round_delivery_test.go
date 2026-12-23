@@ -75,10 +75,6 @@ func jsonString(t *testing.T, s string) string {
 	return string(encoded)
 }
 
-// one outbox row, runs the outbox's start, brings the reviewer's agent up, and answers the text of
-// the one task published to the reviewer's claim and the delivery the claim holds. The claim
-// store's own round trip of the delivery is the store's test
-// (TestADeliveryCarriesTheFactThatItNamesItsReviewRound).
 func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)

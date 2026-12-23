@@ -1069,14 +1069,6 @@ func (h *harness) restart() {
 	h.start(h.store.load(h.token))
 }
 
-// handle posts one event and waits for the decision it starts.
-//
-// A turn the agent ends after it took a task had a model answer the task in it: Oh My Pi writes
-// an assistant message for every request it makes, and a turn that took a task and wrote none
-// left it unworked (classifyTaskTurnEnd). Most cases here are about other rules and post no
-// answer, so the last run's end of a turn that took a card, with no answer posted since the card,
-// is preceded here by an answer that names no model and stopped clean, as Oh My Pi's assistant
-// message of that turn would be. A case about a turn with no answer sets silentTurns.
 func (h *harness) handle(ev Event) error {
 	switch ev := ev.(type) {
 	case StreamCardTaken:
@@ -1180,7 +1172,6 @@ func (h *harness) observe(kind runtime.ObservationKind) {
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: kind, At: h.clock.Now()}})
 }
 
-// prompts is every publish of a task to the claim's role, whatever the listener answered.
 func (h *harness) prompts() []handedTask { return h.tasksSent() }
 
 func (h *harness) wantPrompts(n int) []handedTask {
@@ -1192,8 +1183,6 @@ func (h *harness) wantPrompts(n int) []handedTask {
 	return prompts
 }
 
-// take is the agent's take of the pending task: the card of the message its newest publication
-// stored (StreamCardTaken).
 func (h *harness) take() {
 	h.t.Helper()
 	p := h.pending()
@@ -1289,8 +1278,6 @@ func (h *harness) relaunched() {
 	h.ready()
 }
 
-// and idle are reached through a delivered task, so they carry one: working holds it taken
-// (confirmed), idle has retired it.
 func (h *harness) reach(state ClaimState) {
 	h.t.Helper()
 	steps := []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}

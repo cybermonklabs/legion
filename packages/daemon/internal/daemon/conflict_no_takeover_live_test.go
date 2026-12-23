@@ -95,9 +95,6 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 		working.State, working.Pending.ID, working.Pending.Phase, working.Pending.ConfirmedAt.UTC().Format(time.RFC3339Nano))
 }
 
-// neither the tester's connection nor the implementer's is sent anything at all, nor either role a
-// task; the issue stays in testing, the tester's claim stays working on the delivery it confirmed,
-// and nothing is suspended.
 func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	t := r.t
 	if before := r.d.claim(r.test.token); before.State != string(supervise.StateWorking) {
@@ -132,8 +129,6 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	r.heldOn("the first read")
 }
 
-// nothing at all — no abort — and its role no task; its claim stays working on the delivery it
-// confirmed in step 1, nothing is suspended, and the issue stays in testing.
 func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	t := r.t
 	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)

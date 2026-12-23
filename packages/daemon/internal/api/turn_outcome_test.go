@@ -273,7 +273,6 @@ func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testin
 				Generation: before.Generation, Sequence: 1, Outcome: claim.TurnRefused, Message: "cyber_policy: synthetic refusal text",
 				HTTPStatus: status, Unprompted: true, Code: claim.TurnCodeCyberPolicy,
 			})
-			// The queued task is published in the refused turn: nothing holds it for the turn's end.
 			settled(h, token)
 			if published := h.tasks.to(token)[sent:]; len(published) != 1 || published[0].DeliveryID != "outbox:7" {
 				t.Fatalf("the daemon published %#v while the refused turn ran, want the queued task", published)

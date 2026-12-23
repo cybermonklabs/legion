@@ -23,11 +23,6 @@ const reportTimeout = 15 * time.Second
 
 var errReportTimeout = fmt.Errorf("the daemon gave no answer within the report's bound of %s", reportTimeout)
 
-// and decides nothing. No turn the bridge ends ran a prompt of the daemon's — a task reaches
-// Claude Code as an inbox delivery, the phase hook's reminder is one, and Claude Code starts a turn
-// itself when a background task finishes — so the daemon judges each from its report alone
-// (supervise's turnOutcome): every report is marked unprompted and carries the status the
-// provider refused the turn with.
 type turnReports struct {
 	url        string
 	bootToken  string
@@ -81,8 +76,6 @@ func (r *turnReports) reserve() uint64 {
 	return r.sequence.Add(1)
 }
 
-// otherwise, marked unprompted, which is what has the daemon judge it. It reports under sequence
-// where the turn reserved one (reserve), else under the next, and returns at once.
 func (r *turnReports) turnEnded(sequence uint64, refusal string, status int) {
 	if r == nil {
 		return

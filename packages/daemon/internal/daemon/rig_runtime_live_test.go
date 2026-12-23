@@ -121,7 +121,6 @@ func rigSecretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFil
 
 func killGroup(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 
-// each frame the daemon sends the shim. It changes nothing it carries.
 type rigRelay struct {
 	address  string
 	upstream atomic.Value

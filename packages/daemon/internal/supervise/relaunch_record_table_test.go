@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// constants and functions of endedwork.go). A message that names it names an older let-go's cause.
 const olderCause = "an older let-go's cause"
 
-// as relaunch_test.go's cases of a forgotten session do. Told, it stands in front of no message
-// (EndedWork.Tells), so a message that names its cause, or that says no cause was recorded, is a
 func olderToldClaim() Claim {
 	c := queuedClaim()
 	c.EndedWork = EndedWork{At: epoch.Add(-time.Hour), Cause: olderCause, Turn: true, TaskTurn: true,
@@ -56,8 +53,6 @@ func claimInNoTurn(t *testing.T, kinds ...string) *letGoCell {
 	return &letGoCell{h: h}
 }
 
-// claimInATurn is a claim working in the turn of its task, which the take of the task's card in
-// that turn confirmed (reach, takeTask), its process reporting after the turn began.
 func claimInATurn(t *testing.T, kinds ...string) *letGoCell {
 	t.Helper()
 	h := newHarnessOf(t, olderToldClaim())
@@ -93,10 +88,6 @@ type letGoKind struct {
 	died  bool
 }
 
-// retiresAfterPromptFailures is the prompt-failure retirement: the claim is published a task where
-// it holds none, and three bounds for the take of its card run out (TimerTurn, noTake), each
-// charging a missed turn and publishing the task again. The third charge retires the process
-// (chargePrompt).
 func retiresAfterPromptFailures(c *letGoCell) {
 	h := c.h
 	h.t.Helper()
@@ -118,8 +109,6 @@ func repoints(c *letGoCell) {
 	c.h.observe(runtime.StaleAddress)
 }
 
-// an older contract than the daemon's (refreshPlugin): the harness's register() walk records
-// h.deps's contract, so the relaunched process comes up on the contract this daemon now speaks.
 func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.deps.PluginContract, c.h.m.deps.PluginContract = 25, 25
@@ -214,14 +203,12 @@ type recorded struct {
 type firstPrompt int
 
 const (
-	// sentNothing is no message at all: the claim holds no task and no record that tells.
 	sentNothing firstPrompt = iota
 	sentRecordAlone
 	sentTask
 	sentTaskTakenBack
 )
 
-// and the statement that message makes of the turn (saysNoTurn, saysTurnCut, saysTaskTurn).
 type relaunchRecordRow struct {
 	kind   letGoKind
 	state  claimState
@@ -278,7 +265,6 @@ func (row relaunchRecordRow) run(t *testing.T) {
 	}
 }
 
-// wantFirstPrompt is the first of the messages the next process was sent (sent), as the row says:
 func (row relaunchRecordRow) wantFirstPrompt(h *harness, sent []handedTask) {
 	t := h.t
 	t.Helper()
@@ -328,9 +314,6 @@ func (h *harness) wantOnlyTheOlderRecord() {
 	}
 }
 
-// wantNoTaskSentInterruptedWithoutItsRecord is the rule the table holds, on every row's messages
-// and the message says that the task's turn was interrupted and why. A row whose kind let no
-// is that fault. And no message names the older let-go's cause (olderCause), nor says that the
 func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo uint64, sent []handedTask) {
 	h.t.Helper()
 	held := h.claim()

@@ -1,12 +1,5 @@
 package stream_test
 
-// The shim–listener integration test runs the real `legion worker-shim`. Bazel supplies
-// the executable through builtLegionEnv; outside Bazel the test builds cmd/legion. The shim
-// dials the real listener over Unix and TCP sockets and bridges a fake Oh My Pi, which is
-// this test binary re-executed. The hello and its acknowledgment, the spawn that waits for
-// that acknowledgment, a request and its answer, the turns held while no daemon listens,
-// and reconnect after a daemon restart all use the code that ships.
-
 import (
 	"bufio"
 	"bytes"
@@ -95,10 +88,6 @@ func runRemovingTheBuiltLegion(m *testing.M) int {
 	return testwait.Run(m)
 }
 
-// fakeOMP speaks the RPC frames the listener sends as Oh My Pi does — the negotiation and a
-// get_state answered — records every line it reads, and on SIGUSR1 reports gapTurns turns of its
-// own. Each of those turns makes one tool call whose id numbers the turn, so the order in which
-// the turns reach the listener is observable.
 func fakeOMP() int {
 	signal.Reset(syscall.SIGTERM)
 	var mu sync.Mutex
@@ -319,7 +308,6 @@ func count(lines []string, want string) int {
 	return n
 }
 
-// childFrames is every line the fake OMP read on its stdin, as its frame type.
 func childFrames(t *testing.T, path string) []string {
 	t.Helper()
 	body, err := os.ReadFile(path)
@@ -489,7 +477,6 @@ func bridge(t *testing.T, legion, addr string) {
 		t.Fatalf("Await: %v", err)
 	}
 
-	// A request reaches OMP, and its answer comes back.
 	state, err := conn.GetState(ctx)
 	if err != nil || state.IsStreaming {
 		t.Fatalf("GetState = %+v, %v; want OMP's answer that no turn runs", state, err)
@@ -537,7 +524,6 @@ func bridge(t *testing.T, legion, addr string) {
 			stream.TurnEnd{Claim: integrationClaim, Terminal: true})
 	}
 
-	// The new connection carries a request to OMP.
 	if _, err := conn.GetState(ctx); err != nil {
 		t.Fatalf("GetState after the restart: %v", err)
 	}

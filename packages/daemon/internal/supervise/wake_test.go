@@ -1162,9 +1162,6 @@ func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: task, ID: "outbox:7", Row: 7, Generation: 7})
 	sent := h.pending().ID
 
-	// The launch parks over the process the agent is on, and that process takes the card of the
-	// task it was already published: the turn starts inside the wait and still runs at the
-	// launch's turn.
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
 	h.must(StreamTurnStart{Claim: h.token})
@@ -1743,7 +1740,6 @@ func TestALaunchRefusedAtItsTurnBindsTheTakeItsPublishedTaskAwaits(t *testing.T)
 		t.Fatal("the publication the refusal kept waits for its take on nothing, want the bound armed again")
 	}
 
-	// No card of it is taken within the bound, so it is charged as a missed turn.
 	h.advance(testRPC)
 
 	h.wantBudgets(Budgets{PromptFailures: 1})
@@ -2170,7 +2166,6 @@ func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *tes
 	}
 	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
 
-	// Only the owed task was ever published; the operator's goes at the ready of the process this
 	h.wantPrompts(1)
 	h.relaunched()
 

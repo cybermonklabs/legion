@@ -351,9 +351,6 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("a production check's look after the issue's merge", func(t *testing.T) {
-		// The stop must not retire a published card the tester never took. The look's start
-		// drops that stale task after the merge leaves testing. A taken and worked task, by
-		// contrast, is retired at the stop.
 		for _, tc := range []struct {
 			name   string
 			worked bool

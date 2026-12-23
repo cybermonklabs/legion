@@ -465,12 +465,11 @@ const (
 	onSuspendTimer      eventKind = timerPrefix + eventKind(TimerSuspend)
 	onRelaunchTimer     eventKind = timerPrefix + eventKind(TimerRelaunch)
 	onWakeTimer         eventKind = timerPrefix + eventKind(TimerWake)
-	// The wait a turn that ended in a provider error arms (taskErrored).
-	onPromptRetryTimer eventKind = timerPrefix + eventKind(TimerPromptRetry)
-	onPauseTimer       eventKind = timerPrefix + eventKind(TimerPause)
-	onPodStartTimer    eventKind = timerPrefix + eventKind(TimerPodStart)
-	onRereadTimer      eventKind = timerPrefix + eventKind(TimerReread)
-	onWindowEndTimer   eventKind = timerPrefix + eventKind(TimerWindowEnd)
+	onPromptRetryTimer  eventKind = timerPrefix + eventKind(TimerPromptRetry)
+	onPauseTimer        eventKind = timerPrefix + eventKind(TimerPause)
+	onPodStartTimer     eventKind = timerPrefix + eventKind(TimerPodStart)
+	onRereadTimer       eventKind = timerPrefix + eventKind(TimerReread)
+	onWindowEndTimer    eventKind = timerPrefix + eventKind(TimerWindowEnd)
 
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
@@ -727,8 +726,6 @@ func fillTable(t *builder) {
 	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateReady, StateIdle}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
-	// The publish's own outcome, from the send's goroutine. A working claim is sent its task as a
-	// ready one is: the agent reads the card at its next step.
 	t.row(onPublished, "the task was published to the claim's role: wait for the agent's take of it, or take it now where its card came first", taskPublished,
 		[]ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onPublished, noSend, unready...)
@@ -739,7 +736,6 @@ func fillTable(t *builder) {
 	t.ignore(onRefused, noSend, unready...)
 	t.ignore(onRefused, noSend, gone...)
 
-	// The agent's take of a task: its card's message_end on the stream.
 	t.row(onCardTaken, "the agent took an Envoy card: the take of the pending task where it names the task's publication", cardTaken,
 		[]ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
 	t.row(onCardTaken, "the agent took an Envoy card before it said ready: keep it, so the ready takes the task it names", cardBeforeReady,
@@ -1044,9 +1040,6 @@ func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
 	}
 }
 
-// The runtime's sweep gives a task that is still waiting another chance to publish, including
-// when an earlier attempt's answer was lost. A working agent can read the card at its next step.
-// A restored working claim's sweep first asks whether its turn has ended (askTurnOver).
 func observe(m *Machine, ctx context.Context, ev Event) error {
 	return m.judge(ctx, ev.(RuntimeObservation).Observation, func(ctx context.Context) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
@@ -1082,8 +1075,6 @@ func reconnected(m *Machine, ctx context.Context, _ Event) error {
 	return m.sendPending(ctx)
 }
 
-// may be waiting on an end an earlier daemon received and never recorded, so its first
-// hello checks the turn. The hello can also trigger publication without waiting for a turn's end.
 func reconnectedMidTurn(m *Machine, ctx context.Context, _ Event) error {
 	if m.send != nil {
 		m.helloDuringSend = true
@@ -1101,8 +1092,6 @@ func reconnectedMidTurn(m *Machine, ctx context.Context, _ Event) error {
 
 const unansweredAsksWarn = 3
 
-// askTurnOver recovers a working claim whose turn end may have been lost at daemon restart.
-// The agent's streaming state can end the wait but cannot take a delivery.
 func (m *Machine) askTurnOver(ctx context.Context) error {
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
@@ -1121,7 +1110,6 @@ func (m *Machine) askTurnOver(ctx context.Context) error {
 	}
 	m.unansweredAsks = 0
 	if state.StartupHold {
-		// Startup can clear without a turn end, so the next sweep still needs to ask.
 		return nil
 	}
 	if state.IsStreaming {
@@ -1140,10 +1128,6 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 	return m.probe(ctx, nothing, TimerProbe, m.deps.Timeouts.Probe)
 }
 
-// running claim that records none (Claim.SessionAgent, the rule Delivery.Agent owns), once the
-// listener has stored the task for that session (taskPublished), and writes the claim with the
-// delivery where it took it; it reports whether it took the agent. A task of no agent, and a claim
-// that records one already, leave it alone and write nothing.
 func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded bool, err error) {
 	if m.claim.SessionAgent != "" || p.Agent == "" {
 		return false, nil
@@ -1152,8 +1136,6 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 	return true, m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
 }
 
-// A failed publish is not an agent's refusal and cannot charge its budget or undo a card take.
-// Keep the failure on the delivery so an operator can tell why it waits.
 func refused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(TaskPublishFailed)
 	resend := m.helloDuringSend
@@ -1191,30 +1173,15 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	return nil
 }
 
-// turnStarted is a turn starting in a ready or idle claim: the claim is working, and records when
-// this turn began (Claim.LastTurnStart), which is persisted with it: the time is a reader's only
-// handle on how long the agent has been in the turn it is in. A start takes no task. The agent
-// takes a task by writing its card (cardTaken), in this run or a later one, so a turn of the
-// agent's own, a background job's wake, an Envoy message's, and the turn that reads the pending
-// task all start alike, and the run whose card is the take is the task's (takeTask).
-// carried a task for it: a wake for a delivery the daemon publishes to the role
-// (endState). A run that starts clears what the last one's answers said (Machine.runStopReason).
 func turnStarted(m *Machine, ctx context.Context, _ Event) error {
 	m.lostCompaction = nil
 	m.runStopReason = ""
-	// A step in this turn can delay the card, so the next idle period starts a full bound.
 	m.disarm(TimerTurn)
 	m.claim.State = StateWorking
 	return m.beginTurn(ctx, m.startTurn)
 }
 
-// beginTurn records a turn's start in a claim the start has just put in working (turnStarted), or
-// one working for a compaction (turnStartedWhileBusy): dateStart dates the turn
-// (Claim.LastTurnStart) and writes its start line, the durable write records the claim working,
-// and the turn's step is written. The start names no task, since a turn's start takes none: the
-// take that comes in the turn names it in the turn's end line (takeTask).
 func (m *Machine) beginTurn(ctx context.Context, dateStart func(delivery string)) error {
-	// would leave exactly that decision silent again.
 	dateStart("")
 	if err := m.durableWrite(ctx, StateWorking, m.persist); err != nil {
 		return err
@@ -1249,36 +1216,11 @@ func toolStepped(m *Machine, ctx context.Context, ev Event) error {
 	return m.putStep(ctx, step)
 }
 
-// by the order they were registered in: the order the machine handles their events in says
-// nothing.
 func (m *Machine) staleStep(s StreamToolStep) bool {
 	conn, connected := m.deps.Conns.Conn(m.claim.Token)
 	return !connected || s.ConnSequence < conn.Sequence()
 }
 
-// turnStartedWhileBusy is a run starting in a claim that is already working. A claim working a
-// turn stays open across its runs and a compaction can have a turn of its own.
-// One is a claim whose turn this daemon read: the run that starts is the next run of that turn,
-// after one whose end said the turn goes on (StreamTurnEnd.Continues, which wrote that run's end
-// line), or after one whose end never reached the daemon, whose end line it writes here, marked
-// as an end it did not read (logRunInOpenTurn). Either way it writes the new run's start line. A
-// claim a restart restored in a turn writes none for the first start it reads, which may be the
-// start of the turn an earlier daemon recorded; that start is the one this daemon read, so a later
-// one writes them. A take before the run (takeTask, a card folded in between runs) opened the
-// turn the same way, and the run that reads its card is a run of it.
-// A claim working for a compaction with no turn under it is different: the one this daemon took
-// (Machine.compacting), and one a daemon restart restored working with its times showing no turn
-// open (Claim.OpenTurn), which is a claim stored working for a compaction that restart forgot
-// (compactStart closed any turn its times showed open). A turn starting there, an Envoy card's
-// that the session took while it was being compacted, is decided and recorded as any start is
-// (beginTurn, startTurn): it is dated, and its start line is written here, because its end writes
-// the end line (turnEnded), and an operator reads an end with no start as a turn the daemon never
-// saw begin. beginTurn's durable write stores that date, so a daemon restarted while this turn
-// runs reads it from the store, and the controller keeper ends it past its bound rather than
-// reading it as no turn. Under this daemon's own compaction the turn is
-// recorded on the compaction too: its end would otherwise reach an idle claim, where it means
-// nothing, and the compaction's end would hand the claim back while the agent still works
-// (compactEnded).
 func turnStartedWhileBusy(m *Machine, ctx context.Context, _ Event) error {
 	m.lostCompaction = nil
 	m.runStopReason = ""
@@ -1309,34 +1251,6 @@ func (m *Machine) logRunInOpenTurn() {
 	m.logTurn(turnStartedLine, "", "inOpenTurn", true)
 }
 
-// turnEnded is a run of the agent ending. A run whose end is not the last of its turn
-// (StreamTurnEnd.Continues) ends nothing but itself: the next run of the turn follows at once, and
-// reads what this run took too late to read, so the claim stays working and the task the turn
-// took stays its own (runContinues).
-//
-// The last run's end is the turn over: the task the turn took is done, or owed again where the
-// run ended on the provider's failure (endTaskTurn), the delivery whose turn it was retires
-// (settle), and one queued meanwhile goes — unless a suspension is held for this turn
-// (holdSuspension), which runs instead; a stop the runtime refuses leaves the claim idle, still
-// holding it. The agent just said where it is, so nothing is left to ask it after a restart. The
-// claim records when the turn ended (Claim.LastTurnEnd) before any of that: every path out of
-// here persists the claim, and the time is what tells an idle worker that finished a moment ago
-// from one idle since yesterday. The cards a publish in flight may name are marked read by an
-// ended turn (cardsEnded), so the answer that names one settles its task as this end would have.
-// writes that line. The line names what this turn's own start line named, or the task a take in
-// it confirmed (startTurn, takeTask, endTurn), because no reading of the claim can answer what
-// the ending turn was. Every other way out of a turn writes a line of its own instead, which is
-// what a reader who found a start and no end looks for:
-// Ending the turn clears its restart check and leaves a lost compaction no working state to explain.
-// confirmed is no task cut off in its turn (recordEnd).
-// can start and end under the compaction — an Envoy card's — and taking that turn's end for the
-// compaction's end would hand the claim its owed task while Oh My Pi is still writing the handoff
-// document. CompactEnded is the only end of a compaction (compactEnded). The end is recorded on
-// the compaction all the same: the turn it ends is over, so the compaction's end has none to
-// leave the claim working for, and a claim that has had a turn goes back idle rather than ready.
-// Its end line is written before that return (endTurn), because the turn ended, and it closes a
-// start line of its own: a turn that starts under a compaction writes one too
-// (turnStartedWhileBusy), so a reader counting starts against ends finds the pair.
 func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	if ev.(StreamTurnEnd).Continues {
 		m.runContinues()
@@ -1352,9 +1266,6 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
-	// The task's end is decided in memory first, and the turn's end goes on whatever its write
-	// did: a write the rule owes leaves the delivery unsaved for the settle to write, and the claim
-	// is idle all the same, since the agent's turn is over.
 	taskErr := m.endTaskTurn(ctx, result)
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
@@ -1386,25 +1297,11 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	return m.afterTurn(ctx)
 }
 
-// runContinues is the end of a run that is not the last of its turn (StreamTurnEnd.Continues):
-// Oh My Pi ends a run that way where a message or an Envoy card the run took at its last step,
-// too late for it to read, starts the next run at once. The turn goes on, so the claim stays
-// working, its task stays the turn's, and nothing a turn's end does runs. The run's end line is
-// written, marked as no end of its turn, and the next run's start writes its start line
-// (turnStartedWhileBusy, Machine.runEnded).
 func (m *Machine) runContinues() {
 	m.logTurn(turnEndedLine, m.turnsDelivery, "turnContinues", true)
 	m.runEnded = true
 }
 
-// afterTurn runs what the machine held for the agent's turn once the turn's end has been seen and
-// the task the turn took has been decided (endTaskTurn, settle). What it holds reads the worker's
-// hands — the stale-plugin relaunch would take an unretired task back from the process it replaces
-// (refreshPlugin) — so it runs only once the task whose turn just ended is settled. The send runs
-// last, as it does from every other decision.
-// Two ends run this: a turn's (turnEnded) and a compaction's (compactEnded). A stale-plugin
-// relaunch held for a turn that never ends here — its process died, or the claim was let go —
-// waits for its lane: the next sweep posts
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
@@ -1424,12 +1321,6 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 	return m.sendPending(ctx)
 }
 
-// so no turn of its own was open, and what the end tells it is that the agent's own turn is over.
-// An end that is not its turn's last (StreamTurnEnd.Continues) tells nothing: the next run follows.
-// A task it holds that no agent has read goes now (sendPending); a task already read, or no task
-// at all, leaves nothing to do, but for a reviewer whose process reads another head than its
-// record's, which is started again at the record's head first (reviewTurnEnded), as at the end of
-// a turn the daemon saw begin.
 func blindTurnEnded(m *Machine, ctx context.Context, ev Event) error {
 	if ev.(StreamTurnEnd).Continues {
 		return nil
@@ -1563,7 +1454,6 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	return m.staleRegistration(ctx, r.PluginContract)
 }
 
-// ready is the agent saying it can take a task. The time is kept on the claim (Claim.LastReady),
 func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.keptPlace = wakepace.KeptPlace{}
 	m.claim.WakePlace = nil
@@ -1744,9 +1634,6 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 	return m.end(ctx, noEnd)
 }
 
-// in its first task (Machine.start, startFresh, Deps.SessionLost).
-// Clearing the path here instead would reach that same fresh agent silently.
-// Nothing of the workspace is recovered either way: a later start of the
 func issueClose(m *Machine, ctx context.Context, _ Event) error {
 	return m.end(ctx, noEnd)
 }
@@ -1777,7 +1664,6 @@ func forgetSession(m *Machine, ctx context.Context, ev Event) error {
 	return m.persist(ctx)
 }
 
-// comes from its fresh session alone. The sentence reaches the first task of the agent that
 func forgottenBy(by SuspendSource) (string, error) {
 	switch by {
 	case SuspendedByOperator:
@@ -1914,7 +1800,6 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	// observation. sendPending still checks the project's release and every other delivery hold.
 	return m.sendPending(ctx)
 }
 
@@ -1969,8 +1854,6 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	return m.leaveRound(ctx)
 }
 
-// release's leave of its pod. They differ only in what they log. sendPending rechecks the
-// claim's readiness and the project's release hold before publishing anything.
 func (m *Machine) leaveRound(ctx context.Context) error {
 	if err := m.dropUpdateTask(ctx); err != nil {
 		return err
@@ -2016,9 +1899,6 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
 		"round", m.claim.UpdateRound, "head", signal.Head)
-	// The worker answered while this assignment's task could be in its turn. The end of that turn
-	// cannot certify the interrupted work, even if the take of its card or the round's end arrives
-	// later.
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 	}

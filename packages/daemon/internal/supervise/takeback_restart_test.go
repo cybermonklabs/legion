@@ -110,7 +110,6 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	wantTakeBackPending(h, before.Pending.Task)
 	stored := h.store.load(h.token)
 	memory := h.claim()
-	// PutClaimStep owns Step. The claim write leaves that column as it was.
 	memory.Step = stored.Step
 	if !reflect.DeepEqual(StoredClaim(stored), StoredClaim(memory)) || !reflect.DeepEqual(stored.Pending, memory.Pending) {
 		t.Fatalf("stored claim or delivery differs from memory after writes recover: state = %s, delivery = %+v", stored.State, stored.Pending)
@@ -159,7 +158,6 @@ func TestAFailedPublishOfAnUnconfirmedTaskDoesNotCarryTheDelivery(t *testing.T) 
 	wantSuspensionWritesTheClaimAlone(h, task)
 }
 
-// second turn has taken the task, and the store still counts the death against that task.
 func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
 	t.Helper()
 	h := workingClaim(t)
@@ -176,10 +174,6 @@ func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
 	return h, before
 }
 
-// failProviderTakeBack ends the turn that took the pending task on the provider's failure: its
-// last answer stopped on "error" (StreamAnswered.StopReason), so the turn's end takes the task
-// back. Its store failure blocks every write with a delivery but leaves a claim-alone write free
-// to land, and the take-back's write is the one it fails.
 func failProviderTakeBack(h *harness) {
 	h.t.Helper()
 	h.store.fail("PutDelivery", errBoom)
@@ -189,9 +183,6 @@ func failProviderTakeBack(h *harness) {
 	}
 }
 
-// wantPublishedAgainOfItsOwn is one publish of task after the first sent, under a key other than
-// the one its taken message went under, which stored a message of its own: the session that took
-// the earlier message holds it, so a repeat of it would reach nobody.
 func wantPublishedAgainOfItsOwn(h *harness, sent int, task *Delivery) {
 	h.t.Helper()
 	published := h.tasks.all()

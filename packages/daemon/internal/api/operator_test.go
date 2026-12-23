@@ -1622,7 +1622,6 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 		t.Fatalf("pending %+v, want the record beside the three times, of which only the queue has happened", pending)
 	}
 
-	// The agent's take of the published task: the task is read and confirmed, and supervise's
 	confirmed := failing
 	confirmed.DeliveredAt, confirmed.EventID, confirmed.ConfirmedAt = failedAt.Add(time.Second), "0123456789abcdef0123456789abcdef", failedAt.Add(2*time.Second)
 	confirmed.SendFailures, confirmed.LastSendFailureAt, confirmed.LastSendError = 0, time.Time{}, ""

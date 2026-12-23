@@ -154,8 +154,6 @@ exports_files(
     ],
 )
 
-# The control patch of busy-relaunch-delivery.sh that mutates this package, applied to a copy of it
-# and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_busy_relaunch_delivery_no_ended_work",

@@ -39,8 +39,6 @@ const CompactTimeout = 10 * time.Minute
 // that come back — the agent taking a task's card, a run starting and ending, the connection
 // closing — are events on the stream, never return values here.
 type Conn interface {
-	// GetState distinguishes an idle agent from one in a turn or still holding deliveries
-	// for startup, so the supervisor can decide whether to keep waiting.
 	GetState(ctx context.Context) (ConnState, error)
 	Shutdown(ctx context.Context) error
 	Compact(ctx context.Context, customInstructions string, bound time.Duration) error

@@ -202,15 +202,6 @@ const relaunchWaitLine = "supervise: the relaunch waits: the launch check holds 
 
 const relaunchRefusedLine = "supervise: the lifecycle check of the retired process's relaunch failed; trying it again at the probe interval"
 
-// the store would arm for it (NewMachine), and the bound a standing publication of the task waits
-// for its take on. Its callers are a parked launch's turn that launches nothing — the lifecycle refusal it
-// would meet no deadline and a published task would wait for its take on nothing.
-// again at its own pass. The take bound goes with them for an untaken task whose publication
-// stands (publicationStands), on a claim not in a turn: it is armed for the same RPC wait the
-// publication was given, so a card the agent never takes still ends rather than waiting for ever
-// (noTake). A process the daemon already found gone takes no card (Machine.processGone), so the
-// bound is not armed again over it: doing so would charge a prompt failure for a process that no
-// longer exists.
 func (m *Machine) watchAgain() {
 	if m.claim.Locator == nil {
 		return

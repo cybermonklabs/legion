@@ -199,10 +199,6 @@ func TestEndsFromOutsideFarPastTheLimitNeverFailAnIdleClaim(t *testing.T) {
 	}
 }
 
-// record's turn runs to completion — the card of its message takes the record, and the turn's end
-// completes and retires it — so the claim holds nothing again, and the next turn a message starts
-// is a message's. A kind given no record, the controller, holds nothing at all, though what its
-// last let-go ended is still to tell.
 func (h *harness) relaunchRecordRuns(record bool) {
 	h.t.Helper()
 	h.wantState(StateReady)
@@ -217,7 +213,6 @@ func (h *harness) relaunchRecordRuns(record bool) {
 	if p == nil || !p.Relaunch() {
 		h.t.Fatalf("the relaunched claim holds %+v, want the relaunch's record alone", p)
 	}
-	// The agent takes the record's card at once, as it takes any card published at its ready.
 	h.must(StreamTurnStart{Claim: h.token})
 	h.take()
 	if c := h.claim().Pending; c == nil || c.ID != p.ID || c.ConfirmedAt.IsZero() {
@@ -614,8 +609,6 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			return RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone,
 				At: h.clock.Now(), EndReading: tc.reading, Displaced: tc.displaced}}
 		}
-		// wantNoTurnBound fails unless the bound for the take stays disarmed past the RPC wait
-		// twice over and nothing but the end itself is charged, in the claim and in the store.
 		wantNoTurnBound := func(t *testing.T, h *harness, after string) {
 			t.Helper()
 			if h.armed(TimerTurn) {
@@ -636,7 +629,6 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			}
 			sent := waitFor(t, "the publish", gate.entered)
 			h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-			// The publish waits at the listener's door, so the report is not waited on behind it.
 			if err := h.m.Handle(h.ctx, obs(h)); err == nil {
 				t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
 			}

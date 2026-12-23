@@ -32,9 +32,7 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the earlier database: %v", err)
 	}
-	// those two, and every column of the earlier schema stands but those a later migration dropped
-	// (laterDropped), which a rollback's newer ways back restore before this one runs.
-	laterDropped := []string{"pending_task_deliveries.marked_by"} // 20261221162418_delivery_envoy_event
+	laterDropped := []string{"pending_task_deliveries.marked_by"}
 	migrated := rowsAsText(t, st, columns)
 	own := []string{"claims.role_entries", "pending_task_deliveries.role"}
 	for _, column := range own {

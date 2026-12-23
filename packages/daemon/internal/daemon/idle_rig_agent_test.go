@@ -57,10 +57,6 @@ type idleRigRole struct {
 	stopGate     chan struct{}
 }
 
-// idleRigMessage is one message a role process recorded, with the moment it arrived. ID is the
-// Envoy message's event id. Delivery is the delivery a task names (its payload's delivery_id),
-// the id the daemon's own log names the task by; any other message carries none. Replaces is the
-// delivery a task takes the place of (its payload's replaces), "" for none.
 type idleRigMessage struct {
 	ID         string
 	Delivery   string
@@ -71,32 +67,6 @@ type idleRigMessage struct {
 	DuringTurn string
 }
 
-// idleRigPlan is what a role process does with the next task it is given: take it, writing its
-// card and working it in a turn, or take nothing, which is the shape of a resume that never
-// reaches its first turn: the task is recorded and no card is written, so the daemon sees no
-// take. Topics are the topics the process registers with the Envoy listener beside its agent
-// subject, as `envoy_subscribe` adds one.
-// after every turn it takes (idleRigRoleProcess.takeTask), and between turns whenever it changes
-// the rig sets the role a plan without it, which the process reads every idleRigPoll; the relay
-// meanwhile records every task that arrives (WirePrompts). WorkspaceChanged is what the
-// the issue's branch set to that commit and pushed. StayInTurn opens a turn on the next task
-// even without TakeTurn and keeps it open until the plan no longer sets StayInTurn.
-// WithholdRole makes a process report ready without taking its claim's role topic. A publish
-// finds no holder until the process reads a plan that no longer withholds it
-// (idleRigRoleProcess.watchActivity).
-// This is a test gate, not a first-turn hold in the daemon.
-// The listener keeps a role claim once taken, so a test withholds the topic on the seed's plan
-// (idleRigSeed.plan), which the first process of the role reads as it starts.
-// HoldsTurn keeps a turn open until the test lets it end (idleRigAgents.releaseTurn). It
-// starts the turn even without TakeTurn.
-//
-// WithholdsDone is a session that never answers done for a frame its consumer relays: it
-// answers received and records the message, so the next process of the same session is
-// relayed the message again.
-//
-// SessionPerSpawn names a fresh session for its launch generation instead of its start time.
-// Its file is /legion/sessions/<pod>-<role>-g<generation>.jsonl. A process started with
-// --resume=<file> keeps the session that file names in either case.
 type idleRigPlan struct {
 	HoldsTurn                   bool                 `json:"holdsTurn"`
 	TakeTurn                    bool                 `json:"takeTurn"`
@@ -131,7 +101,6 @@ type idleRigWorkspaceAnswer struct {
 
 var idleRigReleaseAsk = regexp.MustCompile(`round: \\?"(release:[0-9]+)\\?"`)
 
-// was given, and answers what the next task should do. A role process reaches it at
 type idleRigAgents struct {
 	t    *testing.T
 	url  string
@@ -216,11 +185,8 @@ func (a *idleRigAgents) role(pod, role string) idleRigRole {
 	return copied
 }
 
-// prompts is every task the daemon gave the role over Envoy, as the role's serial handler took
-// it up.
 func (a *idleRigAgents) prompts(pod, role string) []idleRigMessage { return a.role(pod, role).Prompts }
 
-// messages is every other message the role's session was given, relayed from its own consumer.
 func (a *idleRigAgents) messages(pod, role string) []idleRigMessage {
 	return a.role(pod, role).Messages
 }
@@ -325,8 +291,6 @@ func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
 	writeIdleRigJSON(w, map[string]string{})
 }
 
-// record files tasks, turn boundaries and other messages separately so a test can tell
-// what reached the session before its current turn ended.
 func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 	var request struct{ Pod, Role, Kind, ID, Delivery, Replaces, Text, DuringTurn string }
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -516,12 +480,9 @@ type idleRigRoleProcess struct {
 	reader  chan struct{}
 	closed  bool
 
-	// turn is the delivery the agent is working. The relay and get_state still read it while
-	// the serial task consumer is waiting for the turn to end.
-	turnMu sync.Mutex
-	turn   string
-	tasks  chan idleRigTask
-	// tasksDone stops the relay from waiting for space once the process stops serving tasks.
+	turnMu    sync.Mutex
+	turn      string
+	tasks     chan idleRigTask
 	tasksDone <-chan struct{}
 
 	claimToken     claim.Token
@@ -599,8 +560,6 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 	return p, nil
 }
 
-// spawnSession keeps the session the launcher resumed, or names a new session before the
-// process opens its delivery. The generation-based name lets a test match the files of one role.
 func (p *idleRigRoleProcess) spawnSession(perGeneration bool) {
 	if p.resume != "" {
 		p.sessionFile = p.resume
@@ -688,8 +647,6 @@ func (p *idleRigRoleProcess) run() error {
 	if plan.ExitBeforeReady {
 		return fmt.Errorf("the rig's role process exits before readiness")
 	}
-	// The shim serves control frames beside the agent. Start both loops before ready so a card
-	// relayed from a resumed session's consumer can be taken even before ready returns.
 	served := make(chan error, 2)
 	go func() { served <- p.serveRedialling(reading) }()
 	go func() { served <- p.takeTasks(reading) }()
@@ -885,10 +842,6 @@ func (p *idleRigRoleProcess) openDelivery() error {
 	return nil
 }
 
-// acknowledges the message to the consumer, unless the plan withholds it (WithholdsDone). A task
-// the daemon published (idleRigTaskOf) is recorded as it arrives, with the delivery whose turn was
-// running then, and queued for the serial consumer (takeTasks), which writes its card; every other
-// message is recorded as one the session was given. A frame whose stream sequence this process has
 func (p *idleRigRoleProcess) relayed(msg *nats.Msg) {
 	if msg.Header.Get(idleRigProbeHeader) == "1" {
 		if msg.Reply != "" {
@@ -941,16 +894,10 @@ func (p *idleRigRoleProcess) relayed(msg *nats.Msg) {
 	p.reply(msg, idleRigRelayDone)
 }
 
-// idleRigTask is a task the daemon published to the session's role, as its consumer relayed it:
-// the envelope's event id, which the card the session writes names, and the delivery, the delivery
-// it replaces and the text its payload carries (supervise's taskPayload).
 type idleRigTask struct {
 	EventID, Delivery, Replaces, Text string
 }
 
-// idleRigTaskOf reads a relayed envelope as a task: one whose payload names a delivery. The
-// listener keeps a message's text only as its one-line summary where the sender gives a payload,
-// so the task's whole text is the payload's own.
 func idleRigTaskOf(item idleRigEnvelope) (idleRigTask, bool) {
 	var payload struct {
 		Task       string `json:"task"`
@@ -1141,7 +1088,6 @@ func (p *idleRigRoleProcess) ready() error {
 	}, nil)
 }
 
-// every task it is given, and twice more after every turn it takes (takeTask). It names the
 func (p *idleRigRoleProcess) reportActivity() error {
 	p.reportMu.Lock()
 	defer p.reportMu.Unlock()
@@ -1200,8 +1146,6 @@ func (p *idleRigRoleProcess) report(kinds []string) error {
 	return err
 }
 
-// serve keeps the worker stream responsive while the agent is in a turn. A slow workspace
-// read replies on the connection that asked for it, not on a later connection after a redial.
 func (p *idleRigRoleProcess) serve() (shutdown bool, err error) {
 	readDone := make(chan struct{})
 	p.writeMu.Lock()
@@ -1280,8 +1224,6 @@ func (p *idleRigRoleProcess) readUnpushed(read shimwire.ReadUnpushed, writer *sh
 	return writer.WriteFrame(answer)
 }
 
-// takeTasks consumes the Envoy queue in order, independently of worker stream redials. A task
-// relayed during a turn is recorded then, but its card is taken only after that turn ends.
 func (p *idleRigRoleProcess) takeTasks(ctx context.Context) error {
 	for {
 		select {
@@ -1306,7 +1248,6 @@ func (p *idleRigRoleProcess) takeTask(ctx context.Context, task idleRigTask) err
 		return err
 	}
 	if !plan.HoldsTurn && !plan.StayInTurn && !plan.TakeTurn {
-		// A task may reach the session without ever reaching a turn. No card is taken.
 		return p.reportActivity()
 	}
 	p.setTurn(task.Delivery)
@@ -1345,8 +1286,6 @@ func (p *idleRigRoleProcess) takeTask(ctx context.Context, task idleRigTask) err
 	if err := p.recordTurn(ctx, task.Delivery, "turn_end"); err != nil {
 		return err
 	}
-	// A scripted turn can end before the daemon finishes recording its start. A release would
-	// count a report older than LastTurnStart as missing, so report again after the turn.
 	go func() {
 		time.Sleep(idleRigTurnReportDelay)
 		if err := p.reportActivity(); err != nil {

@@ -106,9 +106,6 @@ func (r *behindEntryFenceLive) testerWorksItsEntry() {
 		r.key, got.Phase, r.entry, got.PullRequest.Head, working.State, r.delivery, firstLine(task.Message))
 }
 
-// turn it is in, and ends that turn. The implementer takes the task and the tester opens its
-// own turn. The listener refuses later tester publications so its claim still serves the entry
-// before the implementer's push and completion raise the next one.
 func (r *behindEntryFenceLive) testingIsEnteredAgain() {
 	t := r.t
 	const reason = "the tests show a fault in the code; back to implementing"

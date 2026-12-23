@@ -47,7 +47,6 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 				tasks := tasksOf(r.sup)
 				var machine *supervise.Machine
 				if held.newsOnly {
-					// that task carries no news, and is then published the news alone.
 					r.architectRow(1, "Take the tree up.")
 					r.queueArchitectStart(record.SuperviseRequest{Task: "Take the tree up.", Entry: 1})
 					r.run(startOf(pathRoot, claim.RoleArchitect, false))
@@ -103,8 +102,6 @@ func TestANewerEntrysTaskTakesTheUntakenNewsOfARootArchitectAndTellsIt(t *testin
 				newsTask := *p
 				r.wantTold("before the newer entry's start", pathRoot, record.AudienceArchitect, 4, false)
 
-				// Every task published to the architect's role before the newer entry's start, of
-				// every process the claim ran.
 				before := len(tasks.to(token))
 				r.architectRow(2, "Carry the tree on.")
 				r.queueArchitectStart(record.SuperviseRequest{Task: "Carry the tree on.", Entry: 2})

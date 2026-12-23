@@ -168,12 +168,6 @@ func (r *pauseRuntime) suspendedOf(token claim.Token) int {
 	return count
 }
 
-// A task the daemon publishes to a claim's role (taskOf) goes to the session a test made the
-// role's holder for tasks (takeTasks): it is stored under an event id of its own, answered with
-// that holder and event id, and handed to the role's queue (queueOf), as Envoy hands the holder's
-// session the card; a repeat of a key stores nothing and is handed nowhere. A task to a role no
-// session took is refused as a role no session holds is. Tasks are recorded apart from the
-// notices publishedTo reads.
 type pauseEnvoy struct {
 	clock      *waveClock
 	url        string
@@ -264,9 +258,6 @@ func (e *pauseEnvoy) gone(token claim.Token) {
 	e.goneTopics[notify.RoleTopicPrefix+string(token)] = true
 }
 
-// takeTasks makes session the holder of token's role for the tasks the daemon publishes there, as
-// the role's process claims its role once it is up, and the holder of its topic (hold). A holder
-// taken again, as a relaunch's new session takes the role, closes the queue the one before it read.
 func (e *pauseEnvoy) takeTasks(token claim.Token, session string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -277,7 +268,6 @@ func (e *pauseEnvoy) takeTasks(token claim.Token, session string) {
 	e.held[notify.RoleTopicPrefix+string(token)] = true
 }
 
-// queueOf is the queue each task stored for token's holder goes to (takeTasks).
 func (e *pauseEnvoy) queueOf(token claim.Token) <-chan rigTask {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -288,7 +278,6 @@ func (e *pauseEnvoy) queueOf(token claim.Token) <-chan rigTask {
 	return taker.queue
 }
 
-// tasksTo is every task the daemon published to token's role, refused or not, in order.
 func (e *pauseEnvoy) tasksTo(token claim.Token) []rigTask { return e.tasks.to(token) }
 
 func (e *pauseEnvoy) publishedTo(token claim.Token) []pauseEnvoyPublish {
@@ -734,9 +723,6 @@ func (r *pauseDaemonRig) controllerUp() *shim {
 	return sh
 }
 
-// takeTurn is the agent behind sh taking the next task of token's role, which must end with want,
-// in a turn that runs and ends, as Oh My Pi works one: the card, the turn's start, the model's
-// answer and the run's end, the last of the turn.
 func (r *pauseDaemonRig) takeTurn(sh *shim, token claim.Token, want string) rigTask {
 	r.t.Helper()
 	task := r.startTurn(sh, token, want)
@@ -745,9 +731,6 @@ func (r *pauseDaemonRig) takeTurn(sh *shim, token claim.Token, want string) rigT
 	return task
 }
 
-// startTurn is the agent behind sh taking the next task Envoy hands token's session
-// (pauseEnvoy.takeTasks), which must end with want, and starting its turn on it: the card that
-// takes it and the run's start. It answers the task.
 func (r *pauseDaemonRig) startTurn(sh *shim, token claim.Token, want string) rigTask {
 	r.t.Helper()
 	queue := r.envoy.queueOf(token)

@@ -49,7 +49,6 @@ func TestTheTurnLogEndLineNamesTheTaskATakeInItsTurnConfirmed(t *testing.T) {
 	h.take()
 	h.must(StreamTurnEnd{Claim: testToken})
 
-	// A turn of the agent's own, while the next task waits for its take.
 	h.must(StreamTurnStart{Claim: testToken})
 	h.must(RequestDeliver{Claim: testToken, Task: "the next task"})
 	if p := h.claim().Pending; p == nil || p.ID == delivery || !p.ConfirmedAt.IsZero() {

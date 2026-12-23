@@ -35,7 +35,6 @@ func (r *idleWakeRig) startRelease(bound string) api.ProjectReleaseResponse {
 	return started
 }
 
-// reports at a turn's end and 250 ms and a second after it (idleRigRoleProcess.takeTask), so a
 func (r *idleWakeRig) awaitReportsSinceLastTurn() {
 	r.t.Helper()
 	var unreported []claim.Token

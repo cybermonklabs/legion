@@ -129,16 +129,6 @@ owner_cases_git() {
     -c user.name=rig -c user.email=rig@example.invalid "$@"
 }
 
-#     the owner's world answer's one notice, which the launch records without sending; the rig
-#     publishes it live to the owner's role topic (owner_cases_publish_notice). The workspace is
-#     the case's checkout, with the label's owner texts (owner_cases_texts) and, for a case of B3,
-#     `.legion/roles` files the label reads from the workspace. The replay's gh comes first on the
-#     pane's PATH. An arm given guidance passes SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as
-#     planGuidanceFile (owner_cases_arm);
-# the launch (owner_cases_launch) takes its claim (texts/claim.json) and no notice, with the same
-# guidance and role files as the owner's. LEGION_ISSUE is the sub-owner's issue and the checkout
-# already holds the owner's texts. The rig sends the launch answer's `task` as one RPC prompt,
-# not an Envoy notice. An answer with no task is a rig error that names the answer file and its
 owner_cases_session() {
   local name=$1 kase arm entry owner tree project port guidance='' texts=$R/texts thens=() starts=()
   local bin=$SKILL_SCENARIOS_REPLAY_BIN checkout=$SKILL_SCENARIOS_REPLAY_CHECKOUT dispatch=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL
@@ -279,10 +269,6 @@ owner_cases_task() {
   } >"$R/task.txt"
 }
 
-# by the answer's file and its fields. The launch reads B3's `.legion/roles` files from the
-# workspace; neither request carries role definitions.
-# Both launch functions save the request and append the pane's environment. This one also
-# passes the sub-owner's task and saves its agent.
 owner_cases_launch() {
   local sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-}
   local -x RIG_TEXTS_SKIP_PUBLISH=1

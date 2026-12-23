@@ -97,7 +97,6 @@ func TestANextChangesTaskAsksTheRuntimeForNothing(t *testing.T) {
 	}
 }
 
-// restoredStartTask has a next change's task no listener has stored for the ready agent yet.
 func restoredStartTask(t *testing.T) *harness {
 	t.Helper()
 	restored := queuedClaim()

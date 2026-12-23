@@ -100,37 +100,32 @@ func TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders(t *testing.T) {
 }
 
 type outsideWalk struct {
-	t    *testing.T
-	seed uint64
-	rng  *rand.Rand
-	more *rand.Rand
-	// extra is a fourth stream from the seed, of whether a running read comes before a random
-	// step where one can (readRunning), drawn apart for the reason more is.
-	extra *rand.Rand
-	kinds *rand.Rand
-	h     *harness
-	// held, "" for none, and sent how many tasks were published before the end.
-	ended                  runtime.Locator
-	generation             uint64
-	task                   string
-	sent                   int
-	walked                 []string
-	fault                  string
-	replayOwed             bool
-	replayRead             uint64
-	lost                   bool
-	restarted              bool
-	diedFirst              bool
-	displacedFirst         bool
-	death                  bool
-	relaunchedDeath        bool
-	continued              int
-	displacement           bool
-	relaunchedDisplacement bool
-	outside                bool
-	judged                 int
-	// reads and displacedReports are how many running reads and reports read neither way over
-	// displaced's record the walk took.
+	t                                                  *testing.T
+	seed                                               uint64
+	rng                                                *rand.Rand
+	more                                               *rand.Rand
+	extra                                              *rand.Rand
+	kinds                                              *rand.Rand
+	h                                                  *harness
+	ended                                              runtime.Locator
+	generation                                         uint64
+	task                                               string
+	sent                                               int
+	walked                                             []string
+	fault                                              string
+	replayOwed                                         bool
+	replayRead                                         uint64
+	lost                                               bool
+	restarted                                          bool
+	diedFirst                                          bool
+	displacedFirst                                     bool
+	death                                              bool
+	relaunchedDeath                                    bool
+	continued                                          int
+	displacement                                       bool
+	relaunchedDisplacement                             bool
+	outside                                            bool
+	judged                                             int
 	reads, displacedReports                            int
 	alive, podEnded                                    bool
 	turnEnds, turnStarts, held, suspended, suspensions int
@@ -148,19 +143,17 @@ type outsideWalk struct {
 	details                                            int
 	takenBack, sentAgain                               string
 	seen                                               int
-	// earlierTold is whether a take told that record and no let-go has taken that
-	earlierCause     string
-	earlierTold      bool
-	base             Budgets
-	earlierReads     int
-	earlierSentAgain int
-	turnEnd          turnEndWatch
-	// records of those deaths held, which nothing may tell again (invariant 9).
-	sweep          *rand.Rand
-	sweeps         int
-	sweepsAt       [5]int
-	outlivedDeaths int
-	outlived       []string
+	earlierCause                                       string
+	earlierTold                                        bool
+	base                                               Budgets
+	earlierReads                                       int
+	earlierSentAgain                                   int
+	turnEnd                                            turnEndWatch
+	sweep                                              *rand.Rand
+	sweeps                                             int
+	sweepsAt                                           [5]int
+	outlivedDeaths                                     int
+	outlived                                           []string
 }
 
 func newOutsideWalk(t *testing.T, seed uint64) *outsideWalk {
@@ -255,14 +248,6 @@ func (w *outsideWalk) run() {
 	w.relaunch()
 }
 
-// standEarlier stands the claim relaunched over a death of its earlier launch that no task has
-// told yet: that launch, ready holding its task published and not taken, dies of its pod's memory
-// publishes the task behind that record's sentence. Where own is false, the agent is in a turn of
-// its own and takes no card of the task, so the task is never taken and no end takes it back.
-// Where own is true, the turn is the task's own and takes its card: the take tells the record, and
-// a death's take-back of a task whose turn did not end clean takes that telling back
-// (interrupted), so a false death's take-back sends the task again behind that record's sentence.
-// What that death charged is the walk's base (invariant 1).
 func (w *outsideWalk) standEarlier(own bool) {
 	h := w.h
 	h.reach(StateReady)
@@ -339,12 +324,6 @@ func (w *outsideWalk) observe(name string, observation runtime.Observation) {
 	w.step(name, func() error { return h.handle(RuntimeObservation{Observation: observation}) })
 }
 
-// waits; the steps of a process a running verdict found running (live); and from kinds, one time
-// in two an idle turn end where such a verdict found the process running and the claim is in a
-// turn (idleTurnEnd), and one time in eight an operator's suspension, once in a walk (suspend). A
-// running verdict ends a death died judged once in a walk at most (outlivedDeaths): a second would
-// let a third death be judged, which fails the claim at the deaths limit (chargeDeath) rather than
-// relaunching it, and the walk closes on the relaunch.
 func (w *outsideWalk) beside() {
 	c := w.h.claim()
 	ours := c.Generation == w.generation && c.Locator != nil
@@ -369,7 +348,6 @@ func (w *outsideWalk) beside() {
 	}
 }
 
-// until the agent takes one (invariant 9).
 func (w *outsideWalk) live() {
 	if w.path == 0 {
 		w.path = 1 + w.life.IntN(2)
@@ -395,8 +373,6 @@ func (w *outsideWalk) live() {
 	}
 }
 
-// running verdict, a read's or a sweep's, found running, and of the agent's take of its card in
-// that turn, which confirms the task and tells the record its message carried (confirmCarrying).
 func (w *outsideWalk) turnStart() {
 	w.turnStarts++
 	w.step("a turn start of the task sent again, which takes its card", func() error {

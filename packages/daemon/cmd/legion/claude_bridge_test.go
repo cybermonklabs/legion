@@ -313,9 +313,6 @@ func (p *claudeBridgeProcess) send(f shimwire.Frame) {
 	}
 }
 
-// task hands the bridge a task as the daemon does, an Envoy delivery over its inbox, on a
-// connection kept open, as claude-envoy's channel server keeps it, so the bridge's answer has a
-// reader.
 func (p *claudeBridgeProcess) task(id, content string) {
 	p.t.Helper()
 	sockets, err := filepath.Glob(filepath.Join(p.tmp, "legion-claude-*", "inbox.sock"))

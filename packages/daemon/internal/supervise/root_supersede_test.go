@@ -22,8 +22,6 @@ func wakeTask(row int64, generation uint64) RequestDeliver {
 		Task: "Your pod was released and has come back: a message was published to your role.", Generation: generation}
 }
 
-// takeTurn is the agent working the task it was published, delivery: the take of its card, then
-// the end of the turn that read it, after which the claim holds no delivery.
 func takeTurn(h *harness, delivery string) {
 	h.t.Helper()
 	if p := h.pending(); p.ID != delivery {
@@ -37,7 +35,6 @@ func takeTurn(h *harness, delivery string) {
 	}
 }
 
-// flight and no publication of it standing on its holder's subject.
 type holding struct {
 	name string
 	hold func(h *harness, task RequestDeliver)
@@ -49,9 +46,6 @@ var holdings = []holding{
 		h.launch()
 		h.must(task)
 	}},
-	// The defect's own shape: the task was published, no card of it was taken, and the daemon's
-	// suspension of the lingering tree let the process go, and with it the publication (letGo,
-	// Machine.lapsed).
 	{"published, then suspended before any take", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.reach(StateReady)
@@ -80,9 +74,6 @@ func heldUnconfirmed(h *harness, task RequestDeliver) {
 	}
 }
 
-// pendingPublicationStands is whether the claim's pending task has a publication standing on its
-// holder's subject (Machine.publicationStands), read under the machine's lock, since a send's
-// goroutine may be handling its answer.
 func pendingPublicationStands(h *harness) bool {
 	h.m.mu.Lock()
 	defer h.m.mu.Unlock()

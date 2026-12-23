@@ -81,7 +81,6 @@ func TestTheFreshSessionsFirstTaskNamesTheSessionItReplacedAndWhatOutlivedIt(t *
 		t.Errorf("the first task of the fresh session is %q, want it to end with the task itself", first)
 	}
 
-	// The fresh agent has taken that first task, so it has read it: the next one is the task
 	h.must(StreamTurnStart{Claim: h.token})
 	h.take()
 	h.must(StreamTurnEnd{Claim: h.token})
@@ -147,7 +146,6 @@ func TestARefusedPublishLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 		t.Fatalf("after the refusal the claim records the abandonment told = %v and the store %v, want it untold in both: the publish reached no session of the claim's", told, stored)
 	}
 
-	// The shim's next hello publishes the task again, and this time it reaches the claim's session.
 	h.tasks.answerWith(freshSessionHolder)
 	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 
@@ -160,8 +158,6 @@ func TestARefusedPublishLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 	}
 	h.wantAbandonedToldBy("", "at the publish")
 
-	// The agent takes that task, which tells the abandonment, and once its turn is over the one
-	// after it is the task alone.
 	h.must(StreamTurnStart{Claim: h.token})
 	h.take()
 	h.wantAbandonedToldBy(published.DeliveryID, "once the agent took the task")
@@ -203,8 +199,6 @@ func TestAnAbandonedSessionsSentenceIsToldAtTheTake(t *testing.T) {
 	h.take()
 	h.wantAbandonedToldBy(first.DeliveryID, "once the agent took the task")
 
-	// The provider fails the last run of that turn: the task is owed still, and what its take told
-	// is taken back with the confirmation.
 	h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
 	h.must(StreamTurnEnd{Claim: h.token})
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {

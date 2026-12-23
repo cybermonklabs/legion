@@ -2426,9 +2426,6 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	return nil
 }
 
-// until the release's bound, and the row is published again on its backoff. A session claims its
-// Envoy role after it reports ready, and that claim may not have reached the listener yet.
-// The release keeps trying so it does not delete a pod before a session was asked to push its work.
 func (r *outbox) publishReleaseAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk, asks releaseAskHook, token claim.Token, topic string, fields []any) error {
 	r.log.Info("outbox update ask of the running project release; it is published without the claim's round", fields...)
 	now := r.now

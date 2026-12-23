@@ -13,9 +13,6 @@ import "testing"
 // which takes the task from it rather than publish it again.
 func TestAResumedSessionShownTheTasksUnchangedTextTakesTheFirstCardAndNoNewCopyGoes(t *testing.T) {
 	t.Parallel()
-	// suspendedAndResumed publishes row-1 to a ready claim, suspends the claim as the operator does
-	// and resumes it, and answers the event id of the first copy. It holds that the suspension
-	// left nothing to tell, which keeps the task's text as its first copy's.
 	suspendedAndResumed := func(t *testing.T) (*harness, string) {
 		t.Helper()
 		h := newHarness(t)

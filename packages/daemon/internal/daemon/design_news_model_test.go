@@ -682,9 +682,6 @@ func (m *newsModel) observe() {
 	}
 }
 
-// published is each task the daemon published to a's role that the listener stored for its holder,
-// in order: a repeat of a key the holder holds stores nothing, so the session holds the first
-// message of that key alone, and a refused publish reaches nobody.
 func (m *newsModel) published(a *newsModelAgent) []rigTask {
 	var stored []rigTask
 	for _, task := range tasksOf(m.r.sup).to(a.token) {
@@ -695,10 +692,6 @@ func (m *newsModel) published(a *newsModelAgent) []rigTask {
 	return stored
 }
 
-// observeAgent reads each task a was published since the model last looked: what its text names,
-// the run it was sent in, the record it told, the one a's agent reads now (newsModelAgent.reads),
-// and the opening it said opened, which is the one standing on that record at its send. The news
-// the delivery records for the task it published is held to that text (invariant 1).
 func (m *newsModel) observeAgent(a *newsModelAgent) {
 	m.t.Helper()
 	if a.conn == nil {
@@ -794,10 +787,6 @@ func newsModelSameLinks(a, b []newsModelLink) bool {
 	return slices.Equal(slices.SortedFunc(slices.Values(a), order), slices.SortedFunc(slices.Values(b), order))
 }
 
-// daemon's clock ends by itself end (the provider error's ladder), and each agent of the child
-// takes every task it is published and works it to its turn's end, until nothing is left to send.
-// The reviewer has then taken the approved version and owes no opening, and the model says it was
-// told that much.
 func (m *newsModel) quiesce() {
 	m.t.Helper()
 	rev := m.reviewer

@@ -211,9 +211,6 @@ func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	return notify.New(envoyURL, c.bearer)
 }
 
-// taskPublisher is the publish each claim's task goes to its role by (supervise.Deps.Tasks): the
-// daemon's client of the Envoy listener at envoyURL, presenting credential, and nil where no
-// listener is configured, which refuses every send.
 func taskPublisher(envoyURL string, credential listenerCredential) notify.TaskPublisher {
 	if envoyURL == "" {
 		return nil

@@ -59,15 +59,11 @@ interface Turn {
 
 interface Worker {
   readonly turns: readonly Turn[];
-  /** The first Messages request, once it arrives. */
   firstModelRequest(): Promise<Turn>;
-  /** Wait for the message's run to finish. */
   firstRunEnded(): Promise<void>;
   readonly kept: string;
   handedOver(what: string): Promise<void>;
-  /** The order in which the stand-in saw ready, the role claim and the first model request. */
   bootOrder(): readonly string[];
-  /** Wait for the role claim to appear in the session's transcript. */
   roleClaimed(): Promise<void>;
   readonly exited: Promise<number>;
   readonly pid: number;
@@ -305,7 +301,6 @@ async function startWorker(options: {
     },
     bootOrder: () => bootOrder,
     async roleClaimed() {
-      // The pane may still be writing its transcript; read only complete entries.
       await waitFor("the role claim's transcript entry", async () => {
         const files = (await readdir(sessions, { recursive: true })).filter((file) =>
           file.endsWith(".jsonl")

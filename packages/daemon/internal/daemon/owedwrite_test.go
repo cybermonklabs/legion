@@ -365,11 +365,6 @@ func (r *owedWriteRig) turnStart(role claim.Role) supervise.Event {
 	return supervise.StreamTurnStart{Claim: r.token(role)}
 }
 
-// nudge is an event that drives a decision and writes nothing of its own: a model's answer of a
-// launch no claim reaches, which the fence drops before the table (supervise.StreamAnswered is held
-// to the claim's launches). It reads nothing of the machine, which a test may post it to while a
-// decision holds it. The repair at the head of Handle still runs, so what a test measures around it
-// is the owed write alone.
 func (r *owedWriteRig) nudge(role claim.Role) supervise.Event {
 	r.t.Helper()
 	return supervise.StreamAnswered{Claim: r.token(role), Model: workedProvider + "/" + workedModel, StopReason: "stop",

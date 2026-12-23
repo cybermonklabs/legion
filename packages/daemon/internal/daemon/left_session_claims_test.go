@@ -241,9 +241,6 @@ func (d *leftDispatch) deleted() int {
 	return d.deletes
 }
 
-// beforeNextTask arms hook for the next task published to token's role alone, run as that publish
-// reaches the listener, so a test can read the board at the moment a task reaches the agent. Every
-// role stays held as the rig's supervisor holds it (supervisorHolder).
 func (r *leftRig) beforeNextTask(token claim.Token, hook func()) {
 	holder := supervisorHolder(r.sup)
 	var once sync.Once
@@ -459,8 +456,6 @@ func (r *leftRig) bringUp(token claim.Token, session string) {
 
 func leftSessionFile(session string) string { return "/tmp/" + session + ".jsonl" }
 
-// takeTask is the agent of token's claim taking the task it has been published and working it
-// through its turn (tookAndWorked); it does nothing for a claim that holds no task.
 func (r *leftRig) takeTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
@@ -477,10 +472,6 @@ func (r *leftRig) takeTask(token claim.Token) {
 	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 }
 
-// failTask is the provider refusing the task token's claim took with an error that cannot clear, a
-// plain HTTP 400: the turn that took the task ends on the provider's failure, which keeps the
-// task, and the plugin's report of that turn fails the claim at once (supervise's
-// unpromptedTurnEnded, classifyProviderError), keeping its session and the task.
 func (r *leftRig) failTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
@@ -508,8 +499,6 @@ func (r *leftRig) failTask(token claim.Token) {
 	}
 }
 
-// nextTurnOf is the sequence the plugin numbers the next turn of c's current launch with: one past
-// the newest report of that launch the claim keeps (supervise.RequestTurnOutcome.Sequence).
 func nextTurnOf(c supervise.Claim) uint64 {
 	var newest uint64
 	for _, o := range c.TurnOutcomes {

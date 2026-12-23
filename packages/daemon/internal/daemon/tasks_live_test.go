@@ -792,8 +792,6 @@ func (l *liveTasksRun) attachOn() {
 	}
 }
 
-// nextTaskOn is the rig's nextPrompt (tasksRig.nextPrompt) over the agents of the walk's issue
-// alone (attachOn, taskOn): a task held back first (queue), then the issue's agents in token
 func (l *liveTasksRun) nextTaskOn(what string) (*stepClaimant, rigTask) {
 	l.t.Helper()
 	var got takenPrompt
@@ -808,10 +806,6 @@ func (l *liveTasksRun) nextTaskOn(what string) (*stepClaimant, rigTask) {
 	return got.agent, got.prompt
 }
 
-// taskOn is one look for a task of the walk's issue: a task held back first (queue), then, once
-// every launch of the issue is met (attachOn), the first task Envoy handed the session of an agent
-// of the issue that the walk has not taken (stepClaimant.tasks), in token order, kept among the
-// tasks the walk saw. ok is false where none is there now.
 func (l *liveTasksRun) taskOn() (takenPrompt, bool) {
 	l.t.Helper()
 	if len(l.queue) > 0 {
@@ -843,9 +837,6 @@ func (l *liveTasksRun) taskOn() (takenPrompt, bool) {
 	return takenPrompt{}, false
 }
 
-// (nextTaskOn): the first steps of tasks, each given to its own agent, taken (take), every other
-// task given meanwhile held back (queue), and the state of every task once all are taken kept
-// (together). It counts each agent as an agent of a step of the walk's issue (played). A task
 func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 	l.t.Helper()
 	taken := map[string]takenPrompt{}
@@ -869,7 +860,6 @@ func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 	return taken
 }
 
-// (nextTaskOn): the next task that tells a step of a task, passing over each that tells none
 func (l *liveTasksRun) nextStepOn(what string) (*stepClaimant, taskStep) {
 	l.t.Helper()
 	for {
@@ -911,7 +901,6 @@ func (l *liveTasksRun) walkUntil(what string, stop func(taskStep) bool) (*stepCl
 
 var drainKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindTaskBranch), string(record.OutboxKindIssueBranch)}
 
-// the issue was given a task, and the daemon held no work of the issue on its way to an agent
 func (l *liveTasksRun) drainUntil(what string, stop func(taskStep) bool) (*stepClaimant, taskStep, bool) {
 	l.t.Helper()
 	return l.drainUntilOr(what, stop, nil)

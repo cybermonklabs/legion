@@ -1,7 +1,5 @@
 package supervise
 
-// credit there (the launch path's refusal, at the end of this file). That the credit
-
 import (
 	"context"
 	"errors"
@@ -173,8 +171,6 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 	h.m.deps.PluginContract = refreshContract
 	kept := h.locator()
 
-	// The task is published, which is what arms the bound the park takes away (taskPublished,
-	// waitOnMachine).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
 	published := h.wantPrompts(1)[0].DeliveryID
 
@@ -445,10 +441,6 @@ func TestARefreshTheLaunchPathRefusesGivesItsCreditBack(t *testing.T) {
 	gate.wantAsks(t, "the refresh the launch path refused", refreshAsks{asked: 1, granted: 1, released: 1})
 }
 
-// taskTheAgentTook hands the claim a task and reads back the delivery published to its agent,
-// before anything of this lane is decided: a task handed to a claim this daemon already reads as
-// stale is held rather than published, since every `legion` call of that process is refused
-// (sendPending's staleRefusesClaim).
 func (h *harness) taskTheAgentTook() string {
 	h.t.Helper()
 	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request", ID: "outbox:42", Row: 42, Generation: 7})

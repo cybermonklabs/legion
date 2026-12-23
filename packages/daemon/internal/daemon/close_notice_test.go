@@ -81,8 +81,6 @@ func (r *newsPathRig) openRetroBesideTheMerge(key string, agent claim.Token) {
 	}
 }
 
-// workerTurn is a worker of the rig in a turn: its claim's machine, its claim token, and the task
-// that turn works.
 type workerTurn struct {
 	machine *supervise.Machine
 	token   claim.Token
@@ -237,10 +235,6 @@ func closedBehindItsTurn(t *testing.T) (*newsPathRig, workerTurn, closeMark, mov
 	return r, turn, mark, moved
 }
 
-// retroIntoTheTurn runs the start of the retro the child's done opened, which the outbox hands the
-// implementer while it is in its turn: the retro's task adopts no working copy, so it is published
-// into that turn at once, and the claim holds it unconfirmed, still in the turn, until the agent
-// takes its card.
 func (r *newsPathRig) retroIntoTheTurn(turn workerTurn) {
 	r.t.Helper()
 	if got := r.run(retroStartOf(pathChild, claim.RoleImplementer)); len(got) != 1 {
@@ -297,9 +291,6 @@ func lookTurn(t *testing.T) (*newsPathRig, workerTurn) {
 	return r, tester
 }
 
-// taskQueuedBehind gives turn's claim an operator's own task while its turn runs. The task is held
-// unconfirmed until the agent takes it, and the turn's own task is retired onto the claim, which
-// that turn still serves (supervise's Machine.queue). It answers the claim as it then stands.
 func (r *newsPathRig) taskQueuedBehind(turn workerTurn) supervise.Claim {
 	r.t.Helper()
 	if err := turn.machine.Handle(r.ctx, supervise.RequestDeliver{Claim: turn.token, Task: "an operator's task"}); err != nil {

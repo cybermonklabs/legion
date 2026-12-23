@@ -120,7 +120,6 @@ func (r *reportingRig) reported() claim.TurnOutcomeRequest {
 	}
 }
 
-// untilTurnEnds reads the bridge's frames up to and including the turn's end.
 func (r *rig) untilTurnEnds() {
 	r.t.Helper()
 	for r.next()["type"] != "agent_end" {

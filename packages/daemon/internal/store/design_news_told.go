@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// the machine's next write of the same delivery finishes or undoes. Once the taken task's
-// turn ends with work done (supervise.Delivery.Ran), the write folds the copy, and each copy bound
-// row. Store.MarkDeliveryRan records that end under the delivery's own id, with the same
-// `pending_task_deliveries.carried_ran` flag a restart reads back.
-// Only a delivery with a copy has anything for that write to fold.
-// Only the card naming the stored publication confirms its delivery. A turn without that card
-// cannot credit news, even if the daemon restarts with the task still pending.
 func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, carried []byte, mark int64) error {
 	if d.ConfirmedAt.IsZero() || !d.Ran || len(carried) == 0 {
 		return nil

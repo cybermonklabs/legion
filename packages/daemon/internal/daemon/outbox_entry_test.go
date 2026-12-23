@@ -470,7 +470,6 @@ func TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newOneStartRig(t)
-	// The worker's own connection, as the integration cases register one: a task reaches no
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, fake.NewConn())
 	rows := entryStartRows(t, rig.pool, rig.issue.Key)
 	if len(rows) != 1 || rows[0].request.Role != claim.RoleImplementer || rows[0].request.Entry != 1 {
@@ -591,7 +590,6 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 		}
 	}
 
-	// The tester takes entry 1's task, begins its turn on it, and the model answers in it.
 	run("the tester's start row of entry 1", testerStart(1))
 	machine, found := rig.sup.Machine(tester)
 	if !found {

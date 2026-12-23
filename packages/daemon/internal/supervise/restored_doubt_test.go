@@ -9,17 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The tests of a taken task a build of the machine from the store restores: the read after a
-// refused claim write (reread) and a daemon restart (NewMachine). A delivery the row holds
-// confirmed was taken by the agent's own card (takeTask), so the rebuilt machine needs nothing
-// more to trust it: the end of the turn that took it settles it, and nothing publishes it again.
 const (
 	boundSlack          = testRPC / 2
 	pastARestartsBound  = testRPC + boundSlack
 	pastTheWindowsBound = testProbe + boundSlack
 )
 
-// mark of its turn's clean end (MarkDeliveryRan).
 func refuseDeliveryWrites(method string, _ Claim) bool {
 	return method == "PutDelivery" || method == "PutClaimAndDelivery" || method == "MarkDeliveryRan"
 }
@@ -36,7 +31,6 @@ func refuseAReady(h *harness, s *refusingStore) {
 	wantReread(h)
 }
 
-// delivery id, confirmed.
 func wantStoredConfirmed(h *harness, id string) Delivery {
 	h.t.Helper()
 	stored := h.store.load(h.token).Pending
@@ -68,9 +62,6 @@ func restartInTheTurn(h *harness) {
 	h.conn.SetStreaming(false)
 }
 
-// restartedInTheTurnOf delivers deliver's task to a ready claim, has the agent take its card in a
-// turn, and restarts the daemon in that turn (restartInTheTurn). It answers the taken delivery,
-// which the stored row holds confirmed.
 func restartedInTheTurnOf(h *harness, deliver RequestDeliver) string {
 	h.t.Helper()
 	h.reach(StateReady)
@@ -95,9 +86,6 @@ func deliveryRetired(h *harness, id string) bool {
 	return slices.Contains(h.store.deliveryLog(), "retire "+id)
 }
 
-// wantServedOnce is a taken task settled as served by the end of its turn: neither the claim nor
-// the store holds it, the store retired it, the claim serves run, and published publishes of a
-// task went out in all, so nothing published it again.
 func wantServedOnce(h *harness, id string, run uint64, published int) {
 	h.t.Helper()
 	if p := h.claim().Pending; p != nil {
@@ -112,8 +100,6 @@ func wantServedOnce(h *harness, id string, run uint64, published int) {
 	h.wantPrompts(published)
 }
 
-// wantRanBeforeRetired is the clean end's mark of the task's turn (MarkDeliveryRan), which makes
-// the credit of what its message told final, written before its retirement.
 func wantRanBeforeRetired(h *harness, id string) {
 	h.t.Helper()
 	log := h.store.deliveryLog()
@@ -123,9 +109,6 @@ func wantRanBeforeRetired(h *harness, id string) {
 	}
 }
 
-// wantTaskSentToTheNextProcess is the task a let-go kept published to the claim's next process:
-// one publish after the first before, carrying the task, under the id the store holds, and the
-// delivery never retired as served.
 func wantTaskSentToTheNextProcess(h *harness, id, task string, before int) {
 	h.t.Helper()
 	if deliveryRetired(h, id) {
@@ -195,10 +178,10 @@ func TestATakenTaskRestoredFromTheStoreSettlesAtTheEndOfItsTurn(t *testing.T) {
 		restartWithNoShim(h)
 		published := len(h.prompts())
 
-		h.connect() // the agent is in no turn: the hello's question ends the turn
+		h.connect()
 		h.wantState(StateIdle)
 		wantServedOnce(h, id, 7, published)
-		h.must(StreamTurnEnd{Claim: h.token}) // the shim's replay of that end
+		h.must(StreamTurnEnd{Claim: h.token})
 		h.advance(pastARestartsBound)
 
 		wantServedOnce(h, id, 7, published)
@@ -258,7 +241,7 @@ func TestATakenTaskRestoredFromTheStoreSettlesAtTheEndOfItsTurn(t *testing.T) {
 		published := len(h.prompts())
 
 		h.advance(pastTheWindowsBound)
-		h.observe(runtime.Alive) // the agent is in no prompt: the sweep's question ends the turn
+		h.observe(runtime.Alive)
 
 		h.wantState(StateIdle)
 		wantServedOnce(h, id, 7, published)

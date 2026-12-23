@@ -915,9 +915,6 @@ async function toolStopped(bridge: Bridge, shell: Shell, terminalReason: string)
   );
 }
 
-// stopDuringTool stops a turn after its foreground tool started. The turn starts from an inbox
-// delivery, the way the bridge takes a daemon task too: the daemon publishes its task over Envoy,
-// and claude-envoy writes it to this inbox. With queue, two more deliveries wait behind it.
 async function stopDuringTool(queue: boolean) {
   const session = new Session(join(work, queue ? "queue" : "mid-tool"));
   await withBridge(session, "sample", async (bridge) => {
@@ -1025,8 +1022,6 @@ async function stopDuringTool(queue: boolean) {
     const frames = bridge.rpc.values.slice(rpcFrom);
     const ends = frames.flatMap((frame, i) => (frame.type === "agent_end" ? [i] : []));
     assert(ends.length === 1, "the shim did not receive exactly one agent_end");
-    // The bridge writes the card Oh My Pi writes for an Envoy card it takes, naming the delivery
-    // Claude Code took, inside the turn that took it: the daemon reads it as the take of its task.
     const cards = frames.flatMap((frame, i) =>
       frame.type === "message_end" &&
       frame.message?.customType === "envoy-message" &&

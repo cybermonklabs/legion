@@ -291,8 +291,6 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 			if kept != tc.kept {
 				t.Fatalf("kept publish kept = %t with %v, want %t", kept, err, tc.kept)
 			}
-			// holder, whoever its answer says held the role before, and a 200 whose body the
-			// publisher cannot read names nobody.
 			wantHolder := ""
 			if tc.status == http.StatusOK && json.Valid([]byte(tc.body)) {
 				wantHolder = "ses_a"

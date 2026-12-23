@@ -78,7 +78,6 @@ type ActivityReport struct {
 	Kinds           []string
 }
 
-// The cause is read into an agent's task as it stands (RelaunchSentence), so every word of it
 const (
 	noEnd          = ""
 	endRetired     = "the daemon retired it after its prompts came to nothing"
@@ -145,10 +144,6 @@ func endFailed(why string) string { return "its claim failed: " + strconv.Quote(
 
 func endNeverReady(never string) string { return "its agent " + never + ", so the daemon retired it" }
 
-// A record written here is new words, so a message that carried the sentence of the record it
-// replaces carried none of this one: the mark of such a message goes (Machine.carried), and only a
-// message sent from here on tells this record when the agent takes it (confirmCarrying).
-// The record it writes keeps the mark of a
 func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) bool {
 	if m.claim.Locator == nil {
 		return false
@@ -164,13 +159,6 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	state := m.endState()
 	ended := EndedWork{Cause: cause, Death: death, FromOutside: fromOutside, Displaced: displaced, Died: died,
 		Generation: m.claim.Generation, Turn: state == StateWorking}
-	// (interrupted, cutTurnOf), whatever the claim's state: a turn that ended under an update
-	// round's replacement leaves the claim idle with the task confirmed (podReplacementHolds), and
-	// a take-back from there sends it again as interrupted, behind this record's sentence
-	// (Delivery.message). Where a turn was running, a task the agent took was in it. A confirmed
-	// task no decision takes back is in no turn cut off: the turn whose end runs a held suspension
-	// (suspendHeldAtEnd), whose task settle retires instead, and an idle claim's let-go that takes
-	// nothing back (suspendNow).
 	if p := m.claim.Pending; p != nil {
 		taken := m.cutTurnOf != "" && p.ID == m.cutTurnOf
 		ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())
@@ -196,8 +184,6 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		ended = held.joined(ended)
 	}
 	if died && held.Cause != "" && held.Generation != m.claim.Generation {
-		// clears the confirmation that told it with no clean end of the task's turn before it
-		// (interrupted, Delivery.Ran). So a message after that verdict that tells the earlier end
 		held.Earlier = nil
 		ended.Earlier = &held
 	}

@@ -164,13 +164,6 @@ func (m *Machine) rereadWait() error {
 		m.claim.Token, next.UTC().Format(time.RFC3339)))
 }
 
-// mark and the plugin intent, the send in flight (forgetSend), and what the refused decision was
-// to do outside the machine once its record was written (Machine.awaitingRecord): the refused
-// write acts on nothing. The outcome of that send is then fenced as a daemon start fences it
-// (fenceOutcome): an outcome of another generation or of another delivery than the rebuilt
-// claim's pending one is stale, and so is one whose send pointer differs from the machine's latest
-// send (fence=send), even after that send's outcome. Any other outcome of that delivery at its
-// generation is taken.
 func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
@@ -180,14 +173,6 @@ func (m *Machine) giveBackHeld() {
 	m.awaitingRecord = afterRecord{}
 }
 
-// memory. Every field of
-//   - lastSend: a later send still fences an older attempt's outcome after its own outcome.
-//   - turnOutcomeDecided: a test's hook.
-//
-// Built, among the rest, is what the machine knew of the pending task's publication and take
-// (published, lapsed, cards, runStopReason, runEnded, belowEnvoyContract): the rebuilt machine reads
-// the row's delivery as a daemon start does, whose event id (Delivery.EventID) says whether a
-// publication of it stands.
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
 	m.keepRowsProcess(row)

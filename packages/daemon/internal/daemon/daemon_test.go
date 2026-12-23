@@ -1639,7 +1639,6 @@ func lastLaunch(t *testing.T, rt *fake.Runtime, token claim.Token) runtime.Spawn
 	return runtime.SpawnSpec{}
 }
 
-// pane's boot token and tracks the agent's turn so task can answer state questions.
 type shim struct {
 	t        *testing.T
 	conn     net.Conn
@@ -1768,8 +1767,6 @@ func (s *shim) next() shimwire.Frame {
 	return frame
 }
 
-// poll is the next frame the daemon sends within wait, and false where no whole line came in that
-// time: the part of a line it read is kept for the next read (partial).
 func (s *shim) poll(wait time.Duration) (shimwire.Frame, bool) {
 	s.t.Helper()
 	if err := s.conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
@@ -1811,9 +1808,6 @@ func (s *shim) answerState(id string, streaming bool) {
 	s.send(shimwire.Response{ID: id, Command: shimwire.TypeGetState, Success: true, Data: data})
 }
 
-// task answers every negotiation and state question the daemon sends while it waits for the next
-// task Envoy hands the session from queue (noticeListener.takeTasks), and returns it. A state
-// answer says whether the agent has started a turn it has not ended.
 func (s *shim) task(queue <-chan rigTask) rigTask {
 	s.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -1844,9 +1838,6 @@ func (s *shim) task(queue <-chan rigTask) rigTask {
 	}
 }
 
-// taskListenerFor points cfg's envoy_url at a listener that takes the tasks the daemon publishes
-// to a role and answers nothing else (newTaskListener), for a daemon of testConfig, whose
-// envoy_url has nothing behind it.
 func taskListenerFor(t *testing.T, cfg *config.Config) *noticeListener {
 	t.Helper()
 	listener := newTaskListener()

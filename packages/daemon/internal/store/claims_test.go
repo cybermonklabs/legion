@@ -265,7 +265,6 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 			got, failing.SendFailures, failing.LastSendFailureAt)
 	}
 
-	// The take of the published task clears all three (supervise's confirmCarrying), through the
 	confirmed := failing
 	confirmed.DeliveredAt, confirmed.EventID, confirmed.ConfirmedAt = at(6), "0123456789abcdef0123456789abcdef", at(7)
 	confirmed.SendFailures, confirmed.LastSendFailureAt, confirmed.LastSendError = 0, time.Time{}, ""

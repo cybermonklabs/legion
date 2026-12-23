@@ -81,7 +81,6 @@ func (m *Machine) compactionLostProcess() {
 	}
 }
 
-// restoredTurn, askTurnOver).
 func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.ObservationKind, outsideHandle bool) error {
 	lost := m.lostCompaction
 	if processReadOf(kind) != ProcessRuns || lost == nil || m.compacting != nil || lost.generation != m.claim.Generation {
@@ -114,11 +113,6 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 	return err
 }
 
-// being compacted nothing, so the ladder's re-send and any newer task wait; the idle
-// A publication in flight or already stored stands through Oh My Pi's handoff, which
-// aborts no turn, and a card the session takes while it runs is taken as any card is (cardTaken).
-// What keeps the end of the compaction from publishing the task a second time is its publication,
-// which stands (publicationStands, sendPending).
 func compactStart(m *Machine, ctx context.Context, _ Event) error {
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
@@ -154,14 +148,6 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 	return nil
 }
 
-// A turn Oh My Pi started under the compaction and has not ended — an Envoy card's that the
-// session took while it was being compacted — leaves the claim working for that turn, and that
-// turn's end gives the claim back and sends the owed task (turnEnded). Idling the claim here would
-// leave the daemon reading the agent as free while it works.
-// A publication of the pending task that stands (publicationStands) is the task sent, not a task
-// owed: the send below arms the bound for its take again rather than publishing it a second time
-// (sendPending), since a bound that ran out under the compaction, where a working claim ignores
-// it, armed nothing.
 func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 	run := *m.compacting
 	m.compacting = nil

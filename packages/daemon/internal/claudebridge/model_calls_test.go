@@ -4,8 +4,6 @@ import (
 	"testing"
 )
 
-// of type last. Pane summaries and names of models are included; a taken delivery's card is not
-// (cardFrame). The gate is open, so the replay writes its last line too.
 func framesThrough(r *rig, n int, last string) []map[string]any {
 	r.t.Helper()
 	r.open()

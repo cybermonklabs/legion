@@ -262,9 +262,6 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)
 }
 
-// out of admission.blocked; its implementer, idle, is started with the task it held, which now
-// names the child that merged during the wait with its pull request, and which asks for no merge
-// of the default branch.
 func (r *parentWaitsLive) rootComesBack() {
 	t := r.t
 	childPullRequest := func(want record.PullRequestState) func(api.State) bool {

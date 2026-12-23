@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// A root architect's entry start can carry the decisions a person made while nobody
-// narrowing through it), so a narrowed task carries exactly the news its text names: its published
-// message holds that news, its take credits exactly what that message named, and a later send
 const (
 	heldDecisions = `{"decisions":["LEGION-208","LEGION-209"]}`
 	keptDecisions = `{"decisions":["LEGION-208"]}`
@@ -126,8 +123,6 @@ func TestANarrowedRootTaskIsSentWithTheNewsItCarriesAndCreditsOnlyThat(t *testin
 	}
 	wantNamesExactly(t, "at the take, the copy it credits", sent.Message, confirmed.Carried)
 
-	// The turn that took the task ends on the provider's failure, which keeps the task for the
-	// ladder's wait.
 	h.must(StreamAnswered{Claim: rootToken, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
 	h.must(StreamTurnEnd{Claim: rootToken})
 	h.advance(promptRetryDelay(1))

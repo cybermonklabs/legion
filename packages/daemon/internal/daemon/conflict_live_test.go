@@ -56,13 +56,6 @@ func (r *conflictLive) bootLogged() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(r.logged))
 }
 
-// silent holds that the daemon sends this role nothing at all for within: nothing on its
-// connection, since the RPC carries no abort frame and nothing else it could send would end that
-// role's turn either, and no task to its role over Envoy, which the stream does not carry and a
-// count of the role topic's notices (heardOn) does not count. As a frame sent before within waits
-// on the connection for the read, a task Envoy handed the session before within and the step never
-// took waits in its queue, and fails it too; a task published again under a key the session holds
-// reaches no queue, so the tasks the daemon published during within are counted as well.
 func (c *liveClaimant) silent(within time.Duration) {
 	t := c.p.t
 	t.Helper()

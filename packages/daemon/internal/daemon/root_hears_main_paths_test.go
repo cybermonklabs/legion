@@ -290,11 +290,6 @@ func (r *mainPathRig) bringUp() {
 	}
 }
 
-// takeTheTask is the architect working the task it has been given: the take of its card, the turn
-// that take opens, the model's answer and that turn's end, after which the claim holds no
-// delivery. A path that goes on past a start runs it, because an agent given a task works it, and
-// a claim still holding one is refused the next (supervise's queue, ErrDeliveryPending). It does
-// nothing for a claim that holds no task.
 func (r *mainPathRig) takeTheTask() {
 	r.t.Helper()
 	machine := r.machine()
@@ -320,7 +315,6 @@ func (r *mainPathRig) recordClaim() {
 	}
 }
 
-// handled, which is what makes a publish part of the step that caused it.
 func (r *mainPathRig) waitMachine() {
 	r.t.Helper()
 	if machine, found := r.sup.Machine(r.token); found {
@@ -328,7 +322,6 @@ func (r *mainPathRig) waitMachine() {
 	}
 }
 
-// prompts is every task published to the architect's claim, refused or not, in order.
 func (r *mainPathRig) prompts() []rigTask { return tasksOf(r.sup).to(r.token) }
 
 type mainPath struct {
@@ -435,7 +428,6 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 				rig := newMainPathRig(t, wired)
 				want := path.run(rig)
 				prompts := rig.prompts()
-				// path's own task is the last publish, and no other publish carries it.
 				carried := 0
 				for _, prompt := range prompts {
 					if strings.Contains(prompt.Message, want) {
@@ -496,7 +488,6 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 			}
 		}
 
-		// architect's first published task is the re-admission's own.
 		rig.handBack()
 		rig.runStarts()
 		prompts := rig.prompts()

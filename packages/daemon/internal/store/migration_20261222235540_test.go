@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// deliveryEarlierPublishKeyVersion is 20261222235540_delivery_earlier_publish_key.up.sql. This
-// release's code names the column it adds, so a test that stops at an earlier version and then
-// reads or writes a claim applies it first (claimReadVersions).
 const deliveryEarlierPublishKeyVersion = 20261222235540
 
 // The way back of 20261222235540_delivery_earlier_publish_key (migrations.WayBack) goes up, back

@@ -135,9 +135,6 @@ func (m *Machine) persistSuspension(ctx context.Context) error {
 	return m.persist(ctx)
 }
 
-// round covered rather than replacing it. The next start runs in a new pod. An older daemon
-// may have queued the round's ask as a task; if no turn confirmed it, that ask goes with the
-// round in the same write (dropsUpdateTask). A pending phase task stays for the next boot.
 func (m *Machine) leaveRoundForRelease(ctx context.Context) error {
 	drops := m.dropsUpdateTask()
 	m.log.Info("supervise: the project release stops the claim and takes it out of its update round",

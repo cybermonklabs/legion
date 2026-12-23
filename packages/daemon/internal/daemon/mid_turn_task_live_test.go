@@ -65,7 +65,6 @@ func runMidTurnTask(t *testing.T, withSibling bool) {
 	root, work := proofCheckoutRoot(t), t.TempDir()
 	evidence := work
 	if path := os.Getenv(liveDaemonLogEnv); path != "" {
-		// The pane's current directory is the issue workspace, not the proof's directory.
 		var err error
 		evidence, err = filepath.Abs(filepath.Dir(path))
 		if err != nil {
@@ -113,7 +112,6 @@ func runMidTurnTask(t *testing.T, withSibling bool) {
 	toolStarted, releaseTool := filepath.Join(work, "tool-started"), filepath.Join(work, "tool-release")
 	launcher := midTurnPaneLauncher(t, omp, work, rpcLog, toolStarted, releaseTool)
 	if withSibling {
-		// Only the implementer's frames may decide whether its run ended.
 		target := launcher
 		launcher = filepath.Join(work, "select-pane-launcher")
 		script := fmt.Sprintf("#!/usr/bin/env bash\nif [[ ${LEGION_ROLE:-} == implementer ]]; then exec %s \"$@\"; fi\nexec %s \"$@\"\n",
@@ -137,7 +135,6 @@ func runMidTurnTask(t *testing.T, withSibling bool) {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens = &workflowTokenRecorder{}
 	if withSibling {
-		// The phase row is written by the fixture, so it has no in-process commit wake.
 		o.outboxSweep = time.Second
 	}
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemon))
@@ -164,7 +161,6 @@ func runMidTurnTask(t *testing.T, withSibling bool) {
 
 	suffix := randomSuffix(t)
 	first, newer := "FIRST-"+suffix, "NEWER-"+suffix
-	// A folded card may be followed by a wake line in the same model request.
 	stand.callTool(func(req seenRequest) bool { return strings.Contains(req.conversation, first) }, midTurnTool, nil)
 	readNewer := false
 	nextAnswer := stand.hold(func(req seenRequest) bool {
@@ -176,7 +172,6 @@ func runMidTurnTask(t *testing.T, withSibling bool) {
 	})
 	defer nextAnswer.let()
 	deliver := func(task string) (int, []byte) {
-		// Either carrier can start the first task from idle; only the newer task must use Envoy.
 		return r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver", api.DeliverRequest{Task: task}, true)
 	}
 	var traffic *midTurnSiblingTraffic
@@ -189,9 +184,6 @@ func runMidTurnTask(t *testing.T, withSibling bool) {
 		if status, body := deliver(first); status != http.StatusOK {
 			t.Fatalf("start task: operator deliver returned %d %s", status, body)
 		}
-		// The pane's plugin claims the Envoy role as soon as its ready is answered, and the daemon
-		// publishes again within seconds after a publish that met no holder, so the first task's
-		// take is bounded by seconds, not by the sweep.
 		r.await("the real pane's tool to start and the daemon to confirm its first task", 15*time.Second, func() bool {
 			id, err := os.ReadFile(toolStarted)
 			if err != nil && !os.IsNotExist(err) {
@@ -331,8 +323,6 @@ func runMidTurnTask(t *testing.T, withSibling bool) {
 			held := midTurnClaim(t, &r, token)
 			if d := held.Pending; held.Session == pane.Session && held.State == supervise.StateWorking && d != nil &&
 				d.ID == published.DeliveryID && !d.ConfirmedAt.IsZero() && !d.Ran {
-				// Only a successful Envoy send reaches this step. The prompt-only schema
-				// does not have event_id, but it must reach and fail the publish step above.
 				var eventID string
 				err := r.st.Pool().QueryRow(t.Context(), `select event_id from pending_task_deliveries
 					where claim_token = $1 and delivery_id = $2`, string(token), d.ID).Scan(&eventID)
@@ -380,8 +370,6 @@ func runMidTurnTask(t *testing.T, withSibling bool) {
 		following := frames[result+1:]
 		card := midTurnFrameIndex(following, func(f midTurnFrame) bool { return f.isCard(published.EventID) })
 		end := midTurnFrameIndex(following, midTurnRunBoundary)
-		// The workflow can ask the agent to continue the turn if the phase is still open.
-		// That run has no new task and its terminal log need not repeat the delivery ID.
 		if withSibling && end > card && card >= 0 && following[end].Type == "agent_start" {
 			next := midTurnFrameIndex(following[end+1:], midTurnRunBoundary)
 			if next >= 0 && midTurnFrameIndex(following[end+1:end+1+next], func(f midTurnFrame) bool {
@@ -483,9 +471,6 @@ func admitMidTurnPane(t *testing.T, r *liveProof, issue string, role claim.Role)
 	return token
 }
 
-// A tool that the pane itself runs lets the proof hold a step without Bash's automatic
-// backgrounding on queued messages. It returns only after release and an aside reaches the
-// host's aside queue, which hasPendingMessages does not count. The RPC trace identifies the card.
 func midTurnPaneLauncher(t *testing.T, omp, work, rpcLog, started, release string) string {
 	t.Helper()
 	extension := filepath.Join(work, "hold-for-task.ts")
@@ -513,7 +498,6 @@ export default function (pi) {
   });
 }
 `, midTurnTool, started, release, midTurnResult))
-	// The shim receives the same bytes as without the tap; no test-written frame enters its stream.
 	launcher := filepath.Join(work, "record-pane-rpc")
 	script := fmt.Sprintf("#!/usr/bin/env bash\nset -o pipefail\n%s --extension %s \"$@\" | tee -a %s\n",
 		shellprefix.Word(omp), shellprefix.Word(extension), shellprefix.Word(rpcLog))
@@ -567,7 +551,6 @@ func readMidTurnFrames(t *testing.T, path string) []midTurnFrame {
 		t.Fatal(err)
 	}
 	var frames []midTurnFrame
-	// tee may be writing the last line while the proof reads; never interpret a partial frame.
 	for line := 1; ; line++ {
 		raw, rest, complete := bytes.Cut(body, []byte{'\n'})
 		if !complete {
@@ -575,8 +558,6 @@ func readMidTurnFrames(t *testing.T, path string) []midTurnFrame {
 		}
 		body = rest
 		var f midTurnFrame
-		// Extract the message shape only for message_end: some other frame types use a string
-		// under the same key.
 		var kind struct{ Type string }
 		if err := json.Unmarshal(raw, &kind); err != nil {
 			t.Fatalf("decode pane RPC line %d: %v", line, err)
@@ -603,7 +584,6 @@ func midTurnFrameIndex(frames []midTurnFrame, matches func(midTurnFrame) bool) i
 
 func midTurnRunBoundary(f midTurnFrame) bool { return f.Type == "agent_start" || f.Type == "agent_end" }
 
-// Return the tool's result or the first run boundary after the call started, whichever comes first.
 func midTurnBoundary(t *testing.T, frames []midTurnFrame, id string) int {
 	t.Helper()
 	start := midTurnFrameIndex(frames, func(f midTurnFrame) bool { return f.Type == "tool_execution_start" && f.ToolCallID == id })

@@ -33,8 +33,6 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 		t.Fatal("the architect holds no task after its start, so this test proves nothing")
 	}
 
-	// The agent's take of the task's card opens its turn and confirms it, and the state shows both
-	// times while it runs.
 	if err := machine.Handle(r.ctx, supervise.StreamCardTaken{Claim: r.token, EventID: tasksOf(r.sup).eventOf(pending.ID)}); err != nil {
 		t.Fatalf("take the architect's task: %v", err)
 	}
@@ -45,7 +43,6 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 			"this is the handshake the test holds past the turn", during.EntryQueuedAt, during.EntryConfirmedAt)
 	}
 
-	// The turn runs, the model answers, and the turn's end retires the task the claim held.
 	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: r.token},

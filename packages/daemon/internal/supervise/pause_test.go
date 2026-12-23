@@ -1139,9 +1139,6 @@ func TestAFailedPauseStopIsWrittenAgainWithThePausesRecords(t *testing.T) {
 		}
 		stops.failNext(1, brokenConnection())
 
-		// The turn's end finishes the task its turn took, so the pause's stop runs there, and the
-		// retirement of the task after it, in the same decision (settle). The stop's transaction
-		// fails, and the retirement writes it first, with the task, before it retires the task.
 		if err := h.handle(StreamTurnEnd{Claim: h.token}); err == nil {
 			t.Fatal("the turn's end whose stop failed returned no error")
 		}
@@ -1210,8 +1207,6 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 		owe(h)
 		stops.failNext(100, brokenConnection())
 
-		// The turn's last run ended on the provider's failure, so its end takes the task back and
-		// counts the attempt; the end's own claim write goes through the failing stop.
 		h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
 		_ = h.handle(StreamTurnEnd{Claim: h.token})
 

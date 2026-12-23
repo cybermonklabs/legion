@@ -15,7 +15,6 @@ func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 	written := len(h.records.of(owedWriteLine))
 	attempted := counted.mark()
 
-	// the outage is not on. A pod hold keeps publication from adding another decision.
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 
 	if h.m.owedWrite == nil {

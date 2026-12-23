@@ -111,8 +111,6 @@ func TestAStalePluginRelaunchThatDecidesNothingLeavesThePublishedTaskBound(t *te
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateIdle)
-	// A turn of the agent's own — an Envoy notice, a person's steer — during which the next task
-	// is delivered.
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
 	h.m.deps.PluginContract = PodUpdateContract

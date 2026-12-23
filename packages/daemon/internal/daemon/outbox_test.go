@@ -3231,7 +3231,6 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				return p != nil && !p.DeliveredAt.IsZero()
 			})
 
-			// The agent is in the turn a human's steer started, which takes no card of the task.
 			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
 				t.Fatalf("start the steer's turn: %v", err)
 			}
@@ -3239,8 +3238,6 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				t.Fatalf("the implementer holds %+v in the steer's turn, want the round-2 task not taken: a turn's start takes no task", p)
 			}
 
-			// moved to testing: the round-2 task still standing untaken is the finished phase's, and
-			// the turn's end drops it rather than publish it again.
 			completes("handoff:implementer:implementing:2", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: implementer, Commit: "impl-round-2", HandoffRecord: "implement-round-2", HandoffVersion: 2})
 			due("the move to testing")
 			beforeEnd := len(tasksOf(sup).to(implementer))

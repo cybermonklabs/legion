@@ -287,8 +287,6 @@ func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) 
 	return merger
 }
 
-// holds. The issue has left merging, so that send drops the merging task rather than publish it
-// (supervise.Claim.ServingAt), and nothing was published to its role.
 func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	t.Helper()
 	hasConnection(h, merger.token)

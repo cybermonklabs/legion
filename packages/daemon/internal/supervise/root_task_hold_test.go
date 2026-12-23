@@ -56,8 +56,6 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 		t.Fatalf("pending delivery = %+v, want the held task unsent and unconfirmed: the agent's turn is its own", p)
 	}
 
-	// The agent's own turn starts and ends. Neither confirms the task: nothing published it, so no
-	// turn of the agent's own is its.
 	h.must(StreamTurnStart{Claim: rootToken})
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending delivery = %+v after a turn the agent started itself, want it unconfirmed", p)
@@ -68,7 +66,6 @@ func TestAStreamingAgentDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	}
 	h.wantPrompts(0)
 
-	// The root runs again, and the task it held is published.
 	hears = true
 	h.must(RequestReady{Claim: rootToken, Generation: restored.Generation, Session: session})
 	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != restored.Pending.ID || sent.Message != restored.Pending.Task {
@@ -93,8 +90,6 @@ func TestAForeignTurnDoesNotConfirmARootArchitectsHeldTask(t *testing.T) {
 	}
 	h.start(restored)
 
-	// No connection yet, and the root has nobody to hear its task, so nothing is published when the
-	// agent starts a turn of its own.
 	h.must(StreamTurnStart{Claim: rootToken})
 
 	h.wantState(StateWorking)

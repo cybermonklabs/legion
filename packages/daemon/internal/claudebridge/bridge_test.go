@@ -101,7 +101,6 @@ func fakeClaudeCopyRefusal() error {
 	return nil
 }
 
-// - "wait <name> [model]": an assistant message "done" only once the test releases name;
 func fakeClaude() int {
 	signal.Reset(syscall.SIGTERM)
 	record, err := os.OpenFile(os.Getenv("FAKE_CLAUDE_RECORD"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -456,7 +455,6 @@ func fakeClaude() int {
 			failed()
 			continue
 		case body == "max-turns":
-			// which would report the turn refused were the subtype not excluded by name
 			emit(map[string]any{"type": "result", "subtype": "error_max_turns", "is_error": true,
 				"terminal_reason": "api_error", "errors": []string{"Reached max turns (30)"}})
 			continue
@@ -632,8 +630,7 @@ type rig struct {
 	gate    string
 	done    chan int
 	stopped context.CancelFunc
-	// tasks is the inbox connection the rig's tasks are delivered on (task), dialled at the first.
-	tasks *inboxClient
+	tasks   *inboxClient
 }
 
 func newRig(t *testing.T, args ...string) *rig {
@@ -683,7 +680,6 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 				t.Errorf("the bridge wrote a line that is not JSON: %q", scanner.Text())
 				continue
 			}
-			// The bridge still needs to flush its output when a test fails with frames unread.
 			select {
 			case r.frames <- frame:
 			case <-testDone:
@@ -748,9 +744,6 @@ func (r *rig) nextWithSummaries() map[string]any {
 	}
 }
 
-// next is nextWithSummaries without the pane summaries and without the card a taken delivery is
-// written as (cardFrame): the cases that read next are about turns, and where a card lands in
-// them is TestATakenDeliveryIsItsCardInsideTheTurnThatTookIt's to read.
 func (r *rig) next() map[string]any {
 	r.t.Helper()
 	for {
@@ -760,8 +753,6 @@ func (r *rig) next() map[string]any {
 	}
 }
 
-// naming that model. The end of a step that failed or was stopped carries a stopReason, and is no
-// answer, whether or not it names the model that last answered.
 func answerFrame(frame map[string]any) bool {
 	message, _ := frame["message"].(map[string]any)
 	_, named := message["model"]
@@ -769,8 +760,6 @@ func answerFrame(frame map[string]any) bool {
 	return frame["type"] == "message_end" && named && !ended
 }
 
-// cardFrame is whether frame is the message_end the bridge writes for a delivery Claude Code took
-// (takenCard): a custom envoy-message naming the delivery's event id.
 func cardFrame(frame map[string]any) bool {
 	message, _ := frame["message"].(map[string]any)
 	return frame["type"] == "message_end" && message["role"] == "custom" && message["customType"] == "envoy-message"
@@ -794,7 +783,6 @@ func (r *rig) expect(typ string, want map[string]any) map[string]any {
 	return frame
 }
 
-// model (namesAModel) or a taken delivery's card (cardFrame).
 func (r *rig) quiet() {
 	r.t.Helper()
 	deadline := time.After(300 * time.Millisecond)
@@ -913,8 +901,6 @@ func (c *inboxClient) noAnswer() {
 	}
 }
 
-// task hands the bridge a task as the daemon does, an Envoy delivery over the inbox, on the rig's
-// own inbox connection (rig.tasks), whose answers a case reads where it asks about them.
 func (r *rig) task(id, message string) {
 	r.t.Helper()
 	if r.tasks == nil {
@@ -1125,7 +1111,6 @@ func TestAnEchoAnswersOnlyItsOwnDelivery(t *testing.T) {
 	r.expect("agent_end", nil)
 }
 
-// bridge with (replay). In backgroundTurn one task starts a background Bash command and ends its
 const (
 	backgroundTurn         = "replay background-turn.jsonl"
 	backgroundDuringPrompt = "replay background-during-prompt.jsonl"
@@ -1151,7 +1136,6 @@ func TestATurnClaudeCodeStartsByItselfIsATurnOfTheDaemons(t *testing.T) {
 			ends++
 		}
 	}
-	// The task's turn carries one tool call, the background Bash command, which the bridge shows
 	want := []string{"agent_start", "tool_execution_start", "agent_end", "agent_start", "agent_end"}
 	if !slices.Equal(types, want) {
 		t.Fatalf("the daemon saw %q, want %q", types, want)
@@ -1313,9 +1297,6 @@ func TestAnEnvoyDeliveryDuringAClaudeStartedTurnFollowsIt(t *testing.T) {
 	}
 }
 
-// turnFrames is the frames the bridge writes from here to the next agent_end, that end
-// included, as their types, a taken delivery's card (cardFrame) as "card <event id>", leaving out
-// what says nothing of the turn: a model's name (namesAModel) and a pane summary.
 func (r *rig) turnFrames() []string {
 	r.t.Helper()
 	var frames []string

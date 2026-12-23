@@ -81,12 +81,10 @@ export function createClaimSession(
         try {
           await claimEnvoyRole(sessionID, role, context, replaces, retryState);
         } catch (error) {
-          // A role claim refused during shutdown must not start another shutdown.
           if (claimRefusedForStop(error)) stopped.abort();
           throw error;
         }
       },
-      // Tests can shorten the first wait without changing the retry schedule in deployments.
       roleClaimRetryFirstDelayMs: roleClaimRetryFirstDelayMs(process.env, logger),
       onRoleRegained: onEnvoyRoleRegained,
       log: (line) => console.error(`[legion] ${line}`),

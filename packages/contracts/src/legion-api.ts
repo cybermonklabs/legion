@@ -2236,8 +2236,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "lastPause.endedBy|0.kind",
     "lastPause.endedBy|1.kind",
     "lastPause.endedBy|0.session",
-    // The census reads `claims.role` in the issue summary. The release result has the same
-    // parent and field name, so it is listed too; it still stays optional.
     "projectRelease.result.claims[].role",
     "intakeGiveUps",
     "intakeGiveUps.consumers",

@@ -440,7 +440,6 @@ func armedTimers(timers map[TimerKind]armed) map[TimerKind]string {
 	return kinds
 }
 
-// start it makes on purpose.
 func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 	h.t.Helper()
 	fresh, quiet := h.rowMachine()
@@ -492,9 +491,6 @@ func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 	}
 }
 
-// orderedConn is the claim's connection, which notes each ask of the agent's state, beside the
-// listener the claim's tasks are published to: take is what the agent was asked since the last
-// take, in order, and then each task published to it since then.
 type orderedConn struct {
 	*fake.Conn
 	tasks  *taskPublisher
@@ -537,8 +533,6 @@ func (h *harness) connectOrdered() *orderedConn {
 	return conn
 }
 
-// cardOfPending is the agent's take of the pending task (StreamCardTaken): the card of the
-// message its newest publication stored.
 func (h *harness) cardOfPending() StreamCardTaken {
 	h.t.Helper()
 	p := h.pending()
@@ -549,11 +543,6 @@ func (h *harness) cardOfPending() StreamCardTaken {
 	return StreamCardTaken{Claim: h.token, EventID: event}
 }
 
-// wantPublicationStands holds that a claim rebuilt over a row whose task was published and whose
-// take the store refused asks the agent nothing and publishes the task no more: the row keeps the
-// event id of the publication (Delivery.EventID), so the publication stands, and a card naming it
-// takes the task. The store must take writes again by the time it is called; the card's take is
-// made past the window in which no claim write reaches the store.
 func (h *harness) wantPublicationStands(conn *orderedConn) {
 	h.t.Helper()
 	if asked := conn.take(); len(asked) != 0 {
@@ -1079,8 +1068,6 @@ func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	h, s := refusingHarness(t, queuedClaim())
 	conn := h.connectOrdered()
 	h.reach(StateReady)
-	// The listener answers once the queue's write of the task has landed, so the store fails only
-	// the writes of the failed send after it.
 	h.tasks.answerWith(func(taskPublish) (string, error) {
 		h.store.fail("PutDelivery", brokenConnection())
 		return "other-session", nil

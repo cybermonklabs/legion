@@ -412,11 +412,6 @@ func (c *stubConn) request(ctx context.Context, build func(id string) shimwire.F
 	}
 }
 
-// tell hands the stand-in OMP message as a prompt frame, which the shim forwards to it unchanged:
-// the stand-in answers it and runs a turn, and a message that names one of its behaviours makes it
-// take that behaviour ("ignore SIGTERM", testdata/omp-standin.go). It is the test's way to reach
-// the stand-in through the pane, not a runtime.Conn method: the daemon hands an agent no task over
-// the worker stream.
 func (c *stubConn) tell(ctx context.Context, message string) error {
 	_, err := c.request(ctx, func(id string) shimwire.Frame {
 		return shimwire.Prompt{ID: id, Message: message}

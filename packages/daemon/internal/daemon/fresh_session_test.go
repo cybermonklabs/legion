@@ -136,12 +136,8 @@ func (r *freshSessionRig) operator(method, target string, body any) *httptest.Re
 
 const refusal400 = "400 invalid_request_error: messages: unexpected role"
 
-// refuseTurns takes the Envoy card in the first turn and ends each turn on a provider error.
-// Only the last report supplies a status: the earlier errors count toward the refusal run
-// without failing the claim. The worker marks each turn unprompted, including the card's turn.
 func (r *freshSessionRig) refuseTurns(turns int) {
 	r.t.Helper()
-	// The phase task's publish lands once its send is over, and the card names what it stored.
 	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 	pending := r.machine.Claim().Pending
 	if pending == nil {
@@ -329,7 +325,6 @@ func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 		intake.RestartPhase{Issue: rig.issue.Key, Role: claim.RoleImplementer}, rig.engine); err != nil || result.Refusal != nil {
 		t.Fatalf("the operator's retry = %+v, %v; want it accepted", result.Refusal, err)
 	}
-	// Drain the retry's outbox work before checking the relaunch.
 	for range 3 {
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run what the retry queued: %v", err)
@@ -374,7 +369,6 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("retry --fresh-session of the stopped implementer = %d, want 202; body %s", recorder.Code, recorder.Body)
 	}
-	// Drain the retry's outbox work before checking the fresh launch.
 	for range 3 {
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run what the retry queued: %v", err)
@@ -403,7 +397,6 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	wantsAbandonment(t, tasks[1].Message, "`legion claims forget-session`")
 }
 
-// wantsAbandonment is the check both retries make of the fresh session's first task: it names
 func wantsAbandonment(t *testing.T, task, why string) {
 	t.Helper()
 	for _, want := range []string{

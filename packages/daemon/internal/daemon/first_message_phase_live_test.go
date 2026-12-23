@@ -39,7 +39,6 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 		map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
 
-	// Reuse the completion proof's real jj workspace, GitHub stub and Dispatch handoff writer.
 	completion := &lateCompletionLive{liveAgentProof: r.liveAgentProof, key: issue,
 		title: title, number: 123, home: r.home, profile: r.profile,
 		dispatch: &handoffDispatch{scratchDispatch: r.scratch, client: &http.Client{Timeout: 10 * time.Second}}}
@@ -49,8 +48,6 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 	model := newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
 	call := model.arm("Prove the first message.", map[string]any{"op": "handoff_complete", "summary": "Implemented and pushed the change.",
 		"report": completion.report("implement")}, true)
-	// After the stand-in's own cleanup is registered, so it runs first and lets a held answer go
-	// before the stand-in's server waits for it.
 	t.Cleanup(call.release)
 
 	implementer := r.token(issue, claim.RoleImplementer)

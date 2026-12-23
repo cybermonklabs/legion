@@ -359,7 +359,6 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 		t.Fatalf("ready = %d; body %s", status, body)
 	}
 
-	// The task queued before ready is published to the claim's role once the agent is ready.
 	task := sh.task(queue)
 	if task.Message != "Say hello." || task.DeliveryID == "" {
 		t.Fatalf("the daemon published %+v, want the queued task with its delivery id", task)
@@ -367,7 +366,6 @@ func TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine(t *testing.T) {
 	sh.send(envoyCard(task.EventID))
 	sh.send(shimwire.AgentStart{})
 	testwait.Eventually(t, "the turn to start", func() bool { return d.claim(token).State == string(supervise.StateWorking) })
-	// The model's answer and the run's end, the last of its turn, retire the task the turn took.
 	sh.send(workedAnswer())
 	sh.send(shimwire.AgentEnd{})
 	testwait.Eventually(t, "the turn to end", func() bool {
@@ -1265,8 +1263,6 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 			supervise.StreamAnswered{Claim: token, Model: "second/second-model", Generation: 3}},
 		{stream.Answered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4},
 			supervise.StreamAnswered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4}},
-		// The stop reason travels with the answer: a run whose last answer stopped on the
-		// provider's error keeps the task it read.
 		{stream.Answered{Claim: token, Provider: "anthropic", Model: "claude", StopReason: "error", Generation: 4},
 			supervise.StreamAnswered{Claim: token, Model: "anthropic/claude", StopReason: "error", Generation: 4}},
 	}
@@ -1278,8 +1274,6 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 	}
 }
 
-// endTurn ends the turn a machine is in as the agent really ends one: the agent_end of its last
-// run, which settles the task the turn took, where it took one.
 func endTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {

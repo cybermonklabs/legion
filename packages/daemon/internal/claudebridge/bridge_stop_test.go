@@ -113,8 +113,6 @@ func (r *rig) sawInput(text string) {
 	r.waitFor("Claude Code to read "+text, func() bool { return strings.Contains(r.recorded(), text) })
 }
 
-// endTurn reads the end of the turn running: its stopped message_end first where aborted, then
-// its agent_end.
 func (r *rig) endTurn(aborted bool) {
 	r.t.Helper()
 	if aborted {
@@ -264,7 +262,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		c := r.requestStop("held-stop", turn)
 		r.logged("held-stop waits for Claude Code's output")
 		r.expectInterrupts(0)
-		r.drainStopBurst(3*framesHighWater + 1) // the burst plus the tool call of interrupt-tool.jsonl
+		r.drainStopBurst(3*framesHighWater + 1)
 		r.waitInterrupts(1)
 		r.release("stop-result")
 		c.stopAnswer("held-stop", "stopped")
@@ -279,7 +277,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		r.logged("held-stop waits for Claude Code's output")
 		r.release("stop-result")
 		r.sawInput("out natural result")
-		r.endTurn(false) // also drains the tool summaries
+		r.endTurn(false)
 		c.stopAnswer("held-stop", "nothing")
 		r.task("next", "say next")
 		r.expect("agent_start", nil)
@@ -697,7 +695,7 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 				r.drainStopBurst(3 * framesHighWater)
 			}
 			inbox.deliveryAnswer("keep", "", "")
-			r.endTurn(false) // kept delivery is a step of the original turn
+			r.endTurn(false)
 			if backpressure {
 				r.expectInterrupts(0)
 			} else {
@@ -887,7 +885,6 @@ func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 	}
 	r.release("finish")
 	r.endTurn(false)
-	// before the next task.
 	r.task("next", "say next")
 	r.expect("agent_start", nil)
 	r.endTurn(false)
@@ -958,7 +955,6 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 			if len(inputs) != 1 || !strings.Contains(inputs[0], first) {
 				t.Fatalf("first Claude input = %q, want %s only", inputs, first)
 			}
-			// One connection, so the task and the person's message reach the bridge in this order.
 			inbox.deliver("held", "held held-task")
 			inbox.person("queued", "dispatch-queued", "say after hold")
 			r.logged("Envoy delivery queued waits")

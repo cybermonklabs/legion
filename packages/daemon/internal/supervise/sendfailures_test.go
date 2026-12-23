@@ -1,7 +1,5 @@
 package supervise
 
-// A failed publish leaves the task owed, and its record explains why nothing reached the agent.
-
 import (
 	"errors"
 	"log/slog"
@@ -15,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// PostgreSQL rejects a NUL even in otherwise valid UTF-8.
 const agentRefusalWithNUL = "the model provider refused the request:\x00 the prompt is too long for the model's context"
 
 const agentRefusalWithRawByte = "the model provider refused the request:\xff the prompt is too long for the model's context"
@@ -97,8 +94,6 @@ func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 		}
 	})
 
-	// (storetext.FarSideError). The bounded warning carries what the store holds; the full text
-	// is logged separately when the limit cuts it.
 	t.Run("the text a failed send records is cleaned and bounded", func(t *testing.T) {
 		hugeRefusal := "the model provider refused the request: " +
 			strings.Repeat("the prompt is too long for the model's context; ", 24000) +

@@ -361,9 +361,6 @@ func deadProcessWindows() []deadProcessWindow {
 	}
 }
 
-// owedAndSent is the task the claim owes and how many tasks have been published to its role, read
-// before a request whose read can give the claim back, so wantGivenBack reads the one publish
-// that give-back makes.
 func owedAndSent(t *testing.T, h *harness, token claim.Token) (string, int) {
 	t.Helper()
 	pending := h.stored(token).Pending
@@ -373,8 +370,6 @@ func owedAndSent(t *testing.T, h *harness, token claim.Token) (string, int) {
 	return pending.ID, len(h.tasks.to(token))
 }
 
-// (idleOnTheLadder), on the session it had, and the task it owes, owed, published to its role once
-// after the sent publishes it had before the request (supervise's returnDroppedCompaction).
 func wantGivenBack(t *testing.T, h *harness, token claim.Token, owed string, sent int) {
 	t.Helper()
 	settled(h, token)

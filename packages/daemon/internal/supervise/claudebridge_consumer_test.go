@@ -43,9 +43,6 @@ type bridgeConsumerRig struct {
 	holdClean *atomic.Pointer[chan struct{}]
 }
 
-// startBridgeConsumer runs the bridge over a ready claim, with the child standing in for native
-// Claude Code. The child names the inbox before any input, since every input of a case reaches the
-// bridge through it: a task is an Envoy message, as a person's Send is.
 func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
 	t.Helper()
 	h := newHarness(t)
@@ -167,10 +164,6 @@ func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
 	return r
 }
 
-// deliverTask stands in for claude-envoy, which writes each Envoy message the role's session is
-// handed to the bridge's inbox under the message's event id: it writes the newest message a
-// publication of the pending task stored, and answers that event id and the reader of the inbox's
-// answer to it.
 func (r *bridgeConsumerRig) deliverTask(t *testing.T) (string, *bufio.Reader) {
 	t.Helper()
 	id := r.h.pending().ID
@@ -505,7 +498,6 @@ func TestClaudeBridgeEmptyInitializeHoldChargesTheNextIdleTakeCheck(t *testing.T
 	t.Parallel()
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
 	h := r.h
-	// The listener stores the card, but never relays it to the bridge's inbox.
 	h.must(RequestDeliver{Claim: h.token, Task: "consumer task"})
 	h.wantPrompts(1)
 	if !h.armed(TimerTurn) {
@@ -535,7 +527,6 @@ func TestClaudeBridgeInitializeHoldDefersRestoredTurnCheck(t *testing.T) {
 	t.Parallel()
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
 	h := r.h
-	// The earlier daemon recorded a turn; this bridge is still starting.
 	h.must(StreamTurnStart{Claim: h.token})
 	h.restart()
 
@@ -562,7 +553,7 @@ func TestClaudeBridgeSettlesTheFirstTaskWithoutAnAnswer(t *testing.T) {
 			t.Parallel()
 			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=own-end-at-init", "LEGION_BRIDGE_CONSUMER_OWN="+outcome)
 			h := r.h
-			h.silentTurns = true // Only answers from the bridge count here.
+			h.silentTurns = true
 			h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
 				Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
 			id := h.pending().ID
@@ -699,10 +690,8 @@ func TestClaudeBridgeATaskThatRanIsSettledByItsTurnDespiteAQueuedSendsForeignEnd
 		foreignOutcome, turnOutcome   string
 		foreignStatus, turnStatus     int
 		runAfterForeign, runAfterTurn int
-		// stopReason is the stop reason of the last answer the turn's run gave the machine: what
-		// it settles the task by.
-		stopReason string
-		stop, kept bool
+		stopReason                    string
+		stop, kept                    bool
 	}{
 		{"clean", "", "clean", claim.TurnClean, claim.TurnClean, 0, 0, 0, 0, "", false, false},
 		{"529", "", "529", claim.TurnRefused, claim.TurnClean, 529, 0, 1, 1, "", false, false},
@@ -1008,15 +997,12 @@ func quietReports(t *testing.T, r *bridgeConsumerRig, run int) {
 	wantRun(t, r.h, "after a quiet second", run)
 }
 
-// consumerSeen is what the frames up to a boundary told the machine.
 type consumerSeen struct {
 	cards        []string
 	stops        []string
 	afterTurnEnd *Delivery
 }
 
-// lastStop is the stop reason of the last answer the machine was given, "" where it was given
-// none: the answer a run's end settles the task the run took by.
 func (s consumerSeen) lastStop() string {
 	if len(s.stops) == 0 {
 		return ""
@@ -1024,8 +1010,6 @@ func (s consumerSeen) lastStop() string {
 	return s.stops[len(s.stops)-1]
 }
 
-// consumeBridgeConsumerUntil hands each event the stream read from the bridge to the machine, as
-// the daemon's supervisor maps it, until the child's boundary.
 func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Listener, boundary string) consumerSeen {
 	t.Helper()
 	var seen consumerSeen

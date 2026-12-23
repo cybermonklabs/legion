@@ -92,8 +92,6 @@ func (r *reviewRangeLive) newIssue(name, title string, number int) *reviewRangeI
 		first: headCommit(key, "review round 1"), second: headCommit(key, "review round 2")}
 }
 
-// Check round-1-names-no-commit. The walked issue reaches reviewing, and the task the daemon gives
-// the reviewer names no reviewed commit: ` Last reviewed commit: none.` (namesNoCommit).
 func (r *reviewRangeLive) roundOneNamesNoCommit() {
 	task := r.roundOne(r.walked)
 	r.namesNoCommit("the reviewer's task of round 1", task)
@@ -108,7 +106,6 @@ func (r *reviewRangeLive) namesNoCommit(what, task string) {
 	}
 }
 
-// the daemon gives the reviewer names the first head as the last reviewed commit.
 func (r *reviewRangeLive) roundTwoNamesTheCommitOfRoundOne() {
 	issue := r.walked
 	r.requestChanges(issue)
@@ -159,10 +156,6 @@ func (r *reviewRangeLive) otherSessionRecordsNoCommit() {
 	r.note("phases.reviewed_head of %s's reviewer reads \"\" after the review the daemon holds no record of", issue.key)
 }
 
-// roundOne walks issue's first review round: the seeded tester, which the boot relaunched, takes
-// its task to resume its phase and passes with its report; the daemon moves the issue to
-// reviewing, and the reviewer it starts registers and takes its task. It returns that task, held
-// to be the reviewing task naming the tester's handoff of round 1, and keeps it as issue's task.
 func (r *reviewRangeLive) roundOne(issue *reviewRangeIssue) string {
 	issue.tester = r.claimant(claim.RoleTester, issue.key, "ses_"+issue.name+"_tester")
 	issue.tester.awaitTask("Phase: testing.", "Resume the existing phase work.")
@@ -192,9 +185,6 @@ func (r *reviewRangeLive) requestChanges(issue *reviewRangeIssue) {
 	issue.reviewer.endTurn()
 }
 
-// roundTwo walks the issue's second round from implementing at head: the implementer takes its
-// task, completes at head and ends its turn, and the tester passes; it returns the reviewer's task
-// of round 2, which must name the tester's handoff of that round. Where head is not the first head,
 func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue, head string) string {
 	t := r.t
 	moved := head != issue.first

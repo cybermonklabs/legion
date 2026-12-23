@@ -127,7 +127,6 @@ func (r *rootArchitectRig) dies() string {
 	return string(observation.Kind) + ": " + observation.Detail
 }
 
-// lastTask is the last task the daemon published to the architect's role.
 func (r *rootArchitectRig) lastTask() rigTask {
 	r.t.Helper()
 	sent := r.tasks.to(r.token)
@@ -137,8 +136,6 @@ func (r *rootArchitectRig) lastTask() rigTask {
 	return sent[len(sent)-1]
 }
 
-// take is the architect's agent taking the task published under delivery: the card that opens
-// its turn and the turn's first run.
 func (r *rootArchitectRig) take(delivery string) {
 	r.t.Helper()
 	r.handle(supervise.StreamCardTaken{Claim: r.token, EventID: r.tasks.eventOf(delivery)}, supervise.StreamTurnStart{Claim: r.token})
@@ -287,9 +284,6 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T
 	}
 }
 
-// controllerReady connects launch's shim, registers its agent as session, makes that session the
-// holder of the controller's role for its tasks on tasks, and says it is ready, as the
-// controller's pod does. It returns the shim and the queue of the tasks the session is handed.
 func controllerReady(t *testing.T, d *daemon, record *built, tasks *noticeListener, launch runtime.SpawnSpec, session string) (*shim, <-chan rigTask) {
 	t.Helper()
 	sh, registration := registeredLaunch(t, d, record, launch, session)
@@ -302,8 +296,6 @@ func controllerReady(t *testing.T, d *daemon, record *built, tasks *noticeListen
 	return sh, queue
 }
 
-// workTurn is the controller's agent taking task: its card, the turn's start, the model's answer
-// and the run's end, the last of the turn.
 func workTurn(sh *shim, task rigTask) {
 	sh.send(envoyCard(task.EventID))
 	sh.send(shimwire.AgentStart{})
@@ -362,8 +354,6 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 		c := d.claim(token)
 		return c.State == string(supervise.StateIdle) && c.Pending == nil
 	})
-	// The record is told by the confirmation's own write, at the take, before the end that leaves
-	// the claim idle (supervise's confirmCarrying), so it is read once the turn is over.
 	if !storedClaim(t, cfg, token).EndedWork.Told {
 		t.Fatal("the start turn left the record untold, want it told by the turn that took the start message")
 	}
@@ -399,7 +389,6 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 		t.Fatalf("the relaunched tester was published %+v, want the sentence alone under %s", sent, relaunch.ID)
 	}
 
-	// The agent takes the sentence: its take tells the record.
 	handleAll(t, rig.machine, supervise.StreamCardTaken{Claim: rig.token, EventID: tasks.eventOf(relaunch.ID)},
 		supervise.StreamTurnStart{Claim: rig.token})
 	if c := rig.claim(); !c.EndedWork.Told {
@@ -433,7 +422,6 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 
 	rig.observe(runtime.Gone, false)
 	rig.noCompletedPhase()
-	// The role is not held at ready, so the listener stores no card of the standalone sentence.
 	tasks.refuseAsUnheld()
 	rig.boot()
 
@@ -442,8 +430,6 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 		t.Fatalf("the relaunched tester holds %+v, want a relaunch sentence with no standing publication", relaunch)
 	}
 
-	// The start may try the sentence again before it hands over the resume task. Let that
-	// attempt finish without a holder, so no card stands at the actual handover.
 	rig.runner.beforeStartTask = func(context.Context, record.OutboxRow, record.SuperviseRequest) {
 		rig.machine.Wait()
 		tasks.answerWith(nil)
@@ -502,8 +488,6 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 		return recorder
 	}
 
-	// The tester is in the turn of its phase's task, which its card took, and its session reports
-	// a subagent running.
 	tasks := tasksOf(rig.sup)
 	pending := rig.claim().Pending
 	if pending == nil {

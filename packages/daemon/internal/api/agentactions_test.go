@@ -173,7 +173,6 @@ func TestTheControllersResumeOfATesterDeliversItsOwedPhaseTask(t *testing.T) {
 	token, _ := h.launchIn("LEGION-208", issue, claim.RoleTester)
 	h.ready(token, session, 1)
 	m, _ := h.supervisor.Machine(token)
-	// With no worker stream, the old launch cannot publish. The new launch will say hello.
 	if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, Task: text, Phase: phase.Testing, Generation: 1, Entry: 1}); err != nil {
 		t.Fatal(err)
 	}

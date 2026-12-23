@@ -915,13 +915,6 @@ func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 	}
 }
 
-// takenUnderACompaction is an idle claim whose session is being compacted (compactHeld) and whose
-// agent took the card of its published task while the compaction ran, with no run started: the
-// claim holds the task confirmed and is in no turn, since a take on a claim working for a
-// compaction opens none (takeTask), and a let-go reads that working as the idle the compaction
-// took the claim from (endState). Its process's own report, read after the turn before, names
-// background work of the kinds given, or none running when it names none. task is the text the
-// task was queued with; release and compacted are compactHeld's.
 func takenUnderACompaction(t *testing.T, kinds ...string) (h *harness, task string, release func(), compacted chan error) {
 	t.Helper()
 	h = newHarness(t)

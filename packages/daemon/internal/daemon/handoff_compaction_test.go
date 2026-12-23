@@ -22,23 +22,14 @@ const (
 	compactType = "compact"
 )
 
-// negotiation or handoff, a `compact` among them: the request ends at once, refused, rather than
-// holding the row for the compaction's ten-minute bound.
 const handoffPeerRefusal = "this peer answers a handoff and no other request that shortens a session"
 
-// cybermonklabs/oh-my-pi at the pinned tag): a card handed to an idle session starts its run there
-// before the card's message_end reaches the daemon.
 const handoffRefusedInATurn = "Cannot hand off while a response is in progress"
 
 const unreadHandoffReason = "Oh My Pi gave a handoff result that is not an object. The daemon cannot say if the session changed."
 
 const handoffRowTask = "Work the issue."
 
-// the daemon writes, read from the line's own `type` member, and keeps each line of a request that
-// shortens a session. It answers the protocol negotiation and answers a handoff with what the row
-// scripts. Every other request that names an id is refused (handoffPeerRefusal). The agent's
-// frames — the card it takes, a run's start and end, a model's answer — are the row's to send
-// (send).
 type handoffPeer struct {
 	t      *testing.T
 	sh     *shim
@@ -91,8 +82,6 @@ func (p *handoffPeer) serve(d *daemon) {
 	}
 }
 
-// send writes one frame of the claim's agent to the daemon: the card it takes, a run's start or
-// end, or a model's answer.
 func (p *handoffPeer) send(frame shimwire.Frame) {
 	p.t.Helper()
 	if err := p.sh.writer.WriteFrame(frame); err != nil {
@@ -100,16 +89,12 @@ func (p *handoffPeer) send(frame shimwire.Frame) {
 	}
 }
 
-// seen is what the peer has recorded so far: the type of every line, and each line of a request
-// that shortens a session.
 func (p *handoffPeer) seen() (types []string, shortens []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.types), slices.Clone(p.shortens)
 }
 
-// owing handoffRowTask, connected through a handoffPeer, registered as session and ready, its role
-// held by that session at the row's Envoy listener, and published that task once (first).
 type handoffRow struct {
 	t        *testing.T
 	d        *daemon
@@ -121,7 +106,6 @@ type handoffRow struct {
 	first    rigTask
 }
 
-// newHandoffRow boots the row's daemon and brings its claim to the first publish of the task it
 func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *handoffRow {
 	t.Helper()
 	cfg := testConfig(t)
@@ -167,8 +151,6 @@ func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *hand
 	return r
 }
 
-// awaitTasks waits until the daemon has published count tasks to the claim's role and answers
-// every one it has, refused, repeated or stored.
 func (r *handoffRow) awaitTasks(what string, count int) []rigTask {
 	r.t.Helper()
 	var tasks []rigTask
@@ -179,8 +161,6 @@ func (r *handoffRow) awaitTasks(what string, count int) []rigTask {
 	return tasks
 }
 
-// erroredAnswer is the assistant message_end of a run whose provider's request failed: its answer
-// stopped on "error" (stream.Answered.StopReason), which leaves the task the turn took unworked.
 func erroredAnswer() shimwire.Raw {
 	frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{
 		"role": "assistant", "provider": workedProvider, "model": workedModel, "stopReason": "error"}})
@@ -190,10 +170,6 @@ func erroredAnswer() shimwire.Raw {
 	return shimwire.Raw{Type: "message_end", JSON: frame}
 }
 
-// owesItsTaskOnTheLadder takes the first publish's card and ends that turn in a provider error, its
-// last answer stopped on "error", which keeps the task on the claim under its id, unconfirmed, and
-// arms the ladder's first wait (supervise's taskErrored): the claim is idle and owes its task, as a
-// claim whose provider keeps refusing its session is when a compaction is asked for.
 func (r *handoffRow) owesItsTaskOnTheLadder() {
 	r.t.Helper()
 	r.peer.send(envoyCard(r.first.EventID))
@@ -296,8 +272,6 @@ func (r *handoffRow) wantOneHandoff() {
 	}
 }
 
-// wantTheOwedTaskSentOnceAfter holds that the claim kept its session and was published the task it
-// owes exactly once after the compaction: the second task its role was published, under the
 func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 	r.t.Helper()
 	tasks := r.awaitTasks("the owed task to be published again after the compaction", 2)
@@ -314,10 +288,6 @@ func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 	}
 }
 
-// handoffQuiet is how long a row listens for a publish that must not come. The daemon publishes
-// the owed task as the compaction ends, before its answer reaches the caller (supervise's
-// compactEnded), so a second publish arrives within milliseconds of the answer: a second is ample,
-// and the control at a daemon that publishes it twice shows it caught.
 const handoffQuiet = time.Second
 
 func TestEachDoorShortensAClaimsSessionWithAHandoffAndSendsTheOwedTaskOnce(t *testing.T) {

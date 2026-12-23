@@ -61,7 +61,6 @@ type outsideCell struct {
 	outside        bool
 }
 
-// cannotHappen is the rule of the table that says the cell cannot happen, the first of the six
 func (c outsideCell) cannotHappen() string {
 	switch {
 	case c.decisionStored && !c.recordStored:
@@ -75,9 +74,6 @@ func (c outsideCell) cannotHappen() string {
 	case c.recordStored && c.takeBack == takeBackNone && !c.decisionStored:
 		return "I5"
 	case c.recordStored && c.takeBack == takeBackTaken && !c.decisionStored:
-		// I6: the take-back writes the delivery alone, since the agent's take of the task stands
-		// for the handshake (interrupted), so the record reaches the store only in the decision's
-		// own write, with the decision.
 		return "I6"
 	}
 	return ""
@@ -127,11 +123,6 @@ func (c outsideCell) order(n int) outsideOrder {
 	return o
 }
 
-// possibleOrders is the table's rows that can happen, in its order and under its numbers: the
-// product of the six dimensions, 160 cells, less the 112 that the table's five rules say cannot
-// happen, less the four more that I6 rules out. The table numbers the 48 cells its five rules
-// leave, so I6 takes four numbered rows, 13 to 16, and every other row keeps the number the table
-// gives it. It fails the test unless each rule takes the number of cells counted for it.
 func possibleOrders(t *testing.T) []outsideOrder {
 	t.Helper()
 	var orders []outsideOrder

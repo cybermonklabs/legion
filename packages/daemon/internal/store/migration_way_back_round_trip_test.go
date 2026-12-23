@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// this release's code applies it first, since deliveryEnvoyEventVersion, which that code needs,
-// drops the column it adds.
 const deliveryShimRecordVersion = 20261215202014
 
 func databaseState(t *testing.T, store *Store) []string {

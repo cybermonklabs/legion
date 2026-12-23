@@ -38,7 +38,6 @@ type RefusedError struct {
 	Reason  string
 }
 
-// A pane can supply unbounded refusal text; cut it before it reaches a log or a claim record.
 func (c *Conn) refusal(command, reason string) *RefusedError {
 	return &RefusedError{Claim: c.claim, Command: command, Reason: paneuser.CutText(reason)}
 }
@@ -389,8 +388,6 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id string, bou
 	case got := <-answer:
 		return got, nil
 	case <-c.done:
-		// The reader hands an answer over before it ends, so one that raced the close is
-		// still the answer.
 		select {
 		case got := <-answer:
 			return got, nil
@@ -398,8 +395,6 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id string, bou
 		}
 		return nil, fmt.Errorf("worker-stream: %s %s: %w before it was answered", c.claim, frame.FrameType(), ErrClosed)
 	case <-ctx.Done():
-		// An answer the reader took at the moment the wait ran out is on its way and is the
-		// answer.
 		c.mu.Lock()
 		_, still := c.pending[id]
 		delete(c.pending, id)
@@ -523,15 +518,8 @@ func stepArgsHash(args []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// envoyCardType is the customType pi-envoy writes each Envoy card it hands its host under
-// (packages/pi-envoy's handCard), and the Claude Code bridge writes the card it takes under.
 const envoyCardType = "envoy-message"
 
-// messageEnd is the event a message_end read on this connection makes, read in one pass over the
-// frame: an Envoy card's (CardTaken), or an assistant message's (answeredBy); any other message,
-// or a frame that is not the shape Oh My Pi writes (internal/testbin's omp frames,
-// omp://rpc.md), makes none. A card names its Envoy message by message.details.event_id; one
-// that names none (a local notice pi-envoy writes under the same type) makes none.
 func (c *Conn) messageEnd(raw json.RawMessage) (Event, bool) {
 	var frame struct {
 		Message struct {
@@ -558,10 +546,6 @@ func (c *Conn) messageEnd(raw json.RawMessage) (Event, bool) {
 	return c.answeredBy(m.Role, m.Provider, m.Model, m.StopReason)
 }
 
-// answeredBy is the Answered an assistant message_end read on this connection makes, under the
-// connection's claim and the generation its hello was registered for: an assistant message whose
-// message.model is set and is not shimwire.SyntheticModel. A user's message, a tool's result and a
-// message no model wrote answer nothing.
 func (c *Conn) answeredBy(role, provider, model, stopReason string) (Event, bool) {
 	if role != "assistant" || model == "" || model == shimwire.SyntheticModel {
 		return nil, false
@@ -583,10 +567,6 @@ func (c *Conn) answeredBy(role, provider, model, stopReason string) (Event, bool
 	return answered, true
 }
 
-// answer hands a frame that answers a request — Oh My Pi's response, or a result the shim
-// answered itself — to the request waiting on its id; one nobody waits on any longer (its request
-// timed out, or an earlier connection sent it and the shim's backlog replayed the answer) is
-// dropped.
 func (c *Conn) answer(id string, frame shimwire.Frame) {
 	c.mu.Lock()
 	answer, waiting := c.pending[id]

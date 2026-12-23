@@ -253,10 +253,6 @@ func (r *parentWaitsCloseLive) tick(observed ...intake.IssueStatus) {
 	r.note("applied real controller/admission pass %s with %d Dispatch observations", id, len(observed))
 }
 
-// its ready is given (workflow's readyWorkerTask), so no earlier task is left in its session's
-// queue for a later take to read as the return's. It returns once the child is verifying, the
-// parent is back in implementing with a slot and Dispatch has accepted the daemon's testing write
-// of the child. Each caller orders the echo and takes the returned task.
 func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 	r.t.Helper()
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
@@ -276,7 +272,6 @@ func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 	testwait.Eventually(r.t, "the child's testing write to reach Dispatch", func() bool { return r.board.wrote(r.child, "testing") })
 }
 
-// judged by the store, not by its words: the task the turn took must be the confirmed delivery
 func (r *parentWaitsCloseLive) mergedChildReturnsTheParent() {
 	r.mergeChildToVerifying()
 	r.publishIssue(r.child, "testing", r.key, true)

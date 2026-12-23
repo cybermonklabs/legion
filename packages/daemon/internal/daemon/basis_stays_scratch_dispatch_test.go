@@ -628,7 +628,6 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 	}
 }
 
-// admitted. A run with no plan rows has only its phase.
 func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
 	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {

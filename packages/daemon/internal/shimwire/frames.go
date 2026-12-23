@@ -1064,10 +1064,6 @@ func Decode(line []byte) (Frame, error) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, fmt.Errorf("%w: %q", ErrNotAFrame, redact.Runes(string(line), 80))
 	}
-	// The head is read in the one pass that finds the type. agent_end's members the daemon reads
-	// are taken in it too, since the frame carries the whole transcript and a second pass over it
-	// would read it all again; they are kept raw, so a member of those names in another frame, of
-	// whatever JSON type, decodes nothing.
 	var head struct {
 		Type              string          `json:"type"`
 		IsTerminal        json.RawMessage `json:"isTerminal"`

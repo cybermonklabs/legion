@@ -769,17 +769,6 @@ func checkerWaitClaim(t *testing.T, r *idleWakeRig, issue idleRigIssue) supervis
 	return c
 }
 
-// checkerWaitCompetingLooks brings the named look of first due, which the role takes in a turn the
-// test holds, and then the named look of second, of the same issue, while that turn runs. The
-// second look's task takes the place of the taken one (supervise's queue): it is published into
-// that turn at once, naming the delivery it replaces in its payload (Delivery.Replaces), and the
-// claim holds it unconfirmed while it serves the first look in that turn. Each task is recorded as
-// the session's consumer relays it, with the delivery whose turn was running then. A message in
-// the held turn reaches the saved session and changes neither the pending task, nor the look the
-// claim serves, nor the turn. Once the held turn ends, the agent takes the other look's task, and
-// each look's fresh, nonempty id has reached the role in exactly one task after the ones it held
-// before. Both deliveries' own turns must start and end, and the stored claim must retire the
-// second task before this answers the two checks, in the order given, with their new looks open.
 func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue, first, second record.ProductionCheck) (record.ProductionCheck, record.ProductionCheck) {
 	t.Helper()
 	before := r.agents.role(issue.key, string(issue.role))
@@ -788,8 +777,6 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 	turnBaseline := len(before.Turns)
 	r.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, HoldTurn: true, ExitsAsReleasedInProduction: true})
 	var a, b record.ProductionCheck
-	// wirePrompts is each task with a look of a or b the session's consumer relayed since the
-	// baseline, every one of them in the saved session.
 	wirePrompts := func(session string) []idleRigMessage {
 		var looks []idleRigMessage
 		for _, prompt := range r.agents.role(issue.key, string(issue.role)).WirePrompts[wireBaseline:] {
@@ -805,7 +792,6 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 		}
 		return looks
 	}
-	// deliveryOf is the delivery of the one relayed task that carries look, "" for none yet.
 	deliveryOf := func(prompts []idleRigMessage, look string) string {
 		for _, prompt := range prompts {
 			if strings.Contains(prompt.Text, look) {
@@ -815,7 +801,6 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 		return ""
 	}
 
-	// The first look comes due, and the role takes its task in a turn the test holds.
 	checkerWaitDue(t, r, first, "check_wake")
 	var held supervise.Claim
 	idleRigEventually(t, "the first named look of "+issue.key+" open under a fresh id and taken in a held turn", func() bool {
@@ -832,8 +817,6 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 	})
 	activeDelivery := held.Pending.ID
 
-	// The second look comes due while that turn runs: its task takes the place of the taken one and
-	// is published into the turn.
 	checkerWaitDue(t, r, second, "check_wake")
 	idleRigEventually(t, "the second named look of "+issue.key+" open under a fresh distinct id and published into the held turn", func() bool {
 		checkerWaitEffectsDue(t, r, issue.key)
@@ -889,8 +872,6 @@ func checkerWaitCompetingLooks(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 			idleRigCount(prompts, a.CurrentLookID()) != 1 || idleRigCount(prompts, b.CurrentLookID()) != 1 {
 			return false
 		}
-		// Task counts plus Idle can describe the first turn's end before the queued turn
-		// starts. Match both actual turns to the delivery ids on these two taken tasks.
 		deliveries := make(map[string]bool, 2)
 		for _, check := range []record.ProductionCheck{a, b} {
 			for _, prompt := range prompts {

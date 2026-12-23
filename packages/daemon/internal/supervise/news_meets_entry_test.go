@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The cases here are where news of the approved design meets the work an entry hands a role: which
-// of a task of news alone and a task of an entry a worker is sent first, what a task of news alone
-// raises of the claim's entry and handshake, and what a resent task of an entry records of the
-// news its own publication carried.
 func newsAloneTask(token claim.Token, row int64, generation uint64, p phase.Phase) RequestDeliver {
 	return RequestDeliver{Claim: token, ID: fmt.Sprintf("outbox:%d", row), Row: row, Phase: p, Generation: generation,
 		Task: "The approved design of LEGION-208 changed.", News: []byte(newsOnlyNews), NewsOnly: true}
@@ -34,8 +30,6 @@ var newsRoles = []newsRole{
 	{"a phase worker", queuedClaim(), phase.Implementing},
 }
 
-// no send of it in flight and no publication of it standing, and how its agent then comes to be
-// published the next task.
 type newsHolding struct {
 	name string
 	hold func(h *harness, task RequestDeliver)
@@ -48,8 +42,6 @@ var newsHoldings = []newsHolding{
 		h.launch()
 		h.must(task)
 	}, bringUp},
-	// The task was published, no card of it was taken, and its process went, and with it the
-	// publication (letGo, Machine.lapsed); the claim relaunches holding it.
 	{"published, then its process went before any take", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.reach(StateReady)

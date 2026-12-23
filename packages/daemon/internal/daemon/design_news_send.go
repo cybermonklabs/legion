@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-//	issue's generation and its tree root's. The credit of the task that carries it counts only
-//	while the record still holds that run (the SQL function design_news_current), so news from
-//	a task published before a generation's credit was cleared counts nothing for the run after
-//	it, and a publication after the clear can tell the next run what it is owed;
-//
-// closed, is answered with its news encoded again. The daemon records the news beside the stored
-// event and credits only the news on the card the role took (supervise's taskPublished and takeTask).
 func (w *workflowRuntime) designNews(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
 	if len(d.News) == 0 {
 		return d.Task, d.News, nil

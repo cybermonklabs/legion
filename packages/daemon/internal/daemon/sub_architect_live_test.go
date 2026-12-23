@@ -704,10 +704,6 @@ func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, 
 	})
 }
 
-// stream with that launch's boot token, registers session with its session file, takes the claim's
-// role for the tasks the daemon publishes there (listen) and reports it ready. The connection is
-// then answered as Oh My Pi answers it (serve). A relaunch registers the session the claim
-// recorded, as an agent resuming it does.
 func (r *subArchitectLive) register(issue string, role claim.Role, session string, since int) *subArchitectSession {
 	t := r.t
 	t.Helper()
@@ -740,8 +736,6 @@ func (r *subArchitectLive) register(issue string, role claim.Role, session strin
 	return c
 }
 
-// buys its grants, the worker stream connection its shim holds, and every task it took from its
-// claim's role (take).
 type subArchitectSession struct {
 	r       *subArchitectLive
 	token   claim.Token
@@ -750,16 +744,12 @@ type subArchitectSession struct {
 	launch  uint64
 	secret  string
 	sh      *shim
-	// writing serialises the frames serve, the listener and a step write; mu guards what serve and
-	// the listener record.
 	writing sync.Mutex
 	mu      sync.Mutex
 	turn    bool
 	tasks   []rigTask
 }
 
-// while a turn runs). A task reaches the session over Envoy, not over this stream (listen). A
-// write that fails ends it too: the connection closed under the process the runtime reported gone.
 func (c *subArchitectSession) serve() {
 	reader := c.sh.lines
 	for {
@@ -788,12 +778,6 @@ func (c *subArchitectSession) serve() {
 	}
 }
 
-// listen makes the session the holder of its claim's role for the tasks the daemon publishes there
-// (noticeListener.takeTasks), as its plugin claims the role once the session registers, and takes
-// each task the listener stores for it as it arrives (take), until a later session of the claim
-// takes the role, which closes the queue, a write fails, or the test ends. It runs among the
-// goroutines that answer the daemon on the session's connection (shim.serve), so the test's end
-// waits for it.
 func (c *subArchitectSession) listen() {
 	queue := c.r.notices.takeTasks(c.token, c.session)
 	c.sh.serve(func() {
@@ -810,11 +794,6 @@ func (c *subArchitectSession) listen() {
 	})
 }
 
-// take is the agent taking task as Oh My Pi takes a card Envoy hands a session in no turn, which
-// every task finds, since the daemon publishes none while the claim is in a turn: the card, which
-// is the take the daemon reads (stream.CardTaken), the start of the run that reads it, and its
-// model's answer (workedAnswer). It keeps the task for a step to read (awaitTask) once the card is
-// written, and says whether the connection took every frame.
 func (c *subArchitectSession) take(task rigTask) bool {
 	c.mu.Lock()
 	c.turn = true
@@ -838,7 +817,6 @@ func (c *subArchitectSession) send(frame shimwire.Frame) bool {
 	return c.sh.writer.WriteFrame(frame) == nil
 }
 
-// awaitTask waits for the n-th task this session took (take), and answers it.
 func (c *subArchitectSession) awaitTask(n int) rigTask {
 	c.r.t.Helper()
 	var task rigTask
