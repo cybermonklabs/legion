@@ -447,7 +447,8 @@ theorem appendStopFrame {cut : Nat} (profile : Audit.Variant) (p : Prefix { flee
 #print axioms appendReceipt
 #print axioms appendStop
 
-#print axioms submitStop
-#print axioms answerStop
+#print axioms submitStopFor
+#print axioms answerStopFor
+#print axioms appendStopFor
 
 end Engine.V7.Proofs.R12b2.WorkStop
