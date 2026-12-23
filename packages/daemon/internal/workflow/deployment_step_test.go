@@ -70,7 +70,7 @@ func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key string, step int) recor
 	return *last
 }
 
-func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
+func TestAPlanRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		role claim.Role
@@ -131,7 +131,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	}
 }
 
-func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
+func TestEveryEarlierPlanRoleStepReportReachesALaterStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -190,7 +190,7 @@ func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
 	}
 }
 
-func TestADeploymentStepReportIsReplacedAfterAReturn(t *testing.T) {
+func TestAPlanRoleStepReportIsReplacedAfterAReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -221,7 +221,7 @@ func TestADeploymentStepReportIsReplacedAfterAReturn(t *testing.T) {
 	lacks(t, "reviewer after the return", told, "The first attempt missed rollback.", "reported: fail.")
 }
 
-func TestADeploymentRolesFailNamingAnEarlierStepReturnsThere(t *testing.T) {
+func TestAPlanRolesFailNamingAnEarlierStepReturnsThere(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -240,7 +240,7 @@ func TestADeploymentRolesFailNamingAnEarlierStepReturnsThere(t *testing.T) {
 	}
 }
 
-func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
+func TestAPlanRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -257,7 +257,7 @@ func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 	}
 }
 
-func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
+func TestTheStartOfAPlanRoleStepNamesItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -282,7 +282,7 @@ func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	}
 }
 
-func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
+func TestTheStartOfAPlanRoleStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -305,7 +305,7 @@ func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
 	}
 }
 
-func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
+func TestAReportOfAPlanRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -334,7 +334,7 @@ func stepFailsTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	}
 }
 
-func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
+func TestTwoPlanRoleStepsAreTwoPlaces(t *testing.T) {
 	t.Parallel()
 	types := map[string]string{"checker": "testing", "linter": "testing", "critic": "review"}
 
@@ -1046,7 +1046,7 @@ func TestAReturnOntoAStepWhoseModelTheDeploymentLostWritesTheStatusOfStep(t *tes
 	}
 }
 
-func TestAnOwnersStopAtADeploymentStepNamesItsRole(t *testing.T) {
+func TestAnOwnersStopAtAPlanRoleStepNamesItsRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -1224,7 +1224,7 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	})
 }
 
-func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T) {
+func TestALateCompletionBeforeAPlanRoleStepIsTakenAndMovesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -1254,7 +1254,7 @@ func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 }
 
-func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
+func TestARetryOfAPlanRoleStepRestartsItsRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the retry of a hold from step", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1307,7 +1307,7 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 	})
 }
 
-func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
+func TestAHeldStepOfAPlanRoleNamesItsRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the checker's failed claim", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -1400,7 +1400,7 @@ func TestABackwardMoveNamesItsPlaceWithReturnTo(t *testing.T) {
 	}
 }
 
-func TestADeploymentRoleMovesItsTaskBack(t *testing.T) {
+func TestAPlanRoleMovesItsTaskBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -1472,7 +1472,7 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 	}
 }
 
-func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
+func TestAClosedIssueReachesItsPlanRolesClaim(t *testing.T) {
 	t.Parallel()
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}
 	t.Run("a merged child", func(t *testing.T) {
@@ -1529,7 +1529,7 @@ func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	}
 }
 
-func TestALingersEndClosesADeploymentRolesClaim(t *testing.T) {
+func TestALingersEndClosesAPlanRolesClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Merging)

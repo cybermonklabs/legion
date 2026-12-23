@@ -50,7 +50,7 @@ func TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes(t *testi
 		t.Fatalf("the review submission's position is task %q, step %d (%v); want task e's step 1, the run its claim serves",
 			position.task, position.runStep(), err)
 	}
-	target, refusal, err := s.reviewTarget(h.ctx, position, nil)
+	target, refusal, err := s.reviewTarget(h.ctx, position, claim.RoleReviewer, nil)
 	if err != nil || refusal != nil || target.Number != 51 {
 		t.Fatalf("the review is posted to %s#%d on %s (%+v, %v); want task e's own pull request #51", target.Repo, target.Number,
 			target.Branch, refusal, err)

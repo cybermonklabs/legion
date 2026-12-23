@@ -405,7 +405,7 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 
 const stepRoleField = record.StateFieldStepRole
 
-func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.T) {
+func TestAMoveFromOnePlanRoleStepToAnotherQueuesTheStepRoleItMoved(t *testing.T) {
 	t.Parallel()
 	r := newChangeRig(t)
 	issue := changeIssue("LEGION-50", phase.Step)

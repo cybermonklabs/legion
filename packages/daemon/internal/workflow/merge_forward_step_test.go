@@ -74,7 +74,7 @@ func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsIt
 	}
 }
 
-func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
+func TestAMergeForwardAtAStepOfAPlanRoleTellsThatRole(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {
@@ -138,7 +138,7 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 	}
 }
 
-func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing.T) {
+func TestAMergeForwardIsAskedAtAPlanRoleStepOnlyAfterTheImplementer(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {

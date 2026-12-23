@@ -589,7 +589,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
 			migration.Version == ownerPlanSelectionMigration || migration.Version == attestationBlockIdentityStamp ||
 			migration.Version == treeFenceMigration || migration.Version == sharedReturnReportsFenceMigration ||
-			migration.Version == blockerMergeReadsMigration || migration.Version == workerEventsFenceMigration
+			migration.Version == blockerMergeReadsMigration || migration.Version == workerEventsFenceMigration ||
+			migration.Version == flowRunsMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

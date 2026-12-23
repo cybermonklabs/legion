@@ -234,7 +234,7 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 		{key: "LEGION-341", pr: &pullRequestOf{state: PullRequestOpen}, moves: true},
 		{key: "LEGION-342", pr: &pullRequestOf{state: PullRequestClosed}},
 		{key: "LEGION-343", pr: &pullRequestOf{state: PullRequestMerged}, moves: true},
-		{key: "LEGION-344", pr: &pullRequestOf{state: PullRequestMerged, stacked: true}},
+		{key: "LEGION-344", pr: &pullRequestOf{state: PullRequestMerged, stacked: true}, moves: true},
 	}
 	var listed []string
 	inTx(t, st, func(tx pgx.Tx) {
@@ -252,9 +252,13 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 				pr = &PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 40 + i, Branch: "legion/" + issue.Key, Base: issue.DefaultBranch,
 					HeadSHA: "handoff", Failing: []string{}, State: tc.pr.state}
 				if tc.pr.stacked {
-					pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-341", true
+					pr.Base = "legion/LEGION-341"
 				}
 				must(t, records.PutPullRequest(ctx, tx, *pr))
+				if tc.pr.stacked {
+					_, err := tx.Exec(ctx, `update pull_requests set merged_into_issue_base = true where repo = $1 and number = $2`, pr.Repo, pr.Number)
+					must(t, err)
+				}
 			}
 			if got := LetsImplementationMove(pr); got != tc.moves {
 				t.Errorf("LetsImplementationMove of %s's pull request %+v = %t, want %t", issue.Key, tc.pr, got, tc.moves)

@@ -497,45 +497,6 @@ func TestAPersonsMergeOfAHeldTasksPullRequestMovesThatTaskOn(t *testing.T) {
 	}
 }
 
-func TestAHeldTasksMergeOpensTheStackedCheckWaitingOnItsBranch(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		shape mergeShape
-	}{
-		{name: "the issue is held", shape: mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}}},
-		{name: "the issue is not held", shape: mergeShape{tasks: []planTask{atStep("a", record.TaskDone), atMerge("b", record.TaskRunning, "a")}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool, engine, root, _ := seedMergeShape(t, tc.shape)
-			const child = "LEGION-209"
-			merged := stepClock.Add(-time.Hour)
-			branch := taskBranch(t, pool, root.Key, "b")
-			seedAt(t, pool, record.Issue{Key: child, Repo: root.Repo, DefaultBranch: "main", GitHubRepo: root.Repo,
-				Project: root.Project, Tree: child, Title: "stacked", Phase: phase.Done, Generation: 1,
-				Status: record.DoneStatus}, phase.Done)
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				records := record.NewStore()
-				if err := records.PutPullRequest(t.Context(), tx, record.PullRequest{State: record.PullRequestMerged, Issue: child,
-					Repo: root.Repo, Number: 60, Branch: "legion/" + child, Base: branch, HeadSHA: "head-child", MergeSHA: "merge-child",
-					MergedAt: merged, MergedIntoIssueBase: true, Failing: []string{}}); err != nil {
-					return err
-				}
-				return records.SetStackedCheckWait(t.Context(), tx, child, "legion/"+child, branch, merged)
-			})
-			assertStackedWait(t, pool, child, branch, merged)
-			mustSpend(t, "the merge of b's pull request", applyFacts(t, pool, engine)("merged-b",
-				intake.PullRequestMerged{Repo: root.Repo, Number: 45, MergeSHA: "merge-b", HeadSHA: "head-b", Base: "main",
-					MergedAt: merged.Add(time.Minute)}))
-			assertStackedWait(t, pool, child, "", time.Time{})
-			if check := productionCheck(t, pool, child); check == nil || !check.Open() || check.Number != 45 || check.MergeSHA != "merge-b" {
-				t.Fatalf("%s's production check after the merge of b = %+v, want it open on %s#45 at merge-b", child, check, root.Repo)
-			}
-		})
-	}
-}
-
 func TestATodoOnARootHeldForItsPlansTasksKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}})

@@ -83,20 +83,14 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		implemented := implements && last.Position == w.Place.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
 		if implemented || lastPassed {
-			task, _ := s.plan.TaskOf(w.Task)
-			implementsNothing := !s.plan.Implements(w.Task)
 			head := handoff.HandoffCommit
-			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
-				trigger == TriggerSignOff && lastPassed && handoff.Role == claim.RoleReviewer && handoff.Decision.State == "approved") {
+			if handoff.Decision != nil && trigger == TriggerReviewApproved {
 				head = handoff.Decision.Head
 			}
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
 			}
-			if head == "" && trigger == TriggerSignOff && implementsNothing {
-				head = task.JoinedHead
-			}
-			if err := e.store.PassStep(ctx, tx, issue.Key, issue.Generation, w.Task, head, implemented || implementsNothing); err != nil {
+			if err := e.store.PassStep(ctx, tx, issue.Key, issue.Generation, w.Task, head, implemented || !s.plan.Implements(w.Task)); err != nil {
 				return err
 			}
 			if s.plan, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {

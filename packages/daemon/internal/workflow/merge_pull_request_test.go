@@ -258,11 +258,7 @@ func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Is
 	if err != nil {
 		return err
 	}
-	paths, err := e.checkPathsAtClose(ctx, tx, merges)
-	if err != nil {
-		return err
-	}
-	return e.openChecksIfMerged(ctx, tx, child, merges, paths, false)
+	return e.openChecksIfMerged(ctx, tx, child, merges, false)
 }
 
 func mergingFinished(t *testing.T, m mergingIssue) bool {

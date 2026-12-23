@@ -68,7 +68,7 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 	}
 }
 
-func TestAWalkOfDeploymentStepsRunsThemAsStep(t *testing.T) {
+func TestAWalkOfPlanRoleStepsRunsThemAsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := stepEngine(nil)

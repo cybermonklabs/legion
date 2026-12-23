@@ -31,6 +31,8 @@ var listedFencedReads = []string{
 	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
+	"record Postgres.InitFlowBoot", "record Postgres.FlowRunsTx", "record Postgres.FlowReadingsTx",
+	"record FlowRepositoriesTx", "record FlowIssueFactsTx",
 }
 
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords, startTask TaskID) map[string]readCall {
@@ -42,6 +44,17 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords, s
 		},
 		"record Postgres.StartTask": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.StartTask(ctx, tx, startTask, atFirstStep, planGivenAt)
+			return err
+		},
+		"record Postgres.InitFlowBoot": func(ctx context.Context, tx pgx.Tx) error {
+			return records.InitFlowBoot(ctx, tx, testpg.Project, time.Now())
+		},
+		"record FlowRepositoriesTx": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := FlowRepositoriesTx(ctx, tx, testpg.Project, time.Now())
+			return err
+		},
+		"record FlowIssueFactsTx": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := FlowIssueFactsTx(ctx, tx, testpg.Project, time.Now())
 			return err
 		},
 		"record Postgres.AdmitCloseComment": func(ctx context.Context, tx pgx.Tx) error {
@@ -155,10 +168,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords, s
 		},
 		"record Postgres.OpenPullRequestsOnBase": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.OpenPullRequestsOnBase(ctx, tx, "acme/widgets", "main")
-			return err
-		},
-		"record Postgres.StackedMergesOnBase": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.StackedMergesOnBase(ctx, tx, "acme/widgets", "main")
 			return err
 		},
 		"record RenameCandidates": func(ctx context.Context, tx pgx.Tx) error {

@@ -140,6 +140,9 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}
+	if err := c.keepAcceptedRows(ctx, tx, subject, effects); err != nil {
+		return composed.WorkflowState{}, nil, err
+	}
 	if queue, ok := ctx.Value(startsKey{}).(*starts); ok {
 		queue.stepEffects = effects
 	}
@@ -349,8 +352,9 @@ func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project, issu
 }
 
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
-	var body []byte
-	if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body); err != nil {
+	body := []byte("{}")
+	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return composed.WorkflowState{}, err
 	}
 	state, err := decodeProjectState(body)
