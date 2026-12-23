@@ -41,7 +41,7 @@ done <<<"${manifest#*$'\n'}"
     cd -- "$src"
     export LEGION_ZIG="$zig" TEST_TMPDIR="$work"
     MAKE="$work/make" CC="$cc" CC_FOR_BUILD="$cc" AR="$zig ar" RANLIB="$zig ranlib" \
-        CFLAGS="-O2 -ffile-prefix-map=$work=." \
+        CFLAGS="-O2 -std=gnu17 -ffile-prefix-map=$work=." \
         ./configure --disable-maintainer-mode --enable-mpers=no --enable-stacktrace=no --with-libselinux=no --enable-bundled=yes
     "$work/make" MAKE="$work/make" -j2 SUBDIRS="bundled src"
 )

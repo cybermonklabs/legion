@@ -1,4 +1,4 @@
-"""Fetch the recorder source pinned by prepush-strace/source.json, without unpacking it."""
+"""Fetch the pinned recorder source and the Make executable that builds it."""
 
 _MAKE_VERSION = "4.4.1-r3"
 _MAKE_DIGESTS = {
