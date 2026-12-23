@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// NoRecordedPullRequestLine is the line that names a checks settlement dropped because no pull
-// request the daemon records matches its repository and number (checks): a settlement that
-// reaches the engine with no record, one the daemon applies with no stream position. A settlement
-// a durable consumer delivers for a pull request the daemon does not record is kept for the path
-// that records it (intake's kept.go) and is not dropped; one whose pull request no path records
-// within the kept facts' bound is deleted, and the deletion pass counts it
-// (intake.Consumers.DeleteExpiredKeptFacts).
 const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no pull request is recorded for it"
 
 func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken []claim.Token) (intake.Result, error) {
@@ -88,22 +81,6 @@ func (e *Engine) logDroppedSettlement(ctx context.Context, fact intake.PullReque
 
 const conflictConfirmWait = time.Minute
 
-// MergeStateReadLine is the line mergeability writes, once its fact commits, for each read of a
-// pull request's merge state whose pull request the record holds: whatever GitHub answered -
-// clean, a conflict or `unknown` - and whatever the engine then decides of it, a read it drops for
-// a head the record has left or for being older than the read the record holds included. It names
-// the issue, the repository and the pull request; the head GitHub answered for (head) and the one
-// the record stands at (recordedHead); the base branch GitHub named, else the record's (base); the
-// base commit GitHub's answer names (baseSha, intake.PullRequestMergeability.BaseSHA), empty where
-// it names none; GitHub's mergeability and merge state; and the moment the reader had the answer
-// in hand (readAt), zero for a fact that carries none. The base commit is the one the answer names,
-// not one GitHub says it computed the mergeability against (record.ConflictRead).
-//
-// A line is a read whose fact committed, not every call made to GitHub: a read whose fact rolled
-// back writes none, and its caller reads again; a fact applied again under an event id already
-// applied writes none, since no handler runs for it; a read of a pull request the record does not
-// hold writes none; and a fact minted by something that read no GitHub - a test's - writes one all
-// the same.
 const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was read"
 
 func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeability) (intake.Result, error) {
@@ -542,61 +519,26 @@ func (e *Engine) reviewerDecides(review intake.PullRequestReview, reviewer claim
 	return !e.cfg.CommentReviews && e.byReviewer(review, reviewer)
 }
 
-// CommentReviews is Config.CommentReviews, which the workflow core's loader gives every pull request
-// it reads (corerun/workflowcore's Engine), so a round the core finds stuck at the reviewer's
-// completion names what ends it as this engine's own stuck notices do (undecidedReason,
-// verdictEnds).
 func (e *Engine) CommentReviews() bool {
 	return e.cfg.CommentReviews
 }
 
-// DecidesRound says whether review may decide a review round: it is the reviewer's own and may
-// decide its round as that (reviewerDecides, with reviewer the claim reviewersClaim reads), or its
-// author has write access or higher to the repository, which intake read from GitHub before the
-// fact reached this transaction (intake.ResolveAuthorCanWrite). On a public repository any account
-// can review a pull request, so anyone else's review decides nothing. GitHub's 404, or a 403 that
-// is not its rate limit, reads as no write access; any other failed read is retried before the
-// review reaches here. A review-App review that is not the reviewer's own decides nothing either,
-// in the reviewer's first round as in every later one, and under Config.CommentReviews no
-// review-App review decides at all: it is set aside, not counted as a writer's - the daemon never
-// asks GitHub about the review App's own login (daemon's reviewerCanWrite) - or dropped as a
-// stranger's. It is the half of the whole judgement (RefusesRound) that answers for who wrote a
-// review, and a refusal it leaves stands at every head (RefusedAtEveryHead): an account's standing,
-// the claim a review was submitted for and the project's review_on_github are not things the
-// record's next head changes.
 func (e *Engine) DecidesRound(review intake.PullRequestReview, reviewer claim.Token) bool {
 	return e.reviewerDecides(review, reviewer) || review.AuthorCanWrite
 }
 
-// RoundRefusal is RefusesRound's answer: why a review must not decide a review round, and how long
-// that refusal stands, which says whether the reviewer's row keeps it for the stuck notice
-// (review).
 type RoundRefusal struct {
 	Reason string
 	Lasts  RefusalLasts
 }
 
-// RefusalLasts is how long a refusal of a review stands (RoundRefusal.Lasts), one of its two
-// values. The zero value is neither of them, so a refusal whose writer names no Lasts stands at no
-// head and the reviewer's row keeps nothing of it (review).
 type RefusalLasts int
 
 const (
-	// RefusedAtThisHead is a refusal at the head the record holds now and no further: the
-	// reviewer's own review submitted at a head the pull request has left. It is the one refusal
-	// the reviewer's row keeps for the stuck notice (review), as a decision the round could still
-	// have had.
 	RefusedAtThisHead RefusalLasts = iota + 1
-	// RefusedAtEveryHead is a refusal that stands whatever the record comes to hold: who wrote the
-	// review (DecidesRound). It is no decision the round lost, so the reviewer's row keeps nothing
-	// of it.
 	RefusedAtEveryHead
 )
 
-// RefusesRound is the whole of why review, one that decides (intake.PullRequestReview.Decides),
-// must not decide pr's round, a RoundRefusal with no reason when nothing refuses it: who wrote it
-// (DecidesRound, with reviewer the claim reviewersClaim reads), then the head it read
-// (refusesRound).
 func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullRequest, reviewer claim.Token) RoundRefusal {
 	if !e.DecidesRound(review, reviewer) {
 		switch {
@@ -1145,7 +1087,7 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 	case classify.MergeWaitsToldReviewRequested:
 		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", *pr.ReviewsRequested)
 	}
-	return fmt.Sprintf("the reviewer approved head %s on pull request %s, and GitHub reports that head %s rather than one it would merge.%s %s. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open",
+	return fmt.Sprintf("the reviewer approved head %s on pull request %s, and GitHub reports that head %s rather than one it would merge.%s %s",
 		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
 }
 
@@ -1239,13 +1181,9 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	case decided == "":
 		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.HeadSHA, reason: e.undecidedReason(row, *pr)}
 	case classify.ApprovalSetAside(*pr, row.Decision.Head):
-		ends := fmt.Sprintf("only an APPROVE of %s or a REQUEST_CHANGES ends the round", pr.HeadSHA)
-		if e.cfg.CommentReviews {
-			ends = verdictEnds(pr.HeadSHA)
-		}
 		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA,
-			reason: fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s: a push since may have changed code, so %s",
-				row.Decision.Head, prName(pr.Repo, pr.Number), pr.HeadSHA, ends)}
+			reason: fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s",
+				row.Decision.Head, prName(pr.Repo, pr.Number), pr.HeadSHA)}
 	}
 	return round{}
 }
@@ -1631,13 +1569,6 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
-// MergeStateReadOwed says whether a fact of pr, an open pull request the record holds, that moves
-// neither its head nor its base would owe a read of GitHub's merge state as the record stands
-// (mergeStateOwed, as a CI settlement of the recorded head weighs it): the round waits on GitHub's
-// answer or an approval ends it, a technical review stands at a confirmed conflict, or a
-// settlement decides a conflict again. A read such a fact asked for is held in memory
-// (Config.ReadMergeState), so a restart ends it, and the daemon's start read reads the pull
-// request in its place.
 func (e *Engine) MergeStateReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
 	owed, _, err := e.mergeStateOwed(ctx, tx, &pr, causeHeadSettled)
 	return owed, err

@@ -1,15 +1,34 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test")
 
-test_suite(
-    name = "unittest_test",
-    tests = [
-        ":claims_and_live_test",
-        ":diagnosis_test",
-        ":kinds_test",
-        ":unseen_test",
-        ":weekly_test",
+_TEST_MODULES = {
+    "diagnosis_test": [
+        "classify_test",
+        "episodes_test",
+        "kinds_test",
+        "report_test",
     ],
+    "evidence_test": [
+        "before_window_test",
+        "claims_test",
+        "models_test",
+        "pull_test",
+        "sources_test",
+    ],
+    "live_reader_test": ["live_test"],
+    "review_test": [
+        "page_data_test",
+        "review_unseen_test",
+        "unseen_gateway_test",
+        "unseen_sessions_test",
+        "unseen_windows_test",
+    ],
+    "weekly_test": ["weekly_test", "weekly_batches_test"],
+}
+
+_PYTHON_SOURCES = glob(
+    ["*.py"],
+    exclude = ["*_test.py"],
 )
 
 [
@@ -18,30 +37,15 @@ test_suite(
         size = "small",
         src = "//bazel/sh:python-unittest.sh",
         args = ["tools/instruction-analysis"] + modules,
-        data = [":all_files", "//:bazel_pins"],
+        data = _PYTHON_SOURCES + [module + ".py" for module in modules] + ["//:bazel_pins"],
     )
-    for name, modules in [
-        ("claims_and_live_test", ["claims_test", "live_test"]),
-        ("diagnosis_test", [
-            "before_window_test",
-            "sources_test",
-            "models_test",
-            "pull_test",
-            "episodes_test",
-            "classify_test",
-            "report_test",
-            "page_data_test",
-        ]),
-        ("kinds_test", ["kinds_test"]),
-        ("unseen_test", [
-            "review_unseen_test",
-            "unseen_gateway_test",
-            "unseen_sessions_test",
-            "unseen_windows_test",
-        ]),
-        ("weekly_test", ["weekly_test", "weekly_batches_test"]),
-    ]
+    for name, modules in _TEST_MODULES.items()
 ]
+
+test_suite(
+    name = "unittest_test",
+    tests = [":" + name for name in _TEST_MODULES],
+)
 
 filegroup(
     name = "all_files",
