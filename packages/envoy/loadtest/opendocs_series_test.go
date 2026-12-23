@@ -454,7 +454,7 @@ func TestOpenDocsSeriesCountsBothCounts(t *testing.T) {
 // Four driver sockets share three documents in a run with no other traffic.
 // The start sample sees none; the six later samples see exactly three.
 func TestOpenDocsSeriesCountsTheCopysDriveLines(t *testing.T) {
-	started := openDocsSeriesTestStart
+	started := openDocsSeriesTestStart.Add(474527 * time.Microsecond)
 	ended := started.Add(90 * time.Second)
 	opened := started.Add(time.Second)
 	closed := ended.Add(time.Second)
@@ -499,7 +499,10 @@ func TestOpenDocsSeriesCountsTheCopysDriveLines(t *testing.T) {
 	}
 	at, all, drive := openDocsSeriesTestCounts(t, series)
 	want := []int{0, 3, 3, 3, 3, 3, 3}
-	if len(at) != len(want) || !slices.Equal(all, want) || !slices.Equal(drive, want) {
+	if wantAt := openDocsSeriesTestEvery15s(started, len(want)); !slices.Equal(at, wantAt) {
+		t.Errorf("copy readings at %v, want %v", at, wantAt)
+	}
+	if !slices.Equal(all, want) || !slices.Equal(drive, want) {
 		t.Errorf("all %v, drive %v; want both %v", all, drive, want)
 	}
 	if d := series.Drive; d == nil || d.CallerPrefix != "opendocs" || d.Sockets != 4 || d.LinesMissing != 0 {
