@@ -65,8 +65,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	startup.listenerHub = listenerHub
 	// The API's Attributor reads through the memo of whole histories that Delivery's holds
 	// (processAttributor): Delivery's readers start no load of a history at GitHub's cap, so they
-	// credit such a pull request only from what a results read's load left in that memo, or meet
-	// its held failure.
+	// rely on the loads the API starts, which fill that memo and hold their failures in it.
 	built.CommitHistories = startup.attributor.CommitHistories()
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {

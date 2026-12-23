@@ -35,9 +35,9 @@ The three share one module, which pins their dependency versions, and one image;
   It also holds the one load under way of each history at GitHub's 10,000-commit cap, which the process runs on a server's lifetime, one such load at a time.
   The memo keeps at most 16 MiB of one whole history and 32 MiB of one unfinished history's pages and dates, within the same share of memory.
   A request waits on a load only within its own deadline.
-  A load interrupted by its deadline or server shutdown keeps its progress for the next load, which asks GitHub only for what was not kept: pages and dates GitHub never answered, those past that 32 MiB, those the memo's share of memory dropped, and those kept of a comparison when its pages were found not to add up; lasting failures and rate limits are held even if the load observes them after that deadline or shutdown.
-  The process holds every other failure of a load for an hour (`CommitHistories.holdPastCap`), and drops that history's progress where the same read would meet the failure again; a load replaced by one of another base or head holds nothing.
-  The load, its progress and its hold live in that one process.
+  A load keeps its progress in the memo for the next load, which asks GitHub only for the answers the memo does not still keep.
+  A load whose end says nothing of the history (`delivery.HistoryNotReadYet`), such as its replacement by a load of another base or head, holds nothing; the process holds any other failure of a load for an hour (`CommitHistories.holdPastCap`), and drops that history's progress where the same read would meet the failure again.
+  Everything of a load lives in that one process.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and every process runs the worker that counts the marked asks again.
@@ -67,7 +67,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A writer's results read of the API server registers each fetch of a commit's pull requests it planned and makes itself, from the fetch's start until that read has walked its results, every fetch has returned, where its request ended it has kept their answers, and it has swept its expired records, which is before that read reads check runs and answers; a fetch that landed cut stops being registered earlier, once another read registers its own fetch of the pair.
   A later read of the same server whose planned fetch of that pair finds such a fetch under way, or landed and not cut, waits for that answer after its own access check and within its own deadline, instead of asking GitHub.
-  A fetch is cut where its deadline cut it, or where it met a history at GitHub's cap that it did not get for a reason that says nothing of the history (a load of it still reading, run out of its deadline, stopped with its server, replaced, or none started); a load's failure that the process holds is no such reason.
+  A fetch is cut where its deadline cut it, or where it met a history at GitHub's cap that it did not get for a reason that says nothing of the history (`delivery.HistoryNotReadYet`); a load's failure that the process holds is no such reason.
   Where that fetch failed for any other cause, the later read answers not known as that read does, and where the fetch was cut before it held a whole answer, the later read starts over while its own request lasts: it waits on a fetch of the pair another read has registered since, and else asks GitHub itself.
   No other ask is joined: a read-only caller's fetch, and an ask a read's walk makes of a pair its planning left out, register nothing, and reads of separate processes do not join.
 

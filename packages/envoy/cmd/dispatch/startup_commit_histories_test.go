@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Delivery's readers start no load of a history at GitHub's cap: they credit a pull request from
-// what a results read's load left in the process's memo of whole histories, or meet its held
-// failure, so Delivery's Attributor and the API's hold one memo. The process's Attributor
+// Delivery's readers start no load of a history at GitHub's cap: they rely on the loads the API
+// starts, which fill the process's memo of whole histories and hold their failures in it, so
+// Delivery's Attributor and the API's hold one memo. The process's Attributor
 // (processAttributor) and the API's, as buildAppContext builds the app context, hold the same
 // one. Its control is a second delivery.NewCommitHistories() for either Attributor.
 func TestDeliveryAndTheAPIHoldOneMemoOfWholeHistories(t *testing.T) {

@@ -9,23 +9,20 @@ body: |-
   Dispatch credits the pull request only after reading exactly `ahead_by` distinct commits,
   including the head and every commit in the pull request's list. Histories are bounded at
   20,000 distinct commits, 40,000 listed commits and 10 GraphQL date queries.
-  Each process runs one load of a capped history at a time. A writer's results read starts it;
-  other results reads join it within their own deadlines, and a read-only caller starts none.
+  Each process runs one load of a capped history at a time. A read on a results deadline that
+  writes starts it where its server runs loads, and other reads on a results deadline join it
+  within their own deadlines.
   A load uses its server's lifetime, its own 40 s deadline and tokens of the repository the reader
   reads through, including the fork's token for a parent's pull request. Its pages, date queries
   and token mints count under `commit_history`.
   Unfinished progress has a 32 MiB per-history bound, twice the bound on a whole history, inside
-  the same memory budget. A later load reuses kept pages and dates and asks GitHub only for those
-  not kept: the ones never answered, the ones past the bound, the ones the memory budget dropped,
-  and the ones kept of a comparison when its pages were found not to add up. A load interrupted by
-  its deadline or server shutdown holds no failure unless it is lasting or a rate limit, and a
-  load replaced by one of another base or head holds nothing. Other failures are held for an
-  hour. A failure the same read would meet again also drops progress, and is retried after the
-  hour. A read holding the base and head meets the hold before any GitHub call; an intake head
-  write holding only the head still reads the commit list and pull request first.
-  Readers without a results deadline start no load and read no comparison page. The stale-heads
-  pass stamps the row read and incomplete. The reconcile's completion of a merged partial pull
-  request leaves it partial and retries on each pass.
+  the same memory budget. A later load asks GitHub only for the answers the memo does not still
+  keep. A load whose end says nothing of the history, such as its replacement by a load of
+  another base or head, holds nothing, and other failures are held for an hour. A failure the same read would meet again also
+  drops progress, and is retried after the hour. A read holding the base and head meets the hold
+  before any GitHub call; a read that does not hold both still reads the commit list and pull
+  request first.
+  Readers without a results deadline start no load and read no comparison page.
 time: 2026-12-23T01:00:00Z
 custom:
   Issue: INFRA-8661
