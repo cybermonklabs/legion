@@ -69,7 +69,7 @@ func (m Model) NestedLinkTargets() []string {
 	var walk func(dir string, info fs.FileInfo, parents []fs.FileInfo)
 	walk = func(dir string, info fs.FileInfo, parents []fs.FileInfo) {
 		if slices.ContainsFunc(parents, func(parent fs.FileInfo) bool { return os.SameFile(parent, info) }) {
-			return // The copy refuses this cycle.
+			return
 		}
 		parents = append(parents, info)
 		entries, err := fs.ReadDir(root.FS(), dir)
@@ -97,10 +97,6 @@ func (m Model) NestedLinkTargets() []string {
 	return targets
 }
 
-// linkTargets returns each repository path the resolution of p passes through: every symlink it
-// follows, including those in p's parent directories, and the path it ends at. Retargeting a link
-// in the middle of a chain changes what the copy reads, so it counts as much as the end does.
-// Paths outside the repository, and p itself, are left out.
 func (m Model) linkTargets(p string) []string {
 	var targets []string
 	keep := func(full string) {
@@ -130,7 +126,6 @@ type Quint struct {
 
 type Lean struct{ Exe, Proofs, AxiomsScript, ExeEnv string }
 type Property struct {
-	// Timeout, on a check that runs alone, replaces its kind's TLC bound for that run.
 	Name, Kind, Theorem, GoTest, Stage, Timeout string
 	Temporal                                    bool
 	Depths                                      []string
@@ -179,7 +174,7 @@ type Depth struct {
 	Seeds                []string
 	Cases                json.Number
 	Fuzz, Limit          string
-	Legs                 []Leg // The depth's stages in CI legs that run side by side, or none.
+	Legs                 []Leg
 }
 
 // Part names one kind of independently required check in a partitioned CI depth.
@@ -206,6 +201,16 @@ func (p Part) stages() []string {
 
 func (p Part) sharded() bool { return p == PartHold || p == PartWitness }
 
+// Obligation is one check of a partitioned inductive proof.
+type Obligation string
+
+const (
+	ObligationInit      Obligation = "init"
+	ObligationFalseInit Obligation = "false-init"
+	ObligationPreserve  Obligation = "preserve"
+	ObligationImplies   Obligation = "implies"
+)
+
 // Leg is a depth's stage selection or one separately required part of its CI checks.
 type Leg struct {
 	Name          string
@@ -213,9 +218,15 @@ type Leg struct {
 	Properties    []string
 	Part          Part
 	Members       []string
+	Obligation    Obligation
+	Step          string
 	Shard, Shards uint64
 	Seed          string
 	Samples       uint64
+}
+
+func (l Leg) SeparateObligation() bool {
+	return l.Part == PartInductive && l.Obligation != ""
 }
 
 // Select returns the properties and patches this leg executes or needs to attribute its faults.
@@ -233,7 +244,9 @@ func (l Leg) Select(m Model) Model {
 		}
 		return m
 	case PartInductive:
-		keepProperty = func(p Property) bool { return p.ChecksStage("inductive") }
+		keepProperty = func(p Property) bool {
+			return p.ChecksStage("inductive") && (!l.SeparateObligation() || slices.Contains(l.Members, p.Name))
+		}
 	case PartHold:
 		keepProperty = func(p Property) bool { return p.Kind == "hold" && p.ChecksStage("simulate") }
 	case PartWitness:
@@ -292,10 +305,8 @@ func (d Depth) Leg(name string) (Leg, bool) {
 type Search struct {
 	Main, Module, TraceModule, TemporalModule, Seed, Heap string
 	Samples, Steps, Workers                               json.Number
-	// SimulateTimeout bounds each simulator command; zero leaves the runner's default.
-	SimulateTimeout time.Duration
-	// Timeouts bounds each exhaustive run by kind: one TLC check, or the entry's `transpile`.
-	Timeouts map[string]string
+	SimulateTimeout                                       time.Duration
+	Timeouts                                              map[string]string
 	// View names the definition TLC reads as its VIEW in each non-temporal exhaustive run.
 	View string
 }
@@ -333,7 +344,7 @@ func (i Inductive) Entry(config Quint) QuintEntry {
 // decides each planted fault by its FaultWitness, with the depth's simulate seed.
 type FaultModule struct {
 	Main, Module   string
-	Samples, Steps json.Number // The depth's simulate bounds where the manifest omits them.
+	Samples, Steps json.Number
 }
 
 // Models returns the validated settings used by the runner, in manifest order.
@@ -401,7 +412,7 @@ func runnerDepth(o object) Depth {
 	}
 	seeds := texts(o, "seeds")
 	for i, seed := range seeds {
-		n, _ := ParseSeed(seed) // Load already checked the syntax and range.
+		n, _ := ParseSeed(seed)
 		seeds[i] = strconv.FormatUint(n, 10)
 	}
 	var faults *FaultModule
@@ -414,6 +425,7 @@ func runnerDepth(o object) Depth {
 		legs = array(o, "legs", func(l object) Leg {
 			leg := Leg{Name: l.text("name"), Stages: texts(l, "stages")}
 			leg.Part, leg.Members = Part(l.text("part")), texts(l, "members")
+			leg.Obligation, leg.Step = Obligation(l.text("obligation")), l.text("step")
 			if leg.Part != "" {
 				leg.Stages = leg.Part.stages()
 			}

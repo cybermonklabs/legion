@@ -62,8 +62,6 @@ func matrixLegs(ctx context.Context, root string, catalog []manifest.Model, o Op
 			legs = append(legs, selectedLeg{matrixLeg(m, o.Depth, m.ID, ""), m})
 			continue
 		}
-		// A leg runs its own stages and reports the checks they decide; one that the --stage filter
-		// leaves no stage is not selected.
 		for _, split := range splits {
 			if !slices.ContainsFunc(split.Stages, func(stage string) bool { return slices.Contains(m.Stages, stage) }) {
 				continue
@@ -80,7 +78,6 @@ func matrixLegs(ctx context.Context, root string, catalog []manifest.Model, o Op
 	return legs, nil
 }
 
-// matrixLeg is the leg that runs m's selected stages and properties.
 func matrixLeg(m Model, depth, id, name string) Leg {
 	profile := m.Depths[depth]
 	leg := Leg{ID: id, Model: m.ID, Leg: name, Kind: m.Kind, Java: m.NeedsJava(depth), Lean: m.Kind == "lean"}
@@ -92,7 +89,6 @@ func matrixLeg(m Model, depth, id, name string) Leg {
 		leg.Fuzz = leg.Fuzz || fuzz
 		leg.Postgres = leg.Postgres || test.Postgres && (fuzz || slices.Contains(m.Stages, "go-tests"))
 	}
-	// The manifest permits families only at deep. The leg needs Bun only if it runs them.
 	leg.Bun = m.usesPinnedBun && m.RunsFamilies(depth)
 	return leg
 }
@@ -291,7 +287,7 @@ func (m Model) RunsInductive(depth string) bool {
 	d := m.Depths[depth]
 	return m.Kind == "quint" && d.Inductive != nil &&
 		(slices.Contains(m.Stages, "inductive") || d.Exhaustive != nil && slices.Contains(m.Stages, "exhaustive")) &&
-		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && p.ChecksStage("inductive") })
+		(m.Leg.SeparateObligation() || slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && p.ChecksStage("inductive") }))
 }
 
 func (m Model) RunsFamilies(depth string) bool {

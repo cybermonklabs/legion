@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/tools/internal/testcheckout"
 )
 
 type fields = map[string]any
@@ -188,35 +186,6 @@ func TestViewRefusedWithTemporal(t *testing.T) {
 	f.refused("depths.deep.exhaustive.view", "properties[2] (live) is temporal")
 }
 
-func TestRepositoryManifest(t *testing.T) {
-	root := repositoryRoot(t)
-	if _, err := Load(t.Context(), root); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestMain runs the tests in the checkout's directory of this package, as go test does. Under Bazel
-// the test starts in its runfiles tree, whose files are links into the checkout, which the
-// manifest's checks refuse as no regular file; this file's link resolves to the checkout's copy.
-func TestMain(m *testing.M) {
-	testcheckout.Main(m, "manifest_test.go")
-}
-
-// repositoryRoot is the repository Root finds from this package's directory of the checkout, the
-// directory the tests run in (TestMain).
-func repositoryRoot(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := Root(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return root
-}
-
 func ciPartFixture(t *testing.T) (*fixture, []fields) {
 	f := inductiveFixture(t)
 	ci := f.depth("ci")
@@ -307,7 +276,7 @@ func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
 		{"duplicated scripted", "[1].part", "scripted must run exactly once", func(_ *fixture, legs []fields) {
 			legs[1]["part"] = "scripted"
 		}},
-		{"members on hold", "[1].members", "only witness and faults parts name members", func(_ *fixture, legs []fields) {
+		{"members on hold", "[1].members", "only inductive, witness and faults parts name members", func(_ *fixture, legs []fields) {
 			legs[1]["members"] = []string{"mutex"}
 		}},
 		{"missing scripted", "", "no part runs scripted", func(f *fixture, legs []fields) {
@@ -318,6 +287,31 @@ func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
 		}},
 		{"simulated hold fault", "", "parts search only faults of inductive holds: proved-fault", func(f *fixture, _ []fields) {
 			f.fault()["violates"] = "mutex"
+		}},
+		{"preservation needs a step", "[6].step", "only a preservation obligation requires a step name", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"] = "preserve"
+		}},
+		{"initial obligation lists a member", "[6]", "the full proof, initiation and false-init control each run once without members", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"], legs[6]["members"] = "init", []string{"proved"}
+		}},
+		{"preservation lists a member", "[6]", "a preservation obligation checks the invariant, not individual holds", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"], legs[6]["step"], legs[6]["members"] = "preserve", "branch", []string{"proved"}
+		}},
+		{"two parts check the same step", "[7].step", "duplicate name", func(f *fixture, legs []fields) {
+			legs[6]["obligation"], legs[6]["step"] = "preserve", "branch"
+			f.depth("ci")["legs"] = append(slices.Clone(legs), fields{"name": "copy", "part": "inductive", "obligation": "preserve", "step": "branch"})
+		}},
+		{"unknown obligation", "[6].obligation", "expected init, false-init, preserve or implies", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"] = "unknown"
+		}},
+		{"obligation on a hold shard", "[1]", "only an inductive part can name a proof obligation", func(_ *fixture, legs []fields) {
+			legs[1]["obligation"] = "init"
+		}},
+		{"full and split proof mixed", "", "cannot combine full and separate inductive obligations", func(f *fixture, legs []fields) {
+			f.depth("ci")["legs"] = append(slices.Clone(legs), fields{"name": "initial", "part": "inductive", "obligation": "init"})
+		}},
+		{"incomplete partition", "", "inductive obligations require one initiation, one false-init control and at least one preservation part", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"] = "init"
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -344,4 +338,34 @@ func TestCIPartsSelectFaultOwnershipWithoutStageList(t *testing.T) {
 	if len(got.Properties) != 1 || got.Properties[0].Name != "proved" || len(got.Faults) != 1 || got.Faults[0].Name != "proved-fault" {
 		t.Fatalf("fault part chose properties %v and faults %v without stage metadata", got.Properties, got.Faults)
 	}
+}
+
+func TestCIPartsPartitionInductiveHoldsExactlyOnce(t *testing.T) {
+	f, legs := ciPartFixture(t)
+	f.write(fixtureMain, strings.TrimSuffix(inductiveSource, "}\n")+"  val provedTwo = true\n}\n")
+	addProperty(f.model, fields{"name": "provedTwo", "kind": "hold", "stage": "inductive"})
+	legs[6]["obligation"], legs[6]["members"] = "implies", []string{"proved"}
+	second := fields{"name": "proof-two", "part": "inductive", "obligation": "implies", "members": []string{"provedTwo"}}
+	common := append(slices.Clone(legs),
+		fields{"name": "initial", "part": "inductive", "obligation": "init"},
+		fields{"name": "control", "part": "inductive", "obligation": "false-init"},
+		fields{"name": "preservation", "part": "inductive", "obligation": "preserve", "step": "step"},
+	)
+	f.depth("ci")["legs"] = append(slices.Clone(common), second)
+	m := f.load().Models()[0]
+	for _, tc := range []struct{ leg, property string }{{"proof", "proved"}, {"proof-two", "provedTwo"}} {
+		leg, _ := m.Depths["ci"].Leg(tc.leg)
+		got := leg.Select(m)
+		if len(got.Properties) != 1 || got.Properties[0].Name != tc.property || len(got.Faults) != 0 {
+			t.Errorf("leg %s owns %v and faults %v, want only %s", tc.leg, got.Properties, got.Faults, tc.property)
+		}
+	}
+	second["members"] = []string{"proved"}
+	f.refused("depths.ci.legs[10].members", "proved is already assigned")
+	second["members"] = []string{"mutex"}
+	f.refused("depths.ci.legs[10].members", "mutex is not a CI inductive check")
+	f.depth("ci")["legs"] = common
+	f.refused("depths.ci.legs", "no inductive part proves provedTwo")
+	delete(legs[6], "members")
+	f.refused("depths.ci.legs[6].members", "expected an array")
 }

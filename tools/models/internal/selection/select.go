@@ -19,12 +19,11 @@ func (e *Error) Error() string { return e.Message }
 type Options struct {
 	Models, Stages, Properties []string
 	Depth                      string
-	// Leg names one leg of the model's depth: the run takes its stages, and the checks they decide.
-	Leg                string
-	Seed, ChangedSince *string
-	Samples, Steps     *int
-	Jobs               int
-	All                bool
+	Leg                        string
+	Seed, ChangedSince         *string
+	Samples, Steps             *int
+	Jobs                       int
+	All                        bool
 }
 
 type Model struct {
@@ -153,7 +152,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		m = leg.Select(m)
 		// A leg's typecheck and Quint tests check the model, whichever properties its stages decide.
 		checksModel := leg.Stages != nil && (leg.Properties == nil || len(o.Properties) == 0) && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
-		if len(stages) != 0 && (len(m.Properties) != 0 || checksModel) {
+		if len(stages) != 0 && (len(m.Properties) != 0 || checksModel || leg.SeparateObligation()) {
 			candidate := Model{Model: m, Stages: stages, Leg: leg}
 			if checkBun &&
 				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {

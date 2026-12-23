@@ -246,7 +246,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		d.has("inductive") && d.obj("inductive").get("faults") != false {
 		return v.error(field, "parts require simulation without exhaustive, a fault module, or inductive fault checks")
 	}
-	want := map[Part]set{PartWitness: {}, PartFaults: {}}
+	want := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
 	needed := map[Part]bool{PartScripted: true}
 	for _, p := range facts.props {
 		if !p.routing().ChecksAt("ci") {
@@ -257,6 +257,7 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 			return v.error(field, "parts do not support Go or temporal properties")
 		case p.stage == "inductive":
 			needed[PartInductive] = true
+			want[PartInductive][p.name] = true
 		case p.kind == "hold":
 			needed[PartHold] = true
 		case p.kind == "witness":
@@ -277,11 +278,13 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		needed[PartFaults] = true
 		want[PartFaults][f.name] = true
 	}
-	assigned := map[Part]set{PartWitness: {}, PartFaults: {}}
+	assigned := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
 	names, count := make(set), make(map[Part]int)
+	proofs := make(map[Obligation]int)
+	steps := make(set)
 	for i, item := range items {
 		where := fmt.Sprintf("%s[%d]", field, i)
-		leg, err := v.fields(item, where, "name part", "members")
+		leg, err := v.fields(item, where, "name part", "members obligation step")
 		if err != nil {
 			return err
 		}
@@ -293,14 +296,42 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 			return v.error(where+".part", "no CI checks for part "+string(part))
 		}
 		count[part]++
-		if (part == PartScripted || part == PartInductive) && count[part] != 1 {
+		if part == PartInductive {
+			obligation := Obligation(leg.text("obligation"))
+			proofs[obligation]++
+			if leg.has("step") != (obligation == ObligationPreserve) {
+				return v.error(where+".step", "only a preservation obligation requires a step name")
+			}
+			switch obligation {
+			case "", ObligationInit, ObligationFalseInit:
+				if leg.has("members") || proofs[obligation] > 1 {
+					return v.error(where, "the full proof, initiation and false-init control each run once without members")
+				}
+				continue
+			case ObligationPreserve:
+				if leg.has("members") {
+					return v.error(where, "a preservation obligation checks the invariant, not individual holds")
+				}
+				if err := v.unique(leg.get("step"), steps, where+".step", identPattern); err != nil {
+					return err
+				}
+				continue
+			case ObligationImplies:
+				// The member census below assigns each implication once.
+			default:
+				return v.error(where+".obligation", "expected init, false-init, preserve or implies")
+			}
+		} else if leg.has("obligation") || leg.has("step") {
+			return v.error(where, "only an inductive part can name a proof obligation")
+		}
+		if part == PartScripted && count[part] != 1 {
 			return v.error(where+".part", string(part)+" must run exactly once")
 		}
-		if !leg.has("members") && part != PartFaults {
+		if !leg.has("members") && part != PartInductive && part != PartFaults {
 			continue
 		}
 		if want[part] == nil {
-			return v.error(where+".members", "only witness and faults parts name members")
+			return v.error(where+".members", "only inductive, witness and faults parts name members")
 		}
 		members, err := v.array(leg, "members", where+".members")
 		if err != nil {
@@ -320,7 +351,17 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 			assigned[part][name] = true
 		}
 	}
+	if proofs[""] > 0 && count[PartInductive] != 1 {
+		return v.error(field, "cannot combine full and separate inductive obligations")
+	}
+	if count[PartInductive] > 0 && proofs[""] == 0 &&
+		(proofs[ObligationInit] != 1 || proofs[ObligationFalseInit] != 1 || proofs[ObligationPreserve] == 0) {
+		return v.error(field, "inductive obligations require one initiation, one false-init control and at least one preservation part")
+	}
 	for _, p := range facts.props {
+		if proofs[""] == 0 && want[PartInductive][p.name] && !assigned[PartInductive][p.name] {
+			return v.error(field, "no inductive part proves "+p.name)
+		}
 		if want[PartWitness][p.name] && !assigned[PartWitness][p.name] {
 			return v.error(field, "no witness part requires "+p.name)
 		}

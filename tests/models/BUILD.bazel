@@ -61,8 +61,20 @@ step_test(
 )
 
 _AGENTSESSION_PARTS = {
-    "scripted": ["cpu:16", "exclusive-if-local"],
-    "inductive": ["cpu:16", "exclusive-if-local"],
+    "scripted": [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+    "inductive-init": ["cpu:2"],
+    "inductive-false-init": ["cpu:2"],
+    "inductive-gateway": ["cpu:2"],
+    "inductive-driver": ["cpu:2"],
+    "inductive-driver-lease": ["cpu:2"],
+    "inductive-executor": ["cpu:2"],
+    "inductive-faults": ["cpu:2"],
+    "inductive-crash": ["cpu:2"],
+    "inductive-log": ["cpu:2"],
+    "inductive-start": ["cpu:2"],
     "hold-one": [],
     "hold-two": [],
     "hold-three": [],
@@ -145,7 +157,7 @@ step_test(
 )
 
 # A sample or fault part reserves one CPU per checker it runs at once (one CPU by default).
-# The scripted checks and Apalache proof run alone to avoid contention.
+# A proof obligation reserves two CPUs for Apalache; only the scripted checks run alone.
 [
     step_test(
         name = "formal_model_agentsession_" + part.replace("-", "_"),
@@ -168,18 +180,39 @@ step_test(
     for part in _AGENTSESSION_PARTS
 ]
 
-# The agent session model's proved step and its sampled step take the same branches: steps-agree.sh
-# fails, naming the branch, when one of protocol.qnt's four step lists names a branch the others do
-# not, and when it cannot read a list.
+# The proved and sampled steps take the same branches. The preservation selectors cover each
+# branch of the proved step exactly once.
 deadline_test(
     name = "agentsession_steps",
     size = "small",
     src = "agentsession/steps-agree.sh",
-    args = ["$(rootpath agentsession/protocol.qnt)"],
+    args = [
+        "$(rootpath agentsession/protocol.qnt)",
+        "$(rootpath agentsession/agentsession.qnt)",
+        "$(rootpath manifest.json)",
+    ],
     data = [
+        "agentsession/agentsession.qnt",
         "agentsession/protocol.qnt",
+        "manifest.json",
         "//:bazel_pins",
     ],
+)
+
+# Fails when a proof-control patch cannot apply or invalidates a registered fault patch.
+deadline_test(
+    name = "agentsession_proof_controls_apply",
+    size = "small",
+    src = "agentsession/proof-controls-applies.sh",
+    data = [
+        "manifest.json",
+        "//:bazel_pins",
+    ] + glob([
+        "agentsession/*.qnt",
+        "agentsession/faults/*.patch",
+        "agentsession/proof-controls/*.patch",
+    ]),
+    deadline = 30,
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -209,6 +242,7 @@ exports_files(
         "//packages/envoy/cmd/spec-check:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//tools/models/cmd/models:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
         "//tools/models/internal/runner:__pkg__",
         "//tools/models/internal/selection:__pkg__",
     ],

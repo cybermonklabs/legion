@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-// legged is a Quint model whose ci depth runs in two legs: the Quint stages, and the Go tests,
-// which need PostgreSQL.
 func legged() manifest.Model {
 	return manifest.Model{ID: "notice", Kind: "quint", Dir: "models/notice",
 		Properties: []manifest.Property{{Name: "safe", Kind: "hold"}, {Name: "live", Kind: "hold", Temporal: true}, {Name: "agrees", Kind: "hold", GoTest: "replay"}},
@@ -106,7 +104,7 @@ func TestCIPartsSelectEachFaultOnlyInItsOwningPart(t *testing.T) {
 			{Name: "missing-result", Violates: "holds", Tests: []string{"expectResult"}},
 		},
 		Depths: map[string]manifest.Depth{"ci": {Legs: []manifest.Leg{
-			{Name: "proof", Part: manifest.PartInductive, Stages: []string{"inductive"}},
+			{Name: "proof", Part: manifest.PartInductive, Stages: []string{"inductive"}, Members: []string{"holds"}},
 			{Name: "scripted", Part: manifest.PartScripted, Stages: []string{"typecheck", "test"}},
 			{Name: "fence", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"missing-fence"}},
 			{Name: "ack", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"early-ack"}},

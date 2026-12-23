@@ -40,7 +40,6 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 		add(depth.Inductive.Main)
 	}
 	if depth.Faults != nil {
-		// A type error in the fault module fails here, not as NORESULT on each of its faults.
 		add(depth.Faults.Main)
 	}
 	result := filepath.Join(tree, "typecheck.json")

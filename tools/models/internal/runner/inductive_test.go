@@ -481,7 +481,7 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 			ci.Exhaustive, ci.Inductive.Faults = nil, false
 			ci.Legs = []manifest.Leg{
 				{Name: "scripted", Part: manifest.PartScripted, Stages: []string{"typecheck", "test"}},
-				{Name: "inductive", Part: manifest.PartInductive, Stages: []string{"inductive"}},
+				{Name: "inductive", Part: manifest.PartInductive, Stages: []string{"inductive"}, Members: []string{"proved"}},
 				{Name: "hold", Part: manifest.PartHold, Stages: []string{"simulate"}, Shards: 1, Seed: "0x51a7", Samples: 100},
 				{Name: "witness", Part: manifest.PartWitness, Stages: []string{"simulate"}, Shards: 1, Seed: "0x51a7", Samples: 100, Members: []string{"reached"}},
 				{Name: "faults", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"planted"}},
@@ -509,6 +509,67 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 			s.model(t.Context(), chosen[0], nil)
 			if rows, exit := rowsOf(s.results.Rows), s.results.ExitCode(); !slices.Equal(rows, tc.rows) || exit != tc.exit {
 				t.Fatalf("rows %q, exit %d; want %q, exit %d", rows, exit, tc.rows, tc.exit)
+			}
+		})
+	}
+}
+
+func TestCIPartsProofObligations(t *testing.T) {
+	const refuted = "[violation] Found an issue (10ms).\nerror: found a counterexample\n"
+	for _, tc := range []struct {
+		name                   string
+		obligation             manifest.Obligation
+		init, step, steps, inv string
+		output                 checker.Output
+		exit                   int
+	}{
+		{"init", manifest.ObligationInit, "init", "init", "0", "strong", checker.Output{Text: simOK}, 0},
+		{"bad initiation", manifest.ObligationInit, "init", "init", "0", "strong", checker.Output{Code: 1, Text: refuted}, 1},
+		{"control", manifest.ObligationFalseInit, "init", "init", "0", "false", checker.Output{Code: 1, Text: refuted}, 0},
+		{"escaped control", manifest.ObligationFalseInit, "init", "init", "0", "false", checker.Output{Text: simOK}, 1},
+		{"checker error is not a refutation", manifest.ObligationFalseInit, "init", "init", "0", "false", checker.Output{Code: 1, Text: "parse error"}, 1},
+		{"preservation", manifest.ObligationPreserve, "proofAssume", "proofGroup", "1", "strong", checker.Output{Text: simOK}, 0},
+		{"bad preservation", manifest.ObligationPreserve, "proofAssume", "proofGroup", "1", "strong", checker.Output{Code: 1, Text: refuted}, 1},
+		{"implication", manifest.ObligationImplies, "proofAssume", "init", "0", "proved", checker.Output{Text: simOK}, 0},
+		{"bad implication", manifest.ObligationImplies, "proofAssume", "init", "0", "proved", checker.Output{Code: 1, Text: refuted}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := inductiveFixture(t)
+			leg := manifest.Leg{Name: "obligation", Part: manifest.PartInductive, Obligation: tc.obligation, Stages: []string{"inductive"}}
+			if tc.obligation == manifest.ObligationPreserve {
+				leg.Step = tc.step
+			}
+			if tc.obligation == manifest.ObligationImplies {
+				leg.Members = []string{"proved"}
+			}
+			depth := m.Depths["ci"]
+			depth.Legs = []manifest.Leg{leg}
+			m.Depths["ci"] = depth
+			chosen, err := selection.Select(t.Context(), s.Root, []manifest.Model{*m}, selection.Options{
+				Models: []string{m.ID}, Depth: "ci", Leg: leg.Name, Jobs: 1,
+			}, nil, io.Discard)
+			if err != nil || len(chosen) != 1 || !chosen[0].NeedsJava("ci") {
+				t.Fatalf("part must select one model with Java: %v (%v)", chosen, err)
+			}
+			calls := 0
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				calls++
+				want := []string{"--init", tc.init, "--step", tc.step, "--max-steps", tc.steps, "--invariants", tc.inv}
+				i := slices.Index(c.Args, "--init")
+				if !isVerify(c) || slices.Contains(c.Args, "--inductive-invariant") || i < 0 || len(c.Args) < i+len(want) || !slices.Equal(c.Args[i:i+len(want)], want) {
+					t.Fatalf("checker args %v, want one obligation %v", c.Args, want)
+				}
+				out := tc.output
+				out.Elapsed = new(time.Second)
+				return out
+			}
+			s.options.Report = filepath.Join(t.TempDir(), "report.jsonl")
+			s.model(t.Context(), chosen[0], nil)
+			if exit := s.results.ExitCode(); calls != 1 || exit != tc.exit {
+				t.Fatalf("checker ran %d times and exited %d; want 1 run and exit %d: %v", calls, exit, tc.exit, rowsOf(s.results.Rows))
+			}
+			if _, err := os.Stat(filepath.Join(filepath.Dir(s.options.Report), "inductive-fixture-obligation.out")); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
