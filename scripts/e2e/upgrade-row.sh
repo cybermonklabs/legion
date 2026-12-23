@@ -1322,18 +1322,33 @@ terminal_ready() {
   esac
   [[ $pane == *"shift+tab to cycle"* || $pane == *"? for shortcuts"* ]]
 }
+first_child() {
+  local child=
+  read -r child < <(proc_children "$1") || true
+  [ -n "$child" ] && printf '%s\n' "$child"
+}
 # terminal_start ARGS… starts Claude Code in the case's pane, ARGS naming the session (--session-id
 # or --resume): the first start makes the pane, and a later one respawns it once Claude Code died.
 # tmux runs a command given as several words with no shell, so the pane's process is Claude Code,
 # and its pid is the pane's. The start runs in the case's working directory, which the pane takes.
+# Where terminal_held is set, the pane's process is a shell that runs Claude Code as its child and
+# waits: tmux resumes a pane's process that a SIGSTOP stopped (it sends SIGCONT to each child it
+# sees stop, but for SIGTTIN and SIGTTOU), and a shell with no job control never reports its
+# child's stop, so Claude Code stays stopped there.
 terminal_start() {
-  local how=(respawn-pane -k -t term)
+  local how=(respawn-pane -k -t term) launch=("$claude_bin" --strict-mcp-config --mcp-config "$cdir/mcp.json" --plugin-dir "$work/plugins/head" "$@") pane
   term has-session -t term 2>/dev/null || how=(new-session -d -s term -x 200 -y 50)
+  # shellcheck disable=SC2016 # the holder shell expands these, not this shell
+  [ -z "${terminal_held:-}" ] || launch=(sh -c '"$@"; exit "$?"' claude-holder "${launch[@]}")
   (cd "$cdir/cwd" && env -i PATH="$PATH" HOME="$cdir/home" TERM=xterm-256color LEGION_E2E_RUN="$work" TMUX_TMPDIR="$cdir/tmux" \
-    "$tmux_bin" -L "ur-$case_name" "${how[@]}" "${pane_env[@]}" "$claude_bin" --strict-mcp-config --mcp-config "$cdir/mcp.json" \
-    --plugin-dir "$work/plugins/head" "$@") || fail "the case's pane did not start Claude Code ($*)"
-  claude_pid=$(term display-message -p -t term '#{pane_pid}') && record_start "$claude_pid" ||
-    fail "the case's pane names no live Claude Code"
+    "$tmux_bin" -L "ur-$case_name" "${how[@]}" "${pane_env[@]}" "${launch[@]}") || fail "the case's pane did not start Claude Code ($*)"
+  pane=$(term display-message -p -t term '#{pane_pid}') || fail "the case's pane names no process"
+  claude_pid=$pane
+  if [ -n "${terminal_held:-}" ]; then
+    until_true 10 "the pane's holder shell $pane to start Claude Code" first_child "$pane"
+    claude_pid=$(first_child "$pane")
+  fi
+  record_start "$claude_pid" || fail "the case's pane names no live Claude Code"
   term set-option -t term remain-on-exit on >/dev/null
   term pipe-pane -t term "cat >>'$cev/terminal.log'" || true
   until_true 120 "Claude Code's prompt in the case's terminal" terminal_ready
@@ -1345,10 +1360,12 @@ terminal_kill() {
   proc_descendants "$claude_pid" "${started_at[$claude_pid]}" >>"$cev/killed.txt" || true
   kill_frozen "$claude_pid" || true
 }
-# terminal_case NAME lays out case NAME (r2_setup) and starts its terminal session on T's rig.
+# terminal_case NAME [held] lays out case NAME (r2_setup) and starts its terminal session on T's rig,
+# under a holder shell where `held` is given (terminal_start).
 terminal_case() {
   local setting
   r2_setup "$1"
+  terminal_held=${2:-}
   tmux_servers+=("$cdir/tmux|ur-$1")
   pane_env=()
   for setting in "${case_env[@]}" TERM=xterm-256color ENVOY_SESSION_TITLE="Upgrade row case $1"; do pane_env+=(-e "$setting"); done
@@ -1594,16 +1611,17 @@ stop_mod() {
   server_pid=${server% *}
   freeze_if "$claude_pid" "${started_at[$claude_pid]}" STOP || fail "the terminal's Claude Code $claude_pid is not the process its pane started"
   stopped_at=$(now_ms)
-  # gVisor takes a SIGSTOP and runs the process on (state S or R in /proc), so its mod would poll on
-  # and take the Send: these cases need a host that holds a stopped process.
-  soft_wait 2 "Claude Code $claude_pid to read stopped (state T)" stopped_state "$claude_pid" ||
-    fail "Claude Code $claude_pid reads state $(proc_stat_field "$claude_pid" 3 state) after SIGSTOP: this host runs a stopped process on, as gVisor does, so its mod would poll on; run this case on a native class"
+  # Something that resumes the process (as tmux resumes its pane's own process) would let the mod
+  # poll on and take the Send, so the stop is read back a second on, before the case goes on.
+  sleep 1
+  stopped_state "$claude_pid" ||
+    fail "Claude Code $claude_pid reads state $(proc_stat_field "$claude_pid" 3 state) a second after SIGSTOP, so something resumed it and its mod would poll on"
   fact stoppedAt "$stopped_at"
   fact processes "$(jq -cn --argjson claude "$claude_pid" --arg claudeStart "${started_at[$claude_pid]}" \
     --argjson server "$server_pid" --arg serverStart "${server#* }" \
     '{claude: {pid: $claude, start: $claudeStart}, server: {pid: $server, start: $serverStart}}')"
   sample_procs claude "$claude_pid" "${started_at[$claude_pid]}" server "$server_pid" "${server#* }"
-  sleep 5.5
+  sleep 4.5
 }
 # not_sent_count prints how many frames the case's server logged failed because their mod request
 # never left the link's queue.
@@ -1638,7 +1656,7 @@ unpolled_send() {
 # the Send is recorded, so a later run counts it once.
 run_case_TW() {
   local id
-  terminal_case TW
+  terminal_case TW held
   anchor A0
   stop_mod
   unpolled_send W
@@ -1660,7 +1678,7 @@ run_case_TW() {
 # and Dispatch's gone deadline fails the Send "Not delivered".
 run_case_TC() {
   local id
-  terminal_case TC
+  terminal_case TC held
   anchor A0
   stop_mod
   unpolled_send W
