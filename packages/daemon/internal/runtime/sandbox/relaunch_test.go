@@ -1465,8 +1465,6 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 	t.Parallel()
 	for _, launches := range []int{1, 2} {
 		t.Run(fmt.Sprintf("launch %d", launches), func(t *testing.T) {
-			// from is the API's generation of the Sandbox as the last launch begins: written before
-			// hold is closed, and read only once it is.
 			hold, release := make(chan struct{}), make(chan struct{})
 			var from int64
 			g := newRig(t, nil, withHeldSandboxEvents(release, func(event watch.Event) bool {
@@ -1504,7 +1502,7 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 					from = s.Generation
 				}
 				close(hold)
-				old := g.pod(name) // the pod that died, nil for a first launch
+				old := g.pod(name)
 				g.launcher(spec.Claim)
 				result := spawnAsync(g, spec)
 				ended := func() bool { return len(result) > 0 }

@@ -435,15 +435,11 @@ func (g *rig) launchOnFakeClock(fc *clocktest.Fake, spec runtime.SpawnSpec, star
 	return l
 }
 
-// timedFakeClockLaunch is a fakeClockLaunch that also keeps endedAt, fc's moment as the launch
-// returned, written before result receives, so it is read only once result has been.
 type timedFakeClockLaunch struct {
 	fakeClockLaunch
 	endedAt time.Time
 }
 
-// timedLaunchOnFakeClock is launchOnFakeClock for a test that reads when, on fc, the launch
-// returned: its goroutine notes fc's moment as Spawn returns (endedAt), before result receives.
 func (g *rig) timedLaunchOnFakeClock(fc *clocktest.Fake, spec runtime.SpawnSpec, start time.Duration) *timedFakeClockLaunch {
 	g.t.Helper()
 	g.r.clock = fc

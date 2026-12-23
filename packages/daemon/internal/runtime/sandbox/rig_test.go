@@ -2431,11 +2431,6 @@ func modePatched(t *testing.T, body, mode string) bool {
 	return false
 }
 
-// withHeldSandboxInformer passes every watch event the Sandbox informer receives until hold is
-// closed, then holds the first event after that and every one behind it until release is closed
-// (withHeldSandboxEvents), as a store that has not caught up with the API's writes: the pod
-// informer, unheld, runs ahead of it meanwhile. A test whose store is held from its first event
-// passes hold closed.
 func withHeldSandboxInformer(hold, release <-chan struct{}) rigOption {
 	return withHeldSandboxEvents(release, func(watch.Event) bool {
 		select {

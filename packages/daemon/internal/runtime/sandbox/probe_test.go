@@ -1560,7 +1560,7 @@ func TestProbeImageFindsAFailedMountOnTheRecheck(t *testing.T) {
 	// The kubelet's turn: after the first read, the event, then time passes.
 	g.eventually("the probe's first read of the pod's events", func() bool { return ended() || eventReads.Load() > 0 })
 	for range 3 {
-		g.step(fc, ended) // a pass of the wait loop with the rig's present still
+		g.step(fc, ended)
 	}
 	if _, err := g.kube.CoreV1().Events(testNamespace).Create(g.ctx, &corev1.Event{
 		ObjectMeta:     metav1.ObjectMeta{Name: probeSandboxName + ".mount", Namespace: testNamespace},

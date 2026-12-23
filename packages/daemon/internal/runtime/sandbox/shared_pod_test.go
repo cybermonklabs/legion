@@ -463,7 +463,6 @@ func TestAnEndedPodsRecordIsReadPastALaggingSandboxStore(t *testing.T) {
 	if err := g.dyn.Tracker().Update(sandboxGVR, recording, testNamespace); err != nil {
 		t.Fatal(err)
 	}
-	// The pod that replaced it, which the pod store, unheld, shows first.
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 		t.Fatal(err)
 	}

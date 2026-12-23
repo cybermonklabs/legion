@@ -240,8 +240,6 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); done <- err }()
 		g.eventuallyInBubble("the prober's probe to have its pod", func() bool { return g.pod(proberName) != nil })
-		// 40 ticks of the bubble's clock, and then until every other goroutine of the bubble is
-		// durably blocked: a refresher would have ticked 40 times and finished each tick's reads.
 		synctest.Sleep(40 * tick)
 
 		if reads := secretReads(g.rig); reads != 0 {
@@ -255,8 +253,6 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Without this, a runtime that ignored the option would still pass the wait below on its
-		// one-minute tick, which the wait's minute of the bubble's clock (bubbleWait) reaches.
 		if control.gitHubRefresh != tick {
 			t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
 		}
@@ -265,25 +261,10 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	})
 }
 
-// bubbleProbeRig is a probeRig built inside a synctest.Test bubble (newBubbleProbeRig), where every
-// ticker and timer of the rig, of its runtime and of each runtime the test starts on it runs on the
-// bubble's clock. Its waits (eventuallyInBubble, startWatchedInBubble) take the place of the rig's
-// eventually and startWatched, which read the test binary's deadline (testwait.Eventually), and
-// the bubble's t panics at Deadline: they poll with testwait.WithinPolling for bubbleWait of the
-// bubble's clock.
 type bubbleProbeRig struct{ *probeRig }
 
-// bubbleWait is how much of the bubble's clock a wait of a bubbleProbeRig allows. That clock moves
-// only while every goroutine of the bubble is durably blocked, so no load on the machine spends it,
-// and a minute is 12,000 ticks of the rig's 5 ms stand-ins and thirty of its two-second boot timeout
-// (testRigBootTimeout).
 const bubbleWait = time.Minute
 
-// newBubbleProbeRig is newProbeRig(t, nil, withTestBootTimeout()) for a test that builds it inside a
-// synctest.Test bubble. It copies newRig's assembly of the rig and newProbeRig's stand-ins, and calls
-// neither: newRig waits for its runtime's informers with testwait (awaitWatches), which reads
-// t.Deadline, and the bubble's t panics there, so the copy waits with startWatchedInBubble. A change
-// to what newRig or newProbeRig build belongs here too.
 func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 	t.Helper()
 	g := &rig{t: t, conns: fake.NewConns(), dyn: newDynamic(t), kube: kubefake.NewClientset()}
