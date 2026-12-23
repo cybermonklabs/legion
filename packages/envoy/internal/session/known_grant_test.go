@@ -39,15 +39,11 @@ func knownBucketGrant() []string {
 	}
 }
 
-// An attempt to open the bucket while nats.go reconnects the connection fails by name: as
-// bus.ErrReconnecting, the bus's name for nats.go's refusal of the send, or as
-// bus.ErrRequestLostWithConnection, when the connection's life the call took ends first. The bus
-// answers a call made while the connection is down as it answers one the drop cut off (watchedBy),
-// and that life can end first when the call took it in the drain's lag after the drop. What must
-// not come is nats.go's own words for the refused lookup
-// (`nats: key-value requires at least server version 2.6.2`, since a reconnecting connection
-// reports no server version), which name neither. The start's one WARN carries its own attempt's
-// error, which can be either of the two whatever the first attempt answered.
+// An attempt to open the bucket while nats.go reconnects the connection fails as
+// bus.ErrReconnecting, and the start's one WARN names the reconnect. nats.go refuses the bucket's
+// lookup then before it sends anything, with words of its own
+// (`nats: key-value requires at least server version 2.6.2`), since a reconnecting connection
+// reports no server version, and those words name no reconnect.
 func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -66,8 +62,8 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the open's JetStream context: %v", err)
 	}
-	if _, err := openKnownBucket(context.Background(), client.Conn, 1, opening, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) && !errors.Is(err, bus.ErrRequestLostWithConnection) {
-		t.Fatalf("the open while NATS reconnects failed with %v, want %v or %v", err, bus.ErrReconnecting, bus.ErrRequestLostWithConnection)
+	if _, err := openKnownBucket(context.Background(), client.Conn, 1, opening, knownBucketServeWait); !errors.Is(err, bus.ErrReconnecting) {
+		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
 	}
 
 	logs := &lockedWriter{}
@@ -80,9 +76,8 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 		t.Fatalf("open the store while NATS reconnects: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	warned := logs.Lines("the known-session bucket is not open")
-	if refused, lost := strings.Contains(warned, bus.ErrReconnecting.Error()), strings.Contains(warned, bus.ErrRequestLostWithConnection.Error()); refused == lost {
-		t.Fatalf("the start's WARN reads %q, want it to name exactly one of %q and %q", warned, bus.ErrReconnecting, bus.ErrRequestLostWithConnection)
+	if warned := logs.Lines("the known-session bucket is not open"); !strings.Contains(warned, "bus: NATS is reconnecting") {
+		t.Fatalf("the start's WARN reads %q, want it to name the reconnect: bus: NATS is reconnecting", warned)
 	}
 }
 
