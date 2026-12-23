@@ -70,28 +70,28 @@ import (
 // apart.
 //
 // A row missing while the session is not gone is no failure of the refusal, whatever the session's
-// delivery: a consumer's filter repair holds over it (errFilterHeld, holdForMissingRow), which
-// keeps the filter, the refused project's topics in it, and the session held, and the record write
-// that finds it missing writes nothing once the leaders confirm it, which keeps the record's
-// topics (writeFollowedTopics); a row only a copy misses is written from the leader's row. Only a
-// registration the rule takes stores the row again, so a 503 would answer every retry of this one
-// alike. Where the leaders confirm the row missing, the refusal then narrows the projects the
-// session's entry records to those the refused token names
-// (session.SessionRegistry.NarrowCredentialWithin): the record write's judgement confirms it, and
-// where the refusal's own leader read found no row but the record write found one, or wrote
-// nothing for a session this listener's cache holds no entry of, the refusal judges the row from
-// the leaders itself (judgeMissingRow), since the record write's direct get can reach a copy that
-// still holds the row the leader lost. The relay of every listener judges a frame by that entry
-// (privateWithholds), read from its own cache of the session registry, so it withholds the refused
-// project's frames the held filter still matches once that cache holds the write - where the entry
-// records a broker token's projects: an entry a service credential wrote names none to narrow, and
-// its session is relayed every frame, as a service's is. Over a stored row the filter no longer
-// matches the refused topics, and the entry's projects wait for the session's next admitted
-// registration. The narrowing ends before the route answers, so the session's own registration
-// after the answer lands after it. Its fence on the credential it read keeps a registration
-// admitted meanwhile, and a role claim's credential naming other projects recorded meanwhile; one
-// naming the same projects is narrowed with them, the cost of a session registering under two
-// tokens. It writes no other field of the entry the hold's judgement or the relay's owner reads.
+// delivery. A missing answer from the refusal's leader read is judged before either write: a
+// consumer session uses holdForMissingRow with the same writer as refollowStrict, which records
+// the hold and requests a full registration; a session with no consumer uses judgeMissingRow and
+// records no consumer hold. A held judgement keeps the filter and known-session topics unchanged,
+// since a direct get could still return the row the leader lost. If the row returned meanwhile,
+// its topics go through the same private rule and repairs as a row the first read found.
+//
+// A filter repair that confirms a hold (errFilterHeld) also skips the record write: a stale
+// direct get must not overwrite the record or overrule that judgement. Either hold, or a record
+// write whose leader read confirms the row missing, narrows the projects the session's entry
+// records to those the refused token names (session.SessionRegistry.NarrowCredentialWithin).
+// Only an admitted registration stores the row again, so answering 503 for a hold would answer
+// every retry alike. Each listener's relay reads that entry through its session cache
+// (privateWithholds), so the refused project's frames are withheld once the cache holds the write,
+// although the held filter still matches them. A service entry names no projects to narrow and
+// keeps receiving every frame. A stored row instead has its refused topics removed from the
+// filter; its entry's projects wait for the session's next admitted registration.
+//
+// The narrowing ends before the answer, so a registration the session sends after that answer
+// writes its own scope after it. Its credential fence protects a registration admitted meanwhile
+// and a role claim that recorded different projects; a claim naming the same projects is narrowed
+// with them. No field used by the hold's state judgement or the relay's ownership read changes.
 func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) (refusedNarrowing, func(http.ResponseWriter)) {
 	unavailable := func(what string, err error) (refusedNarrowing, func(http.ResponseWriter)) {
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
@@ -103,43 +103,58 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return refusedNarrowing{}, func(w http.ResponseWriter) { writeEdgeReleaseRefusal(ctx, w, err) }
 	}
+	filterHeld := false
 	stored, _, err := d.registry.FromLeader(ctx, sessionID)
-	leaderMissing := errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, store.ErrMalformedInterest)
 	switch {
-	case leaderMissing:
-		stored = store.Interest{}
-	case err != nil:
-		return unavailable("read the stored interests", err)
-	}
-	refused, _, err := hold.private.refusedTopics(sessionID, stored.Topics)
-	if err != nil {
-		return refusedNarrowing{}, func(w http.ResponseWriter) { writePrivateHoldError(w, err) }
-	}
-	if len(refused) > 0 {
-		removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
-		if err != nil {
-			return unavailable("remove the stored topics of a private project", err)
+	case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, store.ErrMalformedInterest):
+		var topics []string
+		var read rebuildRead
+		entry, entryErr := d.sessions.Get(sessionID)
+		if entryErr == nil && entry.Delivery == session.DeliveryConsumer {
+			topics, _, read, err = d.consumers.holdForMissingRow(ctx, d.registry, d.sessions, sessionID, filterAfterUnsubscribe)
+		} else {
+			topics, _, read, _, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
 		}
-		logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
-			slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
-	}
-	if err := d.consumers.refollowStrict(ctx, d, sessionID); err != nil && !errors.Is(err, errFilterHeld) {
-		return unavailable("set the consumer filter", err)
-	}
-	err = writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
-	switch {
-	case errors.Is(err, errInterestRowMissing):
-	case err != nil:
-		return unavailable("write the known-session record's topics", err)
-	case !leaderMissing:
-		return refusedNarrowing{}, nil
-	default:
-		_, _, read, _, err := d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
 		if err != nil {
 			return unavailable("judge the missing interest row", err)
 		}
-		if read != rebuildHeld {
+		switch read {
+		case rebuildSessionGone:
 			return refusedNarrowing{}, nil
+		case rebuildHeld:
+			filterHeld = true
+		case rebuildStored:
+			stored.Topics = topics
+		}
+	case err != nil:
+		return unavailable("read the stored interests", err)
+	}
+	if !filterHeld {
+		refused, _, err := hold.private.refusedTopics(sessionID, stored.Topics)
+		if err != nil {
+			return refusedNarrowing{}, func(w http.ResponseWriter) { writePrivateHoldError(w, err) }
+		}
+		if len(refused) > 0 {
+			removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+			if err != nil {
+				return unavailable("remove the stored topics of a private project", err)
+			}
+			logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
+				slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
+		}
+		err = d.consumers.refollowStrict(ctx, d, sessionID)
+		filterHeld = errors.Is(err, errFilterHeld)
+		if err != nil && !filterHeld {
+			return unavailable("set the consumer filter", err)
+		}
+	}
+	if !filterHeld {
+		err = writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		if err == nil {
+			return refusedNarrowing{}, nil
+		}
+		if !errors.Is(err, errInterestRowMissing) {
+			return unavailable("write the known-session record's topics", err)
 		}
 	}
 	projects, made, err := d.sessions.NarrowCredentialWithin(ctx, sessionID, hold.private.named)

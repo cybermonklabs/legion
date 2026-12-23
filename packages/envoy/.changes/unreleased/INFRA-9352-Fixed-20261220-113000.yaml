@@ -18,7 +18,11 @@ body: |-
   bucket's leader, logging the line again each minute meanwhile; a held relay restart retries until
   the session's next registration writes the row. A hold sends the session's next registration to
   the full path, which writes the row, on whichever listener the hold arose. A rebuild over a gone
-  session's missing row sends nothing. A known-session record write after an interest change (an
+  session's missing row sends nothing. A private-topic refusal judges an initial leader miss before
+  either filter or known-session topic writes, recording the hold and its signals for consumer
+  delivery. A hold confirmed there or by the filter repair keeps the record's topics unchanged and
+  narrows the entry's projects; a stale direct read cannot mask the hold or overwrite those topics.
+  A known-session record write after an interest change (an
   unsubscribe, an administrator's removal, the edge's prune, a role claim's narrowing of the former
   holder, a registration refused for a private project's topic) writes the topics of the row the
   interest bucket's leader holds where only a copy misses it, and keeps the record's topics where

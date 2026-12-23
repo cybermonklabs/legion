@@ -705,10 +705,10 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		_, held := heldMetrics(t, rig.sessionConsumerRig)
 		before := filters(t, rig)
 		deleteRow(t, rig)
-		// The first leader read is the repair's own read of what to remove, which finds no row; the
-		// second is the judgement of the missing row, which fails.
+		// The refusal's first leader read finds no row; its authoritative judgement fails
+		// before any filter or record write.
 		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, 1)
-		retryable(t, refuse(t, rig, token), logs, "set the consumer filter")
+		retryable(t, refuse(t, rig, token), logs, "judge the missing interest row")
 		if got := reads.Load(); got < 2 {
 			t.Fatalf("UNKNOWN: the refusal made %d leader reads of the row, so the judgement's read never failed and the case tests nothing", got)
 		}
@@ -719,16 +719,15 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Errorf("after the refusal whose judgement could not read the row the listener serves %d sessions held, want 0", got)
 		}
 	})
-	// With no consumer to repair, the record write is the first to judge the missing row.
+	// A session with no consumer uses the same authoritative judgement without recording a hold.
 	t.Run("judgement_unread_no_consumer", func(t *testing.T) {
 		t.Parallel()
 		rig, token, logs := registered(t, false, stored, public)
 		before := recorded(t, rig)
 		deleteRow(t, rig)
-		// The first leader read is the refusal's own read of what to remove, which finds no row; the
-		// second is the record write's judgement of the missing row, which fails.
+		// The first leader read finds no row, and the judgement's leader read fails.
 		reads := failLeaderReadsAfter(t, rig.harness.registry, sessionID, 1)
-		retryable(t, refuse(t, rig, token), logs, "write the known-session record's topics")
+		retryable(t, refuse(t, rig, token), logs, "judge the missing interest row")
 		if got := reads.Load(); got < 2 {
 			t.Fatalf("UNKNOWN: the refusal made %d leader reads of the row, so the judgement's read never failed and the case tests nothing", got)
 		}
@@ -825,25 +824,197 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 		t.Parallel()
 		copyMisses(t, false)
 	})
-	// The refusal's own leader read finds no row, while every direct get reaches a copy that still
-	// holds the row the leader lost (staleInterestKV): the filter repair and the record write build
-	// from that copy, and the refusal judges the row from the leaders itself and narrows.
+	// A leader-confirmed loss must be judged before a direct get can return a stale row: no
+	// filter or record write may replace the hold or hide its signals. The copy holds a row
+	// narrower than the consumer's filter, so a filter written from it would change the filter.
 	t.Run("copy_holds_the_row_the_leader_lost", func(t *testing.T) {
 		t.Parallel()
 		rig, token, _ := registeredUnder(t, true, []string{"INFRA", "PRIV"}, stored, public)
+		counted, held := heldMetrics(t, rig.sessionConsumerRig)
+		beforeFilter, beforeTopics := filters(t, rig), recorded(t, rig)
+		known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeRecord, err := known.Get(sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
 		if err != nil {
 			t.Fatal(err)
 		}
-		stale, err := kv.Get(sessionID)
+		read, err := kv.Get(sessionID)
 		if err != nil {
 			t.Fatalf("read %s's row: %v", sessionID, err)
 		}
+		var fields map[string]any
+		if err := json.Unmarshal(read.Value(), &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["topics"] = []string{contracts.LegacyAgentSubject(sessionID), public}
+		rawPut(t, rig, bus.InterestBucket, sessionID, fields)
+		stale, err := kv.Get(sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		deleteRow(t, rig)
 		holdInterestCopyAt(t, rig.harness.registry, stale)
+		runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+			generation := rig.deps.consumers.registrations.begin(sessionID)
+			rig.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
+		})
+		var writes atomic.Int32
+		rig.deps.consumers.consumers.SetUpdateFault(func(string) error {
+			writes.Add(1)
+			return nil
+		})
+		defer rig.deps.consumers.consumers.SetUpdateFault(nil)
 		requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the registration refused while a copy holds the row the leader lost")
+		if got := writes.Load(); got != 0 {
+			t.Errorf("the refusal sent %d filter writes after the leader found the row missing, want none", got)
+		}
+		if got := filters(t, rig); !slices.Equal(got, beforeFilter) {
+			t.Errorf("after the refusal over the missing row the consumer filters %v, want the %v it had", got, beforeFilter)
+		}
+		afterRecord, err := known.Get(sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if afterRecord.Revision() != beforeRecord.Revision() || !slices.Equal(recorded(t, rig), beforeTopics) {
+			t.Errorf("the refusal rewrote the known-session record from revision %d to %d; its topics must stay %v", beforeRecord.Revision(), afterRecord.Revision(), beforeTopics)
+		}
+		if got := counted(filterAfterUnsubscribe, rowAbsent); got != 1 {
+			t.Errorf("the refusal counted %d held unsubscribe rebuilds, want 1", got)
+		}
+		if got := held(); got != 1 {
+			t.Errorf("the refusal serves %d held sessions, want 1", got)
+		}
+		requireHeldLine(t, rig.sessionConsumerRig, sessionID, filterAfterUnsubscribe, rowAbsent)
+		if kept, _ := rig.deps.consumers.registrations.get(sessionID); kept != nil {
+			t.Error("the hold kept the registration cached during its leader read; filterUnconfirmed must force the full registration path")
+		}
 		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
 			t.Errorf("after the refusal over the row the leader lost %s's entry names %v, want [INFRA]", sessionID, got)
+		}
+	})
+	// The initial leader read succeeds, then the row is lost. The repair confirms a hold, but
+	// a later direct get could still return a different old row and overwrite the known topics.
+	t.Run("row_lost_after_the_first_leader_read", func(t *testing.T) {
+		t.Parallel()
+		rig, token, _ := registeredUnder(t, true, []string{"INFRA", "PRIV"}, stored, public)
+		counted, held := heldMetrics(t, rig.sessionConsumerRig)
+		beforeFilter, beforeTopics := filters(t, rig), recorded(t, rig)
+		known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeRecord, err := known.Get(sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := kv.Get(sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(read.Value(), &fields); err != nil {
+			t.Fatal(err)
+		}
+		fields["topics"] = []string{contracts.LegacyAgentSubject(sessionID), public}
+		rawPut(t, rig, bus.InterestBucket, sessionID, fields)
+		stale, err := kv.Get(sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gets := holdInterestCopyBy(t, rig.harness.registry, sessionID, func(n int32) (natsgo.KeyValueEntry, error) {
+			if n == 1 {
+				return nil, natsgo.ErrKeyNotFound
+			}
+			return stale, nil
+		})
+		var lost atomic.Bool
+		runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+			deleteRow(t, rig)
+			lost.Store(true)
+		})
+		requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the refusal whose filter repair found the row lost")
+		if !lost.Load() || gets.Load() == 0 {
+			t.Fatal("UNKNOWN: the row was not lost after the first leader read and read missing by the repair")
+		}
+		if got := gets.Load(); got != 1 {
+			t.Errorf("the refusal made %d direct gets, want only the repair's miss: a held repair must skip the record write", got)
+		}
+		afterRecord, err := known.Get(sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if afterRecord.Revision() != beforeRecord.Revision() || !slices.Equal(recorded(t, rig), beforeTopics) {
+			t.Errorf("the held repair allowed the known-session record to move from revision %d to %d, topics %v; want its original topics %v", beforeRecord.Revision(), afterRecord.Revision(), recorded(t, rig), beforeTopics)
+		}
+		if got := filters(t, rig); !slices.Equal(got, beforeFilter) {
+			t.Errorf("the held repair changed the filter to %v, want %v", got, beforeFilter)
+		}
+		if got := counted(filterAfterUnsubscribe, rowAbsent); got != 1 {
+			t.Errorf("the repair counted %d held unsubscribe rebuilds, want 1", got)
+		}
+		if got := held(); got != 1 {
+			t.Errorf("the repair serves %d held sessions, want 1", got)
+		}
+		requireHeldLine(t, rig.sessionConsumerRig, sessionID, filterAfterUnsubscribe, rowAbsent)
+		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+			t.Errorf("the held repair left %s's entry naming %v, want [INFRA]", sessionID, got)
+		}
+	})
+	// A registration can restore the row after the refusal's first leader miss. Its topics
+	// must still be checked against the refusing token before either repair writes them.
+	t.Run("row_restored_after_the_first_leader_miss", func(t *testing.T) {
+		t.Parallel()
+		rig, token, _ := registeredUnder(t, true, []string{"INFRA", "PRIV"}, stored, public)
+		counted, held := heldMetrics(t, rig.sessionConsumerRig)
+		kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := kv.Get(sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleteRow(t, rig)
+		var restored atomic.Bool
+		runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+			if _, err := kv.Put(sessionID, saved.Value()); err != nil {
+				t.Errorf("restore %s's row after its first leader read: %v", sessionID, err)
+				return
+			}
+			restored.Store(true)
+		})
+		requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the refusal whose missing row returned before its judgement")
+		if !restored.Load() {
+			t.Fatal("UNKNOWN: no row returned after the first leader miss")
+		}
+		row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), sessionID)
+		if err != nil || slices.Contains(row.Topics, stored) || !slices.Contains(row.Topics, public) {
+			t.Errorf("the restored row holds %v (%v), want the refused topic removed and the public topic kept", row.Topics, err)
+		}
+		if got := filters(t, rig); slices.Contains(got, stored) || !slices.Contains(got, public) {
+			t.Errorf("the restored row's filter is %v, want the refused topic removed and the public topic kept", got)
+		}
+		if got := recorded(t, rig); slices.Contains(got, stored) || !slices.Contains(got, public) {
+			t.Errorf("the restored row's known-session topics are %v, want the refused topic removed and the public topic kept", got)
+		}
+		if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
+			t.Errorf("the restored row caused an entry narrowing to %v, want [INFRA PRIV]", got)
+		}
+		if got := counted(filterAfterUnsubscribe, rowAbsent); got != 0 {
+			t.Errorf("the restored row counted %d held rebuilds, want 0", got)
+		}
+		if got := held(); got != 0 {
+			t.Errorf("the restored row left %d held sessions, want 0", got)
 		}
 	})
 	// A gone session holds nothing: the record write over its missing row writes nothing and is no
