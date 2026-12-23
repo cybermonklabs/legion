@@ -93,10 +93,8 @@ func tickNotice(t *testing.T, pool *pgxpool.Pool) record.Notice {
 
 // The tick is the turn that posts the day's report, so it names every issue whose phase worker
 // is one nothing will prompt: the issue, the role whose claim is silent, the moment that claim
-// last stepped and how long it has been quiet (record.SilentIssue). The architect that owns the
-// issue was told the same fact by a `worker-silent` notice, and this is the second reader, because
-// that notice can end at a tree root's architect that has failed or is gone, and then it reaches
-// nobody.
+// last stepped and how long it has been quiet (record.SilentIssue). The tick gives the controller
+// a project-wide view without sending the worker its task.
 //
 // A worker that stepped inside the bound is in no sense silent, and the tick says nothing about
 // it: the two fixtures differ in the age of that one step and in nothing else. A tick over a
@@ -134,9 +132,8 @@ func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 		}
 	})
 	// A worker whose own session reports background work running is one the daemon never
-	// prompts, and once that report has stood past the background bound the tick names it, with
-	// the moment of the report, as the `worker-background-stalled` notice names it to its
-	// architect (workflow.BackgroundStalledWorker). Both workers here last stepped hours ago, so
+	// prompts. Once that report has stood past the background bound the tick names the worker
+	// and the start of its background work (workflow.BackgroundStalledWorker). Both workers here last stepped hours ago, so
 	// both are past the silence bound, and both reports explain that quiet to the silence rule;
 	// they differ in the age of the report alone, and the one inside its bound is not named.
 	t.Run("a background report past its bound beside one inside it", func(t *testing.T) {

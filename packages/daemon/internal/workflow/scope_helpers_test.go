@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -46,18 +44,6 @@ func (e *Engine) sendOwedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	return e.SendOwedEntry(ctx, tx, s, role, entry)
-}
-
-// repairSilenceOn is the silence repair of issue, its own root, for fact's role, on the scope of
-// that role's step's task (PromotedScope, repairSilence), entry being the run of the role's entry.
-func (e *Engine) repairSilenceOn(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.RoleRun, entry record.Run,
-	fact intake.WorkerSilent, now time.Time,
-) error {
-	s, err := e.PromotedScope(ctx, tx, issue, fact.Role)
-	if err != nil {
-		return err
-	}
-	return e.repairSilence(ctx, tx, s, issue, run, entry, fact, now)
 }
 
 // ownerOn is the suspended owner role of issue, its own root, whose claim's run is run, on the

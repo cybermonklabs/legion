@@ -396,9 +396,8 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 // daemon makes on its own - a process that died and is relaunched within its budgets, a released
 // pod a message wakes, a session the runtime cannot resume and replaces with a fresh one in the
 // same launch (supervise's startFresh) - and whose fresh session holds none of its predecessor's
-// messages, the hold among them; the silence repair's send of the work to a worker up between
-// turns with no task (repairSilence), which a held worker that stopped as its hold says is; and
-// admission's send of the entry a worker is behind (SendOwedEntry). A worker that already holds
+// messages, the hold among them; and admission's send of the entry a worker is behind
+// (SendOwedEntry). A worker that already holds
 // the hold reads it again, which changes nothing it does: a launch that resumes the session an
 // earlier hold reached, and a worker a move starts, which the move's hold (mergeForwardOnEntry) and
 // its launch's ready each hold once, both reaching the launch's one session. The asked role is

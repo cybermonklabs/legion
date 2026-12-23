@@ -317,17 +317,14 @@ type Config struct {
 	// 596 hours at most. Six is the default because a tree between two turns is quiet for minutes
 	// rather than hours, so a tree still quiet after six has stopped rather than paused.
 	StalledTreeNotice time.Duration
-	// WorkerSilence is how long a phase worker's last recorded step may be in the past before the
-	// daemon reads that worker as one nothing will prompt and sends it its phase's task again
-	// (`worker_silence_minutes`, thirty minutes by default): workflow.SilentPhaseWorker takes it as
-	// the bound it judges a worker that is up, between turns and holding no task by. The key is a
-	// number of minutes rather than of hours because the bound is tens of minutes (readMinutes),
-	// and no deployment may set it under its floor (minWorkerSilence, checkWorkerSilence).
+	// WorkerSilence is the age of a phase worker's last step at which it can appear in the
+	// controller tick's silent list and no longer count as working in the stalled-tree measure.
+	// It also bounds how long a released pod's owner backstop waits (`worker_silence_minutes`,
+	// default 30 minutes). The daemon sends no phase task on silence.
 	WorkerSilence time.Duration
-	// WorkerBackground is the age that triggers an architect notice for background work a session
-	// has reported running in every report since it began (supervise.Claim's
-	// ActivityBackgroundSince) (`worker_background_hours`, default four hours). The notice does not
-	// prompt a worker. The key must exceed WorkerSilence.
+	// WorkerBackground bounds how long a session may report continuous background work, in every
+	// report since it began (supervise.Claim's ActivityBackgroundSince), before the controller tick
+	// lists its worker (`worker_background_hours`, default four hours). It sends the worker no task.
 	WorkerBackground time.Duration
 	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
 	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
@@ -485,29 +482,14 @@ const (
 	// idle period every pod has already passed.
 	maxTimerMinutes = maxTimerSeconds / 60
 
-	// defaultWorkerSilence is `worker_silence_minutes`'s default (Config.WorkerSilence): half an
-	// hour with no step from a phase worker that is up, between turns and holding no task is
-	// longer than any quiet wait a healthy worker takes of its own accord, and short enough that
-	// an issue whose worker lost its task waits minutes rather than a working day.
+	// defaultWorkerSilence is `worker_silence_minutes`'s default (Config.WorkerSilence).
 	defaultWorkerSilence = 30 * time.Minute
-	// minWorkerSilence is the floor under `worker_silence_minutes` (checkWorkerSilence). It is a
-	// floor against the longest wait a healthy worker takes in which nothing crosses the wire,
-	// so that to the daemon it reads exactly like silence: the worker's own phase reminder. A
-	// worker that ends a turn without completing its phase is reminded again only after
-	// DEFAULT_STALL_LIMITS.reminderMs (`packages/pi-shared/src/stall-limits.ts`), 5 minutes, and
-	// records no step in between. A bound at or below that would have the daemon send a second
-	// task for work the worker already holds, to a worker whose own reminder is about to start a
-	// turn. 6 minutes is the first whole minute past it. A worker that waits longer declares the
-	// wait, which the silence sweep reads apart from this bound.
+	// minWorkerSilence is the first whole minute past the plugin's default five-minute phase
+	// reminder. It gives an ordinary reminder time to come due before admission can list a
+	// worker as silent or stop counting it as work in progress.
 	minWorkerSilence = 6 * time.Minute
 
-	// defaultWorkerBackground is `worker_background_hours`'s default (Config.WorkerBackground):
-	// four hours is several times the longest background-work hold the reading this work was
-	// filed for measured — two holds of about three quarters of an hour on one pod
-	// (dispatch://INFRA-3163) — so a job of the length a healthy worker runs is never named,
-	// and short enough that a job which hung is named while the working day it hung in lasts.
-	// It has no floor of its own: its floor is the silence bound the deployment sets
-	// (checkWorkerBackground).
+	// defaultWorkerBackground is `worker_background_hours`'s default (Config.WorkerBackground).
 	defaultWorkerBackground = 4 * time.Hour
 
 	// defaultPodUpdateGrace is `pod_update_grace_minutes`'s default (Config.PodUpdateGrace):
@@ -1486,11 +1468,9 @@ func readHours(value *yaml.Node, key string) (*time.Duration, error) {
 // plainly, and 0.5 meant as half an hour is half a minute to a reader of such a key. The unit an
 // operator will write the bound in is therefore the unit the key takes.
 //
-// A value too small to hold a nanosecond is refused exactly as a non-positive one is, never read
-// as zero: a bound of zero or less is the repair switched off (workflow.SilentPhaseWorker names
-// no worker silent under one), so a value that rounded to zero would leave that deployment with
-// no silence repair at all while its file read as though it had set one. An update round with a
-// bound of zero would replace its pod at the tick that opens it, before any role read the ask.
+// A value too small to hold a nanosecond is refused, just like a non-positive value. A
+// non-positive silence bound would classify no phase worker as silent. An update round with
+// a zero bound would replace its pod at the tick that opens it, before any role read the ask.
 func readMinutes(value *yaml.Node, key string) (*time.Duration, error) {
 	return readUnit(value, key, time.Minute, maxTimerMinutes)
 }
@@ -1838,9 +1818,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkWorkerSilence(cfg); err != nil {
 		return Config{}, err
 	}
-	if err := checkWorkerBackground(cfg); err != nil {
-		return Config{}, err
-	}
 	if err := checkMemory(cfg); err != nil {
 		return Config{}, err
 	}
@@ -2050,27 +2027,8 @@ func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
-		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
-}
-
-// checkWorkerBackground refuses a `worker_background_hours` at or under `worker_silence_minutes`.
-// The floor is a relation rather than a number, so the refusal names both keys and both values
-// (each value left out where its text holds a token's run, keyWithDuration): which of the two the
-// operator must move is theirs to choose, and neither number means anything without the other.
-//
-// Under the silence bound the telling would be about a background job that has barely begun, and
-// it would race the silence repair of the same worker: the one sweep reads both bounds over one
-// claim (internal/daemon's tellSilentPhaseWorkers), so a worker whose session reports background
-// work would be named to its architect in the same minute the repair would otherwise have left
-// it alone for. Both defaults hold the relation (four hours against half an hour), so a file
-// that names neither key is refused nothing.
-func checkWorkerBackground(cfg Config) error {
-	if cfg.WorkerBackground > cfg.WorkerSilence {
-		return nil
-	}
-	return fmt.Errorf("%s is at or below %s: the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
-		keyWithDuration("worker_background_hours", cfg.WorkerBackground), keyWithDuration("worker_silence_minutes", cfg.WorkerSilence))
+	return fmt.Errorf("%s is below the minimum of %s: set worker_silence_minutes to %d or more in the daemon's configuration file, so that the Legion plugin's default 5-minute reminder comes due before the controller's tick lists an idle worker as silent",
+		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence, int(minWorkerSilence/time.Minute))
 }
 
 // resolveStage2 settles the keys Stage 2 models. Each is read from the file alone: the shipped

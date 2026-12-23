@@ -272,8 +272,8 @@ func OwedMergeForward(pr PullRequest, issue Issue, runs []Run, at phase.Phase) (
 // request, a landed ask or a withdrawn ask holds no worker.
 //
 // It is the one rule the daemon holds a role to while a merge forward waits to land:
-// the hold of each worker a move, a retry, a launch's ready, the
-// silence repair or admission's owed-entry send starts (workflow's heldWorker, holdStartedWorker);
+// the hold of each worker a move, a retry, a launch's ready or admission's owed-entry send
+// starts (workflow's heldWorker, holdStartedWorker);
 // the owed route (api's owedBy), which tells a held role that it owes no completion; the idle
 // release's reminder hold and the backstop of a released or pause-stopped worker, through the idle
 // view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (the workflow core's

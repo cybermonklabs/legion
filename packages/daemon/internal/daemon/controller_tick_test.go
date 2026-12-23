@@ -123,8 +123,7 @@ func TestTheControllerTickComesShortlyAfterTheRuntimeStarts(t *testing.T) {
 // UseWorkerSilence). The runtime here is the boot's own rather than one this test assembled, so
 // a boot that registered no bound would leave the rule off and the tick below would name
 // nothing at all. That is the whole of what this test holds: what the notice names of each
-// silent worker is admission's own (internal/admit's silent_tick_test.go), and the architect of
-// the issue is told the same fact in a `worker-silent` notice.
+// silent worker is admission's own (internal/admit's silent_tick_test.go).
 func TestControllerTickOfABootedWorkflowNamesTheSilentWorker(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

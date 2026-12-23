@@ -355,7 +355,7 @@ const phaseStartRow = `kind = 'supervise'
 // Obligation and ObligationGeneration) rides over onto a row that carries none of its own and
 // sends the same work: the same plan task, role, phase, generation and entry. Three writers write
 // such a row over the one owed while they send the same run's entry again (workflow's restart, the
-// boot's resume and the silence repair), and the outbox tells the core a start was delivered only
+// boot's resume and the merger cutover repair), and the outbox tells the core a start was delivered only
 // by the effect its row carries (the daemon's owedTaskDelivered), so a row that dropped it left the
 // core owing a start whose delivery nothing would report, which the core reads as that step's live
 // start. A row of another entry keeps none, and a row with an effect of its own keeps its own.

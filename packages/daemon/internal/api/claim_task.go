@@ -114,13 +114,12 @@ const (
 //   - D4. For a phase worker that owes the phase the issue stands in (owedBy's reading, whose
 //     kind owedOf answers owedPhase: not a look and not a retro), the resume task of the step it
 //     works, while it is level with its entry, between turns and holding no task
-//     (ClaimTaskReader.PhaseWorkerTask), with no start row, no delivery and no run. It is the
-//     resume the daemon's silence sweep sends such a worker (workflow's repairSilence) with no
-//     `legion working-copy` start line: the daemon decides nothing about where a task starts or
-//     on which base (INFRA-3570's owner, Dispatch ask 2bc37ed4), which the sweep's send still does.
+//     (ClaimTaskReader.PhaseWorkerTask), with no start row, no delivery and no run, and with no
+//     `legion working-copy` start line: the daemon decides nothing about where a task starts or on
+//     which base (INFRA-3570's owner, Dispatch ask 2bc37ed4). The daemon sends no task on its own
+//     because an agent is silent, so this answer is how such a worker gets a task it missed.
 //   - D5. For the issue's own architect owing the owner step of an open acceptance, the text of
-//     that step (ClaimTaskReader.OwnersStepTask), as the sweep's re-tell of a silent owner tells
-//     it.
+//     that step (ClaimTaskReader.OwnersStepTask), as the workflow tells it.
 //   - D6. Otherwise no task: the controller, which works no phase; an architect on a daemon that
 //     reads no issue record (a phase worker is answered 500 there, as claims/owed answers it); a
 //     claim whose issue the record does not hold; and every claim no rule above answers. A daemon

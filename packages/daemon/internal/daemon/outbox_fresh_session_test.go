@@ -391,7 +391,7 @@ func TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone(t *testing.T) {
 }
 
 // An Entry-0 resume start of a step's worker — the phase's resume task a ready worker is given, the
-// boot's resume of a suspended owner and the silence repair all send at entry 0 — suspends a
+// boot's resume of a suspended owner can both send at entry 0 — suspends a
 // running claim whose session is another agent's and starts the new agent in a session of its own,
 // as a phase start that carries an entry does: the suspension is keyed on a start that names a phase
 // (Phase != ""), not on one that carries an entry. The fault the behaviour fixes: the entry-0 resume

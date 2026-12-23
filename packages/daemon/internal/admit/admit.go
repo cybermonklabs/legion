@@ -154,17 +154,11 @@ type Admission struct {
 	// a new line, while the map stays bounded at one entry per issue.
 	unclassifiedLogged map[string]uint64
 
-	// workerSilence is how long a phase worker's last recorded step may be in the past before
-	// the tick notice names its issue silent (config.Config.WorkerSilence,
-	// `worker_silence_minutes`), the one bound the sweep, the silence handler, this list and
-	// the stalled-tree measure's reading of a claim at work (workingTrees) are
-	// all read against (workflow.SilentPhaseWorker). workerBackground is how long a worker's own
-	// session's report of background work may stand before the tick names it all the same
-	// (config.Config.WorkerBackground, `worker_background_hours`,
-	// workflow.BackgroundStalledWorker). An admission nobody registered the bounds with holds
-	// zero for both, which only a test builds, and both rules answer false for every run of it,
-	// so such a tick names nothing silent and the stalled-tree measure reads every claim at work
-	// as work.
+	// workerSilence is the last-step age used by the tick's silent list and the stalled-tree
+	// measure (workflow.SilentPhaseWorker). workerBackground is the age of continuous
+	// reported background work used by the tick (workflow.BackgroundStalledWorker).
+	// With neither bound registered, the tick names nothing silent and the stalled-tree
+	// measure counts every claim that is at work by state.
 	workerSilence    time.Duration
 	workerBackground time.Duration
 
@@ -1462,49 +1456,19 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 	return phaseWorker{issue: issue, root: issue, role: claim.RoleArchitect, token: token}, true
 }
 
-// silentWorkers is every issue of the project whose phase worker is one nothing will prompt, as
-// the tick notice carries it: its process is up and between turns, it holds no task, and either
-// its agent's last recorded step is older than the bound this deployment gives a phase worker
-// (UseWorkerSilence, config.Config.WorkerSilence; workflow.SilentPhaseWorker) or its own
-// session has reported background work running for longer than the longer bound, in a stretch of
-// reports that have each said it runs (config.Config.WorkerBackground;
-// workflow.BackgroundStalledWorker). The daemon prompts the second kind never, and the list marks
-// it with the moment that stretch began (record.SilentIssue.BackgroundSince,
-// record.RoleClaim.ActivityBackgroundSince). workflow.PhaseWorkerOwedTurn answers the half of
-// both only the store can answer.
+// silentWorkers lists the project's workers that are between turns, hold no task and still
+// owe work (workflow.PhaseWorkerOwedTurn). It lists a worker whose last step is past the
+// silence bound (worker_silence_minutes, workflow.SilentPhaseWorker), or whose session
+// has reported continuous background work past its own bound (worker_background_hours,
+// workflow.BackgroundStalledWorker). BackgroundSince marks the first report in that stretch.
 //
-// The silence handlers read the same rules over the same record, so the list names the workers
-// the `worker-silent` and `worker-background-stalled` notices to the architects name, with two
-// differences. A handler also refuses a fact whose run is not the issue's current generation
-// (workflow's phaseWorkerRecord), and the sweep gives each fact the claim's serving run
-// (supervise.Claim.ServingRun). The tick weighs no such term: it reads each worker's claim by its
-// token alone (record.Postgres.RoleRuns, whose key's generation picks only the queued starts read
-// beside the claim), and the claim it reads carries no serving run (record.RoleClaim), so the list
-// can name a worker whose claim still serves an earlier run of the issue, whose fact the handler
-// refuses. And the sweep that applies those facts runs once a minute (internal/daemon's
-// reconcileOrphans, at orphanSweepInterval), so a tick can name a worker that passed its bound
-// since the last sweep up to a minute before the next one writes its architect's notice.
+// The tick gives the controller a project-wide view. It does not send a separate notice to
+// the architect or send a phase task to the worker. A worker that needs its task asks
+// through its Legion plugin.
 //
-// Why the controller is told at all, when the architect that owns the issue already was or is
-// within the minute: a child's architect that does not hold its role is passed over for the one
-// above it, but the notice can end at a tree root's architect claim that has failed or is gone,
-// where it reaches nobody. The controller is the role that holds `fresh_session` and reads the
-// whole project (this root's architect ruled it on 2026-11-12, dispatch://INFRA-3163). The tick
-// carries the list. The state route gains no field for it; the state's settings gain the two
-// bounds, `worker_silence_minutes` and `worker_background_hours`, as two keys of a loose object,
-// so no daemon API contract number is taken for either.
-//
-// What that costs, plainly: record.DecodeOutboxPayload refuses a field and a notice kind it
-// does not know, so a daemon of an older release that met a queued row carrying this list, or a
-// queued `worker-silent` or `worker-background-stalled` notice, would retry that row for ever.
-// It is the cost every notice field and every notice kind of this record has, and the
-// deployment's roll-forward is the answer to it.
-//
-// The candidates are the project's live issues, each selected as the repair of a slot selects
-// its own (phaseWorkerRoot, phaseWorkersOf) and read in one batch (phaseWorkers): one worker for
-// each step that takes work. The last step and the report come from the claim the record holds
-// (record.RoleClaim), because admission holds no claim of the supervisor at all, where the sweep
-// reads the live one.
+// The candidates are the project's live issues, with one worker for each step that takes
+// work (phaseWorkerRoot, phaseWorkersOf). The claim's last step and report come from the
+// same batched read (phaseWorkers).
 //
 // The list is in issue order, and the steps of one issue in task id order, so that two ticks over
 // one record name the silent issues in one order, whatever order the live read answered in.
@@ -1532,8 +1496,7 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 		if !stepped && !background {
 			continue
 		}
-		// A worker owed no turn is left out, as the silence handlers leave it (workflow's
-		// phaseWorkerRecord): a merged root's merger, or a role whose completion of this phase
+		// A worker owed no turn is left out: a merged root's merger, or a role whose completion of this phase
 		// entry was accepted on its step's row. The rules read no store, so the pull request and
 		// the step's row (stepRow) that say so are read here, and only for a worker a rule has
 		// already named, never for every issue of the project.
@@ -4752,7 +4715,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	var members []midPhaseMember
 	var keys []record.RoleRunKey
 	// Promotion reads every open step's own row and task scope from the same batched readers
-	// as the entry and silence repairs. The root's parameter replaces its copy in issues.
+	// as the entry repair. The root's parameter replaces its copy in issues.
 	var stepIssues []record.Issue
 	for _, member := range issues {
 		if member.Key != root.Key && member.Tree == root.Tree && !record.OutOfWorkflow(member.Status) &&

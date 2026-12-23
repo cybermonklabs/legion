@@ -14,8 +14,7 @@ import (
 // that asks whether a claim still holds its phase's work reads a claim holding only such a task as
 // one holding none, and a claim holding the phase's own task as one holding that work:
 //
-//   - the silence repair sees a worker up and between turns holding only the news task as silent
-//     (SilentPhaseWorker), so it sends the phase's task;
+//   - the controller tick can list a worker holding only a news task as silent (SilentPhaseWorker);
 //   - a claim whose launch is not yet known holding only the news task is one a start must bring
 //     back (StartFor);
 //   - an architect whose untaken task is news alone owes no work it was given (owed).

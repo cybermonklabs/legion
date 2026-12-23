@@ -940,8 +940,8 @@ test.skipIf(skipped)(
 // a tool call gets depends on when the task ends against that call, so no real-binary case here
 // holds it, and the endpoint's unit test of a result handed over inside its turn covers that
 // path. So the worker may have a turn to come, and its turn end must report background work, as a
-// task still running does: the daemon reads no worker as silent while a report says so
-// (packages/daemon/internal/daemon/silence.go). The turn the result starts is the control: its
+// task still running does: the controller tick's silent list reads no worker as silent while a
+// report says so (packages/daemon/internal/admit). The turn the result starts is the control: its
 // task has finished and been handed over, and it reports no background work, so, with the phase
 // still owed and no wait declared, its `Stop` earns the reminder, as the woken turn of the case
 // above does. Each case holds the turn's last model call until Claude Code has queued the task's

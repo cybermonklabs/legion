@@ -436,8 +436,8 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 // architect (record.OwnerClaim), where the release left its claim released: the owner's
 // acceptance waits on it, and nothing else wakes a released owner whose acceptance's notices
 // reached no turn. Its fire tells the owner the acceptance and wakes it only where the owner is
-// silent by the rule the periodic pass reads, and arms it again where that silence's bound ends
-// otherwise (workflow's ownerBackstopFired). A claim with an open resume gets none, as a worker's
+// past its silence bound, and otherwise arms the backstop at the end of that bound
+// (workflow's ownerBackstopFired). A claim with an open resume gets none, as a worker's
 // does not.
 func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error {
 	owner, err := record.OwnerClaim(issue)
@@ -579,9 +579,8 @@ func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue str
 // is no task of the phase (supervise.Delivery.StillWorked excludes it); the second kind does
 // (holdsUndeliveredNewsTask). The daemon sends the resume task with no entry, to a ready worker
 // that holds its issue's phase with no work pending (supervise.HoldsWork, workflow's
-// readyWorkerTask), to a silent phase worker (workflow's repairSilence) and to a suspended owner
-// that the boot resumes (workflow's startSuspendedOwner). Each of these three functions sends the
-// resume task only to a claim level with the entry its phases row names. A claim behind that
+// readyWorkerTask) and to a suspended owner that the boot resumes (startSuspendedOwner).
+// Both send the resume task only to a claim level with the entry its run names. A claim behind that
 // entry gets that entry's task instead (workflow's sendOwedEntry). A claim that still serves an
 // earlier run is a live claim kept across a new generation of its issue whose first task of the
 // new run is not yet delivered: the run it serves (supervise.Claim.ServingAt, which reads the run
@@ -631,8 +630,8 @@ func holdsUndeliveredEntryTask(c supervise.Claim, f pods.IdleClaim, at phase.Pha
 // as a reviewer whose approval stands while GitHub holds the merge (record.NewsClaimTakes). A send
 // that fails before any turn leaves it waiting for the claim to come back, and neither the news
 // reconcile, which passes over a claim that holds an untaken task (record.HoldsUntakenTask), nor
-// admission's repair, nor the silence sweep sends it again, so for a claim level with its row's
-// entry the backstop is the one wake that delivers it. For a claim behind its entry, admission's
+// admission's repair sends it again, so the backstop can deliver it to a claim level with its
+// entry. For a claim behind its entry, admission's
 // owed-entry repair also sends that entry's task in the news task's place, which wakes the pod
 // (supervise's Machine.supersedes), and the backstop costs one wake more there. The reminder hold
 // takes no such exception either (workflow's IdleRelease).

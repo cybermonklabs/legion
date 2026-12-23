@@ -122,15 +122,12 @@ type Settings struct {
 	// loader refuses zero for every key in hours; a deployment that wants fewer notices raises the
 	// number.
 	StalledTreeNoticeHours float64 `json:"stalled_tree_notice_hours"`
-	// WorkerSilenceMinutes is `worker_silence_minutes`, a decimal number of minutes: how long a
-	// phase worker's last recorded step may be in the past before the daemon reads that worker as
-	// one nothing will prompt and sends it its phase's task again. It is in minutes, where the
-	// three hour keys above are in hours, because the bound is tens of minutes and the file takes
-	// it that way (config's readMinutes).
+	// WorkerSilenceMinutes is `worker_silence_minutes`: the last-step age used by the
+	// controller tick's silent list and stalled-tree measure, and the wait for a released
+	// pod's owner backstop. The daemon sends no phase task on silence.
 	WorkerSilenceMinutes float64 `json:"worker_silence_minutes"`
-	// WorkerBackgroundHours is `worker_background_hours`: how long a session may report background
-	// work running in every report since it began before the daemon notifies the architect. The
-	// notice does not prompt a worker.
+	// WorkerBackgroundHours is `worker_background_hours`: the age of continuous background
+	// work before the controller tick lists its worker. It sends the worker no task.
 	WorkerBackgroundHours float64 `json:"worker_background_hours"`
 	// PodUpdateMaxOpenRounds and PodUpdateRoundsPerMinute are `pod_update_max_open_rounds` and
 	// `pod_update_rounds_per_minute`: how many issues may hold an open update round at once, and

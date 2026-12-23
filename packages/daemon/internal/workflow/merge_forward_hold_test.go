@@ -384,53 +384,33 @@ func testerHeldOn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	return pool
 }
 
-// A worker the daemon sends its phase's work again while another role's merge forward of the head
-// is open is held with that work, by the rule that holds a worker a move starts: the silence
-// repair's send to a worker up between turns with no task, which a held worker that stopped as its
-// hold says is, and admission's send of the entry a worker is behind. Each is work that tells the
-// worker to go on in the workspace the merge writes. On the default steps, the implementer is
-// asked in testing and the tester is held; each send holds the tester once more.
+// Sending an owed entry while another role merges forward still holds the worker: the tester
+// gets work in the same workspace that the implementer's merge writes.
 func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
-	for _, tc := range []struct {
-		name string
-		send func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, entry record.Run) error
-	}{
-		{name: "the silence repair", send: func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, entry record.Run) error {
-			return e.repairSilence(ctx, tx, s, s.issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: entry.Entry.Entry}}, entry,
-				intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, LastStep: e.now().Add(-2 * time.Hour), Bound: time.Hour},
-				e.now())
-		}},
-		{name: "admission's send of an owed entry", send: func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, entry record.Run) error {
-			return e.SendOwedEntry(ctx, tx, s, claim.RoleTester, entry)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := testerHeldWhileTheImplementerMerges(t)
-			engine := readsAfter(3 * time.Minute)
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
-				if err != nil {
-					return err
-				}
-				s, err := engine.PromotedScope(ctx, tx, *issue, claim.RoleTester)
-				if err != nil {
-					return err
-				}
-				// The run of the tester's entry where its task stands (entryRunOn).
-				entry, err := engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
-				if err != nil {
-					return err
-				}
-				return tc.send(ctx, tx, engine, s, entry)
-			})
-			want := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why),
-				heldIn(claim.RoleTester, phase.Testing, why)}
-			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
-				t.Errorf("after %s the merge-forward messages are %+v, want %+v: the tester is sent work while the implementer merges", tc.name, got, want)
-			}
-		})
+	pool := testerHeldWhileTheImplementerMerges(t)
+	engine := readsAfter(3 * time.Minute)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
+		if err != nil {
+			return err
+		}
+		s, err := engine.PromotedScope(ctx, tx, *issue, claim.RoleTester)
+		if err != nil {
+			return err
+		}
+		// The run of the tester's entry where its task stands (entryRunOn).
+		entry, err := engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
+		if err != nil {
+			return err
+		}
+		return engine.SendOwedEntry(ctx, tx, s, claim.RoleTester, entry)
+	})
+	want := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why),
+		heldIn(claim.RoleTester, phase.Testing, why)}
+	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the owed entry the merge-forward messages are %+v, want %+v: the tester is sent work while the implementer merges", got, want)
 	}
 }
 

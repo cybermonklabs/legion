@@ -535,8 +535,8 @@ func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.
 
 // ScopeOfStep reads the scope of step for admission's send of a phase worker's owed entry
 // (resumeSlottedWorkers, sendPhaseEntry), using its run's plan rows in tx. Its shared builder
-// (scopeOfStepOn) also serves the silence repair (phaseWorkerRecord), the boot's resume
-// (suspendedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
+// (scopeOfStepOn) also serves the boot's resume (suspendedPhaseOwners) and the ready of a claim
+// (readyWorkerTask) on plans each reads once:
 // the resume for each running step of the issue it resumes, and the ready for the ask and
 // the hold too (claimReady).
 func (e *Engine) ScopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {

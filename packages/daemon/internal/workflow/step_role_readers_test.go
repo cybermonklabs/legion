@@ -54,10 +54,8 @@ func checkerRunning(issue record.Issue) []record.RunningStep {
 // An issue whose running step is of a role the deployment defines stands at step, which no role
 // of Legion's works, so each path that brings a worker back to its work reads the role of the
 // running step with the issue (OpenStepsOf, Issue.Running): the ready of a claim
-// (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners), the silence
-// repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) and the CI
-// settlement's wake of a released pod
-// (wakeOnSettlement) each give the checker its work. Held from step, the issue stands in held,
+// (readyWorkerTask), the boot's resume (suspendedPhaseOwners) and the CI settlement's wake
+// of a released pod (wakeOnSettlement) each give the checker its work. Held from step, the issue stands in held,
 // which no role works, so none of them gives the checker anything. Stranded reads the phase the
 // hold took the issue from, so it names a failed checker on a held issue as on one at step: only
 // its architect's retry starts it again.
@@ -112,25 +110,6 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 				}
 				if !held && (len(rows) != 1 || rows[0].role != deploymentChecker || rows[0].task == "") {
 					t.Fatalf("the start rows of %s after the boot = %+v, want the one resume of its checker carrying its task", key, rows)
-				}
-			})
-
-			t.Run("the silence repair", func(t *testing.T) {
-				pool := migratedPool(t)
-				issue := standAtStep(t, pool, record.Issue{Key: silenceIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: silenceIssue, Project: "LEGION", Title: "a worker that stopped taking turns", Generation: 1, Status: "in_progress", Rank: "U"}, held)
-				seedSilentWorker(t, pool, issue, deploymentChecker)
-
-				if err := applySilence(t, pool, testEngine(config.DesignGateRootIssues, nil), aSilenceOf(deploymentChecker, 1)); err != nil {
-					t.Fatalf("apply the silence: %v", err)
-				}
-				rows, notices := silenceSuperviseRows(t, pool), noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
-				if held && (len(rows) != 0 || len(notices) != 0) {
-					t.Fatalf("after the silence of its checker, %s has supervise rows %+v and %d %s notices, want none", silenceIssue, rows, len(notices), workerSilentNotice)
-				}
-				if !held && (len(rows) != 1 || rows[0].op != "start" || rows[0].role != deploymentChecker || rows[0].task == "" || len(notices) != 1) {
-					t.Fatalf("after the silence of its checker, %s has supervise rows %+v and %d %s notices, want its one start carrying its task and the one notice",
-						silenceIssue, rows, len(notices), workerSilentNotice)
 				}
 			})
 

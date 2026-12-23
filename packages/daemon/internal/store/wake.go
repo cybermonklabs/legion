@@ -501,13 +501,9 @@ func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string
 // issues table's primary key, which is unique across projects: so the read names no project, and
 // the primary key's index serves it however many issues the table holds. No keys make no query.
 //
-// Two passes read it, once each, for the issues they judge: the silence sweep passes the issues of
-// its silent claims (internal/daemon's tellSilentPhaseWorkers) and the wake tick the issues of its
-// due rows (fireDueBackstops). Each passes over a quiet worker or a backstop of such an issue
-// inside workflow.WaitSilenceBound, so a worker that waits costs neither pass a fact transaction a
-// minute. The handlers stay the rule: each reads the mark again inside its fact's own transaction,
-// the silence handler through workflow.SilenceBound and the backstop handler in workflow's
-// backstopWaits.
+// The wake tick (fireDueBackstops) reads this once for its due rows. It passes over a
+// backstop of a waiting issue within workflow.WaitSilenceBound. The handler reads the
+// mark again in its fact's transaction (backstopWaits).
 func (s *Store) IssuesReleasedForWait(ctx context.Context, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil

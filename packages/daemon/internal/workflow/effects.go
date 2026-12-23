@@ -103,8 +103,7 @@ func PastBound(at time.Time, bound time.Duration, now time.Time) bool {
 // it found background work of its own running, or its phase reminder is due later than now. The
 // launch that replaces a process clears its report (store's putClaim), and a report is written
 // only onto the launch whose secret authenticated it (store's PutClaimActivity), so the report
-// read is the running process's. A reminder already due explains nothing: it is the timer a
-// silence repair backs up.
+// read is the running process's. A reminder already due does not explain a worker's quiet.
 //
 // An issue the daemon records as waiting on another issue explains no quiet here. That record
 // changes the bound the quiet is judged against (SilenceBound, WaitSilenceBound), and it is read
@@ -120,11 +119,8 @@ func ReportExplainsQuiet(background bool, nextReminder time.Time, now time.Time)
 // place of `worker_silence_minutes` by the silence rule (SilentPhaseWorker) and in place of
 // `backstop_minutes` by the idle backstop (podBackstopDue, internal/daemon's fireDueBackstops).
 //
-// It is 24 hours because that is the longest wait dispatch://INFRA-2040 lets a worker declare,
-// so a quiet by the worker's own word and a quiet by the daemon's record both leave a worker
-// unseen for at most one day (dispatch://INFRA-2746 R9). It is a bound and not a full quiet: the
-// mark does not say the worker has nothing to do, so a worker that stopped with work undone is
-// still named to its architect within a day.
+// It is 24 hours, the longest wait a worker can declare. After that bound a waiting issue's
+// quiet worker may appear in the controller's tick, and an idle-release backstop may wake its pod.
 const WaitSilenceBound = 24 * time.Hour
 
 // SilenceBound is the bound a phase worker of issue is judged silent against: WaitSilenceBound
@@ -145,13 +141,8 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 // report does not explain its quiet (ReportExplainsQuiet), and whose agent's last recorded step is
 // past the bound issue's worker is judged against (PastBound, SilenceBound): bound, the deployment's
 // `worker_silence_minutes`, or WaitSilenceBound while the daemon records issue as waiting on another
-// issue. A live claim holding no task is owed nothing by the daemon, and the timer that carries a
-// worker through its phase runs in its own process (packages/pi-shared/src/phase-reminder.ts), so
-// it dies with that process.
-//
-// The silence handler (workerSilent), admission's tick list (admit's silentWorkers) and its
-// stalled-tree measure (admit's workingTrees) all read this one rule, so a worker of a waiting
-// issue is silent to each of them only past WaitSilenceBound.
+// issue. Admission's tick list (silentWorkers) and stalled-tree measure (workingTrees) use
+// this rule. Neither sends the worker its phase task.
 //
 // Terms the code does not show:
 //   - a suspension held for the agent's turn is not a term: no record carries it
@@ -171,18 +162,28 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 	return PastBound(c.Step.LastStep(), SilenceBound(issue, bound), now)
 }
 
+// BackgroundStalledWorker is whether an unprompted phase worker's session has reported
+// background work continuously for longer than bound. The age is measured from the first
+// report in that stretch (record.RoleClaim.ActivityBackgroundSince), not the newest report.
+// Admission uses this rule in the controller's tick list (silentWorkers).
+func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
+	bound time.Duration, now time.Time,
+) bool {
+	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
+		return false
+	}
+	c := run.Claim
+	return c.ActivityBackground && PastBound(c.ActivityBackgroundSince, bound, now)
+}
+
 // unpromptedPhaseWorker is the half of SilentPhaseWorker that is not about a moment: a live claim
 // of the worker of one of issue's steps that take work (OpenStepsOf), on an issue at work in a
 // tree that does not linger, up and between turns, in no update round, holding no task it still
 // works, with no acting stop and no queued start and recorded in root's tree. Ready and idle are
 // both a process waiting to be prompted; the role, not the state, tells a fault from health. The
-// last three terms are StartFor's, read the other way, so no claim a start of the daemon's is
-// already on its way to is named. Admission's repair of a role behind its entry (admit's
-// owedEntryRoles) can name the same claim when it is behind the entry its run names, and
-// both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
-// queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
-// so the two rules agree on which claim they are about. current is the phase of the selected
-// task's step, not issue.Phase, which can describe another task's work.
+// last three terms are StartFor's, read the other way, so no claim already covered by a start
+// is named. Both SilentPhaseWorker and BackgroundStalledWorker use this test. current is the
+// phase of the selected task's step, not issue.Phase, which can describe another task's work.
 func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false
@@ -222,6 +223,107 @@ func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, renames ghrepo
 		return false, err
 	}
 	return row.CompletedAt.IsZero(), nil
+}
+
+// phaseWorkerReading holds the worker's task scope, tree and gate, the claim's run view
+// and the open step run that names its entry. A standing declared wait returns only waits.
+type phaseWorkerReading struct {
+	scope TaskScope
+	root  record.Issue
+	gate  record.TreeGate
+	run   record.RoleRun
+	entry record.Run
+	waits bool
+}
+
+// phaseWorkerRecord reads the step and claim the plugin's task answer and the older-plugin
+// boot recovery use to decide which task the worker owes. It finds the requested claim's
+// own step, not another claim of the same role, and excludes completed work.
+func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, requested claim.Token) (*phaseWorkerReading, error) {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	if issue.Generation != generation {
+		return nil, nil
+	}
+	if _, ok := openStepIn(OpenStepsOf(*issue), role); !ok || !recordsSteps(*issue) {
+		return nil, nil
+	}
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	// A worker's entry comes from the run of its step, not from another step of the same role.
+	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	var step record.RunningStep
+	var entry record.Run
+	var token claim.Token
+	found := false
+	for _, open := range OpenStepsOf(*issue) {
+		if open.Role != role {
+			continue
+		}
+		selected, openRun := record.RunOfStep(runs, issue.Key, open)
+		worker, err := record.RunWorker(project, issue.Key, open.Role, selected, openRun)
+		if err != nil {
+			return nil, nil
+		}
+		if requested == "" || worker == requested {
+			step, entry, token, found = open, selected, worker, true
+			break
+		}
+	}
+	if !found {
+		return nil, nil
+	}
+	if entry.Wait != nil && entry.Wait.EndedAt == nil {
+		cause, err := record.WaitEndCause(ctx, e.store, tx, *issue, entry)
+		if err != nil {
+			return nil, err
+		}
+		if cause == "" {
+			return &phaseWorkerReading{waits: true}, nil
+		}
+	}
+	// The root is the issue as recorded where the issue is its own root; the worker's step is
+	// read on its task's scope, using the run snapshot already read above.
+	root := issue
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	scope, err := scopeOfStepOn(*issue, stored, step)
+	if err != nil {
+		return nil, err
+	}
+	scope.attachRun(runs)
+	issue = &scope.issue
+	row, err := e.phaseRowOn(ctx, tx, scope.issue, scope.walk, role)
+	if err != nil {
+		return nil, err
+	}
+	owed, err := PhaseWorkerOwedTurn(ctx, e.store, e.cfg.RepositoryRenames, tx, *issue, scope.workPhase(), row)
+	if err != nil || !owed {
+		return nil, err
+	}
+	if issue.Tree != issue.Key {
+		if root, err = e.store.Issue(ctx, tx, issue.Tree); err != nil || root == nil {
+			return nil, err
+		}
+	}
+	gates, err := e.store.GatesOf(ctx, tx, issue.Tree)
+	if err != nil {
+		return nil, err
+	}
+	run, err := e.store.RoleRun(ctx, tx, token, *issue, role)
+	if err != nil {
+		return nil, err
+	}
+	return &phaseWorkerReading{scope: scope, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: gates}, run: run, entry: entry}, nil
 }
 
 func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error {

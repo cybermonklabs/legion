@@ -143,8 +143,8 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 // The same reviewer raised to an entry the claim does not serve leaves the claim behind it, and it
 // owes nothing there either, though the row still records the completion: the route refuses a
 // behind claim's completion HANDOFF_STALE_ENTRY, and the daemon sends that entry's work itself
-// (workflow.OwedEntry, which admission, the entry sweep, a ready and the silence repair send it
-// on). It still owes nothing once that entry's task is queued to it and no turn has confirmed it,
+// (workflow.OwedEntry, which admission, the entry sweep and claim ready use). It still owes
+// nothing once that entry's task is queued to it and no turn has confirmed it,
 // since the claim serves the entry before it until a turn of the new task begins.
 func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
@@ -1150,9 +1150,7 @@ func TestClaimOwedRefusesACallerThatCannotProveItsClaim(t *testing.T) {
 }
 
 // A daemon that reads no issue record answers 500, not "nothing owed": the answer says only what
-// the record says, and an empty answer would give a guess as the record's word. The reminder reads
-// the 500 as a read that failed, which reminds no one (dispatch://INFRA-2746 R7); the daemon's
-// silence sweep sends a quiet worker that owes its phase its task again.
+// the record says, and an empty answer would give a guess as the record's word.
 func TestClaimOwedIsAFailureWhereTheDaemonReadsNoIssueRecord(t *testing.T) {
 	h := newHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -1186,9 +1184,7 @@ func (unreadableIssues) Issue(context.Context, pgx.Tx, string) (*record.Issue, e
 
 // A daemon that cannot read the claim's issue record answers a failure, not "nothing owed": an
 // empty answer on every failed read would give the store's failure as the record's word that the
-// claim owes nothing. The reminder reads the failure as a read that failed, which reminds no one
-// (dispatch://INFRA-2746 R7), and the daemon's silence sweep sends a quiet worker that owes its
-// phase its task again.
+// claim owes nothing.
 func TestClaimOwedIsAFailureWhereTheDaemonCannotReadTheIssueRecord(t *testing.T) {
 	h := newHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)

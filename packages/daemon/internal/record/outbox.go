@@ -589,7 +589,10 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // it, and a kind added here turns up as a row that test is missing rather than as a kind nobody
 // checked. `ready-refused` is not one of them: READY went with the daemon's merge, so nothing
 // writes the kind, and migration 20261029120800 deletes every row an older daemon left carrying
-// it, in the same migration that drops the four merge kinds from this list.
+// it, in the same migration that drops the four merge kinds from this list. Nor are
+// `worker-silent` and `worker-background-stalled`: the daemon's silence sweep wrote them and is
+// gone, as is the working-copy adoption hold that also wrote the second, and the release's
+// migration (drop_worker_silent_notices) deletes every queued row of either kind.
 //
 // `worker-stalled` is what the daemon's stall backstop did to a worker whose agent stopped
 // stepping, with the task it was serving still owed (internal/daemon's backstopStalledTurns),
@@ -600,19 +603,6 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // says what became of that stalled process as well, where the end let it go: that it was
 // stopped, or that the runtime did not confirm the stop and it may be running still
 // (internal/daemon's stallBackstopEnds, stallStopClause).
-//
-// `worker-silent` is the worker that stopped between turns rather than inside one: its process
-// is up, it holds no task, and its agent has not stepped for longer than the bound the
-// deployment sets (`worker_silence_minutes`), so nothing in the daemon and nothing in that
-// process will prompt it (workflow's SilentPhaseWorker, workerSilent). It is that worker's
-// issue's architect's to read, as `worker-stalled` is, and it says what the daemon wrote about
-// it, by the phase entry the role's phases row names: the start row that sends that entry's own
-// work to a claim behind it, or the phase's task again to a claim level with it (workflow's
-// repairSilence, workerSilentDid).
-//
-// `worker-background-stalled` tells the issue's architect about a prolonged activity hold:
-// workflow's workerBackgroundStalled writes it when a worker waits on its own background work.
-// The notice does not release the hold.
 //
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
 // provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
@@ -799,7 +789,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // release decodes it, so the way back of the start_fresh migration deletes its unsent
 // rows.
 var validNoticeKinds = []NoticeKind{
-	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
+	"phase-finished", "worker-died", "worker-stalled", "held",
 	"pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",

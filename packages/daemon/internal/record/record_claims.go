@@ -209,8 +209,7 @@ type RoleClaim struct {
 	LastStartRow   int64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
 	// or its own plugin round (supervise.Claim.UpdateRound). A rule over a run reads it to tell
-	// a worker the round itself prompts, whose replacement is what starts it again, from one
-	// nothing will prompt (workflow.SilentPhaseWorker).
+	// a worker in an update round from one admission can classify as silent.
 	UpdateRound string
 	// Step is the claim's record of its agent's last step as far as the two columns this read
 	// takes it: At from step_at and TurnStartedAt from turn_started_at, both of them the zero
@@ -220,10 +219,8 @@ type RoleClaim struct {
 	// answers, supervise.StepRecord.LastStep, as the daemon's stall backstop asks it, and so no
 	// second reading of "the last step" is written anywhere.
 	//
-	// What it is for: a rule over a run that must tell a worker still moving from one nothing
-	// will prompt (workflow.SilentPhaseWorker, whose lastStep this is) needs the moment from
-	// the record, because the one reader that has the live claim at hand is the sweep over the
-	// supervisor, and admission has no claim of that supervisor at all (admit's silentWorkers).
+	// Admission uses the stored moment for the controller tick and stalled-tree measure
+	// (workflow.SilentPhaseWorker).
 	Step supervise.StepRecord
 	// ActivityAt, ActivityBackground and ActivityNextReminderAt are the activity report of the
 	// process this claim runs now (POST /legion/v1/claims/activity, store's PutClaimActivity):
@@ -248,8 +245,8 @@ type RoleClaim struct {
 	// (workflow.SilentPhaseWorker). The idle release holds a pod on these same two readings
 	// (workflow's IdleRelease, IdleHoldBackgroundWork and IdleHoldReminder), the reminder only of
 	// the worker of the open phase that owes it, so not of the agent of a retro after a close. A
-	// worker whose work has run past the background bound is named to its architect and on the
-	// controller's tick (workflow.BackgroundStalledWorker), by ActivityBackgroundSince.
+	// worker whose background work has run past its bound is listed on the controller's tick
+	// (workflow.BackgroundStalledWorker), by ActivityBackgroundSince.
 	ActivityAt              time.Time
 	ActivityBackground      bool
 	ActivityBackgroundSince time.Time

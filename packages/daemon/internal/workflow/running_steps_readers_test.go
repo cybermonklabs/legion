@@ -80,17 +80,14 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //   - a CI settlement wakes each step's released claim (wakeOnSettlement);
 //   - the catch-up gives the ready claim of each step its step's task (readyStep, which
 //     readyWorkerTask reads), at the phase its step runs as (record.RunningStep.Phase);
-//   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
-//     which phaseWorkerRecord's guard shares);
+//   - the tick and stalled-tree measure use unpromptedPhaseWorker to classify each step's worker;
 //   - the stranded-claim report names each step's failed claim (Stranded);
 //   - a promotion selects each step's worker and task scope (OpenStepWorkers).
 //
 // An issue of one task reaches its one role on each path, since the steps of an issue of one
 // task that take work name the role of the phase it stands in, and at step the role of its step
-// (TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole). Each path
-// that composes a step's start (the boot's start, the ready's start, the silence repair's prompt)
-// is held at its selection here: that start reads the walk of the issue's run, which reads the one
-// task of a plan.
+// (TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole). The test
+// checks which step each reader selects, not the task text composed for the selected step.
 //
 // The fault it catches is a running step that no resume path reaches (its control: one path read
 // through the role of the issue's phase alone, recordtest.LineRole, which gives the reviewer
@@ -258,7 +255,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	t.Run("the silence repair", func(t *testing.T) {
+	t.Run("the silence classification", func(t *testing.T) {
 		for _, role := range roles {
 			s := aSilentImplementer()
 			s.issue.Running, s.role = stored.Running, role

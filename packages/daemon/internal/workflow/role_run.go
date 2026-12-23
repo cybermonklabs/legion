@@ -138,7 +138,8 @@ func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) b
 // over (the daemon's newsOnlyRefusal), and wherever the record owes nothing when it runs. So every
 // rule that asks whether a queued start will bring a role its phase's work reads the role's queued
 // rows through this: the ready worker's task (queuedRowCovers), a promotion's start and the report
-// of the claims nothing will wake (StartFor), the silence repair (unpromptedPhaseWorker), the
+// of the claims nothing will wake (StartFor), admission's worker silence classification
+// (unpromptedPhaseWorker), the
 // second stall arm's next move for a root architect's claim (ArchitectRelaunchOf), the root's wait
 // on its architect's work and the sweep's reading of a root architect's start on its way (owed,
 // queuedStart), and the cutover's start of a stopped merger (oweCutoverMerger). Counted as a start,

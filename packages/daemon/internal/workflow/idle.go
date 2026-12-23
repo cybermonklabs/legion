@@ -61,9 +61,8 @@ const (
 	// IdleHoldReminder: a live phase worker whose phase is open and that owes that phase, by the
 	// owed answer's rule (record.PhaseOwed), has a phase reminder due inside the idle period,
 	// which is a turn due. A claim that owes nothing holds no pod on its reminder: no reminder
-	// comes to it, since its timer asks the owed route and sends nothing on that answer, and the
-	// silence sweep does not nudge a role whose completion stands (PhaseWorkerOwedTurn), so a
-	// wake such a claim reported would hold its pod until the issue left the phase.
+	// comes to it: its timer asks the owed route and sends nothing on that answer. A reported
+	// wake should not hold such a pod until the issue leaves the phase.
 	IdleHoldReminder
 	// IdleHoldNotIdle: the pod did something inside the idle period, so the period has not passed.
 	IdleHoldNotIdle
@@ -516,8 +515,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	// serves as the owed answer reads them (supervise.Claim.ServingAt, which the idle view's
 	// claims carry: pods.IdleClaim.ReadServing), so a fresh claim whose first task of the run is
 	// not yet delivered owes its phase here too. No reminder comes to a claim that owes nothing,
-	// and the silence sweep does not nudge a role whose completion stands, so a past-due wake such
-	// a claim reported would hold the pod until the issue left its phase.
+	// and a past-due wake such a claim reported must not hold the pod until it leaves its phase.
 	open := IdleOpenSteps(view)
 	for _, c := range view.Claims {
 		if !c.Live() || c.WaitStanding || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,

@@ -151,22 +151,9 @@ type Notice struct {
 	// there what nothing starts beside what waits on a Dispatch issue. A tick with nothing held
 	// carries none.
 	Held []HeldIssue `json:"held,omitempty"`
-	// Silent is every issue of the project whose phase worker is one nothing will prompt
-	// (workflow.SilentPhaseWorker), and every one whose worker's own session has reported
-	// background work running for longer than its bound, which the daemon never prompts
-	// (workflow.BackgroundStalledWorker, SilentIssue.BackgroundSince), as admission derives the
-	// list (admit.Admission.silentWorkers). Only a tick controller notice carries it, as Blocked
-	// does: the tick is the turn that posts the day's report, and a tick with nothing silent
-	// carries none. The architect that owns the issue is told of each of these by a `worker-silent`
-	// or `worker-background-stalled` notice of its own, judged by the same rules, with the two
-	// differences admit.Admission.silentWorkers sets out: a handler also refuses a fact whose run
-	// is not the issue's current generation, a term the tick does not weigh, since it reads the
-	// worker's claim by its token alone and that claim carries no serving run; and the sweep that
-	// writes those notices runs once a minute, so a tick can name a worker up to a minute before
-	// its architect is told. The controller is the second reader, because the notice can reach
-	// nobody: a child's architect that does not hold its role is passed over for the one above
-	// it, but a notice whose walk ends at a tree root whose architect claim failed, retired or is
-	// gone ends undelivered. The controller holds `fresh_session` and reads the whole project.
+	// Silent lists phase workers that still owe work and are past their last-step or
+	// background-work bound (admit.Admission.silentWorkers). Only a controller tick
+	// carries this list, and a tick with nothing silent omits it.
 	Silent []SilentIssue `json:"silent,omitempty"`
 	// StalledMerges is the tick's list of merge tasks whose recorded pull request is overdue and open.
 	// The prior release decodes strictly, so its rollback strips this field from unsent ticks first
@@ -659,19 +646,14 @@ type StalledMerge struct {
 //
 // BackgroundSince is set on an entry of the other kind alone: a worker whose own session has
 // reported background work running for longer than `worker_background_hours`
-// (workflow.BackgroundStalledWorker), which the daemon tells of and never prompts. It is when the
+// (workflow.BackgroundStalledWorker). It is when the
 // session first reported that work running, in the stretch of reports that have each said it runs
 // since (RoleClaim.ActivityBackgroundSince): the newest report is no measure, since a session
 // reports at every turn's end and on each change of what it reads. It is absent from a plain
 // silence's entry.
 //
-// Silent is text rather than a number of seconds or a time.Duration, and it is
-// time.Duration.String's own text rounded to the minute ("2h30m0s"): the controller reads this
-// list in the day's report, where a reader needs the length at a glance, and the `worker-silent`
-// notice the issue's architect was sent states the same silence the same way (workflow's
-// workerSilentRecord). The minute is the smallest unit any of this is measured in — the sweep
-// that finds a silence runs every minute, and the bound is `worker_silence_minutes` — so no
-// reader is owed the seconds.
+// Silent formats the duration rounded to the minute (for example, "2h30m0s"), so the
+// controller can read its length at a glance.
 type SilentIssue struct {
 	Issue           string     `json:"issue"`
 	Role            claim.Role `json:"role"`

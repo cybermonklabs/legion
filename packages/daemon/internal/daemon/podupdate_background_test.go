@@ -8,9 +8,8 @@ package daemon
 // pod. At the bound the round ends as it did before, whatever runs, and the bound's line names
 // each claim that R1's hold still named.
 //
-// Each report here is written through the store's own call (store.PutClaimActivity, by
-// silence_test.go's reportsBackgroundWork and reportsNothingRunning), as the activity route writes
-// it, and no activity field is set on a claim's machine. Every role answers through
+// Reports go through store.PutClaimActivity, as the activity route writes them, not directly
+// onto a claim's machine. Every role answers through
 // answersWithoutReport, which sends no report, so each test writes the report of every role that it
 // does not mean to hold the round with, and each test holds the round for the reason its case
 // names and no other. These cases drive the pod-update rig of podupdate_test.go, with the bound of
@@ -665,5 +664,38 @@ func TestPodUpdateBackgroundIsReadFromTheStoreAcrossARestart(t *testing.T) {
 		if !at.Before(podUpdateBound) {
 			t.Fatalf("the replacement was made at %s, want it before the bound %s: the store said that nothing runs", at, podUpdateBound)
 		}
+	}
+}
+
+// reportsBackgroundWork is role's own session reporting, at the clock's moment, that background
+// work of its own is running, straight through the store's narrow call, which is where the
+// route's own write lands (api's claims activity route, store's PutClaimActivity), onto the
+// claim's current launch as the route writes it. A session sends a report when its reading
+// changes and at each turn's end, so a worker that takes no turn leaves one report standing until
+// the work it names ends.
+func (r *podUpdateRig) reportsBackgroundWork(role claim.Role, kinds ...string) time.Time {
+	r.t.Helper()
+	at := r.clock.Now().UTC()
+	known, err := r.st.PutClaimActivity(r.ctx, r.tokens[role], r.claimOf(role).Generation, claim.SessionActivity{
+		At:             at,
+		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: kinds},
+	})
+	if err != nil || !known {
+		r.t.Fatalf("report the background work of the %s: known %v, %v", role, known, err)
+	}
+	return at
+}
+
+// reportsNothingRunning is role's own session reporting, at its turn's end as Oh My Pi's and a
+// Claude Code worker's Stop hook do, that nothing of its own is running, onto the claim's current
+// launch through the store's narrow call. A process that reported so and was in no turn ends no
+// work when it is let go, so its relaunch records nothing and tells nothing (supervise's
+// recordEnd).
+func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
+	r.t.Helper()
+	known, err := r.st.PutClaimActivity(r.ctx, r.tokens[role], r.claimOf(role).Generation, claim.SessionActivity{
+		At: r.clock.Now().UTC()})
+	if err != nil || !known {
+		r.t.Fatalf("report that nothing of the %s runs: known %v, %v", role, known, err)
 	}
 }

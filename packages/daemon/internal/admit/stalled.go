@@ -382,26 +382,13 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // it moves none. It always answers a map, empty where nothing is at work, so its caller can tell
 // a set it built from one it has not.
 //
-// The rule is R6 (dispatch://INFRA-2560): "A tree is never reported as stalled while any claim
-// of it is at work. A claim is at work in every state but idle, suspended, failed and retired,
-// with one exception: a phase worker the daemon itself names silent - up between turns in
-// ready, holding no task, its last step older than worker_silence_minutes
-// (workflow.SilentPhaseWorker) - is no work under way." Such a worker is not a process on its
-// way up but one stopped between turns, and it is the worker cybermonklabs/legion#3829 sends its
-// phase's task again. Counted as work, a tree whose resend never brought its worker back would
-// read as working for good and no controller would ever hear of it.
+// Under R6, a tree is not stalled while any claim is at work. Idle, suspended, failed and
+// retired claims do not count as work. A ready phase worker that is between turns, holds
+// no task and is past its silence bound also does not count (workflow.SilentPhaseWorker).
+// Silence does not change the worker's phase or status, free a slot or send a phase task.
 //
-// "At work" is one term of the spec and R6 defines it, so both readers of it take this one set:
-// the per-tree refusal of tellStalledTrees and the claim term of the liveness clause
-// (lineCanMove), which R5 writes in the same words. A worker the daemon names silent makes no
-// phase change and no status change, so it frees no slot and keeps the line moving no more than
-// an idle claim does (the architect's ruling on this change).
-//
-// Why the daemon's own judgement and not one of this measure's: the claim is named silent by
-// workflow.SilentPhaseWorker over the role's run, with the bound the silence handler and the
-// tick's silent list read (UseWorkerSilence, `worker_silence_minutes`), and by no test of
-// silence written here. A second reading would sooner or later name a worker the repair does
-// not, or pass over one it repairs, and the daemon would then say two things of one claim.
+// tellStalledTrees and lineCanMove both use this set. The same silence predicate and
+// worker_silence_minutes bound are used by the controller tick's silent list.
 //
 // Every other state keeps its reading (record's restingStates). A claim in ready the rule does
 // not name — one that stepped inside the bound, holds a task, has a start on its way, whose own

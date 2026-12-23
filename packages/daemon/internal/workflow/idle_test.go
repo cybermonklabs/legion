@@ -683,8 +683,8 @@ func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
 // whose reported reminder wake is a minute past due is held reminder_due while it owes its
 // phase, which is the control; its pod is released, with that past-due wake, when its row
 // records its completion of the entry, when a merge forward holds it, and when it is behind its
-// entry, since no reminder comes to a claim that owes nothing and the silence sweep does not
-// nudge a role whose completion stands, so such a hold would never end. The same holds of a
+// entry, since no reminder comes to a claim that owes nothing and such a hold would not end.
+// The same holds of a
 // merger in merging whose pull request is merged (record.MergedInMerging), whose merging that
 // merge finished before it moves the issue on to verifying (closeMerged); its
 // control, the same merger with its pull request not merged, owes the merge and is held. A fresh

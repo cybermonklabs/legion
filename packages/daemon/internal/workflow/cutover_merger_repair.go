@@ -40,7 +40,7 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // over a released claim; admission's slot repair and the entry sweep (admit's owedEntryRoles)
 // pass over a released claim level with the entry its run names, which is where the
 // upgrade to the phase entry puts a merger that took its merging task (migration
-// 20261111225552); the relaunch's ready (readyWorkerTask) and the silence repair read only a live
+// 20261111225552); readyWorkerTask reads only a live
 // claim; no backstop is armed; and no CI result or message may ever come. Its pull request would
 // stay open unless GitHub's queue or auto-merge still held it. The boot applies the fact once per
 // project under a fixed event id, so processed_events is its once-only record and a later boot
@@ -86,7 +86,7 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 //
 // For each issue it selects, in the fact's transaction, it clears the merger's handoff
 // (clearHandoff): the READY was a completion under the old rule, and kept it would read as a
-// merger that has completed merging, which the silence repair never prompts. Then it reads the
+// merger that has completed merging. Then it reads the
 // merger's entry run and builds the start with the builder of booted's resume by rule
 // (startSuspendedOwner), from the entry that run names: a merger behind that entry (OwedEntry) is
 // sent the work of that entry at that entry (sendOwedEntry), and a merger level with it is sent
@@ -105,8 +105,7 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // claim, and StartFor sees the queued start. Admission's slot repair and the entry sweep send
 // nothing to a claim level with its entry, and for a claim behind it OwedEntry reads the queued
 // start that carries that entry. readyWorkerTask gives nothing to a claim holding a task or
-// covered by a queued start of its phase (queuedRowCovers). The silence repair reads no
-// suspended claim and no claim a queued start covers (unpromptedPhaseWorker). A later start
+// covered by a queued start of its phase (queuedRowCovers). A later start
 // through StartOrOwe that carries the same slot mark, which a start of merging or of another
 // phase that holds no slot (accepting, retro) does, takes the owed start out while it is still queued and unleased
 // (held by a closed design gate, or not yet run) and writes its own in its place

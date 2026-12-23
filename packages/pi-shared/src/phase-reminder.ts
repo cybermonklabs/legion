@@ -1007,12 +1007,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * /legion/v1/claims/task`, p-plugin-resend P1 and P4) and sends it after one lead line
    * (`recordedTaskText`): a worker that never received its task, or whose session lost it, is
    * given it again from the daemon's record, with no new attempt started, and an architect is
-   * given an open acceptance's owner step, which the daemon's silence sweep told it again
-   * (`ownerSilent` in `packages/daemon/internal/workflow/owner_acceptance.go`). Where the daemon
-   * records no task, or the read fails, a phase worker is sent the owed reminder it was
-   * (`reminderText`), counted, so the architect notice comes at the threshold as it did; an
-   * architect asks again where no task is recorded, as one whose acceptance has not opened yet,
-   * and retries where the read failed. So an empty answer never ends the asking while the agent
+   * given an open acceptance's owner step, which the daemon does not tell again because the
+   * architect is silent (`OwnersStepTask` in `packages/daemon/internal/workflow/claim_task.go`
+   * answers it). Where the daemon records no task, or the read fails, a phase worker is sent the
+   * owed reminder it was (`reminderText`), counted, so the architect notice comes at the threshold
+   * as it did; an architect asks again where no task is recorded, as one whose acceptance has not
+   * opened yet, and retries where the read failed. So an empty answer never ends the asking while
+   * the agent
    * is between turns (R42 of dispatch://INFRA-3570).
    *
    * A phase worker the daemon says owes nothing still asks the task route, unless a declared wait
@@ -1106,10 +1107,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * explain the agent's quiet to the daemon (`ReportExplainsQuiet` in
    * `packages/daemon/internal/workflow/effects.go`), so a worker nothing would remind, or an
    * architect owing no step yet, would drop from the silence rule that names a phase worker to the
-   * controller's tick and tells a silent owner its step again (`SilentPhaseWorker`,
-   * `tellSilentPhaseWorkers` in `packages/daemon/internal/daemon/silence.go`). With no wake the
-   * daemon reads the claim as it read one whose timer cleared, and no idle release holds a pod for
-   * it (`IdleHoldReminder` holds only a past-due wake).
+   * controller's tick (`SilentPhaseWorker` in `packages/daemon/internal/workflow/effects.go`). With
+   * no wake the daemon reads the claim as it read one whose timer cleared, and no idle release
+   * holds a pod for it (`IdleHoldReminder` holds only a past-due wake).
    */
   const askAgain = (lastText: string): void => {
     armReminder(lastText, deps.limits.reminderMs);

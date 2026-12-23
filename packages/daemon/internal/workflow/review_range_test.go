@@ -502,7 +502,7 @@ func TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID(t *testin
 // deciding review read: a transition's start whichever move came before it (enter stores that
 // task, so a claim behind its entry is sent the same text), the retry of a held phase, each start
 // of a worker level with its entry that builds the phase's resume task — a ready worker's
-// catch-up, the boot's resume, the silence repair, and the owed entry of a row that names no
+// catch-up, the boot's resume and the owed entry of a row that names no
 // task — and the promotion a carried hand-over makes, which keeps its rows (admit's readmit
 // returns before the clear for an orphan) and so keeps the commit.
 func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
@@ -575,19 +575,6 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		bootResumesTheReviewer(t, pool, engine)
 		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
 			t.Fatalf("the resume's task = %q, want it to end with %q", task, want)
-		}
-	})
-	t.Run("the silence repair", func(t *testing.T) {
-		pool, engine, _ := reviewRoundTwo(t)
-		entry, issue := reviewerEntry(t, pool), issueRecord(t, pool, "LEGION-208")
-		outboxRan(t, pool)
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.repairSilenceOn(ctx, tx, *issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: entry.Entry.Entry}}, entry,
-				intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleReviewer, Generation: 1, LastStep: reviewTestedAt, Bound: time.Hour},
-				reviewTestedAt.Add(2*time.Hour))
-		})
-		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
-			t.Fatalf("the silence repair's task = %q, want it to end with %q", task, want)
 		}
 	})
 	t.Run("a carried hand-over's promotion", func(t *testing.T) {

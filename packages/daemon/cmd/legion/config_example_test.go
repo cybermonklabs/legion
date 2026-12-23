@@ -367,31 +367,7 @@ func TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor(t *testing.T
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	want := "legion config check: worker_silence_minutes (5m0s) is below the 6m0s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn\n"
-	if code != 1 || out.Len() != 0 || errb.String() != want {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
-	}
-}
-
-// The example's commented worker_background_hours, uncommented with a value at the silence bound
-// the file ships commented beside it, is refused by the check that holds the two to their
-// relation, which names both keys and both values. The shipped line is where an operator reads
-// what the key takes, so a relation it stated wrongly would be an operator's file refused on
-// their first check; here it is this test that fails instead. The line stays commented in the
-// file itself, as the silence key's does, for the same reason: an active key would change the
-// stdout TestShippedLegionYAMLExamplePassesCheckConfig holds exactly.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
-func TestShippedLegionYAMLExampleRefusesAWorkerBackgroundAtTheSilenceBound(t *testing.T) {
-	config := stageShippedExample(t, func(example string) string {
-		example = uncommentExample(t, example, "# worker_background_hours: 4")
-		return strings.Replace(example, "worker_background_hours: 4", "worker_background_hours: 0.5", 1)
-	})
-
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-	want := "legion config check: worker_background_hours (30m0s) is at or below worker_silence_minutes (30m0s): the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again\n"
+	want := "legion config check: worker_silence_minutes (5m0s) is below the minimum of 6m0s: set worker_silence_minutes to 6 or more in the daemon's configuration file, so that the Legion plugin's default 5-minute reminder comes due before the controller's tick lists an idle worker as silent\n"
 	if code != 1 || out.Len() != 0 || errb.String() != want {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
 	}

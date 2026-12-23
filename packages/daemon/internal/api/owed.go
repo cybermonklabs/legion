@@ -93,10 +93,9 @@ type OwedResponse struct {
 // one, and its timer asks again at its next due (UNREAD_CHECK in
 // packages/pi-shared/src/phase-reminder.ts). A phase worker that owes its phase and sits between
 // turns with no task is answered its task when its plugin asks for it (`POST
-// /legion/v1/claims/task`, claimTask), and the daemon's silence sweep (tellSilentPhaseWorkers in
-// internal/daemon/silence.go) still sends it its task again too, until that ask replaces the
-// sweep. An architect is answered nothing there, as the controller is everywhere: it works no
-// phase, and the retro its owner does (owedBy) is a fact of that record.
+// /legion/v1/claims/task`, claimTask); the daemon sends no task because an agent is silent. An
+// architect is answered nothing there, as the controller is everywhere: it works no phase, and the
+// retro its owner does (owedBy) is a fact of that record.
 //
 // The answer names the wait the claim declared on its run while that wait stands
 // (OwedResponse.Wait), to an architect as to a phase worker. The daemon ends a wait with a prompt
@@ -341,8 +340,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     workflow core's entry rule compares the entry a completion names with its run's the same
 //     way. A claim behind its entry owes nothing: the core refuses its completion
 //     HANDOFF_STALE_ENTRY wherever its behind-entry clause gives one, and the daemon sends
-//     that entry's task itself (the delivery it already queued, the owed-entry repair, the
-//     silence sweep), so the claim stands level once a turn confirms that task. The entry read is
+//     that entry's task itself (a queued delivery or the owed-entry repair), so the claim
+//     stands level once a turn confirms that task. The entry read is
 //     the one the claim serves, not the one it was given (supervise.Claim.GivenEntry): a task
 //     queued and not yet confirmed leaves the claim behind for the route.
 //   - The row does not record the claim's completion of that entry (record.PhaseRow.Completed). A

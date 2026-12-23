@@ -433,12 +433,9 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // pod replacement put on a claim's process whose act the runtime reads as not made
 // (reconcilePodReplacementHolds), re-posts StalePlugin to every stale claim the lane relaunches
 // without a task (refreshStalePlugins) — the retry a relaunch the boot pass could not complete
-// needs — carries every update round a step (reconcilePodUpdates), ends the turn of every claim
-// whose agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase
-// worker that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is
-// the one periodic pass that already reads the claims, rather than running a timer of their own;
-// its minute is far below the smallest backstop bound a configuration can hold, and far below the
-// floor under `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
+// needs — carries every update round a step (reconcilePodUpdates), and ends the turn of every
+// claim whose agent has stopped stepping (backstopStalledTurns). Those four passes share the
+// claims read by sweepClaims instead of running timers of their own.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -467,10 +464,8 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 // replacement after the release's settle read the records of its pod, and ends no round as a
 // replacement made over the pod the release deleted. A release whose request ends while it waits
 // clears the mark and records nothing, and every pass after runs those acts again. The stall
-// backstop and the silence report run outside that turn, and still run while the mark holds:
-// neither makes a pod itself, and what each starts is held where it starts — the launch check
-// refuses the backstop's relaunch, and the outbox holds the starts the silence report's facts
-// queue.
+// backstop runs outside that turn, and still runs while the mark holds: it makes no pod itself,
+// and the launch check refuses the relaunch it asks for.
 func (s *supervision) sweepOnce(ctx context.Context) {
 	claims, err := s.sweepClaims(ctx)
 	if err != nil {
@@ -491,7 +486,6 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		s.reconcilePodUpdates(ctx, claims)
 	})
 	s.backstopStalledTurns(ctx, claims)
-	s.tellSilentPhaseWorkers(ctx, claims)
 }
 
 // The pass shares the orphan sweep's interval, so a cache cannot indefinitely hold up
@@ -517,8 +511,8 @@ func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.
 // token by its machine as it stands when they run (refreshStalePlugins, finishReplacements), the
 // hold recovery reads each entry's hold and, where it differs, the hold its token's machine
 // publishes when it runs (reconcilePodReplacementHolds), so a machine-only entry, which carries
-// none, is judged by its machine, and the stall backstop and the silence pass judge each claim by
-// its listed state, so they pass a machine-only entry over as they pass over a retired claim. A
+// none, is judged by its machine. The stall backstop judges each claim by its listed state,
+// so it passes over a machine-only entry as it does a retired claim. A
 // claim retired at the read and retried during the reconciliation is refreshed in that same
 // sweep: the list names its token, and the refresh judges it by its machine.
 func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
