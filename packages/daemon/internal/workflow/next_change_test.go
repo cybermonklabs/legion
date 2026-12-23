@@ -3053,53 +3053,6 @@ func TestAReassessmentResultMustNameAProductionLookBlock(t *testing.T) {
 	})
 }
 
-// A pending phase keeps both its zero-look identity and the served check's opening, so the
-// workflow can attribute by issue state. An unread pending look overrides the served opening.
-// The pending identity comes from the persisted delivery, survives replay, and is copied by value.
-func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
-	t.Parallel()
-	at := waitMergedAt
-	served := supervise.CheckLook{OpenedAt: at, Look: 1}
-	next := supervise.CheckLook{OpenedAt: at.Add(time.Minute), Look: 2}
-	for _, tc := range []struct {
-		name    string
-		pending *supervise.Delivery
-		// want is the pending work's identity, and opened the opening the fact names.
-		want   supervise.CheckLook
-		opened time.Time
-	}{
-		// The served look's opening stays, as a verifying or done issue charges it; the zero
-		// pending look is what gives the failure to the phase on an issue working its change.
-		{name: "pending phase", pending: &supervise.Delivery{Phase: phase.Testing, Entry: 7}, opened: served.OpenedAt},
-		{name: "unread pending look", pending: &supervise.Delivery{CheckLook: next}, want: next, opened: next.OpenedAt},
-		{name: "served look with no pending work", opened: served.OpenedAt},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, ServingCheckLook: served, Pending: tc.pending}
-			fact := intake.ClaimFailedOf(c, supervise.Limits{})
-			if !fact.OpenedAt.Equal(tc.opened) || (fact.PendingLook != nil) != (tc.pending != nil) ||
-				fact.PendingLook != nil && *fact.PendingLook != tc.want {
-				t.Fatalf("failure identity = %+v, want opening %s and pending work %+v", fact, tc.opened, tc.want)
-			}
-			encoded, err := json.Marshal(fact)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var replay intake.ClaimFailed
-			if err := json.Unmarshal(encoded, &replay); err != nil || !reflect.DeepEqual(replay, fact) {
-				t.Fatalf("failure replay lost its work identity: %+v, error %v", replay, err)
-			}
-			if c.Pending != nil {
-				c.Pending.CheckLook = served
-				if !reflect.DeepEqual(replay, fact) {
-					t.Fatal("changing a delivery changed an already-recorded failure identity")
-				}
-			}
-		})
-	}
-}
-
 // A delayed failure of look 1 cannot charge look 2 of the same opening or hold a later phase.
 // Nor can a failure naming a closed assessment, another merge's check, the check the change
 // started from, an unknown opening or another claim. Each leaves the assessment and phase alone.

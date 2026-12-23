@@ -19,9 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A human moving an in-flight child back to todo starts the child's next run. The worker of the
-// prior run stays live, but a handoff it reports is fenced to that previous generation. Re-entry
-// queues no suspension: roles stay live while the child remains in the workflow.
+// A human moving an in-flight child back to todo starts the child's next run: the child re-enters
+// the workflow at generation 2. The worker of the prior run stays live, but a handoff it reports is
+// fenced to that previous generation. Re-entry queues no suspension: roles stay live while the
+// child remains in the workflow.
 func TestAnInFlightChildSetBackToTodoKeepsThePreviousRunsWorkerLive(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,6 +73,10 @@ func TestAnInFlightChildSetBackToTodoKeepsThePreviousRunsWorkerLive(t *testing.T
 			}
 			if suspends != 0 {
 				t.Fatalf("suspends of the interrupted run = %d, want none while the child remains in the workflow", suspends)
+			}
+			if child := storedIssue(t, pool, "LEGION-209"); child.Generation != 2 || child.Phase == phase.Done || child.Phase == phase.Held {
+				t.Fatalf("the child after its todo stands in %s at generation %d, want it re-entered in the workflow at generation 2",
+					child.Phase, child.Generation)
 			}
 		})
 	}
