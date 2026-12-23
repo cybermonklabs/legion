@@ -68,7 +68,7 @@ private theorem tick {rules : Rules} (s : State)
   have native : rules.permitsNativeFleet s .tick f := by
     unfold Rules.permitsNativeFleet
     split
-    · trivial
+    · simp
     · exact ⟨normal, trivial⟩
   have drain : rules.permitsDrainFleet s .tick f := by
     unfold Rules.permitsDrainFleet
