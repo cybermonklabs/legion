@@ -16,14 +16,14 @@ private theorem unchanged {s t : World} (same : t.dispatch.recordedReports = s.d
 
 private theorem coreAtomic {s t : World} {p e} (move : Move s p e t) : AtomicReports s t := by
   cases move <;> try exact unchanged rfl
-  case recordReport s recorded now deadline authored row _ _ _ _ _ _ =>
+  case recordReport recorded now deadline authored row _ _ _ _ _ _ =>
     intro id report absent wrote
     by_cases same : id = recorded
     · subst id
       have exactReport : authored = report := Option.some.inj (by simpa [put] using wrote)
       subst report
       exact ⟨⟨authored.key, now, deadline⟩, by simp [put], rfl⟩
-    · simpa [put, same, absent] using wrote
+    · simp [put, same, absent] at wrote
 
 private theorem engineAtomic {s t : Engine.V7.State} {p e} (step : Engine.V7.Step s p e t) :
     AtomicReports s.world t.world := by
@@ -32,20 +32,31 @@ private theorem engineAtomic {s t : Engine.V7.State} {p e} (step : Engine.V7.Ste
 private theorem fleetAtomic {s t : Fleet.State} {p e} (step : Fleet.Step s p e t) :
     AtomicReports s.engine.world t.engine.world := by
   cases step <;> try exact unchanged rfl
-  · exact engineAtomic (by assumption)
-  · cases ‹Admission.Step _ _ _ _› <;> first | exact unchanged rfl | contradiction |
-      exact coreAtomic (by assumption)
+  case engine => exact engineAtomic (by assumption)
+  case admission =>
+    cases ‹Admission.Step _ _ _ _› <;> try exact unchanged rfl
     case answer =>
-      simp only [Admission.State.answer]
+      simp only [Fleet.State.applyAdmission, Admission.State.answer]
+      split <;> try exact unchanged rfl
       split <;> try exact unchanged rfl
       split <;> exact unchanged rfl
-  · cases ‹WorkStep _ _ _ _› <;> first | exact unchanged rfl | contradiction |
-      exact engineAtomic (by assumption) | exact coreAtomic (by assumption)
-  · cases ‹TerminalStep _ _ _ _› <;> first | exact unchanged rfl | contradiction |
-      exact engineAtomic (by assumption) | exact coreAtomic (TerminalCommit.worldMove (by assumption))
+    case worldEvent => exact coreAtomic (by assumption)
+    case external => contradiction
+  case work =>
+    cases ‹WorkStep _ _ _ _› <;> first
+    | exact unchanged rfl
+    | contradiction
+    | exact engineAtomic (by assumption)
+    | exact coreAtomic (by assumption)
+  case terminal =>
+    cases ‹TerminalStep _ _ _ _› <;> first
+    | exact unchanged rfl
+    | contradiction
+    | exact engineAtomic (by assumption)
+    | exact coreAtomic (TerminalCommit.worldMove (by assumption))
 
 private theorem timedAtomic {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t) :
-    AtomicReports s.fleet.engine.world t.fleet.engine.world := fleetAtomic step.projectsFleet
+    AtomicReports s.fleet.engine.world t.fleet.engine.world := fleetAtomic (projectsFleet step)
 
 private theorem observedAtomic {s t : TimedFleet.State} {e} (o : AdmissionControls.DispatchObservation s e t) :
     AtomicReports s.fleet.engine.world t.fleet.engine.world := by
@@ -54,42 +65,55 @@ private theorem observedAtomic {s t : TimedFleet.State} {e} (o : AdmissionContro
 private theorem nativeAtomic {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p e t) :
     AtomicReports (world s) (world t) := by
   cases step <;> try exact unchanged rfl
-  · exact timedAtomic (Audit.originalStep (by assumption))
-  · cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+  case fleet => exact timedAtomic (Audit.originalStep (by assumption))
+  case admission =>
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
     | exact timedAtomic (by assumption)
     | exact observedAtomic (by assumption)
     | contradiction
-  · cases ‹GapControls.Step _ _ _ _ _› <;> first
+  case gap =>
+    cases ‹GapControls.Step _ _ _ _ _› <;> first
     | exact unchanged rfl
     | exact timedAtomic (by assumption)
     | contradiction
-  · rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with m | ⟨_, m⟩
+  case parent =>
+    rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with m | ⟨_, m⟩
     · exact timedAtomic m
     · exact observedAtomic m
-  · by_cases worker : (‹StartClock›).role = .worker <;>
-      simpa [NativeTiming.acceptReady, worker] using coreAtomic (‹Move _ .daemon (.receiveRunning _) _›)
-  · exact unchanged rfl
-  · exact unchanged rfl
-  · cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact unchanged rfl
-  · cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact unchanged rfl
-  · cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+  case acceptReady =>
+    cases ‹Move _ .daemon (.receiveRunning _) _›
+    simp only [world, NativeTiming.acceptReady]
+    split <;> exact unchanged rfl
+  case workerClock =>
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
+      simp only [RuleRunner.Rules.afterWorkerClock] <;> try exact unchanged rfl
+    split <;> exact unchanged rfl
+  case workerDueSource =>
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact unchanged rfl
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact timedAtomic (by assumption)
     | exact unchanged rfl
-  · cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact unchanged rfl
+  case dutyInput =>
+    cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact unchanged rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
     apply unchanged
     cases ‹NativeDuties.Duty› <;> rfl
-  · cases ‹NativeFinalization.Intake _ _ _ _ _ _› <;> try exact unchanged rfl
+  case trainInput =>
+    cases ‹NativeFinalization.Intake _ _ _ _ _ _› <;> try exact unchanged rfl
     cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> exact unchanged rfl
-  · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> first | exact unchanged rfl | contradiction
+  case duties =>
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> first | exact unchanged rfl | contradiction
     cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
     exact unchanged rfl
-  · cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> exact unchanged rfl
-  · rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
+  case finalization =>
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> exact unchanged rfl
+  case eligibility =>
+    rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact timedAtomic (Audit.originalStep (by assumption))
     · exact unchanged rfl
-  · contradiction
-  · contradiction
+  case creditWrongDelivery => contradiction
+  case dropFinalization => contradiction
 
 /-- A newly recorded report and its exact Dispatch obligation are one write. -/
 theorem reportAtomic (r : Runner Original) : ReportAtomic r := by
@@ -106,6 +130,44 @@ theorem reportAtomic (r : Runner Original) : ReportAtomic r := by
     have same := ((r.senderMoveAt n action).mp tag).2.1
     exact unchanged (congrArg (fun s : RuleRunner.State => (world s).dispatch.recordedReports) same)
 
+private theorem chosenSatisfies {α : Type} {P : α → Prop} {item : α} [Decidable (∃ a, P a)]
+    (chosen : (if h : ∃ a, P a then some (Classical.choose h) else none) = some item) : P item := by
+  split at chosen
+  · rename_i existsItem
+    rw [← Option.some.inj chosen]
+    exact Classical.choose_spec existsItem
+  · cases chosen
+
+private theorem mapSeen {α β : Type} {o : Option α} {f : α → β} {b : β}
+    (mapped : o.map f = some b) : ∃ a, o = some a ∧ f a = b := by
+  cases o with
+  | none => cases mapped
+  | some a => exact ⟨a, rfl, Option.some.inj mapped⟩
+
+private theorem reportSourceAtomic (r : Runner Original) (n : Nat)
+    {source : SourceId × EscalationKey × Nat}
+    (seen : ∃ report, source.1 = .report report ∧ ActualReport r n report source.2.1 source.2.2) :
+    ∃ owed, (world (r.state (n + 1))).dispatch.obligations source.2.2 = some owed ∧ owed.key = source.2.1 := by
+  obtain ⟨id, _, report, absent, wrote, key, owed⟩ := seen
+  rw [← key, ← owed]
+  exact reportAtomic r n id report absent wrote
+
+/-- Each source admitted by the boundary projection comes with its own exact obligation write. -/
+theorem sourceAtomic (r : Runner Original) (input : InputTrace) : SourceAtomic r (project r input) := by
+  classical
+  intro n source key id seen
+  cases label : r.event n <;> simp only [project, label] at seen
+  case workerDueSource e =>
+    obtain ⟨⟨⟨attempt, sequence⟩, actualKey, actualId⟩, stored, same⟩ := mapSeen seen
+    cases same
+    exact (projectedRunningWorkerSource r input n e attempt sequence actualId actualKey label stored).2
+  case duties e =>
+    obtain ⟨⟨actualSource, actualKey, actualId⟩, stored, same⟩ := mapSeen seen
+    cases same
+    exact (projectedNativeSource r input n e label).2 actualSource actualKey actualId stored
+  all_goals exact reportSourceAtomic r n (source := (source, key, id)) (chosenSatisfies seen)
+
+#print axioms sourceAtomic
 #print axioms reportAtomic
 
 end Engine.V7.Contracts.Proofs.R9A
