@@ -1,35 +1,49 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test")
 
-deadline_test(
+# Retain the package-wide entry point, with independent deadlines for suites
+# that exercise different code paths rather than one deadline for all of them.
+test_suite(
     name = "unittest_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "tools/instruction-analysis",
-        "claims_test",
-        "before_window_test",
-        "sources_test",
-        "models_test",
-        "pull_test",
-        "episodes_test",
-        "kinds_test",
-        "classify_test",
-        "report_test",
-        "live_test",
-        "page_data_test",
-        "review_unseen_test",
-        "unseen_gateway_test",
-        "unseen_sessions_test",
-        "unseen_windows_test",
-        "weekly_test",
-        "weekly_batches_test",
+    tests = [
+        ":claims_and_live_test",
+        ":diagnosis_test",
+        ":kinds_test",
+        ":unseen_test",
+        ":weekly_test",
     ],
-    data = glob(
-        ["**"],
-        exclude = ["**/__pycache__/**"],
-    ) + ["//:bazel_pins"],
 )
+
+[
+    deadline_test(
+        name = name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = ["tools/instruction-analysis"] + modules,
+        data = [":all_files", "//:bazel_pins"],
+    )
+    for name, modules in [
+        ("claims_and_live_test", ["claims_test", "live_test"]),
+        ("diagnosis_test", [
+            "before_window_test",
+            "sources_test",
+            "models_test",
+            "pull_test",
+            "episodes_test",
+            "classify_test",
+            "report_test",
+            "page_data_test",
+        ]),
+        ("kinds_test", ["kinds_test"]),
+        ("unseen_test", [
+            "review_unseen_test",
+            "unseen_gateway_test",
+            "unseen_sessions_test",
+            "unseen_windows_test",
+        ]),
+        ("weekly_test", ["weekly_test", "weekly_batches_test"]),
+    ]
+]
 
 filegroup(
     name = "all_files",
