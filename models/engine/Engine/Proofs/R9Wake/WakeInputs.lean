@@ -74,9 +74,9 @@ attribute [local simp] tapeEvent tapeOwner tapeTag prefixInputs WakeCycle.owner
 
 private theorem answerInputAtTwelve (merge : OpaqueMerge.State) :
     ∃ a, (world ((run merge).state 12)).dispatch.personAsks 2 = some a ∧
-      inputs.at 12 = some (.personAnswer 2 a.recipient) := by
+      0 = a.recipient := by
   obtain ⟨ask, found, recipient⟩ := answerPerson merge
-  exact ⟨ask, found, by rw [recipient] <;> rfl⟩
+  exact ⟨ask, found, recipient.symm⟩
 
 private theorem prefixFits (merge : OpaqueMerge.State) (n : Nat) (early : n < 24) : SampleFits (run merge) n := by
   obtain ⟨own, ev, tag⟩ := prefixLabels merge n early
@@ -86,16 +86,13 @@ private theorem prefixFits (merge : OpaqueMerge.State) (n : Nat) (early : n < 24
   tape_index n
   all_goals try omega
   all_goals simp
-  all_goals try exact ⟨7, by decide, rfl⟩
-  all_goals try exact answerInputAtTwelve merge
-  all_goals try exact ⟨6, by decide, _, readyOrigin merge⟩
-  all_goals try exact ⟨17, by decide, grantOrigin merge⟩
-  all_goals try (intro equal; subst_vars; exact ⟨7, by decide, rfl⟩)
-  all_goals try (intro equal; subst_vars; exact answerInputAtTwelve merge)
-  all_goals try (intro equal; subst_vars; exact ⟨6, by decide, _, readyOrigin merge⟩)
-  all_goals try (intro equal; subst_vars; exact ⟨17, by decide, grantOrigin merge⟩)
-  all_goals try (intro entry intake equal; subst_vars; cases intake)
-  all_goals try (intro _ same; cases same <;> trivial)
+  all_goals apply And.intro
+  all_goals
+    first
+    | exact ⟨6, by decide, _, readyOrigin merge⟩
+    | exact answerInputAtTwelve merge
+    | exact ⟨17, by decide, grantOrigin merge⟩
+    | (intro entry intake equal; cases equal; cases intake)
 
 private theorem suffixFits (merge : OpaqueMerge.State) (n : Nat) : SampleFits (run merge) (24 + n) := by
   obtain ⟨own, ev, tag⟩ := suffixLabels merge n
