@@ -160,11 +160,7 @@ type ConsumerSpec struct {
 	// come for the message not to be given up at once (retentionEnds); none is
 	// defaultRetentionMargin.
 	RetentionMargin time.Duration
-	// EnqueueGivenUpNotice queues the owner's notice through the daemon's commit-scoped outbox.
-	// When unset, intake writes the row and the outbox's sweep finds it.
 	EnqueueGivenUpNotice func(context.Context, pgx.Tx, record.OutboxRow) error
-	// ReadGitHubFailureOwner reads ownership of the exact stored envelope, not the current
-	// owner of the pull request. A missing reader or answer leaves ownership unread.
 	ReadGitHubFailureOwner func(context.Context, uint64, string) (dispatchwire.IntakeOwner, error)
 	// DispatchGivenUp is told, once a transaction that gave up messages of the Dispatch consumer has
 	// committed, the key of each issue whose message it gave up, once each: a give-up at the bound
@@ -1245,8 +1241,6 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 	}
 }
 
-// issueNames counts old-form issue subjects. It logs the first and then at most one each
-// issueNameLogEvery, with the running count.
 type issueNames struct {
 	legacy atomic.Uint64
 	// legacyLogged is when the last old-form name was logged, in Unix nanoseconds of the consumer
@@ -1449,7 +1443,6 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 // cut at that limit instead, its message naked and delivered again rather than held for the
 // length of the hang.
 //
-// run.names counts old-form issue names (issueNames). run.refused is the event ids of the checks
 // settlements the decoder refused whose drop it logged, and run.applied the facts it applied or
 // found applied (appliedEvents).
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
@@ -1461,10 +1454,6 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// A failed run of a watched workflow is the deployment's alert, never a fact and never the
 	// controller's (watchedRunAlert). It is delivered before the acknowledgement that every run
 	// takes below, since a run decodes to no fact, with the message kept in progress while the
-	// delivery and its read run. A failed delivery retains the alert's retry and give-up bound,
-	// without an issue notice. A route with no topic (alertline.ErrNoTopic) instead acknowledges
-	// and logs the undelivered alert. A successful run ends the current alert fold, so the
-	// workflow's next failed run alerts anew.
 	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
 	if watched && completed.Conclusion == "success" {
 		spec.watched.folds.end(completed, spec.Clock.Now)
@@ -1737,8 +1726,6 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	if err != nil {
 		var later *RetryLater
 		if errors.As(err, &later) && later.After > 0 {
-			// Dispatch has confirmed the issue, but GitHub deferred its preparation. A first
-			// admission has no local row until preparation succeeds.
 			err = &RetryLater{After: later.After, Waiting: true, Err: err}
 		}
 		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)

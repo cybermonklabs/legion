@@ -1,6 +1,5 @@
 package workflow
 
-// The daemon tells an issue role about its own process. For a controller pod, it logs the kill.
 
 import (
 	"bytes"

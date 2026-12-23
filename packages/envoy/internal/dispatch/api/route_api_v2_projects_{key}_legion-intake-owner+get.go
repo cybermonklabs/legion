@@ -41,7 +41,6 @@ func (s *server) getLegionIntakeOwner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := r.PathValue("key")
-	// Public projects outside the credential's scope get the same answer as missing ones.
 	if covers, scoped := s.callerProject(r); scoped && covers != project {
 		s.writeHandlerError(w, r, outsideProjectScopeError(covers))
 		return

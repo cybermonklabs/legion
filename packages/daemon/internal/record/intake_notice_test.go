@@ -31,8 +31,6 @@ func failingMessage(project string, seq uint64) IntakeMessage {
 	}
 }
 
-// giveUpAt gives up a failure and returns the full persisted record. The write itself returns
-// the record without rereading the payload.
 func giveUpAt(t *testing.T, st *store.Store, message IntakeMessage, now time.Time) IntakeFailure {
 	t.Helper()
 	ctx := context.Background()

@@ -724,7 +724,6 @@ func TestAStepWhoseRoleOrModelTheDeploymentLostStartsNothingAndTellsItsOwner(t *
 
 // assertStartRefused fails the test unless the start of role at step place of key's task a was
 // refused for why: no start of role, task a running at that step and not stopped, key not held,
-// one start error of why, and one notice to the owner naming the step's obligation.
 func assertStartRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, place int, why string) {
 	t.Helper()
 	if starts := roleStartsOf(t, pool, key, role); len(starts) != 0 {
@@ -768,7 +767,6 @@ const checkerRefused = "step 2 names the role checker, which the deployment no l
 // refusedCheckerAtStep2 is LEGION-208 whose implementer's completion, under a deployment that no
 // longer defines the checker, moved task a of `implementer checker` to the checker's step 2 and
 // refused the checker's start (assertStartRefused), in a tree that runs, as a boot reads it. It
-// answers the issue and the obligation of the refused start, which the owner's notice names.
 func refusedCheckerAtStep2(t *testing.T, pool *pgxpool.Pool) (record.Issue, record.ObligationRef) {
 	t.Helper()
 	return refusedCheckerOn(t, pool, stepRoot(t, pool, phase.Implementing), "impl-1")
@@ -803,7 +801,6 @@ func otherStepRoot(t *testing.T, pool *pgxpool.Pool, key string, number int, at 
 // its start was refused, at step 2 of task a, on the refused start's own obligation (refused, at
 // generation): its owed effect, its ref and its generation, so the workflow core's owe closes at
 // the start's delivery. Task a runs at step 2, the refusal's start error is cleared, and the
-// step owner was told of the refusal once.
 func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, refused record.ObligationRef, generation uint64) {
 	t.Helper()
 	starts := roleStartsOf(t, pool, key, "checker")

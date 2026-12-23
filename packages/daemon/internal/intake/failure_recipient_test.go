@@ -39,8 +39,6 @@ func TestAnEventNoLegionIssueOwnsIsDroppedAtOnce(t *testing.T) {
 	pool := migratedPool(t)
 	seedFailureRecipientIssue(t, pool)
 	registerCaptureController(t, pool)
-	// The pull request must reach the failing handler. Its branch does not determine the
-	// owner; the transport supplies a separate answer for this exact envelope.
 	const branch = "legion/CAPTURE-999"
 	data := githubEventEnvelope(t, "unowned", map[string]any{
 		"kind": "pr", "action": "opened", "number": "42", "head_ref": branch,
@@ -88,8 +86,6 @@ func TestALegacyGitHubEnvelopeDoesNotProveNoIssueOwnsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	registerCaptureController(t, pool)
-	// This publication predates the ownership answer. Its branch name cannot prove that
-	// Dispatch has no association for the pull request.
 	const branch = "legion/CAPTURE-999"
 	data := githubEventEnvelope(t, "legacy-owner-missing", map[string]any{
 		"kind": "pr", "action": "opened", "number": "42", "head_ref": branch,
@@ -171,7 +167,6 @@ func TestAGitHubFailureRetriesUnreadOwnershipAndUsesTheIssueAnswer(t *testing.T)
 	if !found || given.ID != open.ID || !given.GivenUp() || given.FailureClass != "" {
 		t.Fatalf("failure once ownership is proved = %+v (found %t); want the same record superseded by known ownership", given, found)
 	}
-	// The last redelivery checks crash recovery before the handler records its failure.
 	if len(reads) != 4 || reads[0] != d.sent.Sequence || reads[1] != d.sent.Sequence ||
 		reads[2] != d.sent.Sequence || reads[3] != d.sent.Sequence {
 		t.Fatalf("ownership reads = %v; want four reads of %d", reads, d.sent.Sequence)
@@ -189,8 +184,6 @@ func TestAGivenUpListenerWakeReachesItsClaim(t *testing.T) {
 		session = "ses-intake-grader-two"
 		eventID = "listener-recipient-wake"
 	)
-	// There are two claims of the dynamic role grader. Rebuilding the claim token from just
-	// the issue and role would address the first claim, not the session this wake was for.
 	if _, err := pool.Exec(testwait.Context(t), `insert into claims
 		(token, project, tree, issue, role, generation, session, session_file, state,
 		 serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
@@ -249,7 +242,6 @@ func TestAnUndecodableIssueEventReachesTheIssuesArchitect(t *testing.T) {
 	pool := migratedPool(t)
 	seedFailureRecipientIssue(t, pool)
 	registerCaptureController(t, pool)
-	// This event has no readable envelope. The owner must come from the project-qualified subject.
 	const subject = "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"
 	delivery := openFailureRecipientDelivery(t, pool, consumerSpec(&lockedBuffer{}),
 		dispatchConsumerName("CAPTURE"), subject, []byte(`{`))
@@ -457,11 +449,8 @@ func TestAnOwnerReadErrorNaksTheEvent(t *testing.T) {
 	logs := &lockedBuffer{}
 	delivery := openFailureRecipientDelivery(t, pool, boundSpec(logs, 1, time.Nanosecond),
 		dispatchConsumerName("CAPTURE"), failureRecipientSubject, capturedIssueUpdatedEnvelope(t))
-	// Make the first failure due for give-up. As in boundRun, set the age after spec normalization.
 	delivery.run.spec.GiveUpAfter = 0
 
-	// Keep the issue in this test's private database but make record.Store.Issue's read fail.
-	// Dispatch read-back and its applied-sequence guard do not read issues.title.
 	ctx := testwait.Context(t)
 	if _, err := pool.Exec(ctx, `alter table issues rename column title to unreadable_issue_title`); err != nil {
 		t.Fatalf("make the issue read fail: %v", err)
@@ -546,8 +535,6 @@ func failureRecipientIssueHandler(t *testing.T) Handler {
 	})
 }
 
-// Pull one delivery at a time from the real durable so a retry cannot race the database checks.
-// The broker advisory distinguishes Term from Ack, which advance the same acknowledgement floor.
 const failureAdvisoryPrefix = "$JS.EVENT.ADVISORY.CONSUMER."
 
 type failureRecipientDelivery struct {

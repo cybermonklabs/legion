@@ -78,8 +78,6 @@ func TestAPendingFaultNoticeFromAnOlderBuildIsSettledByItsKind(t *testing.T) {
 			at := clock.Add(-time.Minute)
 			id := enqueueFaultCopy(t, runner, tc.issue, tc.copy, at, at)
 			if tc.alreadyOwed {
-				// The older writer queued an architect notice beside the controller copy. Keep it
-				// pending while the converter checks whether the obligation episode already has one.
 				enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, child,
 					record.Notice{Kind: "core-obligation-config", Obligation: &owed, Reason: configRefusal.Reason}, clock.Add(time.Minute)))
 			}
@@ -151,8 +149,6 @@ func TestADeadLetteredFaultNoticeIsSettledOnce(t *testing.T) {
 	at := clock.Add(-time.Minute)
 	var logged bytes.Buffer
 	runner, listener := routedOutbox(t, &logged, func() time.Time { return clock })
-	// This controller copy is the form the old provider-error producer wrote when an
-	// implementer's claim was running a tester step and the role alone did not name it.
 	old := record.ControllerNotice{Kind: "provider-errors", Role: claim.RoleTester,
 		Claim: mustClaimToken(t, issue, claim.RoleImplementer), Reason: "6 turns in a row ended in a provider error"}
 	key := retainFaultCopy(t, runner, id, issue, old, at, clock)
@@ -166,8 +162,6 @@ func TestADeadLetteredFaultNoticeIsSettledOnce(t *testing.T) {
 	if lines := loggedMessages(t, logged.String(), retiredProviderFaultLine); len(lines) != 0 {
 		t.Fatalf("unmatched and nonretired reports logged %v; want no fault line", lines)
 	}
-	// Different report event IDs can refer to the same publication. Intake's event deduplication
-	// alone cannot make the fault settle once.
 	applyFaultCopyDeadLetter(t, runner, "first-report", key)
 	applyFaultCopyDeadLetter(t, runner, "another-report-of-the-same-publish", key)
 	assertRetiredFaultLine(t, &logged, retiredProviderFaultLine, id, old)
@@ -202,8 +196,6 @@ func TestAnOldIntakeBatchIsRoutedPerGiveUp(t *testing.T) {
 		batch.GiveUps = append(batch.GiveUps, record.NoticeGiveUp{ID: failure.id, Consumer: consumer,
 			Subject: "notifications.dispatch.issue.LEGION." + failure.issue + ".issue.updated"})
 	}
-	// The old writer stored this row on the project key and put only IDs, consumers and subjects
-	// in the batch, not the source event, delivery count, or reason it had kept per give-up.
 	batchID := enqueueFaultCopy(t, runner, project, batch, gaveUpAt, gaveUpAt.Add(time.Minute))
 	for i, failure := range failures {
 		subject := batch.GiveUps[i].Subject
@@ -218,8 +210,6 @@ func TestAnOldIntakeBatchIsRoutedPerGiveUp(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Seed what GiveUpIntakeMessage and the old batch writer left together. The error text
-		// mentions a recorded issue in both rows; it is not evidence of ownership.
 		if _, err := runner.pool.Exec(t.Context(), `insert into intake_failures (id, project, consumer, subject, stream_seq,
 			stored_at, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery,
 			last_error, given_up_at, give_up_reason, notice_id)
@@ -229,7 +219,6 @@ func TestAnOldIntakeBatchIsRoutedPerGiveUp(t *testing.T) {
 			t.Fatalf("seed give-up %d: %v", failure.id, err)
 		}
 	}
-	// An old publish can have been retained before its runner died without finishing the row.
 	oldKey := retainFaultCopy(t, runner, batchID, project, batch, gaveUpAt, clock)
 	drainFaultCopies(t, runner)
 	clock = clock.Add(time.Minute)
@@ -368,7 +357,6 @@ func TestAGivenUpEventIsPublishedToTheExactClaim(t *testing.T) {
 	}
 }
 
-// Seed the old wire format in the migrated store; do not ask this build's producers to write a retired kind.
 func enqueueFaultCopy(t *testing.T, runner *outbox, issue string, copy record.ControllerNotice, createdAt, nextAt time.Time) int64 {
 	t.Helper()
 	payload, err := json.Marshal(copy)

@@ -217,7 +217,7 @@ type failedEventOwner struct {
 	Issue          string
 	Claim          claim.Token
 	Role           claim.Role
-	RetainedReport bool // a report can settle a batch without one destination issue
+	RetainedReport bool
 	unread         bool
 }
 
@@ -241,8 +241,6 @@ func (o failedEventOwner) canDrop(failing record.IntakeMessage, decoded decodedM
 	return !o.unread && o.Issue == "" && !o.RetainedReport && failureNeedsOwner(failing, decoded)
 }
 
-// ownerOfFailedEvent runs only when a delivery fails or a retained failure is settled. It does
-// not treat a failed database read as evidence that nobody owns the event.
 func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, failing record.IntakeMessage, decoded decodedMessage, answer dispatchwire.IntakeOwner) (failedEventOwner, error) {
 	if strings.HasPrefix(failing.Subject, githubSubjectPrefix) {
 		switch {
@@ -291,7 +289,6 @@ func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, failing record.IntakeMes
 		if session == "" && role == "" {
 			return failedEventOwner{}, nil
 		}
-		// These reads use the transaction, not the pool attached to the store.
 		pods, err := new(store.Store).PodRecordsOf(failing.Project)
 		if err != nil {
 			return failedEventOwner{}, err
@@ -371,8 +368,6 @@ func queueGivenUpNotice(ctx context.Context, tx pgx.Tx, given record.IntakeFailu
 	return enqueue(ctx, tx, row)
 }
 
-// The answer loop records failed hand-offs even to sessions Legion does not run (consumeHandoff).
-// A watched run's alert delivery also retries independent of issue ownership (consumeMessage).
 func failureNeedsOwner(failing record.IntakeMessage, decoded decodedMessage) bool {
 	token, err := claim.ProjectToken(failing.Project)
 	return (err != nil || failing.Consumer != handoffConsumerName(token)) &&
@@ -448,8 +443,6 @@ func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadat
 	r.remade.forget(consumer, metadata.Sequence.Stream)
 }
 
-// undecodable terminates an unowned malformed event at once, or after the transaction
-// records an owned give-up. A failed lookup or write asks JetStream to deliver it again.
 func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error) bool {
 	spec := r.spec
 	delivered := deliveredCount(metadata)
@@ -673,7 +666,6 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 			}
 			if !waiting && owner.canDrop(failing, decoded) {
 				if r.mayHaveFailed(metadata) {
-					// A redelivery can have an open row from its crash-accounting note.
 					if _, err := record.NewStore().ClearIntakeFailure(ctx, tx, spec.Project, failing.Consumer, failing.StreamSeq, failing.StoredAt); err != nil {
 						return err
 					}
@@ -757,8 +749,6 @@ func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, s
 		"step", step, "event_id", decoded.EventID, "error", err)
 }
 
-// recordGiveUp records the stream position and queues the owner's notice in the give-up
-// transaction. Reconciliation and the give-up log run only after commit.
 func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, owner failedEventOwner, now time.Time, whole string) error {
 	if err := r.position(metadata, false).record(ctx, tx); err != nil {
 		return err
@@ -772,8 +762,6 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 	return nil
 }
 
-// wakeOnGiveUps tells the daemon's issue reconcile about each Dispatch issue whose event was
-// given up, once per issue on commit. That event may have moved its status, label or parent.
 func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
 	if spec.DispatchGivenUp == nil {
 		return

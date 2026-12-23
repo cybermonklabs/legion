@@ -161,8 +161,6 @@ func kernelKillLead(report shimwire.LauncherMemoryKill) string {
 		codeSpan(report.Executable), report.PID, binarySize(report.SizeBytes), binarySize(report.CounterBytes), binarySize(report.LimitBytes))
 }
 
-// controllerMemoryGuardKill logs a process killed for memory in the controller's pod.
-// The report identity deduplicates deliveries. Logging on commit skips rolled-back facts.
 func (e *Engine) controllerMemoryGuardKill(ctx context.Context, _ pgx.Tx, fact intake.ControllerMemoryGuardKill) (intake.Result, error) {
 	report := fact.Report
 	project, err := claim.ProjectToken(e.cfg.Project)

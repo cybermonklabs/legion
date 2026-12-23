@@ -74,7 +74,6 @@ func TestAGivenUpEventFailedForwardRetriesItsExactClaim(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Check identity before any report can mark the publish processed.
 			_, accepted, err := runner.exceptionNotice(t.Context(), roleLaneException{
 				OriginalTopic: report.topic, PayloadSummary: report.summary, Payload: string(payload), DedupeKey: report.key,
 			})
@@ -123,7 +122,6 @@ func TestAGivenUpEventWaitsForItsExactClaimsPersistedRestart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// The role's first claim is encoded by omitting the named claim on its start row.
 		startClaim claim.Token
 		wait       bool
 	}{
@@ -176,7 +174,6 @@ func TestAGivenUpEventWaitsForItsExactClaimsPersistedRestart(t *testing.T) {
 				t.Fatalf("notice did not wait for its exact claim: %s", lastError)
 			}
 
-			// Persist the claim's return and let the retry run as soon as its own backoff expires.
 			worker.State = supervise.StateReady
 			if err := claims.PutClaim(ctx, worker); err != nil {
 				t.Fatalf("persist the second grader's return: %v", err)

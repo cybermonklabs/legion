@@ -326,19 +326,12 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 	}()
 }
 
-// providerErrorRunReached handles the sixth consecutive turn ending in a provider error.
-// A worker's notice goes to its issue's architect. A child architect's notice starts at its
-// parent. For a root architect, the daemon logs the error instead of waking the failing session.
-// The retry ladder and the pending task are independent of this report.
-// Keep the provider-errors section of troubleshooting.md in sync with these routes.
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
 	if c.Issue == "" {
 		return
 	}
 	rootArchitect := claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
 	go func() {
-		// The machine does not wait for the database. This transaction owns the commit hook
-		// for either the root architect's log or the architect notice's outbox wake.
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {

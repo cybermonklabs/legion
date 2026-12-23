@@ -141,7 +141,6 @@ func replayedRecord(t *testing.T, pool *pgxpool.Pool, id int64) record.IntakeFai
 	return record.IntakeFailure{}
 }
 
-// processedFacts counts applied-fact receipts. The give-up notice receipt records no fact application.
 func processedFacts(t *testing.T, pool *pgxpool.Pool, source, eventID string) (all, these int) {
 	t.Helper()
 	if err := pool.QueryRow(context.Background(), `select count(*), count(*) filter (where source = $1 and event_id = $2)

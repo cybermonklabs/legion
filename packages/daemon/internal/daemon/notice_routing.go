@@ -353,7 +353,6 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 	return 0, time.Time{}, false
 }
 
-// givenUpClaim is the exact recipient when a failed event was for a claim, not an issue.
 func givenUpClaim(notice record.Notice) claim.Token {
 	if notice.Kind == record.EventGivenUpNotice {
 		return notice.Claim
@@ -372,11 +371,7 @@ func givenUpClaim(notice record.Notice) claim.Token {
 // notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. An owner-step goes to
 // the owner of its issue's acceptance by rule (record.OwnerClaim), the issue's own architect,
 // whether its claim runs or not, since the acceptance is that owner's and no architect above it
-// is told it. It waits for that claim, as a catch-up does. An intake failure that names a claim
-// goes to exactly that claim. Other notices go to the owning architect (record.OwningArchitect),
-// starting at the parent for a notice the architect above it must hear (record.NoticeStartsAtParent). The
 // publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting)
-// all ask this, so each finds the same recipient. project is the tree's claim project token.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
 	if notice.Kind == record.CoreObligationOwnerNotice {
 		ownerProject, ok := notice.Claim.Project()
@@ -467,7 +462,6 @@ func (r *outbox) holdsItsRole(token claim.Token) bool {
 // architectEnded says why the owning architect's claim, in state, has ended for a notice of tree,
 // or "" when its claim can hold the role again: a lingering tree's architects are suspended, and a
 // closed tree's retired, until re-admission, which starts each with the tree's record rather than
-// the notices of their close. The caller then asks noticeComing whether the recipient is coming
 // all the same.
 func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 	if tree.root.Lingers() {
@@ -479,14 +473,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 	return ""
 }
 
-// noticeComing checks whether an ended claim has a start that can bring it back. An
-// event-given-up notice with a claim reads that exact claim's run, including starts that
-// name it rather than the role's first claim. Other notices only check for the architect
-// of the issue the recipient token names. A lingering tree does not start again.
 //
-// RoleRun reads starts before the stored claim. For an exact claim, a start that already
-// ran can therefore be seen in the claim's new state even if its start row is gone.
-// Architect notices retain the existing second read of a previously missing claim.
 func (r *outbox) noticeComing(ctx context.Context, tree treeSnapshot, token claim.Token, state supervise.ClaimState, notice record.Notice) (bool, error) {
 	if tree.root.Lingers() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
 		return false, nil
@@ -519,7 +506,6 @@ func (r *outbox) noticeComing(ctx context.Context, tree treeSnapshot, token clai
 			coming = true
 			return nil
 		}
-		// With no claim, the pending-start check looks only for a queued start that brings work.
 		run.Claim = nil
 		_, coming = workflow.ArchitectStartPending(issue, 0, run)
 		return nil

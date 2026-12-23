@@ -31,9 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// detailDispatch answers IssueRow with the repository Dispatch resolves and counts the reads.
-// It answers the read-back of each event a row shelved before it published it (events), and
-// fails the test for any other, as outboxDispatch does.
 type detailDispatch struct {
 	outboxDispatch
 	mu       sync.Mutex
@@ -302,7 +299,6 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 		defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now)}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	// Fail the first admission transaction as a database error would, after it reads Dispatch.
 	var mu sync.Mutex
 	var applied []intake.DispatchIssue
 	failOnce := applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -397,7 +393,6 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	}
 }
 
-// retainedIssueHTTP serves the stored event and current issue row through the real Dispatch client.
 func retainedIssueHTTP(t *testing.T, key string, seq int64, unavailable func() bool) (*liveDispatch, *dispatch.HTTPClient) {
 	t.Helper()
 	board := &liveDispatch{t: t, project: "LEGION", issues: map[string]liveDispatchIssue{}, readPaths: map[string]int{}}
@@ -419,8 +414,6 @@ func retainedIssueHTTP(t *testing.T, key string, seq int64, unavailable func() b
 	return board, dispatch.New(server.URL, transport)
 }
 
-// retainedIssuePublication stores the old event once. Each call publishes a new JetStream
-// message bearing the same Dispatch event ID, not a redelivery of the first stream message.
 func retainedIssuePublication(t *testing.T, js jetstream.JetStream, board *liveDispatch, key string, id int64, envelope []byte) func() uint64 {
 	t.Helper()
 	var wire struct {
@@ -467,8 +460,6 @@ func subscribeDispatchSettlements(t *testing.T, js jetstream.JetStream, project 
 	return advisory
 }
 
-// Term and Ack both advance the floor. Only the broker's Term advisory proves the failed
-// message was terminated, and its delivery count distinguishes dropping it from giving up later.
 func requireDroppedDispatchDelivery(t *testing.T, advisory *nats.Subscription, pool *store.Pool, project string, seq uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)

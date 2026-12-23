@@ -411,9 +411,6 @@ func daemonGrantConfig(uri string) config.Config {
 	}
 }
 
-// grantWorkflow records the issue the Dispatch fixture names so its failed delivery can retry.
-// The record also names sjawhar/legion, so GitHub intake hears that repository at boot. Its
-// Dispatch stores the event that the daemon reads back before applying it.
 func grantWorkflow(t *testing.T, logs *syncBuffer) *workflowRuntime {
 	t.Helper()
 	repos := newRepositories("CAPTURE", ghrepo.Renames{})

@@ -183,7 +183,6 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 		}); err != nil {
 			return err
 		}
-		// Record the pinned event's issue without putting another root in the admission queue.
 		return recordtest.WriteIssue(ctx, tx, records, record.Issue{
 			Key: pinned, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Project: "LEGION", Title: "pinned event", Tree: pinned,
 			Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "B", LastDispatchSeq: 1,

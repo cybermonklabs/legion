@@ -33,7 +33,6 @@ func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	// A registered controller does not change the recipient of the review's notice.
 	token, err := claim.ProjectToken("CAPTURE")
 	if err != nil {
 		t.Fatal(err)
@@ -46,8 +45,6 @@ func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 		t.Fatalf("register the controller = %t, %v", ok, err)
 	}
 	const issue = "CAPTURE-3"
-	// The original webhook used GitHub's new spelling. The recorded PR is under the old
-	// name, with no configured alias; routing cannot use a second lookup by webhook name.
 	const payload = `{"source":"github","payload":"{\"kind\":\"review\",\"repo\":\"acme/widgets-renamed\",\"number\":\"86\"}"}`
 
 	review, err := json.Marshal(intake.PullRequestReview{Repo: "acme/widgets", Number: 86, ID: 901, State: "approved", Author: "legion-review[bot]",

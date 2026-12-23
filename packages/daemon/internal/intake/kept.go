@@ -763,9 +763,6 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 
 // giveUpGoneReviews gives up, in tx, the recorder's, each review kept for pr that the recorder's
 // reads found gone (keptResolution.gone): the kept row goes whole into the intake's give-up records
-// through the resolver's records (ReviewResolver.GiveUpGoneReview), which queue its owner's notice.
-// The review's fact mark is forgotten so a replay reads GitHub again. The give-up line names the
-// review's event and GitHub's answer once the recording commits.
 func giveUpGoneReviews(ctx context.Context, tx pgx.Tx, resolution keptResolution, pr newRecord) error {
 	for _, id := range slices.Sorted(maps.Keys(resolution.gone)) {
 		gone := resolution.gone[id]

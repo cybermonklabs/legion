@@ -304,7 +304,6 @@ func TestTheArchitectSweepDoesNotChangeTheStallArmsServedOnTheState(t *testing.T
 		t.Fatalf("the state serves %s the arms %v while no controller is registered, want %v", root.Key, arms, tookNothing)
 	}
 
-	// Register a controller to distinguish a read with no side effect from a missing recipient.
 	registerProjectController(t, pool, quietStallProject)
 	if arms := served(); !slices.Equal(arms, tookNothing) {
 		t.Fatalf("the state serves %s the arms %v once a controller is registered, want %v", root.Key, arms, tookNothing)

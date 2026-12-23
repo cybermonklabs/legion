@@ -19,8 +19,6 @@ import (
 type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
-	// Claim identifies the exact recipient of a core obligation or a failed listener wake.
-	// An issue-wide event give-up leaves it empty.
 	Claim      claim.Token    `json:"claim,omitempty"`
 	Phase      phase.Phase    `json:"phase,omitempty"`
 	Summary    string         `json:"summary,omitempty"`
@@ -179,7 +177,6 @@ type Notice struct {
 	// Volume is what a volume-near-full notice carries: one sweep of the issue pod's volume as
 	// the cache trimmer in that pod's launcher reported it. Only that kind carries one.
 	Volume *VolumeNearFull `json:"volume,omitempty"`
-	// Count and GiveUps are retained for decoding an older daemon's intake-gave-up batch.
 	Count   int            `json:"count,omitempty"`
 	GiveUps []NoticeGiveUp `json:"giveUps,omitempty"`
 	// OwnerStep is the run an owner-step notice tells (OwnerStepNotice): the place of the step and
@@ -189,7 +186,6 @@ type Notice struct {
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
 }
 
-// validateObligation validates a notice's optional obligation and recipient claim.
 func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err

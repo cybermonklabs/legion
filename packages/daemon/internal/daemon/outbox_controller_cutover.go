@@ -34,8 +34,6 @@ func isRetiredControllerNotice(kind record.NoticeKind) bool {
 
 var errRetiredControllerNoticeSettled = errors.New("the retired controller copy no longer needs a finish")
 
-// A queued copy and a dead letter share a receipt. Commit a queued copy's effect only
-// when its lease still owns the finish.
 func (r *outbox) convertQueuedControllerNotice(ctx context.Context, row record.OutboxRow, notice record.ControllerNotice) (bool, error) {
 	if !isRetiredControllerNotice(notice.Kind) {
 		return false, nil

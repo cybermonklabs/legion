@@ -20,8 +20,6 @@ import (
 
 type intakeOwnerEventKey struct{}
 
-// withIntakeOwnerEvent binds the attribution write to the normalized envelope, not a later
-// reading of the pull request. Only the GitHub intake supplies it.
 func withIntakeOwnerEvent(ctx context.Context, envelope *contracts.Envelope) context.Context {
 	if envelope.Source == "github" && envelope.EventID != "" && envelope.SourceEventID != "" {
 		return context.WithValue(ctx, intakeOwnerEventKey{}, envelope.EventID)
@@ -97,7 +95,6 @@ func ReadIntakeOwner(ctx context.Context, q store.Queryer,
 		return unread, nil
 	}
 	if answer.Kind == dispatchwire.IntakeOwnerUnowned {
-		// The receipt decides ownership. The event's repository only limits who can read it.
 		var payload struct {
 			Repo string `json:"repo"`
 		}

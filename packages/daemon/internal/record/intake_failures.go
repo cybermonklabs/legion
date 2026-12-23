@@ -223,8 +223,6 @@ func IntakeHeaders(headers map[string][]string) []byte {
 }
 
 // The columns of a record as scanIntakeFailure reads them, and the same with its headers and
-// payload read as null. Replay and notice routing read the full bytes where needed, not the
-// statements that run on each failed delivery.
 const (
 	intakeFailureKey  = `id, project, consumer, subject, stream_seq, stored_at, stream_created, `
 	intakeFailureRest = `, coalesce(event_source, ''), coalesce(event_id, ''), first_failed_at, updated_at, deliveries,

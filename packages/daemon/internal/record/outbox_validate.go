@@ -798,8 +798,6 @@ func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error 
 	return nil
 }
 
-// validateNoticeGiveUps validates the count and names on a retained intake-gave-up batch.
-// No other notice carries them.
 func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps []NoticeGiveUp) error {
 	if kind != IntakeGaveUpNotice {
 		if count != 0 || len(giveUps) > 0 {

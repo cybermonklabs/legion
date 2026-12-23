@@ -554,8 +554,6 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 		r.pane(token).stand.turnsHolding(marker))
 }
 
-// Compaction resets the error count. The architect gets one notice at six errors
-// before compaction and another at six errors after it. The controller gets neither.
 func (r *claimCompactionLive) controllerCompactsAndArchitectHearsTwice() {
 	t := r.t
 	token := r.token(r.notice, claim.RoleImplementer)

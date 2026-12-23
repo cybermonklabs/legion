@@ -33,8 +33,6 @@ import (
 // daemon runs in its order (the copy of Dispatch's issues, the workflow, admission) and one more
 // last that keeps every fact it is handed and the sequence intake marked it outdated by
 // (intake.DispatchIssue.OutdatedBy), reading each event back from a feed as Dispatch serves it. An
-// event a row holds behind another defers its read-back until that other event applies. The
-// consumer asks JetStream to deliver it again without treating the deferral as a failure.
 
 const (
 	outdatedProject = "ACME"
@@ -42,7 +40,6 @@ const (
 	outdatedSession = "00000000-0000-7000-8000-000000000031"
 )
 
-// errOutdatedHeld defers a delivery without failing the unrecorded issue's event.
 var errOutdatedHeld = &intake.RetryLater{
 	Waiting: true,
 	Err:     errors.New("the test defers this event's read-back until the event it is held behind applies"),
@@ -50,7 +47,6 @@ var errOutdatedHeld = &intake.RetryLater{
 
 // outdatedEvent is one event of outdatedIssue that a row stores in the feed and publishes, in the
 // row's order: its Dispatch id, its sequence in the issue's log, its type and its payload, and the
-// id of the event whose application its read-back waits for (heldBehind, 0 for none).
 type outdatedEvent struct {
 	id, seq    int64
 	typ        string
@@ -97,8 +93,6 @@ func answerEvent(id, seq int64) outdatedEvent {
 	}}
 }
 
-// personLabelled stands in for the daemon's preparation of an unrecorded issue: a labelled
-// triage root is applied as delivered, with the actor who set its label read from Dispatch.
 func personLabelled(_ context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	if issue.LabelledTriageRoot() {
 		issue.LabelSetter = "user"
@@ -115,7 +109,7 @@ type outdatedRig struct {
 
 	mu     sync.Mutex
 	handed []string
-	held   map[int64]int // deferred read-backs of each held event
+	held   map[int64]int
 }
 
 // Apply keeps fact, as handedAt names it: the rig's last handler.
@@ -248,7 +242,6 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 	return r
 }
 
-// deferredReads counts read-backs that deferred delivery of the held event id.
 func (r *outdatedRig) deferredReads(id int64) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -316,7 +309,6 @@ func (r *outdatedRig) copied() string {
 	return fmt.Sprintf("%s applied %d claim %q", status, applied, claim)
 }
 
-// personHandoverPending reports whether admission queued the change to todo for a person's label.
 func (r *outdatedRig) personHandoverPending() bool {
 	var queued bool
 	r.in("the queued handover of "+outdatedIssue, func(ctx context.Context, tx pgx.Tx) (err error) {

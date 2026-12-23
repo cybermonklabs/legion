@@ -33,10 +33,6 @@ type architectStall struct {
 	startQueued bool
 }
 
-// architectStalls reads the three arms for each root in slot-reading order: the architect took
-// nothing, its claim cannot be reached, or the root is slow before its gate.
-// The selection (readSlotHolders) includes roots holding a slot, roots in slotless phases,
-// and roots released for a wait. In accepting, retro or merging the effective review approval
 // of the root's head must bind a slot for it to keep one (record.SlotRule.KeepsSlotAt). The first
 // two arms read roots with no slot as they read the holders. The third reads a root at admitted
 // with no step of its design gate registered, whose slot gives it the admission time its bound
@@ -52,7 +48,6 @@ type architectStall struct {
 // with the project's pause (readStallFloor) and hands in, so this reads no pause of its own. No
 // caller asks it while the project is paused (promoteHolds, convergeEntries, OwesEntryWork,
 // ArchitectStallArms): the pause has stopped every architect an arm would name and holds every
-// start and task the daemon would send one, and the passes that act on stalls do not run
 // then. After a pause, each arm whose bound is a stretch of time counts it from no earlier than
 // the end of the latest pause (floor). The first arm counts no time while the architect's launch
 // waits in the wake pacing (tookNothingSince). The third counts from no earlier than the let-out
@@ -108,7 +103,6 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 // to use. So each arm whose bound is a stretch of time counts it from the later of the moment it
 // names and this one, as no stuck clock starts before the resume either (decision 14 and
 // departure 2 of dispatch://INFRA-3759, store.SetProjectResumeClocksTx). Without it, the resume's
-// own pass could act on a stall caused by the pause and spend the action mark for the run.
 //
 // The floor alone leaves the resume's wave of launches counted: the stuck clocks start at the
 // let-out of each launch the wake pacing lets out (store.Store.SetResumeClock), and an architect
@@ -653,9 +647,6 @@ func firstQueued(held record.RoleClaim) time.Time {
 // pass's own start (sent) is one too. The arm waits while such a start stands because the
 // outbox's start of a failed or a retired claim relaunches it, on the session it kept, or a new
 // one once supervise's Machine.forgetSession has dropped that (an architect's start asks for no
-// new session). An expired start or one that ran and left the claim failed is not a recovery
-// in progress. A re-admitted tree often has a retired architect claim, but the promotion's
-// start is already on its way.
 //
 // A root waiting on a person is in the workflow, holding its slot through the wait
 // (record.KeepsSlot), so the arm reads it as it reads any root, and its reason says that it waits.
@@ -663,11 +654,7 @@ func firstQueued(held record.RoleClaim) time.Time {
 // a root out (workflow.ArchitectAtWork), and the answer to the wait queues the next one
 // (workflow.Engine.ResumeAwaitedRoot), which the outbox runs against a failed claim with a retry
 // and against a retired one with its workspace provisioned again and a retry. Until that answer
-// no send cures the claim. The stall can be logged while the root is still waiting.
-// workflow.Stranded asks a different question: whether anything will start the claim again.
 //
-// The action mark belongs to the tree run. Resuming after the answer raises the architect's
-// entry, not the tree run. The state still lists the arm while it holds, independent of the mark.
 //
 // The reason of a claim says which case holds: the start of its run has run against it and left
 // it failed or retired, or no start of its run queued inside the bound waits to relaunch it. A
@@ -675,7 +662,6 @@ func firstQueued(held record.RoleClaim) time.Time {
 // queued inside the bound waits to create one.
 //
 // run is the reading the pass made before its sends, so where the pass itself wrote the start of
-// a root with no claim (sent), the arm still holds and records the queued start in the evidence.
 func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run record.RoleRun, sent bool, floor stallFloor, now time.Time) (string, workflow.ArchitectRelaunch) {
 	if !record.InWorkflow(root) {
 		return "", workflow.RelaunchNone

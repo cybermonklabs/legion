@@ -107,10 +107,6 @@ func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats
 // publish itself, and the notice executor re-holds from that answer (notice). Both run one policy,
 // reholdNotice. The subscription stays while a deployment may run an earlier listener.
 //
-// rehold reads the listener's envelope for a notice this daemon published to an architect
-// or to the exact claim named by an event-given-up notice (exceptionNotice). Reports about
-// other role publishes change nothing. The exception lane has no redelivery, so a report
-// that cannot be read is logged by the caller and dropped.
 //
 // The listener also reports a publish it refused before forwarding anything, because no live
 // session held the role (`unclaimed`, `holder_lapsed`), and the executor's own notice publishes
@@ -188,9 +184,6 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // (dispatch://INFRA-392). That answer is logged as the wait it is, naming the holder and the
 // state the listener reported it in: a session that will answer for itself is no failure of the
 // row's, so it costs no error line per attempt, where a publish that did fail still costs one.
-// A role no session holds is held while the recipient's claim can hold it again, or while
-// its claim has ended but is still coming (noticeComing). Otherwise the notice finishes
-// undelivered. The listener's refusal of the message itself
 // (notify.ErrMessageRefused) is returned as the run's failure and ends the row at that run, with one
 // ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused) but the
 // record below. Any other failure is the row's, retried on its backoff. A notice of a pod that no
@@ -274,8 +267,6 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 	}
 	if ended := architectEnded(tree, state); ended != "" {
-		// A claim whose start is still coming keeps the notice. Use the same claim state
-		// as architectEnded so a start between the two decisions cannot hide a recipient.
 		coming, err := r.noticeComing(ctx, tree, architect, state, payload)
 		if err != nil {
 			return err
@@ -770,7 +761,6 @@ func copyDueAtOnce(held supervise.Claim, resends int, recipient string) bool {
 // reportedNotice is the notice a failed publish was, as exceptionNotice reads it from a report or
 // the notice executor knows it when the listener answers: its issue, the notice as it was
 // published, the outbox row its dedupe key names and that row's created_at (the zero time for a
-// key of a release before, which names none), and the claim whose role topic it went to.
 type reportedNotice struct {
 	issue     string
 	notice    record.Notice
@@ -783,13 +773,6 @@ type reportedNotice struct {
 	claims int64
 }
 
-// exceptionNotice identifies a failed publish by its kept outbox key and its notice summary.
-// The role topic must be in this project, whether it is project-prefixed or the legacy
-// form. Only architect topics qualify, except for a claim-bound event-given-up notice:
-// its topic must be the payload's exact claim on the summary's issue. For architect
-// topics, check the agent's whole name, not its suffix (claim.Token.Cut).
-// A key that includes a row's creation time must have been kept by this store, even
-// after the row has gone. An older key names only the row ID (record.ParseOutboxKey).
 func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {
 	row, createdAt, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {

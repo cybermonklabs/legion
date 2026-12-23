@@ -242,8 +242,6 @@ func TestGitHubIntakeKeepsTheAttributionOfTheExactDelivery(t *testing.T) {
 		sequences[eventID] = stored.Sequence
 		return eventID
 	}
-	// Neither the unchanged owner nor an explicitly unowned PR creates an attribution
-	// move. The applied receipt, not the existence of a move, must carry these answers.
 	opened := publish("owner-opened", "opened", 42, "legion/"+first, false, at)
 	unchanged := publish("owner-unchanged", "edited", 42, "legion/"+first, false, at.Add(time.Second))
 	unowned := publish("owner-unowned", "opened", 43, "legion/HEAD-99999", false, at)
@@ -291,8 +289,6 @@ func TestGitHubIntakeKeepsTheAttributionOfTheExactDelivery(t *testing.T) {
 		{"owner-unread", owner{unread, "unread", "", ""}},
 	} {
 		var got owner
-		// A build before these fields exist answers empty values rather than a SQL parse
-		// error: the red control detects missing provenance on a receipt that really committed.
 		if err := pool.QueryRow(ctx, `select coalesce(to_jsonb(d)->>'intake_owner_event', ''),
 			coalesce(to_jsonb(d)->>'intake_owner_kind', ''), coalesce(to_jsonb(d)->>'intake_owner_project', ''),
 			coalesce(to_jsonb(d)->>'intake_owner_issue', '')
@@ -358,8 +354,6 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	}
 	restore()
 
-	// The trigger sees the receipt inside the transaction, then fails a later write. A missing
-	// receipt raises a different error, which cannot pass for a rollback of a written receipt.
 	if _, err := pool.Exec(ctx, `create function test_trip_after_intake_owner() returns trigger
 		language plpgsql as $$
 		begin

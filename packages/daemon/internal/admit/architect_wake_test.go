@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// architectWakeGeneration is the tree run the fixtures use unless a case says otherwise.
 const architectWakeGeneration = 2
 
 // pastTheHandshake is how long ago a fixture queues a task or raises an entry when the case is
@@ -264,7 +263,6 @@ func architectActionMarks(t *testing.T, pool *pgxpool.Pool, root string, generat
 	return arms
 }
 
-// Check the architect notice and error log directly. Neither sink is a controller wake.
 func assertArchitectStallEffects(t *testing.T, pool *pgxpool.Pool, logged *bytes.Buffer, root string, want []record.ArchitectStallArm, why string) []string {
 	t.Helper()
 	for _, row := range controllerNotices(t, pool) {
@@ -343,7 +341,6 @@ func TestEachArchitectStallArmActsOnceForARootAndRun(t *testing.T) {
 		arm    record.ArchitectStallArm
 		change func(*architectWakeFixture)
 		why    string
-		// Evidence that distinguishes a start the pass queued from one that is absent.
 		says, never string
 	}{
 		{
@@ -388,7 +385,6 @@ func TestEachArchitectStallArmActsOnceForARootAndRun(t *testing.T) {
 			tc.change(&fixture)
 			seedArchitectWakeRoot(t, pool, fixture)
 
-			// The state reports the arm before the sweep acts on it.
 			if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, []record.ArchitectStallArm{tc.arm}) {
 				t.Fatalf("the state's reading of %s names the arms %v before any pass, want the one %s: %s", root, arms, tc.arm, tc.why)
 			}

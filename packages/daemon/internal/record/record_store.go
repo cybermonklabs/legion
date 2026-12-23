@@ -1663,9 +1663,7 @@ type Store interface {
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
 	OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, newest int) (IntakeGiveUps, error)
-	// IntakeGiveUpByID reads the full message of project's give-up, including closed records.
 	IntakeGiveUpByID(ctx context.Context, tx pgx.Tx, project string, id int64) (IntakeFailure, error)
-	// GiveUpGoneKeptReview moves a kept review GitHub reports gone in issue's PR recording.
 	GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, issue string, id int64, lastError string, now time.Time) (IntakeFailure, bool, error)
 	// FinishOutbox ends the run of row id that leaseToken holds: it deletes the row, or frees it to
 	// run again at once where an enqueue queued it again during the run (Postgres's finishLease). A

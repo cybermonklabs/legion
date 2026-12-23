@@ -31,8 +31,6 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		settlements := subscribeDispatchSettlements(t, r.js, r.cfg.Project)
 		seq := r.publishProjectUpdate(id, r.projectUpdate(id, 50))
 		marker := rankCueMarker(r, id)
-		// The exemption control commits a marker instead of reading HTTP. Check for either
-		// effect so it fails on the forged state, not on a missing broker advisory.
 		testwait.Eventually(t, "the future cue to read Dispatch or commit a forged marker", func() bool {
 			return r.processedAs("dispatch", marker) || len(r.board.logReadsAfter(id-1)) > 0
 		})

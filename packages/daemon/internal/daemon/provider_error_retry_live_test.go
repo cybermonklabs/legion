@@ -105,7 +105,6 @@ const (
 	malformedProvider  = "malformed"
 )
 
-// The sixth send's error is the first to earn a provider-errors notice.
 const ladderSends = 6
 
 // ladderWaitedOut is how many of the ladder's rungs the proof waits out where they are real: its
@@ -224,8 +223,6 @@ func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	return r
 }
 
-// Register a controller and give it a live listener topic so a stray copy would reach it.
-// The proof reads the listener, so it does not start a controller process.
 func (r *providerErrorLive) registerController() {
 	t := r.t
 	t.Helper()

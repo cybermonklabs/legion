@@ -22,8 +22,6 @@
 # holds the handoff past `worker_rpc_timeout_seconds` and past 30 s still returns its real answer,
 # and a `fresh_session` asked for while it runs is refused; a refused handoff and an already
 # compacted session are reported to the caller with the owed task sent again all the same; six
-# turns in a row in a provider error tell the issue's architect. A compaction that ran puts
-# that count back to zero so six more tell the architect a second time. A suspended, stopped, failed and
 # a Claude Code worker, a worker in a turn and role `controller` are each refused in their own
 # words through both doors; a fresh session starts the phase worker on its issue's current
 # phase task and the root architect on its catch-up; and a fresh session asked for a claim whose
