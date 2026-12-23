@@ -106,7 +106,7 @@ func (m GitHubApp) sendAsApp(ctx context.Context, client *http.Client, request A
 	if len(request.Query) > 0 {
 		target += "?" + request.Query.Encode()
 	}
-	attempt, cancel := context.WithTimeout(ctx, mintAttemptTimeout)
+	attempt, cancel := m.Retry.attemptContext(ctx)
 	outbound, err := githubRequest(attempt, request.Method, target, jwt, nil)
 	if err != nil {
 		cancel()

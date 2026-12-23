@@ -152,7 +152,7 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, test.wantRun, RunJobs("acme/widgets", 700, fetched, settings.Production()), true); err != nil {
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, test.wantRun, RunJobs("acme/widgets", 700, fetched, settings.Production()), ListedAfterEnd(run.RunAttempt)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
@@ -394,7 +394,7 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			if err != nil {
 				r.t.Fatal(err)
 			}
-			if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", 1700, nil, RunJobs("acme/widgets", 1700, fetched, r.settings.Production()), true); err != nil {
+			if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", 1700, nil, RunJobs("acme/widgets", 1700, fetched, r.settings.Production()), ListedAfterEnd(nil)); err != nil {
 				r.t.Fatal(err)
 			}
 			r.record(1)
@@ -467,7 +467,7 @@ func (r deployAttemptRig) skipped(id int64, attempt int) {
 		r.t.Fatal(err)
 	}
 	jobs := RunJobs("acme/widgets", id, fetched, r.settings.Production())
-	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", id, &attempt, jobs, JobsComplete(jobs)); err != nil {
+	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", id, &attempt, jobs, ListedAfterEnd(&attempt)); err != nil {
 		r.t.Fatalf("store attempt %d's skipped production job of run %d: %v", attempt, id, err)
 	}
 }
@@ -534,7 +534,11 @@ func storeProductionJobListing(t *testing.T, ctx context.Context, pool *store.Po
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = UpsertRunJobs(ctx, pool, "acme/widgets", id, &attempt, jobs, JobsComplete(jobs))
+	listing := ListedWhileRunning()
+	if done != nil {
+		listing = ListedAfterEnd(&attempt)
+	}
+	err = UpsertRunJobs(ctx, pool, "acme/widgets", id, &attempt, jobs, listing)
 	if !sameAttempt(&attempt, current) {
 		if !errors.Is(err, ErrRunAttemptMoved) {
 			t.Fatalf("store attempt %d's noncurrent job of run %d: %v; want ErrRunAttemptMoved", attempt, id, err)
@@ -611,7 +615,7 @@ func TestADeployOfTwoProductionJobsKeepsTheFirstToPass(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows := RunJobs("acme/widgets", id, fetched, settings.Production())
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, new(1), rows, JobsComplete(rows)); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, new(1), rows, ListedAfterEnd(new(1))); err != nil {
 			t.Fatalf("store the jobs of run %d: %v", id, err)
 		}
 	}
@@ -695,7 +699,7 @@ func TestAListingReadUnderAnOlderRuleDoesNotDeployWhatTheCurrentRuleRefuses(t *t
 	}
 	for _, rule := range []Production{older, settings.Production()} {
 		rows := RunJobs("acme/widgets", 100, fetched, rule)
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, new(1), rows, JobsComplete(rows)); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, new(1), rows, ListedAfterEnd(new(1))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -727,28 +731,28 @@ func TestADeployNamesTheLatestAttemptsFirstProductionJobToPass(t *testing.T) {
 		{"a re-run of the failed jobs alone whose production job passes", func(r deployAttemptRig) {
 			r.run(100, 1, created, done(10), "failure")
 			storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 100, 1,
-				listedJob{name: us, started: at(1), done: done(5), conclusion: "success"},
-				listedJob{name: eu, started: at(1), done: done(6), conclusion: "failure"})
+				listedDeployJob{name: us, started: at(1), done: done(5), conclusion: "success"},
+				listedDeployJob{name: eu, started: at(1), done: done(6), conclusion: "failure"})
 			r.record(1)
 			r.deploy(100, 1, at(5), at(5))
 			r.run(100, 2, at(20), done(30), "success")
 			storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 100, 2,
-				listedJob{name: us, started: at(1), done: done(5), conclusion: "success"},
-				listedJob{name: eu, started: at(21), done: done(25), conclusion: "success"})
+				listedDeployJob{name: us, started: at(1), done: done(5), conclusion: "success"},
+				listedDeployJob{name: eu, started: at(21), done: done(25), conclusion: "success"})
 			r.record(1)
 			r.deploy(100, 2, at(25), at(5))
 		}},
 		{"a re-run of every job, whose second production job passes first", func(r deployAttemptRig) {
 			r.run(200, 1, created, done(10), "success")
 			storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 200, 1,
-				listedJob{name: us, started: at(1), done: done(5), conclusion: "success"},
-				listedJob{name: eu, started: at(1), done: done(6), conclusion: "success"})
+				listedDeployJob{name: us, started: at(1), done: done(5), conclusion: "success"},
+				listedDeployJob{name: eu, started: at(1), done: done(6), conclusion: "success"})
 			r.record(1)
 			r.deploy(200, 1, at(5), at(5))
 			r.run(200, 2, at(20), done(30), "success")
 			storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 200, 2,
-				listedJob{name: us, started: at(21), done: done(28), conclusion: "success"},
-				listedJob{name: eu, started: at(21), done: done(24), conclusion: "success"})
+				listedDeployJob{name: us, started: at(21), done: done(28), conclusion: "success"},
+				listedDeployJob{name: eu, started: at(21), done: done(24), conclusion: "success"})
 			r.record(1)
 			r.deploy(200, 2, at(24), at(5))
 		}},
@@ -822,8 +826,8 @@ func TestADeployNeverMovesBackToAnEarlierAttempt(t *testing.T) {
 	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
 	done := func(minutes int) *time.Time { return new(at(minutes)) }
-	job := func(started, finished int, stepConclusion string) listedJob {
-		return listedJob{name: settings.ProductionJobNames[0], started: at(started), done: done(finished), conclusion: "success",
+	job := func(started, finished int, stepConclusion string) listedDeployJob {
+		return listedDeployJob{name: settings.ProductionJobNames[0], started: at(started), done: done(finished), conclusion: "success",
 			step: step, stepConclusion: stepConclusion}
 	}
 	r := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: noStep, created: created}
@@ -855,15 +859,15 @@ func TestADeployCorrectsToAnEarlierPassOfItsAttemptThatALaterListingShows(t *tes
 	done := func(minutes int) *time.Time { return new(at(minutes)) }
 	r, us, eu := twoProductionJobsRig(t, created)
 	r.run(100, 1, created, done(10), "success")
-	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 100, 1, listedJob{name: eu, started: at(1), done: done(6), conclusion: "success"})
+	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 100, 1, listedDeployJob{name: eu, started: at(1), done: done(6), conclusion: "success"})
 	r.record(1)
 	r.deploy(100, 1, at(6), at(6))
 	r.run(200, 1, at(40), done(50), "success")
-	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 200, 1, listedJob{name: us, started: at(41), done: done(45), conclusion: "success"})
+	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 200, 1, listedDeployJob{name: us, started: at(41), done: done(45), conclusion: "success"})
 	r.record(1)
 	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 100, 1,
-		listedJob{name: us, started: at(1), done: done(5), conclusion: "success"},
-		listedJob{name: eu, started: at(1), done: done(6), conclusion: "success"})
+		listedDeployJob{name: us, started: at(1), done: done(5), conclusion: "success"},
+		listedDeployJob{name: eu, started: at(1), done: done(6), conclusion: "success"})
 	r.record(1)
 	r.deploy(100, 1, at(5), at(5))
 	r.record(0)
@@ -884,8 +888,8 @@ func TestADeployCorrectsToTheNextPassOfItsAttemptWhereItsOwnNoLongerPasses(t *te
 	withStep.ProductionApplyStepName = new(step)
 	r.run(100, 1, created, done(10), "success")
 	storeRunListing(t, r.ctx, r.pool, withStep.Production(), 100, 1,
-		listedJob{name: us, started: at(1), done: done(5), conclusion: "success", step: step, stepConclusion: "skipped"},
-		listedJob{name: eu, started: at(1), done: done(6), conclusion: "success", step: step, stepConclusion: "success"})
+		listedDeployJob{name: us, started: at(1), done: done(5), conclusion: "success", step: step, stepConclusion: "skipped"},
+		listedDeployJob{name: eu, started: at(1), done: done(6), conclusion: "success", step: step, stepConclusion: "success"})
 	r.record(1)
 	r.deploy(100, 1, at(5), at(5))
 	r.settings = withStep
@@ -908,9 +912,9 @@ func TestAConcludedJobWithNoCompletionKeepsTheApplyStepItRead(t *testing.T) {
 	completed := started.Add(5 * time.Minute)
 	step := *settings.ProductionApplyStepName
 	storeRunListing(t, ctx, pool, settings.Production(), 100, 1,
-		listedJob{name: settings.ProductionJobNames[0], started: started, conclusion: "success", step: step})
+		listedDeployJob{name: settings.ProductionJobNames[0], started: started, conclusion: "success", step: step})
 	storeRunListing(t, ctx, pool, older, 100, 1,
-		listedJob{name: settings.ProductionJobNames[0], started: started, done: &completed, conclusion: "success", step: step, stepConclusion: "success"})
+		listedDeployJob{name: settings.ProductionJobNames[0], started: started, done: &completed, conclusion: "success", step: step, stepConclusion: "success"})
 	deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings}.record(0)
 }
 
@@ -927,8 +931,8 @@ func TestTwoJobsOfOneNameAreTwoExecutions(t *testing.T) {
 	name := r.settings.ProductionJobNames[0]
 	r.run(100, 1, created, done(10), "failure")
 	storeRunListing(t, ctx, pool, r.settings.Production(), 100, 1,
-		listedJob{name: name, started: at(1), done: done(5), conclusion: "success"},
-		listedJob{name: name, started: at(2), done: done(6), conclusion: "failure"})
+		listedDeployJob{name: name, started: at(1), done: done(5), conclusion: "success"},
+		listedDeployJob{name: name, started: at(2), done: done(6), conclusion: "failure"})
 	r.record(1)
 	r.deploy(100, 1, at(5), at(5))
 }
@@ -1057,7 +1061,7 @@ func applyStepRun(t *testing.T, ctx context.Context, pool *store.Pool) (Delivery
 	storeDeployRunAttempt(t, ctx, pool, 100, 1, started.Add(-5*time.Minute), started.Add(-5*time.Minute), &completed, "success")
 	return settings, func(rule Production, stepConclusion string) {
 		t.Helper()
-		job := listedJob{name: settings.ProductionJobNames[0], started: started, step: step}
+		job := listedDeployJob{name: settings.ProductionJobNames[0], started: started, step: step}
 		if stepConclusion != "" {
 			job.done, job.conclusion, job.stepConclusion = &completed, "success", stepConclusion
 		}
@@ -1065,7 +1069,7 @@ func applyStepRun(t *testing.T, ctx context.Context, pool *store.Pool) (Delivery
 	}
 }
 
-type listedJob struct {
+type listedDeployJob struct {
 	name                 string
 	started              time.Time
 	done                 *time.Time
@@ -1073,7 +1077,7 @@ type listedJob struct {
 	step, stepConclusion string
 }
 
-func storeRunListing(t *testing.T, ctx context.Context, pool *store.Pool, rule Production, id int64, attempt int, jobs ...listedJob) {
+func storeRunListing(t *testing.T, ctx context.Context, pool *store.Pool, rule Production, id int64, attempt int, jobs ...listedDeployJob) {
 	t.Helper()
 	items := make([]map[string]any, len(jobs))
 	for i, job := range jobs {
@@ -1102,7 +1106,7 @@ func storeRunListing(t *testing.T, ctx context.Context, pool *store.Pool, rule P
 		t.Fatal(err)
 	}
 	rows := RunJobs("acme/widgets", id, fetched, rule)
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, &attempt, rows, JobsComplete(rows)); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, &attempt, rows, ListedAfterEnd(&attempt)); err != nil {
 		t.Fatalf("store attempt %d's listing of run %d: %v", attempt, id, err)
 	}
 }

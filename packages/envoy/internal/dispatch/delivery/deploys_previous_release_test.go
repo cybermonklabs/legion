@@ -141,7 +141,7 @@ func (p previousRelease) jobs(repo string, runID int64, jobs []DeliveryRunJob) {
 	}
 	var found bool
 	if err := p.pool.QueryRow(p.ctx, previousUpsertRunJobs, repo, runID, names, started, completed, conclusions, steps, stepConclusions,
-		JobsComplete(jobs)).Scan(&found); err != nil || !found {
+		jobsComplete(jobs)).Scan(&found); err != nil || !found {
 		p.t.Fatalf("the previous release's jobs write of run %d = found %v, %v", runID, found, err)
 	}
 }

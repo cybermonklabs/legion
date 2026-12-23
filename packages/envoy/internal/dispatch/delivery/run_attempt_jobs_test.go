@@ -153,7 +153,7 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
 		t.Fatalf("store attempt 1: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1))); err != nil {
 		t.Fatalf("store attempt 1's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(1), "after attempt 1's complete listing")
@@ -185,7 +185,7 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 		t.Fatalf("store attempt 2's start: %v", err)
 	}
 	delivery := withDeliveryID(ctx, "late-attempt-1")
-	err := UpsertRunJobs(delivery, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), true)
+	err := UpsertRunJobs(delivery, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1)))
 	if !errors.Is(err, ErrRunAttemptMoved) {
 		t.Fatalf("attempt 1's late jobs write answered %v; want ErrRunAttemptMoved", err)
 	}
@@ -198,7 +198,7 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 	requireJobsProof(t, ctx, pool, nil, "after attempt 1's late write")
 	replay := attemptJobs(1)
 	replay[0].Name = "replay must not be stored"
-	if err := UpsertRunJobs(delivery, pool, "acme/widgets", attemptRunID, new(1), replay, true); err != nil {
+	if err := UpsertRunJobs(delivery, pool, "acme/widgets", attemptRunID, new(1), replay, ListedAfterEnd(new(1))); err != nil {
 		t.Fatalf("the same delivery was not deduplicated: %v", err)
 	}
 	var observed int
@@ -273,7 +273,7 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(2, true)); err != nil {
 		t.Fatalf("store attempt 2: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), ListedAfterEnd(new(2))); err != nil {
 		t.Fatalf("store attempt 2's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(2), "after attempt 2's complete listing")

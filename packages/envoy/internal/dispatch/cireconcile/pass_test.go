@@ -1195,8 +1195,6 @@ func (h *harness) requireHeadAtSameSecond(sha string) {
 	}
 }
 
-// requireFormerHead fails the test unless sha is a former head of repository's pull request number
-// (pull_request_former_heads), and the row holds another head.
 func (h *harness) requireFormerHead(repository string, number int64, sha string) {
 	h.t.Helper()
 	var former bool

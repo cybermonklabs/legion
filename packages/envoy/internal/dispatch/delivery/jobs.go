@@ -190,7 +190,7 @@ func (j *JobIntake) read(ctx context.Context, key runKey) {
 		j.tuning.log.Error("dispatch delivery: read the attempt of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 		return
 	}
-	fetched, err := ListWorkflowRunJobs(ctx, j.clock, j.github, owner, repo, key.runID)
+	fetched, _, err := ListWorkflowRunJobs(ctx, j.clock, j.github, owner, repo, key.runID)
 	if err != nil {
 		j.tuning.log.Warn("dispatch delivery: read the jobs of a running deploy run; its end reads them again", "repo", key.repo, "run_id", key.runID, "error", err)
 		return
@@ -200,7 +200,7 @@ func (j *JobIntake) read(ctx context.Context, key runKey) {
 		production = settings.Production()
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
-	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, JobsComplete(jobs)); err != nil {
+	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, ListedWhileRunning()); err != nil {
 		j.tuning.log.Error("dispatch delivery: store the jobs of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 	}
 }

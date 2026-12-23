@@ -106,7 +106,7 @@ func (r provenanceRig) listing(id int64, attempt int, jobs ...githubJob) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", id, current, rows, JobsComplete(rows)); err != nil {
+	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", id, current, rows, ListedAfterEnd(&attempt)); err != nil {
 		r.t.Fatalf("store attempt %d's listing of run %d: %v", attempt, id, err)
 	}
 }
@@ -546,7 +546,7 @@ func TestAJobListedWithoutItsAttemptOrStartIsReadAgainWithEveryAttempt(t *testin
 				t.Fatal(err)
 			}
 			rows := RunJobs("acme/widgets", 100, fetched, rig.settings.Production())
-			if err := UpsertRunJobs(rig.ctx, rig.pool, "acme/widgets", 100, new(2), rows, JobsComplete(rows)); err != nil {
+			if err := UpsertRunJobs(rig.ctx, rig.pool, "acme/widgets", 100, new(2), rows, ListedAfterEnd(new(2))); err != nil {
 				t.Fatal(err)
 			}
 			if written := rig.record(); written != 0 {
@@ -999,14 +999,14 @@ func TestAListingThatNamesNoApplyStepRefusesTheJob(t *testing.T) {
 	started := time.Date(2026, 12, 15, 12, 5, 0, 0, time.UTC)
 	completed := started.Add(5 * time.Minute)
 	storeRunListing(t, ctx, pool, settings.Production(), 100, 1,
-		listedJob{name: settings.ProductionJobNames[0], started: started, done: &completed, conclusion: "success"})
+		listedDeployJob{name: settings.ProductionJobNames[0], started: started, done: &completed, conclusion: "success"})
 	rig := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings}
 	rig.record(0)
 	storeDeployRunAttempt(t, ctx, pool, 200, 1, started.Add(-5*time.Minute), started.Add(-5*time.Minute), &completed, "success")
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 200, new(1), []DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: 200, Name: settings.ProductionJobNames[0], RunAttempt: new(1), StartedAt: &started,
 		CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
-	}}, true); err != nil {
+	}}, ListedAfterEnd(new(1))); err != nil {
 		t.Fatal(err)
 	}
 	rig.record(1)
@@ -1028,7 +1028,7 @@ func TestAJobsFactsAndStepsStayAsAListingFirstFoundThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := RunJobs("acme/widgets", 100, fetched, Production{JobNames: settings.ProductionJobNames})
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, new(1), rows, JobsComplete(rows)); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, new(1), rows, ListedAfterEnd(new(1))); err != nil {
 		t.Fatal(err)
 	}
 	started := time.Date(2026, 12, 15, 12, 5, 0, 0, time.UTC)
@@ -1036,7 +1036,7 @@ func TestAJobsFactsAndStepsStayAsAListingFirstFoundThem(t *testing.T) {
 		if err := UpsertRunJobs(ctx, pool, "acme/widgets", 100, new(1), []DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: 100, Name: name, JobID: 1001, RunAttempt: new(1), StartedAt: &started,
 			CompletedAt: new(time.Date(2026, 12, 15, 12, minute, 0, 0, time.UTC)), Conclusion: new(DeliveryJobConclusionSuccess),
-		}}, true); err != nil {
+		}}, ListedAfterEnd(new(1))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1131,10 +1131,10 @@ func TestADeployThePreviousReleaseNamedMovesToNoEarlierAttempt(t *testing.T) {
 	r := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings, created: created}
 	r.run(200, 1, at(1), new(at(10)), "success")
 	storeRunListing(t, ctx, pool, settings.Production(), 200, 1,
-		listedJob{name: settings.ProductionJobNames[0], started: at(2), done: new(at(5)), conclusion: "success", step: step, stepConclusion: "success"})
+		listedDeployJob{name: settings.ProductionJobNames[0], started: at(2), done: new(at(5)), conclusion: "success", step: step, stepConclusion: "success"})
 	r.run(200, 2, at(20), new(at(30)), "success")
 	storeRunListing(t, ctx, pool, settings.Production(), 200, 2,
-		listedJob{name: settings.ProductionJobNames[0], started: at(21), done: new(at(25)), conclusion: "success", step: step, stepConclusion: "skipped"})
+		listedDeployJob{name: settings.ProductionJobNames[0], started: at(21), done: new(at(25)), conclusion: "success", step: step, stepConclusion: "skipped"})
 	r.record(0)
 	r.deploy(200, 2, at(25), at(25))
 }

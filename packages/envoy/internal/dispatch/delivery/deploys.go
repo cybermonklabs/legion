@@ -279,6 +279,17 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, "delivery"); err != nil {
 		return 0, err
 	}
+	production := settings.Production()
+	var current bool
+	if err := tx.QueryRow(ctx, `select coalesce((select deploy_repo = $1 and production_job_names = $2::text[]
+			and production_apply_step_name is not distinct from $3::text
+		from delivery_settings where singleton for share), false)`,
+		settings.DeployRepo, production.JobNames, production.ApplyStep).Scan(&current); err != nil {
+		return 0, err
+	}
+	if !current {
+		return 0, nil
+	}
 	if claimed, err := claimEffect(ctx, tx, effectDeployRecorded); err != nil || !claimed {
 		return 0, err
 	}
@@ -286,7 +297,6 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, settings.DeployRepo).Scan(&boot); err != nil {
 		return 0, err
 	}
-	production := settings.Production()
 	rows, err := tx.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep)
 	if err != nil {
 		return 0, err

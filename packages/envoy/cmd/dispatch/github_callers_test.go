@@ -503,7 +503,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if err := delivery.UpsertRunJobs(t.Context(), database.Pool, "acme/deploy", 9002, new(2), []delivery.DeliveryRunJob{{
 				Repo: "acme/deploy", RunID: 9002, Name: "production", JobID: 90021, RunAttempt: new(2), StartedAt: &started,
 				CompletedAt: new(started.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
-			}}, true); err != nil {
+			}}, delivery.ListedAfterEnd(new(2))); err != nil {
 				t.Fatalf("seed the re-run's production job: %v", err)
 			}
 			if err := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RepairDeployProvenance(t.Context()); err != nil {

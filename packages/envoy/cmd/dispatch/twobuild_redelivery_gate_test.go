@@ -167,7 +167,6 @@ func (s *standIn) handler(sender string) http.Handler {
 	})
 }
 
-// The caller holds mu, so a reader sees the request update or gets woken by it.
 func (s *standIn) notify() {
 	close(s.changed)
 	s.changed = make(chan struct{})
@@ -224,8 +223,6 @@ func (s *standIn) within(sender string, from, to time.Time) []gitHubRequest {
 	return out
 }
 
-// waitForSweeps observes arrivals, including requests that have not finished. A
-// quiet window succeeds only when its real deadline passes without an arrival.
 func (s *standIn) waitForSweeps(t *testing.T, sender string, from, until time.Time, n int) []gitHubRequest {
 	t.Helper()
 	deadline := until
@@ -480,7 +477,6 @@ func (w *twoImages) killDispatch(t *testing.T, p *dispatchProcess) (time.Time, r
 		t.Fatalf("kill the process: %v", err)
 	}
 	p.WaitExit(t, "SIGKILL")
-	// Read the expiry the dead writer left behind, not a value it could still renew.
 	gate := w.gate(t)
 	if gate.Until.IsZero() || !strings.Contains(gate.Holder, "/"+strconv.Itoa(p.Cmd.Process.Pid)+"/") {
 		t.Fatalf("the killed Dispatch left no open gate of its own: %+v", gate)
@@ -663,7 +659,6 @@ func TestTwoImagesRollbackAfterASIGKILLTheEarlierImageStaysStoppedUntilTheHandof
 	if !strings.Contains(out, twoImagesHandoffHandedBack) {
 		t.Fatalf("the handoff did not hand back:\n%s", out)
 	}
-	// Both binaries use the wall clock, so this observation must reach the full Retry-After reset.
 	w.requireQuiet(t, inFlight.at, inFlight.reset, "the 429 the listener met after the kill")
 	w.requireResumed(t, "earlier", inFlight.reset, 10*time.Second)
 	if after := w.github.within("listener", inFlight.at, time.Now()); len(after) > 0 {
@@ -684,7 +679,6 @@ func TestTwoImagesWithNoDispatchTheListenerStopsAndResumesWhenOneTakesTheLease(t
 	w.waitForRenewedGate(t, current)
 	killed, gate := w.killDispatch(t, current)
 	bound := gate.Until.Add(-(githubapp.RequestTimeout + 5*time.Second))
-	// Observe the stopped listener through expiry and the original 40 s past it.
 	if swept := w.github.waitForSweeps(t, "listener", bound, gate.Until.Add(40*time.Second), 1); len(swept) > 0 {
 		t.Errorf("the listener swept with no Dispatch at or after the gate's bound %s:\n%v", stamp(bound), swept)
 	}

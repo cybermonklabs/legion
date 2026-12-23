@@ -922,9 +922,6 @@ func (r *Reconciler) retireUnderHeadLock(ctx context.Context, writer Writer, req
 	return
 }
 
-// finishRetirement runs RetireVerify's stream and episode guards and deletes request only when the
-// stop commits or the episode already ended. Before deleting, recordStop records and logs a newly
-// proved retirement when supplied.
 func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any, check func(pgx.Tx) (bool, error), recordStop func(revision uint64)) (retired, goOn bool) {
 	var outcome retirementOutcome
 	var revision uint64
