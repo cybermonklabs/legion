@@ -834,9 +834,8 @@ type Config struct {
 	// it lapses, so taking an entry out stops that registrar's new registrations at once and its
 	// old ones within 24 hours.
 	PodRegistrars api.PodRegistrars
-	// BROKER_ACTOR_PILOT: optional account=subject=actor-uid=registrar=owner binding for one
-	// dedicated Google identity. The account's existing exchange entry fixes its project,
-	// person and session, and the registrar must be an existing service login.
+	// BROKER_ACTOR_PILOT: optional account=subject=actor-uid=registrar=owner=project=person=session=audience binding for one dedicated Google identity.
+	// The registrar must be an existing service login. Do not list the pilot account in a VM service.
 	ActorPilot *exchange.ActorPilot
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as

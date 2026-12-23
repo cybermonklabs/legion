@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
-const actorBindingsPath = "/v1/oauth/exchange/actor-bindings"
-
 // actorBindingBody names the session and generation the caller's own registrar owns.
 type actorBindingBody struct {
 	// Session is the pilot's fixed session.
@@ -23,7 +21,22 @@ type actorBindingBody struct {
 	Thumbprint string `json:"thumbprint"`
 }
 
-type actorBindingResponse = oauthstore.ActorBinding
+type actorBindingResponse struct {
+	// ID selects this binding at the key-proof renewal endpoint.
+	ID string `json:"binding_id"`
+	// Session is the pilot's fixed session.
+	Session string `json:"session"`
+	// ActorUID is the unique identifier of the actor the session runs in.
+	ActorUID string `json:"actor_uid"`
+	// Generation distinguishes this binding from others of the same session.
+	Generation int64 `json:"binding_generation"`
+	// Registrar is the authenticated service account that wrote the binding.
+	Registrar string `json:"registrar"`
+	// Owner is the registrar's configured owner name.
+	Owner string `json:"owner"`
+	// Thumbprint names the public key the session proves at bootstrap and renewal.
+	Thumbprint string `json:"thumbprint"`
+}
 
 func (b actorBindingBody) binding() oauthstore.ActorBinding {
 	return oauthstore.ActorBinding{Session: b.Session, ActorUID: b.ActorUID, Generation: b.Generation, Thumbprint: b.Thumbprint}
@@ -39,8 +52,10 @@ func (s *server) registerActorBinding(w http.ResponseWriter, r *http.Request, re
 		writeActorBindingError(w, err)
 		return
 	}
-	var response actorBindingResponse = binding
-	writeJSON(w, http.StatusOK, response)
+	writeJSON(w, http.StatusOK, actorBindingResponse{
+		ID: binding.ID, Session: binding.Session, ActorUID: binding.ActorUID, Generation: binding.Generation,
+		Registrar: binding.Registrar, Owner: binding.Owner, Thumbprint: binding.Thumbprint,
+	})
 }
 
 func (s *server) endActorBinding(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {

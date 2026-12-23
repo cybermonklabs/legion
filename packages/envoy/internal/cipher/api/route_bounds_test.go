@@ -48,13 +48,16 @@ func TestEachBoundedRouteEndsBeforeItsCallersGiveUp(t *testing.T) {
 	// whose calls internal/oidc bounds, and the Go clients.
 	oauthCallers := append([]callerTimeout{{"oidc.TokenTimeout", oidc.TokenTimeout}}, goClients...)
 	callers := map[string][]callerTimeout{
-		http.MethodPost + " /v1/grants/{id}/values":             goClients,
-		http.MethodPost + " /v1/secrets/{name}/reread":          goClients,
-		http.MethodGet + " /v1/pending":                         dispatch,
-		http.MethodPost + " /v1/grants/{id}/revoke-by-approver": dispatch,
-		http.MethodPost + " /v1/oauth/device_authorization":     oauthCallers,
-		http.MethodPost + " /v1/oauth/token":                    oauthCallers,
-		http.MethodPost + " /v1/oauth/revoke":                   oauthCallers,
+		http.MethodPost + " /v1/grants/{id}/values":                       goClients,
+		http.MethodPost + " /v1/secrets/{name}/reread":                    goClients,
+		http.MethodGet + " /v1/pending":                                   dispatch,
+		http.MethodPost + " /v1/grants/{id}/revoke-by-approver":           dispatch,
+		http.MethodPost + " /v1/oauth/device_authorization":               oauthCallers,
+		http.MethodPost + " /v1/oauth/exchange/actor-bindings":            goClients,
+		http.MethodPost + " /v1/oauth/exchange/actor-bindings/end":        goClients,
+		http.MethodPost + " /v1/oauth/exchange/actor-bindings/{id}/renew": goClients,
+		http.MethodPost + " /v1/oauth/token":                              oauthCallers,
+		http.MethodPost + " /v1/oauth/revoke":                             oauthCallers,
 	}
 	table := map[string]routeHandler{}
 	for _, route := range routes() {

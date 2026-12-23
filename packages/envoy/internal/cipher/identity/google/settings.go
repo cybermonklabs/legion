@@ -108,7 +108,7 @@ var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 // before any other setting here, and then loads the rest in this order through
 // LoadConfigWithServiceBindings, which takes that parse from the caller instead.
 func LoadConfig(getenv func(string) string) (Config, error) {
-	return loadConfig(getenv, func() (ServiceBindings, error) { return ParseServiceBindings(getenv) })
+	return loadConfigWithPilot(getenv, func() (ServiceBindings, error) { return ParseServiceBindings(getenv) })
 }
 
 // loadConfig is LoadConfig with BROKER_VM_SERVICES' parse given as bindings, which it asks for
@@ -246,7 +246,7 @@ func (c Config) Serves(use identity.Use, site identity.Site) error {
 // NamedAsCaller, which WithShared fills, is whether an API account (BROKER_API_ACCOUNTS) or an
 // edge-listener entry (BROKER_NATS_SERVICES) names a Google account.
 func (c Config) Check() error {
-	if c.Audience != "" && !c.NamedAsCaller && len(c.ServicesByAccount) == 0 {
+	if c.Audience != "" && !c.NamedAsCaller && len(c.ServicesByAccount) == 0 && c.ActorPilot == nil {
 		return fmt.Errorf("BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted")
 	}
 	return nil

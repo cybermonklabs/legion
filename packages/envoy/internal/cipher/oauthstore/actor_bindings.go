@@ -13,21 +13,10 @@ var ErrActorBindingUnavailable = errors.New("actor binding is absent, ended or c
 
 // ActorBinding is the registrar's immutable registration of the first key for one generation.
 type ActorBinding struct {
-	// ID selects this binding at the key-proof renewal endpoint.
-	ID string `json:"binding_id"`
-	// Session is the pilot's fixed session.
-	Session string `json:"session"`
-	// ActorUID is the unique identifier of the actor the session runs in.
-	ActorUID string `json:"actor_uid"`
-	// Generation distinguishes this binding from others of the same session.
-	Generation int64 `json:"binding_generation"`
-	// Registrar is the authenticated service account that wrote the binding.
-	Registrar string `json:"registrar"`
-	// Owner is the registrar's configured owner name.
-	Owner string `json:"owner"`
-	// Thumbprint names the public key the session proves at bootstrap and renewal.
-	Thumbprint   string `json:"thumbprint"`
-	Bootstrapped bool   `json:"-"`
+	ID, Session, ActorUID        string
+	Generation                   int64
+	Registrar, Owner, Thumbprint string
+	Bootstrapped                 bool
 }
 
 const actorBindingColumns = `id::text, session, actor_uid, generation, registrar, owner, thumbprint, bootstrapped`

@@ -1665,9 +1665,12 @@ listener of an older build refuses a narrowed token's project scope, so it answe
 
 ### Bind the actor pilot
 
-Set `BROKER_ACTOR_PILOT` to `account=subject=actor-uid=registrar=owner`.
-The account must be dedicated to one session and project in `BROKER_VM_EXCHANGE_ACCOUNTS`; the value `subject` is the account ID in Google's signed `sub` claim.
-Give the registrar a service login and deploy the binding-aware build to all replicas before listing the pilot's Google account.
+Set `BROKER_ACTOR_PILOT` to `account=subject=actor-uid=registrar=owner=project=person=session=audience`.
+The value `subject` is the account ID in Google's signed `sub` claim.
+Give the registrar a service login.
+The setting grants the dedicated account one fixed project and session.
+Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`; a broker that does not understand actor bindings must not exchange its token.
+If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
 
 The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation` and `thumbprint`.
 The session exchanges its Google token with a proof of the registered key at `POST /v1/oauth/token`; it gets no launcher credential.

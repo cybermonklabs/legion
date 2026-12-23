@@ -134,7 +134,8 @@ type Config struct {
 	// each one carries its account's service (BROKER_VM_SERVICES), the pins (BROKER_VM_PROJECTS
 	// and BROKER_VM_INSTANCES) and, where the two settings name them, the person and the project
 	// or the job's projects, and the session.
-	Machines []GoogleEntry
+	Machines   []GoogleEntry
+	ActorPilot *exchange.ActorPilot
 	// BROKER_VM_SERVICES: the VM services, whitespace-separated name=<service account email>
 	// entries, such as example-service=example-fleet@example-project.iam.gserviceaccount.com. A name
 	// is lowercase letters, digits and hyphens, at most 64, not shared; the account is a user-managed

@@ -9,15 +9,16 @@ func TestActorPilotSettingsRequireSingleProjectAndSession(t *testing.T) {
 	const (
 		account   = "actor-pilot@example-project.iam.gserviceaccount.com"
 		registrar = "system:serviceaccount:example:watch"
-		grant     = account + "=TEST=ada@example.com=pilot-session"
+		binding   = account + "=123456=pilot-uid=" + registrar + "=theorem-session"
+		valid     = binding + "=TEST=ada@example.com=pilot-session=cipher"
 	)
 	for _, row := range []struct {
-		name, grants, wantErr string
+		name, entry, wantErr string
 	}{
-		{"one fixed session and project", grant, ""},
-		{"missing fixed session", account + "=TEST=ada@example.com", "dedicated BROKER_VM_EXCHANGE_ACCOUNTS entry"},
-		{"second project", grant + " " + account + "=OTHER=ada@example.com=pilot-session", "names the service account " + account + " twice"},
-		{"second session", grant + " " + account + "=TEST=ada@example.com=other-session", "names the service account " + account + " twice"},
+		{"one fixed session and project", valid, ""},
+		{"missing fixed session", binding + "=TEST=ada@example.com==cipher", "BROKER_ACTOR_PILOT"},
+		{"second project", valid + " " + binding + "=OTHER=ada@example.com=pilot-session=cipher", "requires one"},
+		{"second session", valid + " " + binding + "=TEST=ada@example.com=other-session=cipher", "requires one"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			e := validEnv()
@@ -25,10 +26,7 @@ func TestActorPilotSettingsRequireSingleProjectAndSession(t *testing.T) {
 			e["BROKER_K8S_OIDC_AUDIENCE"] = "cipher"
 			e["BROKER_SERVICES"] = "example-watch=" + registrar
 			e["BROKER_SERVICE_LOGINS"] = "example-watch=" + registrar
-			e["BROKER_GOOGLE_OIDC_AUDIENCE"] = "cipher"
-			e["BROKER_VM_SERVICES"] = "pilot=" + account
-			e["BROKER_VM_EXCHANGE_ACCOUNTS"] = row.grants
-			e["BROKER_ACTOR_PILOT"] = account + "=123456=pilot-uid=" + registrar + "=theorem-session"
+			e["BROKER_ACTOR_PILOT"] = row.entry
 			got, err := Load(env(e))
 			if row.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), row.wantErr) {

@@ -83,6 +83,7 @@ go_test(
     srcs = [
         "account_google_test.go",
         "account_limit_test.go",
+        "actor_binding_wire_test.go",
         "airlock_test.go",
         "api_test.go",
         "app_operations_test.go",

@@ -18,8 +18,6 @@ var (
 	ErrActorBindingInvalid      = errors.New("the binding requires a positive generation and a key thumbprint")
 )
 
-func (p *Provider) ServesActorPilot() bool { return p.exchange.ActorPilot != nil }
-
 func (p *Provider) actorBindingForRegistrar(registrar string, b *oauthstore.ActorBinding) error {
 	pilot := p.exchange.ActorPilot
 	if pilot == nil || pilot.Registrar != registrar || pilot.ActorUID != b.ActorUID || pilot.Session != b.Session {
