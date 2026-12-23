@@ -150,11 +150,23 @@ func queueSessionGroupLock(batch *pgx.Batch) {
 	store.QueueExec(batch, "take the delivery session groups' lock", key.Xact, key.Args...)
 }
 
-func writeSessionGroup(ctx context.Context, pool *store.Pool, id string, decide func(context.Context, store.Queryer) (func(*pgx.Batch), error)) (SessionGroup, error) {
-	var queue func(*pgx.Batch)
+// sessionGroupWrite is what a session group write's read under the session groups' key decided:
+// the statements that write it, and what its title clash refusal (refuseTitleClash) is judged
+// on: the group's name, its sessions after the write, those the write removes, and whether it sets
+// the name. Session titles and the sessions of pull requests are written without that key, so the
+// refusal runs inside the write's transaction, before its statements (sendSessionGroupWrite).
+type sessionGroupWrite struct {
+	name             string
+	members, removed []string
+	setsName         bool
+	queue            func(*pgx.Batch)
+}
+
+func writeSessionGroup(ctx context.Context, pool *store.Pool, id string, decide func(context.Context, store.Queryer) (*sessionGroupWrite, error)) (SessionGroup, error) {
+	var write *sessionGroupWrite
 	tx, err := beginSessionGroupWrite(ctx, pool, func(ctx context.Context, q store.Queryer) error {
 		var err error
-		if queue, err = decide(ctx, q); err == nil && queue == nil {
+		if write, err = decide(ctx, q); err == nil && write == nil {
 			return errSessionGroupUnchanged
 		}
 		return err
@@ -163,7 +175,7 @@ func writeSessionGroup(ctx context.Context, pool *store.Pool, id string, decide 
 		return SessionGroup{}, err
 	}
 	defer tx.Rollback(ctx)
-	group, err := sendSessionGroupWrite(ctx, tx, id, queue)
+	group, err := sendSessionGroupWrite(ctx, tx, id, write)
 	if err != nil {
 		return SessionGroup{}, err
 	}
@@ -173,10 +185,13 @@ func writeSessionGroup(ctx context.Context, pool *store.Pool, id string, decide 
 	return group, nil
 }
 
-func sendSessionGroupWrite(ctx context.Context, tx pgx.Tx, id string, queue func(*pgx.Batch)) (SessionGroup, error) {
+func sendSessionGroupWrite(ctx context.Context, tx pgx.Tx, id string, write *sessionGroupWrite) (SessionGroup, error) {
+	if err := refuseTitleClash(ctx, tx, write.name, write.members, write.removed, write.setsName); err != nil {
+		return SessionGroup{}, err
+	}
 	batch := &pgx.Batch{}
 	queueSessionGroupLock(batch)
-	queue(batch)
+	write.queue(batch)
 	var group SessionGroup
 	batch.Queue(sessionGroupByID, id).QueryRow(func(row pgx.Row) error {
 		var err error
@@ -259,23 +274,21 @@ func refuseTitleClash(ctx context.Context, q store.Queryer, name string, members
 }
 
 // CreateSessionGroup writes a new group named name holding sessions, after refusing, under the
-// session groups' lock, a session another group holds, a name another group has, and a name that
-// is the title of a session outside the group (writeSessionGroup). name is already trimmed and
-// sessions de-duplicated and non-empty. The group's id is drawn here, a random UUID as the
-// column's default draws one, so its writes and the read of it go in one round trip.
+// session groups' lock, a session another group holds and a name another group has, and, in its
+// transaction, a name that is the title of a session outside the group (writeSessionGroup). name
+// is already trimmed and sessions de-duplicated and non-empty. The group's id is drawn here, a
+// random UUID as the column's default draws one, so its writes and the read of it go in one round
+// trip.
 func CreateSessionGroup(ctx context.Context, pool *store.Pool, name string, sessions []string, actor model.Actor) (SessionGroup, error) {
 	if len(sessions) == 0 {
 		return SessionGroup{}, ErrSessionGroupEmpty
 	}
 	id := uuid.NewString()
-	return writeSessionGroup(ctx, pool, id, func(ctx context.Context, q store.Queryer) (func(*pgx.Batch), error) {
+	return writeSessionGroup(ctx, pool, id, func(ctx context.Context, q store.Queryer) (*sessionGroupWrite, error) {
 		if err := refuseHeldSessions(ctx, q, nil, sessions); err != nil {
 			return nil, err
 		}
 		if err := refuseTakenName(ctx, q, nil, name); err != nil {
-			return nil, err
-		}
-		if err := refuseTitleClash(ctx, q, name, sessions, nil, true); err != nil {
 			return nil, err
 		}
 		actorJSON, err := json.Marshal(actor)
@@ -286,7 +299,7 @@ func CreateSessionGroup(ctx context.Context, pool *store.Pool, name string, sess
 		// unlike an update's (UpdateSessionGroup): the insert writes the group's first version, and
 		// every later write of it stamps its time under the lock, after this transaction commits,
 		// so no later version holds an earlier time.
-		return func(batch *pgx.Batch) {
+		return &sessionGroupWrite{name: name, members: sessions, setsName: true, queue: func(batch *pgx.Batch) {
 			batch.Queue(`
 				insert into delivery_session_groups (id, name, created_by, updated_by) values ($1::uuid, $2, $3, $3)
 			`, id, name, actorJSON)
@@ -294,7 +307,7 @@ func CreateSessionGroup(ctx context.Context, pool *store.Pool, name string, sess
 				insert into delivery_session_group_members (session_id, group_id)
 				select unnest($1::text[]), $2::uuid
 			`, sessions, id)
-		}, nil
+		}}, nil
 	})
 }
 
@@ -317,11 +330,11 @@ type SessionGroupUpdate struct {
 // transaction.
 func UpdateSessionGroup(ctx context.Context, pool *store.Pool, id string, update SessionGroupUpdate, actor model.Actor) (SessionGroup, error) {
 	var current SessionGroup
-	group, err := writeSessionGroup(ctx, pool, id, func(ctx context.Context, q store.Queryer) (func(*pgx.Batch), error) {
-		var queue func(*pgx.Batch)
+	group, err := writeSessionGroup(ctx, pool, id, func(ctx context.Context, q store.Queryer) (*sessionGroupWrite, error) {
+		var write *sessionGroupWrite
 		var err error
-		current, queue, err = planSessionGroupUpdate(ctx, q, id, update, actor)
-		return queue, err
+		current, write, err = planSessionGroupUpdate(ctx, q, id, update, actor)
+		return write, err
 	})
 	if errors.Is(err, errSessionGroupUnchanged) {
 		return current, nil
@@ -330,9 +343,9 @@ func UpdateSessionGroup(ctx context.Context, pool *store.Pool, id string, update
 }
 
 // planSessionGroupUpdate reads, through q and under the session groups' lock, the group id as it
-// stands and what update changes of it, and answers that group and the statements that write the
-// change, nil where update changes nothing.
-func planSessionGroupUpdate(ctx context.Context, q store.Queryer, id string, update SessionGroupUpdate, actor model.Actor) (SessionGroup, func(*pgx.Batch), error) {
+// stands and what update changes of it, and answers that group and the write of the change, nil
+// where update changes nothing.
+func planSessionGroupUpdate(ctx context.Context, q store.Queryer, id string, update SessionGroupUpdate, actor model.Actor) (SessionGroup, *sessionGroupWrite, error) {
 	current, err := getSessionGroup(ctx, q, id)
 	if err != nil {
 		return SessionGroup{}, nil, err
@@ -372,14 +385,11 @@ func planSessionGroupUpdate(ctx context.Context, q store.Queryer, id string, upd
 			return SessionGroup{}, nil, err
 		}
 	}
-	if err := refuseTitleClash(ctx, q, name, members, removed, setsName); err != nil {
-		return SessionGroup{}, nil, err
-	}
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		return SessionGroup{}, nil, fmt.Errorf("encode session group editor: %w", err)
 	}
-	return current, func(batch *pgx.Batch) {
+	return current, &sessionGroupWrite{name: name, members: members, removed: removed, setsName: setsName, queue: func(batch *pgx.Batch) {
 		batch.Queue(`
 			update delivery_session_groups
 			set name = $2, updated_by = $3,
@@ -397,7 +407,7 @@ func planSessionGroupUpdate(ctx context.Context, q store.Queryer, id string, upd
 				select unnest($2::text[]), $1::uuid
 			`, id, added)
 		}
-	}, nil
+	}}, nil
 }
 
 // DeleteSessionGroup deletes the group id and its memberships, so its sessions show as themselves

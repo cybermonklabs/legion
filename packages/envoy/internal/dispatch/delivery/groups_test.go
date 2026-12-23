@@ -2,6 +2,8 @@ package delivery
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var groupTestActor = model.Actor{Kind: "user", ID: "alice"}
@@ -107,5 +110,69 @@ func TestEachRenameOfAGroupAheadOfTheClockHoldsALaterUpdatedAt(t *testing.T) {
 		if renamed.Name != name || !renamed.UpdatedAt.Equal(want) {
 			t.Fatalf("rename %d answered %q at %s, want %q at %s, one microsecond past the version before it", step+1, renamed.Name, renamed.UpdatedAt, name, want)
 		}
+	}
+}
+
+// seedTitledSession stores a merged pull request whose session is session, so the Delivery page
+// shows that session, and title as the session's title.
+func seedTitledSession(t *testing.T, ctx context.Context, pool *store.Pool, session, title string) {
+	t.Helper()
+	merged := time.Now().Add(-time.Hour)
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: "acme/titles", Number: 1, Title: "work by " + session, URL: "https://github.com/acme/titles/pull/1",
+		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Sessions: []string{session},
+	}); err != nil {
+		t.Fatalf("store a pull request of %s: %v", session, err)
+	}
+	if _, err := pool.Exec(ctx, `insert into session_titles (session_id, title, titled_at) values ($1, $2, now())`, session, title); err != nil {
+		t.Fatalf("title %s: %v", session, err)
+	}
+}
+
+// A session outside a group that takes the group's new name as its title after the write decided
+// under the session groups' key, and before its transaction began, refuses the write as a title
+// clash, on a create and a rename alike: titles are written without that key, so the write judges
+// them inside its transaction. The title changes at the BEGIN that follows the write's read of the
+// names other groups hold. Control: the write that judges titles before its transaction alone (the
+// group takes the session's title; fails).
+func TestATitleTakenBeforeAGroupWritesTransactionRefusesIt(t *testing.T) {
+	t.Parallel()
+	for _, write := range []struct {
+		name string
+		run  func(t *testing.T, ctx context.Context, traced, pool *store.Pool) (SessionGroup, error)
+	}{
+		{"create", func(_ *testing.T, ctx context.Context, traced, _ *store.Pool) (SessionGroup, error) {
+			return CreateSessionGroup(ctx, traced, "Crew", []string{"s1"}, groupTestActor)
+		}},
+		{"rename", func(t *testing.T, ctx context.Context, traced, pool *store.Pool) (SessionGroup, error) {
+			group := createCommittedGroup(t, ctx, pool, "Night shift", "s1")
+			name := "Crew"
+			return UpdateSessionGroup(ctx, traced, group.ID, SessionGroupUpdate{Name: &name}, groupTestActor)
+		}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedTitledSession(t, ctx, pool, "s-titled", "Old title")
+			gate := storetest.NewStatementGate()
+			traced := storetest.Traced(t, pool, gate, nil)
+			decided := false
+			var retitled error
+			gate.Arm(func(data pgx.TraceQueryStartData) bool {
+				decided = decided || strings.Contains(data.SQL, "lower(name) = lower($1)")
+				return decided && data.SQL == "begin"
+			}, func(context.Context, *pgx.Conn) {
+				_, retitled = pool.Exec(context.Background(), `update session_titles set title = 'Crew', titled_at = now() where session_id = 's-titled'`)
+			})
+			group, err := write.run(t, ctx, traced, pool)
+			if retitled != nil {
+				t.Fatalf("retitle s-titled before the %s's transaction: %v", write.name, retitled)
+			}
+			var clash *SessionGroupNameIsTitleError
+			if !errors.As(err, &clash) || clash.Session != "s-titled" {
+				t.Fatalf("the %s whose name s-titled took as its title before its transaction = %+v, %v; want it refused as that session's title",
+					write.name, group, err)
+			}
+		})
 	}
 }
