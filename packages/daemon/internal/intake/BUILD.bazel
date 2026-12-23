@@ -136,6 +136,7 @@ go_test(
         "durable_names_store_test.go",
         "durable_names_test.go",
         "engine_events_test.go",
+        "engine_requests_test.go",
         "envelope_role_field_test.go",
         "event_log_test.go",
         "fact_issue_test.go",
