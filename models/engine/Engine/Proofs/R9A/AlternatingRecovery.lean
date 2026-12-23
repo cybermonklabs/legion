@@ -1366,8 +1366,8 @@ private def pendingReleased (merge : OpaqueMerge.State) : RuleRunner.State :=
   let f := { s.fleet with fleet := { s.fleet.fleet with release := .ready 1 }, releaseActor := none }
   trackedFleet s (grantCursor merge) (.finishRelease 1) f
 
-private theorem pendingReleasePrefix (merge : OpaqueMerge.State) :
-    RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (pendingReleased merge) := by
+private theorem pendingIntentPrefix (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (pendingBeforePause merge) := by
   have caughtUp : RuleRunner.Step Original (atGrant merge) .daemon (.gap (.reconnect 3))
       (tracked (grantLaunchState merge 4) (grantCursor merge)) :=
     .gap (atGrant merge) rfl (.reconnect _ (Or.inr (show 1 < 3 by decide)))
@@ -1381,6 +1381,10 @@ private theorem pendingReleasePrefix (merge : OpaqueMerge.State) :
     exact (Nat.not_lt_zero _) past
   have write := addTracking (grantLaunchStep merge 4 (by decide)) (grantCursor merge) rfl
     readCurrent rfl (by intro _ observed; cases observed)
+  exact .next (.next (trackedGrantPrefix merge) caughtUp) write
+
+private theorem pendingReleasePrefix (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (pendingReleased merge) := by
   let s := pendingBeforePause merge
   let t := pendingPaused merge
   have begins : TimedFleet.Step s.fleet .daemon (.beginRelease 1) t.fleet :=
@@ -1395,7 +1399,7 @@ private theorem pendingReleasePrefix (merge : OpaqueMerge.State) :
   have off : RuleRunner.Step Original (pendingGotEnd merge) .daemon (.gap (.fleet (.finishRelease 1))) (pendingReleased merge) :=
     trackedDaemon rfl rfl rfl rfl concludes trivial ⟨trivial, rfl⟩
       (quietFleetDoesNotTouchDrain (Or.inr (Or.inr ⟨1, rfl⟩)) rfl)
-  exact .next (.next (.next (.next (.next (trackedGrantPrefix merge) caughtUp) write) on) offer) off
+  exact .next (.next (.next (pendingIntentPrefix merge) on) offer) off
 
 private def pendingOffline (merge : OpaqueMerge.State) : OfflineWindow where
   state := disconnected (pendingReleased merge) (grantCursor merge)
@@ -2060,6 +2064,113 @@ theorem protectedStartRejectsTransfer (merge : OpaqueMerge.State) (after : RuleR
   exact NativeDrain.Step.transferRejectsPendingStart (ticket := pendingTicket) ⟨rfl, rfl, rfl⟩ rfl move.drainEffect
 
 #print axioms protectedStartRejectsTransfer
+
+private def backoffSent (merge : OpaqueMerge.State) :=
+  tracked (grantLaunchState merge 6) (grantCursor merge)
+
+private def backoffPaused (merge : OpaqueMerge.State) :=
+  let s := backoffSent merge
+  let t := { s.fleet with fleet := { s.fleet.fleet with release := .active 1 }, releaseActor := some (.operator 0) }
+  trackedFleet s (grantCursor merge) (.beginRelease 1) t
+
+private def backoffTicked (merge : OpaqueMerge.State) :=
+  tickedState (backoffPaused merge) (grantCursor merge)
+
+private def backoffFailed (merge : OpaqueMerge.State) :=
+  let s := backoffTicked merge
+  let t := { s.fleet with
+    fleet := s.fleet.afterFailure 3 pendingTicket .firstTurnTimedOut
+    results := put s.fleet.results 3 (some (.timedOut s.fleet.now)) }
+  trackedFleet s (grantCursor merge) (.timeout 3) t
+
+private def backoffEndInput (merge : OpaqueMerge.State) :=
+  let s := backoffFailed merge
+  { s with native := s.native.recordReleaseEnd s.fleet.fleet.release 1 }
+
+private def backoffReleased (merge : OpaqueMerge.State) :=
+  let s := backoffEndInput merge
+  let t := { s.fleet with fleet := { s.fleet.fleet with release := .ready 1 }, releaseActor := none }
+  trackedFleet s (grantCursor merge) (.finishRelease 1) t
+
+private theorem backoffSendEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (pendingBeforePause merge) .daemon (.gap (.fleet (.send 3))) (backoffSent merge) := by
+  have view : ((grantCursor merge).withFleet (grantLaunchState merge 5).fleet).beforeNewAct root := by
+    refine ⟨⟨.in_progress, rfl⟩, ?_⟩
+    rintro ⟨_, _, status, epoch, _, _, _, known, past⟩
+    have same : 0 = epoch := congrArg Prod.snd (Option.some.inj
+      (show some (.in_progress, 0) = some (status, epoch) from known))
+    subst epoch
+    exact (Nat.not_lt_zero _) past
+  have guard : ((grantCursor merge).withFleet (grantLaunchState merge 5).fleet).actGuard (.send 3) := by
+    intro attempt found
+    have exactAttempt : (⟨root, .architect, .pending⟩ : Attempt) = attempt := Option.some.inj found
+    subst attempt
+    exact view
+  exact addTracking (grantLaunchStep merge 5 (by decide)) (grantCursor merge) rfl guard rfl (by intro _ no; cases no)
+
+private theorem backoffPauseEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (backoffSent merge) .daemon (.gap (.fleet (.beginRelease 1))) (backoffPaused merge) := by
+  have begins : TimedFleet.Step (backoffSent merge).fleet .daemon (.beginRelease 1) (backoffPaused merge).fleet :=
+    .beginRelease _ _ _ _ (Or.inr (Or.inl rfl)) (.releaseBegan _ 0 1 rfl (by decide))
+  exact trackedDaemon rfl rfl rfl rfl begins trivial ⟨trivial, Or.inl ⟨rfl, Or.inl (by decide)⟩⟩
+    (quietFleetDoesNotTouchDrain (Or.inr (Or.inl ⟨1, rfl⟩)) rfl)
+
+private theorem backoffTimeoutEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (backoffTicked merge) .daemon (.gap (.fleet (.timeout 3))) (backoffFailed merge) := by
+  let s := backoffTicked merge
+  let t := (backoffFailed merge).fleet
+  have timeout : TimedFleet.Step s.fleet .daemon (.timeout 3) t :=
+    .timeout _ _ pendingTicket ⟨rfl, rfl, rfl⟩ (by decide)
+  have permits : Original.permitsNativeFleet s (.timeout 3) t :=
+    ⟨trivial, rfl, RuleRunner.State.noProtectedReady rfl⟩
+  have drain : Original.permitsDrainFleet s (.timeout 3) t := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ authored
+      cases kind <;> cases authored
+    · rintro _ ⟨kind, _⟩ consumed
+      cases kind <;> cases consumed
+  exact trackedDaemon rfl rfl rfl rfl timeout trivial permits drain
+
+private theorem backoffFinishEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (backoffEndInput merge) .daemon (.gap (.fleet (.finishRelease 1))) (backoffReleased merge) := by
+  have finishes : TimedFleet.Step (backoffEndInput merge).fleet .daemon (.finishRelease 1) (backoffReleased merge).fleet :=
+    .finishRelease _ _ (.operator 0) _ rfl (.releaseFinished _ _ rfl)
+  exact trackedDaemon rfl rfl rfl rfl finishes trivial ⟨trivial, rfl⟩
+    (quietFleetDoesNotTouchDrain (Or.inr (Or.inr ⟨1, rfl⟩)) rfl)
+
+/-- Real pre-send, timeout, and release completion can leave an admitted
+architect in backoff at reopening. The due sample does not occur at the
+release end itself. This is a finite control, not a fair continuation. -/
+theorem releaseCanOpenBeforeActualBackoffIsDue (merge : OpaqueMerge.State) :
+    ∃ before after, RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) before ∧
+      RuleRunner.Step Original before .daemon (.gap (.fleet (.finishRelease 1))) after ∧
+      (fleet after).release = .ready 1 ∧ ArchitectOwed after root ∧
+      (timed after).now < ((fleet after).engine.retries root |>.getD {}).nextAt := by
+  have tick : RuleRunner.Step Original (backoffPaused merge) .daemon (.gap (.fleet .tick)) (backoffTicked merge) :=
+    tickEdge rfl rfl rfl rfl rfl
+  have endInput : RuleRunner.Step Original (backoffFailed merge) .daemon (.releaseEndInput 1) (backoffEndInput merge) :=
+    .releaseEndInput _ _
+  have begin := RuleRunner.Path.next (pendingIntentPrefix merge) (backoffSendEdge merge)
+  have paused := RuleRunner.Path.next begin (backoffPauseEdge merge)
+  have failed := RuleRunner.Path.next (RuleRunner.Path.next paused tick) (backoffTimeoutEdge merge)
+  let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+  refine ⟨_, _, .next failed endInput, backoffFinishEdge merge, rfl, ?_, by decide⟩
+  refine ⟨?_, ?_, ⟨row, rfl, rfl, rfl, rfl, rfl⟩⟩
+  · refine ⟨row, ⟨3, root, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl,
+      ?_, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+    rintro ⟨_, _, missing, _⟩
+    cases missing
+  · rintro ⟨id, attempt, stored, _, _, phase⟩
+    change put (put (fun _ : SessionId => (none : Option Attempt)) 3 (some ⟨root, .architect, .pending⟩))
+      3 (some ⟨root, .architect, .ended⟩) id = some attempt at stored
+    by_cases same : id = 3
+    · subst id
+      have exactAttempt : (⟨root, .architect, .ended⟩ : Attempt) = attempt := Option.some.inj (by simpa [put] using stored)
+      subst attempt
+      rcases phase with running | pending <;> contradiction
+    · simp [put, same] at stored
+
+#print axioms releaseCanOpenBeforeActualBackoffIsDue
 
 #print axioms alternatingRecoveryService
 #print axioms alternatingRecoveryRefutesJointAvailability

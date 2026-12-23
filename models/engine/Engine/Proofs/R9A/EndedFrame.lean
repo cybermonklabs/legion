@@ -86,7 +86,9 @@ private theorem finalizationAttempts {flag s t f next p event}
 private theorem stoppedAttempts (s : TimedFleet.State) (stop : StopReceipt) :
     AttemptTableFrame (NativeDrain.world s).daemon.attempts (NativeDrain.world (NativeTiming.applyStop s stop)).daemon.attempts := by
   intro id a old
-  have read := NativeTiming.applyStopExactly s stop id a old
+  have read : (NativeDrain.world (NativeTiming.applyStop s stop)).daemon.attempts id =
+      some (if NativeTiming.retires stop a then { a with phase := .ended } else a) :=
+    NativeTiming.applyStopExactly s stop id a old
   by_cases retires : NativeTiming.retires stop a
   · refine ⟨{ a with phase := .ended }, by simpa only [ite_eq_left retires] using read, rfl, rfl, ?_⟩
     intro ended

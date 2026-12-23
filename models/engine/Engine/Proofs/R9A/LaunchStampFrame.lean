@@ -27,7 +27,8 @@ private theorem noCapturedStart (s : NativeDrain.State) (f g : TimedFleet.State)
   cases e <;> try rfl
   case base act =>
     cases act <;> try rfl
-    case engine e => cases e <;> try rfl; cases ‹Engine.V6.Event› <;> rfl
+    case engine e =>
+      cases e <;> first | rfl | cases ‹Engine.V6.Event› <;> rfl
     case admission act => cases act <;> rfl
     case terminal act => cases act <;> rfl
   all_goals
@@ -40,14 +41,15 @@ private theorem noCapturedExecution (s : NativeDrain.State) (f g : TimedFleet.St
   cases e <;> try rfl
   case base act =>
     cases act <;> try rfl
-    case engine e => cases e <;> try rfl; cases ‹Engine.V6.Event› <;> rfl
+    case engine e =>
+      cases e <;> first | rfl | cases ‹Engine.V6.Event› <;> rfl
     case admission act => cases act <;> rfl
     case terminal act => cases act <;> rfl
   case send target =>
     by_cases same : id = target
     · subst target
-      simp only [NativeDrain.captureQueue, Prod.snd, ite_eq_left rfl]
-      split <;> simp [absent]
+      simp only [NativeDrain.captureQueue]
+      cases (NativeDrain.world f).daemon.attempts id <;> cases (s.rows i).effects (.start, id) <;> simp [absent]
     · simp [NativeDrain.captureQueue, same]
 
 private theorem capturedStamps {f g : TimedFleet.State} {s : NativeDrain.State} {e : TimedFleet.Event} :
@@ -83,17 +85,24 @@ private theorem grantHandoverOtherKind (s : NativeDrain.State) (f : TimedFleet.S
     ((s.handoverGrants f i target generation).rows j).effects (kind, id) = (s.rows j).effects (kind, id) := by
   by_cases same : j = i <;> simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, same, different]
 
+private theorem rowEditStamps {f g : TimedFleet.State} {s : NativeDrain.State} {i : IssueId} {row : NativeDrain.Rows}
+    (same : row.effects = (s.rows i).effects) : StampFrame f g s (s.setRows i row) := by
+  apply sameStamps <;> intro j id <;> by_cases here : j = i <;> simp [NativeDrain.State.setRows, here, same]
+
+private theorem handoverStamps {f g : TimedFleet.State} {s : NativeDrain.State} {i : IssueId} {generation : Nat}
+    {target : OpaqueModeDrain.Mode} {ctrl : NativeDrain.Control} :
+    StampFrame f g s ((s.handoverGrants f i target generation).setControl i ctrl) := by
+  apply sameStamps <;> intro j id
+  · exact grantHandoverOtherKind s f i generation target j id .start (by intro no; cases no)
+  · exact grantHandoverOtherKind s f i generation target j id .executionGrant (by intro no; cases no)
+
 private theorem drainStamps {f g : TimedFleet.State} {s t : NativeDrain.State} {p e}
     (step : NativeDrain.Step s f p e t g) : StampFrame f g s t := by
   cases step <;> first
   | exact capturedStamps
   | exact sameStamps (fun _ _ => rfl) (fun _ _ => rfl)
-  | apply sameStamps <;> intro j id <;> unfold NativeDrain.State.setRows <;> split <;> rfl
-  | skip
-  all_goals
-    apply sameStamps <;> intro j id
-    · exact grantHandoverOtherKind _ _ _ _ _ _ _ .start (by intro no; cases no)
-    · exact grantHandoverOtherKind _ _ _ _ _ _ _ .executionGrant (by intro no; cases no)
+  | exact rowEditStamps rfl
+  | exact handoverStamps
 
 private theorem attachedOtherKind (s : NativeDrain.State) (f : TimedFleet.State) (i : IssueId)
     (next : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) (j id : Nat) (kind : OpaqueModeDrain.Kind)

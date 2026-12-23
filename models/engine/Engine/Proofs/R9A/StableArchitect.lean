@@ -1,7 +1,7 @@
 import Engine.Proofs.R9A.ArchitectEnable
 import Engine.Proofs.R9A.CursorCoherence
 import Engine.Proofs.R9A.LaunchProgress
-import Engine.Proofs.R9A.ModeEstablished
+import Engine.Proofs.R9A.ReceiptProgress
 import Engine.Proofs.R9A.OlderService
 import Engine.Proofs.R9A.QuietJoint
 
@@ -23,7 +23,7 @@ theorem stableDueArchitectSubmits (r : Runner Original) (input : InputTrace) (bo
     exact ⟨row, found, keyed.symm, active⟩
   have keeps (m : Nat) (after : n ≤ m) : (r.state m).keepsMode (timed (r.state m)) := by
     obtain ⟨row, found, _⟩ := current m after
-    exact issuePresentKeepsMode r boot m key.issue row found
+    exact existingIssueKeepsMode r boot m key.issue row found
   obtain ⟨retired, afterRetired, epochGate⟩ := stableCurrentEventuallyPassesEpochGate r boot service.1 cfg n key current
   obtain ⟨visible, _, cursorGate⟩ := stableCurrentEventuallyVisible r boot service.2.2.1 cfg n key current keeps
   let begin := max retired visible

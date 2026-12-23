@@ -38,16 +38,30 @@ private theorem updateSameMode {f g : TimedFleet.State} {i : IssueId} {x y : Iss
     subst new
     exact ⟨rfl, rfl⟩
 
+private theorem ledgerKnownRow (s : NativeDrain.State) (f : TimedFleet.State) (i : IssueId)
+    (x : Issue) (found : (NativeDrain.world f).dispatch.issues i = some x) :
+    (s.ledger f i).toControl =
+      (s.control i).getD { phase := .active (NativeDrain.issueMode x), epoch := x.modeEpoch } := by
+  unfold NativeDrain.State.ledger
+  rw [found] <;> rfl
+
+private theorem sameLeaseCoordinate {s t : NativeDrain.State} {f g : TimedFleet.State} {i : IssueId} {x y : Issue}
+    (found : (NativeDrain.world f).dispatch.issues i = some x)
+    (after : (NativeDrain.world g).dispatch.issues i = some y) (control : t.control i = s.control i)
+    (epoch : y.modeEpoch = x.modeEpoch) (first : x.stepless = true) (next : y.stepless = true)
+    (active : (s.ledger f i).phase = .active .a2) (seen : (s.ledger f i).epoch = x.modeEpoch) :
+    y.stepless = true ∧ (t.ledger g i).phase = .active .a2 ∧ (t.ledger g i).epoch = y.modeEpoch := by
+  have sameMode : NativeDrain.issueMode y = NativeDrain.issueMode x := by simp [NativeDrain.issueMode, first, next]
+  have same : (t.ledger g i).toControl = (s.ledger f i).toControl := by
+    rw [ledgerKnownRow t g i y after, ledgerKnownRow s f i x found, control, epoch, sameMode]
+  exact ⟨next, (congrArg NativeDrain.Control.phase same).trans active,
+    (congrArg NativeDrain.Control.epoch same).trans (seen.trans epoch.symm)⟩
+
 private theorem ownsStableUnderControl {s t : NativeDrain.State} {f g : TimedFleet.State}
     (control : t.control = s.control) (sameMode : SameModeRows f g) : OwnsFrame s t f g := by
   intro i x y found after epoch stepless active seen
-  have newMode := (sameMode i x y found after).2.trans stepless
-  have samePhase : (t.ledger g i).phase = (s.ledger f i).phase := by
-    simp only [NativeDrain.State.ledger, control, NativeDrain.world, found, after, newMode, stepless,
-      NativeDrain.issueMode]
-  have sameEpoch : (t.ledger g i).epoch = (s.ledger f i).epoch := by
-    simp only [NativeDrain.State.ledger, control, NativeDrain.world, found, after, epoch]
-  exact ⟨newMode, samePhase.trans active, sameEpoch.trans (seen.trans epoch.symm)⟩
+  exact sameLeaseCoordinate found after (congrFun control i) epoch stepless
+    ((sameMode i x y found after).2.trans stepless) active seen
 
 private theorem permitsModeRows {s : NativeDrain.State} {f g : TimedFleet.State} {e : TimedFleet.Event}
     (allowed : s.permitsFleet f e g .original) : SameModeRows f g := by
@@ -81,9 +95,7 @@ private theorem nativeReflectOwnsFrame (s : NativeDrain.State) (f : TimedFleet.S
         (NativeDrain.world f).dispatch.issues j := by simp [NativeDrain.reflect, NativeDrain.world, put, owns]
     have sameRow : x = y := Option.some.inj (before.symm.trans (retained ▸ after))
     subst y
-    refine ⟨stepless, ?_, ?_⟩
-    · simpa only [NativeDrain.State.ledger, store, retained] using phase
-    · simpa only [NativeDrain.State.ledger, store, retained] using stamp
+    exact sameLeaseCoordinate before after store rfl stepless stepless phase stamp
 
 private theorem processOnlyOwnsFrame (s : NativeDrain.State) (f : TimedFleet.State) (i : IssueId)
     (process : OpaqueModeDrain.Process) :
@@ -97,8 +109,7 @@ private theorem processOnlyOwnsFrame (s : NativeDrain.State) (f : TimedFleet.Sta
       by simpa [NativeDrain.State.ledger, NativeDrain.State.setControl, put] using stamp⟩
   · have control : (s.setControl i { (s.ledger f i).toControl with process }).control j = s.control j := by
       simp [NativeDrain.State.setControl, put, atIssue]
-    exact ⟨stepMode, by simpa [NativeDrain.State.ledger, control] using active,
-      by simpa [NativeDrain.State.ledger, control] using stamp⟩
+    exact sameLeaseCoordinate before before control rfl stepMode stepMode active stamp
 
 private theorem drainOwnsFrame {s t : NativeDrain.State} {f g p e}
     (move : NativeDrain.Step s f p e t g) (notFleet : e.cutoverIssue.isSome = true) : OwnsFrame s t f g := by
@@ -138,10 +149,10 @@ private theorem opaqueSameEpochKeepsA2 {s t : OpaqueModeDrain.State} {p e}
     change _ + 1 = _ at epoch
     omega
   case finishSwitch =>
-    have draining : s.phase = .draining _ _ := by assumption
+    expose_names
     cases before.symm.trans draining
   case abortSwitch =>
-    have draining : s.phase = .draining _ _ := by assumption
+    expose_names
     cases before.symm.trans draining
 
 private theorem attachedOwnsFrame (s : RuleRunner.State) (i : IssueId) {mode : OpaqueModeDrain.State} {p e limits}
@@ -159,8 +170,11 @@ private theorem attachedOwnsFrame (s : RuleRunner.State) (i : IssueId) {mode : O
   have control : (s.native.afterAttachedMode s.fleet i mode e).drain.control j =
       if NativeDrain.mirrorsControl e = true then put s.native.drain.control i (some ⟨mode.phase, mode.epoch, mode.process⟩) j
       else s.native.drain.control j := by
-    simp [RuleRunner.NativeState.afterAttachedMode, cfg, NativeDrain.State.followAttached, NativeDrain.State.setControl,
-      NativeDrain.State.switchAttachedGrantsKeepsControl]
+    simp only [RuleRunner.NativeState.afterAttachedMode, cfg, Option.isSome_some, ite_true,
+      NativeDrain.State.followAttached]
+    split
+    · rfl
+    · exact congrFun (NativeDrain.State.switchAttachedGrantsKeepsControl _ _ _ _ _) j
   rw [rowWrite] at current
   by_cases same : j = i
   · subst j
@@ -176,27 +190,32 @@ private theorem attachedOwnsFrame (s : RuleRunner.State) (i : IssueId) {mode : O
       · cases marker
     have remains := opaqueSameEpochKeepsA2 move modeActive (sameEpoch.trans epoch)
     have updated : changed.stepless = true := by simp [changed, RuleRunner.modeIsA2, remains]
+    have written : (NativeDrain.world (RuleRunner.reflectMode s.fleet i mode)).dispatch.issues i = some changed := by
+      rw [rowWrite]
+      simp [put]
     by_cases mirrors : NativeDrain.mirrorsControl e = true
     · have stored : (s.native.afterAttachedMode s.fleet i mode e).drain.control i =
           some ⟨mode.phase, mode.epoch, mode.process⟩ := by
         rw [control, ite_eq_left mirrors]
         simp [put]
-      refine ⟨updated, ?_, ?_⟩
-      · simpa only [NativeDrain.State.ledger, stored] using remains
-      · simp [NativeDrain.State.ledger, stored, changed]
+      have exactControl : ((s.native.afterAttachedMode s.fleet i mode e).drain.ledger
+          (RuleRunner.reflectMode s.fleet i mode) i).toControl = ⟨mode.phase, mode.epoch, mode.process⟩ := by
+        rw [ledgerKnownRow _ _ _ changed written, stored]
+        rfl
+      exact ⟨updated, (congrArg NativeDrain.Control.phase exactControl).trans remains,
+        congrArg NativeDrain.Control.epoch exactControl⟩
     · have saved : (s.native.afterAttachedMode s.fleet i mode e).drain.control i = s.native.drain.control i := by
         rw [control, ite_eq_right mirrors]
-      refine ⟨updated, ?_, ?_⟩
-      · simpa [NativeDrain.State.ledger, saved, rowWrite, put, updated, found, a2, NativeDrain.issueMode] using running
-      · simpa [NativeDrain.State.ledger, saved, rowWrite, put, found, sameEpoch] using ledgerEpoch
+      exact sameLeaseCoordinate found written saved sameEpoch a2 updated running ledgerEpoch
   · have rowSame : x = y := Option.some.inj (old.symm.trans (by simpa [put, same] using current))
     subst y
     have saved : (s.native.afterAttachedMode s.fleet i mode e).drain.control j = s.native.drain.control j := by
       rw [control]
       split <;> simp [put, same]
-    refine ⟨a2, ?_, ?_⟩
-    · simpa only [NativeDrain.State.ledger, saved, rowWrite, put, ite_eq_right same, old] using running
-    · simpa only [NativeDrain.State.ledger, saved, rowWrite, put, ite_eq_right same, old] using ledgerEpoch
+    have written : (NativeDrain.world (RuleRunner.reflectMode s.fleet i mode)).dispatch.issues j = some x := by
+      rw [rowWrite]
+      simpa [put, same] using old
+    exact sameLeaseCoordinate old written saved rfl a2 a2 running ledgerEpoch
 
 private theorem finalizationModeRows {flag s t f next p event}
     (step : NativeFinalization.StepWith flag s f p event t next) : SameModeRows f next := by
@@ -219,7 +238,7 @@ private theorem gapOwnsFrame {s t : RuleRunner.State} {p e limits}
   cases ‹GapControls.Step _ _ _ _ _›
   case native =>
     expose_names
-    have allowed : Original.permitsDrainFleet s e t := by
+    have allowed : Original.permitsDrainFleet s e ((cursor.withFleet s.fleet).afterFleet p t).fleet := by
       simpa only [RuleRunner.Rules.permitsDrainGap, cfg] using drain
     simpa only [RuleRunner.NativeState.captureGap, cfg] using (fleetOwnsFrame cfg allowed)
   case disconnect => exact ownsStableUnderControl (by simp [RuleRunner.NativeState.captureGap, cfg]; rfl) (sameModeRowsOfEquality rfl)
@@ -271,7 +290,6 @@ private theorem nativeOwnsFrame {s t : RuleRunner.State} {p e limits}
       have rows := finalizationModeRows recorded
       exact ownsStableUnderControl rfl rows
   case finalization => exact ownsStableUnderControl rfl (finalizationModeRows (by assumption))
-  case eligibility => exact fleetOwnsFrame cfg (by assumption)
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
 
 private theorem ownsFrameAt (r : Runner Original) (n : Nat) {limits : Limits}

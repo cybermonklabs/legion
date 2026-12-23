@@ -64,8 +64,6 @@ private theorem nativeRetry {s t : RuleRunner.State} {p e key} (step : RuleRunne
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
     · exact timedRetry actual idle
     · exact observedRetry observed
-  case acceptReady => unfold NativeTiming.acceptReady; split <;> rfl
-  case recoverReady => unfold NativeTiming.acceptReady; split <;> rfl
   case expireQueue =>
     expose_names
     exact keepRetryAtFailure pending.2.2 (fun ended => by cases ended) idle

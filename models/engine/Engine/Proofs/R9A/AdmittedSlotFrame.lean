@@ -85,7 +85,7 @@ private theorem admissionLease {s t : Admission.State} {p e} (step : Admission.S
       exact old.request other (List.mem_filter.mp inAfter).1
     · intro a aIn b bIn
       exact old.uniqueIssue a (List.mem_filter.mp aIn).1 b (List.mem_filter.mp bIn).1
-    · rintro key ⟨row, found, current, active⟩ ⟨res, present, scoped, paid⟩
+    · rintro key ⟨row, found, current, active⟩ ⟨res, present, keyed, paid⟩
       have different : res.key.issue ≠ r.key.issue := by
         intro same
         have selected := old.uniqueIssue res present r held same
@@ -97,21 +97,24 @@ private theorem admissionLease {s t : Admission.State} {p e} (step : Admission.S
             subst asked
             cases working.symm.trans grantRoute
           · cases refusal.symm.trans committed
-        · rw [scoped, found] at recorded
+        · rw [keyed, found] at recorded
           have same := Option.some.inj recorded
           subst readRow
-          rw [scoped] at bad
+          rw [keyed] at bad
           rcases bad with changed | done | backlog | icebox | triage
           · exact changed current.symm
           · simp [Issue.active, done] at active
           · simp [Issue.active, backlog] at active
           · simp [Issue.active, icebox] at active
           · simp [Issue.active, triage] at active
-      exact ⟨res, List.mem_filter.mpr ⟨present, by simp [different]⟩, scoped, paid⟩
+      exact ⟨res, List.mem_filter.mpr ⟨present, by simp [different]⟩, keyed, paid⟩
 
 private theorem fleetLease {s t : Fleet.State} {p e} (step : Fleet.Step s p e t) : LeaseStep s.admission t.admission := by
   cases step <;> try exact keepsLeaseTables rfl rfl rfl
-  case admission => exact admissionLease (by assumption)
+  case admission =>
+    expose_names
+    have carry := admissionLease move
+    exact carry
 
 private theorem timedLease {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t) :
     LeaseStep s.fleet.admission t.fleet.admission :=
@@ -145,8 +148,6 @@ private theorem nativeLease {s t : RuleRunner.State} {p e} (move : RuleRunner.St
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
     · exact timedLease actual
     · exact observedLease observed
-  case acceptReady => unfold NativeTiming.acceptReady; split <;> exact keepsLeaseTables rfl rfl rfl
-  case recoverReady => unfold NativeTiming.acceptReady; split <;> exact keepsLeaseTables rfl rfl rfl
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;>
       exact keepsLeaseTables rfl rfl rfl
@@ -194,7 +195,13 @@ private theorem bootedLeases (r : Runner Original) (boot : Boots r) (n : Nat) :
     obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
     change LeaseTables (r.state 0).fleet.fleet.admission
     rw [empty]
-    exact ⟨fun _ absent => by cases absent, fun _ absent => by cases absent, fun _ _ absent => by cases absent⟩
+    refine ⟨?_, ?_, ?_⟩
+    · intro _ absent
+      cases absent
+    · intro _ absent
+      cases absent
+    · intro _ _ absent
+      cases absent
   | succ n old => exact (leaseStepAt r n old).1
 
 /-- A slot admitted to this exact current run survives the next original
