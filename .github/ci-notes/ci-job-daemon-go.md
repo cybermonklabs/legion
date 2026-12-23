@@ -120,41 +120,13 @@ run 49686203223's logs. The two fixed groups keep their tests. The
 heading above keeps its old words because pinned copies of `go_legs.py` and `go_legs_groups.py`
 link to it.
 
-The groups are `packages/daemon/internal/daemon/test_groups.bzl`, each group but the last a
-`go_test_part` target (`bazel/go/defs.bzl`) with an anchored `-test.run` of its names, while the
-package's own `daemon_test` skips the earlier groups so it runs the last group and any test added
-later without a hand edit. Each is a test target of its own, so the partition can place each
-group in a leg of its own. Each group, and `daemon_kept_property_test`, is a shared part
-(`go_test_part`'s `shared`): a deadline wrapper of its own that runs `daemon_test`'s inner race
-binary with its own args, so the six race targets take one compile and link of the package where
-each built its own before (`daemon_test`'s `shared_inner` keeps the args off that inner).
-
-Not one target with Bazel's `shard_count`, though rules_go deals a sharded test's cases across its
-shards itself: `.github/scripts/ci-targets/targets.py` packs labels onto legs (`leg_count`, `pack`),
-and a leg runs `bazel test` over its labels, so every shard of a target runs in one leg; and
-`daemon_test` is `exclusive-if-local`, so Bazel runs those shards one after another. One sharded target
-would run the whole package's race tests on one runner, about 2,000 s.
-
-Two rules hold the groups:
-
-- **Each test runs once, in one group, and a new test lands in the last group.** Every
-  `test_groups.bzl` name is held to a real test of the package by
-  `.github/scripts/go_name_lists.py` (rule 1, which `.github/scripts/graph-checks.sh` runs in
-  leg 1 of `test-arm64`, or in `targets` on the routes with no arm64 leg), rule 4 holds every
-  `-test.skip` name to another target's `-test.run` or a CI model test in the same package, and
-  rule 5 fails a name that two parts of one build both run, or that a part runs and `daemon_test`'s skip leaves out.
-  Each group's regex stays below Linux's 131,072-byte argument cap.
-- **A group's `-test.run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with
-  another's runs in its own target only, and each test's subtests run with it.
-
-To rebalance, run `packages/daemon/internal/daemon/deal_test_groups.py` with the `test.log` of each
-dealt target of one or more runs (`daemon_test` and `daemon_group3_test` on; the
-`bazel-bep-test-x86_64-<leg>` artifacts' `ordinary/testlogs/...`; each Go test runs with
-`-test.v=test2json` under `--config=ci`): it deals those groups again, heaviest test
-first, lists every other test the package declares in `daemon_test`'s list, and prints each
-group's modelled time and the size of `daemon_test`'s `-test.skip`, refusing a deal that would pass
-Linux's cap. A new dealt group needs a shared `go_test_part` in `BUILD.bazel` and its `GROUPS`
-index in `daemon_test`'s skip.
+Shards, not groups: `daemon_test` sets `shards` (`bazel/go/defs.bzl`), so each shard is a test
+target of its own over the one race binary, compiled and linked once, and CI places each in a leg
+as it places any test. A shard runs the tests whose place in the binary's list falls to it, so a
+test added, renamed or deleted needs no edit of any list, and `daemon_test_shards_test` holds every
+listed test to exactly one shard. `daemon_kept_property_test`, `daemon_nats_grant_servers_test`
+and `daemon_plugin_pack_test` run their tests apart, by an anchored `-test.run`, and `daemon_test`
+skips them.
 
 ## Why the question pipeline's packages run under the race detector
 
