@@ -101,7 +101,7 @@ type windowTestGitHub struct {
 	beforeQuery          func()
 	beforeQueue          func()
 	beforeList           func()
-	beforeQueueOf        func(repo string)
+	beforeQueueOf        func(context.Context, string)
 	beforeDirect         func()
 	beforeDirectContext  func(context.Context)
 	beforeDirectOf       func(repo string)
@@ -221,7 +221,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			beforeList()
 		}
 		if beforeQueueOf != nil && strings.Contains(body.Query, "mergeQueue") {
-			beforeQueueOf(queueOf)
+			beforeQueueOf(req.Context(), queueOf)
 		}
 		if beforeDirect != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirect()

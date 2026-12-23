@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -435,9 +436,10 @@ func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {
 	onInstallationTwo(t, r, fake)
 	clock := r.clock.(*clocktest.Fake)
 	fake.mu.Lock()
-	fake.beforeQueueOf = func(repo string) {
+	fake.beforeQueueOf = func(ctx context.Context, repo string) {
 		if repo == "acme/widgets" {
 			clock.Advance(windowPassTimeout)
+			testwait.Receive(t, "the queue request to be canceled at the pass deadline", ctx.Done())
 		}
 	}
 	fake.mu.Unlock()
@@ -461,7 +463,7 @@ func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {
 		}
 		widgets := strings.Contains(err, "merge window acme/widgets: ") && strings.Contains(err, "queue") && strings.Contains(err, "POST /graphql")
 		otherSkipped := strings.Contains(err, "merge window acme/other: not started")
-		if want := i == 0; !widgets || otherSkipped != want || (!want && strings.Contains(err, "acme/other")) {
+		if want := i == 0; !errors.Is(passErr, context.DeadlineExceeded) || !widgets || otherSkipped != want || (!want && strings.Contains(err, "acme/other")) {
 			t.Fatalf("pass %d = %v; want the deadline at acme/widgets' queue POST /graphql, and acme/other not started %t", i+1, passErr, want)
 		}
 	}
@@ -560,7 +562,7 @@ func TestMergeabilityRepairLeavesTimeForTheRepository(t *testing.T) {
 		case <-ctx.Done():
 		}
 	}
-	fake.beforeQueueOf = func(string) { clock.Advance(200 * time.Second) }
+	fake.beforeQueueOf = func(context.Context, string) { clock.Advance(200 * time.Second) }
 	fake.mu.Unlock()
 	done := make(chan error, 1)
 	go func() { done <- r.Pass(t.Context()) }()

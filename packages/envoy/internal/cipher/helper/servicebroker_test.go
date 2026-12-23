@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -119,7 +121,30 @@ wait`)
 	if broker, err := procServiceBroker(tree.broker); !broker || err != nil {
 		t.Fatalf("procServiceBroker(%d) = %v, %v for the stand-in; want it taken for omp's service broker", tree.broker, broker, err)
 	}
+	waitBrokerProcess(t, tree.plain)
+	for _, pid := range tree.services {
+		waitBrokerProcess(t, pid)
+	}
 	return tree
+}
+
+// A fork retains the broker's executable and initial environment until exec; publishing its pid
+// does not establish that its requester assignment is visible through /proc.
+func waitBrokerProcess(t *testing.T, pid int) {
+	t.Helper()
+	path, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, fmt.Sprintf("pid %d to exec sleep with its service environment", pid), func() (string, bool) {
+		got, statErr := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
+		environ, envErr := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+		return fmt.Sprintf("executable: %v; environment bytes: %d, error: %v", statErr, len(environ), envErr), statErr == nil && os.SameFile(got, want) && envErr == nil && len(environ) != 0
+	})
 }
 
 // requesterOf is the OMP_SERVICE_REQUESTER assignment naming pid, a live process of this boot, at
@@ -268,6 +293,113 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 	if r.srv.Registry.Get(other.Process.Pid) != nil || r.srv.Registry.Get(tree.launcher) == nil {
 		t.Fatal("unregister from a service of session-b's process must retire session-b, and session-a stays")
 	}
+}
+
+func TestSignUnderTheServiceBrokerReadsTheRequesterAfterExec(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, "")
+	other := sleeper(t).Process.Pid
+	next, err := Requester(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	pidFile, gate := filepath.Join(dir, "pid"), filepath.Join(dir, "exec")
+	if err := syscall.Mkfifo(gate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan brokerTree, 1)
+	starting := make(chan uint64, 1)
+	go func() {
+		starting <- goroutinetest.ID()
+		started <- startBrokerTree(t, []string{
+			"NEXT_REQUESTER=" + next,
+			"PREEXEC_PID_FILE=" + pidFile,
+			"EXEC_GATE=" + gate,
+		}, "", `OMP_SERVICE_REQUESTER=$(read -r self comm state parent rest </proc/self/stat; printf '%s\n' "$parent" >"$PREEXEC_PID_FILE"; read -r advance <"$EXEC_GATE"; printf '%s' "$NEXT_REQUESTER")`)
+	}()
+	starter := testwait.Receive(t, "the goroutine starting the broker fixture", starting)
+	service := testwait.Until(t, "the service held before its requester assignment execs", func() (int, bool) {
+		raw, err := os.ReadFile(pidFile)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		return pid, err == nil && pid > 0
+	})
+	broker, err := procParent(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher, err := procParent(broker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if isBroker, err := procServiceBroker(service); !isBroker || err != nil {
+		t.Fatalf("the held service at pid %d is a fork of the broker: broker=%v, error=%v", service, isBroker, err)
+	}
+	ticks, err := StartTicks(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inherited, err := Requester(launcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, err := procEnvValue(service, RequesterVar); err != nil || value != inherited {
+		t.Fatalf("requester before exec = %q, %v; want the broker's inherited %q", value, err, inherited)
+	}
+	enrolled := map[string]Response{}
+	for id, root := range map[string]int{"session-a": launcher, "session-b": other} {
+		r.callerPID.Store(int64(root))
+		resp := r.call(t, Request{Op: "register", SessionID: &id, WaitSeconds: 5})
+		if !resp.OK || resp.State != "enrolled" || resp.RuntimeID != SessionRuntimeID(id) {
+			t.Fatalf("register %s at pid %d: %+v", id, root, resp)
+		}
+		enrolled[id] = resp
+	}
+	sign := func(when, id string) {
+		t.Helper()
+		r.callerPID.Store(int64(service))
+		resp := r.call(t, Request{Op: "sign", Method: "GET", URL: "https://secrets.test/v1/enrollments/self"})
+		want := enrolled[id]
+		if !resp.OK || resp.EnrollmentID != want.EnrollmentID || resp.RuntimeID != want.RuntimeID {
+			t.Fatalf("%s: pid %d signed %+v; want %s's enrollment %s", when, service, resp, id, want.EnrollmentID)
+		}
+		t.Logf("%s: pid %d, start ticks %d signs as %s", when, service, ticks, resp.RuntimeID)
+	}
+	sign("before exec", "session-a")
+	testwait.Until(t, "the fixture to wait for execed services or return", func() (string, bool) {
+		trace, _ := goroutineState(starter)
+		return trace, trace == "" || strings.Contains(trace, ".waitBrokerProcess(")
+	})
+	select {
+	case tree := <-started:
+		t.Fatalf("the fixture returned before service %d execed its requester assignment: %+v", service, tree)
+	default:
+	}
+	advance, err := os.OpenFile(gate, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := advance.WriteString("\n"); err != nil {
+		_ = advance.Close()
+		t.Fatal(err)
+	}
+	if err := advance.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tree := testwait.Receive(t, "the broker's execed service", started)
+	if tree.launcher != launcher || tree.broker != broker || tree.services[0] != service {
+		t.Fatalf("the exec changed the process tree: %+v; want launcher %d, broker %d, service %d", tree, launcher, broker, service)
+	}
+	if value, err := procEnvValue(service, RequesterVar); err != nil || value != next {
+		t.Fatalf("requester after fixture readiness = %q, %v; want %q", value, err, next)
+	}
+	if after, err := StartTicks(service); err != nil || after != ticks {
+		t.Fatalf("start ticks after exec = %d, %v; want the same incarnation at %d", after, err, ticks)
+	}
+	sign("after exec", "session-b")
 }
 
 // TestRequesterNamesAProcessAsSignerReadsIt: Requester, which `agent-secrets register --exec` sets
