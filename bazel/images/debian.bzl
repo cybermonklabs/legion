@@ -102,8 +102,8 @@ def _merged_usr_test_impl(ctx):
         is_executable = True,
     )
     runfiles = ctx.runfiles(
-        files = [ctx.file._check, ctx.file.packages] + ctx.files.layers,
-        transitive_files = depset(transitive = [tar.default.files, ctx.attr._pins[DefaultInfo].files]),
+        files = [ctx.file._check, ctx.file.packages] + ctx.files.layers + ctx.files._pins,
+        transitive_files = tar.default.files,
     )
     return [DefaultInfo(executable = run, runfiles = runfiles)]
 

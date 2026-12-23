@@ -4,30 +4,28 @@ tar=$1 packages=$3
 read -r -a tops <<<"$2"
 shift 3
 
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-work=$tmp/root list=$tmp/list
-mkdir "$work"
-"$tar" -xpf "$packages" -C "$work"
+listing=$("$tar" --format=mtree --options='!all,!use-set,type,mode,uid,gid,link,size,cksum' -cf - "@$packages")
+differ=$(printf '%s\n' "$listing" | awk -v tops="${tops[*]}" '
+  BEGIN { split(tops, names, " "); for (i in names) top[names[i]] = 1 }
+  /^\.\// { name = $1; $1 = ""; entry[name] = $0 }
+  END {
+    for (name in entry) {
+      rest = substr(name, 3)
+      first = rest
+      sub(/\/.*/, "", first)
+      if (!(first in top) || (rest == first && entry[name] ~ / type=link( |$)/)) continue
+      twin = "./usr/" rest
+      if (!(twin in entry) || entry[twin] == entry[name]) continue
+      how = entry[name] ~ / type=file/ && entry[name] !~ / cksum=/ || entry[twin] ~ / type=file/ && entry[twin] !~ / cksum=/ ? "one of them a hard link" : "which differ"
+      print rest " and usr/" rest ", " how ":" entry[name] " |" entry[twin]
+    }
+  }' | sort)
 status=0
-for top in "${tops[@]}"; do
-  [ -d "$work/$top" ] && [ ! -L "$work/$top" ] || continue
-  find "$work/$top" -mindepth 1 -print0 >"$list"
-  while IFS= read -r -d '' path; do
-    name=${path#"$work/"}
-    twin="$work/usr/$name"
-    [ -e "$twin" ] || [ -L "$twin" ] || continue
-    if [ -L "$path" ] || [ -L "$twin" ]; then
-      { [ -L "$path" ] && [ -L "$twin" ] && [ "$(readlink "$path")" = "$(readlink "$twin")" ]; } && continue
-    elif [ -d "$path" ] || [ -d "$twin" ]; then
-      { [ -d "$path" ] && [ -d "$twin" ]; } && continue
-    elif [ ! "$path" -ef "$twin" ] && [ "$(stat -c %a "$path")" = "$(stat -c %a "$twin")" ] && cmp -s "$path" "$twin"; then
-      continue
-    fi
-    echo "merged-usr-check.sh: $packages ships $name and usr/$name, which differ" >&2
-    status=1
-  done <"$list"
-done
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  echo "merged-usr-check.sh: $packages ships $line" >&2
+  status=1
+done <<<"$differ"
 
 pattern="^(\./)?($(IFS='|' && echo "${tops[*]}"))(/|$)"
 for layer in "$@"; do
