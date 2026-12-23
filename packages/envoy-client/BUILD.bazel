@@ -72,9 +72,17 @@ _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
 
 _DISPATCH_CLI = ["src/__tests__/dispatch-cli.test.ts", "src/__tests__/dispatch-proxy-process.test.ts"]
 
+_DISPATCH_PROXY = [
+    "src/__tests__/dispatch-job-result.test.ts",
+    "src/__tests__/dispatch-keyed-writes.test.ts",
+    "src/__tests__/dispatch-proxy.test.ts",
+]
+
+_PACKAGE_EXPORTS = ["src/__tests__/package-exports.test.ts"]
+
 _DISPATCH_TESTS = glob(
     ["src/__tests__/dispatch-*.test.ts"],
-    exclude = _DISPATCH_CLI + _LONG + _STACK_TESTS,
+    exclude = _DISPATCH_CLI + _DISPATCH_PROXY + _LONG + _STACK_TESTS,
 )
 
 _CONNECTION_TESTS = glob(
@@ -104,11 +112,12 @@ _CONNECTION_TESTS = glob(
     for name, files in [
         ("bun_test", glob(
             ["**/*.test.ts"],
-            exclude = _DISPATCH_CLI + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _STACK_TESTS,
+            exclude = _DISPATCH_CLI + _DISPATCH_PROXY + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
         )),
         ("bun_test_connections", _CONNECTION_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
         ("bun_test_dispatch_cli", _DISPATCH_CLI),
+        ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
     ]
 ]
 
@@ -119,7 +128,7 @@ envoy_bun_test(
     bun_args = ["--timeout", "45000"] + ["./" + file for file in _NATS_LIVE],
     candidates = _TEST_SUPPORT,
     reads = _RUNTIME_READS,
-    data = _SETTINGS + _WORKSPACE_DATA,
+    data = _SETTINGS + _WORKSPACE_DATA + ["//packages/contracts:fixtures/session-grant.json"],
     env = {"LEGION_E2E": "1"},
     script = None,
     tmpdir_left_empty = True,
@@ -136,6 +145,16 @@ envoy_bun_test(
     reads = _RUNTIME_READS,
     script = "test:long",
     tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_package_exports",
+    size = "small",
+    srcs = _PACKAGE_EXPORTS,
+    bun_args = _PACKAGE_EXPORTS,
+    data = [":srcs", "//packages/test-fixtures:srcs"],
+    overlay = API_GENERATED,
+    script = None,
 )
 
 bun_script_test(

@@ -3635,6 +3635,7 @@ describe("the dispatch entry as its own process", () => {
       JSON.stringify({ name: "@example/host-plugin", version: "9.8.7" })
     );
     const build = Bun.spawnSync([
+      "bash",
       join(import.meta.dir, "..", "..", "scripts", "build-dispatch-cli.sh"),
       join(plugin, "dist"),
     ]);
