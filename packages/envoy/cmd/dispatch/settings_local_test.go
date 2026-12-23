@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -175,6 +176,19 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				}
 			}
 		})
+	},
+	"DISPATCH_TEST_CUTOVER_HOLD_DIR": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
+		dir := t.TempDir()
+		refusedWith(t, map[string]string{name: dir}, "DISPATCH_TEST_HOOKS=1 required")
+		if !startup.CutoverTestHooks {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}, "requires a build with the testhooks tag")
+			return
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "relative"}, "must name an absolute directory")
+		if got := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}).TestCutoverHoldDirectory; got != dir {
+			t.Errorf("cutover hold directory = %q, want %q", got, dir)
+		}
 	},
 	"DISPATCH_TEST_SETTLE_DELAY": func(t *testing.T) {
 		const longDelay = 30 * time.Second

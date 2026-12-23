@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -95,6 +96,24 @@ func (p *deliveryRankProof) scopeRefused() {
 	}
 }
 
+// makePrivateForDaemon keeps the browser owner as a separate control from the broker operator.
+func (r *rankProject) makePrivateForDaemon() {
+	r.t.Helper()
+	status, body := dispatchAnswerWith(r.t, r.baseURL, http.MethodGet, "/api/v1/whoami", nil, func(req *http.Request) {
+		req.Header.Set("X-Dispatch-User", scratchBrokerOperator)
+	})
+	if status != http.StatusOK {
+		r.t.Fatalf("sign in the scratch broker operator: HTTP %d %s", status, body)
+	}
+	path := "/api/v2/projects/" + r.cfg.Project + "/access/persons/" + url.PathEscape(scratchBrokerOperator)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPut, path, nil, nil, asPerson)
+	// Grant access first so a running daemon never loses visibility. Dispatch cannot switch
+	// a project to private through the access route, so set visibility in the isolated store.
+	if _, err := r.board.pool.Exec(r.t.Context(), `update projects set visibility='private' where key=$1`, r.cfg.Project); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 // scopeHidden is c-scope's hidden step: a private issue that stands above D and E of A is blocked
 // by D, and A's decision, read with a credential that names A alone, takes no rank from it, as if
 // it did not exist: E stays above D, hidden_inputs is false, and no answer names the private issue
@@ -108,11 +127,8 @@ func (p *deliveryRankProof) scopeHidden() {
 	e := a.file("Independent start", 2, nil)
 	hidden := q.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{d.Key}})
 	board.order(hidden, e, d)
-	// Production ownership routes require a signed-in team owner. Set the fixture project's
-	// initial visibility in the isolated database, as the rank API fixture does.
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, q.cfg.Project); err != nil {
-		p.t.Fatal(err)
-	}
+	// The daemon's person can see Q, so the negative read checks token scope, not membership.
+	q.makePrivateForDaemon()
 	// Make the private input's sequence distinguishable from each visible sequence on the wire.
 	const hiddenSeq = 800001123
 	if _, err := board.pool.Exec(p.t.Context(), `update issues set last_seq=$1 where key=$2`, hiddenSeq, hidden.Key); err != nil {
