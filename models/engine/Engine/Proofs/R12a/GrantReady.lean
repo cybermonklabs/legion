@@ -201,10 +201,11 @@ theorem configuredResumeKeepsOldAttempt (merge : OpaqueMerge.State) :
       · subst i
         have equal := Option.some.inj (present.symm.trans exactRow)
         subst prior
-        exact ⟨_, by
+        exact ⟨{ x with row := x.row.edit .todo false }, by
           change ((world s).resume 0 x).dispatch.issues 0 = _
           simp [World.resume, put], rfl, rfl⟩
-      · exact ⟨prior, by
+      · change (world s).dispatch.issues i = some prior at present
+        exact ⟨prior, by
           change ((world s).resume 0 x).dispatch.issues i = some prior
           simpa [World.resume, put, target] using present, rfl, rfl⟩
     · rintro _ ⟨kind, _⟩ _ queued
