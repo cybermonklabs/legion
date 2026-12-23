@@ -1,8 +1,3 @@
-/**
- * The record of what a session did with the messages Dispatch sent it (`../src/user-turn-state`):
- * the attempts it handled, which must outlive the process, and the row each delivered message
- * turned out to be.
- */
 import { expect, test } from "bun:test"
 import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
