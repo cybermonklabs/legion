@@ -149,7 +149,8 @@ private def workerTicket : StartClock := ⟨debtKey, .worker, 1⟩
 private def wakeWorkerPending (merge : OpaqueMerge.State) (faulty : Bool) :=
   let s := wakeDebtDecided merge faulty
   let f := updateWorld s { (world s) with daemon := { (world s).daemon with
-    attempts := put (world s).daemon.attempts 9 (some pendingWorker) } }
+    attempts := put (world s).daemon.attempts 9 (some pendingWorker)
+    workerTickets := put (world s).daemon.workerTickets 9 (some ⟨debtKey, workerRequest, work, 9, parent.modeEpoch⟩) } }
   capture s workerStart { f with starts := put f.starts 9 (some workerTicket) }
 
 private theorem workerStaged (merge : OpaqueMerge.State) (faulty : Bool) :
@@ -285,7 +286,7 @@ private theorem workerReady (merge : OpaqueMerge.State) (faulty : Bool) :
          · simp [NativeDrain.captureCommit, Ne.symm atId] at wrote)
   cases faulty <;> exact .acceptReady _ _ _ _ rfl ⟨rfl, rfl, rfl⟩ rfl
     ⟨Or.inl ⟨parent, rfl, rfl, Or.inl rfl⟩, Or.inr ((rules _).permitsEpochZero _ _ rfl)⟩
-    (by decide) actual (by intro _ h; cases h) drain
+    (by change 0 < 1; decide) actual (by intro _ h; cases h) drain
 
 def wakeWorkerFinished (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
   AttemptEnd.state (wakeWorkerRunning merge faulty) 9 liveWorker

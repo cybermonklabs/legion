@@ -823,6 +823,11 @@ private theorem personWaitingReadsParent (merge : OpaqueMerge.State) :
   exact RuleRunner.Step.dutyInput (rules := Original) s
     (.deliver edge) (by intro _ h; cases h) (s.intakeOfReader _ _ _ reader)
 
+private theorem captureNoNewReader (s : RuleRunner.NativeState) (d : NativeDuties.Duty)
+    (id now : Nat) : s.captureDutyInput s.duties s.finalization d id now = s := by
+  cases read : s.duties.reads (d, id) <;> simp only [RuleRunner.NativeState.captureDutyInput,
+    read, Option.isNone, Option.isSome, Bool.and_true, Bool.and_false, Bool.false_and, Bool.false_eq_true, ite_false]
+
 set_option maxHeartbeats 1000000 in
 private theorem personWaitingIgnoresMissingParent (merge : OpaqueMerge.State) :
     RuleRunner.Step (rules .dropsOverdueChildDuty) (personWaitClock merge 0) .daemon (.dutyInput parentInput 3)
@@ -831,11 +836,13 @@ private theorem personWaitingIgnoresMissingParent (merge : OpaqueMerge.State) :
   have unavailable : ¬ ∃ next t z, NativeDuties.Step bad.native.duties bad.fleet bad.native.finalization
       .daemon (.delivery parentInput 3) next t z := by
     rintro ⟨next, t, z, offered⟩
-    cases offered
-    obtain ⟨_, _, ⟨_, impossible⟩, _, _⟩ := (‹NativeDuties.Open _ _ _› : NativeDuties.Open _ _ parentInput)
+    obtain ⟨_, _, _, opened, _⟩ := offered.deliveryExactly
+    obtain ⟨_, _, ⟨_, impossible⟩, _, _⟩ := opened
+    change (none : Option ParentDuty) = some _ at impossible
     cases impossible
   have ignored := RuleRunner.Step.dutyInput (rules := rules .dropsOverdueChildDuty) bad
     (.ignore _ _ _ parentInput 3 unavailable) (by intro _ h; cases h) (bad.unchangedDutyIntake _ _)
+  rw [captureNoNewReader] at ignored
   exact ignored
 
 /-- Both arms admit the same outside delivery. The original records its
@@ -1430,9 +1437,10 @@ private theorem parentOwnsTimedOffer {merge faulty n event t e}
     subst e
     exact False.elim selected
   case duties =>
-    cases ‹NativeDuties.Event› <;> try simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at timed
+    cases ‹NativeDuties.Event› <;> try dsimp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at timed
     all_goals try (cases ‹NativeDuties.Duty› <;>
-      simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at timed)
+      dsimp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at timed)
+    all_goals try contradiction
     all_goals try subst e
     all_goals first | exact False.elim selected |
       exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, _, h⟩; cases h))
@@ -1466,14 +1474,18 @@ theorem parentRunAfter (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
     (parentRun merge faulty).event (27 + n) = parentAfterPrefixEvent faulty n ∧
     (parentRun merge faulty).senderEvent (27 + n) = none := by
   cases faulty
-  · change (parentOriginalRun merge).owner (27 + n) = _ ∧ _ ∧ _
-    unfold parentOriginalRun
-    rw [Prefix.joinOwnerAtTail, Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
-    exact ⟨by simp [parentWaitOriginalTail, pulseTail, pulseTailWithOwner], rfl, rfl⟩
-  · change (parentMutantRun merge).owner (27 + n) = _ ∧ _ ∧ _
-    unfold parentMutantRun
-    rw [Prefix.joinOwnerAtTail, Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
-    exact ⟨by simp [parentWaitMutantTail, pulseTail, pulseTailWithOwner], rfl, rfl⟩
+  · let p := parentMatchedPrefix merge false
+    let t := parentWaitOriginalTail merge
+    have start := parentOriginalTailStarts merge
+    have mail := (parentMatchedPrefixEnds merge false).2.symm
+    exact ⟨(p.joinOwnerAtTail t rfl start mail n).trans (by change (if n % 2 = 0 then Part.daemon else .daemon) = _; split <;> rfl),
+      (p.joinEventAtTail t rfl start mail n).trans rfl, p.joinSenderEventAtTail t rfl start mail n⟩
+  · let p := parentMatchedPrefix merge true
+    let t := parentWaitMutantTail merge
+    have start := parentMutantTailStarts merge
+    have mail := (parentMatchedPrefixEnds merge true).2.symm
+    exact ⟨(p.joinOwnerAtTail t rfl start mail n).trans (by change (if n % 2 = 0 then Part.daemon else .daemon) = _; split <;> rfl),
+      (p.joinEventAtTail t rfl start mail n).trans rfl, p.joinSenderEventAtTail t rfl start mail n⟩
 
 #print axioms parentRun
 #print axioms parentRunBefore
@@ -1655,8 +1667,9 @@ private theorem parentTailSenderQuiet (merge : OpaqueMerge.State) (faulty : Bool
   case arrive =>
     expose_names
     have empty : (parentTailMail faulty).offered req = none := by
-      cases faulty <;> simp [parentTailMail, parentReceived, CloseMail.received, put, CloseMail.arrived,
-        CloseMail.offered, RuleRunner.SenderState.mk]
+      by_cases parentId : req = parentReplyRef <;> by_cases grantId : req = parentGrant <;>
+        cases faulty <;> simp [parentTailMail, parentReceived, CloseMail.received, put,
+          CloseMail.arrived, CloseMail.offered, parentId, grantId]
     cases empty.symm.trans offered
 
 #print axioms parentTailScopedQuiet
