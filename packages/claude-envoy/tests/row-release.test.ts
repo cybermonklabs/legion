@@ -1,6 +1,3 @@
-// A row's releases start together in its file's first `afterEach`, the last added first, and a
-// release's wait names what it waited for (`./row-release`). The forcing controls of the rows that
-// release a whole server run outside CI, so these rows hold the rule there.
 import { afterEach, describe, expect, test } from "bun:test"
 import { settled } from "@legion/test-fixtures/wait"
 import {
@@ -13,13 +10,11 @@ import {
   UNCANCELLABLE,
 } from "./row-release"
 
-/** Above the kernel's largest process id (2^22), so no process has it. */
 const NO_SUCH_PID = 42_424_242
 
 describe("a row's releases", () => {
   const releases = rowReleases()
   const ran: string[] = []
-  // Registered after `rowReleases`, so it runs after the releases have.
   afterEach(() => {
     expect(ran).toEqual(["added last", "added first"])
     expect(releases).toEqual([])
@@ -41,7 +36,6 @@ test("a release waits on its own fact, not behind a release added after it", asy
   const fact = Promise.withResolvers<void>()
   const releases: Release[] = [
     async () => fact.resolve(),
-    // Run first, and ended only by the release run after it.
     async () => settled("the fact the release added first brings", fact.promise),
   ]
   await releaseTogether(releases)

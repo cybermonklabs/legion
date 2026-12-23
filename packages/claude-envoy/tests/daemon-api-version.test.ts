@@ -7,13 +7,6 @@ function json(relative: string): unknown {
   return JSON.parse(readFileSync(path.resolve(import.meta.dir, relative), "utf8"))
 }
 
-// A Claude Code pane registers with this build's contract as its `pluginContract`
-// (src/legion-claim.ts), and the daemon refuses a registration naming another contract than its
-// `DaemonAPIVersion()`, L plus its count of entries. The committed manifest names no number:
-// `scripts/build.ts --out` and the release's release-claude-envoy-version.sh write the tree's, L,
-// the greatest number of `released-contracts.json`, plus the count of entry fixtures, one for each
-// entry the daemon registers (`TestEveryEntryHasOneFixture`). So a contract change is one entry,
-// and neither side is bumped by hand. Run from this checkout, the plugin speaks that same number.
 test("package.json names no daemon API contract, and the plugin speaks this tree's", () => {
   const manifest = json("../package.json") as PluginManifest
   expect(manifest.legion).toBeUndefined()

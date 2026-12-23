@@ -20,14 +20,6 @@ import { settled } from "@legion/test-fixtures/wait"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-// The Codex plugin's package, `@sjawhar/codex-envoy`, built and packed as release.yaml's
-// claude_envoy_build builds and packs it (scripts/build.ts --codex-out, then `bun pm pack` of that
-// directory), and read back. Its `dispatch` tool refuses `dispatch login`, whose device form waits
-// for a person's approval, so the package ships the `dispatch` command a terminal runs:
-// bin/dispatch, the installed plugin's own, which is also the package's npm `bin`. The release's
-// check of the packed tarball,
-// .github/scripts/release-codex-envoy-check-packed.sh, runs here over that tarball and over
-// copies of it each lacking one thing that check holds it to.
 const packageRoot = resolve(import.meta.dir, "..")
 const repoRoot = resolve(packageRoot, "..", "..")
 
@@ -56,7 +48,6 @@ async function ran(command: string[], cwd: string): Promise<Run> {
 }
 
 let scratch = ""
-/** The built Codex plugin directory `scripts/build.ts --codex-out` produced. */
 let codexPluginDir = ""
 let tarball = ""
 let version = ""
@@ -64,8 +55,6 @@ let version = ""
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), "codex-envoy-packed-"))
   codexPluginDir = join(scratch, "codex-envoy")
-  // The build in a process of its own, as tests/build-out.test.ts runs it: a second Bun.build in
-  // a test process that has already run other test files fails reading its sources.
   const build = await run(
     [process.execPath, join(packageRoot, "scripts", "build.ts"), "--codex-out", codexPluginDir],
     scratch,
@@ -80,8 +69,6 @@ beforeAll(async () => {
   version = JSON.parse(await readFile(join(codexPluginDir, "package.json"), "utf8")).version
 }, 180_000)
 
-// Its verdict is the rm's own success; on a loaded host the rm of the unpacked copies takes
-// seconds, past Bun's 5 s default for a hook.
 afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 60_000)
@@ -96,12 +83,6 @@ async function variant(name: string, edit: (packageDir: string) => Promise<void>
   return tar
 }
 
-/** What keeps `tar` from carrying a `dispatch` a terminal runs, one line per reason: none for a
- *  tarball that does. It unpacks it where npm installs a package, under
- *  <scratch>/<name>/node_modules, and runs `dispatch --help` twice: as the installed plugin's
- *  bin/dispatch, and through the link npm makes for a package bin in node_modules/.bin
- *  (`npx --package @sjawhar/codex-envoy dispatch …`), which the shim must follow to find
- *  dist/dispatch.js. */
 async function dispatchProblems(tar: string, name: string): Promise<string[]> {
   const modules = join(scratch, name, "node_modules")
   const installed = join(modules, "@sjawhar", "codex-envoy")
@@ -160,10 +141,6 @@ test("a packed tarball without bin/dispatch, or with one no user can run, fails 
   ])
 }, 60_000)
 
-/** release.yaml's step "Check the packed Codex tarball …" over `tar`: the script run from a root
- *  of its own holding the scripts it runs, with the tarball where the pack step leaves it,
- *  $RUNNER_TEMP/codex-envoy-tarball. GITHUB_REPOSITORY is left out, so repo-paths.sh answers the
- *  repository the committed manifests name, as it does off a runner. */
 async function releaseCheck(tar: string, name: string): Promise<Run> {
   const root = join(scratch, `release-${name}`)
   await mkdir(join(root, ".github", "scripts"), { recursive: true })
@@ -257,7 +234,6 @@ test("the release's check refuses a tarball without dist/dispatch.js", async () 
   )
 }, 60_000)
 
-/** One open ask authored by a Codex session, aged `ageSeconds` at `asOf`. */
 function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
   return {
     id,
@@ -278,7 +254,6 @@ function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
   }
 }
 
-/** One `/api/v1/asks/open` snapshot as Dispatch answers it. */
 function snapshotOf(sessionId: string, asOf: string, asks: readonly OpenAsk[]): OpenAsksResponse {
   return {
     session_id: sessionId,
@@ -291,7 +266,6 @@ function snapshotOf(sessionId: string, asOf: string, asks: readonly OpenAsk[]): 
   }
 }
 
-/** A stand-in Dispatch serving `/api/v1/asks/open` on a loopback address of its own. */
 function serveDispatch(snapshot: OpenAsksResponse) {
   const requests: {
     readonly path: string
@@ -317,9 +291,6 @@ function serveDispatch(snapshot: OpenAsksResponse) {
   return { base: server.url.origin, requests, stop: () => server.stop(true) }
 }
 
-// Runs the exact Stop command from the built Codex plugin's `hooks/hooks.json` with PLUGIN_ROOT
-// substituted, against distinct Claude and Codex envoy.json files, proving `--host codex` reads
-// Codex's config rather than Claude Code's and prints Codex's `dispatch` MCP tool guidance.
 test("the packed Codex Stop hook command queries Codex's envoy.json and prints MCP tool guidance", async () => {
   const hooksJson = JSON.parse(
     await readFile(join(codexPluginDir, "hooks", "hooks.json"), "utf8"),
@@ -346,8 +317,6 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
     snapshotOf(codexSession, now, [openAsk("ask-codex-1", 25 * 3600, now)]),
   )
   try {
-    // Claude Code reads `$CLAUDE_CONFIG_DIR/envoy.json`; Codex ignores `CLAUDE_CONFIG_DIR` and
-    // reads `${XDG_CONFIG_HOME}/legion/envoy.json`.
     const stopRoot = join(scratch, "stop-hook")
     const claudeConfigDir = join(stopRoot, "claude-config")
     const xdgConfigHome = join(stopRoot, "xdg-config")

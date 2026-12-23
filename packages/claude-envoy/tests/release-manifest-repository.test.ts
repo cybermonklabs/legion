@@ -3,12 +3,6 @@ import { cp, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
-// release.yaml's claude_envoy_build runs .github/scripts/release-claude-envoy-manifest-repository.sh
-// at its step "Point the manifest at the publishing repository", which writes the publishing
-// repository's url into the manifests of this package and its Codex package. It names them, and
-// .github/scripts/repo-paths.sh, which gives it the url, by their paths from the repository root,
-// so it runs here from a root of its own, which holds the two scripts and the two manifests, as
-// release-version.test.ts runs the step before it.
 const repoRoot = resolve(import.meta.dir, "..", "..", "..")
 const script = join(".github", "scripts", "release-claude-envoy-manifest-repository.sh")
 const repoPaths = join(".github", "scripts", "repo-paths.sh")
@@ -19,7 +13,6 @@ const committed = {
   repository: { type: "git", url: "https://github.com/cybermonklabs/legion" },
 }
 const committedText = `${JSON.stringify(committed, null, 2)}\n`
-/** The repository the run publishes from, which repo-paths.sh reads off $GITHUB_REPOSITORY. */
 const publishing = "Acme/widgets"
 
 type Run = { readonly exitCode: number; readonly stdout: string; readonly stderr: string }
@@ -47,7 +40,6 @@ async function releaseRoot(name: string, texts: Record<string, string>): Promise
   return root
 }
 
-/** The script run in `root` as the step runs it, on a runner whose repository is `publishing`. */
 async function pointManifests(root: string): Promise<Run> {
   const child = Bun.spawn(["bash", script], {
     cwd: root,

@@ -5,11 +5,6 @@ import { join, relative, resolve } from "node:path"
 import { ROLE_SKILL_ROWS, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { buildLegionPlugin, claudeAgent } from "../scripts/build"
 
-// The daemon's boot requires legion/roles/<role>/<plugin>/.claude-plugin/plugin.json under
-// LEGION_CLAUDE_PLUGIN_DIR (packages/daemon/internal/daemon/launchers.go), and a Claude Code pane
-// loads the role's own three directories with --plugin-dir (claudelaunch.RolePluginDirs). Each is
-// generated from the repository's skills/, the pinned community packages and pi-legion's agents,
-// and nothing commits them, so the tests below read a fresh generation.
 let scratch = ""
 
 beforeAll(async () => {
@@ -17,8 +12,6 @@ beforeAll(async () => {
   await buildLegionPlugin(scratch)
 }, 120_000)
 
-// Every role's plugins hold their own copy of their skills, some thousands of files in all, so the
-// removal outlasts Bun's 5 s default on a loaded disk.
 afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 120_000)
@@ -50,8 +43,6 @@ test("each role gets one plugin per skill source, named as that source, holding 
       const manifest = JSON.parse(
         await readFile(join(root, ".claude-plugin", "plugin.json"), "utf8"),
       ) as { readonly name: string; readonly version?: string }
-      // Claude Code names a plugin's skill `<plugin>:<skill>`, and a community skill calls its
-      // siblings by its package's own plugin name (`superpowers:writing-plans`).
       expect(manifest.name, `${row}/${source}`).toBe(source)
       const skills = roleSkills(row)[source]
       const entries =
@@ -59,7 +50,6 @@ test("each role gets one plugin per skill source, named as that source, holding 
       if (skills.length > 0) entries.push("skills")
       expect((await readdir(root)).sort(), `${row}/${source}`).toEqual(entries.sort())
       if (source !== "legion") {
-        // The package as this package installs it, at the release it pins.
         const upstream = resolve(import.meta.dir, "..", "node_modules", source)
         const pinned = JSON.parse(
           await readFile(join(upstream, ".claude-plugin", "plugin.json"), "utf8"),
@@ -76,15 +66,12 @@ test("each role gets one plugin per skill source, named as that source, holding 
       }
     }
   }
-  // Only the architect's row holds brainstorming, and the tester's holds ce-dogfood whole.
   for (const row of ROLE_SKILL_ROWS) {
     const brainstorming = join(scratch, "roles", row, "superpowers", "skills", "brainstorming")
     expect(await exists(brainstorming), row).toBe(row === "architect")
   }
   const dogfood = join(scratch, "roles", "tester", "compound-engineering", "skills", "ce-dogfood")
   expect(await exists(join(dogfood, "references", "phases.md"))).toBe(true)
-  // The reviewer's pair ships in this package, not in the generated plugin, so its agents must
-  // name the rubric as claude-envoy:<skill>: a legion:<skill> there resolves to nothing.
   for (const agent of ["thermonuclear-deep-review", "thermonuclear-code-quality"]) {
     const text = await readFile(
       join(scratch, "roles", "reviewer", "legion", "agents", `${agent}.md`),
@@ -94,10 +81,6 @@ test("each role gets one plugin per skill source, named as that source, holding 
   }
 }, 60_000)
 
-// superpowers ships more executable files than the five a skill runs by its path
-// (systematic-debugging's find-polluter.sh, brainstorming's start-server.sh among them), and each
-// of those is run through its interpreter, so it is copied 0644 with every other file. The files
-// the build writes itself take the builder's umask, which sets no execute bit.
 test("only the scripts a skill runs by their path are executable, in the rows that hold that skill", async () => {
   const helpers = [
     "superpowers/skills/executing-plans/scripts/task-done",
@@ -120,9 +103,6 @@ test("only the scripts a skill runs by their path are executable, in the rows th
   expect(executable.sort()).toEqual(expected.sort())
 }, 60_000)
 
-// executing-plans tells its reader to run scripts/task-start by its absolute path, and task-start
-// runs subagent-driven-development's scripts/task-brief by its path in turn, so both must be
-// executable where a role's plugin puts them.
 test("the implementer's executing-plans task-start, run by its path, runs subagent-driven-development's task-brief by its path", async () => {
   const repo = await mkdtemp(join(tmpdir(), "claude-envoy-task-start-"))
   try {
