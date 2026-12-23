@@ -5,7 +5,7 @@ body: |-
   declares for them. Each row states every term of its input, each record's size from fan-out's
   size tests and the headers its writes carry. Each byte limit stays at the 64 MiB floor while a
   number of its input is owed: the partition count, which fan-out's benchmark review selects, and
-  the readings that INFRA-8286, INFRA-7049, INFRA-8632 and fan-out's deciding run owe.
+  the readings that INFRA-8286, INFRA-7049 and fan-out's deciding run owe.
   `topology.FanoutTermsAt` states each term at a given partition count, fan-out's parts of
   `ENVOY_CONTROL`, `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES` among them, for those streams' owners.
 time: 2026-12-21T19:15:00Z

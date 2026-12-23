@@ -10,16 +10,16 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// fanoutLeadCommit is the commit of fan-out's code, on legion/INFRA-8633.lead-wip, whose size tests,
-// fixed settings and writes give every number of INFRA-8633's rows. That line's
+// fanoutLeadCommit is the commit of fan-out's code, on legion/INFRA-8633, whose size tests, fixed
+// settings and writes give every number of INFRA-8633's rows. That line's
 // packages/envoy/topology/fixed_infra-8633.go declares fan-out's stores; its listenerwire and
 // listenerwire/native, which declare their encoded maxima, are not on this branch, and this package
 // imports neither, so each number is copied here with the test or the code that states it.
-const fanoutLeadCommit = "4c9b949524b736da3bb50e7efb7555e9fa67ad78"
+const fanoutLeadCommit = "ec50ed419ca97b98c21218e7107279fb590353d0"
 
 // fanoutSizesReadAt is when fan-out's size tests ran at fanoutLeadCommit and printed the encoded
-// maxima below.
-var fanoutSizesReadAt = time.Date(2026, 12, 21, 19, 12, 50, 0, time.UTC)
+// maxima below, or held them as their constants.
+var fanoutSizesReadAt = time.Date(2026, 12, 23, 14, 16, 45, 0, time.UTC)
 
 // The names of fan-out's buckets, and of the three streams of other owners that hold fan-out's
 // records, as fanoutLeadCommit names them.
@@ -54,7 +54,7 @@ type fanoutValue struct {
 // The values of fan-out's records. The context state's is delivery spec v63's production bound,
 // which carries the resolver's hold fields that the encoding at fanoutLeadCommit does not hold yet.
 var (
-	fanoutOwner           = fanoutValue{418, "listenerwire.FanoutOwnerMaxBytes, which TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes (listenerwire/fanout_live_test.go) holds the largest owner's encoding equal to; the test passes and prints nothing", "TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes"}
+	fanoutOwner           = fanoutValue{587, "listenerwire.FanoutOwnerMaxBytes, which TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes (listenerwire/fanout_live_test.go) holds the largest owner's encoding equal to, in the phase damaged with its damaged record at its longest; the test passes and prints nothing", "TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes"}
 	fanoutCheckpoint      = fanoutValue{1780, `TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes (listenerwire/fanout_live_test.go) prints "the largest checkpoint encodes to 1780 bytes"`, "TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes"}
 	fanoutNonce           = fanoutValue{74, `TestTheLargestFanoutNonceEncodesWithinItsStatedBytes (listenerwire/fanout_live_test.go) prints "the largest nonce encodes to 74 bytes"`, "TestTheLargestFanoutNonceEncodesWithinItsStatedBytes"}
 	fanoutContextState    = fanoutValue{34760, `34,760 B, FanoutContextState's production bound under delivery spec v63 (this issue's architect, Envoy 2026-12-21T19:00Z), which carries the resolver's hold fields; not the 34,605 B that TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes (listenerwire/fanout_live_test.go) at ` + fanoutLeadCommit + ` prints for the prototype code's encoding`, ""}
@@ -83,6 +83,35 @@ const (
 	fanoutCopyIDBytes     = 64
 	fanoutProjectKeyBytes = 10
 )
+
+// fanoutContextCap is the context cap, the most contexts of one session that a copy's header names,
+// and fanoutContextCapSource its source.
+const (
+	fanoutContextCap       = 8
+	fanoutContextCapSource = "the context cap, which INFRA-7055's architect set at 8 on 2026-12-20 (dispatch://INFRA-8632/comment/ff4d780d-48de-4c81-bc68-4781875f506f; dispatch://INFRA-8633/comment/60cc5c05-877b-4bd6-b77c-b252623614c2) and INFRA-7052's storage table holds, from which ENVOY_MAILBOXES' max_msg_size of 93,085 B follows"
+)
+
+// fanoutCopyHeaderBytes is native.CopyHeaderMaxBytes(fanoutContextCap) at fanoutLeadCommit, the
+// most bytes of the header block of a record on a session mailbox subject: the larger of
+// native.FanoutCopyHeaderMaxBytes(8), 4,778 + 26 + 65 × 8 − 1, and native.RoleCopyHeaderMaxBytes,
+// 4,496. fanoutMailboxSubjectBytes is the longest session mailbox subject:
+// native.SessionMailboxPrefix, a session id, a dot and a context id.
+const (
+	fanoutCopyHeaderBytes     = 5323
+	fanoutMailboxSubjectBytes = len("notifications.envoy.mailbox.session.") + fanoutSessionIDBytes + 1 + fanoutContextIDBytes
+)
+
+// fanoutMailboxRecordBytes is the stored bytes of a record with no body on a session mailbox
+// subject at fanoutContextCap: a marker's whole record, and a session copy's bytes beyond its body.
+func fanoutMailboxRecordBytes() int {
+	return recordBytes(fanoutMailboxSubjectBytes, fanoutCopyHeaderBytes, 0)
+}
+
+// fanoutMailboxRecordSource is where fanoutMailboxRecordBytes comes from.
+func fanoutMailboxRecordSource() string {
+	return fmt.Sprintf("its subject `notifications.envoy.mailbox.session.<sid>.<ctx>`, at most %d B; a header block of %d B, native.CopyHeaderMaxBytes(%d) at %s, the larger of native.FanoutCopyHeaderMaxBytes(%d), 4,778 + 26 + 65 × %d − 1, and native.RoleCopyHeaderMaxBytes, 4,496, for %s; and nats-server 2.15.3's file-store framing (recordBytes), as fixed_infra-8633.go's fanoutMailboxMarkerStoredMaxBytes(cap) counts them",
+		fanoutMailboxSubjectBytes, fanoutCopyHeaderBytes, fanoutContextCap, fanoutLeadCommit, fanoutContextCap, fanoutContextCap, fanoutContextCapSource)
+}
 
 // The longest values of fan-out's header lines at fanoutLeadCommit: a sequence, a uint64 in
 // decimal; a partition below store.RouterSlot, a uint32 in decimal; a state batch's id
@@ -202,11 +231,18 @@ func partitioned(stream string, term Term, perPartition Number) fanoutTerm {
 
 // The inputs no source holds yet, each owed by the issue whose read gives it.
 const (
-	owedContexts    = "INFRA-8286's next version (v84, in review): the absent population, the sessions absent within the 72-hour absence bound (protocol.AbsenceLimit), from the listener's registration and presence log lines over the 72 hours before the benchmark's day; INFRA-7049's traffic reading, row T15: c, the contexts of each session; and the live sessions at ten times, the profile's live-sessions axis (dispatch://INFRA-8500/spec#b-h-profiles). The count is L + A: L = 10 × the live sessions × c, A = 10 × c × the absent sessions"
-	owedCopies      = "INFRA-8286's next version (v84, in review): the subject-family recipient histogram, whose largest recipient count of a source times the context cap is C, the most copies of one source; the context cap is INFRA-8632's next spec version's, set from INFRA-7049's row T15. A partition holds at most Batch decided sources above its committed checkpoint (decision 30), Batch = 256, the run record's ENVOY_FANOUT_BATCH (scan.DefaultBatch at " + fanoutLeadCommit + "), so its live nonce keys are at most Batch × C"
-	owedMarkers     = "INFRA-8633: M, the largest number of checkpoint commits a partition makes in one second, which the deciding run's report measures at each tested count; and C, owed by " + owedCopies + ". Each purge leaves a marker that lives nonceMarkerTTL, 1 second, so a partition's markers are at most M × Batch × C"
-	owedTermsN      = "n, the envoy-listener Deployment's pod starts in its busiest 72 hours of the last 30 days, read in production with its query: T, a partition's owner terms, is at most 2 × 2 × n + 1"
-	owedFenceStores = "and F, the largest count of a partition's copy-fence stores other than refreshes and takeovers in one run, divided by that run's length in hours, which the deciding run's report measures at each tested count"
+	owedQueries      = "packages/envoy/docs/queries/ at legion/INFRA-8286's bbff7b91b0905f120b388960ed3dbe06fca76966"
+	owedInputsRule   = "dispatch://INFRA-8633/comment/b478bbd3-12e8-48cd-b4fc-6d417d4a230b; this issue's architect, Envoy 2026-12-23T14:22Z"
+	owedMeasuredDay  = "over the measured day, the one day every input reads: INFRA-7049's own day, a complete UTC day among its seven that its flags do not exclude, with the 72 hours before it covered and no native session running in it or in those 72 hours; each kept-copy dead letter of a sender notice is taken out (" + owedInputsRule + ")"
+	owedAbsent       = "INFRA-8286: A, the absent population, the sessions absent within the 72-hour absence bound (protocol.AbsenceLimit), from R10's registration and relay-socket records over the measured day and the 72 hours before it: a session is present at a minute where it has an accepted registration within SessionLiveWindow (300 s) before that minute, or an open relay socket, and where those records leave a span unproven, a read of the session registry repeated over that span stands in, with updated_at as the last registration (" + owedInputsRule + ")"
+	owedPerSession   = "INFRA-7049: c, the contexts of each session, its traffic reading's row T15, which it sets from dispatch://INFRA-8632/artifact/context-cap-reading-md@v1, whose connections per live session (p50 1, p99 1, at most 3) bound the contexts of each session from above"
+	owedContexts     = owedAbsent + "; " + owedPerSession + "; and the live sessions at ten times, the profile's live-sessions axis (dispatch://INFRA-8500/spec#b-h-profiles). The count is 10 × c × (the live sessions + A)"
+	owedCopies       = "INFRA-8286: the largest session-recipient count of a source in κ_f, the subject-family histogram of session recipients, a part still to be added to recipients.sql in " + owedQueries + ", read " + owedMeasuredDay + "; that count times " + fanoutContextCapSource + ", is C, the most copies of one source. A partition holds at most Batch decided sources above its committed checkpoint (decision 30), Batch = 256, the run record's ENVOY_FANOUT_BATCH (scan.DefaultBatch at " + fanoutLeadCommit + "), so its live nonce keys are at most Batch × C"
+	owedMarkers      = "INFRA-8633: M, the largest number of checkpoint commits a partition makes in one second, which the deciding run's report measures at each tested count; and C, owed by " + owedCopies + ". Each purge leaves a marker that lives nonceMarkerTTL, 1 second, so a partition's markers are at most M × Batch × C"
+	owedFamilyCopies = "INFRA-8286: κ_f, each subject family's copies to session recipients a second, recipients.sql's answer in " + owedQueries + " for session recipients only, " + owedMeasuredDay
+	owedFamilyBytes  = "INFRA-8286: β_f, each subject family's body bytes copied to session recipients a second, weighted by session recipient, fanout_bytes.sql's answer in " + owedQueries + " over the same day, the same dead letters taken out (" + owedInputsRule + ")"
+	owedTermsN       = "n, the envoy-listener Deployment's pod starts in its busiest 72 hours of the last 30 days, read in production with its query: T, a partition's owner terms, is at most 2 × 2 × n + 1"
+	owedFenceStores  = "and F, the largest count of a partition's copy-fence stores other than refreshes and takeovers in one run, divided by that run's length in hours, which the deciding run's report measures at each tested count"
 )
 
 // fanoutTerms are every term of fan-out's storage at fanoutLeadCommit, by stream: INFRA-8633's two
@@ -367,7 +403,7 @@ func fanoutTerms() []fanoutTerm {
 		{stream: Stream, term: Term{
 			What:  "owners' retirement requests `notifications.envoy.retire.<partition>`",
 			Size:  fanoutRecord(retire+"<partition>", len(retire+fanoutPartitionMax), fanoutConditional(Stream, copyFence+fanoutPartitionMax), fanoutRetirement),
-			Count: &Number{Owed: "INFRA-8286's next version (v84, in review): the absent population, whose sessions' contexts each take one request once absent past the 72-hour bound, and one more each hour no retirement lands while the session stays absent; and INFRA-7049's row T15, c, the contexts of each session"},
+			Count: &Number{Owed: owedAbsent + ", whose sessions' contexts each take one request once absent past the 72-hour bound, and one more each hour no retirement lands while the session stays absent; and " + owedPerSession},
 		}},
 
 		partitioned(fanoutMailbox, Term{
@@ -376,12 +412,17 @@ func fanoutTerms() []fanoutTerm {
 		}, Number{Value: "2", Source: "one version, and two while its owner replaces it, since the owner deletes the older version (store's install)"}),
 		{stream: fanoutMailbox, term: Term{
 			What:  "session copies `notifications.envoy.mailbox.session.<sid>.<ctx>`",
-			Size:  Number{Owed: "INFRA-8286's next version (v84, in review): each subject family's recipient-weighted bytes β_f; and INFRA-8632's next spec version: the context cap, which sets a copy's bytes beyond its body, its subject, file-store framing and native.CopyHeaderMaxBytes(cap) (fixed_infra-8633.go's fanoutMailboxMarkerStoredMaxBytes at " + fanoutLeadCommit + ")"},
-			Count: &Number{Owed: "INFRA-8286's next version (v84, in review): κ_f, the copies of each subject family; INFRA-7049's row T15: c, the contexts of each session. The part is 10 × 259,200 × c × Σ_f (β_f + κ_f × a copy's bytes beyond its body), each copy kept 72 hours (native.FanoutCopyTTL)"},
+			Size:  Number{Owed: fmt.Sprintf("%s; a copy's bytes beyond its body are %d B: %s", owedFamilyBytes, fanoutMailboxRecordBytes(), fanoutMailboxRecordSource())},
+			Count: &Number{Owed: fmt.Sprintf("%s; %s. The part is 10 × 259,200 × c × Σ_f (β_f + κ_f × %d), each copy kept 72 hours (native.FanoutCopyTTL)", owedFamilyCopies, owedPerSession, fanoutMailboxRecordBytes())},
 		}},
 		{stream: fanoutMailbox, term: Term{
-			What:  "mailbox markers `notifications.envoy.mailbox.session.<sid>.<ctx>`",
-			Size:  Number{Owed: "INFRA-8632's next spec version: the context cap; a marker has no body, and its stored record is fixed_infra-8633.go's fanoutMailboxMarkerStoredMaxBytes(cap) at " + fanoutLeadCommit},
+			What: "mailbox markers `notifications.envoy.mailbox.session.<sid>.<ctx>`",
+			Size: Number{
+				Value:       strconv.Itoa(fanoutMailboxRecordBytes()),
+				Source:      "one record in nats-server 2.15.3's file store (recordBytes) with no body, since a marker has none: " + fanoutMailboxRecordSource() + "; TestEveryPersistedFanoutKindHasACapacityTerm (topology/fixed_infra-8633_live_test.go) holds fanoutMailboxMarkerStoredMaxBytes(8) equal to 6,843 + 65 × 8 at " + fanoutLeadCommit + "; the test passes and prints nothing",
+				Query:       "go -C packages/envoy test -count=1 -tags natslive -v -run '^TestEveryPersistedFanoutKindHasACapacityTerm$' ./topology/",
+				EvaluatedAt: fanoutSizesReadAt,
+			},
 			Count: &Number{Owed: "INFRA-8633: 10 × (R_reg + R_ctx + R_rebuild + R_term + R_gap), the markers stored over 72 hours, each kept 72 hours (native.FanoutCopyTTL), as topology.FanoutPersistedKinds names each count at " + fanoutLeadCommit},
 		}},
 	}
