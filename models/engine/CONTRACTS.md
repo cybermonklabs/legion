@@ -20,7 +20,7 @@ The rows below count reusable premises, not local case facts. `CertifiedOriginal
 
 `Services` selects the event, not the post-state. A wake-labelled stutter can satisfy service and fail `WakeProgress`. The close handler must commit the exact payload if eligible when handled; it need not remain eligible across transport delays. `FinalClose` selects the control scenario by requiring no later architect-authored decision in that run epoch, not an end to external source events. A refusal while that epoch remains current requires a durable next act for the same request. Person answers are inputs, not environment promises.
 
-For work and refusal delivery, `DutyService` counts only a handler selected while the exact duty is open for that current attempt and no receipt has been written. An ignored invalid arrival does not count as an enabled delivery or as service. A selected delivery that fails to record its receipt still counts as a handler turn.
+For work, refusal and parent delivery, `DutyService` counts only a handler selected while the exact duty is open for that current attempt and no receipt has been written. An ignored invalid arrival does not count as an enabled delivery or as service. A selected delivery that fails to record its receipt still counts as a handler turn.
 
 `ReadyFrameService` and `LocalStopClock` are engine obligations, not availability assumptions. A timely ready frame cannot lose to a timeout or a later queue expiry unless the same attempt becomes invalid. `StopFeedWithinBound` applies to the selected stop, from the Dispatch commit. The daemon handles the old attempt within the remaining portion of that same limit. A late feed for another issue does not excuse this stop.
 
