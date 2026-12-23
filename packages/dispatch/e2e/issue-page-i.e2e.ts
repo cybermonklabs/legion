@@ -5082,6 +5082,13 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
     await patchIssue(seeded.key, { status: "done" });
     await openWithNoRowFocused(page, seeded.key);
     await expect(statementRow, "the closed issue's statement row is not drawn").toBeAttached();
+    // The passing check no longer opens its requirement by default. Unfold that requirement
+    // as a reader would, so the read-only assertion still sees the same check row.
+    await nodeRow(page, blockNodeId(specSlug, requirementBlockId(3)))
+      .first()
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
+      .click();
+    await focusThePage(page);
     await expect(checkRow, "the closed issue's check row is not drawn").toBeAttached();
     await expect
       .poll(() => editableRows(page), {
