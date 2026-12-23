@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { copyBuiltPlugin } from "./plugin-build"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -29,8 +30,10 @@ let copy = ""
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), "claude-envoy-build-out-"))
   out = join(scratch, "plugin")
-  const result = await build("--out", out)
-  expect(result).toMatchObject({ exitCode: 0 })
+  if (!copyBuiltPlugin(out, "claude")) {
+    const result = await build("--out", out)
+    expect(result).toMatchObject({ exitCode: 0 })
+  }
   copy = await mkdtemp(
     join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-build-out-run-"),
   )

@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeAll, test as bunTest, expect } from "bun:test"
 import { AsyncLocalStorage } from "node:async_hooks"
-import { existsSync, readFileSync } from "node:fs"
+import { on } from "node:events"
+import { existsSync, readFileSync, watch } from "node:fs"
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { loginLockHeldBy } from "@legion/cipher-client/device-login-file"
 import type { SessionAnswer } from "@legion/contracts"
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text"
@@ -18,7 +19,7 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { parseProcStat } from "@legion/test-fixtures/process-end"
-import { until } from "@legion/test-fixtures/wait"
+import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
@@ -219,30 +220,43 @@ async function scratch(): Promise<{
   return { home, state, config, tmp }
 }
 
+async function fileChange(
+  directory: string,
+  what: string,
+  ready: () => boolean | Promise<boolean>,
+): Promise<void> {
+  const watcher = watch(directory, { persistent: false })
+  const changes = on(watcher, "change")
+  try {
+    while (!(await ready())) {
+      rowGoesOn()
+      const event = await settled(what, changes.next())
+      if (event.done) throw new Error(`file watch ended before ${what}`)
+    }
+  } finally {
+    watcher.close()
+    await changes.return?.()
+  }
+}
+
 async function refresherFinished(state: string, since: number): Promise<void> {
   const directory = join(state, "sessions", SESSION)
-  for (;;) {
-    rowGoesOn()
+  await mkdir(directory, { recursive: true })
+  await fileChange(directory, "the refresher's outcome and lock release", async () => {
     const outcome = await readFile(join(directory, "answers-refresh.json"), "utf8").then(
       (text): { finished_at: number } => JSON.parse(text),
       () => undefined,
     )
-    if (
+    return (
       outcome !== undefined &&
       outcome.finished_at >= since &&
       !existsSync(join(directory, "answers-refresh.lock"))
-    ) {
-      return
-    }
-    await Bun.sleep(50)
-  }
+    )
+  })
 }
 
 async function fileWritten(file: string): Promise<void> {
-  while (!existsSync(file)) {
-    rowGoesOn()
-    await Bun.sleep(20)
-  }
+  await fileChange(dirname(file), `${file} to be written`, () => existsSync(file))
 }
 
 async function textOf(file: string): Promise<string | undefined> {
@@ -349,6 +363,7 @@ async function leftBehindStarted(file: string): Promise<StartedProcess> {
 
 async function preloadAfterRefresher(state: string, signal: string): Promise<string> {
   const directory = join(state, "sessions", SESSION)
+  await mkdir(directory, { recursive: true })
   const outcome = JSON.stringify(join(directory, "answers-refresh.json"))
   const lock = JSON.stringify(join(directory, "answers-refresh.lock"))
   const preloadDirectory = await mkdtemp(join(bunModuleRoot(), "claude-envoy-answers-preload-"))
@@ -357,16 +372,24 @@ async function preloadAfterRefresher(state: string, signal: string): Promise<str
   await writeFile(
     preload,
     [
-      `import { existsSync, readFileSync, writeFileSync } from "node:fs"`,
+      `import { on } from "node:events"`,
+      `import { existsSync, readFileSync, watch, writeFileSync } from "node:fs"`,
       `const startedAt = Date.now() - performance.now()`,
+      `const watcher = watch(${JSON.stringify(directory)})`,
+      `const changes = on(watcher, "change")`,
       `writeFileSync(${JSON.stringify(signal)}, "")`,
-      `for (;;) {`,
-      `  let finishedAt = 0`,
-      `  try {`,
-      `    finishedAt = JSON.parse(readFileSync(${outcome}, "utf8")).finished_at`,
-      `  } catch {}`,
-      `  if (finishedAt >= startedAt && !existsSync(${lock})) break`,
-      `  Bun.sleepSync(20)`,
+      `try {`,
+      `  for (;;) {`,
+      `    let finishedAt = 0`,
+      `    try {`,
+      `      finishedAt = JSON.parse(readFileSync(${outcome}, "utf8")).finished_at`,
+      `    } catch {}`,
+      `    if (finishedAt >= startedAt && !existsSync(${lock})) break`,
+      `    if ((await changes.next()).done) throw new Error("refresher state watch ended")`,
+      `  }`,
+      `} finally {`,
+      `  watcher.close()`,
+      `  await changes.return?.()`,
       `}`,
       "",
     ].join("\n"),
@@ -924,10 +947,7 @@ test("a read with the device login is left to the refresher: the hook exits by i
   const [refresher] = await namedRefreshers()
   if (refresher === undefined) throw new Error("the hook started no refresher")
 
-  await until("the refresher's refresh of the login", () => {
-    rowGoesOn()
-    return broker.refreshes.length > 0
-  })
+  await settled("the detached reader's first broker refresh", broker.waitForRefreshes(1))
   expect(loginLockHeldBy(login, refresher.pid)).toBe(true)
   await refresherFinished(state, since)
   const outcome = JSON.parse(
@@ -943,7 +963,7 @@ test("a reader whose outcome cannot be written still keeps the refreshed login a
   const dispatch = standinDispatch()
   const { home, state, config, tmp } = await scratch()
   const login = join(home, "legion", "device-login.json")
-  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 24_000)
+  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 2_000)
   cleanup.push(async () => broker.stop())
   await writeFile(
     join(config, "envoy.json"),
@@ -1331,7 +1351,6 @@ test("a hook input it cannot read adds nothing and still exits 0", async () => {
   expect(run.stderr).toContain("envoy: people's answers were not added")
 }, 60_000)
 
-// If this test fails because it is brittle, delete it.
 test("a hook whose start-up took past 800 ms still gives Dispatch its least wait, never none", async () => {
   const dispatch = standinDispatch()
   const items = [answer("ask-slow", "SLOW-START-ANSWER: written before this resume.", 1)]
@@ -1340,7 +1359,10 @@ test("a hook whose start-up took past 800 ms still gives Dispatch its least wait
   const preloadDirectory = await mkdtemp(join(bunModuleRoot(), "claude-envoy-answers-slow-start-"))
   cleanup.push(() => rm(preloadDirectory, { recursive: true, force: true }))
   const preload = join(preloadDirectory, "slow-start.ts")
-  await writeFile(preload, "while (performance.now() < 820) {}\n")
+  await writeFile(
+    preload,
+    "const now = performance.now.bind(performance); performance.now = () => now() + 820\n",
+  )
   const env = {
     HOME: home,
     DISPATCH_STATE_DIR: state,
@@ -1352,6 +1374,7 @@ test("a hook whose start-up took past 800 ms still gives Dispatch its least wait
   const outcome = allowedOutcome(contextOf(run, "SessionStart"), items, READ_MISSED_LEAST_WAIT)
   expect(run.timing.began).toBeGreaterThanOrEqual(820)
   expectWithinDeadline(run)
+  expect(run.timing.waits.find((wait) => wait.kind === "read")?.ms).toBe(150)
   const read = `Bearer ${DISPATCH_TOKEN} /api/v1/agents/${SESSION}/answers`
   if (outcome === "fresh") expect(dispatch.requests).toEqual([read])
   else expect(dispatch.requests.filter((request) => request !== read)).toEqual([])

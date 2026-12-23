@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path"
 import { STAND_IN_USER_CODE, stubDeviceLoginBroker } from "@legion/cipher-client/test/device-logins"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { copyBuiltPlugin } from "./plugin-build"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
@@ -32,11 +33,13 @@ let npmLink = ""
 
 beforeAll(async () => {
   const out = join(scratch, "codex-envoy")
-  const build = await run(
-    [process.execPath, join(packageRoot, "scripts", "build.ts"), "--codex-out", out],
-    scratch,
-  )
-  expect({ exitCode: build.exitCode, stderr: build.stderr }).toEqual({ exitCode: 0, stderr: "" })
+  if (!copyBuiltPlugin(out, "codex")) {
+    const build = await run(
+      [process.execPath, join(packageRoot, "scripts", "build.ts"), "--codex-out", out],
+      scratch,
+    )
+    expect({ exitCode: build.exitCode, stderr: build.stderr }).toEqual({ exitCode: 0, stderr: "" })
+  }
   const packed = join(scratch, "packed")
   await mkdir(packed)
   const pack = await run([process.execPath, "pm", "pack", "--destination", packed], out)

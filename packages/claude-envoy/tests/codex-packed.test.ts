@@ -6,6 +6,7 @@ import type { OpenAsk, OpenAsksResponse } from "@legion/contracts"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { settled } from "@legion/test-fixtures/wait"
+import { copyBuiltPlugin } from "./plugin-build"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -43,17 +44,13 @@ let version = ""
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), "codex-envoy-packed-"))
   codexPluginDir = join(scratch, "codex-envoy")
-  const args = [
-    process.execPath,
-    join(packageRoot, "scripts", "build.ts"),
-    "--codex-out",
-    codexPluginDir,
-  ]
-  if (process.env["BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT"]) {
-    args.push("--dist", join(packageRoot, "dist"))
+  if (!copyBuiltPlugin(codexPluginDir, "codex")) {
+    const build = await run(
+      [process.execPath, join(packageRoot, "scripts", "build.ts"), "--codex-out", codexPluginDir],
+      scratch,
+    )
+    expect({ exitCode: build.exitCode, stderr: build.stderr }).toEqual({ exitCode: 0, stderr: "" })
   }
-  const build = await run(args, scratch)
-  expect({ exitCode: build.exitCode, stderr: build.stderr }).toEqual({ exitCode: 0, stderr: "" })
   const packed = join(scratch, "packed")
   await mkdir(packed)
   await ran([process.execPath, "pm", "pack", "--destination", packed], codexPluginDir)

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -7,22 +7,66 @@ _PACKAGE = glob(
     exclude = [
         "**/*.test.ts",
         ".cache/**",
+        ".changes/**",
+        ".changie.yaml",
+        "CHANGELOG.md",
         "dist/**",
         "legion/**",
     ],
 )
 
-_BUILD_SOURCES = _PACKAGE + [
+_RUNTIME_SOURCES = glob(
+    [
+        "bin/**",
+        "hooks/**",
+        "src/**",
+    ],
+    exclude = ["**/*.test.ts"],
+) + [
+    "bunfig.toml",
+    "codex/.codex-plugin/plugin.json",
+    "codex/package.json",
+    "package.json",
+    "tsconfig.json",
+]
+
+_WORKSPACE_RUNTIME = [
     "//packages/contracts:daemon_api_fixtures",
-    "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
-    "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
+]
+
+_TEST_PRELOAD_DATA = [
+    "bunfig.toml",
+    "tests/no-outside-services-preload.ts",
+    "tests/no-transpiler-cache-preload.ts",
+    "tests/transpiler-cache.ts",
+    "//packages/test-fixtures:srcs",
+]
+
+_RUNTIME_DATA = _RUNTIME_SOURCES + _WORKSPACE_RUNTIME + _TEST_PRELOAD_DATA
+
+_BUILD_SOURCES = _RUNTIME_SOURCES + _WORKSPACE_RUNTIME + glob(
+    [
+        ".claude-plugin/**",
+        ".mcp.json",
+        ".omp-plugin/**",
+        "codex/**",
+        "skills/**",
+    ],
+    exclude = [
+        "codex/.codex-plugin/plugin.json",
+        "codex/package.json",
+    ],
+) + [
+    "scripts/build.ts",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/pi-legion:reads_claude_envoy",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
 
-_BUILD_DATA = _BUILD_SOURCES + [
+_BUILD_DATA = _PACKAGE + _BUILD_SOURCES + [
     "//.github/scripts:reads_claude_envoy_build",
 ]
 
@@ -45,70 +89,147 @@ _TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
 ]
 
 _UNPACK_BUILT = """
-tar -xf "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/claude-envoy-built.tar" -C packages/claude-envoy --no-same-owner
+tar --no-same-owner --strip-components=1 -xf "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/host-plugins.tar" -C packages/claude-envoy claude/dist claude/legion
 """
 
 _BUILT = "(cd packages/claude-envoy && bash scripts/pack-skills.sh --restore)\n" + _UNPACK_BUILT
 
 _BUILT_ENV = {"BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT": "$(rlocationpath :built)"}
 
-_BUILD_READS = """
-mkdir -p packages/claude-envoy/.cache
-cp "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/build-reads.json" packages/claude-envoy/.cache/build-reads.json
+_UNPACK_HOST_PLUGIN = """
+mkdir -p packages/claude-envoy/.cache/host-plugins
+tar --no-same-owner -xf "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/host-plugins.tar" -C packages/claude-envoy/.cache/host-plugins %s
 """
+
+_UNPACK_DIST_FILE = """
+tar --no-same-owner --strip-components=1 -xf "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/host-plugins.tar" -C packages/claude-envoy claude/%s
+"""
+
+_TEST_ARGS = [
+    "--timeout=150000",
+    "--preload",
+    "@legion/test-fixtures/row-deadline",
+]
 
 bun_output(
     name = "built",
-    srcs = _BUILD_SOURCES,
+    srcs = _BUILD_SOURCES + ["tests/built.sh"],
     command = [
         "bash",
         "packages/claude-envoy/tests/built.sh",
     ],
+    tools = ["@tar"],
 )
 
 bun_script_test(
     name = "lint",
+    size = "small",
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    data = _PACKAGE + ["//:biome_sleep_plugin"],
+    data = glob(
+        [
+            "hooks/**",
+            "scripts/**",
+            "src/**",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "biome.json",
+        "//:biome_sleep_plugin",
+    ],
     tools = ["node"],
 )
 
 bun_script_test(
     name = "typecheck",
-    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
     ],
+    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
     tags = ["resources:memory:1200"],
     tools = ["node"],
 )
 
 bun_script_test(
     name = "verify_build",
+    size = "small",
     bun_args = ["../../../claude-envoy-built.tar"],
-    data = _BUILD_DATA,
+    data = _BUILD_SOURCES + [
+        "scripts/verify-build.sh",
+        "//.github/scripts:reads_claude_envoy_build",
+    ],
     script = "verify-build",
     tools = ["tar"],
 )
 
-_SAME_TEST_SCRIPT = same_test_script(
-    "packages/claude-envoy",
-    "bun run test:main && bun run test:alone",
-)
+_OPEN_ASKS_TEST = "tests/open-asks-hook.test.ts"
 
-_ALONE = [
-    "tests/open-asks-hook.test.ts",
-    "tests/answers-claude.test.ts",
-    "tests/legion-phase-hook-claude.test.ts",
-    "tests/stop-open-asks-claude.test.ts",
-    "tests/codex-real.test.ts",
-    "tests/codex-real-terminal.test.ts",
+_HOST_TESTS = [
+    (
+        "answers_claude",
+        "tests/answers-claude.test.ts",
+        "claude",
+        ["nats"],
+        [
+            "tests/mod-socket-scratch.ts",
+            "tests/real-answers-harness.ts",
+            "tests/recorded-takes.ts",
+            "//packages/pi-shared:test_support",
+        ],
+    ),
+    (
+        "phase_claude",
+        "tests/legion-phase-hook-claude.test.ts",
+        "claude",
+        [],
+        glob(["skills/**"]) + [
+            "tests/channel-session-harness.ts",
+            "tests/fake-nats-server.ts",
+            "tests/row-deadline.ts",
+            "//packages/envoy-client:test_support",
+            "//skills:tree",
+        ],
+    ),
+    (
+        "stop_claude",
+        "tests/stop-open-asks-claude.test.ts",
+        "claude",
+        [],
+        [
+            "tests/row-deadline.ts",
+        ],
+    ),
+] + [
+    (
+        lane,
+        test,
+        "codex",
+        ["nats"],
+        [
+            "tests/codex-real-suite.ts",
+            "tests/real-answers-harness.ts",
+            "tests/real-answers-process.ts",
+            "tests/recorded-takes.ts",
+            "//packages/pi-shared:test_support",
+        ],
+    )
+    for lane, test in [
+        ("codex_real", "tests/codex-real.test.ts"),
+        ("codex_real_terminal", "tests/codex-real-terminal.test.ts"),
+    ]
 ]
 
-_BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
+_CODEX_DAEMON_RECORDS = "tests/codex-daemon-records.test.ts"
+
+_CODEX_DISPATCH_TOOL = "tests/codex-dispatch-tool.test.ts"
 
 _ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
 
@@ -127,8 +248,10 @@ _CODEX_SHARED_TESTS = [
     "tests/codex-shared.test.ts",
 ]
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
-    _BUILD_INPUTS_TEST,
+_SEPARATE_TESTS = _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [host_test[1] for host_test in _HOST_TESTS] + [
+    _CODEX_DAEMON_RECORDS,
+    _CODEX_DISPATCH_TOOL,
+    _OPEN_ASKS_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -154,7 +277,6 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _SEPARATE_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
-    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
@@ -162,6 +284,7 @@ bun_test(
     tmpdir_left_empty = True,
     tools = [
         "nats_servers",
+        "tmux",
         "zsh",
     ],
 )
@@ -170,32 +293,63 @@ bun_test(
     name = "bun_test_answers",
     size = "small",
     srcs = _ANSWERS_TESTS,
-    before = _UNPACK_BUILT,
-    data = _TEST_DATA + [":built"],
+    before = _UNPACK_DIST_FILE % "dist/session-hook.js",
+    bun_args = _TEST_ARGS + _ANSWERS_TESTS,
+    data = _RUNTIME_DATA + [
+        "scripts/build.ts",
+        "tests/await-detached-reader.ts",
+        "tests/channel-session-harness.ts",
+        "tests/device-login-hooks.ts",
+        ":built",
+        "//packages/envoy-client:test_support",
+        "//scripts:third-party-notices.ts",
+    ],
     env = _BUILT_ENV,
-    script = "test:main",
-    tags = ["cpu:4"],
+    script = None,
     tmpdir_left_empty = True,
+    tools = ["tar"],
 )
 
 bun_test(
     name = "bun_test_artifacts",
     size = "small",
     srcs = _ARTIFACT_TESTS,
-    before = _UNPACK_BUILT,
-    data = _TEST_DATA + _PACKS + [":built"],
+    before = _UNPACK_BUILT + (_UNPACK_HOST_PLUGIN % "claude codex"),
+    data = _BUILD_SOURCES + _TEST_PRELOAD_DATA + _PACKS + [
+        "scripts/check-packed-skills.sh",
+        "scripts/pack-skills.sh",
+        "tests/mcp-connect.ts",
+        "tests/plugin-build.ts",
+        "tests/row-deadline.ts",
+        ":built",
+    ],
     env = _BUILT_ENV,
     script = "test:main",
     store_in_copy = True,
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
+    tools = ["tar"],
 )
 
 bun_test(
     name = "bun_test_channel",
     size = "small",
     srcs = _CHANNEL_TESTS,
-    data = _TEST_DATA,
+    data = _RUNTIME_DATA + [
+        "tests/channel-session-harness.ts",
+        "tests/fake-mod.ts",
+        "tests/fake-nats-server.ts",
+        "tests/mcp-connect.ts",
+        "tests/mod-socket-scratch.ts",
+        "tests/nats-gate.ts",
+        "tests/pane-environment.ts",
+        "tests/recorded-takes.ts",
+        "tests/reopen-server.ts",
+        "tests/row-deadline.ts",
+        "tests/row-release.ts",
+        "tests/socket-owner.ts",
+        "//packages/envoy-client:test_support",
+    ],
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
@@ -205,7 +359,25 @@ bun_test(
     name = "bun_test_codex",
     size = "small",
     srcs = _CODEX_TESTS,
-    data = _TEST_DATA,
+    data = _BUILD_SOURCES + _TEST_PRELOAD_DATA + [
+        "tests/agent-stream-harness.ts",
+        "tests/channel-session-harness.ts",
+        "tests/codex-kinds-host.ts",
+        "tests/codex-server-process.ts",
+        "tests/fake-mod.ts",
+        "tests/fake-nats-server.ts",
+        "tests/fixtures/codex/conversation-kinds.frames.json",
+        "tests/fixtures/codex/rollout-0.154.0.jsonl",
+        "tests/fixtures/codex/rollout-kinds.jsonl",
+        "tests/mod-socket-scratch.ts",
+        "tests/nats-gate.ts",
+        "tests/recorded-takes.ts",
+        "tests/reopen-server.ts",
+        "tests/row-deadline.ts",
+        "tests/row-release.ts",
+        "tests/socket-owner.ts",
+        "//packages/envoy-client:test_support",
+    ],
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
@@ -221,50 +393,100 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-bun_test(
-    name = "bun_test_alone",
-    size = "large",
-    timeout = "long",
-    srcs = _ALONE,
-    before = _SAME_TEST_SCRIPT,
-    data = _TEST_DATA,
-    script = "test:alone",
-    services = ["nats"],
-    tags = [
-        "cpu:4",
-    ],
-    tmpdir_left_empty = True,
-    tools = [
-        "claude",
-        "codex",
-    ],
-)
+[
+    bun_test(
+        name = "bun_test_" + lane,
+        size = "small",
+        srcs = [src],
+        before = _UNPACK_HOST_PLUGIN % host,
+        bun_args = _TEST_ARGS + [src],
+        data = _RUNTIME_DATA + [
+            "tests/plugin-build.ts",
+            ":built",
+        ] + helpers,
+        env = _BUILT_ENV,
+        script = None,
+        services = services,
+        tmpdir_left_empty = True,
+        tools = [
+            host,
+            "tar",
+        ],
+    )
+    for lane, src, host, services, helpers in _HOST_TESTS
+]
 
 bun_test(
-    name = "bun_test_build_inputs",
-    srcs = [_BUILD_INPUTS_TEST],
-    before = _BUILD_READS,
-    bun_args = [
-        "--timeout=150000",
-        _BUILD_INPUTS_TEST,
+    name = "bun_test_open_asks",
+    size = "small",
+    srcs = [_OPEN_ASKS_TEST],
+    bun_args = _TEST_ARGS + [_OPEN_ASKS_TEST],
+    data = _RUNTIME_DATA + [
+        "tests/await-detached-reader.ts",
+        "tests/device-login-hooks.ts",
+        "tests/hook-timed-waits.ts",
+        "tests/row-deadline.ts",
+        "tests/unresolved-names.ts",
     ],
-    data = _BUILD_DATA + _PACKS + [
-        ":built",
-        "//packages/test-fixtures:srcs",
-    ],
-    env = _BUILT_ENV,
     script = None,
     tmpdir_left_empty = True,
 )
 
+test_suite(
+    name = "bun_test_alone",
+    tests = [":bun_test_" + host_test[0] for host_test in _HOST_TESTS] + [
+        ":bun_test_open_asks",
+    ],
+)
+
+bun_test(
+    name = "bun_test_codex_daemon_records",
+    size = "small",
+    srcs = [_CODEX_DAEMON_RECORDS],
+    bun_args = _TEST_ARGS + [_CODEX_DAEMON_RECORDS],
+    data = _TEST_PRELOAD_DATA + [
+        "tests/codex-daemon-records.ts",
+        "tests/fixtures/codex/session-end-logs.jsonl",
+        "tests/fixtures/codex/session-end-trace.jsonl",
+        "//packages/cipher-client:srcs",
+    ],
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_codex_dispatch_tool",
+    size = "small",
+    srcs = [_CODEX_DISPATCH_TOOL],
+    before = _UNPACK_DIST_FILE % "dist/dispatch.js",
+    bun_args = _TEST_ARGS + [_CODEX_DISPATCH_TOOL],
+    data = _RUNTIME_DATA + [
+        "tests/mcp-connect.ts",
+        "tests/row-deadline.ts",
+        ":built",
+    ],
+    env = _BUILT_ENV,
+    script = None,
+    tmpdir_left_empty = True,
+    tools = ["tar"],
+)
+
 bun_script_test(
     name = "pack",
+    size = "small",
     before = _BUILT,
     command = [
         "bash",
         "tests/pack-check.sh",
     ],
     data = _BUILD_SOURCES + _ROOT_FILES + _PACKS + [
+        "AGENTS.md",
+        "ARCHITECTURE.md",
+        "CHANGELOG.md",
+        "README.md",
+        "scripts/check-packed-skills.sh",
+        "scripts/pack-skills.sh",
+        "tests/pack-check.sh",
         ":built",
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/scripts:reads_claude_envoy",
@@ -278,7 +500,13 @@ bun_test(
     name = "bun_test_stall",
     size = "medium",
     srcs = ["tests/envoy-channel-stall.test.ts"],
-    data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    data = _RUNTIME_DATA + [
+        "tests/fake-mod.ts",
+        "tests/mod-socket-scratch.ts",
+        "tests/row-deadline.ts",
+        "//packages/envoy:envoy_stack_binaries",
+        "//packages/envoy-client:test_support",
+    ],
     deadline = 300,
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
@@ -308,9 +536,8 @@ filegroup(
 
 filegroup(
     name = "channel_server",
-    srcs = _PACKAGE + [
-        "//packages/envoy-client:srcs",
-        "//packages/pi-shared:srcs",
+    srcs = _RUNTIME_SOURCES + _WORKSPACE_RUNTIME + [
+        "tests/nats-wss-host.ts",
     ],
     visibility = [
         "//packages/envoy-client:__pkg__",
@@ -320,13 +547,9 @@ filegroup(
 
 filegroup(
     name = "callout_plugin",
-    srcs = [
-        ":channel_server",
+    srcs = _BUILD_SOURCES + [
         "//:.agents/plugins/marketplace.json",
         "//:bun_install_inputs",
-        "//packages/contracts:daemon_api_fixtures",
-        "//packages/envoy-client:dispatch_cli",
-        "//scripts:third-party-notices.ts",
     ],
     visibility = ["//scripts:__pkg__"],
 )

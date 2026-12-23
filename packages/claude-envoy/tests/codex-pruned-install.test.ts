@@ -16,6 +16,7 @@ import { codexRuntimesDirectory } from "../src/codex/codex-runtime"
 import { sharedCodexRecordFile, writeSharedCodexRecord } from "../src/codex/codex-session-record"
 import { processStarted } from "../src/session-identity"
 import { connectedBeforeTheDeadline, toolAnswer } from "./mcp-connect"
+import { copyBuiltPlugin } from "./plugin-build"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const ToolAnswer = z.object({ content: z.array(z.object({ text: z.string().optional() })) })
@@ -25,6 +26,7 @@ const scratch = temporaryDirectory("codex-pruned-build")
 const built = join(scratch, "codex-envoy")
 
 beforeAll(async () => {
+  if (copyBuiltPlugin(built, "codex")) return
   await settled("the Codex plugin's build", buildCodexPlugin(built))
 })
 

@@ -566,7 +566,7 @@ const USAGE =
   "usage: bun scripts/build.ts --out <dir> [--reads <file>] | --codex-out <dir> [--dist <built " +
   "dist/>]. dist/ and legion/ are generated, never committed: release.yaml's claude_envoy_build " +
   "builds them and packs them into the tarballs it publishes to npm. --reads writes the record " +
-  "of every file the build read, which tests/build-inputs.test.ts checks."
+  "of every file the build read."
 
 type Mode =
   | { readonly kind: "out"; readonly dir: string; readonly reads?: string }

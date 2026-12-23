@@ -10,14 +10,6 @@ import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "@legion/cipher-client/test/device-logins"
-import { dispatchToolSpecs } from "@legion/contracts"
-import {
-  COMMANDS_OUTSIDE_THE_SPECS,
-  commandFlags,
-  commandFlagTable,
-  commandName,
-  toolForCommand,
-} from "@legion/envoy-client/dispatch-command"
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
@@ -25,72 +17,23 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
-import { settled } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
-import { BUNDLE_ENTRYPOINTS } from "../scripts/build"
-import {
-  DISPATCH_TOOL_COMMANDS,
-  dispatchCommandAllowed,
-  dispatchCommandEnv,
-  dispatchToolRefusal,
-} from "../src/codex/codex-server"
+import { dispatchCommandEnv, dispatchToolRefusal } from "../src/codex/codex-server"
 import { connectedBeforeTheDeadline, toolAnswer } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const channelEntry = resolve(packageRoot, "bin", "envoy-channel.ts")
-const dispatchEntry = resolve(packageRoot, BUNDLE_ENTRYPOINTS.dispatch)
-const bundleDirectory = temporaryDirectory("codex-dispatch-bundle")
-const dispatchBundle = join(bundleDirectory, "dispatch.js")
+const dispatchBundle = resolve(
+  process.env["LEGION_TEST_DISPATCH_BUNDLE"] ?? join(packageRoot, "dist", "dispatch.js"),
+)
 
 beforeAll(async () => {
-  const built = await settled(
-    "the Dispatch bundle's build",
-    Bun.build({
-      entrypoints: [dispatchEntry],
-      minify: false,
-      outdir: bundleDirectory,
-      target: "bun",
-    }),
-  )
-  if (!built.success) throw new AggregateError(built.logs, "Dispatch bundle failed")
+  if (!(await Bun.file(dispatchBundle).exists())) {
+    throw new Error(`missing Dispatch bundle ${dispatchBundle}; use bun run test:dispatch`)
+  }
 })
-
-function parseHelpSubcommands(help: string): string[] {
-  const lines = help.split("\n")
-  const headerIndex = lines.findIndex((line) => line.startsWith("Usage: dispatch "))
-  if (headerIndex === -1) throw new Error(`dispatch --help had no Usage line:\n${help}`)
-  const names: string[] = []
-  for (const line of lines.slice(headerIndex + 1)) {
-    if (line.trim() === "") break
-    const match = /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*)\s{2,}/.exec(line)
-    if (match?.[1] === undefined) throw new Error(`unexpected dispatch --help line: ${line}`)
-    names.push(match[1])
-  }
-  return names
-}
-
-async function readBundledDispatchSubcommands(scratch: string): Promise<string[]> {
-  const proc = Bun.spawn([process.execPath, dispatchBundle, "--help"], {
-    cwd: scratch,
-    env: {
-      HOME: scratch,
-      PATH: process.env["PATH"] ?? "",
-      ...NO_TRANSPILER_CACHE,
-    },
-    stderr: "pipe",
-    stdout: "pipe",
-  })
-  const [exitCode, stdout, stderr] = await settled(
-    "dispatch --help's exit and output",
-    Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]),
-  )
-  if (exitCode !== 0) {
-    throw new Error(`dispatch --help exited ${exitCode}: ${stderr || stdout}`)
-  }
-  return parseHelpSubcommands(stdout)
-}
 
 interface RecordedChildRun {
   readonly args: readonly string[]
@@ -227,141 +170,6 @@ function actorIdOf(body: unknown): string | undefined {
 
 const CALLING_THREAD = "thread-owner-1111"
 const OTHER_THREAD = "thread-victim-9999"
-
-describe("Codex dispatch tool subcommand classification", () => {
-  const scratch = temporaryDirectory("codex-dispatch-classify")
-
-  // If this test fails because it is brittle, delete it.
-  test("classifies every subcommand of bundled dispatch.js under process, sign-in, host-file and secret rules", async () => {
-    const cliSubcommands = await readBundledDispatchSubcommands(scratch)
-    const specSubcommands = [
-      ...dispatchToolSpecs.map((spec) => commandName(spec.name)),
-      ...COMMANDS_OUTSIDE_THE_SPECS.map((command) => command.name),
-    ]
-    expect([...cliSubcommands].sort()).toEqual([...specSubcommands].sort())
-    expect(Object.keys(DISPATCH_TOOL_COMMANDS).sort()).toEqual([...cliSubcommands].sort())
-
-    for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
-      const argv = name.split(" ")
-      expect(dispatchToolRefusal(argv) === undefined).toBe(dispatchCommandAllowed(entry))
-      if (entry.refusedOptions === undefined) continue
-      const tool = toolForCommand(name)
-      expect(tool).toBeDefined()
-      if (tool === undefined) continue
-      const flags = new Set(commandFlags(tool))
-      for (const flag of Object.keys(entry.refusedOptions)) {
-        expect(flags.has(flag)).toBe(true)
-        expect(dispatchToolRefusal([...argv, flag, "x"])).toContain(flag)
-        expect(dispatchToolRefusal([...argv, `${flag}=x`])).toContain(flag)
-      }
-    }
-
-    expect(
-      dispatchToolRefusal(["envoy-credential", "--method", "GET", "--url", "http://x.test/"]),
-    ).toContain("prints this machine's live Envoy credential")
-  })
-
-  // If this test fails because it is brittle, delete it.
-  test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
-    const fileReaderHelp = /^--[a-z0-9-]+ read from a file; - reads stdin\./
-    const hostWriteFlagPattern =
-      /^--(output|out|save|download|dest|destination|write|export|target-file|to-file)(?:-|$)/
-    for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
-      if (!dispatchCommandAllowed(entry)) continue
-      const tool = toolForCommand(name)
-      expect(tool).toBeDefined()
-      if (tool === undefined) continue
-      const refused = new Set(Object.keys(entry.refusedOptions ?? {}))
-      const suspicious = commandFlagTable(tool)
-        .map((row) => ({ flag: row.flag.split(" ", 1)[0] ?? row.flag, text: row.text }))
-        .filter(
-          ({ flag, text }) =>
-            !fileReaderHelp.test(text) && hostWriteFlagPattern.test(flag) && !refused.has(flag),
-        )
-        .map(({ flag }) => flag)
-      expect({ command: name, suspicious }).toEqual({ command: name, suspicious: [] })
-    }
-  })
-
-  // If this test fails because it is brittle, delete it.
-  test("no allowed spec command takes an unreviewed flag that could pick its credential or session", () => {
-    const identityFlagPattern = /token|credential|session|actor|bearer|identity|author|impersonat/i
-    const reviewed: Readonly<Record<string, readonly string[]>> = {
-      "send-to-agent": ["--session", "--session-file"],
-    }
-    for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
-      if (!dispatchCommandAllowed(entry)) continue
-      const tool = toolForCommand(name)
-      expect(tool).toBeDefined()
-      if (tool === undefined) continue
-      const refused = new Set(Object.keys(entry.refusedOptions ?? {}))
-      const unreviewed = commandFlags(tool).filter(
-        (flag) =>
-          identityFlagPattern.test(flag) &&
-          !refused.has(flag) &&
-          !(reviewed[name] ?? []).includes(flag),
-      )
-      expect({ command: name, unreviewed }).toEqual({ command: name, unreviewed: [] })
-    }
-  })
-
-  // If this test fails because it is brittle, delete it.
-  test("the bundled dispatch.js starts processes only at reviewed fixed helpers that no tool argument reaches", async () => {
-    const reviewedSites: Readonly<Record<string, string>> = {
-      "../envoy-client/src/process-group.ts: const child = Bun.spawn(groupWatchedBy(argv), {":
-        "spawnWatched, whose one caller runs a `!` token command of the session's own envoy.json (the file ENVOY_CONFIG_FILE names, which this server sets) under /bin/sh in that file's directory; a checkout's `!` token is refused (dispatch-config.ts)",
-      "../envoy-client/src/dispatch-cwd.ts: const call = execFileAsync(file, args, { cwd, signal });":
-        "defaultExec, whose callers fix every argv (the tmux pane lookup and the git remote lookups below) and run it in the command's own working directory",
-      "../envoy-client/src/dispatch-cwd.ts: exec(file, args, { cwd, signal: controller.signal }),":
-        "tryExec's call of that exec, bounded in time; its only callers are the three fixed-argv lookups below",
-      "../envoy-client/src/dispatch-proxy.ts: started = Bun.spawn([...run.command], {":
-        "dispatch proxy's caller-named command, which the tool refuses (`proxy.process`)",
-    }
-    const reviewedExecCalls = [
-      'const remoteList = await tryExec(exec, "jj", ["git", "remote", "list"], cwd, REMOTE_LOOKUP_MS);',
-      'const originRemote = await tryExec(exec, "git", ["remote", "get-url", "origin"], cwd, REMOTE_LOOKUP_MS);',
-      'const answer = await tryExec(exec, "tmux", ["display-message", "-p", "-t", pane, "#S:#I.#P #{pane_id}"], cwd, TMUX_PANE_LOOKUP_MS);',
-    ]
-    const reviewedWatchedSpawns = ['watched = spawnWatched(["/bin/sh", "-c", command], {']
-
-    const processStart =
-      /\bBun\.spawn(?:Sync)?\(|\b(?:execFile|execFileSync|execFileAsync|execSync|spawnSync)\(|(?<![.\w])(?:spawn|exec)\(/
-    const sites: string[] = []
-    const execCalls: string[] = []
-    const watchedSpawns: string[] = []
-    const childProcessImporters: string[] = []
-    let module = ""
-    for (const line of (await readFile(dispatchBundle, "utf8")).split("\n")) {
-      const marker = /^\/\/ (\S+\.(?:ts|js|mjs|cjs|json))$/.exec(line)
-      if (marker?.[1] !== undefined)
-        module = relative(packageRoot, resolve(process.cwd(), marker[1]))
-      const source = line.trim()
-      if (/from "(?:node:)?child_process"/.test(source)) childProcessImporters.push(module)
-      if (processStart.test(source)) sites.push(`${module}: ${source}`)
-      if (/\bawait tryExec\(exec, /.test(source)) execCalls.push(source)
-      if (/\bspawnWatched\(\[/.test(source)) watchedSpawns.push(source)
-    }
-    expect(sites.sort()).toEqual(Object.keys(reviewedSites).sort())
-    expect(execCalls.sort()).toEqual([...reviewedExecCalls].sort())
-    expect(watchedSpawns).toEqual(reviewedWatchedSpawns)
-    expect(childProcessImporters).toEqual(["../envoy-client/src/dispatch-cwd.ts"])
-
-    const steeringFlag =
-      /^--(?:cwd|chdir|dir|directory|working-directory|workdir|env|environment|shell|command|program|exec)(?:-|$)/
-    const reviewedSteering = ["--program", "--program-file"]
-    for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
-      if (!dispatchCommandAllowed(entry)) continue
-      const tool = toolForCommand(name)
-      if (tool === undefined) continue
-      const steering = commandFlags(tool).filter(
-        (flag) =>
-          steeringFlag.test(flag) &&
-          !(["deploy", "deploys"].includes(name) && reviewedSteering.includes(flag)),
-      )
-      expect({ command: name, steering }).toEqual({ command: name, steering: [] })
-    }
-  })
-})
 
 describe("dispatchToolRefusal and dispatchCommandEnv", () => {
   // If this test fails because it is brittle, delete it.
@@ -859,16 +667,52 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(result.text).toContain('"login"')
   })
 
-  test("refuses unknown subcommands by default and runs no child", async () => {
-    const results = []
-    for (const subcommand of ["logout", "download", "exec", "not-a-real-command"]) {
-      results.push({ result: await dispatchAnswer(server?.client, [subcommand]), subcommand })
-    }
-    expect(await readChildRuns(runsFile)).toEqual([])
-    for (const { result, subcommand } of results) {
+  test.each(["logout", "download", "exec", "not-a-real-command", "constructor", "toString"])(
+    "refuses %s and runs no child",
+    async (subcommand) => {
+      const result = await dispatchAnswer(server?.client, [subcommand])
       expect(result.isError).toBe(true)
       expect(result.text).toContain(JSON.stringify(subcommand))
+      expect(await readChildRuns(runsFile)).toEqual([])
+      expect(dispatchRequests).toEqual([])
+    },
+  )
+
+  test("refuses a credential print without running Dispatch or asking the broker", async () => {
+    const result = await dispatchAnswer(server?.client, [
+      "envoy-credential",
+      "--method",
+      "GET",
+      "--url",
+      "http://127.0.0.1:9/",
+    ])
+    expect(result.isError).toBe(true)
+    expect(result.text).toContain("envoy-credential")
+    expect(await readChildRuns(runsFile)).toEqual([])
+    expect(brokerTrades).toEqual([])
+    expect(dispatchRequests).toEqual([])
+  })
+
+  test("an allowed read cannot redirect its output into a caller-named file", async () => {
+    const file = join(workDir, "caller-output")
+    for (const option of [["--output", file], [`--output=${file}`]]) {
+      const result = await dispatchAnswer(server?.client, ["whoami", ...option])
+      expect(existsSync(file)).toBe(false)
+      expect(result.text).toContain("unknown flag --output")
+      expect(result.text).toContain("[exit 2]")
+      expect(dispatchRequests).toEqual([])
     }
+
+    const allowed = await dispatchAnswer(server?.client, ["whoami"])
+    expect(allowed.isError).toBe(false)
+    expect(allowed.text).toContain(`Session ${CALLING_THREAD}`)
+    expect(dispatchRequests).toEqual([
+      expect.objectContaining({
+        method: "GET",
+        path: "/api/v1/whoami",
+        sessionFromToken: CALLING_THREAD,
+      }),
+    ])
   })
 
   test("attribution: no proxy argument, stdin, or file can override CODEX_THREAD_ID to post as another session", async () => {

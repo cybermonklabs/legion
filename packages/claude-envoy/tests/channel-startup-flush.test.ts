@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
@@ -81,6 +82,20 @@ async function startOutcome(nats: FakeNats, signal: AbortSignal, calls: string[]
 
 const STOPPING = "the channel server stopped before its NATS subscriptions reached the server"
 
+class ObservedFlush extends FakeNats {
+  readonly #firstFlush = Promise.withResolvers<void>()
+
+  override flush(): Promise<void> {
+    const result = super.flush()
+    this.#firstFlush.resolve()
+    return result
+  }
+
+  async firstFlush(): Promise<void> {
+    await settled("the start to request its first NATS flush", this.#firstFlush.promise)
+  }
+}
+
 test("a start whose process is already stopping registers nothing", async () => {
   const stopping = new AbortController()
   stopping.abort()
@@ -94,10 +109,12 @@ test("a start whose process is already stopping registers nothing", async () => 
 test("a stop while the startup flush is pending ends the start", async () => {
   const stopping = new AbortController()
   const calls: string[] = []
-  const nats = new FakeNats(calls)
+  const nats = new ObservedFlush(calls)
   nats.stallFlush = true
-  setTimeout(() => stopping.abort(), 100)
-  expect(await startOutcome(nats, stopping.signal, calls)).toEqual({
+  const outcome = startOutcome(nats, stopping.signal, calls)
+  await nats.firstFlush()
+  stopping.abort()
+  expect(await outcome).toEqual({
     outcome: STOPPING,
     registered: false,
   })
@@ -106,10 +123,14 @@ test("a stop while the startup flush is pending ends the start", async () => {
 test("a stop while the startup flush waits to ask again ends the start", async () => {
   const stopping = new AbortController()
   const calls: string[] = []
-  const nats = new FakeNats(calls)
+  const nats = new ObservedFlush(calls)
   nats.failFlushes = 1
-  setTimeout(() => stopping.abort(), 50)
-  expect(await startOutcome(nats, stopping.signal, calls)).toEqual({
+  const outcome = startOutcome(nats, stopping.signal, calls)
+  await nats.firstFlush()
+  await turn()
+  expect(nats.flushes).toBe(1)
+  stopping.abort()
+  expect(await outcome).toEqual({
     outcome: STOPPING,
     registered: false,
   })
@@ -117,12 +138,12 @@ test("a stop while the startup flush waits to ask again ends the start", async (
 
 test("a connection closed for good while the startup flush is pending ends the start", async () => {
   const calls: string[] = []
-  const nats = new FakeNats(calls)
+  const nats = new ObservedFlush(calls)
   nats.stallFlush = true
-  setTimeout(() => {
-    void nats.closeForGood()
-  }, 100)
-  expect(await startOutcome(nats, new AbortController().signal, calls)).toEqual({
+  const outcome = startOutcome(nats, new AbortController().signal, calls)
+  await nats.firstFlush()
+  await nats.closeForGood()
+  expect(await outcome).toEqual({
     outcome: "the NATS connection closed before its subscriptions reached the server",
     registered: false,
   })
@@ -130,20 +151,12 @@ test("a connection closed for good while the startup flush is pending ends the s
 
 test("with a way to replace it, a connection closed for good while the startup flush is pending is replaced, and the session registers with its relay on the new one", async () => {
   const calls: string[] = []
-  const nats = new FakeNats(calls)
+  const nats = new ObservedFlush(calls)
   nats.stallFlush = true
   const replacement = new FakeNats(calls)
   const reopened = Promise.withResolvers<void>()
   const identity = new SessionIdentity("ses_start_replaced", "/tmp")
-  setTimeout(() => {
-    void nats.closeForGood(
-      Object.assign(new Error("'Authorization Violation'"), {
-        name: "NatsError",
-        code: "AUTHORIZATION_VIOLATION",
-      }),
-    )
-  }, 100)
-  const session = await startChannelSession(
+  const started = startChannelSession(
     sessionOptions(identity, scratchState(), {
       connection: nats,
       client: recordingClient(calls),
@@ -154,6 +167,14 @@ test("with a way to replace it, a connection closed for good while the startup f
       },
     }),
   )
+  await nats.firstFlush()
+  await nats.closeForGood(
+    Object.assign(new Error("'Authorization Violation'"), {
+      name: "NatsError",
+      code: "AUTHORIZATION_VIOLATION",
+    }),
+  )
+  const session = await started
   const registered = (): boolean => calls.some((call) => call.startsWith("subscribe ses_start_"))
   try {
     expect(registered()).toBe(false)
@@ -168,13 +189,9 @@ test("with a way to replace it, a connection closed for good while the startup f
 test("with a way to replace it, a stop that closes the connection while the startup flush is pending ends the start and dials nothing", async () => {
   const stopping = new AbortController()
   const calls: string[] = []
-  const nats = new FakeNats(calls)
+  const nats = new ObservedFlush(calls)
   nats.stallFlush = true
   let dials = 0
-  setTimeout(() => {
-    stopping.abort()
-    void nats.closeForGood()
-  }, 100)
   const started = startChannelSession(
     sessionOptions(new SessionIdentity("ses_start_stopped", "/tmp"), scratchState(), {
       connection: nats,
@@ -187,7 +204,17 @@ test("with a way to replace it, a stop that closes the connection while the star
       },
     }),
   )
-  await expect(started).rejects.toThrow(STOPPING)
+  const rejection = started.then(
+    async (session) => {
+      await session.shutdown()
+      throw new Error("the stopped start unexpectedly registered a session")
+    },
+    (error: unknown) => error,
+  )
+  await nats.firstFlush()
+  stopping.abort()
+  await nats.closeForGood()
+  expect(await rejection).toEqual(new Error(STOPPING))
   expect(dials).toBe(0)
   expect(calls.some((call) => call.startsWith("subscribe ses_start_"))).toBe(false)
 })

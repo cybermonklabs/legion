@@ -9,6 +9,7 @@ import {
   useNatsServerDirectory,
 } from "@legion/envoy-client/test/nats-server"
 import { runReplayGrantScenario } from "@legion/envoy-client/test/replay-grant-scenario"
+import { settled } from "@legion/test-fixtures/wait"
 import { connect, type NatsConnection, nkeys } from "nats"
 import type { ModEvent } from "../hooks/mod-protocol"
 import { startAgentStream } from "../src/agent-stream-runner"
@@ -104,6 +105,7 @@ describe.skipIf(LEGION_E2E !== "1")("the replay answer under a session's own NAT
       warn: () => undefined,
     })
     try {
+      await settled("the broker to accept the stream control subscription", session.flush())
       await runReplayGrantScenario({ requester, server, sessionID: SESSION })
     } finally {
       runner.stop()

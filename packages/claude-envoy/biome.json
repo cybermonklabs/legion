@@ -56,8 +56,7 @@
         "!tests/envoy-channel-start-reopen.test.ts",
         "!tests/mod-link.test.ts",
         "!tests/mod.test.ts",
-        "!tests/open-asks-hook.test.ts",
-        "!tests/process-exit.test.ts"
+        "!tests/open-asks-hook.test.ts"
       ],
       "plugins": ["../../.github/biome/no-test-sleep.grit"]
     }

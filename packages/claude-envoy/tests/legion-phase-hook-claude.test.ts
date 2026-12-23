@@ -13,6 +13,7 @@ import { phaseStallFile } from "../src/legion-phase-hook"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
+import { copyBuiltPlugin } from "./plugin-build"
 
 type Block =
   | { readonly type: "text"; readonly text: string }
@@ -138,14 +139,19 @@ function builtPlugin(): Promise<string> {
   pluginBuild ??= (async () => {
     pluginScratch = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-plugin-"))
     const out = join(pluginScratch, "plugin")
-    const script = join(PACKAGE, "scripts", "build.ts")
-    const build = Bun.spawn([process.execPath, script, "--out", out], {
-      cwd: tmpdir(),
-      stdout: "ignore",
-      stderr: "pipe",
-    })
-    const [exitCode, stderr] = await Promise.all([build.exited, new Response(build.stderr).text()])
-    if (exitCode !== 0) throw new Error(`scripts/build.ts --out exited ${exitCode}: ${stderr}`)
+    if (!copyBuiltPlugin(out, "claude")) {
+      const script = join(PACKAGE, "scripts", "build.ts")
+      const build = Bun.spawn([process.execPath, script, "--out", out], {
+        cwd: tmpdir(),
+        stdout: "ignore",
+        stderr: "pipe",
+      })
+      const [exitCode, stderr] = await Promise.all([
+        build.exited,
+        new Response(build.stderr).text(),
+      ])
+      if (exitCode !== 0) throw new Error(`scripts/build.ts --out exited ${exitCode}: ${stderr}`)
+    }
     pluginCopy = await mkdtemp(
       join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-phase-hook-plugin-"),
     )

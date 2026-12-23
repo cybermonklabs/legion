@@ -138,9 +138,10 @@ function writeTrace(home: string, text: string) {
 function writeLogs(path: string, logRows: readonly LogRow[]) {
   const database = new Database(path)
   try {
-    database.run(LOGS_TABLE)
-    const insert = database.query<unknown, (string | number | null)[]>(INSERT)
+    database.run("PRAGMA synchronous = OFF")
     database.transaction(() => {
+      database.run(LOGS_TABLE)
+      const insert = database.query<unknown, (string | number | null)[]>(INSERT)
       for (const row of logRows) insert.run(...COLUMNS.map((column) => row[column]))
     })()
   } finally {

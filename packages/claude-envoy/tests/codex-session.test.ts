@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test"
+import { describe, expect, jest, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
@@ -15,6 +15,7 @@ import type {
 } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
@@ -559,7 +560,6 @@ describe("the Codex live view", () => {
     stream.stop()
   })
 
-  // If this test fails because it is brittle, delete it.
   test("a control subscription that ends on a live connection is taken again a second later, and not after a /new or a stop", async () => {
     useRowGuard(15_000)
     const nats = new FakeNats()
@@ -572,28 +572,36 @@ describe("the Codex live view", () => {
       name: "NatsError",
       code: "PERMISSIONS_VIOLATION",
     })
-    expect(takes(subject)).toBe(1)
+    jest.useFakeTimers()
+    try {
+      expect(takes(subject)).toBe(1)
 
-    const endedAt = performance.now()
-    nats.failSubscription(subject, refusal)
-    await waitFor(async () => takes(subject) === 2, "the control subject taken again")
-    expect(performance.now() - endedAt).toBeGreaterThanOrEqual(900)
-    expect(nats.liveSubscriptions(subject)).toBe(1)
+      nats.failSubscription(subject, refusal)
+      await turn()
+      jest.advanceTimersByTime(999)
+      expect(takes(subject)).toBe(1)
+      jest.advanceTimersByTime(1)
+      expect(takes(subject)).toBe(2)
+      expect(nats.liveSubscriptions(subject)).toBe(1)
 
-    nats.failSubscription(subject, refusal)
-    await Bun.sleep(100)
-    stream.rebind("s16")
-    expect(takes(renewed)).toBe(1)
-    await Bun.sleep(1_500)
-    expect(takes(subject)).toBe(2)
-    expect(takes(renewed)).toBe(1)
+      nats.failSubscription(subject, refusal)
+      await turn()
+      stream.rebind("s16")
+      expect(takes(renewed)).toBe(1)
+      jest.advanceTimersByTime(1_000)
+      expect(takes(subject)).toBe(2)
+      expect(takes(renewed)).toBe(1)
 
-    nats.failSubscription(renewed, refusal)
-    await Bun.sleep(100)
-    stream.stop()
-    await Bun.sleep(1_500)
-    expect(takes(renewed)).toBe(1)
-    expect(nats.liveSubscriptions(renewed)).toBe(0)
+      nats.failSubscription(renewed, refusal)
+      await turn()
+      stream.stop()
+      jest.advanceTimersByTime(1_000)
+      expect(takes(renewed)).toBe(1)
+      expect(nats.liveSubscriptions(renewed)).toBe(0)
+    } finally {
+      stream.stop()
+      jest.useRealTimers()
+    }
   }, 15_000)
 })
 

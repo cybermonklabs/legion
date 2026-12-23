@@ -47,14 +47,6 @@ function waitingLines(directory: string): number {
   }
 }
 
-async function untilWaiting(directory: string): Promise<void> {
-  const deadline = performance.now() + 10_000
-  while (waitingLines(directory) === 0) {
-    if (performance.now() > deadline) throw new Error(`no line waited in ${directory} within 10 s`)
-    await Bun.sleep(5)
-  }
-}
-
 describe("the Codex inbox", () => {
   test("a message is taken once, by whichever taker renames it first, oldest first", async () => {
     const directory = inbox()
@@ -201,12 +193,12 @@ describe("createCodexDelivery", () => {
 
   afterEach(() => mock.restore())
 
-  function duringPut(landed: boolean, between: () => unknown): Promise<void> {
+  function duringPut(landed: boolean, between?: () => unknown): Promise<void> {
     const ran = Promise.withResolvers<void>()
     spyOn(codexInbox, "putInbox").mockImplementation(async (...args) => {
-      if (!landed) await between()
+      if (!landed) await between?.()
       const name = await realPutInbox(...args)
-      if (landed) await between()
+      if (landed) await between?.()
       ran.resolve()
       return name
     })
@@ -296,10 +288,11 @@ describe("createCodexDelivery", () => {
     const { delivery, queued } = harness(directory)
     delivery.turnStarted()
     let done = false
+    const landed = duringPut(true)
     const written = delivery.deliver({ content: "mid-turn", dispatchMessageId: "m1" }).then(() => {
       done = true
     })
-    await untilWaiting(directory)
+    await settledBeforeDeadline("the mid-turn line to reach the inbox", landed)
     expect(done).toBe(false)
     expect((await takeInbox(directory, "hook")).map(({ item }) => item)).toEqual([
       { content: "mid-turn", dispatchMessageId: "m1" },
@@ -314,8 +307,9 @@ describe("createCodexDelivery", () => {
     const directory = inbox()
     const { delivery, queued } = harness(directory)
     delivery.turnStarted()
+    const landed = duringPut(true)
     const written = delivery.deliver({ content: "late" })
-    await untilWaiting(directory)
+    await settledBeforeDeadline("the late line to reach the inbox", landed)
     expect(queued).toEqual([])
     await delivery.turnEnded()
     await written
@@ -397,12 +391,13 @@ describe("createCodexDelivery", () => {
     const directory = inbox()
     const busy = harness(directory, true)
     busy.delivery.turnStarted()
+    const landed = duringPut(true)
     const written = busy.delivery.deliver({ content: "y" })
     const outcome = written.then(
       () => new Error("the write resolved"),
       (error: unknown) => error,
     )
-    await untilWaiting(directory)
+    await settledBeforeDeadline("the line that cannot be queued to reach the inbox", landed)
     await busy.delivery.turnEnded()
     expect(String(await outcome)).toContain("codex queue exited 1")
     await busy.delivery.stop()
@@ -422,8 +417,9 @@ describe("createCodexDelivery", () => {
       warn: () => undefined,
     })
     delivery.turnStarted()
+    const landed = duringPut(true)
     const written = delivery.deliver({ content: "waiting" })
-    await untilWaiting(codexInboxDirectory(base, "old"))
+    await settledBeforeDeadline("the line to reach the old session inbox", landed)
     session = "new"
     await delivery.rebind()
     await written
@@ -446,8 +442,9 @@ describe("createCodexDelivery", () => {
       warn: (text) => warnings.push(text),
     })
     delivery.turnStarted()
+    const landed = duringPut(true)
     const written = delivery.deliver({ content: "late" })
-    await untilWaiting(directory)
+    await settledBeforeDeadline("the line to reach the inbox before the sweep fails", landed)
     const blocker = join(directory, "queued")
     await Bun.write(blocker, "not a directory")
     await delivery.turnEnded()
@@ -504,14 +501,13 @@ describe("createCodexDelivery", () => {
     const directory = inbox()
     const { delivery } = harness(directory)
     delivery.turnStarted()
+    const landed = duringPut(true)
     const written = delivery.deliver({ content: "never" })
-    await untilWaiting(directory)
+    await settledBeforeDeadline("the line to reach the inbox before stop", landed)
     expect(readdirSync(join(directory, "waiting"))).toHaveLength(1)
-    delivery.stop()
+    const stopped = delivery.stop()
     await expect(written).rejects.toThrow("stopped before the message was taken")
-    for (let i = 0; i < 50 && readdirSync(join(directory, "waiting")).length > 0; i++) {
-      await Bun.sleep(10)
-    }
+    await stopped
     expect(readdirSync(join(directory, "waiting"))).toEqual([])
     expect(await takeInbox(directory, "hook")).toEqual([])
   })
@@ -587,8 +583,9 @@ describe("createCodexDelivery", () => {
       return taken
     })
     const outcomes: string[] = []
+    const landed = duringPut(true)
     const frames = twoFrames(delivery, outcomes)
-    await untilWaiting(directory)
+    await settledBeforeDeadline("the first line to reach the inbox before the queue fails", landed)
     await delivery.turnEnded()
     await stopping
     await settled()
@@ -685,8 +682,9 @@ describe("createCodexDelivery", () => {
       if (args[0] === directory) looked.push(args[1])
       return realTakenBy(...args)
     })
+    const landed = duringPut(true)
     const written = delivery.deliver({ content: "kept" })
-    await untilWaiting(directory)
+    await settledBeforeDeadline("the surviving line to reach the inbox", landed)
     const [line] = await realTakeInbox(directory, "hook")
     if (line === undefined) throw new Error("the hook found no line to take")
     await written
