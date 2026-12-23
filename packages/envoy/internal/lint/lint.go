@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 	"github.com/sjawhar/envoy/internal/lint/livecommits"
-	"github.com/sjawhar/envoy/internal/lint/newestreview"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
@@ -51,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
 	"github.com/sjawhar/envoy/internal/lint/searchlabel"
+	"github.com/sjawhar/envoy/internal/lint/sessiontopics"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
@@ -91,7 +91,6 @@ var Analyzers = []*analysis.Analyzer{
 	itemwriters.Analyzer,
 	keyedwrite.Analyzer,
 	livecommits.Analyzer,
-	newestreview.Analyzer,
 	ownerlocks.Analyzer,
 	projectionwrites.Analyzer,
 	querykeys.Analyzer,
@@ -103,6 +102,7 @@ var Analyzers = []*analysis.Analyzer{
 	schemawake.Analyzer,
 	searchcallers.Analyzer,
 	searchlabel.Analyzer,
+	sessiontopics.Analyzer,
 	specgraphimports.Analyzer,
 	storereads.Analyzer,
 	storewriters.Analyzer,

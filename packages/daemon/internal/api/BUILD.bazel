@@ -140,6 +140,7 @@ go_library(
         "contract_20261222003224_retro-rating-optional.go",
         "contract_20261222014317_merge-report.go",
         "contract_20261222015927_wait-time-and-id-taken.go",
+        "contract_20261222060341_accept-plans-without-attesters.go",
         "contract_20261222072910_removed-step-late-report.go",
         "contract_20261222102342_close-checks-not-passing.go",
         "contract_20261222213147_terminal-report-authorization.go",

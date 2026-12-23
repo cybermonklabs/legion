@@ -231,11 +231,16 @@
 //     close of the root's linger handed the issue over to no tree (record.Handover of the root's
 //     tree and generation). The runner may load it only for a Settle or a SettleStart, from the
 //     fact the settle follows, which alone knows whether it closed the linger.
+//   - AwaitingPerson: the issue's root waits on a person before its first step (record.Issue.Awaiting
+//     set); OwnState: the issue's own state (record.Issue.OwnState: "", verifying or done). No task
+//     row holds either; the issue's standing reads them over its tasks', which a sign-off's refusal
+//     names.
 //
 // No field lives only in memory.
 //
 // # Events
 //
+//   - SignOff (NewSignOff): the owner's sign-off of SignOffTask, "" where the call names none.
 //   - Report (NewReport): one completion call. Key, the report's key (intake idempotency); Claim and
 //     Role of the caller; Task, the task the route named, and Place, the step of that task whose run
 //     the completion reports (0 for no step's run): the run whose start raised the entry the claim
@@ -428,10 +433,9 @@
 // holds a core-owned wait (Episode above 0) of that task, place and Generation that is still
 // valid, nothing changes: a start found busy again opens no second wait, and its one start
 // obligation stays open under its kind, subject and episode. Otherwise, where the step's agent is
-// free (the busy rule of a move's entry, under the agent the start runs as: the line's names, but
-// the ClaimAgent of the task's own occupant of RunningAgents at its place where one holds one), and
-// Owed already holds a task of that task, place, role and claim, nothing changes: that owe is the
-// live start; where it is free and none is owed, the start is owed at once as a freed agent's wait
+// free, the task's wait ends. The busy rule reads the line's agent, or the ClaimAgent of the task's
+// own occupant in RunningAgents at its place. A start already owed for that task, place, role and
+// claim stays owed without a new effect. Otherwise the core owes the start as a freed agent's wait
 // owes it (owe_task with FromAgentWait). Where the agent is busy, each task Owed still holds at that
 // place and role is mooted as entry superseded, the task leaves RunningAgents, and the start waits
 // for its agent as a move's busy entry waits (await_agent with its open, the task's Wait "agent",
@@ -767,8 +771,9 @@
 //     Owner; and where RetroHeldTold lacks the hold's code, it gains it and notice (retro-held) tells
 //     Owner, naming the move that entered the hold (moved back from merging where RetroHeldMovedBack,
 //     else passed its last step) and what it holds T before: its retro, or its merge and its retro.
-//     A sign-off is refused while a hold holds, which exempts a task whose last step is the owner's
-//     acceptance; no report moves a task out of that step.
+//     The sign-off pass of a Settle reads the same holds before it moves a task out of the owner's
+//     acceptance, so a task whose last step is the acceptance is held there too; no report moves a
+//     task out of that step.
 //   - from and the place's phase are each one of planning, implementing, testing, reviewing, step
 //     and accepting, PullRequest has not merged as the issue's own (merged, not
 //     MergedIntoIssueBase), ChildrenWait holds no start, Tasks holds one task, and OpenChildren is
@@ -808,12 +813,14 @@
 // only on an approval of its pull request's head, or of a head from which only merges of main lead
 // to it as Forward answers, and on a person's approval only where the row holds a report (a Commit
 // or a Record), unless its work is on main: the wait of a task whose work is on main is not held for
-// its review. The review row is read as it is: this rule does not say how a review, a dismissal
-// or a request for changes on GitHub acts. The whole of this, from the first made done, is one pass,
-// and the attestations settle by repeating the pass until a pass emits no effect, makes no task
-// done and sets no task waiting for a verifying, at most one pass more than the tasks: a task one
-// pass's moves made finishable, rejoinable or releasable is settled in the same settle, so one more
-// settle with nothing between moves nothing.
+// its review; a move out of the owner's acceptance, a sign-off, tells no phase-finished notice. The
+// review row is read as it is: this rule does not say how a review, a dismissal or a request for
+// changes on GitHub acts. The whole of this, from the first made done, is one pass. The
+// attestations settle in rounds: each round is the owner's sign-off pass (each task signed off at
+// its owner's acceptance moves on, as A Settle below states), then that pass, and the rounds repeat
+// until a round emits no effect, makes no task done and sets no task waiting for a verifying, at
+// most one round more than the tasks: a task one round's moves made finishable, rejoinable or
+// releasable is settled in the same settle, so one more settle with nothing between moves nothing.
 //
 // A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request
 // is the task's own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull
@@ -842,7 +849,16 @@
 //   - Where no task verifies, each task that waits for a verifying waits again as it did before the
 //     hold: a running one for its attestation, a passed one for nothing. So the passes below do what
 //     the verifying held back, where the task still is in their case.
-//   - The attestations settle (To settle the attestations, above).
+//   - The attestations settle (To settle the attestations, above). Each of its rounds begins with the
+//     owner's sign-off pass: where Lingers is false and none of the three holds on the acceptance
+//     holds it (Beneath, Resting and OpenChildren all empty), each task signed off at its owner's
+//     acceptance moves on, in task order: a task running at an accepting place of its line with Wait
+//     "" and the acceptance's row completed (the owner's sign-off, as the record presents it). It
+//     moves as a pass of its step moves, carrying the report of the step before the acceptance, the
+//     step the owner accepted (that step's row's Version, Role, Session, Commit as Head, Verdict,
+//     Summary, Report as Body and Record, under its phase's handoff word where the step's role
+//     writes that record), none where the acceptance is its first step, with no phase-finished
+//     notice, and the acceptance's run ends passed.
 //   - Each run of OpenRuns that is over ends, in OpenRuns' order. A run is over where it is of
 //     another generation than Generation, where its Task is no task of the state, where that task
 //     stands in no step at its Place, or, where it stands in that step, while Lingers, unless that
@@ -909,10 +925,36 @@
 // members (the end of their runs at a linger, their joins, and the release of a held parent above
 // the issue) stays the engine's.
 //
-// A SettleStart at time t ends, as a Settle's second pass does, each run of OpenRuns that is over,
+// A SettleStart at time t ends, as a Settle's run-end pass does, each run of OpenRuns that is over,
 // where, before every other clause, a run of Starting's Task at Starting's Place, whatever its
 // Generation and whether or not RetroOpen, is over (the engine's runOver of a place starting
-// again). It runs no other pass of a Settle: no attestation settle, no release and no join.
+// again). It runs no other pass of a Settle: no attestation settle, no sign-off, no release and no
+// join.
+//
+// A SignOff of SignOffTask ("" where the call names none) at time t is the owner's sign-off, which
+// the sign_off route judges by the same rule before it writes in Dispatch (SignOffJudgement). It is
+// judged in the engine's order. Where the issue stands in awaiting_children it is refused
+// WAITING_ON_CHILDREN, naming the start the first task awaiting its children holds and the open
+// children. Then its task: a named task of a run with no plan rows (one task with no ID), a named
+// task no task of the state is, and a named task that stands elsewhere are refused
+// TASK_NOT_AT_PHASE; with no task named, none at the acceptance is refused
+// SIGNOFF_OUTSIDE_ACCEPTING, naming where the issue stands, and two or more there TASK_REQUIRED,
+// naming them. Then the first of the three holds on the acceptance, in their order, refuses it with
+// its code, naming what holds it and, on its line, the start a held acceptance goes back to. A
+// refusal emits one refuse, 409, and changes nothing but LastEffect. Otherwise the task's acceptance
+// row completes at t, keeping a completion it holds, and the attestation settle
+// runs on that state, each of its rounds beginning with the Settle's sign-off pass, so the sign-off
+// and the Settle move a task by one rule, an acceptance that is the task's first step included.
+//
+// A task stands done when passed or done, verifying, held when held for any cause,
+// awaiting_children, else at the phase of its place (admitted at none), and an admitted task in
+// awaiting_person where AwaitingPerson, in done where OwnState is done. The issue stands where its
+// tasks put it (the engine's derivedStanding): where a task awaits its children, at the phase of
+// the first running task of another task whose phase comes first in today's order, else
+// awaiting_children; otherwise at that phase over every task, else held where a task is held, else
+// admitted where a task waits, else done; and then awaiting_person over admitted where
+// AwaitingPerson, verifying over admitted or done where OwnState is verifying, done over admitted
+// where OwnState is done.
 //
 // # The review round
 //

@@ -952,7 +952,7 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	}, grant)
 	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
 	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")
-	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b"} {
+	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b", "a\xffb"} {
 		_, err := natsgrant.Session(id)
 		require.ErrorContains(t, err, strconv.Quote(id), "Session(%q)", id)
 		require.False(t, natsgrant.SessionToken(id), "SessionToken(%q)", id)

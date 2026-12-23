@@ -940,6 +940,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
+    size = "medium",
+    timeout = "moderate",
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -955,8 +957,6 @@ go_test_part(
         "nats_event_store",
         "postgres",
     ],
-    size = "medium",
-    timeout = "moderate",
 )
 
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins; a
@@ -981,7 +981,7 @@ harness_test(
 # (dispatch_planted_migration_builds), a Postgres server of their own and the pinned Bun. No row
 # builds anything. So they run in the sandbox, and Bazel reuses a result whose inputs did not change.
 # The newest-release scenario builds from git history with the host go in the checkout
-# (testcheckout), reads the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stays external. It reads
+# (testcheckout), starts its own Postgres, and stays external for the checkout and release build. It reads
 # _TWO_BUILD_DATA beyond its inner's data. Its current-build receipts (twobuild_consumption_test.go)
 # record the commit the checkout stood on when it built envoy-dispatch and dispatch.js: GITHUB_SHA
 # puts the commit CI checked out into the test spawn's environment, which Bazel's execution log
@@ -1215,6 +1215,7 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
+    size = "enormous",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
         "DISPATCH_INCLUDE_PARENT_BUILD": "//packages/envoy/scripts:dispatch_include_parent_release",

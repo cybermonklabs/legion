@@ -390,7 +390,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // holding the retried phase with the task the retry would have given its worker (task) and the
 // retry's reason (awaitChildren), and starts nobody. The round of a reviewing release is not read
 // then: the held reviewing goes back as the first step of its walk after the implementer's
-// (record.ReturnStep), testing on today's line, whatever that round came to. A retry of testing
+// (Walk.returnPlace), testing on today's line, whatever that round came to. A retry of testing
 // tells the tester of a parent to test the head merged with its base's tip, as every testing task
 // of a parent does: the restart's start ends the task the retry composes with that sentence
 // (restart, withBaseMergeRun).

@@ -107,10 +107,8 @@ func newPauseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 	st := testpg.CloneStore(t, "legion_cmd_pause")
 	clock := &pauseCommandClock{at: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	// A configuration that can hold a pause: runtime: kubernetes with the idle release on and a
-	// wake pacing of 8 a minute (pause.Unavailable).
-	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
+	// A configuration that can hold a pause: runtime: kubernetes with idle release on.
+	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}}}
 	svc, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Config: capable, Log: quiet, Now: clock.now})
 	if err != nil {
 		t.Fatalf("build the pause service: %v", err)
@@ -306,8 +304,8 @@ func TestPauseCommands(t *testing.T) {
 			{"runtime: tmux", tmux, tmuxPauseUnavailable},
 			{"idle_minutes: 0", kubernetesCheckConfig(t, "    idle_release: {idle_minutes: 0}\n"),
 				"pause unavailable: runtime.kubernetes.idle_release.idle_minutes: 0\n"},
-			{"worker_wakes_per_minute: 0", kubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n"), "pause unavailable: worker_wakes_per_minute: 0\n"},
-			{"a file that can hold a pause", kubernetesCheckConfig(t, ""), ""},
+			{"wake pacing explicitly off", kubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n"), ""},
+			{"wake rate omitted", kubernetesCheckConfig(t, ""), ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var out, errb bytes.Buffer

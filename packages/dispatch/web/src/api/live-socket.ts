@@ -728,8 +728,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       return;
     }
     if (wasOpen && code === LIVE_SOCKET_MAX_AGE_CLOSE) {
-      // Dispatch rotated a socket that reached its age, or whose upgrade's assertion expired: every
-      // subscription resumes on the next, nothing was missed, and nothing shows.
+      // Rotate without showing a transport failure. Dispatch reports separately whether the
+      // resumed feed replayed everything that committed between sockets.
       open();
       return;
     }

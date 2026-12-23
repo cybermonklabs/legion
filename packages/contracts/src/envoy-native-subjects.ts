@@ -264,8 +264,7 @@ const NOT_IN_TOKEN = new RegExp(`[.*>\\p{Cc}${GO_SPACE_CLASS}]`, "u");
 /**
  * Whether `token` is one NATS subject token that names nothing but itself: non-empty, well-formed
  * text holding no `.`, `*`, `>`, white space as Go's `unicode.IsSpace` reads it, or control
- * character as `unicode.IsControl` does. The Go twin, `native.ValidSubjectToken`, restates
- * `natsgrant.SessionToken`'s rule, and asks valid UTF-8 as this asks well-formed text.
+ * character as `unicode.IsControl` does. The Go twin is `native.ValidSubjectToken`.
  */
 export function isSubjectToken(token: string): boolean {
   return token !== "" && isWellFormedText(token) && !NOT_IN_TOKEN.test(token);

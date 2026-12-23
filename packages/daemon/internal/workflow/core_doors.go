@@ -44,7 +44,7 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
 	if movedBack && handoff.Role != "" {
-		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), handoff.Role, from, s.walk.placePhase(), string(coreTrigger(handoff, true))); err != nil {
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), handoff.Role, from, s.walk.placePhase(), string(coreTrigger(from, handoff, true))); err != nil {
 			return false, err
 		}
 	}
@@ -237,14 +237,14 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	left, standing := standingStep(s)
 	at := runAt{issue: issue.Key, generation: issue.Generation, place: left.place}
 	named, wasNamed := runs.ends[at]
-	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(handoff, movedBack), to, place, nil, handoff, pr, reason)
+	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(s.at(), handoff, movedBack), to, place, nil, handoff, pr, reason)
 	if err != nil {
 		return false, err
 	}
 	if movedBack {
 		// A move back a worker or the owner requested (backward) reaches here with no report, as
 		// a return the core makes on its own does; its send_back names the request's trigger.
-		sender, trigger := handoff.Role, coreTrigger(handoff, true)
+		sender, trigger := handoff.Role, coreTrigger(from, handoff, true)
 		if sender == "" && standing {
 			sender = claim.Role(left.role)
 		}
@@ -275,11 +275,17 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	return true, e.startMove(ctx, tx, s, pr, move)
 }
 
-// coreTrigger is the trigger of the engine's table a completion of handoff's role would be, which a
-// move the core chose names in the engine's journal: the planner's, the implementer's, the tester's
-// and the reviewer's own, the architect's sign-off of the owner's acceptance it moved on (the core's
-// settle of attestations), and a step's pass or fail for any other role.
-func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
+// coreTrigger is the trigger of the engine's table a move the core chose names in the engine's
+// journal, from the phase from the move left ("" where the caller names none) and the report
+// handoff it carried: the architect's sign-off for a move out of the owner's acceptance that does
+// not go back (the core's settle of sign-offs, which carries the report of the step the owner
+// accepted, and its settle of attestations); else the planner's, the implementer's, the tester's
+// and the reviewer's own, the architect's sign-off for the architect's report, and a step's pass or
+// fail for any other role.
+func coreTrigger(from phase.Phase, handoff record.PhaseRow, movedBack bool) TriggerKind {
+	if from == phase.Accepting && !movedBack {
+		return TriggerSignOff
+	}
 	switch handoff.Role {
 	case claim.RolePlanner:
 		return TriggerPlannerCompleted
@@ -389,7 +395,7 @@ func (e *Engine) StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	return e.startReady(ctx, tx, issue, stored, coreTrigger(record.PhaseRow{Role: role}, false), fmt.Sprintf("task %s passed its last step", task))
+	return e.startReady(ctx, tx, issue, stored, coreTrigger("", record.PhaseRow{Role: role}, false), fmt.Sprintf("task %s passed its last step", task))
 }
 
 // NameStepEnd names how the run of the step at place of issue ended, which the fact's settle, or

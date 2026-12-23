@@ -1,5 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
@@ -405,6 +410,54 @@ function refreshedReads(event: DispatchEvent, page: Partial<PageOptions> = {}): 
   refreshQueries(queryClient, eventRefreshTargets(event, "alice"));
   return names.filter((name) => queryClient.getQueryState(READS[name].key)?.isInvalidated);
 }
+
+test("only an ask reply that changes a listed question refreshes the full Inbox", () => {
+  const reply = event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" });
+  expect(refreshedReads(reply)).toContain("inbox");
+  const closedReply = refreshedReads(reply, { inboxHolds: false });
+  expect(closedReply).toContain("asks");
+  expect(closedReply).not.toContain("inbox");
+});
+
+test("a new question can enter the Inbox, but an edit to an unlisted question cannot", () => {
+  const payload = { anchor: null, id: "ask-1", kind: "question" };
+  const page = { inboxHolds: false };
+  expect(refreshedReads(event("ask.opened", payload), page)).toContain("inbox");
+  const edit = refreshedReads(event("ask.edited", payload), page);
+  expect(edit).toContain("ask");
+  expect(edit).not.toContain("inbox");
+});
+
+test("an ask handed to the viewer can enter an Inbox that did not list it", async () => {
+  const viewer = "alice@example.com";
+  const entered = issueAsk({ asked_of: viewer, id: "handed-on", waiting_on_person: viewer });
+  const client = new QueryClient();
+  const options = inboxQuery();
+  client.setQueryData(options.queryKey, []);
+  const read = spyOn(api, "getInbox").mockResolvedValue([entered]);
+  const observer = new QueryObserver(client, { ...options, staleTime: Infinity });
+  const stop = observer.subscribe(() => {});
+  try {
+    expect(read).not.toHaveBeenCalled();
+    refreshQueries(
+      client,
+      eventRefreshTargets(
+        event("ask.asked_of", {
+          asked_of: viewer,
+          id: entered.id,
+          thread_logins: ["bob@example.com", viewer],
+        }),
+        viewer
+      )
+    );
+    expect(read).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(observer.getCurrentResult().data).toEqual([entered]));
+  } finally {
+    stop();
+    client.clear();
+    read.mockRestore();
+  }
+});
 
 function event(
   type: DispatchEvent["type"],
@@ -2204,12 +2257,15 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
   }).toEqual({ holds: true, spares: false });
 });
 
-// No read of this page carries a project's owner, visibility or access list yet, and the one
-// family a change of them refreshes, every question-map read (`questionMapTargets` in
-// `api/event-refresh.ts`, held by `api/question-map-refresh.test.ts`), is not among this page's
-// reads. The feed knows the type, so it is no unknown one, which would refresh every query.
-test("a project.access_changed refreshes none of this page's reads, which hold no question map", () => {
-  expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
+test("a project access change refreshes only that project's access panel", () => {
+  const queryClient = new QueryClient();
+  const changed = ["project-access", "PROJ"];
+  const unchanged = ["project-access", "OTHER"];
+  queryClient.setQueryData(changed, { owner: "previous@example.com" });
+  queryClient.setQueryData(unchanged, { owner: "other@example.com" });
+  refreshQueries(queryClient, eventRefreshTargets(eventsByType["project.access_changed"], "alice"));
+  expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
 });
 
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {
