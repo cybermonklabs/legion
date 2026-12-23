@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestGitHubQuotaConcurrentResetWindows(t *testing.T) {
@@ -139,23 +141,23 @@ func TestCountedQuotaDoesNotPublishLegacyPacingAsARefusal(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 	t.Parallel()
-	now := time.Now().Truncate(time.Second)
-	var entered chan struct{}
-	var once sync.Once
-	var counter *Counter
-	counter = NewCounterWithClock(func() time.Time {
-		if entered != nil {
-			if counter.mu.TryLock() {
-				counter.mu.Unlock()
-			} else {
-				once.Do(func() { close(entered) })
+	now := time.Unix(24680, 0).UTC()
+	accounting := make(chan struct{})
+	var clockMu sync.Mutex
+	var readsUntilAccounting int
+	counter := NewCounterWithClock(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		if readsUntilAccounting > 0 {
+			readsUntilAccounting--
+			if readsUntilAccounting == 0 {
+				close(accounting)
 			}
 		}
 		return now
 	})
 	quota := counter.EnableQuotaObservation()
 	counter.Register("fixture-first", "101")
-	entered = make(chan struct{})
 
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/fixture/repo", nil)
 	if err != nil {
@@ -169,6 +171,9 @@ func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 	header.Set("X-RateLimit-Remaining", "75")
 	header.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(time.Minute).Unix(), 10))
 	transport := counter.CountingTransport("", nativeTransport(func(*http.Request) (*http.Response, error) {
+		clockMu.Lock()
+		readsUntilAccounting = 2
+		clockMu.Unlock()
 		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody}, nil
 	}))
 
@@ -180,34 +185,21 @@ func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 			_, err := transport.RoundTrip(request)
 			replied <- err
 		}()
-		select {
-		case <-entered:
-		case <-time.After(5 * time.Second):
-			t.Fatal("response did not reach the counter's clock")
-		}
+		testwait.Receive(t, "response reaching the accounting clock", accounting)
 		registered := make(chan struct{})
 		go func() {
 			counter.Register("fixture-second", "202")
 			close(registered)
 		}()
-		select {
-		case <-registered:
-		case <-time.After(5 * time.Second):
-			t.Error("registering another token waited for the blocked quota observation")
-		}
+		testwait.Receive(t, "registering another token while quota observation is blocked", registered)
 		select {
 		case err := <-replied:
 			t.Fatalf("response returned before the quota lock was released: %v", err)
 		default:
 		}
 	}()
-	select {
-	case err := <-replied:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("response did not finish after the quota lock was released")
+	if err := testwait.Receive(t, "response after releasing the quota lock", replied); err != nil {
+		t.Fatal(err)
 	}
 	windows := quota.Snapshot().Windows
 	if len(windows) != 1 || windows[0].Installation != "101" || windows[0].Used != 25 {

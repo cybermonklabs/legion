@@ -57,7 +57,7 @@ var wantFaults = map[string]string{
 // (t.Chdir), since modelreplay.Quint takes its repository root from the working directory, and
 // a test that changes it cannot run beside another test.
 func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
-	root, pins := repositoryRoot(t)
+	root := repositoryRoot(t)
 	entry := readModelEntry(t, root)
 	t.Logf("Quint model %s: seeds=%v, traces=samples=%d, steps=%d", entry.Main, modelSeeds, modelTraces, modelSteps)
 
@@ -69,7 +69,7 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
 
 	for _, fault := range entry.Faults {
 		t.Run(fault.Name, func(t *testing.T) {
-			copied := copyModel(t, root, pins, entry)
+			copied := copyModel(t, root, entry)
 			apply := exec.CommandContext(t.Context(), "git", "apply", "-p1", filepath.FromSlash(fault.Patch))
 			apply.Dir = copied
 			if out, err := apply.CombinedOutput(); err != nil {
@@ -555,26 +555,26 @@ func readModelEntry(t *testing.T, root string) modelEntry {
 	return modelEntry{}
 }
 
-func repositoryRoot(t *testing.T) (root, pins string) {
+func repositoryRoot(t *testing.T) string {
 	t.Helper()
-	root, found, err := modelreplay.RepoRoot()
+	root, err := modelreplay.RepoRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, manifestPath)); err != nil {
 		t.Fatal(err)
 	}
-	pins, err = filepath.Rel(root, found)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return root, pins
+	return root
 }
 
-func copyModel(t *testing.T, root, pins string, entry modelEntry) string {
+func copyModel(t *testing.T, root string, entry modelEntry) string {
 	t.Helper()
 	copied := t.TempDir()
-	for _, path := range []string{pins, entry.Dir} {
+	paths := []string{".bazelversion", entry.Dir}
+	if os.Getenv("QUINT_ROW") == "" && os.Getenv("QUINT_EVALUATOR_ROW") == "" {
+		paths = append(paths, ".github/ci-tools.yaml")
+	}
+	for _, path := range paths {
 		from := filepath.Join(root, filepath.FromSlash(path))
 		err := filepath.WalkDir(from, func(name string, d fs.DirEntry, err error) error {
 			if err != nil {

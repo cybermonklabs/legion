@@ -289,6 +289,7 @@ func (issue *restoreIssue) askRow(ask string) (string, string) {
 // replaced="true". The blocks stand in place of the part's pointer line. Each section leaves one
 // moved_to tuple from its heading's address, and the document, holding no section any more, is
 // retired.
+// If this test fails because it is brittle, delete it.
 func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 	t.Parallel()
 	issue, decisions, store, format := newConversionIssue(t)
@@ -495,6 +496,7 @@ func TestTheConversionKeepsTheRetirementWhenALaterSectionIsLeft(t *testing.T) {
 // holds an open ask block and nothing else, which moves into the spec, becomes a decision too,
 // settling no ask, rather than being dropped onto that block. Each time the document retires and
 // the step owes nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheConversionMakesASectionUnderReplacedADecisionWhicheverAskItIsAbout(t *testing.T) {
 	t.Parallel()
 	const title = "microVM pods with a cgroup per command"
@@ -779,6 +781,7 @@ func TestTheConversionCarriesAKeepOfASectionAnotherRendererVersionSpelled(t *tes
 // block of the decisions document whose id a callout of the spec holds too, each take a block id
 // no document of the issue holds, recorded on the ask's row. The main shape writes no moved_to;
 // the second writes one, from the block's address in the decisions document to its new one.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreGivesACollidingAskAFreshBlockIDInEachShape(t *testing.T) {
 	t.Parallel()
 	const callouts = ":::callout{#q-left kind=\"note\" title=\"\"}\nThe readings name their database.\n:::\n\n" +
@@ -857,6 +860,7 @@ func TestTheCensusReadsAReadingInACopyUnderTheCopyOnceTheRestoreRenamedItsSource
 
 // A spec that holds no `## Decisions` part: the restore adds the
 // heading, at the end of the spec, and the restored ask block under it.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreAddsADecisionsPartToASpecThatHoldsNone(t *testing.T) {
 	t.Parallel()
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n\n:::ask{#q-b urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
@@ -916,6 +920,8 @@ func TestTheRestoreWritesAClosedIssuesSpec(t *testing.T) {
 //     final sweep writes it state="resolved" (WriteIssueAskStates, markUnindexed). The fleet is
 //     then one build, and the restore, which moves only the blocks the index holds, leaves the
 //     block in the decisions document, whose version it writes.
+//
+// If this test fails because it is brittle, delete it.
 func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThatIsNoCopy(t *testing.T) {
 	t.Parallel()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n"
@@ -1214,6 +1220,7 @@ func (issue *restoreIssue) restoreWith(work []graphcensus.RestoreWork, convert b
 // which cites no ask, becomes a decision, and the document, holding nothing once the pass has run,
 // is retired, as is one that holds an open ask block outside every section beside such a plain
 // section.
+// If this test fails because it is brittle, delete it.
 func TestEveryAskBlockOfADecisionsDocumentMovesAndTheSectionThatHeldItConverts(t *testing.T) {
 	t.Parallel()
 	const spec = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n"
@@ -1305,6 +1312,7 @@ func TestEveryAskBlockOfADecisionsDocumentMovesAndTheSectionThatHeldItConverts(t
 // That version holds the reading inside the ask's block, and the reading's node and its
 // document_blocks row exist, so the moved_to from the section's heading names a block that holds
 // the section's words.
+// If this test fails because it is brittle, delete it.
 func TestTheConversionWritesAReadingIntoAPresentAskBlockThatIsNotTheSpecsFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1408,6 +1416,7 @@ func TestTheConversionLeavesASectionWhoseAnsweredAskStandsInADeletedDocument(t *
 // out of the decisions document only where the pass wrote that reading (refuseUnwrittenReadings):
 // a reading no write holds fails the issue's pass, whose transaction then writes nothing, so no
 // moved_to names a block that holds none of the section's words; the same reading written passes.
+// If this test fails because it is brittle, delete it.
 func TestThePassRefusesASectionWhoseReadingItWroteIntoNoBlock(t *testing.T) {
 	t.Parallel()
 	reading := &pmdoc.Node{Type: readingType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("r9")}}
@@ -1435,6 +1444,7 @@ func TestThePassRefusesASectionWhoseReadingItWroteIntoNoBlock(t *testing.T) {
 // paragraph of the part that cites a section of the document is the person's prose, which the
 // restore keeps, so the restore that changed nothing else carries the person's approval, which
 // names the restore's case.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreKeepsAParagraphCitingASectionOfTheDecisionsDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1473,6 +1483,7 @@ func TestTheRestoreKeepsAParagraphCitingASectionOfTheDecisionsDocument(t *testin
 // The restore reads the finder's work again under the issue's lock:
 // a returning ask whose block a person put back in the spec since the finder read it is left as
 // it stands, and no second block of it is written, so the person's block keeps the ask's row.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreLeavesAReturningAskWhoseBlockItsSpecHoldsAgain(t *testing.T) {
 	t.Parallel()
 	const block = ":::ask{#q-back urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
@@ -1780,6 +1791,7 @@ func TestTheRestoreWritesBackTheBytesOfTheAskBlockAPersonApproved(t *testing.T) 
 // ask. Where the block held the pointer when the person approved it, and where the step's own
 // write alone gives the block its pointer - the link of the decisions section that restates its
 // ask - the approval carries.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreSupersedesAnApprovalOverAShapedPointerAnAgentGaveTheBlock(t *testing.T) {
 	t.Parallel()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
@@ -1836,6 +1848,7 @@ func TestTheRestoreSupersedesAnApprovalOverAShapedPointerAnAgentGaveTheBlock(t *
 // `shaped` tuples stay intact"): the block of q-a, which shaped the spec's r1 and the decisions
 // document's q-b, moves into the spec with q-b, and holds a pointer to r1 and one to q-b where q-b
 // now stands, the spec; its ask's node states both ties, and none to the decisions document.
+// If this test fails because it is brittle, delete it.
 func TestAnAskBlockMovedOutOfTheDecisionsDocumentKeepsItsShapedTies(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1881,6 +1894,7 @@ func TestAnAskBlockMovedOutOfTheDecisionsDocumentKeepsItsShapedTies(t *testing.T
 // settlement shows answered and names as copied, and the step's version of the spec opens the
 // moved copy with that state, answerer and time and its copied_from and copied_from_document, so
 // the release before's CLI reads it decided, and holds none of the answer's words.
+// If this test fails because it is brittle, delete it.
 func TestAnAskBlockNoRowNamesThatIsACopyMovesIntoTheSpecKeepingWhatAVersionKeepsOfItsSource(t *testing.T) {
 	t.Parallel()
 	const shelf = ":::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\nWhich shelf holds the printed corpus?\n:::\n"
@@ -1924,6 +1938,7 @@ func TestAnAskBlockNoRowNamesThatIsACopyMovesIntoTheSpecKeepingWhatAVersionKeeps
 // an hour it has not run when the step runs, so the copy still shows the ask open. The step's
 // version of the spec opens the moved copy answered, by alice, at the time of her answer, with its
 // copied_from and copied_from_document.
+// If this test fails because it is brittle, delete it.
 func TestAMovedCopyTakesItsSourcesStateWhereTheCopysOwnSettlementHasNotRun(t *testing.T) {
 	t.Parallel()
 	const shelf = ":::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\nWhich shelf holds the printed corpus?\n:::\n"
@@ -1984,6 +1999,7 @@ func (issue *restoreIssue) answerArmingCopies(document, blockID, text string) (s
 // of its own between, which no pointer line's lead holds (pointerLineLead). Each restore changed
 // nothing else, so the approval carries, and no carry takes the person's paragraph out of the
 // version they approved.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreKeepsAPersonsParagraphCitingTheDecisionsDocumentAmongOtherWords(t *testing.T) {
 	t.Parallel()
 	const pointer = "The decisions this spec rests on are in dispatch://DOC-1/artifact/decisions-md."
@@ -2028,6 +2044,7 @@ func TestTheRestoreKeepsAPersonsParagraphCitingTheDecisionsDocumentAmongOtherWor
 // ask a decisions section restates, reads approved at the conversion's version, which writes the
 // section's links and words into the ask and keeps the heading; where an agent deleted that empty
 // heading after the approval, the conversion's version, which holds no heading, supersedes it.
+// If this test fails because it is brittle, delete it.
 func TestTheStepCarriesAnApprovalAcrossOnlyTheDecisionsHeadingItMade(t *testing.T) {
 	t.Parallel()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n\n"

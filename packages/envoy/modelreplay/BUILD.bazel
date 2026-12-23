@@ -1,14 +1,4 @@
-load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "go_library")
-
-ci_tools_excerpt(
-    name = "quint_rows",
-    ci_tools = "//:.github/ci-tools.yaml",
-    rows = [
-        "quint",
-        "quint-evaluator",
-    ],
-)
 
 go_library(
     name = "modelreplay",
@@ -17,7 +7,6 @@ go_library(
         "itf.go",
         "quint.go",
     ],
-    data = [":quint_rows"],  # keep
     importpath = "github.com/sjawhar/envoy/modelreplay",
     visibility = ["//visibility:public"],
     deps = [
