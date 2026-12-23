@@ -756,6 +756,225 @@ async function boundEvidence(page: Page, selector: string): Promise<BoundEvidenc
   }, selector);
 }
 
+/** Diagnostic only, never merged. How long after a press's record the pane's landing is read:
+ *  many times the column's settle and quiet (`DOCUMENT_SETTLE_MS`, `COLUMN_QUIET_MS`, 200 ms
+ *  each), so a placement still moving at the mark has stopped by then. */
+const LANDING_SETTLE_MS = 1_500;
+
+/** Diagnostic only. alice's read mark on a thread as the database holds it, null with none. */
+async function readMarkOf(thread: string): Promise<string | null> {
+  const value = await sql(
+    `select coalesce((select to_json(read_through) #>> '{}' from user_threads where login = 'alice' and thread_id = '${thread}'::uuid), '')`
+  );
+  return value === "" ? null : value;
+}
+
+/** Diagnostic only. A timestamp in microseconds, so replies written in one millisecond still
+ *  order against a read mark. */
+function micros(at: string): number {
+  const parts = /^(.*T\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:?\d\d)$/.exec(at);
+  if (parts === null) return Date.parse(at) * 1_000;
+  return (
+    Date.parse(`${parts[1]}${parts[3]}`) * 1_000 + Number((parts[2] ?? "").padEnd(6, "0").slice(0, 6))
+  );
+}
+
+interface LandingAsk {
+  readonly question: string;
+  readonly replies: readonly { readonly id: string; readonly created_at: string; readonly body: string }[];
+}
+
+/** Diagnostic only. Each pressed ask's question and replies, read once: no press of a decision
+ *  writes to its thread. */
+const landingAsks = new Map<string, Promise<LandingAsk>>();
+
+/** Diagnostic only. Where the reading pane stands once its placement settled, found by what both
+ *  builds draw alike and never by an Inbox open tag: the scroller by its test id, the decision's
+ *  question by its text, the options and answer action of its answer form, and the first reply
+ *  of its thread that the reader had not read at the press, by the reply's own `Note N:` words.
+ *  Its screenshot goes to `shot`. */
+async function readLanding(
+  page: Page,
+  askId: string,
+  threadRow: ThreadRowSeen | null,
+  markBefore: string | null,
+  shot: string
+): Promise<object> {
+  const read =
+    landingAsks.get(askId) ??
+    getAsk(askId).then((answer) => ({
+      question: (answer.ask.question ?? "").trim(),
+      replies: (answer.replies ?? []).map(({ body, created_at, id }) => ({
+        body: body ?? "",
+        created_at,
+        id,
+      })),
+    }));
+  landingAsks.set(askId, read);
+  const [ask] = await Promise.all([read, page.waitForTimeout(LANDING_SETTLE_MS)]);
+  await page.evaluate(() => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    return promise;
+  });
+  // The page's own unread rule (`unreadWrites`): a row the server calls read holds nothing
+  // unread, and an unread row's replies after its mark are.
+  const after = (mark: string | null) =>
+    ask.replies.find((reply) => mark === null || micros(reply.created_at) > micros(mark)) ?? null;
+  const byRow = threadRow === null ? undefined : threadRow.unread ? after(threadRow.read_through) : null;
+  const firstUnread = byRow !== undefined ? byRow : markBefore === null ? null : after(markBefore);
+  const token =
+    firstUnread === null
+      ? null
+      : (/^Note \d+:/.exec(firstUnread.body.trim())?.[0] ??
+        firstUnread.body.replace(/\s+/g, " ").trim().slice(0, 40));
+  const view = await page.evaluate(
+    ({ askId, question, token }) => {
+      const norm = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
+      const scrollers = [
+        ...document.querySelectorAll<HTMLElement>('[data-testid="inbox-pane-scroller"]'),
+      ];
+      const scroller = scrollers.find((each) => each.checkVisibility()) ?? null;
+      if (scroller === null) return { scrollers: scrollers.length };
+      const box = scroller.getBoundingClientRect();
+      const viewTop = Math.max(box.top, 0);
+      const viewBottom = Math.min(box.bottom, window.innerHeight);
+      const shown = (element: Element) =>
+        element.closest('[hidden], [aria-hidden="true"]') === null &&
+        element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      // Any part of any element in the view, and every element whole in it.
+      const place = (elements: readonly Element[]) => {
+        const rects = elements
+          .map((element) => element.getBoundingClientRect())
+          .filter((rect) => rect.width > 0 && rect.height > 0);
+        if (rects.length === 0) return null;
+        return {
+          anyInView: rects.some((rect) => rect.bottom > viewTop && rect.top < viewBottom),
+          bottom: Math.round(Math.max(...rects.map((rect) => rect.bottom)) - box.top),
+          fullyInView: rects.every((rect) => rect.top >= viewTop && rect.bottom <= viewBottom),
+          top: Math.round(Math.min(...rects.map((rect) => rect.top)) - box.top),
+        };
+      };
+      const ours = (element: Element) =>
+        element
+          .closest('[data-proof-block-type="ask"]')
+          ?.querySelector(`[data-ask-answer-form="${askId}"], [data-ask-card="${askId}"]`) != null;
+
+      let questionSelector = "text node equal to the ask's question";
+      let questions: Element[] = [];
+      const walker = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const holder = node.parentElement;
+        if (holder === null || question === "" || questions.includes(holder)) continue;
+        if (norm(node.textContent) === question) questions.push(holder);
+      }
+      if (questions.length === 0 && question !== "") {
+        questionSelector = "p whose text is the ask's question";
+        questions = [...scroller.querySelectorAll("p")].filter(
+          (each) => norm(each.textContent) === question
+        );
+      }
+      const questionTarget =
+        questions.find((each) => shown(each) && ours(each)) ??
+        questions.find(shown) ??
+        questions[0] ??
+        null;
+
+      const forms = [...scroller.querySelectorAll(`[data-ask-answer-form="${askId}"]`)];
+      const form = forms.find(shown) ?? forms[0] ?? null;
+      const options =
+        form === null
+          ? []
+          : [...form.querySelectorAll('input[type="radio"], input[type="checkbox"]')].map(
+              (input) => input.closest("label") ?? input
+            );
+      const submits = form === null ? [] : [...form.querySelectorAll('button[type="submit"]')];
+
+      const threads = [...scroller.querySelectorAll(`[data-testid="thread-${askId}"]`)];
+      const thread = threads.find(shown) ?? threads[0] ?? null;
+      const replies = thread === null ? [] : [...thread.querySelectorAll("li[data-reply]")];
+      const unreadIndex =
+        token === null ? -1 : replies.findIndex((reply) => norm(reply.textContent).includes(token));
+      const unreadMatches =
+        token === null
+          ? 0
+          : replies.filter((reply) => norm(reply.textContent).includes(token)).length;
+      const words = (element: Element | null | undefined) =>
+        element == null ? null : norm(element.textContent).slice(0, 80);
+
+      const atTop = document.elementFromPoint(box.left + box.width / 2, viewTop + 8);
+      return {
+        atTop: {
+          block: atTop?.closest('[data-proof-block-type="ask"]') != null,
+          reply: atTop?.closest("li[data-reply]") != null,
+          words: words(atTop?.closest("li[data-reply], p, h1, h2, h3, h4, li, div")),
+        },
+        clientHeight: scroller.clientHeight,
+        controls: {
+          form: form === null ? null : place([form]),
+          formMatches: forms.length,
+          optionWords: options.map((option) => norm(option.textContent)),
+          options: place(options),
+          place: place([...options, ...submits]),
+          selector: `[data-ask-answer-form="${askId}"] :is(input[type=radio], input[type=checkbox]) -> label, button[type=submit]`,
+          submitWords: submits.map((submit) => norm(submit.textContent)),
+          submits: place(submits),
+        },
+        firstUnread: {
+          index: unreadIndex,
+          matches: unreadMatches,
+          place: unreadIndex === -1 ? null : place([replies[unreadIndex]]),
+          selector: `[data-testid="thread-${askId}"] li[data-reply] holding "${token ?? ""}"`,
+        },
+        question: {
+          inBlock: questionTarget === null ? null : ours(questionTarget),
+          matches: questions.length,
+          place: questionTarget === null ? null : place([questionTarget]),
+          selector: questionSelector,
+          shownMatches: questions.filter(shown).length,
+        },
+        scrollHeight: scroller.scrollHeight,
+        scrollTop: Math.round(scroller.scrollTop),
+        scrollers: scrollers.length,
+        thread: {
+          firstDrawn: replies.length === 0 ? null : place([replies[0]]),
+          firstReply: words(replies[0]),
+          folds: thread === null
+            ? []
+            : [...thread.querySelectorAll("button")]
+                .map((button) => norm(button.textContent))
+                .filter((label) => /earlier repl/.test(label)),
+          matches: threads.length,
+          place: thread === null ? null : place([thread]),
+          replies: replies.length,
+        },
+        view: { bottom: Math.round(viewBottom - box.top), top: Math.round(viewTop - box.top) },
+      };
+    },
+    { askId, question: ask.question, token }
+  );
+  await page.screenshot({ path: shot });
+  return {
+    ...view,
+    firstUnreadReply:
+      firstUnread === null
+        ? null
+        : {
+            id: firstUnread.id,
+            index: ask.replies.indexOf(firstUnread),
+            source: byRow !== undefined ? "threadRow" : "read mark",
+            token,
+          },
+    markAfter: await readMarkOf(askId),
+    markBefore,
+    questionText: ask.question,
+    readAt: Date.now(),
+    replies: ask.replies.length,
+    settleMs: LANDING_SETTLE_MS,
+    threadRow,
+  };
+}
+
 /** Presses `row` with `input` and returns what the press did; in profile mode it writes the press's
  *  CPU profile and trace beside its record. The insertion probe, where the run has it, is armed
  *  before profile mode's, so its observer tags first. */
@@ -770,6 +989,7 @@ async function press(
   const { page } = session;
   // Bodies from the page load or the move between presses are read before this press is armed.
   await drainResponseBodies(session.pending);
+  const markBefore = where.kind === "decision" ? await readMarkOf(row.row) : null;
   await page.evaluate((selector: string) => {
     window.__press.target = selector;
   }, row.drawn);
@@ -987,6 +1207,14 @@ async function press(
     responses: session.responses.length,
     visibility: state.visibility.length,
   });
+  // Diagnostic only: where the pane landed once its placement settled.
+  const landed =
+    where.kind === "decision"
+      ? ({
+          ...record,
+          landing: await readLanding(page, row.row, record.threadRow, markBefore, `${base}.landing.png`),
+        } as PressRecord)
+      : record;
   // Diagnostic only: the page's log of each Inbox open watch's arms, stops and ends.
   await page.waitForTimeout(400);
   const trace = await page.evaluate(() => {
@@ -995,7 +1223,7 @@ async function press(
     w.__inboxOpenTrace = [];
     return taken;
   });
-  const traced = { ...record, trace } as PressRecord;
+  const traced = { ...landed, trace } as PressRecord;
   if (mark?.context.render_source !== RENDER_SOURCE.frameBound) {
     writeFileSync(`${base}.json`, JSON.stringify(traced, null, 1));
     return traced;
