@@ -1066,6 +1066,14 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	parameters searchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
+	return explainBM25ReadOnCurrentItems(t, ctx, database, explain, read, path, parameters, settings...)
+}
+
+// explainBM25ReadOnCurrentItems plans the same statement without draining the queue. Use it
+// when the fixture has already built search_items and will make no more writes.
+func explainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchBM25Path,
+	parameters searchParameters, settings ...string) json.RawMessage {
+	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the bm25 read's plan transaction: %v", err)
