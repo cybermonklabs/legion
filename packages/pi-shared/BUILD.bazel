@@ -1,59 +1,122 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel:tree_files.bzl", "tree_files")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-_LANE_DATA = glob(["**"]) + [
-    "//packages/contracts:daemon_api_fixtures",
-    "//packages/daemon/internal/workspace:reads_pi_shared",
-    "//packages/envoy-client:test_support",
-    "//packages/test-fixtures:srcs",
-    "//scripts:pi-plugin-prepack.sh",
-    "//skills:tree",
+_JJ_SRC = "src/jj-attribution.ts"
+
+_JJ_TEST = "src/jj-attribution.test.ts"
+
+_SRCS = glob(
+    ["src/**"],
+    exclude = ["**/*.test.ts"],
+)
+
+_SOURCE_DEPENDENCIES = [
+    "package.json",
+    "tsconfig.json",
+    "//packages/contracts:srcs",
+    "//packages/envoy-client:srcs",
 ]
+
+_FIXTURES = "//packages/test-fixtures:srcs"
 
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = ["src/jj-attribution.test.ts"],
+        exclude = [_JJ_TEST],
     ),
-    data = _LANE_DATA,
+    data = [src for src in _SRCS if src != _JJ_SRC] + _SOURCE_DEPENDENCIES + [
+        "test/daemon-state.ts",
+        "test/omp-natives.ts",
+        "test/skills-guard.ts",
+        "test/slow-events.ts",
+        "test/sweep-on-fake-clock.ts",
+        "test/test-paths.ts",
+        "//packages/contracts:daemon_api_fixtures",
+        "//packages/daemon/internal/workspace:reads_pi_shared",
+        "//scripts:pi-plugin-prepack.sh",
+        "//skills:tree",
+        _FIXTURES,
+    ],
     script = "test:main",
-    tools = ["jj"],
+    tools = [
+        "git",
+        "jj",
+        "jq",
+    ],
+)
+
+tree_files(
+    name = "envoy_attribution_inputs",
+    srcs = ["//packages/envoy-client:srcs"],
+    paths = [
+        "packages/envoy-client/package.json",
+        "packages/envoy-client/src/dispatch-session-directory.ts",
+        "packages/envoy-client/src/process-group.ts",
+    ],
 )
 
 bun_test(
     name = "bun_test_jj_attribution",
     size = "small",
-    srcs = ["src/jj-attribution.test.ts"],
-    data = _LANE_DATA,
+    srcs = [_JJ_TEST],
+    data = [
+        _JJ_SRC,
+        ":envoy_attribution_inputs",
+        "//packages/contracts:srcs",
+        _FIXTURES,
+    ],
     script = "test:jj",
-    tools = ["jj"],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+tree_files(
+    name = "envoy_omp_test_helpers",
+    srcs = ["//packages/envoy-client:test_support"],
+    paths = [
+        "packages/envoy-client/test/keyed-layer.ts",
+        "packages/envoy-client/test/subscribe-answer.ts",
+    ],
 )
 
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]) + [
-        "//packages/contracts:api_documents",
-        "//packages/envoy-client:test_support",
-        "//packages/test-fixtures:srcs",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
     ],
+    data = glob([
+        "src/**/*.test.ts",
+        "test/**/*.ts",
+    ]) + [
+        ":envoy_omp_test_helpers",
+        ":srcs",
+        _FIXTURES,
+    ],
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 
 filegroup(
     name = "srcs",
-    srcs = glob(
-        ["src/**"],
-        exclude = ["**/*.test.ts"],
-    ) + [
-        "package.json",
-        "tsconfig.json",
-        "//packages/contracts:srcs",
-        "//packages/envoy-client:srcs",
-    ],
+    srcs = _SRCS + _SOURCE_DEPENDENCIES,
     visibility = ["//visibility:public"],
+)
+
+tree_files(
+    name = "envoy_test_helpers",
+    srcs = ["//packages/envoy-client:test_support"],
+    directories = ["packages/envoy-client/test"],
+    paths = ["packages/contracts/testdata/approval-readers.json"],
 )
 
 filegroup(
@@ -62,9 +125,9 @@ filegroup(
         ["test/**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        ":envoy_test_helpers",
         ":srcs",
-        "//packages/envoy-client:test_support",
-        "//packages/test-fixtures:srcs",
+        _FIXTURES,
     ],
     visibility = ["//visibility:public"],
 )

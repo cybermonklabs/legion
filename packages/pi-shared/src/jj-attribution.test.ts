@@ -432,7 +432,7 @@ describe("exportJjSessionAttribution", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
-  const TEMPLATE_ROW_JJ_COMMANDS = 64;
+  const TEMPLATE_ROW_JJ_COMMANDS = 46;
   function countedJj(jj: string, env: NodeJS.ProcessEnv, limit: number) {
     let count = 0;
     return {
@@ -516,10 +516,29 @@ describe("exportJjSessionAttribution", () => {
         `Revert "split message"\n\nThis reverts commit ${split}.\n\n${pair}`
       );
 
-      const changes = async () =>
-        (await jj("log", "--no-graph", "-r", "all()", "-T", 'change_id ++ "\\n"'))
-          .split("\n")
-          .filter(Boolean);
+      const snapshot = async () => {
+        const entries = await jj(
+          "log",
+          "--no-graph",
+          "-r",
+          "all()",
+          "-T",
+          'if(current_working_copy, "@", "") ++ change_id ++ "\\n" ++ description ++ "\\nEND DESCRIPTION\\n"'
+        );
+        const changes = new Map<string, string>();
+        let workingCopy: string | undefined;
+        for (const entry of entries.split("\nEND DESCRIPTION\n").slice(0, -1)) {
+          const newline = entry.indexOf("\n");
+          if (newline < 0) throw new Error(`invalid jj log entry: ${entry}`);
+          const marker = entry.slice(0, newline);
+          const id = marker.replace(/^@/, "");
+          const description = entry.slice(newline + 1);
+          if (marker.startsWith("@")) workingCopy = description;
+          changes.set(id, description);
+        }
+        if (workingCopy === undefined) throw new Error("jj log did not name the working copy");
+        return { changes, workingCopy };
+      };
       const duplicateOf = async (message: string | undefined, author?: string): Promise<string> => {
         const given = message === undefined ? [] : ["-m", message];
         const by =
@@ -527,13 +546,14 @@ describe("exportJjSessionAttribution", () => {
             ? []
             : ["--config", 'user.name="Outside Author"', "--config", `user.email="${author}"`];
         await jj("new", ...by, "--config", 'templates.commit_trailers=""', ...given, "root()");
-        expect(await description("@")).toBe(message === undefined ? "" : `${message}\n`);
-        const before = new Set(await changes());
+        const before = await snapshot();
+        expect(before.workingCopy).toBe(message === undefined ? "" : `${message}\n`);
         await jj("duplicate", "@");
-        const [duplicate, ...more] = (await changes()).filter((change) => !before.has(change));
+        const after = await snapshot();
+        const [duplicate, ...more] = [...after.changes].filter(([id]) => !before.changes.has(id));
         expect(more).toEqual([]);
         if (duplicate === undefined) throw new Error("jj duplicate added no commit");
-        return await description(duplicate);
+        return duplicate[1];
       };
       const other = `Omp-Session: ${OTHER_ID}\nLegion-Role: implementer\n`;
       expect(await duplicateOf("own, no trailer")).toBe(`own, no trailer\n\n${pair}`);
@@ -887,15 +907,11 @@ describe("userConfigChain", () => {
   it("kills a wrapper's detached child after jj returns a config path", async () => {
     const row = rowGeneration;
     const pidFile = await childPidFile();
-    const quotedDir = JSON.stringify(path.dirname(pidFile));
     const quotedFile = JSON.stringify(pidFile);
     const env = await withJj(
       [
-        `sh -c 'echo $$ > "$1" && exec sleep ${CHILD_SLEEP_S}' sh ${quotedFile} </dev/null >/dev/null 2>&1 &`,
-        `until read -r pid 2>/dev/null <${quotedFile}; do`,
-        `  [ -d ${quotedDir} ] || exit 1`,
-        "  sleep 0.01",
-        "done",
+        `ready=$(sh -c 'echo $$ > "$1" && echo $$ && exec sleep ${CHILD_SLEEP_S} >/dev/null' sh ${quotedFile} </dev/null 2>/dev/null &)`,
+        '[ -n "$ready" ] || exit 1',
         "printf '/u/a.toml\\n'",
       ].join("\n")
     );

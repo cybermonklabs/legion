@@ -1187,7 +1187,6 @@
 //packages/pi-envoy:bun_test_stall	medium	moderate	-
 //packages/pi-legion:bun_test	medium	moderate	300
 //packages/pi-legion:bun_test_plugin	medium	moderate	300
-//packages/pi-shared:typecheck	medium	moderate	-
 //scripts/search-measure:unittest_test	medium	moderate	-
 //scripts:behind_entry_fence_test	medium	moderate	280
 //scripts:child_adoption_test	medium	moderate	280

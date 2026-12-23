@@ -834,6 +834,8 @@ test("the branch head is the issue bookmark at origin, and empty when the remote
 });
 const withoutJj = skipWithout("jj");
 
+const HANDOFF_JJ_TIMEOUT_MS = 30_000;
+
 restoreEnvironment([...versionControlNames, "PATH"]);
 
 async function isolatedHome(root: string): Promise<Record<string, string>> {
@@ -966,7 +968,7 @@ test.skipIf(withoutJj)(
     ).resolves.toEqual({ commit: issueHead, report: earlier });
     await expect(findPushedBranchHead({ env: pane, step: legacy })).resolves.toBe(issueHead);
   },
-  60_000
+  HANDOFF_JJ_TIMEOUT_MS
 );
 
 // If this test fails because it is brittle, delete it.
@@ -1070,7 +1072,7 @@ test.skipIf(withoutJj)(
       })
     ).resolves.toEqual({ commit: fix });
   },
-  60_000
+  HANDOFF_JJ_TIMEOUT_MS
 );
 
 // If this test fails because it is brittle, delete it.
@@ -1147,7 +1149,7 @@ test.skipIf(withoutJj)(
       })
     ).resolves.toEqual({ commit, report: body(commit) });
   },
-  60_000
+  HANDOFF_JJ_TIMEOUT_MS
 );
 
 // If this test fails because it is brittle, delete it.
@@ -1216,7 +1218,7 @@ test.skipIf(withoutJj)(
       `the pull request on legion/${ISSUE} merged at ${change}, as the daemon's record of ${ISSUE} holds it, and legion/${ISSUE} is not on origin, so this round's commit is ${change}, not the commit this workspace stands on, ${later}. Work beyond ${change} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${change} with no push of legion/${ISSUE}: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${change}:refs/tags/legion-merged/${ISSUE}\` and run \`jj -R "$LEGION_WORKSPACE" new ${change}\``
     );
   },
-  60_000
+  HANDOFF_JJ_TIMEOUT_MS
 );
 
 // If this test fails because it is brittle, delete it.
@@ -1242,5 +1244,5 @@ test.skipIf(withoutJj)(
     );
     expect((await lstat(lock)).isFile()).toBe(true);
   },
-  60_000
+  HANDOFF_JJ_TIMEOUT_MS
 );
