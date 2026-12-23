@@ -1323,32 +1323,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     }
     await actOnAttempt(key, async () => {
       if (takenPosted.has(key) || (late !== undefined && lateWrites.get(hold[1]) !== late)) return
-      await postTakenReport({
+      await syncedWrite({
         report: taken,
         delivery: { id: attempt.messageId, attempt: attempt.attempt },
       })
       rememberBounded(takenPosted, key, ANSWERED_DELIVERIES_MAX)
     })
-  }
-
-  /** Posts the bridge's report `report` as the taken receipt of `delivery`, and records nothing:
-   *  its caller records what the post settles. */
-  const postTakenReport = async ({
-    report,
-    delivery,
-  }: {
-    readonly report: InboxTakenReport
-    readonly delivery: { readonly id: string; readonly attempt: number }
-  }): Promise<void> => {
-    const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
-    if (dispatch === undefined) throw new Error("Dispatch is not configured to record a take")
-    await posted(
-      delivery,
-      dispatch.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
-        actor: { kind: "session", id: options.sessionId() },
-        taken: report,
-      }),
-    )
   }
 
   /** The reserved attempt whose line the bridge holds as `hold`: the one attempt of the hold's
@@ -1386,7 +1366,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         `the settled line of delivery ${hold[0]} names no attempt: its uuid ${hold[1]} matches no saved reservation and carries no attempt number`,
       )
     }
-    void writes.take({ sessionId: rowRecipient, messageId: attempt.messageId })
+    void syncedWrite({ taken: { sessionId: rowRecipient, messageId: attempt.messageId }, key })
     void nativeWrite(key, () =>
       confirmWrite(
         () => options.dispatch(ACCEPT_TIMEOUT_MS),
@@ -1444,24 +1424,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     return late?.messageId === id ? late : undefined
   }
 
-  /** Posts the write receipt once the settled line is in and the cannot-tell reply has confirmed
-   *  the reservation, but where a failed fsync may have dropped the Send's row
-   *  (`UserTurnState.rowDropped`): the bridge's handle cannot see a failure an earlier process
-   *  saved, so its line proves no write of that row, and the reply that confirmed the reservation
-   *  stands. The watch stays saved until the post succeeds, so a failed one is posted again by the
-   *  next restart. */
+  /** Posts the write receipt of the watch `late` (`syncedWrite`) once the settled line is in and
+   *  the cannot-tell reply has confirmed the reservation. The watch stays saved until the post
+   *  succeeds, so a failed one is posted again by the next restart. */
   const postLateWrite = (uuid: string, late: LateWatch): void => {
     if (!late.take || !state.receiptConfirmed(late.key)) return
     lateWrites.delete(uuid)
-    void actOnAttempt(late.key, async () => {
-      if (await state.rowDropped(late.key)) {
-        warn(
-          `the Legion bridge's settled line of attempt ${late.key} proves no write: a failed fsync may have dropped its transcript row, so no write receipt posts`,
-        )
-        return
-      }
-      await late.confirm()
-    }).then(
+    void actOnAttempt(late.key, () => syncedWrite({ watched: late })).then(
       () => saveLateWrites(),
       (error: unknown) => {
         warn(`could not confirm the native write of attempt ${late.key}: ${messageFor(error)}`)
@@ -2026,11 +1995,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const record = (row: string, messageId: string, link: RowLink, key?: string): void => {
     void writes.track(
       state.delivered(row, messageId, link, key).then(
-        () => {
-          const taking = writes.take({ sessionId: rowRecipient, messageId })
-          if (key !== undefined && state.kind === "record") state.takeAnswered(key)
-          return taking
-        },
+        () => syncedWrite({ taken: { sessionId: rowRecipient, messageId }, key }),
         (error: unknown) =>
           warn(
             `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
@@ -2066,18 +2031,83 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     if (send !== undefined) settleHeld(send.words)
   }
 
-  /** Waits for `sync`, a call of the state that can save a native write (`recordNativeWrite`,
-   *  `settleNativeWrite`), and once it settles, resolved or rejected, records each take the state
-   *  kept for a write it proved (`takeWrittenEvidence`). The state keeps a take only once the save
-   *  of a proved write lands, and a rejection after that, as a receipt post that fails, does not
-   *  unprove the write. Every such call of this router goes through here, so no path saves a write
-   *  without its take. The caller gets the call's own outcome. */
-  const syncedWrite = async (sync: Promise<void>): Promise<void> => {
+  /** A person's Send's take or write receipt shown apart from the state's own proof of its write,
+   *  which `syncedWrite` records:
+   *  - `taken`: the take of the Send's message under the session `taken.sessionId`, which a host's
+   *    answer that took the Send, the bridge's settled line of its hold or its take of a line
+   *    marked `row_seen`, or a row recorded as the Send's shows; `key` names its attempt where
+   *    known;
+   *  - `watched`: the write receipt of a watched Send at the bridge's settled line (`LateWatch`);
+   *  - `report`: the bridge's report of a take whose transcript record is missing
+   *    (`InboxTakenReport`), which posts as the taken receipt of the attempt `delivery` names. */
+  type ShownWrite =
+    | { readonly taken: TakenMessage; readonly key: string | undefined }
+    | { readonly watched: LateWatch }
+    | {
+        readonly report: InboxTakenReport
+        readonly delivery: Pick<DispatchDelivery, "id" | "attempt">
+      }
+
+  /** `syncedWrite`'s form for a call of the state that can save a native write. */
+  const keepTakes = async (sync: Promise<void>): Promise<void> => {
     try {
       await sync
     } finally {
       takeWrittenEvidence()
     }
+  }
+
+  /** `syncedWrite`'s form for a watched Send's write receipt. */
+  const postWatched = async (late: LateWatch): Promise<void> => {
+    if (await state.rowDropped(late.key)) {
+      warn(
+        `the Legion bridge's settled line of attempt ${late.key} proves no write: a failed fsync may have dropped its transcript row, so no write receipt posts`,
+      )
+      return
+    }
+    await late.confirm()
+  }
+
+  /** `syncedWrite`'s form for the bridge's report of a take. */
+  const postReport = async (
+    report: InboxTakenReport,
+    delivery: Pick<DispatchDelivery, "id" | "attempt">,
+  ): Promise<void> => {
+    const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+    if (dispatch === undefined) throw new Error("Dispatch is not configured to record a take")
+    await posted(
+      delivery,
+      dispatch.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
+        actor: { kind: "session", id: options.sessionId() },
+        taken: report,
+      }),
+    )
+  }
+
+  /** Records a person's Send's take, or posts its write receipt: every path of this router that
+   *  does either goes through here. `write` is a call of the state that can save a native write
+   *  (`recordNativeWrite`, `settleNativeWrite`), or a take or receipt shown apart from it
+   *  (`ShownWrite`). The caller gets the call's own outcome.
+   *  - A call of the state is waited for, and once it settles, resolved or rejected, each take the
+   *    state kept for a write it proved is recorded (`takeWrittenEvidence`). The state keeps a
+   *    take only once the save of a proved write lands, and a rejection after that, as a receipt
+   *    post that fails, does not unprove the write, so no path saves a write without its take.
+   *  - A shown take is recorded at once, and a state that keeps records notes it
+   *    (`RecordTurnState.takeAnswered`), so no sync or count that proves its write records a
+   *    second.
+   *  - A watched Send's write receipt posts, but where a failed fsync may have dropped its row
+   *    (`UserTurnState.rowDropped`): the bridge's handle cannot see a failure an earlier process
+   *    saved, so its line proves no write of that row, and the cannot-tell reply that confirmed
+   *    the reservation stands. */
+  const syncedWrite = (write: Promise<void> | ShownWrite): Promise<void> => {
+    if ("taken" in write) {
+      const taking = writes.take(write.taken)
+      if (write.key !== undefined && state.kind === "record") state.takeAnswered(write.key)
+      return taking
+    }
+    if ("watched" in write) return postWatched(write.watched)
+    if ("report" in write) return postReport(write.report, write.delivery)
+    return keepTakes(write)
   }
 
   /** The receipt of the native write of the attempt `key` names, which `confirm` posts. The write
@@ -2136,7 +2166,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         return
       }
       if (typeof outcome === "object") await outcome.decided
-      void writes.take({ sessionId: rowRecipient, messageId: attempt.messageId })
+      void syncedWrite({ taken: { sessionId: rowRecipient, messageId: attempt.messageId }, key })
       await bridgeTake(state, key, () => nativeWrite(key, confirm))
     })()
       .catch((error: unknown) => {
@@ -2405,12 +2435,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       written !== undefined && receiptBridge && inboxRows === "message"
         ? () => messageTagWrite(state, delivery, written)
         : written
-    /** Records the take of this Send from the bridge's answer that took it, and notes it in a
-     *  state that keeps records (`RecordTurnState.takeAnswered`), so no sync or count that proves
-     *  its write records a second. */
+    /** Records the take of this Send that the bridge's answer that took it shows
+     *  (`syncedWrite`). */
     const takeByAnswer = (): void => {
-      void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
-      if (state.kind === "record") state.takeAnswered(key)
+      void syncedWrite({ taken: { sessionId: acceptingSessionId, messageId: turn.messageId }, key })
     }
     /** Settles the write this session saved for the attempt (`settleSaved` "written"): its receipt
      *  posts, or, where it waits for the Legion bridge's take that no line of this frame asks for,
@@ -2602,14 +2630,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               // The record and the take after it are one write the router keeps (`idle`).
               void writes.track(
                 landed.then(
-                  () => {
-                    const taking = writes.take({
-                      sessionId: acceptingSessionId,
-                      messageId: turn.messageId,
-                    })
-                    if (state.kind === "record") state.takeAnswered(key)
-                    return taking
-                  },
+                  () =>
+                    syncedWrite({
+                      taken: { sessionId: acceptingSessionId, messageId: turn.messageId },
+                      key,
+                    }),
                   () => undefined,
                 ),
               )
@@ -3559,15 +3584,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     } else {
       // Evidence other than the Send's row proves the take, so the person reads that the session
       // took it, in the bridge's report, and never that it cannot be told.
-      const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
-      if (dispatch === undefined) throw new Error("Dispatch is not configured to record a take")
-      await posted(
-        delivery,
-        dispatch.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
-          actor: { kind: "session", id: options.sessionId() },
-          taken,
-        }),
-      )
+      await syncedWrite({ report: taken, delivery })
       rememberBounded(takenPosted, key, ANSWERED_DELIVERIES_MAX)
       await recordReply(key)
       takenReports.delete(key)
