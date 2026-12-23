@@ -72,4 +72,12 @@ theorem admissionReachesArchitectAttempt :
   obtain ⟨t, intent, written⟩ := admittedArchitectCanRecordAttempt granted key 8 reached grantWanted ⟨0, rfl⟩ rfl
   exact ⟨createStep, eligibilityStep, reserveStep, grantStep, t, .next reached intent, intent, written⟩
 
+theorem reachableGrantWithoutAttempt :
+    ∃ state, Reachable state ∧ state.admission.wanted ⟨0, 0⟩ ∧
+      state.startsOpen ∧ state.engine.world.daemon.attempts = (fun _ => none) ∧
+      state.engine.retries = (fun _ => none) := by
+  have reached := Reachable.next (Reachable.next (Reachable.next (Reachable.next
+    (.initial 1) createStep) eligibilityStep) reserveStep) grantStep
+  exact ⟨granted, reached, grantWanted, ⟨0, rfl⟩, rfl, rfl⟩
+
 end Engine.V7.Fleet

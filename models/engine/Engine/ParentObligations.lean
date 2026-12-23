@@ -53,7 +53,7 @@ inductive Action where
   | enqueue (key : ParentDutyKey)
   | commit (key : ParentDutyKey)
   | decide (key : ParentDutyKey)
-  | failedArchitect (id : SessionId)
+  | failedAttempt (id : SessionId)
   | retryArchitect (key : EscalationKey) (id : SessionId)
   | workerIntent (key : EscalationKey) (id : SessionId)
   | eligibleChild (key : EscalationKey)
@@ -63,7 +63,7 @@ inductive Action where
 
 def Action.worldEvent : Action → Event
   | .engine event => event
-  | .failedArchitect id => .attemptEnded id
+  | .failedAttempt id => .attemptEnded id
   | .retryArchitect key id | .workerIntent key id => .intent key.issue id
   | .reserveV7 i => .reserve i
   | _ => .reboot
@@ -134,13 +134,13 @@ inductive Step : State → Part → Action → State → Prop where
       (found : s.world.dispatch.issues key.parent.issue = some parent)
       (custody : actor = parent.custody.architect) (fresh : s.decisions key = none) :
       Step s .agent (.decide key) { s with decisions := put s.decisions key (some choice) }
-  | failArchitect (s : State) (id : SessionId) (a : Attempt) (now cap : Nat) (why : FailureCause)
-      (found : s.world.daemon.attempts id = some a) (role : a.role = .architect)
-      (live : a.phase ≠ .ended) :
-      Step s .daemon (.failedArchitect id) { s with
+  | failAttempt (s : State) (id : SessionId) (a : Attempt) (now cap : Nat) (why : FailureCause)
+      (found : s.world.daemon.attempts id = some a) (live : a.phase ≠ .ended) :
+      Step s .daemon (.failedAttempt id) { s with
         world := { s.world with daemon := { s.world.daemon with
           attempts := put s.world.daemon.attempts id (some { a with phase := .ended }) } }
-        retries := put s.retries a.key (some (((s.retries a.key).getD {}).failed now cap))
+        retries := if a.role = .architect then
+          put s.retries a.key (some (((s.retries a.key).getD {}).failed now cap)) else s.retries
         failures := put s.failures id (some why) }
   | retryArchitect (s : State) (key : EscalationKey) (id : SessionId) (x : Issue) (now : Nat)
       (found : s.world.dispatch.issues key.issue = some x) (current : key = x.key key.issue)
@@ -324,7 +324,7 @@ def RuntimeEventuallyStartsFresh (run : Run) : Prop :=
   ∀ key n, (∀ m ≥ n, (run.state m).wantedArchitect key) →
     ∃ m ≥ n, (run.state m).liveArchitect key
 
-private theorem committedParentPersists {s t : State} {p : Part} {e : Action}
+theorem committedParentPersists {s t : State} {p : Part} {e : Action}
     (step : Step s p e t) {key : ParentDutyKey} {duty : ParentDuty} (owed : s.owed key = some duty) :
     t.owed key = some duty := by
   cases step <;> first | exact owed | exact putFreshPreserves owed (by assumption)

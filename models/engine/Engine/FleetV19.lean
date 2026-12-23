@@ -53,6 +53,7 @@ inductive Action where
   | engine (event : V7.Action) | admission (event : Admission.Action)
   | work (event : WorkAction) | terminal (event : TerminalAction)
   | releaseBegan (episode : Nat) | releaseFinished (episode : Nat)
+  | clock
   deriving DecidableEq, Repr
 
 def allowCore : V7.Action → Prop
@@ -108,6 +109,7 @@ inductive Step : State → Part → Action → State → Prop where
       Step s .daemon (.releaseBegan episode) { s with release := .active episode }
   | releaseFinished (s : State) (episode : Nat) (current : s.release = .active episode) :
       Step s .daemon (.releaseFinished episode) { s with release := .ready episode }
+  | clock (s : State) : Step s .daemon .clock s
 
 private theorem admissionCapacityStable {s t : Admission.State} {p : Part} {e : Admission.Action}
     (move : Admission.Step s p e t) : t.capacity = s.capacity := by
@@ -180,6 +182,7 @@ theorem stepProjectsAdmission {s t : State} {p : Part} {e : Action} (step : Step
     exact projectsExternalAdmission s next.engine p (terminalCapacity move ok) (nativeTerminalFrames move ok)
   | releaseBegan => exact .external _ _ _ (fun _ _ => rfl)
   | releaseFinished => exact .external _ _ _ (fun _ _ => rfl)
+  | clock => exact .external _ _ _ (fun _ _ => rfl)
 
 theorem stepProjectsWork {s t : State} {p : Part} {e : Action} (step : Step s p e t) :
     WorkStep s.work p e.workView t.work := by
@@ -297,7 +300,7 @@ theorem slotsAgreePreserved {s t : State} {p : Part} {e : Action} (step : Step s
   | admission _ _ _ move ok _ => exact admissionSlotsAgree move ok before
   | work _ _ _ move ok => exact (workSlotsStable move ok).trans before
   | terminal _ _ _ move ok => exact (terminalSlotsStable move ok).trans before
-  | releaseBegan | releaseFinished => exact before
+  | releaseBegan | releaseFinished | clock => exact before
 
 theorem reachableSlotsAgree {s : State} (reached : Reachable s) : s.slotsAgree := by
   induction reached with

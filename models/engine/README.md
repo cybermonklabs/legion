@@ -14,6 +14,10 @@ Dispatch owns the issue, current run epoch, custody, committed rank, check and d
 
 `Engine.V7.Fleet.Step` composes admission, sessions, project release, work replies and terminal replies over one shared world. `stepProjectsAdmission`, `stepProjectsWork`, `stepProjectsTerminal`, and `reachabilityProjects` preserve steps and reachability; the corresponding fairness transfer proves the three correlated reply results for a fair fleet run. `admissionReachesArchitectAttempt` starts from the empty fleet and creates, admits and records an architect attempt in one trace. `reachableSlotsAgree` ties the session slot list to the reservations, and `staleReleaseCannotReopen` checks the release episode. The separate runtime, delivery and issue progress proofs have not been lifted merely by proving these projections.
 
+`Engine.V7.TimedFleet.Step` adds durable per-attempt clocks and receipts to that fleet. `r9A_timedAttemptSettles` uses daemon tick and timeout scheduling, not runtime availability: an attempt has a recorded running receipt, timeout, runtime refusal, or obsolete retirement. `timeoutAndUniqueReplacementTrace` checks a timeout followed by exactly one architect retry after backoff. `r9A_liveDeliveryHasReceipt` separately assumes a matching successful runtime connection and proves the durable receipt for an already-recorded parent obligation.
+
+An active release is a recorded wait on its operator or release lane, with the named external assumption `releaseEventuallyEnds`. The daemon does not set a release deadline or close it automatically. `daemonStartStrongFair` is a daemon implementation obligation: a start that is enabled in arbitrarily late release gaps must be selected. It does not assume a release-free suffix. `backToBackReleasesDefeatWeakStartFairness` checks that all releases can end and a start can still be skipped forever under weak start fairness alone. Neither release assumption is used by the per-attempt timeout theorem.
+
 ## R9: what the proof checks
 
 | Result | Model theorem and assumptions |

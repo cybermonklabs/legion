@@ -4,6 +4,7 @@ import Engine.WorkExchangeV7
 import Engine.AdmissionV19
 import Engine.V6Controls
 import Engine.FleetAdmissionWitness
+import Engine.TimedFleetWitness
 
 #print axioms Engine.V6.everyWriteUsesFactOwner
 #print axioms Engine.V6.onlyAuthorizedCloseWritesDone
@@ -62,3 +63,10 @@ import Engine.FleetAdmissionWitness
 #print axioms Engine.V7.Fleet.r9A_fleetAdmissionAnswered
 #print axioms Engine.V7.Fleet.r9A_fleetWorkAnswered
 #print axioms Engine.V7.Fleet.r9A_fleetTerminalAnswered
+#print axioms Engine.V7.TimedFleet.projectsFleet
+#print axioms Engine.V7.TimedFleet.r9A_timedAttemptSettles
+#print axioms Engine.V7.TimedFleet.r9A_liveDeliveryHasReceipt
+#print axioms Engine.V7.TimedFleet.timeoutAndUniqueReplacementTrace
+#print axioms Engine.V7.TimedFleet.activeReleaseDoesNotEndOnDaemonTicks
+#print axioms Engine.V7.TimedFleet.r9A_startSendAtReleaseGaps
+#print axioms Engine.V7.TimedFleet.backToBackReleasesDefeatWeakStartFairness

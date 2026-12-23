@@ -25,11 +25,11 @@ private theorem noRootPersonWait : ¬ failed.world.openPersonWait rootKey := by
   cases impossible
 
 theorem rootFailureRetriesWithoutNotice :
-    Step original .daemon (.failedArchitect 0) failed ∧
+    Step original .daemon (.failedAttempt 0) failed ∧
     failed.failures 0 = some .runtimeRefused ∧
     Step failed .daemon (.retryArchitect rootKey 1) retrying ∧
     retrying.world.daemon.exhausted = [] ∧ retrying.world.daemon.deadlock.notices = [] :=
-  ⟨.failArchitect original 0 ⟨rootKey, .architect, .pending⟩ 0 2 .runtimeRefused rfl rfl (by decide),
+  ⟨.failAttempt original 0 ⟨rootKey, .architect, .pending⟩ 0 2 .runtimeRefused rfl (by decide),
     rfl, .retryArchitect failed rootKey 1 baseIssue 1 rfl rfl (Or.inl rfl) (by decide) rfl noRootPersonWait
       (by decide : 1 ≤ 1), rfl, rfl⟩
 
