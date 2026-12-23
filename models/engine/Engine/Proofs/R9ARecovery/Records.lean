@@ -28,6 +28,7 @@ import Engine.Proofs.R9ARecovery.WorkerCommit
 import Engine.Proofs.R9ARecovery.WorkerSettlement
 import Engine.Proofs.R9ARecovery.PreTicketWindow
 import Engine.Proofs.R9ARecovery.GrantSettlement
+import Engine.Proofs.R9ARecovery.ExecutionGrantOrigin
 import Engine.Proofs.R9ARecovery.WorkerRecovery
 import Engine.Proofs.R9A.StartProgress
 import Engine.Proofs.R9ARecovery.DecisionAuthority

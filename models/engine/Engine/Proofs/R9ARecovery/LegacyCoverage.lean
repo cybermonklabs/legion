@@ -57,6 +57,7 @@ private theorem legacyCaptureHadExactSource (s : NativeDutyDrain.State) (f : Tim
           cases found : (NativeDuties.world f).dispatch.issues issue with
           | none => simp [found] at chooses
           | some row =>
+            letI : Decidable row.active := by unfold Issue.active; infer_instance
             have current : row.key issue = entry.source.clock.key ∧ row.active :=
               of_decide_eq_true (by simpa [found] using chooses)
             exact ⟨id, clock, rfl, stored, read, congrArg Debt.nudged equal, source, congrArg Debt.key equal,
@@ -91,8 +92,8 @@ private theorem legacyCutsResolveWhenDebtRetained (s : NativeDutyDrain.State) (f
             some (⟨inheritedDebt record, .carry⟩ : NativeDutyDrain.Disposition)
       else none
     else none).isSome = true
-  cases decided : (NativeDuties.world f).dispatch.decided id <;>
-    simp [captured, stored, source, scope, visible, named, active, decided]
+  cases (NativeDuties.world f).dispatch.decided id <;>
+    simp [captured, stored, source, scope, visible, named, active] <;> split <;> rfl
 
 private theorem nativeFenceKeepsWorkSource {s t : NativeDrain.State} {f g : TimedFleet.State} {p issue target}
     (step : NativeDrain.Step s f p (.fence issue target) t g) (id : Nat) :

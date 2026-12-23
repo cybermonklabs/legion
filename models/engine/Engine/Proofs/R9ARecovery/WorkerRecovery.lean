@@ -53,7 +53,7 @@ private theorem workerWithoutFence (r : Runner Original) (input : InputTrace) (b
 private theorem issuedWorkerBeforeFenceRecordsOutcome (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (causal : CausalInputs r input) (limits : Limits) (configured : (r.state 0).native.limits = some limits)
     (n fence install issue epoch : Nat) (request : V3.RequestKey) (work : V3.WorkRequest) (ticket : StartClock)
-    (target : OpaqueModeDrain.Mode) (abort : Bool) (later : n+1 ≤ fence) (afterFence : fence+1 ≤ install)
+    (target : OpaqueModeDrain.Mode) (abort : Bool) (_later : n+1 ≤ fence) (afterFence : fence+1 ≤ install)
     (claim : (world (r.state (n+1))).dispatch.work issue request = some work)
     (fresh : (timed (r.state (n+1))).starts work.worker = none)
     (present : (timed (r.state fence)).starts work.worker = some ticket)
@@ -131,7 +131,8 @@ theorem workerIntentRecordsOutcome (r : Runner Original) (input : InputTrace) (b
         issue request source target abort later afterFence sameKey unclaimed claim captured (active fence later (Nat.le_refl _)) fenced
         (by simpa only [sameKey] using survives fence later) present concluded first
       exact ⟨write, by omega, .cancelled, disposition⟩
-    | some ticket => exact issuedWorkerBeforeFenceRecordsOutcome r input boot causal limits configured n fence install issue
+    | some ticket =>
+      exact issuedWorkerBeforeFenceRecordsOutcome r input boot causal limits configured n fence install issue
         source.decision.modeEpoch request source.decision.work ticket target abort later afterFence claim fresh present fenced active
         concluded first survives
 
