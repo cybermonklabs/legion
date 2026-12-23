@@ -135,7 +135,7 @@ func TestStopWatchIsFinal(t *testing.T) {
 	after := func(d time.Duration, f func()) kvwatch.Timer { return timers.AfterFunc(d, f) }
 	consumes := make(chan uint64, 1)
 	base := registry.watch().KV()
-	streams, err := newJetStreamUntilGiveUp(t, client.Conn)
+	streams, err := jetstream.New(client.Conn)
 	if err != nil {
 		t.Fatalf("open the rebuilt watcher's jetstream handle: %v", err)
 	}
