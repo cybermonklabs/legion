@@ -34,7 +34,10 @@ import (
 // make the same GitHub calls, and that the read-only read left its stack's rows, events and
 // in-process state as it found them; each row asserts what the oracle answers, which the table's
 // last column says. Row 20 holds that a writer's read after a read-only read is the writer's read
-// with none before it.
+// with none before it. One state is left out, as the one where a read-only read answers otherwise:
+// a history at GitHub's 10,000-commit cap that no load is reading, which a writer's read starts
+// the process's load of and a read-only read does not
+// (TestAReadOnlyResultsReadAtGitHubsCapStartsNoLoad).
 //
 // Each row starts from fresh stacks of its own, on a clock, a caller and stand-in GitHubs of its
 // own, and makes, itself, every step its state names, so no row reads what another row left and the

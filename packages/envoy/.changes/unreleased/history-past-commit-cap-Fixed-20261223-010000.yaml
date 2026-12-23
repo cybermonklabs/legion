@@ -9,18 +9,19 @@ body: |-
   `ahead_by` distinct commits, the head and every listed commit among them, and otherwise leaves
   the history unproven as before. A history may hold up to 20,000 commits, its comparisons listing
   at most 40,000 and its dates read in at most 10 queries. A comparison at 10,000 whose `ahead_by`
-  is smaller or absent stays refused. Each Dispatch process reads one such history at a time, and
-  only a results read does: a results read that does not get its turn within its deadline, that
-  has less than 16 s of it left, whose caller leaves, or whose deadline stops it after it took its
-  turn with less than 32 s left, leaves the history for a later read. A reader with no results
-  read's deadline reads no further than the comparison's first page: the reconcile's pass over
+  is smaller or absent stays refused. Each Dispatch process reads such a history itself, in one
+  load of it at a time across histories, which a writer's results read starts and every results
+  read of that history joins within its own deadline, so a reader whose caller leaves or whose
+  deadline passes leaves the load reading. A load keeps each page and date GitHub answered it, so a
+  load its own 40 s deadline ends holds nothing, and the next load of that history asks GitHub only
+  for the rest. Any other failure of a load the process holds for an hour, a history whose gap
+  comparisons never add up among them: until the hour is up, the process's reads of that history
+  answer that failure and ask GitHub nothing for it. A read-only caller's read starts no load. A
+  reader with no results read's deadline starts none and joins none: the reconcile's pass over
   stale heads stamps the row read and incomplete, with no refusal a results read waits out, and
   asks nothing on its later passes, while an intake's head write on each pull request event, the
   attribution backfill after its back-off, the closer behind newer work and the hourly read of a
-  parent's pull requests read that first page again. Any other failure of a history at the cap
-  the process holds for an hour, a history whose gap comparisons never add up among them: until
-  the hour is up, the process's results reads of that history answer that failure and ask GitHub
-  nothing for it.
+  parent's pull requests read the pull request again, but no page of its comparison.
 time: 2026-12-23T01:00:00Z
 custom:
   Issue: INFRA-8661

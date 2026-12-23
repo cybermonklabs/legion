@@ -476,13 +476,15 @@ func TestAPullRequestThatNamesNoCountGivesNoCount(t *testing.T) {
 // TestAComparisonAtGitHubsCapThatNamesNoAheadByIsRefused: GitHub's counts of a history stop at
 // 10,000. For a branch 10,844 commits ahead of its base it answers the pull request's count as
 // 10,000 and its comparison's total as 10,000, and the comparison lists the newest 10,000 commits.
-// So a total of 10,000 is no count of a whole history, whatever the pull request counts, and where
-// the comparison names no ahead_by, nothing else counts it. The read fails at the cap
-// (errNoCountPastCap), which GitHub's answers refuse for good (historyRefusedForGood), after page 1
-// of the comparison alone; its error names GitHub's cap, and it answers no message.
-// An intake's head write of the branch of 10,844 commits, whose newest commit's trailer names an
-// issue, stores its row incomplete, crediting nobody, with no whole-read marker and no history
-// keys.
+// So a total of 10,000 is no count of a whole history, whatever the pull request counts. A pull
+// request GitHub counts at 10,000 is the process's load's to read, so a read with no results
+// read's history deadline asks no page of its comparison and meets errPastCapNeedsResultsRead,
+// refused for good for that reader (historyRefusedForGood). A comparison whose total is 10,000
+// beside a smaller count, which names no ahead_by, is refused (errNoCountPastCap) after its page 1
+// alone. Each error names GitHub's cap, and the read answers no message. An intake's head write of
+// the branch of 10,844 commits, whose newest commit's trailer names an issue, stores its row
+// incomplete, crediting nobody, with no whole-read marker and no history keys, and asks no page of
+// the comparison.
 func TestAComparisonAtGitHubsCapThatNamesNoAheadByIsRefused(t *testing.T) {
 	t.Parallel()
 	step := func(i int) string { return fmt.Sprintf("step %d", i) }
@@ -491,11 +493,17 @@ func TestAComparisonAtGitHubsCapThatNamesNoAheadByIsRefused(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		history *servedHistory
+		// err is the error the read meets, words what of GitHub's cap it says, and compare and made
+		// the comparison pages it asks and the calls it counts.
+		err     error
+		words   string
+		compare int32
+		made    int
 	}{
 		{name: "a pull request that counts 10,000 of a branch 10,844 ahead",
-			history: &servedHistory{history: ahead, commits: &atCap, compared: ahead[len(ahead)-atCap:]}},
+			history: &servedHistory{history: ahead, commits: &atCap}, err: errPastCapNeedsResultsRead, words: "counts 10000 commits, GitHub's cap", made: 4},
 		{name: "a comparison whose total is 10,000 beside a count of 300",
-			history: &servedHistory{history: historyOfLength(6152, 300, step), total: &atCap}},
+			history: &servedHistory{history: historyOfLength(6152, 300, step), total: &atCap}, err: errNoCountPastCap, words: "cap of 10000", compare: 1, made: 5},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -507,15 +515,15 @@ func TestAComparisonAtGitHubsCapThatNamesNoAheadByIsRefused(t *testing.T) {
 			token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
 			messages, made, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", h.number,
 				historyOptions{head: h.headSHA(), base: h.base})
-			if messages != nil || !errors.Is(err, errNoCountPastCap) || !historyRefusedForGood(err) {
-				t.Fatalf("the read answered %d messages and %v, want none and a history at GitHub's cap, refused for good", len(messages), err)
+			if messages != nil || !errors.Is(err, row.err) || !historyRefusedForGood(err) {
+				t.Fatalf("the read answered %d messages and %v, want none and %v, refused for good", len(messages), err, row.err)
 			}
-			if !strings.Contains(err.Error(), "cap of 10000") {
-				t.Errorf("the error reads %q, want it to name GitHub's cap of 10000", err)
+			if !strings.Contains(err.Error(), row.words) {
+				t.Errorf("the error reads %q, want it to say %q", err, row.words)
 			}
-			if got := [3]int32{calls.pull.Load(), calls.list.Load(), calls.compare.Load()}; got != [3]int32{1, 3, 1} || made != 5 {
-				t.Errorf("the fake served %d pull request reads, %d list pages and %d comparison pages, and the read counted %d calls; want 1, 3, 1 and 5",
-					got[0], got[1], got[2], made)
+			if got := [3]int32{calls.pull.Load(), calls.list.Load(), calls.compare.Load()}; got != [3]int32{1, 3, row.compare} || made != row.made {
+				t.Errorf("the fake served %d pull request reads, %d list pages and %d comparison pages, and the read counted %d calls; want 1, 3, %d and %d",
+					got[0], got[1], got[2], made, row.compare, row.made)
 			}
 		})
 	}
@@ -550,8 +558,8 @@ func TestAComparisonAtGitHubsCapThatNamesNoAheadByIsRefused(t *testing.T) {
 			t.Fatalf("the head of #%d is complete = %t, with a whole-read marker %t and history keys %t, credited to %q; want it incomplete, crediting nobody, with neither",
 				number, complete, wholeRead, keysKept, creditedTo(head.IssueKey))
 		}
-		if got := calls.compare.Load(); got != 1 {
-			t.Errorf("the intake asked %d pages of the comparison, want page 1 alone: its total is at GitHub's cap", got)
+		if got := calls.compare.Load(); got != 0 {
+			t.Errorf("the intake asked %d pages of the comparison, want none: the pull request counts at GitHub's cap", got)
 		}
 	})
 }

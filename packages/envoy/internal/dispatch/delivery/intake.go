@@ -560,9 +560,9 @@ const intakeMaxAckPending = 4
 // request (completePullRequest), costs 43 calls in 24 rounds. That holds where GitHub serves a
 // comparison 250 commits a page (comparePageSize); 1.37 s is the slowest page #10241's reads
 // measured, not a figure GitHub states. Each message's read has its own two, so what the intake's
-// other messages read takes none of them. An intake's read reads no history at githubCommitCap
-// (CommitHistories.takePastCap), so such a head is written incomplete until a results read reads
-// its history whole.
+// other messages read takes none of them. An intake's read, on no results read's deadline, starts
+// and joins no load of a history at githubCommitCap (CommitHistories.historyAtCap), so such a head
+// is written incomplete until a results read's load reads its history whole.
 const intakeHistoryWidth = 2
 
 // ackWait is how long NATS waits for an acknowledgement before redelivering. Derived from the

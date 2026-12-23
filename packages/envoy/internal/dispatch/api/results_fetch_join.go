@@ -109,13 +109,14 @@ func (f *commitPullFlight) publish(read commitPullRead, by string, at time.Time,
 
 // cut is whether the flight landed with no whole answer that GitHub gave or refused: returned after
 // the leader's fetching context ended, or cut by the leader's GitHub deadline, on its ask or on a
-// history read inside it.
+// history read inside it, or with a history at GitHub's cap that the process's load did not finish
+// for the leader (delivery.HistoryNotReadYet).
 func (f *commitPullFlight) cut() bool {
 	if !f.whole || errors.Is(f.err, errResultsGitHubDeadline) {
 		return true
 	}
 	for _, err := range f.histories {
-		if errors.Is(err, errResultsGitHubDeadline) {
+		if errors.Is(err, errResultsGitHubDeadline) || delivery.HistoryNotReadYet(err) {
 			return true
 		}
 	}

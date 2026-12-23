@@ -149,16 +149,18 @@ func causesErr(causes []readCause) error {
 	return errors.Join(errs...)
 }
 
-// cutByTheDeadline is whether the read's own GitHub deadline cut every read behind causes
+// cutByTheDeadline is whether every read behind causes ended with nothing learned
 // (cutByItsDeadline), true for none.
 func cutByTheDeadline(causes []readCause) bool {
 	return !slices.ContainsFunc(causes, func(cause readCause) bool { return !cutByItsDeadline(cause) })
 }
 
-// cutByItsDeadline is whether the read's own GitHub deadline cut the read behind cause
-// (errResultsGitHubDeadline).
+// cutByItsDeadline is whether the read behind cause ended with nothing learned: the read's own
+// GitHub deadline cut it (errResultsGitHubDeadline), or it met a history at GitHub's cap that it
+// did not get for a reason that says nothing of the history, such as a load not done for it
+// (delivery.HistoryNotReadYet).
 func cutByItsDeadline(cause readCause) bool {
-	return errors.Is(cause.err, errResultsGitHubDeadline)
+	return errors.Is(cause.err, errResultsGitHubDeadline) || delivery.HistoryNotReadYet(cause.err)
 }
 
 // attrs is the cause's line's fields after the log_id its logger names: the dependency, each key

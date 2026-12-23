@@ -733,9 +733,10 @@ func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 // only where the pull request counts 250; past that the comparison of its base and head is the
 // history, accepted only where it adds up to the pull request's count and head, holds every listed
 // commit and holds at most maxHistoryCommits. A comparison that counts other than the pull request
-// ends after its page 1. GitHub failing to answer is the read's error and unanswered, and a rate
-// limit goes back as one. A caller that holds the pull request's count, base and head makes no
-// read of the pull request.
+// ends after its page 1, and a pull request GitHub counts at its cap is the process's load's to
+// read, so a read with no history deadline asks no page of its comparison. GitHub failing to
+// answer is the read's error and unanswered, and a rate limit goes back as one. A caller that holds
+// the pull request's count, base and head makes no read of the pull request.
 func TestAPullRequestsWholeHistoryIsRead(t *testing.T) {
 	t.Parallel()
 	const number = 4205
@@ -832,8 +833,8 @@ func TestAPullRequestsWholeHistoryIsRead(t *testing.T) {
 			read: incomplete(false), pull: 1, list: 3, calls: 4},
 		{name: "a merged pull request whose list's head moved", history: &servedHistory{history: long, merged: true, list: long[49:299]},
 			read: incomplete(true), refused: true, pull: 1, list: 3, calls: 4},
-		{name: "a comparison past maxHistoryCommits", history: &servedHistory{history: long, merged: true, commits: count(maxHistoryCommits + 1), total: count(maxHistoryCommits + 1)},
-			read: tooLong, refused: true, pull: 1, list: 3, compare: 1, calls: 5},
+		{name: "a pull request GitHub counts at its cap, read with no history deadline", history: &servedHistory{history: long, merged: true, commits: count(githubCommitCap), total: count(githubCommitCap)},
+			read: func(err error) bool { return errors.Is(err, errPastCapNeedsResultsRead) }, refused: true, pull: 1, list: 3, calls: 4},
 		{name: "an open pull request whose count is under maxHistoryCommits", history: &servedHistory{history: long, total: count(maxHistoryCommits + 1)},
 			read: tooLong, refused: true, pull: 1, list: 3, compare: 1, calls: 5},
 		{name: "a comparison GitHub answers 502 at every try", history: &servedHistory{history: long, fail: failing("compare", http.StatusBadGateway)},

@@ -34,9 +34,12 @@ import (
 // A read-only caller's read (model.Credential.ReadOnly) asks GitHub what a writer's read made at
 // the same moment asks and answers what it answers, and stores nothing: no pull_request_heads or
 // branch_commits row and no event, and no claim, hold, seen mark or default branch in this
-// process's caches, so it keeps nothing it learned after its request (plan D32). Two things of the
-// process change as they do for any read, since neither changes an answer or a GitHub call: the
-// GitHub client's token cache fills as its calls mint installation tokens
+// process's caches, so it keeps nothing it learned after its request (plan D32). So it starts no
+// load of a history at GitHub's 10,000-commit cap, which would keep that history for the process
+// (delivery.CommitHistories): it joins a writer's load under way, and where none runs it answers
+// the history not known, the one answer where it does not answer what a writer's read would. Two
+// things of the process change as they do for any read, since neither changes an answer or a
+// GitHub call: the GitHub client's token cache fills as its calls mint installation tokens
 // (githubapp.Client.RepositoryToken), and a lapsed hold it reads is deleted, as a writer's read
 // deletes it (delivery.Branches' unseenHeld and isDefaultBranch). It reads what holds a commit's
 // claim (server.commitPulls.Held) without taking one, and what GitHub answered its own
@@ -1737,8 +1740,8 @@ func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now ti
 // read was granted at claimed, and ends the claim by what came of it for issue's result
 // (readThroughHead). It releases the claim where its context ends before the whole answer is
 // stored. The claim's causes are the discovery's (discoveryCauses) and each history read of a pull
-// request headed at the commit that the read's own GitHub deadline cut. Where there are any, it
-// releases the claim where that deadline cut every read behind them (cutByTheDeadline), and fails
+// request headed at the commit that ended with nothing learned (cutByItsDeadline). Where there are
+// any, it releases the claim where every read behind them did (cutByTheDeadline), and fails
 // it otherwise, naming the read that asked GitHub: the leader's, for an answer taken from a fetch
 // this read joined (commitPullRead.leader), and else this read's own. A store that fails ends the claim
 // by those causes alike, and leaves the answer in answers. Otherwise it completes or settles the
@@ -1804,8 +1807,8 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 }
 
 // endClaim ends the claim granted at claimed on sha in repo whose answer, read, left causes: it
-// releases the claim where the read's own GitHub deadline cut every read behind them, none among
-// them (cutByTheDeadline), and fails it with them otherwise, naming the read they fail by and its
+// releases the claim where every read behind them ended with nothing learned, none among them
+// (cutByTheDeadline), and fails it with them otherwise, naming the read they fail by and its
 // error (commitPullRead.failedMark).
 func (c *comparisonReader) endClaim(ctx context.Context, repo, sha string, claimed time.Time, causes []readCause, read commitPullRead) {
 	if cutByTheDeadline(causes) {

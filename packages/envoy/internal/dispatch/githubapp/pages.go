@@ -506,6 +506,27 @@ type ComparisonHead struct {
 	MergeBase      string
 }
 
+// ComparisonPage is one page of a comparison as CompareCommitList decoded it: what the page says of
+// the whole comparison (on a later page, only Total is read), its status and its commits.
+type ComparisonPage struct {
+	Head    ComparisonHead
+	Status  string
+	Commits []ComparedCommit
+}
+
+// ComparisonPages is where a caller of CompareCommitList keeps the pages of the comparisons it
+// walked, by the comparison's base and head commits and the page's number, so a later walk asks
+// GitHub only for the pages it holds none of. Its walk calls it from the goroutines that read
+// pages side by side.
+type ComparisonPages interface {
+	// Page is page of base...head, and whether it is held.
+	Page(base, head string, page int) (ComparisonPage, bool)
+	// Keep holds kept as page of base...head; a page it holds already stays as it is.
+	Keep(base, head string, page int, kept ComparisonPage)
+	// Drop forgets every page of base...head it holds.
+	Drop(base, head string)
+}
+
 // compareEntry is one commit as a comparison holds it, limited to the fields a history read takes.
 type compareEntry struct {
 	SHA     string `json:"sha"`
@@ -612,7 +633,15 @@ func (c *Client) PullRequestCommitList(ctx context.Context, owner, repo string, 
 // (readPagesSideBySide). The count it answers is of pages, each once however many tries the retry
 // made: it includes a page that failed to read, a cut one among them, but not a token mint that
 // failed before it.
-func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head string, perPage, maxCommits, width int, limit int64, token func() (string, error), retry PageRetry, afterFirst func(first ComparisonHead, pagesLeft int) error) ([]ComparedCommit, int, error) {
+//
+// kept, where it is not nil, keeps each page the walk decoded, page 1 once afterFirst accepts it,
+// and a later page once its total is page 1's, and answers a page it holds in place of asking
+// GitHub for it, counting no call: the commits of base...head are GitHub's answer for those two
+// commits, so a later walk of the same comparison asks only for the pages kept holds none of. A
+// walk whose pages do not add up, a later page's total that is not page 1's or commits that pass
+// the total or fall short of it, drops every page kept holds of the comparison, so a later walk
+// asks GitHub for them again.
+func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head string, perPage, maxCommits, width int, limit int64, token func() (string, error), retry PageRetry, afterFirst func(first ComparisonHead, pagesLeft int) error, kept ComparisonPages) ([]ComparedCommit, int, error) {
 	if c == nil {
 		return nil, 0, ErrNoAppKey
 	}
@@ -633,11 +662,15 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 		Commits []compareEntry `json:"commits"`
 	}
 	var read atomic.Int64
-	readPage := func(ctx context.Context, page int) (comparePage, error) {
-		var comparison comparePage
+	readPage := func(ctx context.Context, page int) (ComparisonPage, error) {
+		if kept != nil {
+			if held, found := kept.Page(base, head, page); found {
+				return held, nil
+			}
+		}
 		current, err := token()
 		if err != nil {
-			return comparison, fmt.Errorf("mint installation token for %s page %d: %w", what, page, err)
+			return ComparisonPage{}, fmt.Errorf("mint installation token for %s page %d: %w", what, page, err)
 		}
 		read.Add(1)
 		values := maps.Clone(query)
@@ -649,18 +682,35 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 			err = checkStatus(code, body)
 		}
 		if err != nil {
-			return comparison, fmt.Errorf("fetch %s page %d: %w", what, page, err)
+			return ComparisonPage{}, fmt.Errorf("fetch %s page %d: %w", what, page, err)
 		}
+		var comparison comparePage
 		if err := json.Unmarshal(body, &comparison); err != nil {
-			return comparison, fmt.Errorf("%w of %s page %d: %w", ErrCommitPageUndecodable, what, page, ShownErr(err))
+			return ComparisonPage{}, fmt.Errorf("%w of %s page %d: %w", ErrCommitPageUndecodable, what, page, ShownErr(err))
 		}
-		return comparison, nil
+		return ComparisonPage{
+			Head:    ComparisonHead{Total: comparison.Total, AheadBy: comparison.AheadBy, MergeBase: comparison.MergeBase.SHA},
+			Status:  comparison.Status,
+			Commits: appendCompared(make([]ComparedCommit, 0, len(comparison.Commits)), comparison.Commits),
+		}, nil
+	}
+	keep := func(page int, comparison ComparisonPage) {
+		if kept != nil {
+			kept.Keep(base, head, page, comparison)
+		}
+	}
+	// dropped is err, a walk whose pages do not add up, once kept holds no page of the comparison.
+	dropped := func(err error) error {
+		if kept != nil {
+			kept.Drop(base, head)
+		}
+		return err
 	}
 	first, err := readPage(ctx, 1)
 	if err != nil {
 		return nil, int(read.Load()), err
 	}
-	total, status := first.Total, first.Status
+	total, status := first.Head.Total, first.Status
 	if total > maxCommits {
 		return nil, int(read.Load()), fmt.Errorf("%s holds %d commits, past %d: %w", what, total, maxCommits, PageLimitError((maxCommits+perPage-1)/perPage))
 	}
@@ -672,20 +722,21 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 		pages = (total + len(first.Commits) - 1) / len(first.Commits)
 	}
 	if afterFirst != nil {
-		head := ComparisonHead{Total: total, AheadBy: first.AheadBy, MergeBase: first.MergeBase.SHA}
-		if err := afterFirst(head, pages-1); err != nil {
+		if err := afterFirst(first.Head, pages-1); err != nil {
 			return nil, int(read.Load()), err
 		}
 	}
-	later := make([][]compareEntry, pages-1)
+	keep(1, first)
+	later := make([][]ComparedCommit, pages-1)
 	err = readPagesSideBySide(ctx, 2, pages, width, func(ctx context.Context, page int) error {
 		comparison, err := readPage(ctx, page)
 		if err != nil {
 			return err
 		}
-		if comparison.Total != total {
-			return fmt.Errorf("%s counts %d commits on page %d, and counted %d on page 1", what, comparison.Total, page, total)
+		if comparison.Head.Total != total {
+			return dropped(fmt.Errorf("%s counts %d commits on page %d, and counted %d on page 1", what, comparison.Head.Total, page, total))
 		}
+		keep(page, comparison)
 		later[page-2] = comparison.Commits
 		return nil
 	})
@@ -693,18 +744,18 @@ func (c *Client) CompareCommitList(ctx context.Context, owner, repo, base, head 
 		return nil, int(read.Load()), err
 	}
 	held := len(first.Commits)
-	for _, entries := range later {
-		held += len(entries)
+	for _, commits := range later {
+		held += len(commits)
 	}
 	switch {
 	case held > total:
-		return nil, int(read.Load()), fmt.Errorf("%s lists %d commits of the %d GitHub counts (%s)", what, held, total, status)
+		return nil, int(read.Load()), dropped(fmt.Errorf("%s lists %d commits of the %d GitHub counts (%s)", what, held, total, status))
 	case held < total:
-		return nil, int(read.Load()), fmt.Errorf("%s ended with %d of the %d commits GitHub counts (%s)", what, held, total, status)
+		return nil, int(read.Load()), dropped(fmt.Errorf("%s ended with %d of the %d commits GitHub counts (%s)", what, held, total, status))
 	}
-	commits := appendCompared(make([]ComparedCommit, 0, total), first.Commits)
-	for _, entries := range later {
-		commits = appendCompared(commits, entries)
+	commits := append(make([]ComparedCommit, 0, total), first.Commits...)
+	for _, page := range later {
+		commits = append(commits, page...)
 	}
 	return commits, int(read.Load()), nil
 }

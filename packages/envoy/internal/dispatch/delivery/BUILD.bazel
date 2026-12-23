@@ -21,6 +21,7 @@ go_library(
         "commit_held.go",
         "commit_history.go",
         "commit_history_gap.go",
+        "commit_history_load.go",
         "commit_pull_reads.go",
         "containment.go",
         "deploy_attribution.go",

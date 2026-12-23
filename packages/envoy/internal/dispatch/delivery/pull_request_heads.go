@@ -3027,14 +3027,14 @@ func (r headAttributionResult) history() (*commitKeys, bool) {
 
 // incompleteRead is the stamp an incomplete attempt's write carries (PullRequestHead.incomplete):
 // the read by, at, and why the attempt is incomplete; none for a complete attempt. An attempt whose
-// history read failed at GitHub's cap in a way that says nothing of the history
-// (leftForResultsRead) names no moment: its write can carry a read time, and a moment at it would
+// history at GitHub's cap the read did not get, for a reason that says nothing of the history
+// (HistoryNotReadYet), names no moment: its write can carry a read time, and a moment at it would
 // read as a refusal (headRefused), which keeps results reads off the row for CommitPullSettledFor.
 func (r headAttributionResult) incompleteRead(by string, at time.Time) EarlierRead {
 	if r.complete {
 		return EarlierRead{}
 	}
-	if leftForResultsRead(r.incompleteErr) {
+	if HistoryNotReadYet(r.incompleteErr) {
 		return EarlierRead{By: by, Cause: causeText(r.incompleteErr)}
 	}
 	return EarlierRead{By: by, At: at, Cause: causeText(r.incompleteErr)}

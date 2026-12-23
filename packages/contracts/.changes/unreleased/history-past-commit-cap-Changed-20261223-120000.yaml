@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The description of `GET /api/v1/issues/{key}/results` in `schemas/dispatch-openapi/` says that a
+  pull request GitHub counts at its 10,000-commit cap is read by the Dispatch process's own load of
+  its history, which a writer's read starts and every read of that history in the process waits on
+  within its own deadline, that the load, what it read and a hold of its failure live in that
+  process alone, and that a read-only caller's read starts none.
+time: 2026-12-23T12:00:00Z
+custom:
+    Issue: INFRA-8661

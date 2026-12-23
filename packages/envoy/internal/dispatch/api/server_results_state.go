@@ -148,6 +148,10 @@ type serverResultsState struct {
 	// (server.resultsCalls), made once at its first use.
 	ownResultsCalls     *resultsCallPool
 	ownResultsCallsOnce sync.Once
+	// loads is what the server gives the loads of histories at GitHub's cap its results reads
+	// start (historyLoads), made once at its first use.
+	loads     *delivery.HistoryLoads
+	loadsOnce sync.Once
 }
 
 // resultsGitHubTimeout is a results read's GitHub deadline, from the moment the read starts to
@@ -160,6 +164,10 @@ const resultsGitHubTimeout = 40 * time.Second
 // errResultsGitHubDeadline is the cause of each GitHub call a results read's GitHub deadline ended
 // (resultsGitHubTimeout), a history read's and a recorded result's read-through's among them.
 var errResultsGitHubDeadline = errors.New("the results read's GitHub deadline passed")
+
+// errHistoryLoadDeadline is the cause a load of a history at GitHub's cap ends with where its own
+// GitHub deadline passes (historyLoads).
+var errHistoryLoadDeadline = errors.New("the load's GitHub deadline passed")
 
 // historyStopMessage is the line a history read the results read's GitHub deadline stopped writes
 // (startResultsComputation).
@@ -198,11 +206,13 @@ func (s *server) resultsLog(ctx context.Context) (context.Context, *slog.Logger)
 // deadline twice: as the stop of each GitHub call of the computation's own, cut with
 // errResultsGitHubDeadline (delivery.WithGitHubDeadline), and as the stop of its history reads
 // (delivery.WithHistoryDeadline), each of which writes historyStopMessage through log where the
-// stop ends it, with what the history read had made (delivery.HistoryStop) and the time the read
-// waited for its results slot. The computation's context does not end at the stop, and the stop
-// does not end with ctx: it ends at the deadline or at the release, so a fetch that runs on past
-// the caller on the computation's values (prefetchCommitPulls) is still cut at the deadline, with
-// its cause. Each call on ctx itself still ends with ctx (delivery.GitHubCall).
+// stop ends it, with what the history read had made (delivery.HistoryStop), the load of a history
+// at GitHub's cap it was waiting on where it was, and the time the read waited for its results
+// slot; the computation's reads join that load, or start it (historyLoads). The computation's
+// context does not end at the stop, and the stop does not end with ctx: it ends at the deadline or
+// at the release, so a fetch that runs on past the caller on the computation's values
+// (prefetchCommitPulls) is still cut at the deadline, with its cause. Each call on ctx itself still
+// ends with ctx (delivery.GitHubCall).
 func (s *server) startResultsComputation(ctx context.Context, issueKey string, log *slog.Logger) (context.Context, func(), error) {
 	waitedFrom := s.clock().Now()
 	stop, release := s.clock().WithTimeoutCause(context.WithoutCancel(ctx), s.gitHubDeadline(), errResultsGitHubDeadline)
@@ -212,17 +222,49 @@ func (s *server) startResultsComputation(ctx context.Context, issueKey string, l
 	}
 	slotWait := s.clock().Now().Sub(waitedFrom)
 	stopped := func(read delivery.HistoryStop) {
-		log.Info(historyStopMessage,
-			"dependency", dependencyHistory, "issue", issueKey, "repo", read.Repo, "number", read.Number, "head", read.Head,
+		attrs := []any{"dependency", dependencyHistory, "issue", issueKey, "repo", read.Repo, "number", read.Number, "head", read.Head,
 			"calls", read.Calls, "pages_left", read.PagesLeft,
 			"github_wait_ms", read.GitHubWait.Milliseconds(), "results_slot_wait_ms", slotWait.Milliseconds(),
-			"error", errResultsGitHubDeadline)
+			"error", errResultsGitHubDeadline}
+		if read.Load != "" {
+			attrs = append(attrs, "load_id", read.Load)
+		}
+		log.Info(historyStopMessage, attrs...)
 	}
-	computation := delivery.WithHistoryDeadline(delivery.WithCallSlots(ctx, s.resultsCalls().calls, s.callSlots()), stop, s.resultsNow(), stopped)
+	computation := delivery.WithHistoryDeadline(delivery.WithCallSlots(ctx, s.resultsCalls().calls, s.callSlots()), stop, s.historyLoads(), stopped)
 	return delivery.WithGitHubDeadline(computation, stop), func() {
 		<-s.resultsReads
 		release()
 	}, nil
+}
+
+// historyLoads is what s gives the loads of histories at GitHub's cap that its results reads start
+// (delivery.HistoryLoads): its lifetime, which ends each at shutdown, its detached work, which its
+// close waits for (waitBackground), a GitHub deadline of gitHubDeadline on its clock from each
+// load's turn, cut with errHistoryLoadDeadline, its results clock, callSlots of its pool of results
+// calls at once, and its logger. A load holds the process's one turn of such loads
+// (delivery.CommitHistories) and none of the server's results slots (takeResultsRead), so readers
+// waiting on it in every slot still leave it to run. A server register did not build, such as the
+// merge bot's gate reader (NewGateReader), has no lifetime to run a load on: it answers nil, and
+// its reads join the loads of the API's reads and start none.
+func (s *server) historyLoads() *delivery.HistoryLoads {
+	s.loadsOnce.Do(func() {
+		if s.lifetime == nil {
+			return
+		}
+		s.loads = &delivery.HistoryLoads{
+			Lifetime: s.lifetime,
+			Go:       func(load func()) { s.detached.Go(load) },
+			Deadline: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errHistoryLoadDeadline)
+			},
+			Now:   s.resultsNow,
+			Calls: s.resultsCalls().calls,
+			Width: s.callSlots(),
+			Log:   s.log(),
+		}
+	})
+	return s.loads
 }
 
 // resultsReadConcurrency is the width the pool of results calls is sized by

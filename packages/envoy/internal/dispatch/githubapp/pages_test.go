@@ -416,7 +416,10 @@ func wantWholeComparison(t *testing.T, commits []ComparedCommit, total int) {
 // pages end short of the total or list more, a page past its limit (*ResponseTooLargeError), a page
 // that does not decode, and an error afterFirst answers. A GitHub that serves fewer commits a page
 // than were asked still reads whole, and afterFirst is told the pages left sized from what page 1
-// holds; the walk asks no page past those, and a page over 1 MiB within the limit reads.
+// holds; the walk asks no page past those, and a page over 1 MiB within the limit reads. The walk
+// keeps each page it decoded, page 1 once afterFirst accepts it and a later page once its total is
+// page 1's, and keeps none of a comparison whose pages do not add up; a second walk of a whole
+// comparison is answered from the kept pages with no call.
 func TestACompareListingIsWholeOrFails(t *testing.T) {
 	t.Parallel()
 	const path = "/repos/acme/widgets/compare/b0a5e...c0ffee"
@@ -439,10 +442,13 @@ func TestACompareListingIsWholeOrFails(t *testing.T) {
 		calls   int
 		// told is what afterFirst was told, the total and the pages left, nil where it never ran.
 		told []int
+		// kept is the pages the walk keeps.
+		kept []int
 	}{
-		{name: "a short history", pages: comparePages(t, 3, 250), commits: 3, calls: 1, told: []int{3, 0}},
-		{name: "a history of two pages", pages: comparePages(t, 300, 250), commits: 300, calls: 2, told: []int{300, 1}},
-		{name: "a GitHub that serves 100 where 250 were asked", pages: comparePages(t, 6829, 100), commits: 6829, calls: 69, told: []int{6829, 68}},
+		{name: "a short history", pages: comparePages(t, 3, 250), commits: 3, calls: 1, told: []int{3, 0}, kept: []int{1}},
+		{name: "a history of two pages", pages: comparePages(t, 300, 250), commits: 300, calls: 2, told: []int{300, 1}, kept: []int{1, 2}},
+		{name: "a GitHub that serves 100 where 250 were asked", pages: comparePages(t, 6829, 100), commits: 6829, calls: 69, told: []int{6829, 68},
+			kept: pageNumbers(69)},
 		{name: "a page whose total differs from page 1's", pages: []string{page(4, 1, 2, 0), page(3, 3, 1, 0)},
 			failed: naming("counts 3 commits on page 2, and counted 4 on page 1"), calls: 2, told: []int{4, 1}},
 		{name: "a total past maxCommits", pages: []string{page(10_001, 1, 250, 0), page(10_001, 251, 250, 0)},
@@ -461,8 +467,8 @@ func TestACompareListingIsWholeOrFails(t *testing.T) {
 			failed: func(err error) bool { return errors.Is(err, refused) }, calls: 1, told: []int{500, 1}},
 		{name: "a page past its limit", pages: []string{page(3, 1, 3, 4096)}, limit: 1024,
 			failed: func(err error) bool { var tooLarge *ResponseTooLargeError; return errors.As(err, &tooLarge) }, calls: 1},
-		{name: "a page over 1 MiB under the 16 MiB limit", pages: []string{page(3, 1, 3, 1_200_000)}, commits: 3, calls: 1, told: []int{3, 0}},
-		{name: "a later page that does not decode", pages: []string{page(4, 1, 2, 0), "{"}, failed: isUndecodable, calls: 2, told: []int{4, 1}},
+		{name: "a page over 1 MiB under the 16 MiB limit", pages: []string{page(3, 1, 3, 1_200_000)}, commits: 3, calls: 1, told: []int{3, 0}, kept: []int{1}},
+		{name: "a later page that does not decode", pages: []string{page(4, 1, 2, 0), "{"}, failed: isUndecodable, calls: 2, told: []int{4, 1}, kept: []int{1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -483,11 +489,15 @@ func TestACompareListingIsWholeOrFails(t *testing.T) {
 			}
 			var told []int
 			limit := cmp.Or(row.limit, 16<<20)
-			commits, read, err := pageTestClient(t, base).CompareCommitList(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, 4, limit, token, nil,
-				func(first ComparisonHead, pagesLeft int) error {
-					told = []int{first.Total, pagesLeft}
-					return row.afterFirst
-				})
+			kept := &keptComparison{}
+			walk := func() ([]ComparedCommit, int, error) {
+				return pageTestClient(t, base).CompareCommitList(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, 4, limit, token, nil,
+					func(first ComparisonHead, pagesLeft int) error {
+						told = []int{first.Total, pagesLeft}
+						return row.afterFirst
+					}, kept)
+			}
+			commits, read, err := walk()
 			if row.failed == nil {
 				if err != nil {
 					t.Fatalf("the walk answered %d commits: %v; want %d, whole", len(commits), err, row.commits)
@@ -502,8 +512,62 @@ func TestACompareListingIsWholeOrFails(t *testing.T) {
 			if !slices.Equal(told, row.told) {
 				t.Errorf("afterFirst was told %v, want %v", told, row.told)
 			}
+			if got := kept.numbers(); !slices.Equal(got, row.kept) {
+				t.Errorf("the walk kept pages %v, want %v", got, row.kept)
+			}
+			if row.failed != nil {
+				return
+			}
+			before := calls.Load()
+			again, read, err := walk()
+			if err != nil || read != 0 || calls.Load() != before {
+				t.Fatalf("a second walk answered %d commits and %v after %d calls, want them from the kept pages with none", len(again), err, calls.Load()-before)
+			}
+			wantWholeComparison(t, again, row.commits)
 		})
 	}
+}
+
+// keptComparison keeps the pages of one comparison (ComparisonPages) by their numbers.
+type keptComparison struct {
+	mu    sync.Mutex
+	pages map[int]ComparisonPage
+}
+
+func (k *keptComparison) Page(_, _ string, page int) (ComparisonPage, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	kept, found := k.pages[page]
+	return kept, found
+}
+
+func (k *keptComparison) Keep(_, _ string, page int, kept ComparisonPage) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.pages == nil {
+		k.pages = map[int]ComparisonPage{}
+	}
+	if _, held := k.pages[page]; !held {
+		k.pages[page] = kept
+	}
+}
+
+func (k *keptComparison) Drop(_, _ string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.pages = nil
+}
+
+// numbers is the numbers of the pages k keeps, in order, nil for none.
+func (k *keptComparison) numbers() []int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var numbers []int
+	for page := range k.pages {
+		numbers = append(numbers, page)
+	}
+	slices.Sort(numbers)
+	return numbers
 }
 
 // TestACompareListingAsksThePagesAfterPage1SideBySide: CompareCommitList asks page 1 alone, and
@@ -584,7 +648,7 @@ func TestACompareListingAsksThePagesAfterPage1SideBySide(t *testing.T) {
 						defer mu.Unlock()
 						told = []int{first.Total, pagesLeft, len(asked)}
 						return nil
-					})
+					}, nil)
 				walked <- walk{commits, read, err}
 			}()
 			for range wave {
@@ -673,7 +737,7 @@ func TestAComparePageThatFailsEndsTheWalk(t *testing.T) {
 	walked := make(chan walk, 1)
 	go func() {
 		commits, read, err := pageTestClient(t, base).CompareCommitList(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, 2, 16<<20,
-			func() (string, error) { return "token", nil }, nil, nil)
+			func() (string, error) { return "token", nil }, nil, nil, nil)
 		walked <- walk{commits, read, err}
 	}()
 	got := testwait.Receive(t, "the walk to end at the refused page", walked)

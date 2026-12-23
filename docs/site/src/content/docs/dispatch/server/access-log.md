@@ -15,6 +15,7 @@ See “Field names in the order write emits them” in [`accesslog.go`](https://
 From `packages/envoy`, run `go doc ./internal/dispatch/accesslog` for the full coverage rules.
 
 A request that sent GitHub any call of a pull request's history read (its commit list's pages, its read of the pull request and its comparison's pages, all of caller kind `commit_history`) also writes `github_history_calls`, the number of those calls among `github_calls`, right after `github_calls`; the line of a request that sent none leaves the field out.
+The process's load of a history at GitHub's 10,000-commit cap (`delivery.CommitHistories`) asks GitHub on no request's behalf, so no request line counts its calls; they count under caller kind `commit_history` too.
 
 A results read at the present time (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) writes `log_id`, an id the request makes for the lines of its own work, among the optional fields, once it has read the checks of the issue's Verification document and their results.
 A read of an issue with no Verification document, a read that fails before then and a read at a cut (`as_of`) write none.
@@ -24,14 +25,15 @@ Where Dispatch reads results through the secrets broker, a request whose work ta
 
 `log_id` is on the request line, on the lines a results read writes through its own logger, and on the `dispatch: broker-backed GitHub token used` and `dispatch: broker-backed GitHub comparison answered` lines (`packages/envoy/cmd/dispatch/README.md`), and on no other line.
 A result's record writes its lines through slog's default logger, so none of them carries it.
-A results read's own lines include `dispatch: a results read's history read stopped at the results history deadline`, at INFO, which names a history read the read's GitHub deadline stopped: its `dependency`, `issue`, `repo`, `number` and `head`, `calls`, the pages it held a repository token for, each counted once however many tries it took, `pages_left`, its comparison's pages it had not read (`-1` where the comparison's first page had not answered), `github_wait_ms`, the time its calls waited on GitHub, `results_slot_wait_ms`, the time the read waited for its results slot, and `error`.
+A results read's own lines include `dispatch: a results read's history read stopped at the results history deadline`, at INFO, which names a history read the read's GitHub deadline stopped: its `dependency`, `issue`, `repo`, `number` and `head`, `calls`, the pages it held a repository token for, each counted once however many tries it took, `pages_left`, its comparison's pages it had not read (`-1` where the comparison's first page had not answered), `github_wait_ms`, the time its calls waited on GitHub, `results_slot_wait_ms`, the time the read waited for its results slot, `error`, and `load_id` where the read was waiting on the process's load of a history at GitHub's cap, which goes on reading it.
 Delivery's lines of the attributions a results read makes go through the read's logger too, the first three `read_id` lines below among them.
 
 A results read at the present time writes `dispatch: a results read could not learn a fact its answer rests on`, at INFO, for each check whose pass or a result's commit reads `unknown`, whose CI reads `unread`, or a subject of whose pass reads `unknown` for `read_failed` or has its CI `unread`:
 one line for each cause the read met reading that check, written once however many checks it serves.
 The line's fields are `dependency`, what the read was of (such as `a commit's pull requests` or `a pull request's history`); `issue`, `repo`, `commit`, `branch`, `merge` and `number`, those that name that read; `checks`, the block ids of the checks the cause served; and `error`.
 `earlier_error`, with `earlier_at` where that read named its moment and `earlier_log_id` where it had an id, name the earlier read whose failure the cause rests on, as a failed claim, a hold, a stored row's stamp or another read's fetch that the read joined records it: its error, when it was made and its id.
-A stamp that leaves a history at GitHub's 10,000-commit cap to a later results read names no moment.
+A cause that rests on the process's load of a history at GitHub's 10,000-commit cap names the load's id as `earlier_log_id`: a load still reading the history, or one that ran out of its deadline or stopped with its server, with no `earlier_at`, and a load's failure the process holds, with `earlier_at` the moment it was held.
+A stamp a read writes of such a history that no load finished, or of a read with no results read's deadline, names no moment.
 The stamp the database gives a row it judges incomplete for want of a whole read's marker names no id, so a line resting on it has no `earlier_log_id`, and its `earlier_error` is `judged before the whole commit-history read`.
 A row left incomplete before migration `20261223050004` added the stamp holds none until a later write gives it one, and an older build's write, while a release rolls or after a rollback, can leave an incomplete row with none; a line resting on such a row has none of the three fields.
 
@@ -40,7 +42,10 @@ Delivery's `dispatch delivery: a pull request head is attributed without its com
 Delivery's `dispatch delivery: a read stamps a pull request head it could not complete`, with the `repo`, the `number` and the `cause`, which a read writes where it stamps a pull request's head row incomplete with its own id for a cause other than its history read; a read-only caller's read stamps only its own answer, so no stored row holds that stamp;
 and the merge window reconcile's summary lines, `dispatch: merge window refresh` and `dispatch: merge window reconcile pass`, with their pass's id.
 The id is a results read's `log_id`, the id a merge bot gate read makes, a result's record's `log_id`, an intake's GitHub delivery id, or the id of a delivery reconcile pass, which its close step shares, or of a merge window refresh or reconcile pass.
-An `earlier_log_id` is one of these ids, so the lines that carry it as `log_id` or `read_id` are that earlier read's.
+An `earlier_log_id` is one of these ids or a load's `load_id`, so the lines that carry it as `log_id`, `read_id` or `load_id` are that earlier read's.
+
+Delivery's `dispatch delivery: a load of a history at GitHub's commit cap ended`, at INFO, is the line the process's load of such a history writes as it ends: `load_id`, the id it made for itself, its `repo`, `number` and `head`, `calls`, the pages and queries it asked GitHub for, `outcome` (`whole`, `held`, `ran out`, `stopped` or `replaced`) and `error`.
+A read that waited on the load or took its held failure names that id as `earlier_log_id` on its cause lines, and as `load_id` on its history stop line and on delivery's `dispatch delivery: a pull request's history was read`.
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line; the doc comment of `accesslog.Member` says which fields it carries and when it writes none.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.
