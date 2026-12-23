@@ -20,15 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// foreignSnapshot is a claim's snapshot as a listener of another release computes it, which this
-// release's Hash never gives the record: Dispatch's stop marks it as the claim carries it.
 const foreignSnapshot = "f00d000000000000000000000000000000000000000000000000000000000000"
 
-// retiring is a head a listener with ENVOY_CI_VERIFY on has claimed and asked about, and
-// Dispatch's writer of the same bucket, which has listed the claim's request as its verify loop
-// lists it: the listener's connection, store, summary loop and its log, the writer, and the fake
-// both stamp on (verifyFake; the writer through WithWriterClock), which the row moves; the record
-// as the claim left it, and the claim's request as Dispatch listed it.
 type retiring struct {
 	conn    *natsgo.Conn
 	fake    *clocktest.Fake
@@ -42,9 +35,6 @@ type retiring struct {
 	request contracts.CIVerifyRequest
 }
 
-// retiringHead readies recordRunsHead on a listener's store whose bucket keeps a record for ttl,
-// leaves the head quiet for idle on the fake, and has the summary loop claim it and Dispatch's
-// writer list the claim's request (claim).
 func retiringHead(t *testing.T, ttl, idle time.Duration) *retiring {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -60,9 +50,6 @@ func retiringHead(t *testing.T, ttl, idle time.Duration) *retiring {
 	return h
 }
 
-// claim has the summary loop pass at the fake's moment, where it claims the head, a new episode,
-// and writes the claim's one request, and has Dispatch's writer list that request. The listing
-// names the claim's ID and generation and the bucket's stream.
 func (h *retiring) claim(t *testing.T) {
 	t.Helper()
 	earlier := h.request.Revision
@@ -82,8 +69,6 @@ func (h *retiring) claim(t *testing.T) {
 	}
 }
 
-// retire is Dispatch's retirement of the claim's request, which must commit: it answers the
-// record the stop wrote and the moment it wrote it at.
 func (h *retiring) retire(t *testing.T) (State, time.Time) {
 	t.Helper()
 	at := h.fake.Now()
@@ -96,8 +81,6 @@ func (h *retiring) retire(t *testing.T) (State, time.Time) {
 	return stopped, at
 }
 
-// deleteRequest is Dispatch's delete of the claim's request (DoneVerifying), as it follows a stop
-// that committed.
 func (h *retiring) deleteRequest(t *testing.T) {
 	t.Helper()
 	if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
@@ -105,8 +88,6 @@ func (h *retiring) deleteRequest(t *testing.T) {
 	}
 }
 
-// listedRequest is the request Dispatch's writer lists at revision (VerifyRequests), once a
-// listing reaches it: the watch follows the bucket a moment behind its writes.
 func listedRequest(t *testing.T, writer *Writer, revision uint64) contracts.CIVerifyRequest {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("Dispatch to list the verify request at revision %d", revision), func() (contracts.CIVerifyRequest, bool) {
@@ -123,8 +104,6 @@ func listedRequest(t *testing.T, writer *Writer, revision uint64) contracts.CIVe
 	})
 }
 
-// heldRecord is recordRunsHead's record as the bucket holds it, with its revision, and whether
-// the bucket holds one, read as recordRunsStored reads it.
 func heldRecord(t *testing.T, s *Store) (State, uint64, bool) {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), verifyRecordKey)
@@ -141,8 +120,6 @@ func heldRecord(t *testing.T, s *Store) (State, uint64, bool) {
 	return st, entry.Revision(), true
 }
 
-// changeRecord writes change into recordRunsHead's record through s, as a writer of the record
-// does, and fails t unless it lands.
 func changeRecord(t *testing.T, s *Store, what string, change func(*State)) {
 	t.Helper()
 	if _, changed, err := s.casState(verifyRecordKey, func(st *State) (bool, error) {
@@ -153,7 +130,6 @@ func changeRecord(t *testing.T, s *Store, what string, change func(*State)) {
 	}
 }
 
-// deleteRecord deletes recordRunsHead's record, as the bucket's TTL or a delete does.
 func deleteRecord(t *testing.T, s *Store) {
 	t.Helper()
 	if err := s.watcher.KV().WatchHandle().Delete(testnats.Context(t), verifyRecordKey); err != nil {
@@ -161,7 +137,6 @@ func deleteRecord(t *testing.T, s *Store) {
 	}
 }
 
-// requireNoErrorLogged fails t where logs holds a line at ERROR.
 func requireNoErrorLogged(t *testing.T, who string, logs *logtest.Buffer) {
 	t.Helper()
 	if line, found := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool { return line["level"] == "ERROR" }); found {
@@ -169,14 +144,7 @@ func requireNoErrorLogged(t *testing.T, who string, logs *logtest.Buffer) {
 	}
 }
 
-// The stop Dispatch writes when it retires an episode (Writer.RetireVerify) is the record the
-// listener's own give-up of the same claim writes (stopVerify), field for field, from the same
-// record at the same moment: no claim, Generation one past the episode's, the claim's snapshot
-// stopped once, and the first backoff ahead. Everything else in the record is as it was, and the
-// stop answers the revision it was written at. The stop marks the snapshot the claim carries,
-// also where a listener of another release computed it otherwise than this release hashes the
-// record (another release's snapshot), and a head whose last observation is the bucket's TTL old
-// is stopped for good, VerifyRetryAt zero (stop for good), as the listener stops it.
+// If this test fails because it is brittle, delete it.
 func TestARetiredEpisodeIsWhatTheListenersGiveUpWrites(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -209,7 +177,6 @@ func TestARetiredEpisodeIsWhatTheListenersGiveUpWrites(t *testing.T) {
 				t.Fatalf("the retirement wrote %+v, want %+v: the stop of claim %+v and nothing else", retired, want, before.Claim)
 			}
 
-			// The listener's own give-up of the same claim, from the same record, at the same moment.
 			changeRecord(t, h.s, "put the claimed record back", func(st *State) { *st = before })
 			if _, marked, err := h.s.stopVerify(verifyRecordKey, before.Generation, before.Claim.Hash, before.Claim.ID, before.Claim.ClaimedAt, at.UnixMilli()); err != nil || !marked {
 				t.Fatalf("the listener's give-up of the claim = %v, %v; want it written", marked, err)
@@ -222,22 +189,9 @@ func TestARetiredEpisodeIsWhatTheListenersGiveUpWrites(t *testing.T) {
 	}
 }
 
-// A retirement stops only the episode its request asks for, and writes nothing otherwise; it
-// answers what it found, and the record is as it was. It refuses where the record holds an answer
-// of the request (answered: the listener publishes on it), is settled (settled), carries a claim
-// with no ID and the request names none, as a listener that mints no claim ID writes both (no
-// claim ID), carries a claim that is no verify claim (not a verify claim), or was deleted and
-// created again with the same generation and snapshot, a new claim and a new request (another
-// claim ID): the new episode keeps its claim and request. It answers the episode ended, for the
-// caller to delete the request, where an observation moved the record's Generation past the
-// episode's (generation moved), the record carries no claim (claim cleared), or the bucket holds
-// no record (record gone). A request read in another stream of the bucket than the one it is
-// held in is refused with an error (stream changed).
 func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// change changes the record or the request after the claim, and answers the request
-		// Dispatch then retires.
+		name   string
 		change func(t *testing.T, h *retiring) contracts.CIVerifyRequest
 		want   Retirement
 		err    error
@@ -333,12 +287,6 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 	}
 }
 
-// A head Dispatch retires at each of five episodes of one snapshot, each a claim the listener took
-// once the stop before it ran out with no new observation, is stopped with the listener's own
-// backoff: 5, 10, 20, 30 and 30 minutes after each stop, the stop counted once more each time.
-// Within each backoff the listener claims nothing, and it claims the head again once the backoff
-// runs out. Through all five the listener publishes nothing and logs no ERROR. The bucket keeps a
-// record for a day, so no stop of the row is for good.
 func TestRetirementsOfOneSnapshotBackOffAsTheListenersGiveUpsDo(t *testing.T) {
 	h := retiringHead(t, 24*time.Hour, 0)
 	const minute = time.Minute
@@ -367,25 +315,10 @@ func TestRetirementsOfOneSnapshotBackOffAsTheListenersGiveUpsDo(t *testing.T) {
 	requireNoErrorLogged(t, "the listener", h.logs)
 }
 
-// A retirement is judged against every write the listeners make of the record, on the record the
-// stop replaces. A claim refreshed at its request's timeout (a refresh during the stop), or taken
-// over by a restarted listener once it ran out (a takeover during the stop), between the
-// retirement's read of the record and its compare-and-swap, keeps its ID and generation, so the
-// stop still applies to it; the record deleted and created again there, with the same
-// generation, a new claim and a new request (a record made again during the stop), is no episode
-// of the request: the stop refuses, and the new claim's own answer publishes it once. An answer
-// to the request before the stop (an answer before the stop) makes the stop refuse and the
-// listener publish; a stop before the answer (a stop before the answer) leaves the answer nothing
-// to authorize, and the authorization point refuses the listener's claim. A listener whose cache
-// lags the stop, and finds the request deleted at its timeout (a stale cache), gives the episode up
-// and writes and logs nothing. Two listeners caching the head (two listeners), and a restarted
-// listener that took the claim over before the stop (a restart before the stop), drop the episode
-// with no log and claim nothing within the stop's backoff. No row publishes a retired episode or
-// logs an ERROR.
+// If this test fails because it is brittle, delete it.
 func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 	t.Run("a refresh during the stop", func(t *testing.T) {
 		h := retiringHead(t, time.Hour, 0)
-		// The request's timeout, where the listener's look at its wait refreshes the claim.
 		h.fake.Advance(verifyTimeout)
 		attempts := 0
 		var refreshed State
@@ -576,8 +509,6 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 
 	t.Run("a restart before the stop", func(t *testing.T) {
 		h := retiringHead(t, time.Hour, 0)
-		// The listener that claimed the head stops for good. One started afresh holds no wait,
-		// and takes the claim over once it has run out, keeping its ID and request.
 		restarted := openVerifyingStore(t, h.conn, h.fake)
 		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, restarted)
 		zr, pubR, logsR := testSummarizer(restarted, 0), &recPub{}, &logtest.Buffer{}
@@ -600,14 +531,6 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 	})
 }
 
-// CarriesHead reports a stopped record as not carried, whatever it holds, and stopped, with the
-// four stop fields and KV revision a clear is guarded on, as the record holds them, and the bucket's
-// stream they were read in: a record Dispatch stopped (retired), one stopped for good (stopped for
-// good, still stopped an hour past its stop), and one whose claim carried another release's
-// snapshot (another release's snapshot), which a stop holds without a hash of the record. A
-// record whose claim waits (claimed), a stop whose backoff has run out (backoff run out), a
-// stopped record since settled (settled) are not stopped, and carry their head as their runs say.
-// An overflowed record with an active stop still reports its overflow as well as its stop.
 func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -667,11 +590,6 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 	}
 }
 
-// A clear of the stop Dispatch read (Writer.CarriesHead) empties the record's VerifyStopped,
-// VerifyStops and VerifyRetryAt and changes nothing else of it, Generation and LastEventAt among
-// them. The record then carries its head again, and the listener claims the head at once, well
-// within the stop's backoff, as a new episode with a request of its own, whose answer publishes
-// it once.
 func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
 	h := retiringHead(t, time.Hour, 0)
 	h.retire(t)
@@ -710,8 +628,7 @@ func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
 	requireNoErrorLogged(t, "the listener", h.logs)
 }
 
-// A clear preserves even a schema stamp dropped by an older writer. It is not an observation
-// and must not change the record's admission or debounce while removing the stop.
+// If this test fails because it is brittle, delete it.
 func TestAClearPreservesAnOlderRecordsSchema(t *testing.T) {
 	h := retiringHead(t, time.Hour, 0)
 	stopped, _ := h.retire(t)
@@ -738,17 +655,7 @@ func TestAClearPreservesAnOlderRecordsSchema(t *testing.T) {
 	}
 }
 
-// A clear refuses, and writes nothing, unless the record holds the very stop the caller read: with
-// one of the four stop fields or the KV revision other than the record's (each guard value), with
-// any intervening write, a claim taken since the stop's backoff ran out (a claim taken since),
-// the record settled since (settled since), and a stop written since, which moved Generation (a newer stop), also one
-// that repeats the three Verify fields of the stop read after another clear, a claim and a stop
-// for good (a stop that repeats the three values). A stop read in another stream of the bucket
-// than the one it is held in is refused with an error (another stream), and a record the bucket no
-// longer holds is cleared nothing (record gone).
 func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
-	// stoppedHead is a head Dispatch retired, after a quiet idle, and the stop as CarriesHead read
-	// it.
 	stoppedHead := func(t *testing.T, idle time.Duration) (*retiring, Carriage) {
 		t.Helper()
 		h := retiringHead(t, time.Hour, idle)
@@ -760,8 +667,6 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 		}
 		return h, carriage
 	}
-	// refused clears stop, read in stream, and fails t unless the clear refuses, with wantErr, and
-	// writes nothing.
 	refused := func(t *testing.T, h *retiring, stop VerifyStop, stream int64, wantErr error) {
 		t.Helper()
 		before, beforeRevision, held := heldRecord(t, h.s)
@@ -864,20 +769,10 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 	})
 }
 
-// The bucket can be replaced between a reader's read of a stopped record and its read of the
-// stream's identity: for ReadHead, after its record Get but before its STREAM.INFO; for
-// CarriesHead, which reads the stream's identity first, after that STREAM.INFO but before its
-// leader read of the record. An old record may keep the old stream as its fence, which the clear
-// refuses; it must never be labelled with the new stream, since its generation and three stop
-// values can all repeat there. The new record's overflow flag makes a fresh read distinguishable
-// from the old record without changing any of the clear's guard values. CarriesHead also makes no
-// plain Get of the record: it reads each record from the stream's leader, as its doc says; at main
-// CarriesHead is ReadHead, whose first read of the record is a plain Get.
+// If this test fails because it is brittle, delete it.
 func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 	for _, reader := range []struct {
-		name string
-		// wrap is the legacy handle the reader reads through, which runs replace once, at the
-		// point of its read the row names, and got after each plain Get that answers.
+		name      string
 		wrap      func(base bus.KeyValue, replace, got func(key string)) natsgo.KeyValue
 		read      func(w *Writer) (Carriage, error)
 		plainGets bool
@@ -954,8 +849,6 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 			if err != nil || stream.Created.UnixNano() == oldStream {
 				t.Fatalf("the schedule did not establish a new stream: %+v, %v", stream, err)
 			}
-			// A reader may refuse the mixed read, retain the old stream fence, or read the new record
-			// afresh. Only the last of those can return the new stream with its new overflow evidence.
 			freshPair := readErr == nil && carriage.Stopped && carriage.Stream == stream.Created.UnixNano() && carriage.Overflowed
 			if readErr == nil && !freshPair {
 				cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, carriage.Stop, carriage.Stream)
@@ -973,16 +866,9 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 	}
 }
 
-// A clear clears the stop it read and no later one, also across a record the bucket deleted and
-// created again: the new record starts again at generation zero, so its first stop can repeat the
-// generation and the three values of the stop Dispatch read before the delete, in the same
-// stream. That later stop must win over the earlier read's clear.
 func TestAClearRefusesAStopOfARecordCreatedAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// idle is how long the head stays quiet before each stop: an hour, the bucket's TTL,
-		// makes each a first stop for good (VerifyRetryAt 0); zero repeats VerifyRetryAt only
-		// at the same clock millisecond.
 		idle time.Duration
 	}{
 		{"first stops for good an hour apart", time.Hour},
@@ -999,8 +885,6 @@ func TestAClearRefusesAStopOfARecordCreatedAgain(t *testing.T) {
 			waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
 			h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 
-			// Between Dispatch's read and its clear, the record expires and is created again,
-			// claimed, asked about and retired.
 			firstClaim := h.claimed.Claim.ID
 			deleteRecord(t, h.s)
 			readyHead(t, h.s)

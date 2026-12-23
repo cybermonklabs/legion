@@ -651,9 +651,6 @@ var (
 	reuseBob   = model.Actor{Kind: "user", ID: "bob"}
 )
 
-// E1. A warm edit of a caught-up room takes the room's rendering as its fork's, and the room's
-// commit note takes the edit's rendering as the room's: nothing renders but the edit's own
-// after-render.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 	t.Parallel()
@@ -670,12 +667,6 @@ func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 	}
 }
 
-// E2. An anchored root comment is MarkQuote then ProjectMark in one transaction. MarkQuote takes
-// the room's rendering as its before-rendering, and the room's note takes the rendering it
-// published. ProjectMark is a margin write (applyMargin), which renders nothing before it writes,
-// so it takes no before-rendering at all, not even its predecessor's (no beforeFromWrite), and
-// publishes none: its publish changes only the marks map, so the note finds it touched no block
-// and renders nothing. Neither changes content.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAnAnchoredCommentRendersNothingTwice(t *testing.T) {
 	t.Parallel()
@@ -699,9 +690,6 @@ func TestRenderReuseAnAnchoredCommentRendersNothingTwice(t *testing.T) {
 	}
 }
 
-// E3. A warm write that adds an ask block publishes the rendering its note takes, and the note
-// reads the ask block it inserted, so the room records the block and its author as rendering
-// would: the write's actor.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAWarmAskKeepsItsAuthor(t *testing.T) {
 	t.Parallel()
@@ -733,11 +721,6 @@ func TestRenderReuseAWarmAskKeepsItsAuthor(t *testing.T) {
 	sh.check(t)
 }
 
-// E4, E5. A browser edit committed into the room once the write's fork has read it moves the room
-// past that read: the write's publish is classified from the room's state, and so is the
-// browser's. The browser's adds or drops a top-level block, which the note splices in, as it
-// splices the write's, which changes one paragraph. A delete-only edit, which advances no clock of
-// the room's state vector, breaks the chain of commits since the fork read all the same.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 	t.Parallel()
@@ -803,11 +786,6 @@ func serviceEdit(t *testing.T, service *Service, artifactID string, edit func(*p
 	}
 }
 
-// E6. A commit of the service's own into the room while the write holds its slot moves the room
-// past the write's fork read just as a browser's does. So does an identity repair: the block-id
-// backfill re-minting the id a browser's block repeats. Each update that changes inside one block
-// - the repair's paragraph, the backfill's re-minted id, the write's paragraph - is spliced in, and
-// so is the browser's appended block.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 	t.Parallel()
@@ -871,12 +849,6 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 	})
 }
 
-// E7. A room evicted and reloaded between the write's fork read and its publish is another room
-// instance, so the write's rendering is never taken there. Reloaded before the write's append, the
-// room measures the update, which changes one paragraph, so it is spliced in; reloaded after its
-// commit, the room's load already holds it, so its publish is no commit and nothing classifies it -
-// and a browser's edit, which appends a block, is spliced in; the new room's commit position is
-// then the fork read's, so only the room instance tells the two apart.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 	t.Parallel()
@@ -945,11 +917,6 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 	}
 }
 
-// E9. A browser commit F between a transaction's two operations: the transaction reads the
-// document once, so F never moves its fork - the second operation takes the rendering the first
-// left - and F breaks the chain of commits since that read, so the room's note classifies both of
-// the write's updates from the room's state, whether the room delivered F before the second
-// operation or after it. Every update changes one paragraph, so each is spliced in.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 	t.Parallel()
@@ -985,8 +952,6 @@ func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 	}
 }
 
-// E10. A cold write's room loads after the write committed, from the store, which holds the
-// write, so nothing of the write reaches that room as a commit and no observer classifies it.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAColdWriteIsAlreadyInTheRoom(t *testing.T) {
 	t.Parallel()
@@ -1033,9 +998,6 @@ func TestRenderReuseAColdWriteIsAlreadyInTheRoom(t *testing.T) {
 	}
 }
 
-// E11. A cold write whose version is appended while a room load is under way meets a room whose
-// load read the head before it (roomLoad.took): its update is not in that room, so it is measured,
-// and spliced in, since it changes one paragraph.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	t.Parallel()
@@ -1094,9 +1056,6 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	sh.versions(t, write)
 }
 
-// E12. A document outside the schema: a warm repair's rendering is taken and counted a change; a
-// document pushed outside the schema after the fork read renders, and WARNs, as before; a cold
-// repair is already in the room that loads after it committed, so nothing of it is classified.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	t.Parallel()
@@ -1166,8 +1125,6 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	})
 }
 
-// E13. A committed warm write keeps no fork, rendering, update or published rendering: each goes
-// with the publish (finishLiveWrite). TestAColdWriteLoadsNoRoom holds a cold write to the same.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 	t.Parallel()
@@ -1186,10 +1143,6 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 	sh.versions(t, write)
 }
 
-// E14. A room resident but behind the durable head (another process appended) makes the write
-// fork cold, from the store, and the publish goes into that room: a cold fork carries no
-// rendering, and the version is above the room's loaded head, so the update, which deletes text
-// in one paragraph, is measured, and spliced in.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	t.Parallel()
@@ -1225,12 +1178,6 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	sh.versions(t, write)
 }
 
-// E15. A page sends the second of its two transactions first. The room guards its structs, stores
-// them with a marker, and keeps them out of its rendering: the commit integrates nothing, and ygo
-// notes and logs it with what it guarded (crdt.LoggedUpdate.Guarded). The first transaction then
-// commits, followed by a separate judged landing of the guarded structs. Both content changes reach
-// the room's rendering in commit order, each as an inserted block, and the landing removes the
-// durable marker.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T) {
 	t.Parallel()
@@ -1478,14 +1425,6 @@ func insertBlocksAfter(t *testing.T, prefix, markdown string) func(*pmdoc.Node) 
 	}
 }
 
-// A2. A browser typing into a live room on a real-size document: words, spaces and backspaces in
-// a top-level paragraph and in a nested list item, a bold mark, two Enters, an ask block the
-// browser inserts and then types into, a block delete and a margin record, interleaved with an
-// agent's write. Every update's class, the room's ask blocks and their authors, and the room's
-// markdown after every commit equal the shadow's independent whole render; and the room's commit
-// note splices every edit in - every keystroke's block, the blocks each Enter splits, the ask
-// block inserted and the block deleted - takes the agent's write's rendering, and reads nothing
-// for the margin record.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	t.Parallel()
@@ -1574,13 +1513,6 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	}
 }
 
-// A3. A commit that leaves the room's ask block unreadable - a chain deeper than a document in
-// the schema nests, which pmdoc.ReadBlockForRenderingInView and the whole read refuse - is a
-// content change whose note knows no ask blocks, and so is every commit after it while the room
-// stays outside what reads: the room's ask blocks and their authors stay as they are, as for any
-// update whose state does not render, rather than taking an empty set for the room's record and
-// forgetting every author. The note's splice reads the block, cannot, and the whole render that
-// follows refuses the tree.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAnUnreadableAskBlockKeepsTheRoomsAskAuthors(t *testing.T) {
 	t.Parallel()
@@ -1637,10 +1569,6 @@ func topLevelAskElement(t *testing.T, fragment *crdt.YXmlFragment) *crdt.YXmlEle
 	return nil
 }
 
-// A4. A room's commit note splices its first commit into the rendering the room's load made, held
-// strongly from the load on, so the first commit after a load renders nothing whole, whether or
-// not a collection ran between the load and it; the room's rendering equals the shadow's
-// independent render after every commit.
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 	t.Parallel()

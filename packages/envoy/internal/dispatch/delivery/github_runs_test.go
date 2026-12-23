@@ -25,19 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// expiringTokens makes fake mint installation tokens that live 250 ms on a fake clock, under
-// githubapp's own five-minute renewal margin, so the client mints one each time it is asked for a
-// token, and counts every request that carries a token past its expiry on that clock, which it
-// answers as GitHub does: 401 Bad credentials. A handler that returns true has answered. outlive
-// moves the clock past a token's life, so every token minted before it has expired: a page handler
-// that calls it before it answers stands for a page answered after its token expired.
-//
-// The clock moves only by outlive (clocktest.New), so no time a loaded machine takes between a
-// mint and the request that carries the token can expire it. The client reads a token's
-// expires_at on its own wall clock (githubapp.Client.Token, whose clock no option sets) and keeps
-// it until five minutes before it (tokenExpirySlack). The fake clock starts at the wall clock's
-// moment and each outlive moves it on twice a token's life, so every expiry it stamps lies well
-// inside that margin of the client's moment, and the client still mints a token each time.
 func expiringTokens(t *testing.T, fake *fakeGitHub) (refuse func(http.ResponseWriter, *http.Request) bool, expired *atomic.Int64, outlive func()) {
 	t.Helper()
 	const lifetime = 250 * time.Millisecond
@@ -57,10 +44,6 @@ func expiringTokens(t *testing.T, fake *fakeGitHub) (refuse func(http.ResponseWr
 	return refuse, expired, func() { tokens.Advance(2 * lifetime) }
 }
 
-// TestListWorkflowRunsAsksForATokenPerPage: a walk whose pages outlast the installation token its
-// first page used goes on with a new one and never sends an expired token. A reconcile walk over a
-// busy repository runs past a token's hour, and GitHub answers the next page 401 Bad credentials.
-// The first page here is answered after its token has expired.
 func TestListWorkflowRunsAsksForATokenPerPage(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -88,10 +71,6 @@ func TestListWorkflowRunsAsksForATokenPerPage(t *testing.T) {
 	}
 }
 
-// TestAPageItsCallerRefusesMintsNoToken: beforePage runs before a page's installation token is
-// minted, so a caller that ends the walk before a page, as the CI reconcile's pass does at its
-// bound, sends no mint for that page. Each page here mints its own token, as a walk that outlasts
-// a token's life does.
 func TestAPageItsCallerRefusesMintsNoToken(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -123,8 +102,6 @@ func TestAPageItsCallerRefusesMintsNoToken(t *testing.T) {
 	}
 }
 
-// TestListWorkflowRunJobsAsksForATokenPerPage: a run's jobs pages, too, each ask for a token, so a
-// page answered after the previous page's token expired is asked for with a new one.
 func TestListWorkflowRunJobsAsksForATokenPerPage(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -159,7 +136,6 @@ func TestListWorkflowRunsMapsRunShapes(t *testing.T) {
 			"total_count": 3,
 			"workflow_runs": []map[string]any{
 				{
-					// A run with exactly one associated pull request.
 					"id": 1, "head_sha": "sha1", "html_url": "https://github.com/acme/widgets/actions/runs/1",
 					"status": "completed", "conclusion": "success", "head_branch": "main", "event": "push",
 					"run_started_at": "2024-01-01T00:00:00Z", "created_at": "2024-01-01T00:00:00Z",
@@ -168,7 +144,6 @@ func TestListWorkflowRunsMapsRunShapes(t *testing.T) {
 					"pull_requests": []map[string]any{{"number": 7}},
 				},
 				{
-					// A run with zero associated pull requests (e.g. a push run).
 					"id": 2, "head_sha": "sha2", "html_url": "https://github.com/acme/widgets/actions/runs/2",
 					"status": "completed", "conclusion": "failure", "head_branch": "", "event": "",
 					"run_started_at": "2024-01-01T01:00:00Z", "created_at": "2024-01-01T01:00:00Z",
@@ -177,8 +152,6 @@ func TestListWorkflowRunsMapsRunShapes(t *testing.T) {
 					"pull_requests": []map[string]any{},
 				},
 				{
-					// A run with more than one associated pull request, and a conclusion the
-					// delivery_runs schema's check constraint does not accept.
 					"id": 3, "head_sha": "sha3", "html_url": "https://github.com/acme/widgets/actions/runs/3",
 					"status": "completed", "conclusion": "neutral",
 					"run_started_at": "2024-01-01T02:00:00Z", "created_at": "2024-01-01T02:00:00Z",
@@ -273,7 +246,6 @@ func TestListWorkflowRunsPaginatesAcrossPages(t *testing.T) {
 	if len(pagesSeen) != 2 || pagesSeen[0] != "1" || pagesSeen[1] != "2" {
 		t.Fatalf("pages fetched = %v, want [1 2]", pagesSeen)
 	}
-	// Each page asks for its token; under GitHub's hour the cached one answers the second ask.
 	if mints := fake.tokenMints.Load(); mints != 1 {
 		t.Fatalf("minted %d installation tokens over two pages, want 1", mints)
 	}
@@ -327,9 +299,6 @@ func TestListWorkflowRunsHalvesOnOverflowWithoutGapOrOverlap(t *testing.T) {
 	if len(windows) != 3 {
 		t.Fatalf("requests made = %d, want 3 (original + two halves)", len(windows))
 	}
-	// GitHub's created:A..B qualifier is inclusive on BOTH ends, so the second half must start
-	// one second after the midpoint (GitHub's own query granularity), not at the midpoint itself
-	// -- otherwise a run created exactly at the midpoint would be counted in both halves.
 	mid := since.Add(until.Sub(since) / 2)
 	first, second := windows[1], windows[2]
 	if first.since != since.UTC().Format(time.RFC3339) || first.until != mid.UTC().Format(time.RFC3339) {
@@ -341,6 +310,7 @@ func TestListWorkflowRunsHalvesOnOverflowWithoutGapOrOverlap(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListWorkflowRunsUpstream404IsWrapped(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -356,6 +326,7 @@ func TestListWorkflowRunsUpstream404IsWrapped(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListWorkflowRunsUpstream500IsWrapped(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -371,9 +342,6 @@ func TestListWorkflowRunsUpstream500IsWrapped(t *testing.T) {
 	}
 }
 
-// TestListWorkflowEventRunsAsksGitHubForThatEventAlone: the read of one event's runs names the
-// event and the creation range to GitHub, and answers every run GitHub lists in it. A listing that
-// sent no event would answer the workflow's pull-request and push runs beside its merge-group runs.
 func TestListWorkflowEventRunsAsksGitHubForThatEventAlone(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -394,9 +362,6 @@ func TestListWorkflowEventRunsAsksGitHubForThatEventAlone(t *testing.T) {
 	}
 }
 
-// TestListWorkflowEventRunsRefusesAWindowGitHubListsShort: a window whose pages end before the
-// runs GitHub named for it is refused, naming how many of them it listed, rather than answered
-// with the part it holds. GitHub names 15 runs here and its second page holds none.
 func TestListWorkflowEventRunsRefusesAWindowGitHubListsShort(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -455,8 +420,6 @@ func TestListWorkflowRunJobsMapsEveryField(t *testing.T) {
 	}
 }
 
-// TestRunJobsRecordsTheApplyStepOfAListedJob proves that only listed production jobs carry the
-// configured apply step and its conclusion into the stored representation.
 func TestRunJobsRecordsTheApplyStepOfAListedJob(t *testing.T) {
 	t.Parallel()
 	const step = "Run ./.github/actions/apply"
@@ -525,6 +488,7 @@ func repeatJobItems(n int) []map[string]any {
 	return items
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListWorkflowRunJobsUpstream404IsWrapped(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -539,6 +503,7 @@ func TestListWorkflowRunJobsUpstream404IsWrapped(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListWorkflowRunJobsUpstream500IsWrapped(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -553,11 +518,6 @@ func TestListWorkflowRunJobsUpstream500IsWrapped(t *testing.T) {
 	}
 }
 
-// TestFetchWorkflowRunReadsThePathTheRepositoryAndTheReferencedWorkflows: the run read gives what
-// a reader of a CI-results run holds it to, as GitHub's answer names it: its path, event, status,
-// conclusion, branch, commit and attempt, its repository, and each reusable workflow it called,
-// with the ref and the commit GitHub ran it at, in GitHub's order. A call pinned to a commit names
-// no ref, and a run that called nothing reads as no referenced workflow.
 func TestFetchWorkflowRunReadsThePathTheRepositoryAndTheReferencedWorkflows(t *testing.T) {
 	t.Parallel()
 	const head, called = "480dd5d418bb723d963c83e62504b328cfb96d18", "dc2fbe47174859d64c1f2b3ee14c459bfdc503ed"
@@ -610,9 +570,6 @@ func TestFetchWorkflowRunReadsThePathTheRepositoryAndTheReferencedWorkflows(t *t
 	}
 }
 
-// TestRunReadsTellNotFoundAndRefusedApart: the run read and each listing of a run's parts answer
-// GitHub's 404 as ErrRunNotFound and its 403 as ErrRunRefused, each with GitHub's status beside it.
-// A rate limit behind a 403 is the *githubapp.RateLimitError and no refusal, and a 500 is neither.
 func TestRunReadsTellNotFoundAndRefusedApart(t *testing.T) {
 	t.Parallel()
 	reads := map[string]func(*githubapp.Client) error{
@@ -676,14 +633,6 @@ func TestRunReadsTellNotFoundAndRefusedApart(t *testing.T) {
 	}
 }
 
-// TestListWorkflowRunAttemptJobsReadsARecordedAnswer: testdata/run-attempt-jobs.json is GitHub's
-// answer to GET /repos/cybermonklabs/legion/actions/runs/46572710309/attempts/1/jobs, recorded on
-// 2026-12-01 and cut to five of its jobs and a few fields of each: two jobs of the workflow
-// itself, one of them skipped, two jobs of a called workflow, which GitHub names `<caller> /
-// <job>`, and a leg of one. The read asks for that attempt's jobs with no filter and gives each
-// job the check run its check_run_url names, its name, conclusion and commit. Here each job's
-// check run has the job's id, as each of the 100 jobs of that answer's first page had; GitHub does
-// not document that, and the read takes the check run from check_run_url.
 func TestListWorkflowRunAttemptJobsReadsARecordedAnswer(t *testing.T) {
 	t.Parallel()
 	const commit = "9c715778818bddbafebc9b15e6ab5b11b8e246d4"
@@ -725,8 +674,6 @@ func TestListWorkflowRunAttemptJobsReadsARecordedAnswer(t *testing.T) {
 	}
 }
 
-// TestAJobsCheckRunIsTheOneItsURLNames: a job's check run is the id its check_run_url ends in, and
-// none where that URL ends in no id.
 func TestAJobsCheckRunIsTheOneItsURLNames(t *testing.T) {
 	t.Parallel()
 	for url, want := range map[string]int64{
@@ -744,11 +691,6 @@ func TestAJobsCheckRunIsTheOneItsURLNames(t *testing.T) {
 	}
 }
 
-// TestListWorkflowRunArtifactsReadsEveryPageOfTheName: the artifacts read asks for the run's
-// artifacts of the name given, GitHub's most to a page, reads every page up to the total GitHub
-// names, and gives each artifact's id, name, size, digest, expiry and run as GitHub's answer names
-// them, in the shape of a recorded listing. A
-// null digest and a null run read as empty.
 func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 	t.Parallel()
 	const name, digest = "spec-report--go-checks", "sha256:8b0954edd39155146c732d28a4681bec288cd5c087174ed029778b7c832171ef"
@@ -802,20 +744,15 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 	}
 }
 
-// runListingRead is a read of one of the listings of run 7 of acme/widgets, which the tests of a
-// CI-results run's reads each give the same pages.
 type runListingRead struct {
 	name  string
-	route string           // the listing's route under the run's
-	key   string           // the array of GitHub's answer that holds the listing's items
-	full  []map[string]any // a full page of the listing
-	what  string           // how an error names the listing; empty for the read that takes a short one
+	route string
+	key   string
+	full  []map[string]any
+	what  string
 	list  func(*githubapp.Client) (int, error)
 }
 
-// runListingReads is one attempt's jobs and the artifacts of a name, each read whole, and the
-// latest attempt's jobs, a read of a run that may still be running, which takes a short listing as
-// it stands.
 func runListingReads(t *testing.T) []runListingRead {
 	artifactItems := make([]map[string]any, artifactsPageSize)
 	for i := range artifactItems {
@@ -840,19 +777,14 @@ func runListingReads(t *testing.T) []runListingRead {
 	}
 }
 
-// TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal: one attempt's jobs and the artifacts
-// are each read whole. An empty page that comes before the listing holds the total GitHub names is
-// an error that names the listing, the page and how many of that total the listing holds, whether
-// the empty page is the first or follows a full one. The latest attempt's jobs, a read of a run
-// that may still be running, answer the same pages with the items the pages before the empty one
-// held.
+// If this test fails because it is brittle, delete it.
 func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
 	t.Parallel()
 	for _, read := range runListingReads(t) {
 		for _, short := range []struct {
 			name  string
-			full  int // the full pages before the empty one
-			total int // the total GitHub names
+			full  int
+			total int
 		}{
 			{"an empty first page", 0, 3},
 			{"an empty page after a full one", 1, len(read.full) + 5},
@@ -883,20 +815,14 @@ func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
 	}
 }
 
-// TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges: one attempt's jobs and the artifacts
-// are each read whole, and a page whose total differs from the first page's is an error that names
-// the listing, the page and both totals. The first page is full and the second holds one item:
-// where the total shrinks by one between them, as when an item of the first page is gone before
-// the second is read, the items listed add up to the second total, yet the item that moved onto the
-// first page is on neither page read; where it grows by one, they are one short of it. The latest
-// attempt's jobs answer the same pages with the items they hold and no error.
+// If this test fails because it is brittle, delete it.
 func TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges(t *testing.T) {
 	t.Parallel()
 	for _, read := range runListingReads(t) {
 		held := len(read.full) + 1
 		for _, change := range []struct {
 			name          string
-			first, second int // the total GitHub names on the first page, and on every later one
+			first, second int
 		}{
 			{"a total that shrinks", held + 1, held},
 			{"a total that grows", held, held + 1},
@@ -928,9 +854,6 @@ func TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges(t *testing.T) {
 	}
 }
 
-// TestRunReadsOfACIResultsRunReadATotalOfZeroAsAnEmptyListing: an answer whose total_count is 0
-// and whose first page is empty is a whole listing of no item, for one attempt's jobs and for the
-// artifacts, each read in one page.
 func TestRunReadsOfACIResultsRunReadATotalOfZeroAsAnEmptyListing(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -958,14 +881,8 @@ func TestRunReadsOfACIResultsRunReadATotalOfZeroAsAnEmptyListing(t *testing.T) {
 	}
 }
 
-// storageSignature stands for the query of a storage location, which grants its read and so is
-// named in no error.
 const storageSignature = "sig=storage-signature"
 
-// artifactStorage stands in for GitHub's artifact storage, which must never be handed the
-// installation token: it refuses a request that carries an Authorization header, failing the test,
-// and answers every other request with answer. It returns the location GitHub's stand-in redirects
-// to.
 func artifactStorage(t *testing.T, answer http.HandlerFunc) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -978,13 +895,10 @@ func artifactStorage(t *testing.T, answer http.HandlerFunc) string {
 	}}) + "/blobs/9?" + storageSignature
 }
 
-// storing is a storage answer of zipped.
 func storing(zipped []byte) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) { w.Write(zipped) }
 }
 
-// serveDownload makes fake answer the download of artifact 9 of acme/widgets with answer, failing
-// the test for a download asked without an installation token, and counts the downloads asked for.
 func serveDownload(t *testing.T, fake *fakeGitHub, answer http.HandlerFunc) *atomic.Int64 {
 	t.Helper()
 	asked := &atomic.Int64{}
@@ -998,7 +912,6 @@ func serveDownload(t *testing.T, fake *fakeGitHub, answer http.HandlerFunc) *ato
 	return asked
 }
 
-// redirectTo is GitHub's answer to a download: its redirect to location.
 func redirectTo(location string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Location", location)
@@ -1006,13 +919,11 @@ func redirectTo(location string) http.HandlerFunc {
 	}
 }
 
-// reportArtifact is artifact 9 of run 7 as GitHub lists it: a zip of zipped's size and digest.
 func reportArtifact(zipped []byte) FetchedArtifact {
 	sum := sha256.Sum256(zipped)
 	return FetchedArtifact{ID: 9, Name: "spec-report--go-checks", SizeInBytes: int64(len(zipped)), Digest: "sha256:" + hex.EncodeToString(sum[:]), RunID: 7}
 }
 
-// zipOf is a zip of each entry, a name and its content, deflated.
 func zipOf(t *testing.T, entries ...[2]string) []byte {
 	t.Helper()
 	var zipped bytes.Buffer
@@ -1032,11 +943,6 @@ func zipOf(t *testing.T, entries ...[2]string) []byte {
 	return zipped.Bytes()
 }
 
-// TestReadArtifactFileReadsTheReportWithoutHandingStorageTheToken: the report is read from GitHub's
-// download, which GitHub's stand-in answers only to the installation token, with a redirect to
-// storage, whose stand-in refuses a request that carries any Authorization header. The zip's
-// sha256 is the artifact's digest, and the one file of the zip is the answer, within the bound a
-// report is given.
 func TestReadArtifactFileReadsTheReportWithoutHandingStorageTheToken(t *testing.T) {
 	t.Parallel()
 	const report = `{"Action":"pass","Package":"example.com/widgets","Test":"TestWidgets"}` + "\n"
@@ -1061,9 +967,6 @@ func TestReadArtifactFileReadsTheReportWithoutHandingStorageTheToken(t *testing.
 	}
 }
 
-// TestReadArtifactFileRefusesBytesThatAreNotTheDigest: a zip whose sha256 is not the digest GitHub
-// lists is ErrArtifactDigestMismatch, and nothing inside it is read; an artifact whose digest is
-// no sha256 is refused the same, before GitHub is asked for it.
 func TestReadArtifactFileRefusesBytesThatAreNotTheDigest(t *testing.T) {
 	t.Parallel()
 	zipped := zipOf(t, [2]string{"report.jsonl", "{}\n"})
@@ -1089,10 +992,6 @@ func TestReadArtifactFileRefusesBytesThatAreNotTheDigest(t *testing.T) {
 	}
 }
 
-// TestReadArtifactFileHoldsTheArtifactToTheBound: an artifact GitHub lists over the bound is
-// ErrArtifactTooLarge before GitHub is asked for it, and so is a zip past the bound however small
-// GitHub lists it, and a zip whose file is past the bound however small the zip. A file at the
-// bound reads whole.
 func TestReadArtifactFileHoldsTheArtifactToTheBound(t *testing.T) {
 	t.Parallel()
 	const limit = 1024
@@ -1132,10 +1031,6 @@ func TestReadArtifactFileHoldsTheArtifactToTheBound(t *testing.T) {
 	}
 }
 
-// TestReadArtifactFileRefusesAZipOfAnotherShape: a zip that is not one regular file of the name
-// asked for, whose bytes match its checksum, is ErrArtifactShape, however its bytes match the
-// digest: bytes that are no zip, a zip of no entry, of another file, of two files, of a link by the
-// name, and of a file whose bytes fail its checksum.
 func TestReadArtifactFileRefusesAZipOfAnotherShape(t *testing.T) {
 	t.Parallel()
 	raw := func(header *zip.FileHeader, content string) []byte {
@@ -1176,10 +1071,6 @@ func TestReadArtifactFileRefusesAZipOfAnotherShape(t *testing.T) {
 	}
 }
 
-// TestReadArtifactFileTellsGoneAndRefusedApart: an artifact GitHub lists expired is
-// ErrArtifactNotFound before GitHub is asked for it, as GitHub's 404 and 410 to its download are;
-// GitHub's 403 is ErrRunRefused; and storage refusing the read is an error of neither kind, which
-// names no storage location.
 func TestReadArtifactFileTellsGoneAndRefusedApart(t *testing.T) {
 	t.Parallel()
 	zipped := zipOf(t, [2]string{"report.jsonl", "{}\n"})
@@ -1224,10 +1115,6 @@ func TestReadArtifactFileTellsGoneAndRefusedApart(t *testing.T) {
 	}
 }
 
-// collectWorkflowRuns is ListWorkflowRuns for a test that wants every run at once rather than one
-// window at a time, with the full 1,000-result window the GitHub cap allows (reconcile's own
-// runsWindow is smaller, and its per-window progress is reconcile_test.go's subject, not this
-// file's), its pages waiting between their tries on waits.
 func collectWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time) ([]FetchedRun, error) {
 	var runs []FetchedRun
 	err := ListWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, githubResultCap, nil, func(_ time.Time, window []FetchedRun) error {

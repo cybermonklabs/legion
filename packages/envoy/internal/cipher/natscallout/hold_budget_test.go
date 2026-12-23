@@ -40,10 +40,6 @@ type holdDecisionContext struct {
 
 func (c holdDecisionContext) Deadline() (time.Time, bool) { return c.at, true }
 
-// When Dispatch hangs, the hold gate must leave enough of the replica's one-second decision
-// budget to read the broker's stored answer. The session kept as not held must be admitted and
-// the one kept as held refused. Both decisions must ask Dispatch before reading the stored
-// answer, or they could pass without exercising the read reserve.
 func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
@@ -118,8 +114,6 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	require.Zero(t, refusedFor(t, registry, labelBudget))
 }
 
-// keptBy is a client of the Dispatch at url that keeps its answers in st, as cmd/cipherd's does,
-// for the hold gate to answer from while that Dispatch cannot be asked.
 func keptBy(st *store.Store, url string) *projectaccess.Client {
 	client := projectaccess.New(url, projectaccesstest.StaticAccount("token"), nil)
 	client.Keep(st, nil, nil)

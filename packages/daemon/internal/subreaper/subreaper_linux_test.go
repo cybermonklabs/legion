@@ -20,23 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// helperEnv names the case the test binary runs when it is re-executed as a helper. A helper is a
-// process of its own because Serve makes its caller a subreaper and reaps every exited child the
-// guard does not hold: in the test binary itself that would take the children of every other test
-// of the package, and the orphans of the machine's other processes would never reach it.
 const helperEnv = "LEGION_SUBREAPER_TEST_HELPER"
 
-// helperBoundEnv carries, in Go's duration form, the helper's wait-allocation horizon: half of
-// testwait.Remaining(t) when helperCommand starts it. A helper runs from TestMain, where no t reads
-// the test binary's deadline, so its test hands the horizon down here. Each explicit wait takes
-// h.share() of what is left of it; the horizon bounds those waits, not the helper's whole run.
-// Diagnostics reach the parent before its context kills the helper only if work outside those
-// shares leaves enough time: startup, guarded's cmd.Wait, together's twenty rounds and foreground
-// sleeps, noSpin's one-second sleep, polling/scheduling overrun, printing and exit all reduce
-// that headroom. A missing, invalid or non-positive duration is refused at once.
 const helperBoundEnv = "LEGION_SUBREAPER_TEST_HELPER_BOUND"
 
-// helperDirEnv names the parent-owned directory in which the helper writes its release file.
 const helperDirEnv = "LEGION_SUBREAPER_TEST_HELPER_DIR"
 
 func TestMain(m *testing.M) {
@@ -46,8 +33,6 @@ func TestMain(m *testing.M) {
 	os.Exit(testwait.Run(m))
 }
 
-// runHelper runs one case and prints its `key=value` lines. Its exit status is 0 whenever the case
-// ran to the end, so every verdict is the test's, read from those lines.
 func runHelper(helper string) int {
 	bound, err := helperBoundOf(os.Getenv(helperBoundEnv))
 	dir := os.Getenv(helperDirEnv)
@@ -94,7 +79,6 @@ func runHelper(helper string) int {
 	return 0
 }
 
-// helperBoundOf parses the positive duration used to set the helper's wait-allocation deadline.
 func helperBoundOf(value string) (time.Duration, error) {
 	if value == "" {
 		return 0, fmt.Errorf("%s is not set: the test that starts a helper hands it its share of the test's testwait bound (testwait.Remaining) there", helperBoundEnv)
@@ -106,27 +90,20 @@ func helperBoundOf(value string) (time.Duration, error) {
 	return bound, nil
 }
 
-// helperRun is one helper's guard and every pass its reaper made.
 type helperRun struct {
-	guard *Guard
-	stop  func()
-	// deadline allocates explicit waits, not the helper's whole runtime (helperBoundEnv).
+	guard    *Guard
+	stop     func()
 	deadline time.Time
-	// dir belongs to the test that starts the helper (helperDirEnv).
-	dir string
+	dir      string
 
 	mu          sync.Mutex
 	passes      int
 	eventPasses int
 	reaped      []int
 	reapWake    map[int]string
-	// events are the steps of the reaper's stop in the order they first happened (note): "stop" as
-	// the helper enters its stop, and then "stopped" once the stop returned, or "stop-hung" when it
-	// had not within its share.
-	events []string
+	events      []string
 }
 
-// share allocates half the time left before the helper's wait-allocation deadline.
 func (h *helperRun) share() time.Duration {
 	return time.Until(h.deadline) / 2
 }
@@ -148,8 +125,6 @@ func (h *helperRun) record(reaped []int, woke string) {
 	fmt.Printf("pass-wake=%s reaped=%v\n", woke, reaped)
 }
 
-// note adds event to h.events the first time it happens: a later one of the same name, such as a
-// second stop, changes no order.
 func (h *helperRun) note(event string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -158,14 +133,12 @@ func (h *helperRun) note(event string) {
 	}
 }
 
-// order is h.events as one field, comma-separated.
 func (h *helperRun) order() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return strings.Join(h.events, ",")
 }
 
-// counts are how many passes the reaper has made and how many times it reaped pid.
 func (h *helperRun) counts(pid int) (passes, reapedPID int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -177,10 +150,6 @@ func (h *helperRun) counts(pid int) (passes, reapedPID int) {
 	return h.passes, reapedPID
 }
 
-// serve starts the guard's reaper, printing each line it logs, and gives h the reaper's stop with
-// its entry and its return noted. The noted stop waits h.share() for the reaper's stop and notes
-// "stop-hung" if it sees no return within that share, so the helper can still print its lines and
-// exit, provided work outside the explicit waits leaves time before the parent context kills it.
 func (h *helperRun) serve() error {
 	stop, err := h.guard.Serve(func(format string, args ...any) { fmt.Printf("reaper-log="+format+"\n", args...) })
 	if err != nil {
@@ -214,8 +183,6 @@ func (h *helperRun) serve() error {
 	return nil
 }
 
-// guarded runs script under /bin/sh through the guard, as a caller that waits for its own child
-// does, and answers the first line it printed, its pid, and its wait's own error.
 func (h *helperRun) guarded(script string) (first string, pid int, waited error) {
 	var out bytes.Buffer
 	cmd := exec.Command("/bin/sh", "-c", script)
@@ -230,18 +197,11 @@ func (h *helperRun) guarded(script string) (first string, pid int, waited error)
 	return strings.TrimSpace(first), pid, waited
 }
 
-// orphan starts, through the guard, a shell that starts a loop in the background and exits, so the
-// loop is orphaned while it still runs, and reports whose child the loop became and, once it ends,
-// whether it was reaped (gone from /proc) and by how many of the reaper's passes. The loop runs
-// until the helper has read its parent and written its release file, or until the helper is gone,
-// so that read never meets an orphan that has already ended and been reaped.
 func (h *helperRun) orphan() error {
 	if err := h.serve(); err != nil {
 		return err
 	}
 	release := h.dir + "/release"
-	// Written after the read of the orphan's parent below, and here on every return before it, so
-	// the orphan ends on every path.
 	defer func() { _ = os.WriteFile(release, nil, 0o600) }()
 	first, _, waited := h.guarded(fmt.Sprintf(`/bin/sh -c 'while [ ! -e "$1" ] && kill -0 "$2" 2>/dev/null; do /bin/sleep 0.01; done' orphan %s %d </dev/null >/dev/null 2>&1 & echo $!`,
 		shellprefix.Literal(release), os.Getpid()))
@@ -266,11 +226,6 @@ func (h *helperRun) orphan() error {
 	return nil
 }
 
-// together runs rounds in which a guarded child and the orphan it leaves end at the same moment,
-// and reports, for every round, the guarded child's status as its own wait read it, how many of the
-// reaper's passes reaped the orphan, and whether any reaped the guarded child. The orphan is
-// started by a subshell that exits at once, so it comes to this process long before it ends and is
-// never the guarded shell's child when it ends, which the shell's own waits would otherwise reap.
 func (h *helperRun) together() error {
 	if err := h.serve(); err != nil {
 		return err
@@ -303,15 +258,10 @@ func (h *helperRun) together() error {
 	return nil
 }
 
-// noSpin holds a guarded child that has exited, unwaited, for a while, and reports how many passes
-// the reaper made meanwhile; then it waits for the child, reports the status that wait read, and
-// whether the reaper made a pass for the Done that followed.
 func (h *helperRun) noSpin() error {
 	if err := h.serve(); err != nil {
 		return err
 	}
-	// The reaper's first pass, which Serve makes at once, is over before the child starts, so the
-	// second below can hold at most the one pass the child's SIGCHLD makes.
 	if !h.awaitPasses(1) {
 		return fmt.Errorf("the reaper made no first pass within its share of the wait-allocation deadline %s; last read: no completed pass", h.deadline.Format(time.RFC3339Nano))
 	}
@@ -344,16 +294,6 @@ func (h *helperRun) noSpin() error {
 	return nil
 }
 
-// retry holds all three inputs to Serve's select. Kernel SIGCHLDs reach a forwarding channel
-// first, which the helper stops forwarding before recovery. The shell starts and completes
-// through the guard, so its one Done is the only producer on again. Each forwarded signal and
-// that Done must have a completed, recorded pass before /proc is restored. Stopping the forwarder,
-// rather than checking for an instantaneously empty channel, also excludes a signal delivered
-// late. Finally, the retry clock is a fake that fires only when the helper advances it.
-//
-// If an event-driven pass does remain outstanding, the helper still recovers /proc after its
-// event-drain share and reports which wake reaped the orphan. The test rejects that event-driven
-// reap, as well as a reaper that never retries and leaves the orphan a zombie.
 func (h *helperRun) retry() error {
 	h.guard.mu.Lock()
 	h.guard.proc = "/proc/no-such-directory"
@@ -378,9 +318,6 @@ func (h *helperRun) retry() error {
 		return fmt.Errorf("the orphan did not become a zombie within its share of the wait-allocation deadline %s; last read: %s", h.deadline.Format(time.RFC3339Nano), state)
 	}
 	forwarded := stopSignals()
-	// No producer remains: the forwarder has joined, and guarded already made its one Done.
-	// Each successful forward and that Done wake exactly one pass, even if both were queued
-	// while an earlier pass was running. The unmoved fake cannot add a retry pass here.
 	drained := testwait.Holds(h.share(), testwait.Poll, func() bool {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -403,9 +340,6 @@ func (h *helperRun) retry() error {
 	return nil
 }
 
-// forwardChildSignals forwards SIGCHLDs with the same one-slot, nonblocking delivery that
-// signal.Notify uses. Its stop unregisters and joins the sole forwarder, and returns the number
-// successfully queued. After it returns, no pending or late kernel signal can refill exits.
 func forwardChildSignals(exits chan<- os.Signal) func() int {
 	raw := make(chan os.Signal, 1)
 	signal.Notify(raw, syscall.SIGCHLD)
@@ -437,7 +371,6 @@ func forwardChildSignals(exits chan<- os.Signal) func() int {
 	}
 }
 
-// awaitPasses waits, bounded, for the reaper to have made n passes.
 func (h *helperRun) awaitPasses(n int) bool {
 	return testwait.Holds(h.share(), testwait.Poll, func() bool {
 		passes, _ := h.counts(0)
@@ -445,9 +378,6 @@ func (h *helperRun) awaitPasses(n int) bool {
 	})
 }
 
-// awaitReaps waits, bounded, for h.record to name pid at least n times. Wait4 makes pid absent
-// from /proc before Serve calls that callback, so awaitGone is not the condition that proves the
-// pass's report is ready.
 func (h *helperRun) awaitReaps(pid, n int) int {
 	var reaps int
 	testwait.Holds(h.share(), testwait.Poll, func() bool {
@@ -457,7 +387,6 @@ func (h *helperRun) awaitReaps(pid, n int) int {
 	return reaps
 }
 
-// statOf reads pid's parent, process group and state from /proc.
 func statOf(pid int) (parent, group int, state string, err error) {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
@@ -476,8 +405,6 @@ func statOf(pid int) (parent, group int, state string, err error) {
 	return parent, group, fields[0], nil
 }
 
-// awaitGone waits for pid to leave /proc: "reaped" once it has, "zombie" when it is still there,
-// exited and unreaped, at bound, and "running" when it has not ended by then.
 func awaitGone(pid int, bound time.Duration) string {
 	deadline := time.Now().Add(bound)
 	for {
@@ -495,7 +422,6 @@ func awaitGone(pid int, bound time.Duration) string {
 	}
 }
 
-// awaitZombie waits, within bound, for pid, a child that exits at once, to be a zombie.
 func awaitZombie(pid int, bound time.Duration) string {
 	deadline := time.Now().Add(bound)
 	for {
@@ -512,7 +438,6 @@ func awaitZombie(pid int, bound time.Duration) string {
 	}
 }
 
-// helperCommand gives a helper a parent-owned directory and its explicit waits a deadline.
 func helperCommand(t *testing.T, name string) *exec.Cmd {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -533,13 +458,6 @@ func helperCommand(t *testing.T, name string) *exec.Cmd {
 	return helper
 }
 
-// runCase runs the test binary as the helper of name and answers its `key=value` lines and its
-// whole output for a failure's message. helperCommand hands the helper half of
-// testwait.Remaining(t) as its wait-allocation horizon (helperBoundEnv), which bounds its explicit
-// waits, not its whole run. Diagnostics precede the parent's testwait.Context kill only when work
-// outside those shares leaves enough time: startup, guarded's cmd.Wait, together's twenty rounds
-// and foreground sleeps, noSpin's one-second sleep, polling/scheduling overrun, printing and exit.
-// Those costs reduce the horizon's headroom; the shares do not guarantee completion within it.
 func runCase(t *testing.T, name string) (map[string]string, string) {
 	t.Helper()
 	helper := helperCommand(t, name)
@@ -561,8 +479,6 @@ func runCase(t *testing.T, name string) (map[string]string, string) {
 	return report, string(out)
 }
 
-// A process that serves its guard takes in the orphan a child of its own leaves, and reaps it once
-// it ends, once.
 func TestAnOrphanComesToTheGuardsProcessAndIsReapedThere(t *testing.T) {
 	report, out := runCase(t, "orphan")
 	if report["orphan-parent-is-self"] != "true" {
@@ -573,9 +489,6 @@ func TestAnOrphanComesToTheGuardsProcessAndIsReapedThere(t *testing.T) {
 	}
 }
 
-// A guarded child and the orphan it leaves behind end at the same moment, twenty times over: each
-// time the guarded child's own wait reads its exit 5, the reaper never reaps the guarded child, and
-// it reaps the orphan exactly once.
 func TestAGuardedChildAndAnOrphanEndingTogetherAreEachReapedOnce(t *testing.T) {
 	report, out := runCase(t, "together")
 	if report["together-rounds"] != "20" || report["together-failures"] != "0" {
@@ -583,11 +496,6 @@ func TestAGuardedChildAndAnOrphanEndingTogetherAreEachReapedOnce(t *testing.T) {
 	}
 }
 
-// A guarded child that has exited and that its wait has not read yet is passed over, and costs the
-// reaper no more than the pass its SIGCHLD makes: over a second of it the reaper makes at most that
-// one pass, where a reaper that looped until no exited child was left would make thousands. The
-// wait then reads the child's own exit 7, and its Done makes one more pass, which shows the
-// counter counts.
 func TestTheReaperDoesNotSpinOnAnExitedGuardedChild(t *testing.T) {
 	report, out := runCase(t, "no-spin")
 	passes, err := strconv.Atoi(report["passes-while-held"])
@@ -605,10 +513,6 @@ func TestTheReaperDoesNotSpinOnAnExitedGuardedChild(t *testing.T) {
 	}
 }
 
-// A pass that fails is tried again on a clock of its own. The helper (retry) accounts for every
-// delivered SIGCHLD and the shell's Done before recovering /proc, and joins the signal forwarder
-// so no late signal can arrive afterwards. Only then does it advance the retry clock. The real
-// orphan must be reaped, and the pass that reaped it must report "retry", not SIGCHLD or Done.
 func TestAFailedPassIsTriedAgainWithNoFurtherEvent(t *testing.T) {
 	report, out := runCase(t, "retry")
 	if report["orphan"] != "reaped" {
@@ -623,16 +527,11 @@ func TestAFailedPassIsTriedAgainWithNoFurtherEvent(t *testing.T) {
 	}
 }
 
-// Once a guarded child's own wait has reaped it, and before that wait's Done, the kernel may give
-// its pid to a new child started through the same guard. The earlier Done must leave the new
-// child held, or a pass could take the new child's exit from its own wait. The pid is held twice
-// through hold, the record Start makes, once for each child, and released as Done releases it:
-// a hold that marked the pid rather than counting it leaves it held 0 times after the first Done.
 func TestAnEarlierDoneLeavesALaterChildOfTheSamePidHeld(t *testing.T) {
 	g := NewGuard()
 	const pid = 4242
 	g.mu.Lock()
-	g.hold(pid) // the first child, whose wait has reaped it but not yet called Done
+	g.hold(pid)
 	g.hold(pid)
 	g.mu.Unlock()
 	g.Done(pid)

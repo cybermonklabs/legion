@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// The role lane forwards an envelope to its holder with StartRequestStoredWithin, under
-// contracts.RoleForwardDedupePrefix and the envelope's own dedupe key, to the holder's agent
-// subject, which the stream captures, and chooses the forward's MsgId from the envelope before the
-// prefix is added (roleForward.msgID). A forward of an envelope whose key names its event -
-// Dispatch's, or a webhook's, whose key the prefix hides from
-// contracts.DedupeKeyNamesTheUpstreamEvent - is named by that key and is stored once however often
-// it is sent. Any other forward is named by its event id, so two distinct envelopes that share a key
-// their sender chose are two messages, and the stream stores both. Each envelope is delivered by a
-// handler with dedupe and attempt caches of its own, as another listener of the machine's queue
-// group, or this one after a restart, would deliver it again.
 func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testing.T) {
 	t.Parallel()
 	chosen := func(name string) contracts.Envelope {
@@ -85,8 +75,6 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 					t.Fatalf("delivery %d forwarded %d times, the last returning %v; want one forward that returned nil", index+1, forwards, forwardErr)
 				}
 			}
-			// The stream takes the messages one connection sends in order, so once it has
-			// acknowledged a later one, every forward before it is stored or dropped.
 			if _, err := harness.client.JS().Publish(subject+"_after", []byte("{}")); err != nil {
 				t.Fatalf("publish the message after the forwards: %v", err)
 			}

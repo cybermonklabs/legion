@@ -41,11 +41,9 @@ go_test(
         "principal_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # The credential-writer census reads the command and Dispatch source trees.
         "//packages/envoy:go_tree",  # keep
     ],
     embed = [":identity"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/clock",

@@ -132,21 +132,11 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 	}, nil
 }
 
-// StreamID reads the stream's identity, its StreamIDMetadataKey metadata, with one stream info
-// within ctx's bound (the client's confirmedWait when ctx sets none), and answers ErrNoStreamID for
-// a stream that carries none, as SessionConsumers.StreamID does. Dispatch's outbox reads it to tell
-// the stream its expiry notices' cursor counts in from one created again since
-// (internal/dispatch/outbox, keptExpiryStart): a cursor's sequence names a message of the stream
-// it was read from and no other, and a stream with no identity cannot be told from another. The
-// read is the one SessionConsumers makes (streamState), over a subject the listener's and
-// Dispatch's grants both hold.
 func (c *Client) StreamID(ctx context.Context) (string, error) {
 	id, _, err := c.StreamIDAndLastSequence(ctx)
 	return id, err
 }
 
-// StreamIDAndLastSequence reads the stream's identity and the scan bound from the same
-// STREAM.INFO response. A stream with no identity still returns its sequence with ErrNoStreamID.
 func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
 	state, err := c.readStreamState(ctx)
 	if err != nil {
@@ -156,13 +146,6 @@ func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, e
 	return id, state.lastSeq, err
 }
 
-// FirstStoredSequence reads the first sequence the notification stream still holds, its state's
-// first_seq, with the one stream info StreamID makes (readStreamState), within ctx's bound (the
-// client's confirmedWait when ctx sets none). A message leaves the stream only by its age, oldest
-// first: a full stream refuses a new message rather than drop a stored one (streamCfg: MaxAge,
-// DiscardNew), and nothing deletes a message under the kept prefix (KeptTopicPrefix), so every kept
-// message below the answer left the stream at its age, and no read finds it again. The listener's
-// kept-role sweep reads it (cmd/listener/role_keep_sweep.go, sweepKeptRoleLanes).
 func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {
 	state, err := c.readStreamState(ctx)
 	if err != nil {

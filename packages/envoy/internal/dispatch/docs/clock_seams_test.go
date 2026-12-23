@@ -38,9 +38,6 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 	}
 }
 
-// A room's settlement timer runs on Deps.Clock: armed the settle delay ahead of the fake's
-// present, still pending when the fake is moved to a nanosecond short of it, and fired, starting
-// the room's settlement, once the fake reaches it.
 func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	t.Parallel()
 	const settle = time.Hour
@@ -75,8 +72,6 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	testwait.Receive(t, "the room's settlement to start once the fake reached its timer", started)
 }
 
-// The compaction queue's waits run on the clock it is started on: a noted room is checked
-// firstCheck after its note on that clock, and not before.
 func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
@@ -98,12 +93,6 @@ func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	}
 }
 
-// WriteAskResolutionAt stores the resolution it makes at the moment its caller hands, in UTC, on
-// the ask's row and on its node. An ask whose row names its node is withdrawn at a moment handed
-// in another zone, in a transaction joined to the service (joined); then the test reads the time of
-// the resolution the row holds (asks.resolution->>'at') and the time of the resolution the node
-// holds (its resolution tuple, as askNodeAnswers reads it), and requires each to be that moment,
-// in UTC.
 func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -146,11 +135,6 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 	}
 }
 
-// Shutdown's drain ends at Deps.ShutdownDrainDeadline, a wall-clock moment, on the wall clock
-// whatever Deps.Clock is: with a deadline the wall clock has passed and a fake a year short of it
-// and never moved, a drain that a room's held append keeps waiting ends at once, and Shutdown
-// returns with the append the drain did not see through. Measured and armed on the fake, the
-// drain would never end.
 func TestShutdownsDrainEndsAtItsDeadlineOnTheWallClockWhateverDepsClockIs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

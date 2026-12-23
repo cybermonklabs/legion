@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/grant.go
-//
-// "agent-secrets grant list|revoke": the operator's grants, listed and ended under this machine's
-// login (the broker's operator routes, signed by the helper's sign-launcher op), as Dispatch's Live
-// grants page lists and ends them. grant list prints each live grant whose recorded approver is the
-// operator or a group that lists the operator, and each live grant of a session that acts for the
-// operator now. grant revoke ends a grant by its id, as Revoke on that page does, whether or not
-// the list shows it. Inside a session, grant revoke is the session's own revoke instead
-// (cmdGrantRevoke). groupForms (main.go) dispatches them.
 package main
 
 import (
@@ -23,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 )
 
-// cmdGrantList implements "grant list": newest first, each live grant on any session whose recorded
-// approver is the operator (the model judge's approvals in the operator's stead included) or a group
-// that lists the operator, and each live grant of a session that acts for the operator now,
-// automatic or approved. Any other grant, such as one whose recorded approver is "anyone" or one
-// that records no approver, is listed only through that last relationship. --json prints the
-// broker's answer verbatim, the body Dispatch's Live grants page reads.
 func cmdGrantList(args []string, stdout, stderr io.Writer) int {
 	const form = "grant list"
 	flagArgs, positional := splitArgs(args, nil)
@@ -68,8 +53,6 @@ func cmdGrantList(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// grantExpiry is a grant's EXPIRES cell: its expiry in RFC 3339, or session-end for a grant that
-// lasts until its session ends. One word, so the table splits on white space.
 func grantExpiry(expires *time.Time) string {
 	if expires == nil {
 		return "session-end"
@@ -77,21 +60,8 @@ func grantExpiry(expires *time.Time) string {
 	return expires.UTC().Format(time.RFC3339)
 }
 
-// grantColumns is the table's header: one name for each cell grantRow builds, in that order.
 var grantColumns = []string{"GRANT_ID", "SECRETS", "GRANTED", "APPROVER", "DECIDED_BY", "SESSION", "OPERATOR", "EXPIRES"}
 
-// grantRow is one grant's cells, in grantColumns' order, each "-" where the grant carries no
-// such value. Each cell is the broker's, so it prints as the broker's address base lets its answer
-// print (cipheraddr.Address.Words): as it came on one line, Go-quoted where a control character in
-// it, a tab among them, would start a line of its own or split the cell, and not at all beside an
-// address that carries a credential; the grant id, as every id the broker answers prints
-// (idWords), still whole there where it is a UUID the address does not hold.
-//
-// APPROVER and DECIDED_BY distinguish the recorded approver from whoever decided the request.
-// For a human group approval, APPROVER names the group and DECIDED_BY names the deciding member.
-// For a judged grant, APPROVER keeps the record's approver (the secret's owner, or anyone
-// for a shared secret), while DECIDED_BY names the judge as "judge:<model id>".
-// An automatic grant nobody decided prints "-" under both.
 func grantRow(base cipheraddr.Address, g OperatorGrant) []string {
 	session := g.Enrollment.Kind + "/" + g.Enrollment.RuntimeID
 	if g.Enrollment.Slot != nil {
@@ -108,8 +78,6 @@ func grantRow(base cipheraddr.Address, g OperatorGrant) []string {
 	return cells
 }
 
-// orDashPtr is what s points at, or "-" where it points at nothing: a cell the broker's answer
-// leaves null.
 func orDashPtr(s *string) string {
 	if s == nil {
 		return "-"
@@ -117,10 +85,6 @@ func orDashPtr(s *string) string {
 	return orDash(*s)
 }
 
-// inSession reports whether this process is inside a session: its key dir is a launcher's
-// (launcherKeyDir, the rule identity reads it by), or the helper's identity probe answers that it
-// is (OK, or NOT_ENROLLED while it is still enrolling). It asks the broker nothing. A process in
-// no session — the operator's own shell — is false, and takes the operator route below.
 func inSession(dir string) bool {
 	if launcherKeyDir(clock.Real(), dir) {
 		return true
@@ -132,9 +96,6 @@ func inSession(dir string) bool {
 	return answer.resp.OK || answer.resp.Code == helper.CodeNotEnrolled
 }
 
-// Inside a session, cmdGrantRevoke uses the same route as revoke. It must not fall back to
-// operator access when the session cannot revoke a grant. The operator route is for a shell
-// with no session and also withholds automatically granted secrets from the grant's session.
 func cmdGrantRevoke(args []string, stdout, stderr io.Writer) int {
 	const form = "grant revoke"
 	flagArgs, positional := splitArgs(args, nil)
@@ -163,9 +124,6 @@ func cmdGrantRevoke(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// grantRevokeInSession is grant revoke inside a session: the session's own revoke, with
-// NOT_YOURS named for a reader and no operator route tried after it, so a session can never end
-// another broker identity's grant by falling through to the operator's revoke.
 func grantRevokeInSession(form, grantID string, stdout, stderr io.Writer) int {
 	prefix := "agent-secrets " + form
 	c, failed, err := revokeAsSession(grantID, stderr)

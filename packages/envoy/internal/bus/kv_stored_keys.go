@@ -15,14 +15,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// ErrIncompleteKeyList is a page of a bucket's keys that cannot be a page of one sorted list: a
-// page short of the end that lists fewer than two subjects, so the next page could not start past
-// it (StoredKeys).
 var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to one list")
 
-// ErrKeyListBehind is a list of a bucket's keys from a copy of its stream that may lack a key the
-// bucket holds: one that is not the stream's leader, or one that had not yet stored the sequence
-// the list was asked through (StoredKeys).
 var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its stream that is not its leader, or is behind the sequence asked for")
 
 type subjectsPage struct {
@@ -32,60 +26,6 @@ type subjectsPage struct {
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
 }
 
-// HeldEntries reads every key under the KV key pattern keys that holds a value, with that value
-// and its revision, in the order the keys are listed. It reads the stream's state
-// (ReadStreamState), which it answers, and lists the keys the stream holds a message on through
-// that state's last sequence (StoredKeys), a list that names each key whose newest message is a
-// delete or a purge marker too. It then opens one watch of the same pattern (WatchKeys) that
-// delivers the markers as well as the values, and reads its first delivery up to the nil entry
-// that ends it, keeping the last entry delivered for each key (newestWatched). The watch is opened
-// after the list is read, so each entry it delivers is the message its key held at that state's
-// last sequence or one written since.
-//
-// Each listed key is answered from the watch where it can be, in the list's order
-// (heldInListOrder). A key the watch delivered as a put, at any revision, is answered with that
-// entry's value and revision, and one it delivered as a marker at or below that state's last
-// sequence is left out, neither with a read of its own: that marker was the key's newest message
-// when the list was read. A key the watch delivered as a marker above that sequence is read from
-// the stream's leader once (GetFromLeader): another client deleted the key after the list, and may
-// have written it again before the watch's first delivery ended, a put that then comes after the
-// nil entry, so the marker the watch delivered need not be the key's newest message. A key the
-// watch did not deliver is read from the leader too. That read answers the value the leader holds
-// when it is read, and a key it answers nats.ErrKeyNotFound for, one whose newest message is a
-// marker or one the leader no longer holds, is left out. A key the watch delivered that the list
-// does not name, one first written after the list's sequence, is not answered: the list is the
-// bucket as of that sequence (StoredKeys).
-//
-// The values come from the watch because the list names every key whose newest message is a
-// marker: a bucket keeps a marker for each deleted key until its TTL, and a read of each listed
-// key from the leader costs a round trip per marker. With 25,000 such markers one watch listed the
-// live keys in 0.3 s, where a read of each listed key from the leader, sixteen at a time, took 1.8
-// to 1.95 s at 10,000 and over 4 s at 20,000. So a key whose newest message is a marker when the
-// list is read costs no read, however many the bucket holds; a key another client deletes during
-// the read costs at most one such read, as a key the watch left out does; and those reads run one
-// after another.
-//
-// The keys come from the list and not from the watch, for a read that must see every key the
-// bucket holds. A key another client writes again while the read runs is still listed here, where
-// nats.go's Keys and the jetstream watcher's first delivery can leave it out: each reads a
-// consumer that delivers the newest message each key held when the consumer was created, a key
-// written again while that runs can lose that message before it is delivered, and its new one can
-// then come after the first delivery has ended. A probe left such a key out of 1,958 of 16,451
-// reads of Keys and 1,438 of 14,231 of the watcher, and the stream's subject list named every key
-// in 41,352 of 41,352. Such a key is listed, left out of the watch's first delivery or delivered as
-// a marker written after the list, and read from the leader. The witness of cireconcile's tests
-// reads the bucket through it.
-//
-// The answer holds every listed key holding a value, or it is an error. A watch whose updates
-// close before its nil entry, because ctx ended or its subscription did, ends the read with an
-// error naming the bucket. A key read from the leader, one the watch left out or delivered as a
-// marker written after the list, that this build cannot read (RefusesRead) ends the read with
-// GetFromLeader's refusal, as any error of that read but nats.ErrKeyNotFound does. A list that
-// names no key answers no entry and opens no watch.
-//
-// ctx bounds the whole read, the stream's state, every page of the list, the watch and every key's
-// read included. A ctx carrying no deadline is bounded by RequestTimeout, or WithBucketReadTimeout's
-// bound where the owning client set one, as GetFromLeader is.
 func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, []nats.KeyValueEntry, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -163,64 +103,6 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 	return entries, nil
 }
 
-// StoredKeys lists every key under the KV key pattern keys (">" for the whole bucket, or a pattern
-// naming part of it, such as "verify.*.*.*.*") that the bucket's stream holds a message on, from a
-// copy of the stream that has stored at least sequence through: the stream's STREAM.INFO, asked
-// for its subjects under `$KV.<bucket>.<keys>` (subjects_filter), page by page.
-//
-// The server counts the messages it stores on each subject from its per-subject index
-// (nats-server v2.15.1 jetstream_api.go:2206-2245, filestore.go:5093-5106, memstore.go:1002-1024),
-// and a delete or purge marker is a message, so a key whose newest message is a marker is listed
-// like any other. A caller that wants only the keys holding a value reads them through
-// HeldEntries, which takes each listed key's value from one watch that delivers the markers too
-// and reads from the stream's leader only a listed key the watch left out or delivered as a marker
-// written after the list (GetFromLeader, which answers a marker as nats.ErrKeyNotFound). A key
-// written again while the list is read is listed too: the store counts the new message on the
-// key's subject before it removes the one that message replaces (memstore.go:322-331,
-// filestore.go:5427-5485), so no read of the index finds the key without a message.
-//
-// Which copy of the stream answers is nats-server's, and each answer names enough to tell whether
-// its leader gave it (answeredByLeader). A member can have stored through and still lack a key the
-// leader holds: its older record expired or a snapshot it installed deleted it, and the record that
-// replaced it has not reached the member yet. So a page is taken only from the leader: a page from
-// any copy but the leader, or from one whose last stored sequence is below through, is refused
-// (ErrKeyListBehind). The leader stored every write it acknowledged, through included, so it holds
-// a message on every key that held a record at through, whether that record or a later one.
-//
-// A list of more than JSMaxSubjectDetails subjects, 100,000 (jetstream_api.go:494-495), comes in
-// pages: each answer sorts the subjects the store holds when it is asked and returns the ones from
-// the asked offset on (jetstream_api.go:2207-2243), all of them from one read of the per-subject
-// index, taken after the state whose last sequence is checked against through. Pages asked at
-// different times read different stores, and a store that changed between them shifts the offsets.
-// A write that only replaces a key's record, which is almost every write to these buckets, moves
-// no subject and so no offset. A new key shifts the later offsets forward, so the next page repeats
-// a subject, which is taken once. A key whose last message is removed (its MaxAge passed, or its
-// subject was purged) shifts them back, so the next page would start past a subject no page
-// listed. So each page after the first is asked at the offset of the last subject taken, and
-// overlaps the one before by that subject. A page whose first subject sorts at or before it
-// continues the list from it, since its subjects are contiguous in its own store. A page that
-// starts past it, or holds nothing, is asked again further back, one subject and then twice as far
-// each time, until it starts at or before it or is asked at offset 0, which starts at the store's
-// first subject. The list ends at a page that reaches the end of its own store.
-//
-// That list holds every key that held a record at through and still holds one, whose subject is in
-// every store from through on: each range of subjects is read from the store of the page that
-// reaches past it. A key added after through, or removed after it, can be listed or not: the list
-// is the bucket as of through, so HeldEntries answers no key the list does not name, and leaves
-// out a listed key its watch does not deliver and the leader no longer holds (GetFromLeader
-// answers it as no record). No write fails a list, so a bucket of any size that is written to
-// steadily is listed in one pass. A list makes one request per page, and one more for each step
-// back. A page costs each subject's length and 5 bytes more: 3,701,041 bytes for a page of
-// 100,000 subjects of 32 characters, measured against nats-server v2.15.1.
-//
-// ctx bounds the whole list, every page included. A ctx carrying no deadline is bounded by
-// RequestTimeout, or WithBucketReadTimeout's bound where the owning client set one, as
-// ReadStreamState and GetFromLeader are. The request is sent to the default JetStream API prefix
-// (`$JS.API.`), as the handle's own jetstream context, which wrapKeyValue builds with
-// jetstream.New, sends every other request; nats.go's own paged StreamInfo is not used because it
-// asks each page at the count of subjects taken so far, so it
-// skips a subject a removal shifts, and it loops on a page that answers fewer subjects than remain
-// (nats.go@v1.55.0 jetstream/stream.go:458-503).
 func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) ([]string, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc

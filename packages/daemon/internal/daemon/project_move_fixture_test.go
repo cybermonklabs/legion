@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,82 +28,72 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// moveBound is the release's logical deadline. The fixture advances its bound
-// clock only after the responding pods have settled and the other asks reached their roles.
 const moveBound = 20 * time.Second
+const movePoll = 40 * time.Millisecond
 
 const moveOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-// moveOtherAccount is the Kubernetes service account the operator's pod runs on: another than the
-// one the rig's daemon names, so a pod update round opens over that pod while it runs the
-// daemon's own image (onAnotherAccount), the account being drift that breaks the pod.
 const moveOtherAccount = "legion-worker-before"
 
-// moveRefusal is what a shim older than the read answers it: it forwards the frame to Oh My Pi,
-// which knows no such command.
 const moveRefusal = "Unknown command: read-unpushed"
 
 type projectMove struct {
-	rig         *idleWakeRig
-	legion      string
-	boundClock  *clocktest.Fake
-	noticeReady *atomic.Pointer[claim.Token]
-	// The issues, one pod each:
-	//   - push: unpushed commits and a working-copy change, whose role pushes them and answers;
-	//   - answer: an unpushed commit, whose role answers with no push;
-	//   - silent: an unpushed commit, whose role does not answer, and whose phase entry is raised
-	//     during the first release, so its claim stands behind its entry at the boot;
-	//   - clean: only a working-copy commit with no change, holding the tree's architect, a role
-	//     of an earlier phase (the planner) and its phase's owner level with its entry; during
-	//     the first release a notice arrives for its architect, which is the delivery, and a
-	//     role message for its implementer;
-	//   - turn: a role in a turn at the bound;
-	//   - stopped: a pod in which no role process runs, since an operator stopped its one role,
-	//     whose claim retired;
-	//   - held: a claim an operator suspended in an open update round, with an unpushed commit
-	//     on the pod's disk;
-	//   - old: a pod an older daemon made, below the floor, running another image, in an open
-	//     update round, whose shim refuses the read;
-	//   - unstarted: a pod in which no role process ever started, its claim's first launch in
-	//     flight at the first release;
-	//   - restarting: a pod whose role is starting again, its claim's launch on its session in
-	//     flight at the first release. From the boot after that release its claim and the
-	//     unstarted pod's each run as the clean pod's implementer does.
+	rig                                                                          *idleWakeRig
+	legion                                                                       string
+	boundClock                                                                   *clocktest.Fake
+	deliveryReady                                                                *atomic.Pointer[claim.Token]
 	push, answer, silent, clean, turn, stopped, held, old, unstarted, restarting idleRigIssue
-	// recovered is the release of the operator's recovery, which the next step's restart ends.
-	recovered *moveRelease
-	// resumes answers each operator's resume the setup leaves in flight, by its issue's name, once
-	// the daemon has answered that command (resumeInFlight).
-	resumes map[string]chan idleRigCommand
+	recovered                                                                    *moveRelease
+	resumes                                                                      map[string]chan idleRigCommand
+}
+
+type moveWakeClock struct {
+	supervise.RealClock
+	heldAt   time.Time
+	released <-chan struct{}
+}
+
+func (c moveWakeClock) Now() time.Time {
+	select {
+	case <-c.released:
+		return c.RealClock.Now()
+	default:
+		return c.heldAt
+	}
+}
+
+func (c moveWakeClock) At(at time.Time, f func()) supervise.Cancel {
+	return c.RealClock.At(at, func() {
+		<-c.released
+		f()
+	})
 }
 
 func newProjectMove(t *testing.T) *projectMove {
 	t.Helper()
+	setupBegan := time.Now()
 	implementer := []claim.Role{claim.RoleImplementer}
 	boundClock := clocktest.New(time.Now())
-	var noticeReady atomic.Pointer[claim.Token]
+	var deliveryReady atomic.Pointer[claim.Token]
 	rig := newIdleRigWith(t, idleRigOptions{
 		holdAPIPort: true, Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
-		podLoadSettle: idleRigFastPodLoadSettle,
+		podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true, outboxSweep: movePoll,
+		projectSecretsOnWrite: true, seededLaunchersOnly: true,
+		unpacedKubeRequests: true,
 		releaseTiming: projectReleaseTiming{
 			boundClock: boundClock,
+			poll:       movePoll,
 			deliveryNow: func(token claim.Token) time.Time {
 				at := time.Now()
-				if ready := noticeReady.Load(); ready != nil && *ready == token {
+				if ready := deliveryReady.Load(); ready != nil && *ready == token {
 					return at.Add(config.ClaimFirstTurnBound + roleTakenMargin)
 				}
 				return at
 			},
 		},
-		// The pod update round over the older daemon's pod opens at a sweep, and a phase entry
-		// raised with no fact is converged at another; each is a minute apart in production.
-		orphanSweep: 2 * time.Second, entrySweep: 2 * time.Second,
+		orphanSweep: 250 * time.Millisecond, entrySweep: 250 * time.Millisecond,
 		configure: func(cfg *config.Config) {
 			moveConfiguration(cfg)
-			// A round past its bound replaces its pod at the next sweep, whatever its roles
-			// answered, and the rig's configuration leaves pod_update_grace_minutes at zero, so
-			// a round's bound has come as it opens. The rounds of the move stay open until a
-			// release ends them, as they do under that key's default.
 			cfg.PodUpdateGrace = 30 * time.Minute
 		},
 	},
@@ -116,61 +108,51 @@ func newProjectMove(t *testing.T) *projectMove {
 		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
-	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, noticeReady: &noticeReady,
+	t.Logf("initial fixture and boot: %s", time.Since(setupBegan))
+	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, deliveryReady: &deliveryReady,
 		push: rig.issue("push"), answer: rig.issue("answer"), silent: rig.issue("silent"), clean: rig.issue("clean"),
 		turn: rig.issue("turn"), stopped: rig.issue("stopped"), held: rig.issue("held"), old: rig.issue("old"),
 		unstarted: rig.issue("unstarted"), restarting: rig.issue("restarting"), resumes: map[string]chan idleRigCommand{}}
-	rig.launchAll()
+	rig.launchIssues(slices.DeleteFunc(m.issues(), func(issue idleRigIssue) bool {
+		return issue.heldBack != nil
+	})...)
 	m.awaitController(t)
+	t.Logf("initial role readiness: %s", time.Since(setupBegan))
 
 	m.leaveWork(t, "first")
-	rig.work.work(t, m.held.pod, []string{"held-unpushed.txt"}, "")
-	// A round opens over a pod one of its claims records a process in, so the operator's pod
-	// drifts while its role still runs, and the operator's suspension then holds a claim in its
-	// round. Only drift that breaks a pod opens a round: the older daemon's
-	// contract below the floor, and the operator's pod's account.
+	if err := rig.work.work(t.Context(), m.held.pod, []string{"held-unpushed.txt"}, ""); err != nil {
+		t.Fatal(err)
+	}
 	if !rig.kube.madeByAnOlderDaemon(m.old.pod, moveOlderImage) {
 		t.Fatalf("the pod of %s is not in the first cluster to stand for an older daemon's", m.old.key)
 	}
 	if !rig.kube.onAnotherAccount(m.held.pod, moveOtherAccount) {
 		t.Fatalf("the pod of %s is not in the first cluster to stand for one on another service account", m.held.key)
 	}
-	idleRigEventually(t, "the update rounds open over the older daemon's pod and over the operator's pod", func() bool {
+	moveEventually(t, "the update rounds open over the older daemon's pod and over the operator's pod", func() bool {
 		claims := rig.claimsByToken()
 		return claims[rig.token(m.old)].UpdateRound != "" && claims[rig.token(m.held)].UpdateRound != ""
 	})
 	m.operator(t, "stop", m.stopped, m.stopped.role)
 	m.operator(t, "suspend", m.held, m.held.role)
-	idleRigEventually(t, "the stopped claim retired, the operator's suspension stored in its update round and the update round open over the older daemon's pod", func() bool {
+	moveEventually(t, "the stopped claim retired, the operator's suspension stored in its update round and the update round open over the older daemon's pod", func() bool {
 		claims := rig.claimsByToken()
 		return claims[rig.token(m.stopped)].State == string(supervise.StateRetired) &&
 			claims[rig.token(m.held)].State == string(supervise.StateSuspended) && claims[rig.token(m.held)].UpdateRound != "" &&
 			claims[rig.token(m.old)].UpdateRound != ""
 	})
-	// The role that is starting again ran, an operator suspended it, and the launchers of its pod
-	// stopped, as when the pod's one container ends and has not started again. The operator's
-	// resume of it then waits for a launcher, as the resume of the pod the rig holds back does.
 	m.operator(t, "suspend", m.restarting, m.restarting.role)
-	idleRigEventually(t, "the operator's suspension of the role that starts again stored", func() bool {
+	moveEventually(t, "the operator's suspension of the role that starts again stored", func() bool {
 		c := rig.claimsByToken()[rig.token(m.restarting)]
 		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByOperator)
 	})
 	rig.stopLaunchers(rig.kube, m.restarting)
-	// The wakes the setup owes run before the resumes below, which stay the setup's last acts: an
-	// operator's request is no wake the pacing holds, so they leave nothing for it to owe.
 	m.awaitSettled(t)
 	m.resumeInFlight(t, m.restarting)
 	m.resumeInFlight(t, m.unstarted)
 	return m
 }
 
-// resumeInFlight has the operator resume issue's one claim with `legion claims resume`, and waits
-// until issue's pod stands in the first cluster with the claim launching: its launch in flight,
-// in a pod with no launcher to start a role process through. The daemon answers a resume once its
-// launch has ended, so the command runs on a goroutine of its own and is read after the release
-// that stops the claim (checkCutShort). A launch waits the boot timeout for its launcher and is
-// then charged a failure (sandbox's awaitRoleLauncher), so these resumes are the last acts of the
-// setup, and the first release comes well inside that wait.
 func (m *projectMove) resumeInFlight(t *testing.T, issue idleRigIssue) {
 	t.Helper()
 	r := m.rig
@@ -179,28 +161,38 @@ func (m *projectMove) resumeInFlight(t *testing.T, issue idleRigIssue) {
 	answered := make(chan idleRigCommand, 1)
 	m.resumes[issue.name] = answered
 	go func() { answered <- legionRun(m.legion, args...) }()
-	idleRigEventually(t, "the pod of "+issue.name+" standing with its claim's launch in flight", func() bool {
+	moveEventually(t, "the pod of "+issue.name+" standing with its claim's launch in flight", func() bool {
 		return r.kube.pod(issue.pod) && r.claimsByToken()[token].State == string(supervise.StateLaunching)
 	})
 }
 
-// moveConfiguration is the daemon's configuration in both move tests: it launches the project's
-// controller itself, so the controller's pod moves with the issues' pods. The
-// pacer releases one wake per 200 ms and still queues the boot's starts.
-// The daemon releases no idle pod, so the move test controls every release.
 func moveConfiguration(cfg *config.Config) {
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
-	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 300, 1
+	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 1200, 1
 	cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{}
 }
 
 func (m *projectMove) leaveWork(t *testing.T, move string) {
 	t.Helper()
 	work := m.rig.work
-	work.work(t, m.push.pod, []string{"push-one-" + move + ".txt", "push-two-" + move + ".txt"}, "push-change-"+move+".txt")
-	work.work(t, m.answer.pod, []string{"answer-" + move + ".txt"}, "")
-	work.work(t, m.silent.pod, []string{"silent-" + move + ".txt"}, "")
-	work.leaveLocalTag(t, m.silent.pod, "silent-"+move, "legion/"+m.silent.key+"@origin")
+	var pushErr, answerErr error
+	func() {
+		var edits sync.WaitGroup
+		defer edits.Wait()
+		edits.Go(func() {
+			pushErr = work.work(t.Context(), m.push.pod, []string{"push-one-" + move + ".txt", "push-two-" + move + ".txt"}, "push-change-"+move+".txt")
+		})
+		edits.Go(func() {
+			answerErr = work.work(t.Context(), m.answer.pod, []string{"answer-" + move + ".txt"}, "")
+		})
+		if err := work.work(t.Context(), m.silent.pod, []string{"silent-" + move + ".txt"}, ""); err != nil {
+			t.Fatal(err)
+		}
+		work.leaveLocalTag(t, m.silent.pod, "silent-"+move, "legion/"+m.silent.key+"@origin")
+	}()
+	if err := errors.Join(pushErr, answerErr); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (m *projectMove) operator(t *testing.T, act string, issue idleRigIssue, role claim.Role) {
@@ -213,9 +205,6 @@ func (m *projectMove) operator(t *testing.T, act string, issue idleRigIssue, rol
 
 func (m *projectMove) controllerToken() claim.Token { return claim.ControllerToken(m.rig.project) }
 
-// resumeTask is the resume task the daemon sends the worker of issue's phase, as the record holds
-// the issue now: workflow.Engine.ResumeTask, the one place every resume is composed, on the
-// daemon's own engine configuration (engineConfig), read in a transaction that writes nothing.
 func (m *projectMove) resumeTask(t *testing.T, issue string) string {
 	t.Helper()
 	ctx := t.Context()
@@ -244,31 +233,19 @@ func (m *projectMove) resumeTask(t *testing.T, issue string) string {
 func (m *projectMove) awaitController(t *testing.T) {
 	t.Helper()
 	r := m.rig
-	idleRigEventually(t, "the daemon's controller running, registered and ready", func() bool {
+	moveEventually(t, "the daemon's controller running, registered and ready", func() bool {
 		c, ok := r.claimsByToken()[m.controllerToken()]
 		return ok && idleRigWorking(c.State) && r.agents.role(idleRigControllerPod, string(claim.RoleController)).Registered > 0
 	})
 }
 
-// awaitSettled waits until every wake the setup owes has run: the daemon's wake pacing holds none
-// (api.State.WakesWaiting), the outbox holds no supervise row of an issue of the move, and no claim
-// holds a pending delivery but the one in its turn at the bound (turn), which holds it on purpose.
-// The pacing lets one wake out a second (moveConfiguration), so a task owed at the end of the setup
-// can still reach its role after newProjectMove returns, and the role's turn then moves its claim
-// from ready to idle. A subtest's snapshot of the claims taken before that turn (dryRun's, which
-// asserts that the dry run moved no claim) would read the turn as the dry run's.
 func (m *projectMove) awaitSettled(t *testing.T) {
 	t.Helper()
 	r := m.rig
 	turn := r.token(m.turn)
-	idleRigEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's", func() bool {
-		if waiting := r.api.state().WakesWaiting; len(waiting) != 0 {
+	moveEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's", func() bool {
+		if !m.startsSettled(t) {
 			return false
-		}
-		for _, issue := range m.issues() {
-			if len(r.outboxRowsOf(issue.key, record.OutboxKindSupervise)) != 0 {
-				return false
-			}
 		}
 		for token, c := range r.claimsByToken() {
 			if token != turn && c.Pending != nil {
@@ -277,6 +254,29 @@ func (m *projectMove) awaitSettled(t *testing.T) {
 		}
 		return true
 	})
+}
+
+func moveEventually(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	idleRigWaiting(t, what, movePoll, condition)
+}
+
+func (m *projectMove) startsSettled(t *testing.T) bool {
+	t.Helper()
+	if len(m.rig.api.state().WakesWaiting) != 0 {
+		return false
+	}
+	keys := make([]string, 0, len(m.issues()))
+	for _, issue := range m.issues() {
+		keys = append(keys, issue.key)
+	}
+	var pending bool
+	if err := m.rig.pool.QueryRow(t.Context(), `select exists (
+		select 1 from outbox where kind = $1 and issue = any($2::text[])
+	)`, string(record.OutboxKindSupervise), keys).Scan(&pending); err != nil {
+		t.Fatalf("read the move's queued lifecycle rows: %v", err)
+	}
+	return !pending
 }
 
 func (m *projectMove) issues() []idleRigIssue {
@@ -296,6 +296,7 @@ func (m *projectMove) askCounts() map[string]int {
 
 type moveClaim struct {
 	issue, state, suspendedBy, session, pod, pending, pendingTask string
+	generation                                                    uint64
 	launchFailures, deaths                                        int
 	registered, prompts                                           int
 	registeredAt                                                  time.Time
@@ -311,7 +312,7 @@ func (m *projectMove) claimsNow() map[claim.Token]moveClaim {
 			pending, pendingTask = c.Pending.ID, c.Pending.Task
 		}
 		now[token] = moveClaim{issue: c.Issue, state: c.State, suspendedBy: c.SuspendedBy, session: c.Session, pod: podOf(c.Locator),
-			pending: pending, pendingTask: pendingTask, launchFailures: c.Budgets.LaunchFailures, deaths: c.Budgets.Deaths,
+			pending: pending, pendingTask: pendingTask, generation: c.Generation, launchFailures: c.Budgets.LaunchFailures, deaths: c.Budgets.Deaths,
 			registered: role.Registered, prompts: len(role.Prompts), registeredAt: role.RegisteredAt}
 	}
 	return now
@@ -339,19 +340,16 @@ func sameRoles(got, want []claim.Role) bool {
 	return slices.Equal(got, want)
 }
 
-func (m *projectMove) runningRoles(issue idleRigIssue) []claim.Role {
-	claims := m.rig.claimsByToken()
+func (m *projectMove) runningRoles(issue idleRigIssue, claims map[claim.Token]moveClaim) []claim.Role {
 	var running []claim.Role
 	for _, role := range issue.roles {
-		if c := claims[m.rig.roleToken(issue, role)]; idleRigWorking(c.State) {
+		if c := claims[m.rig.roleToken(issue, role)]; idleRigWorking(c.state) {
 			running = append(running, role)
 		}
 	}
 	return running
 }
 
-// Raise the entry on the stored step run: admission reads its entry there, not from the
-// phase projection. Keep the claim's given entry unchanged.
 func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) string {
 	t.Helper()
 	r := m.rig
@@ -373,29 +371,21 @@ func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) string {
 }
 
 type moveRelease struct {
-	name    string
-	command idleRigCommand
-	release api.ProjectReleaseResponse
-	before  map[claim.Token]moveClaim
-	running map[string][]claim.Role
-	// stopped is the claims the release stops: every claim running or starting at its start.
-	stopped    []claim.Token
-	asksBefore map[string]int
-	asksAfter  map[string]int
-	created    int
-	starts     *startWatcher
-	restarted  time.Time
-	// entryTask is the work of the entry raised during the release, "" when none was.
-	entryTask string
-	// heldThrough is the newest start row written before the daemon stopped for its restart: a
-	// start above it is one the boot wrote.
+	name        string
+	command     idleRigCommand
+	release     api.ProjectReleaseResponse
+	before      map[claim.Token]moveClaim
+	running     map[string][]claim.Role
+	stopped     []claim.Token
+	asksBefore  map[string]int
+	asksAfter   map[string]int
+	created     int
+	starts      *startWatcher
+	restarted   time.Time
+	entryTask   string
 	heldThrough int64
 }
 
-// beginRelease reads what a release is checked against before it starts, once every role whose
-// report the release reads has reported since its last turn (awaitReportsSinceLastTurn): what it
-// reads is then what the release finds, and the clean pod is asked nothing. The wait passes over
-// the pod in a turn, whose plan keeps it there. Every release runRelease runs begins here.
 func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
 	t.Helper()
 	r := m.rig
@@ -403,7 +393,7 @@ func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
 	rd := &moveRelease{name: name, before: m.claimsNow(), running: map[string][]claim.Role{}, asksBefore: m.askCounts(),
 		created: len(r.aimed().createdNames()), starts: r.watchStarts()}
 	for _, issue := range m.issues() {
-		rd.running[issue.key] = m.runningRoles(issue)
+		rd.running[issue.key] = m.runningRoles(issue, rd.before)
 	}
 	for token, c := range rd.before {
 		if idleRigWorking(c.state) || moveStarting(c.state) {
@@ -414,10 +404,6 @@ func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
 	return rd
 }
 
-// moveStarting is whether a claim's state is one a role process coming up is behind: launching,
-// its shim connected, or registered and not yet ready. With the states a live role process is
-// behind (idleRigWorking) these are the states of the claims a release stops, "those whose role
-// process runs or starts at the release".
 func moveStarting(state string) bool {
 	switch supervise.ClaimState(state) {
 	case supervise.StateLaunching, supervise.StateShimConnected, supervise.StateRegistered:
@@ -448,8 +434,6 @@ func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue,
 	return rd
 }
 
-// Advance after the daemon marks the asks delivered, the stand-ins record
-// receipt, and only the nonresponders' timers remain armed.
 func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous int64, atBound []idleRigIssue) {
 	t.Helper()
 	waiting := make(map[string]idleRigIssue, len(atBound))
@@ -457,7 +441,7 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 		waiting[issue.pod] = issue
 	}
 	var bound time.Time
-	idleRigEventually(t, "the "+name+" release waiting only for its bound", func() bool {
+	moveEventually(t, "the "+name+" release waiting only for its bound", func() bool {
 		running, ok := m.rig.releaseNow()
 		if !ok || running.ID == previous {
 			return false
@@ -506,9 +490,6 @@ type moveCommand struct {
 	release api.ProjectReleaseResponse
 }
 
-// runRelease starts `legion project release --bound <bound> --json` on a goroutine of its own,
-// since the command waits for the release to finish while the test acts on it, and answers what it
-// printed once it ends. It fails nothing itself.
 func (m *projectMove) runRelease(bound time.Duration) <-chan moveCommand {
 	if now := time.Now(); now.After(m.boundClock.Now()) {
 		m.boundClock.Set(now)
@@ -527,7 +508,7 @@ func (m *projectMove) runRelease(bound time.Duration) <-chan moveCommand {
 func (m *projectMove) awaitLine(t *testing.T, name string, outcome api.ReleaseOutcome) {
 	t.Helper()
 	r := m.rig
-	idleRigEventually(t, "the running release's line of "+name+" reading "+string(outcome), func() bool {
+	moveEventually(t, "the running release's line of "+name+" reading "+string(outcome), func() bool {
 		status, body := r.api.request(http.MethodGet, api.ProjectReleaseRoute, nil, true)
 		if status != http.StatusOK {
 			return false
@@ -544,8 +525,6 @@ func (m *projectMove) awaitLine(t *testing.T, name string, outcome api.ReleaseOu
 	})
 }
 
-// lineJSON is a release's line as the daemon serves it, its counts written out rather than as the
-// pointers a %+v prints.
 func lineJSON(line api.ReleasedSandbox) string {
 	encoded, err := json.Marshal(line)
 	if err != nil {

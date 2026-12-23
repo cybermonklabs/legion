@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// stubBroker answers every trade with a fresh DPoP-bound token, tok-1, tok-2 and so on, the first
-// living firstLife and each after it 15 minutes.
 func stubBroker(t *testing.T, firstLife time.Duration) (url string, trades *atomic.Int64) {
 	t.Helper()
 	trades = &atomic.Int64{}
@@ -50,8 +48,6 @@ func stubBroker(t *testing.T, firstLife time.Duration) (url string, trades *atom
 	return server.URL, trades
 }
 
-// halfLeft stands in for cipherclient.Client.RenewalAt on a token built by hand: half of what the
-// token has left as of now, the client's rule for an access token, and now for one already lapsed.
 func halfLeft(token *cipherclient.Token) time.Time {
 	now := time.Now()
 	return now.Add(max(token.Expiry.Sub(now), 0) / 2)
@@ -95,8 +91,6 @@ func TestConnectionProofVerifiesWithBrokertoken(t *testing.T) {
 		require.EqualValues(t, 1, trades.Load())
 	})
 
-	// rotating answers first, then second for every later read: the rotation lands between the
-	// one read a CONNECT makes for its signature and anything read after it.
 	rotating := func(first, second string) (func(context.Context) (string, error), *atomic.Int64) {
 		reads := &atomic.Int64{}
 		return func(context.Context) (string, error) {
@@ -139,9 +133,6 @@ func TestSessionKeeperReconnectsOnEachTokenAfterTheFirst(t *testing.T) {
 	reconnecting := nc.StatusChanged(nats.RECONNECTING)
 	defer nc.RemoveStatusListener(reconnecting)
 
-	// run lands each token the test sends it, as cipherclient.Client.Run lands each it trades,
-	// each living 15 minutes and renewed at its half life, 7.5 minutes on; the token the
-	// connection presented lives as long, so it outlives the first token's renewal.
 	landed, handled := make(chan string), make(chan struct{})
 	run := func(ctx context.Context, onToken func(context.Context, *cipherclient.Token) error) error {
 		for {
@@ -205,8 +196,6 @@ func TestSessionKeeperMovesOffAPresentedTokenThatLapsesFirst(t *testing.T) {
 	rig := newRig(t, liveFor(thumbprint(t, key), func(token string) bool { return strings.HasPrefix(token, "tok-") }), nil)
 	identity := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(identity, []byte("pod-token"), 0o600))
-	// The presented token lives 7 minutes; the loop's first token lives 15 minutes and is renewed
-	// at its half life, 7.5 minutes on (Client.RenewalAt).
 	brokerURL, trades := stubBroker(t, 7*time.Minute)
 	fake := clocktest.New(time.Now())
 	client, err := cipherclient.New(cipherclient.Config{

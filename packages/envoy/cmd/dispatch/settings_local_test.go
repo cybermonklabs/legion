@@ -123,6 +123,22 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("two dev-sign-in processes with no shared value signed with one key")
 		}
 	},
+	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD"
+		refusedWith(t, map[string]string{name: "5s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_STREAM_KEEP_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_STREAM_KEEP_PERIOD"
+		refusedWith(t, map[string]string{name: "2s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_MIGRATE_WAIT_ONCE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_MIGRATE_WAIT_ONCE"
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": func(t *testing.T) {
+		const name = "DISPATCH_TEST_DELIVERY_SHORT_HOLDS"
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
 	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INTAKE_TAKE_DEADLINE")
 	},
@@ -137,6 +153,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_TEST_BOOT_REPAIR_RETRY": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_BOOT_REPAIR_RETRY": "100ms"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD"
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_DELIVERY_COMMIT": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_COMMIT": "hold"},

@@ -38,8 +38,6 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 		return issues.fileIn(t, brokerTestProject, title, status, parent)
 	}
 
-	// breakingWrite is one write that breaks R24, and holds is the key of the issue that its
-	// refusal must name.
 	type breakingWrite struct {
 		method, path string
 		body         map[string]any
@@ -214,8 +212,6 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 	})
 }
 
-// requireParentStatusConflict fails t unless response is 409 PARENT_STATUS_CONFLICT and its
-// issues name holds and no other issue.
 func requireParentStatusConflict(t *testing.T, request string, response *httptest.ResponseRecorder, holds string) {
 	t.Helper()
 	var refusal struct {
@@ -224,7 +220,6 @@ func requireParentStatusConflict(t *testing.T, request string, response *httptes
 			Key string `json:"key"`
 		} `json:"issues"`
 	}
-	// A body that is not the refusal's JSON leaves the code empty, and the check below names it.
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 	if response.Code != http.StatusConflict || refusal.Code != "PARENT_STATUS_CONFLICT" {
 		t.Errorf("%s: status=%d body=%.300s, want 409 PARENT_STATUS_CONFLICT naming %s", request, response.Code, response.Body.String(), holds)

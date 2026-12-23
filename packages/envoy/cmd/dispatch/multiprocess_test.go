@@ -83,6 +83,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -2991,23 +2992,22 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	// which is the state the hand-over moves: the row reaches the kill with both durables one
 	// process's, or it stopped on that wait.
 	//
-	// The holder dies the way a task replaced mid-deploy or killed for memory does, with no
-	// chance to unsubscribe or release its hold, and the process that was standing by takes the
-	// durable over once the dead holder's hold lapses: within the hold's 15 s TTL, one 2 s poll and
-	// a margin.
+	// Kill the holder without a chance to unsubscribe or release its holds. Move the
+	// fixture past their database expiry before asking the real standby to take over.
 	dying := holders["delivery-events"]
 	survivor := pair.other(dying)
 	dying.kill(t)
 	handedOver := time.Now()
 	for _, durable := range deliveryDurables {
+		if holders[durable] == dying {
+			expireDeliveryFixtureHold(t, pair.database, bindings[durable].hold)
+		}
+	}
+	for _, durable := range deliveryDurables {
 		if holders[durable] != dying {
 			continue
 		}
-		// 25 s is what the survivor gets to take a dead holder's durable over: the hold's
-		// intakeHoldTTL (15 s) for the dead holder's hold to lapse, the one durableBindInterval
-		// poll that finds it lapsed, the take-over's own delete and create, and a margin.
-		// Nothing here is jittered, so this is a hang guard too.
-		survivor.waitForLog(t, 25*time.Second, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+		survivor.waitForLog(t, frozenHolderTakeOverWithin, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 		// And the binding moved with it: the durable now delivers to a subject of the
 		// survivor's own, which one connection subscribes to, under a live hold recording it.
 		// The dead holder's subject is gone, so nothing of what it had bound is still bound.
@@ -3116,25 +3116,15 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 
 // ───── a frozen holder ──────────────────────────────────────────────────────
 
-// frozenHolderTakeOverWithin is what the standby gets to take a frozen holder's durable over,
-// read from the hold's own constants: the whole of delivery.intakeHoldTTL (15 s), since a freeze
-// the moment after a renewal leaves the hold its full life to lapse on the database's clock; one
-// delivery.durableBindInterval (2 s), the standby's poll that finds it lapsed; and the
-// take-over's own delete, subscribe and create under the durable's consumer lease, with a
-// margin. It is the bound TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy gives that
-// take-over after a kill, for the same reasons: a process frozen with its connection open
-// renews its hold no more than a dead one does. Nothing in it is jittered, so it is a hang
-// guard and not a wait on a jittered event.
+// Keep the original take-over allowance: the production hold's 15-second expiry,
+// one two-second standby poll, and eight seconds for the broker operations.
 const frozenHolderTakeOverWithin = 15*time.Second + 2*time.Second + 8*time.Second
 
-// frozenHolderResumedWindow is how long the row keeps publishing once the frozen process has
-// resumed: three of the intake's renewal intervals (delivery.intakeHoldRenew, 5 s), in which the
-// resumed intake's loop has run its hold renewal and its check of the durable
-// (delivery.heldDurable.check) three times over and its bind poll
-// (delivery.durableBindInterval, 2 s) seven times. Whatever a process that resumed holding
-// nothing would still do -- bind the durable, handle a message of it -- it has those loops'
-// turns to do it in, with messages arriving throughout.
-const frozenHolderResumedWindow = 3 * 5 * time.Second
+// Keep publishing across three lease renewal and durable check intervals after resuming
+// the old holder. The standby poll is also halved, so it has the same chances to bind.
+const frozenHolderResumedWindow = 3 * delivery.ShortTestIntakeRenewal
+
+const frozenHolderLossReportWithin = 15 * time.Second
 
 // frozenHolderHandledWithin bounds a wait for a round's pull requests to be handled. One
 // handling is four calls to a GitHub on loopback and a few writes, so this is a hang guard and
@@ -3185,6 +3175,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	envFor := func(process string) map[string]string {
 		env := githubAppEnv(t, fake.serve(t, process))
 		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = (10 * time.Second).String()
+		env["DISPATCH_TEST_DELIVERY_SHORT_HOLDS"] = "1"
 		return env
 	}
 	pair.startEach(t, envFor("A"), envFor("B"))
@@ -3244,6 +3235,11 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	// Published at the frozen holder: NATS pushes them down its open connection, which reads
 	// nothing, and the take-over's recreated durable redelivers them to the standby.
 	whileFrozen := publishMergedPullRequests(t, js, run, 3, 3, 0)
+	durable := bus.DispatchDeliveryDurable
+	waitUntil(t, frozenHolderTakeOverWithin-time.Since(frozenAt), "the frozen holder's deliveries to be pending", func() bool {
+		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(testwait.Context(t)))
+		return err == nil && info.Config.DeliverSubject == bindings[durable].subject && info.NumAckPending >= len(whileFrozen)
+	})
 	for _, durable := range deliveryDurables {
 		if holders[durable] != frozen {
 			continue
@@ -3261,15 +3257,26 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 
 	resumedAt := frozen.signal(t, syscall.SIGCONT)
 	resumed = true
-	// Its hold's loss deadline passed while it was stopped, so the moment its timers fire it
-	// finds the hold lost and stops delivering (delivery.heldDurable.run).
-	frozen.waitForLog(t, frozenHolderResumedWindow,
+	// The real standby waited for the row to expire, which came after the old holder's
+	// loss deadline; resuming cannot make the old holder handle its queued messages.
+	frozen.waitForLog(t, frozenHolderLossReportWithin,
 		`msg="dispatch delivery: the intake's hold is lost; it stops delivering"`, "name="+bus.DispatchDeliveryDurable)
 	t.Logf("the resumed process reported its hold of %s lost %v after it resumed", bus.DispatchDeliveryDurable,
 		time.Since(resumedAt).Round(time.Millisecond))
 	afterResume := publishMergedPullRequests(t, js, run, 9, 6, frozenHolderResumedWindow/6)
 	waitForHandled(t, pair, fake, afterResume, frozenHolderHandledWithin)
 	requireHandledBy(t, pair, fake, afterResume, standby, "after the frozen process resumed")
+	// A delivery reconcile pass ran with the row's own pull requests stored, and re-read none
+	// of them: one that did would have read a pull request through the very call that counts a
+	// handling above (delivery.FetchPullRequest), and the counts would say so. Each process ticks
+	// at most ten seconds after its last pass ended and more than nine seconds after its last tick,
+	// nine seconds being the lease's period (duty.LeasePeriod of the ten), so its second tick from
+	// here is due in a period that began after this wait did: that tick runs, or another process's
+	// pass has served that period, and either is a pass counted here. Two ticks and their passes
+	// fit in the 30 s.
+	waitUntil(t, 30*time.Second, "a delivery reconcile pass with the row's pull requests stored", func() bool {
+		return countLease(pair.a, leaseRan, "delivery-reconcile")+countLease(pair.b, leaseRan, "delivery-reconcile") > reconciledBefore
+	})
 
 	published := slices.Concat(before, whileFrozen, afterTakeOver, afterResume)
 	handled := fake.handled()
@@ -3308,17 +3315,6 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	}
 	waitForDurableDrained(t, pair.buffers, js, bus.DispatchDeliveryDurable, "once every published pull request was handled", 30*time.Second)
 	requireOneHoldPerDurable(t, pair)
-	// A delivery reconcile pass ran with the row's own pull requests stored, and re-read none
-	// of them: one that did would have read a pull request through the very call that counts a
-	// handling above (delivery.FetchPullRequest), and the counts would say so. Each process ticks
-	// at most ten seconds after its last pass ended and more than nine seconds after its last tick,
-	// nine seconds being the lease's period (duty.LeasePeriod of the ten), so its second tick from
-	// here is due in a period that began after this wait did: that tick runs, or another process's
-	// pass has served that period, and either is a pass counted here. Two ticks and their passes
-	// fit in the 30 s.
-	waitUntil(t, 30*time.Second, "a delivery reconcile pass with the row's pull requests stored", func() bool {
-		return countLease(pair.a, leaseRan, "delivery-reconcile")+countLease(pair.b, leaseRan, "delivery-reconcile") > reconciledBefore
-	})
 	pair.requireRunning(t)
 }
 
@@ -3657,15 +3653,17 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	t.Logf("%s delivers from %s (%s) and %s is standing by for it", pair.name(holder), durable, binding, pair.name(standby))
 	requireOneHoldPerDurable(t, pair)
 
-	// The link drops under the holder, as an outage drops it, and stays down for the whole window
-	// a lapsed hold would be taken over in.
+	// Keep the link down until PostgreSQL has recorded two renewals and the standby
+	// has had three polling intervals to try for the hold.
 	proxy := pair.proxy(holder)
 	proxy.Cut()
 	cutAt := time.Now()
-	for time.Since(cutAt) < deliveryHoldSurvivesACutFor {
-		time.Sleep(oneBinderSampleEvery)
-		if hold := readDurableHold(t, pair.database, durable); !hold.found || !hold.live || hold.token != binding.subject {
-			t.Fatalf("%s's hold is %s %v into %s's NATS outage, want it still live and still recording the deliver subject that process delivers at (%s): the renewal is a Postgres statement, which the cut leaves alone.\n%s",
+	var disconnectedAt, lastExpiry time.Time
+	renewals := 0
+	waitUntil(t, deliveryRenewalWhileCutWithin, "two renewals of the original delivery hold while NATS is down", func() bool {
+		hold := readDurableHold(t, pair.database, durable)
+		if !hold.found || !hold.live || hold.holder != binding.hold.holder || hold.token != binding.subject {
+			t.Fatalf("%s's hold is %s %v into %s's NATS outage, want the same holder and deliver subject %s:\n%s",
 				durable, hold, time.Since(cutAt).Round(time.Millisecond), pair.name(holder), binding.subject, pair.buffers())
 		}
 		if bound := deliveryOutcomeFor(standby, durable).bound; len(bound) > 0 {
@@ -3673,7 +3671,20 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 				pair.name(standby), durable, time.Since(cutAt).Round(time.Millisecond), durable, pair.name(holder),
 				strings.Join(bound, "\n"), pair.buffers())
 		}
-	}
+		if disconnectedAt.IsZero() {
+			report, err := holder.readHealthReport()
+			if err == nil && report.NATS != nil && !*report.NATS {
+				disconnectedAt, lastExpiry = time.Now(), hold.expires
+			}
+			return false
+		}
+		if hold.expires.After(lastExpiry) {
+			lastExpiry = hold.expires
+			renewals++
+		}
+		return renewals >= 2 && time.Since(disconnectedAt) >= oneBinderWindow
+	})
+	t.Logf("the original holder renewed %d times while its NATS link was down", renewals)
 
 	proxy.Restore()
 	waitUntil(t, 30*time.Second, "the cut process's NATS connection coming back", func() bool {
@@ -3765,13 +3776,8 @@ func takeTriesEndAtTheGiveUp(t *testing.T, env map[string]string) {
 	env["DISPATCH_TEST_INTAKE_TAKE_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 }
 
-// deliveryHoldSurvivesACutFor is how long a holder cut off from NATS is watched still holding its
-// durable's hold: the whole of delivery.intakeHoldTTL (15 s), since a hold is at its oldest the
-// moment before a renewal, and three of the standby's poll intervals
-// (delivery.durableBindInterval, 2 s), so a standby that had read the hold as lapsed had three
-// turns to take it. It is the window TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed
-// gives a take-over to land in, read here as the window in which none may.
-const deliveryHoldSurvivesACutFor = 15*time.Second + 3*2*time.Second
+// Keep the previous outage window as a give-up, not as work each run must wait out.
+const deliveryRenewalWhileCutWithin = 15*time.Second + 3*2*time.Second
 
 // deliveryEnvelopeHandledWithin is how long the envelope published after the restore gets to
 // reach the process holding the durable and be handled there: one push delivery and one GitHub
@@ -3873,11 +3879,12 @@ func (b durableBinding) String() string {
 // at all, who holds it, whether it is live on the database's clock, and the deliver subject it
 // records (delivery.intakeHoldToken).
 type durableHold struct {
-	name   string
-	found  bool
-	holder string
-	token  string
-	live   bool
+	name    string
+	found   bool
+	holder  string
+	token   string
+	live    bool
+	expires time.Time
 }
 
 func (h durableHold) String() string {
@@ -3925,11 +3932,8 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 // per durable and not one per process: duty_holds holds delivery-intake-<durable> and nothing
 // else of that shape. That one name per durable is what every envoy-dispatch process of every
 // build takes (delivery.intakeHoldName), and so what holds every process but one off it; a name
-// of each process's own would hold nobody off. The Legion state intake's hold is of that shape
-// too, and one per durable like the delivery durables' two: it runs through the same held durable
-// (delivery.NewHeldDurable) in every process with NATS. So is the CI intake's hold of dispatch-ci,
-// which every process with NATS tries for by that name (delivery.StartCIIntake). The names are in
-// the query's order.
+// of each process's own would hold nobody off. The Legion state and CI intakes also take
+// one hold each, through their own durables, in every process with NATS.
 func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	t.Helper()
 	rows, err := pair.database.Pool.Query(context.Background(),
@@ -3942,9 +3946,11 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 		t.Fatalf("read the intakes' holds: %v", err)
 	}
 	want := make([]string, 0, len(deliveryDurables)+2)
-	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchCIDurable, bus.DispatchLegionStateDurable) {
+	for _, durable := range deliveryDurables {
 		want = append(want, "delivery-intake-"+durable)
 	}
+	want = append(want, "delivery-intake-"+bus.DispatchCIDurable, "delivery-intake-"+bus.DispatchLegionStateDurable)
+	slices.Sort(want)
 	if !slices.Equal(held, want) {
 		t.Errorf("the intakes hold %v, want the one hold per durable every process takes, %v:\n%s", held, want, pair.buffers())
 	}
@@ -4002,8 +4008,8 @@ func readDurableHold(t *testing.T, database *store.Store, durable string) durabl
 	t.Helper()
 	hold := durableHold{name: "delivery-intake-" + durable}
 	err := database.Pool.QueryRow(context.Background(),
-		`select holder::text, token, expires_at > now() from duty_holds where name = $1`,
-		hold.name).Scan(&hold.holder, &hold.token, &hold.live)
+		`select holder::text, token, expires_at > now(), expires_at from duty_holds where name = $1`,
+		hold.name).Scan(&hold.holder, &hold.token, &hold.live, &hold.expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return hold
 	}
@@ -4012,6 +4018,16 @@ func readDurableHold(t *testing.T, database *store.Store, durable string) durabl
 	}
 	hold.found = true
 	return hold
+}
+
+// expireDeliveryFixtureHold models expiry after its holder has stopped. Do not release the
+// hold or notify the standby: it must take the existing row through its normal expiry path.
+func expireDeliveryFixtureHold(t *testing.T, database *store.Store, hold durableHold) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `update duty_holds set expires_at = now()
+		where name = $1 and holder::text = $2 and expires_at > now()`, hold.name, hold.holder); err != nil {
+		t.Fatalf("expire the stopped holder's %s: %v", hold.name, err)
+	}
 }
 
 // deliveryOutcomeFor reads what the process has logged for the durable so far, sorting every
@@ -4957,6 +4973,9 @@ func TestAProcessThatResumesBesideAPeerWhoseKeySetItDoesNotShareDoesNotServeBesi
 	pair := newPair(t)
 	frozen := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, OwnProcessGroup: true})
 	frozen.waitHealthy(t)
+	// This pass briefly takes the migration lock even on a fully migrated database.
+	// Do not freeze its holder and test a blocked migration instead of peer admission.
+	frozen.awaitLog(t, deferredIndexBuildDoneLine)
 	if err := frozen.Cmd.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatalf("freeze the first process: %v", err)
 	}
@@ -6558,11 +6577,28 @@ const closingAskResolved = `#ship-it urgency="med" multiple="false" state="resol
 // running servers. The close's own write of the ask block arms the settlement a settle delay
 // later on the process that made it (docs' publishLiveWrite), unless that process's close of the
 // document's room stops the timer first (closeRecordLocked). Then nothing need open the document:
-// the resumption arms a pending row once it is a minute old, a pass runs once a
-// docs.SettlementResumeInterval (one minute) on whichever process holds that period's lease, and
-// the settlement the pass arms runs a settle delay later. Four minutes holds the three, with room
-// for a loaded run.
+// a resumption pass arms an eligible pending row. A pass runs once per
+// docs.SettlementResumeInterval on whichever process holds the lease.
 const closedSettlementWithin = 4 * time.Minute
+
+const multiprocessResumptionPeriod = 5 * time.Second
+
+func fastSettlementResumption() map[string]string {
+	return map[string]string{"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": multiprocessResumptionPeriod.String()}
+}
+
+// agePendingSettlement lets the real resumer see the debt at its next tick. A close's own
+// timer might have already settled the document; the killed-process case requires a row.
+func agePendingSettlement(t *testing.T, pair *dispatchPair, artifactID string) bool {
+	t.Helper()
+	aged, err := pair.database.Pool.Exec(t.Context(), `
+		update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
+	`, artifactID)
+	if err != nil {
+		t.Fatalf("age the document's pending settlement: %v", err)
+	}
+	return aged.RowsAffected() == 1
+}
 
 // closingAskIssue is an issue whose spec is closingAskSpec, as the rows below have it before the
 // issue closes: A's settlement made the ask of its ask block and left nothing owed, and
@@ -6665,7 +6701,7 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	dispatchSlots.reserve(t, 2)
 	const settleDelay = 2 * time.Second
 	pair := newPair(t)
-	pair.startSettling(t, nil, settleDelay, settleDelay)
+	pair.startSettling(t, fastSettlementResumption(), settleDelay, settleDelay)
 	project := uniqueProjectKey(t, "WDRN")
 	pair.a.createProject(t, project, "Asks of a closed issue across processes")
 	issue := openClosingAskIssue(t, pair, project, "Closed with an open ask")
@@ -6692,6 +6728,7 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 		t.Fatalf("read B's room after the close: %v", err)
 	}
 	requireClosedText("B's room", room)
+	agePendingSettlement(t, pair, artifactID)
 	pair.waitForNoSettlementOwedWithin(t, artifactID, closedSettlementWithin, "the closed issue's spec")
 	version, markdown, authors := latestVersion(t, pair.database, artifactID)
 	if version <= versionBefore {
@@ -6749,7 +6786,7 @@ func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	const settleDelay = 2 * time.Second
 	pair := newPair(t)
-	pair.startSettling(t, nil, settleDelay, settleDelay)
+	pair.startSettling(t, fastSettlementResumption(), settleDelay, settleDelay)
 	project := uniqueProjectKey(t, "STLD")
 	pair.a.createProject(t, project, "Closed issues' documents settle")
 	issue := openClosingAskIssue(t, pair, project, "Settled while closed")
@@ -6764,6 +6801,7 @@ func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 		t.Fatalf("the close left the spec owing no settlement, so no settlement on the closed issue has anything to write")
 	}
 	requireAskWithdrawn(t, pair.a, issue.key, issue.askID, "after the close")
+	agePendingSettlement(t, pair, issue.artifactID)
 
 	pair.waitForNoSettlementOwedWithin(t, issue.artifactID, closedSettlementWithin, "the closed issue's spec")
 	newest := pair.a.newestVersionNumber(t, issue.artifactID)
@@ -6785,7 +6823,7 @@ func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 // Bob writes an ask block in his tab on B, and B is killed (SIGKILL) before it settles - B's
 // settle delay is ten minutes - so the settlement the document owes is left to the resumption on
 // A. The pending row is made older than the resumption age (one minute) by SQL rather than by
-// waiting it out, so A's next pass (one a minute) arms it.
+// waiting it out, so A's next pass arms it.
 //
 // Alice edits the document through B after bob's block and before the kill. Without her, the
 // latest edit source the pending row names is bob's, and at this row's first commit a settlement
@@ -6797,7 +6835,7 @@ func TestAnAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	pair.startSettling(t, nil, 0, 10*time.Minute)
+	pair.startSettling(t, fastSettlementResumption(), 0, 10*time.Minute)
 	project := uniqueProjectKey(t, "ASKA")
 	pair.b.createProject(t, project, "Ask authors across processes")
 	// Created through B, whose own settlement is ten minutes away, so A never loads this
@@ -6817,17 +6855,9 @@ func TestAnAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T) {
 	}
 	pair.b.kill(t)
 
-	backdated, err := pair.database.Pool.Exec(context.Background(), `
-		update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
-	`, artifactID)
-	if err != nil {
-		t.Fatalf("age the document's pending settlement: %v", err)
-	}
-	if backdated.RowsAffected() != 1 {
+	if !agePendingSettlement(t, pair, artifactID) {
 		t.Fatalf("B left no pending settlement for the document, so there is nothing for A to resume")
 	}
-	// A resumption pass runs once a minute; two and a half minutes is two passes and the settle
-	// delay after the second.
 	const within = 150 * time.Second
 	deadline := time.Now().Add(within)
 	for {
@@ -7200,7 +7230,7 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	pair.startSettling(t, nil, 10*time.Minute, 10*time.Minute)
+	pair.startSettling(t, fastSettlementResumption(), 10*time.Minute, 10*time.Minute)
 	project := uniqueProjectKey(t, "MAIN")
 	pair.a.createProject(t, project, "Maintenance across processes")
 
@@ -7253,16 +7283,14 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 		_, artifactID := pair.a.createIssueIn(t, project, "Owed and resumed", "before")
 		pair.a.call(t, http.MethodPost, editPath(artifactID), editBody(t, "before", "after", "", false), http.StatusOK)
 		waitForSettlementOwed(t, pair.database, artifactID, true)
-		if _, err := pair.database.Pool.Exec(context.Background(), `
-			update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
-		`, artifactID); err != nil {
-			t.Fatalf("age the document's pending settlement: %v", err)
+		if !agePendingSettlement(t, pair, artifactID) {
+			t.Fatal("the document left no pending settlement for the resumer")
 		}
 		// A period is a bucket of the clock (duty.Exclusive, migration 0115), and the row is owed
 		// through the whole of the first bucket that starts after it aged: no settlement runs
-		// inside the row. Each process's resumption ticks once a minute from its own start, so
+		// inside the row. Each process's resumption ticks at the test cadence from its own start, so
 		// each meets that bucket once; what this counts is how many of those meetings resumed it.
-		period := docs.SettlementResumeInterval
+		period := multiprocessResumptionPeriod
 		start := time.Now().Truncate(period).Add(period)
 		end := start.Add(period)
 		t.Logf("counting the resumptions of the document in the period from %s to %s", start.Format(time.TimeOnly), end.Format(time.TimeOnly))
@@ -7963,8 +7991,9 @@ const relayWait = 30 * time.Second
 // transaction wrote are what the survivor sends.
 func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	t.Run("killed while sending", func(t *testing.T) {
+		t.Parallel()
+		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		sends := listener.hold(listenerSend)
 		pair := startPair(t, listener.quickSweepEnv())
@@ -7996,6 +8025,8 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	})
 
 	t.Run("killed before the send", func(t *testing.T) {
+		t.Parallel()
+		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		lookups := listener.hold(listenerRegistry)
 		pair := startPair(t, listener.quickSweepEnv())
@@ -8231,8 +8262,9 @@ const quickTakeoverWindow = time.Second
 // the claim it renewed last, which the other process's relay sends once it has taken the hold.
 func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	t.Run("sent during the take-over", func(t *testing.T) {
+		t.Parallel()
+		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		// No attempt here is back-dated and no process is killed, so the relay of the process that
 		// holds the publisher hold is the one sender (dispatch://INFRA-7343).
@@ -8262,6 +8294,8 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	})
 
 	t.Run("sent to a session the listener never knows", func(t *testing.T) {
+		t.Parallel()
+		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		// Since R5 (dispatch://INFRA-3740), Dispatch queues a targeted message to a session no
 		// store of the listener holds on that session's own subject, so a released Legion role
@@ -8335,6 +8369,8 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	})
 
 	t.Run("killed during the wait", func(t *testing.T) {
+		t.Parallel()
+		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		pair := startPair(t, listener.quickSweepEnv())
 		holder, _ := waitForPublisher(t, pair, takeOverWithin)
@@ -9329,11 +9365,19 @@ func TestDashboardBuildsAnswersTheBuildsTheLiveProcessesServe(t *testing.T) {
 // main_test.go (keywordFillTookLine, keywordFillStandbyLine).
 const keywordFillLostHoldLine = `msg="dispatch: the keyword fill's hold is lost; it writes nothing more and stands by"`
 
-// keywordFillTakeOverWithin is what a standby gets to take the hold of a holder that renews it no
-// more, killed or frozen: the hold's whole 15 s TTL, since a holder stopped the moment after a
-// renewal leaves the hold its full life to lapse on the database's clock; one 10 s retry of the
-// standby's, which finds it lapsed; and a margin for the take and a first pass.
-const keywordFillTakeOverWithin = 15*time.Second + 10*time.Second + 5*time.Second
+// Keep the take-over deadline independent of the fixture's shorter hold and standby intervals.
+// A stopped process must still lose the actual PostgreSQL hold before its successor can take it.
+const keywordFillTakeOverWithin = 30 * time.Second
+
+func keywordFillFailoverOptions() dispatchOptions {
+	return dispatchOptions{
+		SigningKey: multiprocessSigningKey,
+		Env: map[string]string{
+			"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD":    "1",
+			"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY": "1s",
+		},
+	}
+}
 
 // A killed holder does not release its hold, so its hold lapses and the process that stood by takes
 // it within keywordFillTakeOverWithin of the kill and writes the events written since, whose rows
@@ -9347,10 +9391,11 @@ func TestTheKeywordFillMovesToTheOtherProcessWhenItsHolderIsKilled(t *testing.T)
 	textversionstest.SeedIssue(t, database)
 	writes := recordKeywordFillWrites(t, database)
 	url := databaseURLOf(t, database)
-	first := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})
+	options := keywordFillFailoverOptions()
+	first := startDispatchProcessWith(t, url, options)
 	first.waitHealthy(t)
 	firstHolder := keywordFillHolder(t, first, 30*time.Second)
-	second := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})
+	second := startDispatchProcessWith(t, url, options)
 	second.waitHealthy(t)
 	second.waitForLog(t, 30*time.Second, keywordFillStandbyLine)
 
@@ -9367,7 +9412,7 @@ func TestTheKeywordFillMovesToTheOtherProcessWhenItsHolderIsKilled(t *testing.T)
 	textversionstest.RequireOnlyRowsOf(t, database, textversionstest.OneEach(slices.Concat(before, after)...))
 }
 
-// A process killed while it catches up a log of 20,000 events leaves its cursor where its last
+// A process killed while it catches up a backlog leaves its cursor where its last
 // batch committed, and the process that starts after it continues from that cursor: its first batch
 // starts past it, the rows the killed process wrote are left as they are, and at the end every
 // event has exactly its row, none written twice and none missed.
@@ -9384,7 +9429,8 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	writes := recordKeywordFillWrites(t, database)
-	ids := writeKeywordFillComments(t, database, 20000)
+	// Keep several batches after the stop point so the successor must advance the cursor again.
+	ids := writeKeywordFillComments(t, database, 3501)
 	last := ids[len(ids)-1]
 	url := databaseURLOf(t, database)
 	// What a wait for a process to take the hold gets, read as it starts: the binary's deadline
@@ -9392,9 +9438,10 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	patience := func() time.Duration { return testwait.Bounded(t, 24*time.Hour, 30*time.Second) }
 
 	step := keywordFillStepper(t, database)
-	first := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})
+	options := keywordFillFailoverOptions()
+	first := startDispatchProcessWith(t, url, options)
 	firstHolder := keywordFillHolder(t, first, patience())
-	// Four batches of 500 events, out of forty.
+	// Four batches of 500 events.
 	left := step.through(t, ids[1999])
 	first.kill(t)
 	step.release(t)
@@ -9403,7 +9450,7 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	}
 	kept := keywordRowsThrough(t, database, left)
 
-	second := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})
+	second := startDispatchProcessWith(t, url, options)
 	secondHolder := keywordFillHolder(t, second, patience())
 	testwait.UntilPolling(t, 200*time.Millisecond, "the new process to write every event's rows", func() (int64, bool) {
 		cursor := textversionstest.Cursor(t, database)
@@ -9444,10 +9491,13 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	textversionstest.SeedIssue(t, database)
 	writes := recordKeywordFillWrites(t, database)
 	url := databaseURLOf(t, database)
-	frozen := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey, OwnProcessGroup: true})
+	options := keywordFillFailoverOptions()
+	frozenOptions := options
+	frozenOptions.OwnProcessGroup = true
+	frozen := startDispatchProcessWith(t, url, frozenOptions)
 	frozen.waitHealthy(t)
 	frozenHolder := keywordFillHolder(t, frozen, 30*time.Second)
-	standby := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})
+	standby := startDispatchProcessWith(t, url, options)
 	standby.waitHealthy(t)
 	standby.waitForLog(t, 30*time.Second, keywordFillStandbyLine)
 
@@ -9482,7 +9532,7 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	var afterResume []int64
 	for range 6 {
 		afterResume = append(afterResume, writeKeywordFillComments(t, database, 5)...)
-		time.Sleep(2500 * time.Millisecond)
+		time.Sleep(textversions.ShortTestHoldRenewal / 2)
 	}
 	textversionstest.AwaitRowsUntil(t, database, afterResume, nil)
 

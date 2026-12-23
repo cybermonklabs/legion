@@ -22,28 +22,19 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// enrolCall is one launcher call the broker received: the body it carried, and the launcher
-// credential its proof was signed with, read from the proof rather than the body.
 type enrolCall struct {
 	body       map[string]any
 	credential string
 }
 
-// enrolBroker is a broker's two launcher routes and nothing else. It verifies every proof
-// against the keys credentials names, so a test reads which credential signed rather than
-// trusting the caller to say, and answers what the test scripted.
 type enrolBroker struct {
 	t   *testing.T
 	srv *httptest.Server
 
-	mu sync.Mutex
-	// credentials maps a launcher credential id to the thumbprint of the key that may sign for
-	// it, as the broker's own launcher_credentials table does.
-	credentials map[string]string
-	enrols      []enrolCall
-	revokes     []enrolCall
-	// enrolRefusals and revokeRefusals, when set, answer that many calls of that kind with
-	// enrolStatus/enrolCode (revokeStatus/revokeCode) instead of the success.
+	mu                            sync.Mutex
+	credentials                   map[string]string
+	enrols                        []enrolCall
+	revokes                       []enrolCall
 	enrolRefusals, revokeRefusals int
 	enrolStatus, revokeStatus     int
 	enrolCode, revokeCode         string
@@ -99,8 +90,6 @@ func newEnrolBroker(t *testing.T) *enrolBroker {
 	return b
 }
 
-// verify reads the launcher credential a call's proof was signed with, holding it to the key
-// that credential was minted for.
 func (b *enrolBroker) verify(r *http.Request, method, url string) string {
 	b.t.Helper()
 	v := &proof.Verifier{
@@ -121,8 +110,6 @@ func (b *enrolBroker) verify(r *http.Request, method, url string) string {
 	return subject.LauncherID
 }
 
-// mint records a launcher credential for key, as a trade or an approved machine login does, and
-// answers its id.
 func (b *enrolBroker) mint(id string, key *ecdsa.PrivateKey) string {
 	b.t.Helper()
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
@@ -141,17 +128,11 @@ func (b *enrolBroker) calls() (enrols, revokes []enrolCall) {
 	return append([]enrolCall(nil), b.enrols...), append([]enrolCall(nil), b.revokes...)
 }
 
-// machineIdentityBroker is a helper on a machine that proves an identity of its own: the
-// credential the exchange minted is installed, and no operator file exists at all, since a
-// machine's credential carries no person and nothing may read one for it.
 func machineIdentityBroker(t *testing.T, f *enrolBroker) (*Broker, *ecdsa.PrivateKey, string) {
 	t.Helper()
 	return machineIdentityBrokerOn(t, f, nil)
 }
 
-// machineIdentityBrokerOn is machineIdentityBroker whose Broker runs its timers on c (nil is the
-// wall clock). c is set in the Broker's literal, before its install starts the credential's
-// expiry watch, which reads it: setting Clock after the install would race that read.
 func machineIdentityBrokerOn(t *testing.T, f *enrolBroker, c clock.Clock) (*Broker, *ecdsa.PrivateKey, string) {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -178,20 +159,13 @@ func machineIdentityBrokerOn(t *testing.T, f *enrolBroker, c clock.Clock) (*Brok
 	return b, key, credential
 }
 
-// stubSignIns is a person signed in on the box, as the Broker asks about them: it answers the
-// authority the test gives it, and records every Refused.
 type stubSignIns struct {
 	mu        sync.Mutex
 	authority *cipherclient.Authority
 	err       error
-	// onBox, when set, is the sign-in the store holds, which SignedIn names whatever Current
-	// answers, as for a broker that is not serving; nil names authority's. onBoxErr, when set,
-	// is SignedIn's answer, as for a store with two people signed in and none named.
-	onBox    *cipherclient.Authority
-	onBoxErr error
-	refused  []string
-	// onRefused, when set, runs inside Refused, so a test makes the box's answer change
-	// exactly when the broker rejects the credential.
+	onBox     *cipherclient.Authority
+	onBoxErr  error
+	refused   []string
 	onRefused func()
 	calls     int
 }
@@ -213,9 +187,6 @@ func (s *stubSignIns) Refused(_ context.Context, credentialID string) error {
 	return nil
 }
 
-// SignedIn names the person and the box key's thumbprint of the sign-in on the box, onBox or else
-// the authority the stub answers, as the record on the box would, and nobody where there is none.
-// It neither counts as an ask nor fails with err: it reads the box, not the broker.
 func (s *stubSignIns) SignedIn() (string, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -233,8 +204,6 @@ func (s *stubSignIns) SignedIn() (string, string, error) {
 	return record.Operator, thumbprint, err
 }
 
-// signedIn is the authority of a person signed in on this box: a box key of their own and the
-// credential their trade minted, which carries them as its operator.
 func signedIn(t *testing.T, f *enrolBroker, person, credentialID string) *cipherclient.Authority {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -244,11 +213,6 @@ func signedIn(t *testing.T, f *enrolBroker, person, credentialID string) *cipher
 	return &cipherclient.Authority{Key: key, CredentialID: f.mint(credentialID, key), Operator: person}
 }
 
-// TestAMachinesSessionEnrolsWithNoOperatorAtAll is the regression: a machine's launcher
-// credential carries no person, and an enrolment that states one under it is refused outright
-// (enroll.Service.Create, ErrOperatorMismatch), so the helper must state none — and must not
-// read the operator file at all, which on such a machine names nothing and would fail the
-// enrolment before it was ever sent.
 func TestAMachinesSessionEnrolsWithNoOperatorAtAll(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -273,8 +237,6 @@ func TestAMachinesSessionEnrolsWithNoOperatorAtAll(t *testing.T) {
 	}
 }
 
-// TestAMachineLoginsSessionStillStatesItsApprover: where a person approved this machine's login,
-// the credential carries that person, so the enrolment states them exactly as it always has.
 func TestAMachineLoginsSessionStillStatesItsApprover(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -297,9 +259,6 @@ func TestAMachineLoginsSessionStillStatesItsApprover(t *testing.T) {
 	}
 }
 
-// TestASignedInPersonsSessionEnrolsAsThem: with a sign-in on the box, the session is that
-// person's — signed with their box key under their own credential, stating them — and this
-// machine's credential signs nothing.
 func TestASignedInPersonsSessionEnrolsAsThem(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -323,11 +282,6 @@ func TestASignedInPersonsSessionEnrolsAsThem(t *testing.T) {
 	}
 }
 
-// TestARevokedSignInEnrolsUnderTheMachineInTheSameCall: the broker rejects a credential it
-// revoked with the sign-in, which is the moment the box learns of it. The helper asks the box
-// again and enrols under this machine's own credential in the same call, so the launcher
-// waiting on the enrolment gets one; and this machine's credential, which nothing refused,
-// is still held.
 func TestARevokedSignInEnrolsUnderTheMachineInTheSameCall(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -359,8 +313,6 @@ func TestARevokedSignInEnrolsUnderTheMachineInTheSameCall(t *testing.T) {
 	}
 }
 
-// TestAPersonsCredentialRefusedTwiceIsTheEnrolmentsAnswer: the retry is one, not a loop, so a
-// broker refusing everything answers the caller rather than spinning.
 func TestAPersonsCredentialRefusedTwiceIsTheEnrolmentsAnswer(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -378,9 +330,6 @@ func TestAPersonsCredentialRefusedTwiceIsTheEnrolmentsAnswer(t *testing.T) {
 	}
 }
 
-// TestAnUndecidedSignInFailsTheEnrolmentRatherThanDownscopingIt: a box that cannot say whose
-// sessions these are (two people signed in and nothing naming which, a record it cannot read)
-// enrols nothing, rather than quietly giving the session this machine's lesser authority.
 func TestAnUndecidedSignInFailsTheEnrolmentRatherThanDownscopingIt(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -396,11 +345,6 @@ func TestAnUndecidedSignInFailsTheEnrolmentRatherThanDownscopingIt(t *testing.T)
 	}
 }
 
-// TestRevokeFallsBackToTheMachinesOwnCredential: the broker lets a credential end only the
-// enrolments of its own operator, and the helper keeps no note of which credential enrolled a
-// given session — a key a launcher brought leaves it none. So a 403 from the person's
-// credential is answered by signing with this machine's, and a session the machine enrolled
-// before anyone signed in is still revocable.
 func TestRevokeFallsBackToTheMachinesOwnCredential(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -421,8 +365,6 @@ func TestRevokeFallsBackToTheMachinesOwnCredential(t *testing.T) {
 	}
 }
 
-// TestRevokeUnderOneCredentialIsOneCall: nothing retries a revoke the broker accepted, or one
-// it refused for any reason but "not this credential's".
 func TestRevokeUnderOneCredentialIsOneCall(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)
@@ -435,13 +377,6 @@ func TestRevokeUnderOneCredentialIsOneCall(t *testing.T) {
 	}
 }
 
-// TestBothKindsOfSessionFollowTheBoxAcrossASignIn is the whole rule in one test, over both
-// sessions a helper in machine mode enrols: its own host session (Enroll, a process it pinned
-// and holds the key of) and an agent box's key a launcher brings it (EnrollSessionKey). Before
-// anybody signs in, both enrol under this machine's own credential and state no operator;
-// after `agent-secrets login`, a session registered afresh — either kind — enrols under that
-// person's credential and states them; after the sign-in is revoked, both are back to the
-// machine's. Nothing is restarted between the three: the same Broker answers all six.
 func TestBothKindsOfSessionFollowTheBoxAcrossASignIn(t *testing.T) {
 	t.Parallel()
 	f := newEnrolBroker(t)

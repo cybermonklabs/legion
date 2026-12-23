@@ -28,17 +28,10 @@ import (
 )
 
 const (
-	// loopDebounce and loopTick are the summary loop's debounce and tick as cmd/listener runs it:
-	// ENVOY_CI_DEBOUNCE's default and the loop's one-second tick.
 	loopDebounce = 5 * time.Second
 	loopTick     = time.Second
 )
 
-// loopClock is the fake clock a row's CI store, the writers beside it and its summary loop run on
-// (cistore.WithClock, cistore.WithWriterClock), and the counter of the passes that loop ended
-// (cistore.SummaryPasses, for cistore.WithSummaryObserver). It stands at start, a whole second,
-// until the row moves it, so each record written before the row moves it is stamped at start,
-// where the loop's grid starts too.
 type loopClock struct {
 	fake   *clocktest.Fake
 	start  time.Time
@@ -50,21 +43,10 @@ func newLoopClock() *loopClock {
 	return &loopClock{fake: clocktest.New(start), start: start, passes: &cistore.SummaryPasses{}}
 }
 
-// options put a row's CI store and its summary loop on c: the store stamps its records and waits
-// on c's fake (cistore.WithClock), and its loop reports each pass it ends to c's passes
-// (cistore.WithSummaryObserver), which runTo waits on.
 func (c *loopClock) options() []cistore.Option {
 	return []cistore.Option{cistore.WithClock(c.fake), cistore.WithSummaryObserver(c.passes)}
 }
 
-// settle runs the summary loop as production's grid runs over a head whose records were all
-// written at start, through each pass the loop arms (runTo). Once store's cache holds key's record
-// as the CI bucket does (awaitCachedAsStored), so the loop's change feed has named the record's last
-// write, and the loop has armed the grid's first instant, where its timer stands until the clock
-// first moves since a wake the loop takes then arms no earlier one, it runs the loop up to just
-// before the head's debounce runs out, by which no pass has claimed or settled the head, and then
-// up to that instant, where the clock must stand: the pass there publishes the head's settlement.
-// A loop that never wakes for the debounce leaves the clock short of it, and fails naming it.
 func (c *loopClock) settle(t *testing.T, store *cistore.Store, conn *natsgo.Conn, key string) {
 	t.Helper()
 	awaitCachedAsStored(t, store, conn, key)
@@ -80,10 +62,6 @@ func (c *loopClock) settle(t *testing.T, store *cistore.Store, conn *natsgo.Conn
 	cistore.RunSummaryLoopAt(t, c.fake, c.passes, due, "the summary loop's pass at the head's debounce")
 }
 
-// settleAt runs the summary loop over a head whose last write landed at wrote, where settle runs
-// it over one whose writes all landed at start: once store's cache holds key's record as the
-// bucket does, it runs each pass the loop arms up to just before that write's debounce runs out,
-// and then the pass at that instant, which publishes the head's settlement.
 func (c *loopClock) settleAt(t *testing.T, store *cistore.Store, conn *natsgo.Conn, key string, wrote time.Time) {
 	t.Helper()
 	awaitCachedAsStored(t, store, conn, key)
@@ -92,19 +70,11 @@ func (c *loopClock) settleAt(t *testing.T, store *cistore.Store, conn *natsgo.Co
 	cistore.RunSummaryLoopAt(t, c.fake, c.passes, due, "the summary loop's pass at the head's debounce after its later write")
 }
 
-// runTo runs the summary loop through each pass it arms up to until (cistore.RunSummaryLoopTo): it
-// moves the clock only while the loop's timer is armed, and only to that timer's instant, earliest
-// first, and returns once the loop arms nothing up to until, each pass the moves ran ended, and
-// published what it publishes. While no record is being written the loop's timer is the one armed
-// on the clock.
 func (c *loopClock) runTo(t *testing.T, until time.Time) {
 	t.Helper()
 	cistore.RunSummaryLoopTo(t, c.fake, c.passes, until)
 }
 
-// ciBucket is the CI record bucket on conn through the jetstream package, whose calls take the
-// test's deadline as their context (testnats.Context): nats.go's older KeyValue, Get and Keys take
-// none, and end at a timeout of their own.
 func ciBucket(t *testing.T, conn *natsgo.Conn) jetstream.KeyValue {
 	t.Helper()
 	js, err := jetstream.New(conn)
@@ -118,9 +88,6 @@ func ciBucket(t *testing.T, conn *natsgo.Conn) jetstream.KeyValue {
 	return kv
 }
 
-// awaitCachedAsStored waits until store's cache holds key's record as the CI bucket holds it, so
-// the summary loop's change feed has named the record's last write before the row moves the loop's
-// clock: a pass that ran before the cache had that write would judge the record it replaced.
 func awaitCachedAsStored(t *testing.T, store *cistore.Store, conn *natsgo.Conn, key string) {
 	t.Helper()
 	entry, err := ciBucket(t, conn).Get(testnats.Context(t), key)
@@ -144,8 +111,6 @@ func awaitCachedAsStored(t *testing.T, store *cistore.Store, conn *natsgo.Conn, 
 	})
 }
 
-// nextMsg waits for sub's next message until the test binary's deadline less testwait's margin
-// (testwait.Context), and fails the test naming what, the message it waited for, when none comes.
 func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 	t.Helper()
 	msg, err := sub.NextMsgWithContext(testwait.Context(t))
@@ -155,10 +120,6 @@ func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 	return msg
 }
 
-// TestEndToEndCheckRunToChecks drives the listener's real webhook, CI store,
-// and NATS loop. CI webhooks publish nothing raw; one settled checks envelope
-// is emitted for the PR after the quiet period. The store and its loop run at
-// cmd/listener's debounce and tick on a fake clock the test moves (loopClock).
 func TestEndToEndCheckRunToChecks(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -236,11 +197,6 @@ func TestEndToEndCheckRunToChecks(t *testing.T) {
 	}
 }
 
-// A check run GitHub names no pull request for still belongs to one: its check suite's head
-// branch is the ref that pull request's head is fetched by. The listener records it under that
-// number, and the settlement it publishes for the number names the failed check among its
-// failing checks. The store and its loop run at cmd/listener's debounce and tick on a fake clock
-// the test moves (loopClock).
 func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -311,7 +267,6 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 		t.Fatalf("settlement = %+v, want pull request 42 at %s failing ci-ok", sum, sha)
 	}
 
-	// Publishing the settlement follows the durable write, not delivery to the local cache.
 	entry, err := ciBucket(t, client.Conn).Get(testnats.Context(t), cistore.Key("example-org", "example-repo", "42", sha))
 	if err != nil {
 		t.Fatalf("read the durable CI record: %v", err)
@@ -325,10 +280,6 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 	}
 }
 
-// A handoff push can carry GitHub's skip-checks trailer, so the pull request's new head runs no CI,
-// and the code head it replaced settles afterwards. That settlement is published, carrying the
-// code head's SHA, though the code head is no longer the pull request's head. The store and its
-// loop run at cmd/listener's debounce and tick on a fake clock the test moves (loopClock).
 func TestEndToEndACodeHeadSettlesAfterASkippedHandoffHead(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -380,7 +331,6 @@ func TestEndToEndACodeHeadSettlesAfterASkippedHandoffHead(t *testing.T) {
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}}
 	}`, code), "d1")
-	// The handoff head replaces the code head while its run is still going, and starts none.
 	pullRequest("synchronize", handoff, "2026-09-07T03:00:30Z", "d2")
 	postEvent("check_run", fmt.Sprintf(`{
 		"action": "completed",
@@ -404,9 +354,6 @@ func TestEndToEndACodeHeadSettlesAfterASkippedHandoffHead(t *testing.T) {
 	}
 }
 
-// heldE2E is the listener's real webhook, CI store and summary loop of a row that drives a CI
-// delivery naming no pull request: the handler posts signed deliveries, the loop runs on the row's
-// fake clock (loopClock), and checks is every settlement published for example-org/example-repo.
 type heldE2E struct {
 	c      *loopClock
 	store  *cistore.Store
@@ -415,7 +362,6 @@ type heldE2E struct {
 	post   func(event, body, delivery string)
 }
 
-// startHeldE2E starts that rig on a NATS server of the test's own.
 func startHeldE2E(t *testing.T) *heldE2E {
 	t.Helper()
 	_, uri := testnats.Start(t)
@@ -450,8 +396,6 @@ func startHeldE2E(t *testing.T) *heldE2E {
 	}}
 }
 
-// openPullRequest posts the pull request's opened delivery and the completed check run of name at
-// sha that lists it.
 func (r *heldE2E) openPullRequest(t *testing.T, number, sha, name string, runID int, delivery string) {
 	t.Helper()
 	r.post("pull_request", fmt.Sprintf(`{
@@ -470,8 +414,6 @@ func (r *heldE2E) openPullRequest(t *testing.T, number, sha, name string, runID 
 	}`, runID, name, sha, number), delivery)
 }
 
-// postUnattributed posts the completed check run of name at sha as GitHub sends one of a merged
-// pull request's head: no pull request listed, and the check suite's head branch the branch's own.
 func (r *heldE2E) postUnattributed(name, sha string, runID int, delivery string) {
 	r.post("check_run", fmt.Sprintf(`{
 		"action": "completed",
@@ -484,7 +426,6 @@ func (r *heldE2E) postUnattributed(name, sha string, runID int, delivery string)
 	}`, runID, name, sha), delivery)
 }
 
-// settlement is the subject and the summary of the next settlement on the rig's subscription.
 func (r *heldE2E) settlement(t *testing.T, what string) (string, cistore.Summary) {
 	t.Helper()
 	msg := nextMsg(t, r.checks, what)
@@ -499,12 +440,6 @@ func (r *heldE2E) settlement(t *testing.T, what string) (string, cistore.Summary
 	return msg.Subject, sum
 }
 
-// GitHub lists only open pull requests on a check run, so a run that ends, or is rerun, after its
-// pull request merges arrives with no pull request named. The listener records it onto the record
-// it holds of that commit, and the summary loop settles that record again, on the pull request's
-// own subject, naming the run. The head is a SHA-256 repository's commit, 64 hexadecimal digits,
-// which some of Legion's repositories use: every key the listener writes takes it as it takes a
-// SHA-1 repository's 40.
 func TestEndToEndACheckRunNamingNoPullRequestSettlesTheRecordHeldForItsCommit(t *testing.T) {
 	r := startHeldE2E(t)
 	const (
@@ -533,11 +468,6 @@ func TestEndToEndACheckRunNamingNoPullRequestSettlesTheRecordHeldForItsCommit(t 
 	}
 }
 
-// A CI delivery that names no pull request, at a commit the listener holds no record of, records
-// nothing and settles nothing: the listener makes no record keyed by no pull request, which the
-// summary loop could never settle on a pull request's subject and which would hold every push and
-// merge-queue commit for the bucket's whole age. The settlement of another pull request's own
-// commit, which the same rig publishes first, is the control.
 func TestEndToEndACheckRunNamingNoPullRequestAtAnUnheldCommitRecordsNothing(t *testing.T) {
 	r := startHeldE2E(t)
 	const (

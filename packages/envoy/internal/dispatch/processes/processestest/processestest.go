@@ -1,9 +1,3 @@
-// Package processestest builds and inspects databases that ran main's original column-adding
-// registration migrations, with a process registered by that build before the head's carry
-// migration runs.
-//
-// It imports neither processes nor storetest, so internal tests of processes import it without an
-// import cycle and non-test environment-read guards see no storetest import outside storetest.
 package processestest
 
 import (
@@ -25,70 +19,35 @@ var originalExcerptMigrationSQL string
 var originalKeywordMigrationSQL string
 
 const (
-	// SharedPrefix20261202061244Key is the storetest template key for a database this build's
-	// migrations brought from empty through 20261202061244 (MigrateThrough20261202061244): the
-	// schema both upgraded-from-main databases hold before either applies anything else, which
-	// their templates copy.
 	SharedPrefix20261202061244Key = "upgraded from main shared prefix through 20261202061244"
 
-	// UpgradedFromMain8684184eKey is the storetest template key for a database migrated
-	// through main's original 20261205112557_reference_excerpt_owed migration, holding
-	// MainProcessID registered with excerpts_owed_by_document = true, and then upgraded by the
-	// head's migrations.
 	UpgradedFromMain8684184eKey = "upgraded from main 8684184e 20261205112557_reference_excerpt_owed"
 
-	// UpgradedFromMain8e961bebKey is the storetest template key for a database that ran
-	// both original column-adding registration migrations and main 8e961beb's admit before head.
 	UpgradedFromMain8e961bebKey = "upgraded from main 8e961beb"
 
-	// MainProcessID is the server_processes.instance written as main's admit wrote it before
-	// head's carry migration: excerpts_owed_by_document true, keyword_spec_vectors 1 where its
-	// original migration ran, and no registration-table row of either kind.
 	MainProcessID = "00000000-0000-4000-8000-000000007254"
 
-	// MainProcessSigningKey is the DISPATCH_SIGNING_KEY setting whose fingerprints MainProcessID
-	// carries, so head registrations using the same key are admitted beside it.
 	MainProcessSigningKey = "K0"
 
-	// MainProcessSigningKeyFingerprint is auth's fingerprint of MainProcessSigningKey, the one
-	// fingerprint MainProcessID registers. It matches
-	// auth.ParseSigningKeys(MainProcessSigningKey).Fingerprints(). The package holds the value
-	// rather than computing it because the module-order rule dispatch-module-order-platform
-	// refuses an import of auth from internal/dispatch/processes. Update this value manually if
-	// MainProcessSigningKey changes.
 	MainProcessSigningKeyFingerprint = "bd835cc9563c4d6c9d29d628b96d72a7"
 
-	// OriginalExcerptMigrationVersion is the excerpt registration migration rewritten in place.
 	OriginalExcerptMigrationVersion = 20261205112557
 
-	// OriginalExcerptMigrationName is the file name recorded for main's original 20261205112557
-	// text.
 	OriginalExcerptMigrationName = "20261205112557_reference_excerpt_owed.up.sql"
 
-	// OriginalExcerptMigrationChecksum is the sha256 of main 8684184e's verbatim
-	// 20261205112557_reference_excerpt_owed.up.sql text.
 	OriginalExcerptMigrationChecksum = "781a20e23f3965ae69ba3d2358fc11e452e4735a990ab131f0c70767ec0c2446"
 
-	// OriginalKeywordMigrationVersion is the keyword registration migration rewritten in place.
 	OriginalKeywordMigrationVersion = 20261202072449
 
-	// OriginalKeywordMigrationName is main 8e961beb's keyword migration file name.
 	OriginalKeywordMigrationName = "20261202072449_search_text_versions_spec.up.sql"
 
-	// OriginalKeywordMigrationChecksum is the sha256 of main 8e961beb's verbatim keyword text.
 	OriginalKeywordMigrationChecksum = "31977d88eb84b8fe93036cb3471661784c7baa6ac1146f84b97ab34f38894c01"
 
-	// CarryMigrationVersion adds both registration tables to databases that ran replaced text.
 	CarryMigrationVersion = 20261206134926
 
-	// CarryMigrationName is the carry migration's file name, which schema_migrations records.
 	CarryMigrationName = "20261206134926_server_process_registrations.up.sql"
 )
 
-// MigrateUpgradedFromMain8684184e rebuilds, from an empty database, the shape and pgmigrate
-// identity of a database that ran main 8684184e's original 20261205112557_reference_excerpt_owed
-// text: MigrateThrough20261202061244, then FinishUpgradedFromMain8684184e, on the database
-// databaseURL names. It is passed to storetest.OpenFrom.
 func MigrateUpgradedFromMain8684184e(databaseURL string) error {
 	ctx := context.Background()
 	if err := MigrateThrough20261202061244(ctx, databaseURL); err != nil {
@@ -97,10 +56,6 @@ func MigrateUpgradedFromMain8684184e(databaseURL string) error {
 	return FinishUpgradedFromMain8684184e(ctx, databaseURL)
 }
 
-// MigrateUpgradedFromMain8e961beb rebuilds, from an empty database, a database that ran both of
-// main 8e961beb's original registration migrations and its admit before head's carry migration:
-// MigrateThrough20261202061244, then FinishUpgradedFromMain8e961beb, on the database databaseURL
-// names. It is passed to storetest.OpenFrom.
 func MigrateUpgradedFromMain8e961beb(databaseURL string) error {
 	ctx := context.Background()
 	if err := MigrateThrough20261202061244(ctx, databaseURL); err != nil {
@@ -109,14 +64,8 @@ func MigrateUpgradedFromMain8e961beb(databaseURL string) error {
 	return FinishUpgradedFromMain8e961beb(ctx, databaseURL)
 }
 
-// MigrateThrough20261202061244 applies this build's migrations through 20261202061244, the last
-// version below main 8e961beb's original 20261202072449, to the database databaseURL names. Both
-// upgraded-from-main databases run this build's files alone up to there, so a template of it
-// (SharedPrefix20261202061244Key) serves as the start of both FinishUpgradedFromMain8684184e and
-// FinishUpgradedFromMain8e961beb. It closes its store's pool before it returns.
 func MigrateThrough20261202061244(ctx context.Context, databaseURL string) error {
 	return onStore(ctx, databaseURL, func(database *store.Store) error {
-		// MigrateThrough requires an existing version; this is the last one below 20261202072449.
 		if err := database.MigrateThrough(ctx, 20261202061244); err != nil {
 			return fmt.Errorf("migrate through 20261202061244: %w", err)
 		}
@@ -124,17 +73,6 @@ func MigrateThrough20261202061244(ctx context.Context, databaseURL string) error
 	})
 }
 
-// FinishUpgradedFromMain8684184e brings a database at 20261202061244 (MigrateThrough20261202061244)
-// to the shape and pgmigrate identity of one that ran main 8684184e's original
-// 20261205112557_reference_excerpt_owed text. It applies this build's migrations through
-// 20261205103102, main 8684184e's last version below 20261205112557, then the verbatim original
-// text recorded under its original identity, then this build's migrations through 20261206023337,
-// main 8684184e's newest version. Those are this build's files, not main 8684184e's whole set: a
-// later main adds versions below 20261206023337 (20261205141619). It then registers MainProcessID
-// with excerpts_owed_by_document = true as main's admit did, runs this build's store.Migrate over
-// it, and builds the search indexes. It runs this build's 20261202072449, which main 8684184e did
-// not have, so the database has no server_processes.keyword_spec_vectors column.
-// It closes its store's pool before returning.
 func FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) error {
 	return onStore(ctx, databaseURL, func(database *store.Store) error {
 		if err := database.MigrateThrough(ctx, 20261205103102); err != nil {
@@ -148,8 +86,6 @@ func FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) err
 			return err
 		}
 
-		// These migrations' judgment of the recorded rows accepts the original 20261205112557
-		// identity.
 		if err := database.MigrateThrough(ctx, 20261206023337); err != nil {
 			return fmt.Errorf("migrate through main 8684184e tip (20261206023337): %w", err)
 		}
@@ -171,13 +107,6 @@ func FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) err
 	})
 }
 
-// FinishUpgradedFromMain8e961beb brings a database at 20261202061244
-// (MigrateThrough20261202061244) to main 8e961beb's: it applies main 8e961beb's verbatim original
-// keyword registration text, this build's files up to its verbatim original excerpt registration
-// text, that text, and this build's files through that main's newest version, 20261206113015,
-// recording both originals under their original identities. It registers MainProcessID exactly as
-// that build's admit did, with both old column values and neither registration row, then runs
-// head's carry migration and builds the search indexes. It closes its store's pool before returning.
 func FinishUpgradedFromMain8e961beb(ctx context.Context, databaseURL string) error {
 	return onStore(ctx, databaseURL, func(database *store.Store) error {
 		if err := applyOriginal(ctx, database, pgmigrate.Migration{
@@ -215,8 +144,6 @@ func FinishUpgradedFromMain8e961beb(ctx context.Context, databaseURL string) err
 	})
 }
 
-// onStore runs step on a store opened on the database databaseURL names, and closes the store's
-// pool before it returns.
 func onStore(ctx context.Context, databaseURL string, step func(database *store.Store) error) error {
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -226,9 +153,6 @@ func onStore(ctx context.Context, databaseURL string, step func(database *store.
 	return step(database)
 }
 
-// buildSearchIndexes builds the search indexes after migration, as a boot does on a small table,
-// and drops the indexes this release retires (store.Store.RetireIndexes), as a boot does once it
-// serves: migration 0072 built the all-kind graph on this database too.
 func buildSearchIndexes(ctx context.Context, database *store.Store) error {
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		return fmt.Errorf("build the search indexes on the upgraded database: %w", err)
@@ -239,8 +163,6 @@ func buildSearchIndexes(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// applyOriginal checks the embedded text's checksum and applies it with its original identity in
-// one transaction, as main's runner did.
 func applyOriginal(ctx context.Context, database *store.Store, original pgmigrate.Migration) error {
 	if got := pgmigrate.Checksum([]byte(original.SQL)); got != original.Checksum {
 		return fmt.Errorf("embedded original %s has sha256 %s, want %s", original.Name, got, original.Checksum)
@@ -262,9 +184,6 @@ func applyOriginal(ctx context.Context, database *store.Store, original pgmigrat
 	return nil
 }
 
-// SetMainProcessHeartbeat moves MainProcessID's heartbeat to now() + offset on the database's
-// clock. Pass a positive offset to keep it live throughout a test, or a negative offset past
-// LiveWindow to make it stale.
 func SetMainProcessHeartbeat(t testing.TB, database *store.Store, offset time.Duration) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(),
@@ -275,8 +194,6 @@ func SetMainProcessHeartbeat(t testing.TB, database *store.Store, offset time.Du
 	}
 }
 
-// DeregisterMainProcess deletes MainProcessID from server_processes, as both original builds'
-// Deregister did.
 func DeregisterMainProcess(t testing.TB, database *store.Store) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(),
@@ -286,8 +203,6 @@ func DeregisterMainProcess(t testing.TB, database *store.Store) {
 	}
 }
 
-// ExcerptRegistrationExists reports whether server_process_excerpts_owed_by_document holds a row
-// for instance.
 func ExcerptRegistrationExists(t testing.TB, database *store.Store, instance string) bool {
 	t.Helper()
 	var exists bool
@@ -298,8 +213,6 @@ func ExcerptRegistrationExists(t testing.TB, database *store.Store, instance str
 	return exists
 }
 
-// KeywordRegistration reports whether instance has a keyword registration row and its value.
-// A missing row answers false and 0.
 func KeywordRegistration(t testing.TB, database *store.Store, instance string) (exists bool, vectors int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `

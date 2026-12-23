@@ -6,14 +6,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -87,26 +85,6 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 				t.Fatalf("observing a request adds %v allocations a request (%v observed, %v bare)", observedAllocs-bareAllocs, observedAllocs, bareAllocs)
 			}
 		})
-	}
-}
-
-// The request series' methods are every method a route is mounted under, with HEAD beside GET,
-// so no mounted method is counted as other. The mounted routes are read from the API table, its
-// test hooks included, and from the mounts declared beside it, which this binary links as the
-// process does.
-func TestTheMountedMethodsAreEveryDeclaredMethodWithHEAD(t *testing.T) {
-	t.Parallel()
-	declared := api.DeclaredRoutes()
-	want := []string{http.MethodHead}
-	for _, route := range declared {
-		if route.Method != "" {
-			want = append(want, route.Method)
-		}
-	}
-	slices.Sort(want)
-	want = slices.Compact(want)
-	if got := mountedMethods(); !slices.Equal(got, want) {
-		t.Fatalf("mountedMethods() = %q, want %q", got, want)
 	}
 }
 

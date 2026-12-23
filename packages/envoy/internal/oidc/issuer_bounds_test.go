@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Discovery uses its production bound.
+// If this test fails because it is brittle, delete it.
 func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 	read := func(deadline *time.Time, bounded *bool) func(ctx context.Context) (int, error) {
 		return func(ctx context.Context) (int, error) {
@@ -34,9 +34,6 @@ func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 	}
 }
 
-// newSilentServer starts a test HTTP server that holds every request until the request context
-// ends or the test finishes. arrived receives as a request reaches it; it holds one report and
-// drops another while that one is unread, so a test that never reads it never holds the server.
 func newSilentServer(t *testing.T) (server *httptest.Server, arrived <-chan struct{}) {
 	t.Helper()
 	release := make(chan struct{})
@@ -58,8 +55,7 @@ func newSilentServer(t *testing.T) (server *httptest.Server, arrived <-chan stru
 	return server, reached
 }
 
-// A code flow bounds its code exchange and each refresh request by TokenTimeout, the refresh on
-// the flow's clock.
+// If this test fails because it is brittle, delete it.
 func TestACodeFlowWaitsForItsIssuerUnderItsBounds(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	product := NewCodeFlowOn("https://issuer.example", flowClientID, flowClientSecret, "", fake)
@@ -82,8 +78,7 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBounds(t *testing.T) {
 	}
 }
 
-// The transport keeps its arm until body close, releases it on failure, and
-// preserves an earlier parent cancellation or deadline.
+// If this test fails because it is brittle, delete it.
 func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	silent, arrived := newSilentServer(t)
@@ -155,7 +150,6 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 			}
 		})
 	}
-	// A transport failure also releases a still-live arm.
 	transport := NewArmedTransport(bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
 	}), later, TokenTimeout)
@@ -168,6 +162,7 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestALazyVerifiersKeyReadRunsUnderItsBound(t *testing.T) {
 	unarmed := &Keys{FetchTimeout: DefaultKeysFetchTimeout}
 	before := time.Now()

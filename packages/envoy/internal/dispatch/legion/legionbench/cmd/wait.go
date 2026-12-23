@@ -13,31 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The wait before the drive appends (R8's "Before step 4"): the server's Legion state intake has
-// read the stand-in whole once and recorded the read (legion_reads), and, where the server runs
-// the Legion facts consumer (this head), the consumer has read the project whole under the running
-// build (issue_facts_computed names it), its cursors stand at the heads of its three feeds, and the
-// outbox holds nothing to drain.
-
-// pollEvery is how often the wait reads the consumer's state. The consumer is a woken loop: an
-// event, an observation or a drained change wakes its next pass as soon as the running one ends,
-// so a cursor that stood still for a whole poll had a pass in which to move.
 const pollEvery = 5 * time.Second
 
-// lagPolls is how many polls old the heads a cursor is held to are: each cursor must stand at or
-// past where its feed stood lagPolls polls before. The rows the consumer writes log changes after
-// its own cursor, so its change cursor reaches a head only on its next pass, which the drain of
-// those changes wakes as soon as the pass that wrote them ends.
 const lagPolls = 3
 
-// heads is where each feed the consumer reads stands.
 type heads struct {
 	events, observations, changes int64
 }
 
-// consumerState is what one poll read: the feeds' heads, the newest read of the project's daemon,
-// and, where the database has the consumer's tables, its cursors by name, the build its record of
-// the project's whole read names, and the outbox's rows.
 type consumerState struct {
 	heads    heads
 	readOK   bool
@@ -47,11 +30,6 @@ type consumerState struct {
 	pending  int64
 }
 
-// waitConsumers polls until the server has caught up (caughtUp) on two polls in a row. Once
-// timeout has passed, the first poll that finds something still owed fails the wait with what is
-// owed and the bound (`<what is still owed> after <timeout>`), so a server that will not catch up
-// ends the arm rather than holding the Job to its deadline. facts says whether the server runs
-// the facts consumer.
 func waitConsumers(ctx context.Context, r *report, pool *store.Pool, project, build string, facts bool, timeout time.Duration) error {
 	started := time.Now()
 	var seen []heads
@@ -85,8 +63,6 @@ func waitConsumers(ctx context.Context, r *report, pool *store.Pool, project, bu
 	}
 }
 
-// readConsumers reads the feeds' heads, the newest read of the project's daemon and, with facts,
-// the consumer's cursors, its record of the whole read and the outbox.
 func readConsumers(ctx context.Context, pool *store.Pool, project string, facts bool) (consumerState, error) {
 	state := consumerState{facts: map[string]int64{}}
 	if err := pool.QueryRow(ctx, `
@@ -103,8 +79,6 @@ func readConsumers(ctx context.Context, pool *store.Pool, project string, facts 
 	if !facts {
 		return state, nil
 	}
-	// Read after the heads, so a cursor at or past a head read above stands at or past every row
-	// committed before that read.
 	rows, err := pool.Query(ctx, `select name, position from issue_facts_cursor`)
 	if err != nil {
 		return consumerState{}, fmt.Errorf("read the Legion facts' cursors: %w", err)
@@ -126,11 +100,6 @@ func readConsumers(ctx context.Context, pool *store.Pool, project string, facts 
 	return state, nil
 }
 
-// caughtUp is what the server still owes, none once it has caught up: a good read of the
-// project's daemon; and with facts the project read whole under build, each of the consumer's
-// three cursors at or past previous, where its feed stood lagPolls polls before (a feed the
-// server's own passes keep writing is never still, so a cursor is held to a head it has had whole
-// passes to reach), and an empty outbox.
 func (s consumerState) caughtUp(project, build string, facts bool, previous *heads) []string {
 	var missing []string
 	if !s.readOK {
@@ -161,7 +130,6 @@ func (s consumerState) caughtUp(project, build string, facts bool, previous *hea
 	return missing
 }
 
-// summary is one line of the state.
 func (s consumerState) summary() string {
 	read := "none"
 	if s.readAt != nil {

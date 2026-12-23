@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stalledHolds is a lease pool whose every statement waits for its context to end and then fails
-// with the context's error, as a database that stops answering leaves a caller.
 type stalledHolds struct{}
 
 func (stalledHolds) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
@@ -32,26 +30,17 @@ func (stalledHolds) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
 	return stalledRow{err: ctx.Err()}
 }
 
-// stalledRow is the row stalledHolds answers once the read's context has ended.
 type stalledRow struct{ err error }
 
 func (r stalledRow) Scan(...any) error { return r.err }
 
-// Each try an intake makes to take its durable ends at production's bound on the hold's clock: the
-// read of the hold intakeHoldRenew after the try starts (takeHold), and the step a take-over runs
-// before it changes the durable takeOverCallTimeout after it starts (runBeforeTakeOver). A test
-// process's deadline (WithTakeDeadline) ends both at that moment instead. Each part of a row
-// stalls the try on a database that does not answer, waits for the try to arm its bound on a fake
-// hold clock that stands at its start, moves the clock to that bound, and requires the try to end
-// there with its ERROR line: the hold not taken, and the take-over not going on.
 func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	start := fakeIntakeClock().Now()
 	deadline := start.Add(time.Hour)
 	for _, row := range []struct {
-		name    string
-		options []IntakeOption
-		// hold and step are when the hold's read and the step before a take-over end, from start.
+		name       string
+		options    []IntakeOption
 		hold, step time.Duration
 	}{
 		{name: "production's bounds", hold: intakeHoldRenew, step: takeOverCallTimeout},
@@ -96,7 +85,6 @@ func TestATryToTakeTheDurableEndsAtItsBound(t *testing.T) {
 	}
 }
 
-// requireErrorLogged fails t unless logs hold a record at ERROR whose message is message.
 func requireErrorLogged(t *testing.T, logs func() []map[string]any, message string) {
 	t.Helper()
 	for _, record := range logs() {

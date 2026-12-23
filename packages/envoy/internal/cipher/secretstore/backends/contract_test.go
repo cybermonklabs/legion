@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
-// storeRigs are the rigs the store contract runs on, by Backend.ID(): each store over its fake.
 var storeRigs = map[string]func(t *testing.T) secretstoretest.StoreRig{
 	"aws":         awsRig,
 	"gcp":         gcpRig,
@@ -28,8 +27,6 @@ var storeRigs = map[string]func(t *testing.T) secretstoretest.StoreRig{
 	"onepassword": onePasswordRig,
 }
 
-// TestEachRegisteredStoreRunsTheContract runs the store contract on every store the registry holds,
-// on its row of storeRigs, and fails naming a registered store that has no row.
 func TestEachRegisteredStoreRunsTheContract(t *testing.T) {
 	stores := backends.All()
 	if len(stores) == 0 {
@@ -45,9 +42,6 @@ func TestEachRegisteredStoreRunsTheContract(t *testing.T) {
 	}
 }
 
-// awsRig is the AWS store over awstest.Local, the stand-in for the Secrets Manager and KMS calls it
-// reads with: a secret off the key names another key, and an Unfilled one carries the create label
-// as a tag and holds no value.
 func awsRig(t *testing.T) secretstoretest.StoreRig {
 	const (
 		prefix   = "example/agent-secrets/"
@@ -78,9 +72,6 @@ func awsRig(t *testing.T) secretstoretest.StoreRig {
 	}
 }
 
-// gcpRig is the GCP store over the fake Secret Manager: a secret off the key is on Google's default
-// one, an Unfilled one carries the create label and holds no version, and one scheduled for
-// deletion has an expire_time.
 func gcpRig(t *testing.T) secretstoretest.StoreRig {
 	const (
 		project = gcptest.Project
@@ -126,8 +117,6 @@ func gcpRig(t *testing.T) secretstoretest.StoreRig {
 	}
 }
 
-// memoryRig is the memory store: a secret off the key is marked OffKey, and an Unfilled one carries
-// the create label as a tag and holds no value.
 func memoryRig(*testing.T) secretstoretest.StoreRig {
 	const prefix = "example/agent-secrets/"
 	store := memory.New()
@@ -151,11 +140,8 @@ func memoryRig(*testing.T) secretstoretest.StoreRig {
 	}
 }
 
-// onePasswordVault is the vault the rigs read: an id of 1Password's form, and no real vault's.
 const onePasswordVault = "vault0000000000000000000aa"
 
-// onePasswordRig is the 1Password store over its fake vault, on the rig the live run gives a real
-// vault (onepasswordtest.StoreRig), with a fake clock that Pass moves.
 func onePasswordRig(*testing.T) secretstoretest.StoreRig {
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}

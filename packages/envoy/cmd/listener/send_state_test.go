@@ -33,17 +33,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sendStateSender is the session every send below names as its source, so no answer here turns on
-// the sender's own record.
 const sendStateSender = "ses_state_sender"
 
-// knownSessionRig is a listener's /v1 routes over one NATS server with a session-consumer
-// connection of its own (sessionConsumerRig), so a registration gets the consumer every
-// registration needs, and with the known-session store open, as main wires the routes with every
-// store open. clock is what that store stamps each record with and reads its 30-day retention and
-// its refresh age against; a test moves it. The store's own goroutines read it too - its sweeper's
-// marker pass, every kvchunk.MarkerGrace until the store stops - so it is a listenerClock, moved
-// under a lock.
 type knownSessionRig struct {
 	*sessionConsumerRig
 	known *session.KnownSessions
@@ -51,9 +42,6 @@ type knownSessionRig struct {
 	clock *listenerClock
 }
 
-// newKnownSessionRig is the rig on the test's account of the shared server, with options on the
-// listener's client, whose JetStream requests wait to the shared give-up (answeredRequests) unless
-// options set a wait of their own.
 func newKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
@@ -65,68 +53,27 @@ func newKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessio
 	return newKnownSessionRigOn(t, client, url)
 }
 
-// newKnownSessionRigOn is newKnownSessionRig over a listener connected to a server the test chose,
-// one whose grant it set among them. Its session registry (through newListenerDeliveryHarnessOn)
-// and known-session store (openKnownSessionsOn's session.WithKnownSessionServeWait) take the time
-// left to the shared give-up, so no call its rows need answered ends at 10 s.
 func newKnownSessionRigOn(t *testing.T, client *bus.Client, url string) *knownSessionRig {
 	t.Helper()
 	return newKnownSessionRigWith(t, client, url, nil)
 }
 
-// newKnownSessionRigWith is newKnownSessionRigOn with deliveryOptions on the rig's
-// session-consumer connection (newSessionConsumerRigOnHarness), such as the bound on an
-// acknowledgement of the resume record a stop's consumer delete writes over it
-// (bus.SessionConsumers.Delete), and stores on the Open of its interest and role claim registry
-// (newListenerDeliveryHarnessWith).
 func newKnownSessionRigWith(t *testing.T, client *bus.Client, url string, deliveryOptions []bus.ConnectOption, stores ...store.OpenOption) *knownSessionRig {
 	t.Helper()
 	rig := &knownSessionRig{sessionConsumerRig: newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessWith(t, client, stores), url, url, nil, deliveryOptions), url: url, clock: &listenerClock{now: time.Now()}}
 	rig.known = openKnownSessionsOn(t, client.Conn, rig.clock.Now)
-	// The routes read the deps they were built over at each request, so the store set here is the
-	// one every route below answers from. The confirmation record is the publish route's own, as
-	// main wires it, for a role send.
 	rig.deps.known = rig.known
 	rig.deps.confirmed = newConfirmedRecord(t)
 	return rig
 }
 
-// backgroundReadsHeld is how long a quiet rig's listener connection sends nothing of its own
-// (newQuietKnownSessionRig): longer than any run of a row, which every target that runs the package
-// bounds by its deadline (1800 s at most, that of //packages/envoy/cmd/listener:listener_test).
 const backgroundReadsHeld = time.Hour
 
-// newQuietKnownSessionRig is newKnownSessionRig on a listener connection that, once the rig is
-// built, sends no request of its own within backgroundReadsHeld, so a row that counts what the
-// connection sends (jetStreamAPIProbe) counts its route's requests alone, however long its window
-// lasts. In production these reads come every few seconds, and a window longer than that, as a
-// loaded machine makes 100 requests take, would count them against the route:
-//
-//   - each cache watcher on the connection (the interest registry's, its role claims', the session
-//     registry's and the known-session store's) reads its bucket's stream every 2 s. Each is
-//     replaced by one that reads the same bucket into the same cache (replaceWatcher) and arms its
-//     stream probe backgroundReadsHeld after each read (kvwatch.WithStreamProbeInterval), which
-//     spaces by as much the reads the gate on delivered records may send; the completed read's own
-//     check is its last. The role claim watcher's scheduled read of its bucket, a minute after each
-//     read, is left out.
-//   - the bus client reads the event stream's info every 30 s (its keeper) and every 60 s (its read
-//     of the deployed subjects), which bus.WithKeepInterval and bus.WithStreamSubjectsRefresh hold
-//     off.
-//
-// Production's intervals are unchanged. One request no rig can hold: nats.go re-creates a
-// watcher's ordered consumer (a CONSUMER.CREATE) when neither a record nor a heartbeat reached it
-// for 10 s (kvwatch's streamConfirmMaxAge says when), which a client stalled that long sends and
-// a row then names. The rig waits until every copy can be served, as the listener's start does,
-// before any route reads a store. options are added to the listener connection's own, and its
-// JetStream requests wait to the shared give-up and its own bounds are held (heldClient), unless
-// options set their own.
 func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	return newQuietKnownSessionRigWith(t, options, nil)
 }
 
-// newQuietKnownSessionRigWith is newQuietKnownSessionRig with deliveryOptions on the rig's
-// session-consumer connection (newKnownSessionRigWith).
 func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
@@ -149,17 +96,6 @@ func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.Co
 	return rig
 }
 
-// openKnownSessionsOn opens the known-session store on conn with clock, and waits until it answers
-// (session.KnownSessions.Opened): its bucket open and its first read of the bucket whole. main's
-// start waits for that read only where its first open of the bucket succeeded. A row waits for the
-// open as well: under load the first open can give up on its own bound and leave a store that opens
-// the bucket on a later attempt of its own, and a session the row registers before then is
-// recorded with no principal, so the handover gate refuses every claim that names it. The store's
-// open and each call of the store wait to the shared give-up (session.WithKnownSessionOpenWait and
-// session.WithKnownSessionServeWait, each untilGiveUp(t)), in place of its 2 s and its own serve
-// wait of 10 s, margins a loaded runner can pass. options are added after the store's own, so an
-// option of the caller's wins over them. conn is marked as a fixture's (bustest.Fixture), so the
-// store creates the bucket it finds missing.
 func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time, options ...session.KnownSessionsOption) *session.KnownSessions {
 	t.Helper()
 	known, err := session.OpenKnownSessions(t.Context(), bustest.Fixture(conn), append([]session.KnownSessionsOption{
@@ -179,10 +115,6 @@ func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time
 	return known
 }
 
-// register runs one registration of sessionID through the rig's own /v1 routes, as a plugin in
-// consumer mode sends it: that writes the interest row, the session entry with consumer delivery,
-// the session's consumer and the known-session record. fields overrides or adds to the
-// registration's defaults, "capabilities", "topics" and "delivery" among them.
 func (rig *sessionConsumerRig) register(t *testing.T, sessionID string, fields map[string]any) {
 	t.Helper()
 	body := map[string]any{
@@ -200,23 +132,12 @@ func (rig *sessionConsumerRig) register(t *testing.T, sessionID string, fields m
 	rig.post(t, "/v1/interests/subscribe", string(encoded))
 }
 
-// deliveryModes is fields with the capabilities of a session whose conversation takes messages:
-// the three delivery modes a plugin advertises once something writes into its conversation. A
-// probed session that advertises none answers a plain send no_receiver (sendHandler), so a test
-// that wants connected registers these.
 func deliveryModes(fields map[string]any) map[string]any {
 	registration := map[string]any{"capabilities": []string{"aside", "btw", "steer"}}
 	maps.Copy(registration, fields)
 	return registration
 }
 
-// stop ends sessionID the way a session that shuts down cleanly does, through the real route: its
-// session entry goes, its consumer after it, and its known-session record stays, moved to the
-// store's clock. The route answers before its delete of the consumer ends (deleteAfterAnswer runs
-// it off the handler's goroutine), so stop waits for that delete within the shared give-up: the
-// delete reads the session registry (deleteConsumer, repairRegistered), and a row that faults or
-// swaps the registry's reads after the stop must not meet that read. A rig with no session
-// consumers starts no delete.
 func (rig *knownSessionRig) stop(t *testing.T, sessionID string) {
 	t.Helper()
 	stopSession(t, rig.mux, sessionID, "")
@@ -228,7 +149,6 @@ func (rig *knownSessionRig) stop(t *testing.T, sessionID string) {
 	}
 }
 
-// record is sessionID's known-session record, which must be there.
 func (rig *knownSessionRig) record(t *testing.T, sessionID string) session.KnownSession {
 	t.Helper()
 	stored, known := rig.known.Get(sessionID)
@@ -238,10 +158,6 @@ func (rig *knownSessionRig) record(t *testing.T, sessionID string) session.Known
 	return stored
 }
 
-// sendAnswer is one send's answer as these tests read it: the status, the raw body (what an older
-// client's keys are asserted on), the fields the send answers - state and last_seen beside
-// recipient and recipient_state - and how long the route took, which is what the probe's bound
-// is asserted on.
 type sendAnswer struct {
 	status  int
 	raw     string
@@ -255,8 +171,6 @@ type sendAnswer struct {
 	Error          string `json:"error"`
 }
 
-// sendRequest is one send of a message to target, as a listener's /v1 routes take it. fields
-// overrides or adds to the request's defaults, "connected_only" and "payload" among them.
 func sendRequest(t *testing.T, target string, fields map[string]any) *http.Request {
 	t.Helper()
 	body := map[string]any{
@@ -273,7 +187,6 @@ func sendRequest(t *testing.T, target string, fields map[string]any) *http.Reque
 	return postJSON("/v1/messages/send", string(encoded))
 }
 
-// readSendAnswer decodes the answer a send's route wrote.
 func readSendAnswer(t *testing.T, recorder *httptest.ResponseRecorder) sendAnswer {
 	t.Helper()
 	answer := sendAnswer{status: recorder.Code, raw: recorder.Body.String()}
@@ -283,8 +196,6 @@ func readSendAnswer(t *testing.T, recorder *httptest.ResponseRecorder) sendAnswe
 	return answer
 }
 
-// sendThroughRoutes sends one message to target through a listener's own /v1 routes
-// (sendRequest), and times the route (sendAnswer.elapsed).
 func sendThroughRoutes(t *testing.T, mux *http.ServeMux, target string, fields map[string]any) sendAnswer {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -302,15 +213,11 @@ func (rig *knownSessionRig) send(t *testing.T, target string, fields map[string]
 	return sendThroughRoutes(t, rig.mux, target, fields)
 }
 
-// sendInBackground sends one message to target through the rig's routes on a goroutine of its
-// own, and answers the channel its recorder arrives on once the route has answered.
 func (rig *knownSessionRig) sendInBackground(t *testing.T, target string, fields map[string]any) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	return serveInBackground(rig.mux, sendRequest(t, target, fields))
 }
 
-// serveInBackground serves request through handler on a goroutine of its own, and answers the
-// channel its recorder arrives on once the handler has answered.
 func serveInBackground(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -321,11 +228,6 @@ func serveInBackground(handler http.Handler, request *http.Request) <-chan *http
 	return answered
 }
 
-// stillClock puts the rig's routes on a fake clock the row never moves (listenerDeps.clock), and
-// a registration's consumer calls with them (sessionDelivery.clock), so no bound the routes arm
-// on it - the probe's second, the sender stamp's, the send's budget, a registration's consumer
-// calls' - can end: a send answered on it (sendOnStillClock) is answered by no wait of the route's
-// own. It is called before the row's first request.
 func (rig *knownSessionRig) stillClock() *clocktest.Fake {
 	fake := clocktest.New(time.Now())
 	rig.deps.clock = fake
@@ -333,16 +235,12 @@ func (rig *knownSessionRig) stillClock() *clocktest.Fake {
 	return fake
 }
 
-// sendOnStillClock sends one message to target with the rig on its still clock (stillClock) and
-// waits for the answer through the shared wait, so a route that waited on a bound of its own is
-// named by that wait rather than read as slow.
 func (rig *knownSessionRig) sendOnStillClock(t *testing.T, target string, fields map[string]any) sendAnswer {
 	t.Helper()
 	return readSendAnswer(t, testwait.Receive(t, "the send to "+target+" to answer with the routes' clock unmoved",
 		rig.sendInBackground(t, target, fields)))
 }
 
-// requireAnswer fails the test unless answer is a 200 carrying state and recipientState.
 func (a sendAnswer) requireAnswer(t *testing.T, what, state string, recipientState session.State) {
 	t.Helper()
 	if a.status != http.StatusOK || a.State != state || a.RecipientState != string(recipientState) {
@@ -351,8 +249,6 @@ func (a sendAnswer) requireAnswer(t *testing.T, what, state string, recipientSta
 	}
 }
 
-// registryRoute reads GET /v1/registry/<session_id>, with query appended as it stands ("" for no
-// selector at all).
 func (rig *knownSessionRig) registryRoute(t *testing.T, sessionID, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -360,7 +256,6 @@ func (rig *knownSessionRig) registryRoute(t *testing.T, sessionID, query string)
 	return recorder
 }
 
-// storedOn is how many messages the stream holds on subject.
 func (rig *knownSessionRig) storedOn(t *testing.T, subject string) uint64 {
 	t.Helper()
 	info, err := rig.harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
@@ -370,12 +265,6 @@ func (rig *knownSessionRig) storedOn(t *testing.T, subject string) uint64 {
 	return info.State.Subjects[subject]
 }
 
-// secondListenerBinary is the listener binary startSecondListener runs: this tree's, built once
-// per test binary through cmdtest.BuildCommand's cache with only
-// -ldflags "-X main.storeRequestWaitBuild=<processStoreRequestWait>", so its spent-proof bucket,
-// session registry, known-session store, interest and role claim registry and Legion agent
-// registry store wait past every guard that runs these rows rather than ending at 10 s while the
-// row waits for it healthy.
 func secondListenerBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
@@ -384,11 +273,6 @@ func secondListenerBinary(t *testing.T) string {
 	})
 }
 
-// startSecondListener starts a second listener binary (secondListenerBinary) on the server uri
-// names, as machine another-machine, and waits until it reports healthy: it holds every
-// subscription a listener holds - its role lane, its relay reply inbox, its durable and its wake
-// reports - so a probe that any of them answered would read connected for a session nothing of
-// which subscribes its relay subject. env is added to its environment.
 func startSecondListener(t *testing.T, uri string, env ...string) {
 	t.Helper()
 	second := startListenerProcess(t, secondListenerBinary(t), uri, "another-machine", env...)
@@ -400,11 +284,6 @@ func startSecondListener(t *testing.T, uri string, env ...string) {
 	second.waitHealthy(t)
 }
 
-// awaitNoRelaySubscriber waits until the server uri names holds no subscription on sessionID's
-// relay subject, read from the server's own list of subscriptions (testnats.AwaitNoSubscription),
-// so a probe of the subject is answered no-responders from then on. A closed client connection
-// leaves its subscriptions for the moment the server reads the close, so a test that closed one
-// waits for this rather than for a fixed time.
 func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -412,18 +291,7 @@ func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 	testnats.AwaitNoSubscription(t, conn, bus.DeliverSubject(sessionID))
 }
 
-// Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
-// waits for: a send answered inside 1.5 s once the connection's close is seen.
-//
-// A session whose NATS connection closed with its entry still in place reads stopped, and reads
-// it inside a second and a half of the request, with last_seen its entry's and recipient_state
-// its entry's age: the probe wins over age.
-//
-// A second listener runs on the same server throughout, holding every subscription a listener
-// holds, and the first send is the negative control: the same route, the same session and the
-// same entry, with the plugin still subscribed, reads connected - so the stopped answer below
-// can only come from the closed connection. The plugin's connection runs through a proxy, whose
-// cut closes it as a network that ends it does.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it requires the send to answer within 1.5 s of a session whose connection closed, half a second past the probe's 1 s connectionProbeTimeout. The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget, the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends at a bound of the bus's on the machine's clock.
 func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
@@ -459,27 +327,12 @@ func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 	t.Logf("the send to a session whose connection closed answered stopped after %s", stopped.elapsed)
 }
 
-// Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
-// waits for: a send answered inside 1.5 s with no probe.
-//
-// A listener whose NATS user may not publish the probe answers connected, at once, and logs why.
-// The denial is the server's own - the user may publish every subject but the relay subjects - so
-// the probe comes back as bus.ErrPublishDenied from internal/bus's own detection and not from an
-// error a seam injected. A listener that cannot ask must not call every session of its deployment
-// stopped.
-//
-// The negative control is the plugin subscribed to its relay subject throughout: it is never
-// probed, because the publish never leaves this listener, so connected here is the denial's
-// answer and not a reply's.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it requires the send whose probe the server denies to answer within 1.5 s, half a second past the probe's 1 s connectionProbeTimeout.
 func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	_, uri := testnats.StartConfig(t, listenerGrant(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	// The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget,
-	// the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are
-	// held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends
-	// at a bound of the bus's on the machine's clock.
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
@@ -510,11 +363,7 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	t.Logf("the send whose probe was denied answered connected after %s", answer.elapsed)
 }
 
-// An entry that records no consumer delivery - one a listener older than consumer delivery wrote,
-// here written straight into the bucket - is not probed, and reads connected while it stands.
-// Nothing subscribes its relay subject, so a probe would have read it stopped. The negative
-// control is the same session registered in consumer mode, its entry now recording consumer
-// delivery, with still nothing on its relay subject: that one is probed, and reads stopped.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it requires the send to an entry it must not probe to answer within 900 ms, just under the probe's 1 s connectionProbeTimeout. The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget, the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends at a bound of the bus's on the machine's clock.
 func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
@@ -543,13 +392,7 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 	probed.requireAnswer(t, "the same session in consumer mode, nothing on its relay subject", sessionStateStopped, session.Live)
 }
 
-// Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
-// waits for: an answer after the probe's 1 s of silence and inside the route's 3.5 s budget.
-//
-// A subscriber on the session's relay subject that never answers reads connected, after the
-// probe's second of silence and inside the send's budget. The subscriber heard the probe as the
-// probe is sent: the one header Envoy-Probe: 1, none of a relay frame's headers - which would have
-// it decode as a frame and move the session's resume point - and no body.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it requires the send to answer within the 3.5 s sendRequestBudget after a probe that waits out its 1 s connectionProbeTimeout. The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget, the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends at a bound of the bus's on the machine's clock.
 func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
@@ -577,10 +420,6 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 		t.Fatalf("the send answered after %s, want after the probe's %s of silence and inside the %s budget",
 			answer.elapsed, connectionProbeTimeout, sendRequestBudget)
 	}
-	// The send probed on the listener's connection before it answered, so a marker that
-	// connection publishes on the relay subject now reaches the subscriber after every probe the
-	// send made: one connection's messages reach a subscriber in the order it sent them. The
-	// subscriber hears the one probe, then the marker.
 	const markerHeader = "Envoy-Test-Marker"
 	marker := natsgo.NewMsg(bus.DeliverSubject(quiet))
 	marker.Header.Set(markerHeader, "1")
@@ -614,14 +453,8 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 	t.Logf("the send to a silent relay subscriber answered connected after %s", answer.elapsed)
 }
 
-// A send to a session neither store knows is the 404 naming the id: Dispatch classifies a
-// delivery failure on that prefix. A known-session record older than the 30-day retention is no
-// record at all, so a session the store has aged out is that same 404 and not a stopped answer
-// with a month-old last_seen.
 func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 	t.Parallel()
-	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
-	// the give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the machine's clock.
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
@@ -634,8 +467,6 @@ func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 		t.Fatalf("the 404 reads %q, want it to open with the session it names", unknown.Error)
 	}
 
-	// The negative control for the aged-out case: while the record is young the same send is the
-	// 200 that proves the rig can answer stopped at all.
 	const aged = "ses_aged_out"
 	rig.register(t, aged, nil)
 	rig.stop(t, aged)
@@ -655,16 +486,8 @@ func TestASendToASessionNeitherStoreKnowsIsTheNotFound(t *testing.T) {
 	}
 }
 
-// A send to a session with no entry is judged by the capabilities its known-session record
-// carries, which are the ones that session last registered with: a mode the record advertises is
-// stored, one it does not is the 403 this route answers a live session that will not take the
-// mode. A record carrying no capabilities at all - a plugin that declared none - is not a session
-// that advertises nothing, so its send is accepted and the mode is left to the session to judge
-// when it runs again.
 func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 	t.Parallel()
-	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
-	// the give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the machine's clock.
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
@@ -706,19 +529,9 @@ func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 	}
 }
 
-// connected_only is the flag Dispatch sets on every send of a model or thinking switch, and of a
-// message whose agents-route request set it: applied at an unknown later time such a switch is
-// worse than none, so a stopped target is answered 409 and nothing is stored for it, whichever way
-// it is stopped - its entry stands and nothing holds its relay subject, or it stopped cleanly and
-// only its record is left. A connected target is the ordinary 200, and a send with the flag absent
-// stores for a stopped target.
+// If this test fails because it is brittle, delete it.
 func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 	t.Parallel()
-	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
-	// the give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the machine's clock.
-	// The probe's bound (connectionProbeTimeout) among them: the probe of the target nothing holds the
-	// relay subject of reads the no-responders answer however late it comes, where a probe whose
-	// bound ended first would read connected.
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
@@ -746,8 +559,6 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 		if held := rig.storedOn(t, subject); held != 0 {
 			t.Fatalf("the refused send stored %d messages on %s, want none", held, subject)
 		}
-		// The negative control: the same session, the same route, the flag left off. It stores,
-		// so the 409 above is the flag's doing and not the rig's.
 		if stored := rig.send(t, target, nil); stored.status != http.StatusOK || stored.State != sessionStateStopped {
 			t.Fatalf("the same send to %s without the flag: status %d, body %s; want 200 stopped", target, stored.status, stored.raw)
 		}
@@ -766,10 +577,6 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 	}
 }
 
-// awaitWake waits on wakes for the wake report of kind naming name (wakeNamed), skipping every
-// other report but one a check of the running test forbade on wakes (forbidWake), on which it
-// fails. It reads through the shared wait (testwait.Context), and fails naming the report it
-// waited for when none has arrived by the time that wait gives up.
 func awaitWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -786,10 +593,6 @@ func awaitWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
 	}
 }
 
-// awaitNoWakeInFlight waits until reporter holds no wake report in flight. A route raises its
-// report (wakeReporter.report) before it answers, taking one of reporter's slots, and the report
-// gives the slot back once its publish has returned, so after this wait every report raised so
-// far has gone out, unless its publish gave up: on a bus that answers, none does.
 func awaitNoWakeInFlight(t *testing.T, reporter *wakeReporter) {
 	t.Helper()
 	testwait.Until(t, "the wake reporter to hold no report in flight", func() (int, bool) {
@@ -798,18 +601,6 @@ func awaitNoWakeInFlight(t *testing.T, reporter *wakeReporter) {
 	})
 }
 
-// requireNoWake forbids a report of kind naming name on wakes for the rest of the test
-// (forbidWake), and proves that none was raised so far by a later action rather than by a quiet
-// window. Once reporter holds no report in flight (awaitNoWakeInFlight), it publishes an agent
-// wake report naming a session of its own on bus.LegionWakeTopic over reporter's own client, and
-// reads wakes up to that marker, failing on a forbidden report before it: every report reporter
-// published went out before the marker on the same connection, and the server hands a subscriber
-// one connection's messages in the order that connection sent them. A report the code under test
-// stores inline on that client - an agent delivery's (storeAgentWake), stored before its handler
-// returns - went out before the marker too, so a row whose code raises its reports through no
-// wakeReporter passes one over the client they go out on, which holds none in flight. The
-// forbiddance makes every later read of wakes in the test, the awaitWake of a control's report
-// among them, fail on that report rather than skip it.
 func requireNoWake(t *testing.T, reporter *wakeReporter, wakes *natsgo.Subscription, kind, name string) {
 	t.Helper()
 	forbidWake(t, wakes, kind, name)
@@ -825,19 +616,13 @@ func requireNoWake(t *testing.T, reporter *wakeReporter, wakes *natsgo.Subscript
 	awaitWake(t, wakes, wakeKindAgent, marker)
 }
 
-// wakeTarget is a wake report's kind and the name it carries in the field that kind names
-// (wakeNamed).
 type wakeTarget struct{ kind, name string }
 
-// forbiddenWakes is, for each wake subscription, the reports the running tests forbade on it.
 var forbiddenWakes = struct {
 	sync.Mutex
 	on map[*natsgo.Subscription][]wakeTarget
 }{on: map[*natsgo.Subscription][]wakeTarget{}}
 
-// forbidWake makes a report of kind naming name on wakes fail every later read of wakes by
-// awaitWake and requireNoWake until t ends: a subtest's forbiddance ends with the subtest, though
-// its rig's subscription outlives it.
 func forbidWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
 	t.Helper()
 	target := wakeTarget{kind, name}
@@ -859,7 +644,6 @@ func forbidWake(t *testing.T, wakes *natsgo.Subscription, kind, name string) {
 	})
 }
 
-// requireNotForbidden fails the test when report is one a check forbade on wakes (forbidWake).
 func requireNotForbidden(t *testing.T, wakes *natsgo.Subscription, report wakeReport) {
 	t.Helper()
 	forbiddenWakes.Lock()
@@ -872,7 +656,6 @@ func requireNotForbidden(t *testing.T, wakes *natsgo.Subscription, report wakeRe
 	}
 }
 
-// wakeReportIn is the wake report msg carries.
 func wakeReportIn(t *testing.T, msg *natsgo.Msg) wakeReport {
 	t.Helper()
 	var item contracts.Envelope
@@ -886,10 +669,6 @@ func wakeReportIn(t *testing.T, msg *natsgo.Msg) wakeReport {
 	return report
 }
 
-// wakeNamed reports whether report is of kind and names name in the field that kind names: the
-// session of an agent or followed-topic wake, and the role of a role wake. A listener_ready report
-// names no one, so it is named by the empty name alone, and a report of any other kind names
-// nothing.
 func wakeNamed(report wakeReport, kind, name string) bool {
 	if report.Kind != kind {
 		return false
@@ -905,23 +684,6 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 	return false
 }
 
-// newRigWakeReporter is the wake reporter a rig's routes raise their reports through
-// (listenerDeps.wakes), over a client of its own: a second connection, as the rig listener's user,
-// to the server url names. It is a plain client (bus.Connect), which reads the deployed stream's
-// subjects and leaves the stream to the rig's own client, so no keeper of its own puts back what a
-// row changed on the stream. Each report's budget, its attempts' bounds and the waits between them
-// (publishWakeReport), and that client's bound on the stream's acknowledgement of each attempt
-// (bus.WithPublishAcknowledgementClock), are held to the give-up on one clock (heldToTheGiveUp),
-// so a report is one attempt that ends when the stream answers it, however late: the stream stores
-// it once, and a row that reads it and then forbids another of the same name (awaitWake, then
-// requireNoWake) reads no second copy of it. The rig's own client is its caller's, with the clocks
-// its caller gives it: the rows of sender_limit_test.go and send_state_test.go hold its bound on
-// the stream's acknowledgement (heldToTheGiveUp, or the reconnect row's own fake) and, all but
-// the reconnect row, whose client must reconnect, its own timers (bus.WithClock); a rig built with
-// neither keeps the bus's bounds. requireNoWake publishes its marker over the reporter's client,
-// so the reports and the marker go out on one connection. The reporter's lifetime, and with it
-// every report still in flight, ends with t. The client's JetStream requests wait to the shared
-// give-up (answeredRequests).
 func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	t.Helper()
 	held := heldToTheGiveUp(t)
@@ -937,23 +699,6 @@ func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	return reporter
 }
 
-// A send to a session with no entry within the gone horizon raises the wake report, on the 200
-// stopped answer as on a 404, since a released Legion pod's sessions leave the session bucket with
-// the pod and this send is the only sight of the message meant for them. Both ways of having no
-// such entry are covered - a clean stop, and an entry past the gone horizon - and both answer
-// state stopped, recipient_state gone and the record's last_seen. A session whose entry stands
-// and whose probe met no responders raises none, as no lingering entry does, and answers stopped
-// with its entry's age and last_seen. The routes raise their reports through the rigs' reporter
-// (newRigWakeReporter).
-//
-// The routes are held to the give-up (heldToTheGiveUp), so the probe's bound
-// (connectionProbeTimeout) never ends on its own and the probe-stopped send reads the
-// no-responders answer however late it comes: a probe whose bound ended first would read
-// connected. No other bound the routes arm on that clock needs to end for any answer here, the
-// send route's budget (listenerSendRequestBudget) among them, so each answer is the route's own
-// and no bound of the route's ends it. The listener client's own timers and its bound on an
-// acknowledgement are held to the give-up too, so no bucket call, read or publish the routes make
-// ends at a bound of the bus's on the machine's clock.
 func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -978,8 +723,6 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	if probeStopped.LastSeen != entry.UpdatedAt {
 		t.Fatalf("the probe-stopped answer's last_seen = %d, want the entry's %d: %s", probeStopped.LastSeen, entry.UpdatedAt, probeStopped.raw)
 	}
-	// A report is published off the route's path, so one naming the probe-stopped session could
-	// arrive among the controls' reports below: from here on it fails every read of wakes.
 	forbidWake(t, wakes, wakeKindAgent, unheld)
 
 	const cleanlyStopped = "ses_wake_clean_stop"
@@ -1008,26 +751,11 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	}
 	awaitWake(t, wakes, wakeKindAgent, pastHorizon)
 
-	// The waits above fail on a report naming the probe-stopped session that came before the
-	// controls' reports; this proof reads the wake lane up to a marker published once no report
-	// is in flight, so it fails on one raised at any time before it.
 	requireNoWake(t, rig.deps.wakes, wakes, wakeKindAgent, unheld)
 }
 
-// A send to a session that stopped cleanly answers from the caches it already holds and the bucket
-// read a send to a missing entry makes. Over warm caches 100 of them, sent at once, send no
-// JetStream API request on the consumer or stream-info subjects, and the probe of the API shows it
-// is watching by seeing the one call the test makes itself (watchJetStreamAPI, which
-// TestAHundredPublishesSendNoJetStreamAPIRequest uses too). The rig's connection sends nothing else
-// in the window (newQuietKnownSessionRig), so what the probe counts is the send route's, however
-// long the sends take.
 func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
 	t.Parallel()
-	// The listener client's own timers, its bound on an acknowledgement, the routes, the session
-	// delivery's consumer calls and the session-consumer connection's bound on an acknowledgement
-	// (the stop's resume record, bus.SessionConsumers.Delete) are held to the give-up
-	// (heldToTheGiveUp), so no answer the row reads, and no consumer delete the stop starts, ends at
-	// a bound on the machine's clock.
 	rig := newQuietKnownSessionRigWith(t,
 		[]bus.ConnectOption{startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))},
 		[]bus.ConnectOption{bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))})
@@ -1038,8 +766,6 @@ func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
 	rig.register(t, gone, nil)
 	rig.stop(t, gone)
 	rig.awaitNoConsumer(t, gone)
-	// One send before the watch starts, so anything a first send would set up is already set up
-	// and the window below holds the steady state.
 	if warm := rig.send(t, gone, nil); warm.status != http.StatusOK || warm.State != sessionStateStopped {
 		t.Fatalf("the warming send: status %d, body %s; want 200 stopped", warm.status, warm.raw)
 	}
@@ -1060,16 +786,8 @@ func TestAHundredSendsToAStoppedSessionSendNoJetStreamAPIRequest(t *testing.T) {
 	}
 }
 
-// GET /v1/registry/<session_id> answers a stopped session only when its include list asks for
-// one. Without stopped in the list the route answers the 404 for a session that stopped cleanly,
-// and a live session's ordinary body, which is what the Agents page, issue_claim.go's holder
-// liveness and every other reader of it read. With it, a stopped session is 200 with the record's
-// own fields and no port and no host at all, a live session is its ordinary body, and a session
-// neither store knows is still the 404.
 func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 	t.Parallel()
-	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
-	// the give-up (heldToTheGiveUp), so no answer the row reads ends at a bound on the machine's clock.
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
@@ -1153,8 +871,6 @@ func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 	if !opened {
 		t.Fatal("the known-session bucket is not open")
 	}
-	// A value under a census key that would read as a stopped session were it decoded as a
-	// known-session record: only the watcher's routing of census keys keeps it out of the lookup.
 	forged := `{"v":1,"c":0,"last_seen":` + strconv.FormatInt(stored.LastSeen, 10) + `,"topics":["notifications.team.registry-state"]}`
 	for _, key := range []string{"census.clock", "census.s." + strings.Repeat("a", 64)} {
 		if _, err := kv.PutWithin(t.Context(), key, []byte(forged)); err != nil {

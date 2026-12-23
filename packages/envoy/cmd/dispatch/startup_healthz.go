@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -24,7 +25,7 @@ import (
 // notificationStreamName is the stream the server reads and names: the start check and the
 // presence watcher log it (stream_presence.go), registerStreamMetric labels its sample with it,
 // and healthzHandler reports it in missing_streams. startup_healthz.go names it because its
-// import of internal/bus is one that .golangci-boundaries.yml excludes, and stream_presence.go
+// import of internal/bus has a file-local allowance, and stream_presence.go
 // imports no internal/bus.
 const notificationStreamName = bus.Stream
 

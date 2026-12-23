@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheListenerClientKeepsMoreThanTwoIdleConnections: the client New builds, given no
-// WithHTTPClient, makes ten Sessions reads at once, the most mentions one comment resolves at
-// once, twice over, and the second round opens no connection: each of the ten the first round
-// opened is kept idle (listenerIdleConnections) and taken again. The stand-in listener holds every
-// read of a round until all ten have arrived, so the ten are open together and each has a
-// connection of its own.
 func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	const atOnce = 10
 	var opened atomic.Int32
@@ -53,14 +47,10 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	}
 	listener.Start()
 	t.Cleanup(listener.Close)
-	// Registered after the listener's Close, so it runs before it: a read a failed round left
-	// held at the stand-in ends, and Close does not wait on it.
 	t.Cleanup(func() { close(done) })
 	client := New(listener.URL)
 	t.Cleanup(client.httpClient.CloseIdleConnections)
 
-	// round makes atOnce reads at once, releases them once all have arrived, waits for every
-	// answer, and returns how many connections the round opened.
 	round := func(name string) int32 {
 		t.Helper()
 		before := opened.Load()

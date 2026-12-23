@@ -17,20 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A registration whose interest row write the close of the listener's main connection cut off
-// waits, making no pass, until the reconnect hook has moved the interest and session registries to
-// the connection the client dialled in place of the closed one, then plans again and answers 200
-// (registersAgain, bus.Reconnected). The hook runs only after the client has reconnected, and a
-// pass made before it goes on handles of the closed connection, which answer the loss again at
-// once; so the registration's wait for the connection waits on in the bus until a run of the hooks
-// has ended (awaitHandleMoved). The row registers the hook as main does (rewatchListenerKVWatchers
-// over listenerCaches) and holds it until the registration waits there, with no line of a pass
-// made again by then. It then lets the hook run and requires 200 and exactly one such line. The
-// listener's clock is a fake nothing moves, so no budget of the registration ends while the row
-// holds the hook.
-//
-// The control is registersAgain on bus.Reconnected without that wait: the registration makes pass
-// after pass on the closed connection's handles, each logging the line, and never waits in the bus.
 func TestARegistrationWaitsForItsStoresToMoveBeforeItPlansAgain(t *testing.T) {
 	t.Parallel()
 	rig, hold, client := mainHeldRig(t)
@@ -38,8 +24,6 @@ func TestARegistrationWaitsForItsStoresToMoveBeforeItPlansAgain(t *testing.T) {
 	caches := listenerCaches(rig.harness.registry, rig.harness.sessions, nil, nil)
 	moveStores := make(chan struct{})
 	moved := make(chan error, 1)
-	// rewatched is set as the hook begins to move the stores, the only thing that moves them, so
-	// while it is unset both registries' handles are on the connection they were opened on.
 	var rewatched atomic.Bool
 	client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
 		select {

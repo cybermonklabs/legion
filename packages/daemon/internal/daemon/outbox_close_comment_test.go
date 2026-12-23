@@ -24,35 +24,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// closeRun is one run of a close row: when it runs, after the first, and what it answers.
 type closeRun struct {
-	after time.Duration
-	// answers is "error" (a failure that is no wait), "wait" (a wait until the stored attempt and
-	// the settle wait, and no request after the read of the pull request), "refusal" (the rules'
-	// refusal) or "nil".
+	after   time.Duration
 	answers string
 }
 
-// A task pull request's close comment is written once, whatever answer of GitHub's was lost: the
-// row keys the comment before it sends it, ends the comment with the key's hidden marker, and a run
-// after a send whose outcome is not known waits closeCommentSettle from that send, then reads the
-// pull request's comments for the marker before it sends again. The pull request #1 is open and
-// the row closes it with `Merged in #2.`. A comment GitHub refused (422) is no unknown outcome, and
-// a comment the private-name rules refuse is checked before the key is admitted, so it reads and
-// sends nothing and keeps no row. A pull request a person closed after a send whose answer was
-// lost gets no further comment, no read and no close.
 func TestACloseCommentWhoseAnswerWasLostIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	settled := closeCommentSettle + time.Second
 	for _, tc := range []struct {
-		name         string
-		commentFault *closingFault
-		closeFault   *closingFault
-		// behind is how far GitHub's clock is behind the runner's.
-		behind time.Duration
-		// rules runs the fixture's private-name rules, and the comment names the fixture's host.
-		rules bool
-		// closedByAPerson closes #1 before the last run.
+		name            string
+		commentFault    *closingFault
+		closeFault      *closingFault
+		behind          time.Duration
+		rules           bool
 		closedByAPerson bool
 		runs            []closeRun
 		comments        int
@@ -207,13 +192,6 @@ func TestACloseCommentWhoseAnswerWasLostIsWrittenOnce(t *testing.T) {
 	}
 }
 
-// A configured rename moves the name the daemon writes to before the rename pass writes the issue,
-// so a close retried in that gap must key its comment as it did before the rename: the key names
-// the repository the issue's record names, which the pass rewrites together with the key. #1 is
-// open; the first run writes its comment and its close answers 502. A rename of acme/widgets to
-// acme/gadgets is configured, the pass has not run, and the fake serves the new name as the old
-// one. The retry finds the comment written and closes #1, so #1 holds one comment. The fault it
-// catches is a key of the served name, under which the retry admits a new key and writes again.
 func TestACloseCommentRetriedUnderARenameIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"})
@@ -249,13 +227,6 @@ func TestACloseCommentRetriedUnderARenameIsWrittenOnce(t *testing.T) {
 	}
 }
 
-// A send whose outcome is not known, whose row the rename pass moves to the new name before the read,
-// is found by the marker it was sent with: the row keeps that marker across the pass, and the read
-// looks for it, not for the new key's. #1 is open; GitHub takes the first comment and its answer is
-// lost. The repository is renamed from acme/widgets to acme/gadgets, and the pass writes the issue
-// and its close comment. The next run, after the settle wait, finds the comment and closes #1, so
-// #1 holds one comment. The fault it catches is a read for the new key's marker, which misses the
-// comment sent under the old one and sends it again.
 func TestAnUnresolvedCloseCommentMovedByTheRenamePassIsFoundByItsMarker(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"})
@@ -304,9 +275,6 @@ func TestAnUnresolvedCloseCommentMovedByTheRenamePassIsFoundByItsMarker(t *testi
 	}
 }
 
-// An outcome is unknown only where the request may have reached GitHub and GitHub's answer says
-// nothing of it: a 5xx or a 408, or no answer at all. A 4xx is GitHub's refusal, and a refusal or a
-// setup failure of the private-name rules sent nothing, so neither is unknown, however it is wrapped.
 func TestWriteOutcomeUnknown(t *testing.T) {
 	t.Parallel()
 	refusal := &leakguard.Refusal{What: "the write", Lines: []string{"a private name"}}
