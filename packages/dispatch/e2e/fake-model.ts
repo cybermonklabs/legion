@@ -17,10 +17,10 @@ import { harnessPorts } from "./harness-ports";
 // answers the held calls, which `e2e/reset.ts` does before every row.
 
 /** The protocol a request came in: Anthropic Messages, or OpenAI Chat Completions. */
-export type FakeModelProtocol = "anthropic" | "chat";
+type FakeModelProtocol = "anthropic" | "chat";
 
 /** What the stand-in answers one request with. */
-export interface FakeModelReply {
+interface FakeModelReply {
   /** The model's text; empty where unset. */
   readonly text?: string;
   /** Set and not 200, the protocol's error object is answered with this status, its message the
@@ -32,6 +32,10 @@ export interface FakeModelReply {
    *  releases it (`PUT /__fixture/release`, `releaseModelCalls`), so a row decides when the model
    *  answers by an event rather than by a delay sized to the page's clock. */
   readonly held?: boolean;
+  /** Set, a streamed reply sends its text in pieces of `pieceCharacters` characters, each this
+   *  many milliseconds after the one before, as a model writes its reply; a reply that is not
+   *  streamed comes whole. */
+  readonly chunkMs?: number;
 }
 
 /** A rule answers the requests it matches with its reply. A request is matched by the first rule,
@@ -67,9 +71,12 @@ export interface FakeModelRequest {
   releasedAt?: number;
   /** Set only when the listener returns its response, after the delay; absent while pending. */
   answeredAt?: number;
+  /** Set only for a streamed reply sent in pieces (`chunkMs`), when its first piece was sent. */
+  firstPieceAt?: number;
   /** The actual response's HTTP status, absent while pending. */
   status?: number;
-  /** The actual response body, including protocol framing for a streamed reply. */
+  /** The actual response body, including protocol framing for a streamed reply; for a streamed
+   *  reply with `chunkMs`, set once its last piece is sent. */
   answer?: string;
 }
 
@@ -171,7 +178,51 @@ const eventStream = {
   headers: { "Cache-Control": "no-cache", "Content-Type": "text/event-stream" },
 };
 
-function anthropicResponse(request: FakeModelRequest, text: string): Response {
+/** How many characters each piece of a reply with `chunkMs` holds. */
+const pieceCharacters = 20;
+
+/** `text` in the pieces a streamed reply sends it in: pieces of `pieceCharacters` characters, the
+ *  last holding the rest, where `chunkMs` is set, and the whole text where it is not. */
+function piecesOf(text: string, chunkMs: number | undefined): string[] {
+  if (!chunkMs) return [text];
+  const characters = [...text];
+  const pieces: string[] = [];
+  for (let at = 0; at < characters.length || pieces.length === 0; at += pieceCharacters) {
+    pieces.push(characters.slice(at, at + pieceCharacters).join(""));
+  }
+  return pieces;
+}
+
+/** A streamed reply: `head`, the events of the text's pieces, each `chunkMs` after the one before
+ *  where it is set, then `tail`. A reply sent in pieces stamps `request.firstPieceAt` as its
+ *  first piece goes out, which a caller measures its first word from. */
+function eventStreamResponse(
+  request: FakeModelRequest,
+  head: string,
+  pieces: readonly string[],
+  tail: string,
+  chunkMs: number | undefined
+): Response {
+  if (!chunkMs) return new Response(head + pieces.join("") + tail, eventStream);
+  const encoder = new TextEncoder();
+  let sent = 0;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (sent > 0) await Bun.sleep(chunkMs);
+      else request.firstPieceAt = Date.now();
+      const last = sent === pieces.length - 1;
+      controller.enqueue(
+        encoder.encode(`${sent === 0 ? head : ""}${pieces[sent]}${last ? tail : ""}`)
+      );
+      sent += 1;
+      if (last) controller.close();
+    },
+  });
+  return new Response(body, eventStream);
+}
+
+function anthropicResponse(request: FakeModelRequest, reply: FakeModelReply): Response {
+  const text = reply.text ?? "";
   const usage = { input_tokens: tokens(request.text), output_tokens: tokens(text) };
   const message = {
     id: "msg_standin",
@@ -188,7 +239,8 @@ function anthropicResponse(request: FakeModelRequest, text: string): Response {
       usage,
     });
   }
-  return new Response(
+  return eventStreamResponse(
+    request,
     event("message_start", {
       message: {
         ...message,
@@ -202,24 +254,31 @@ function anthropicResponse(request: FakeModelRequest, text: string): Response {
         content_block: { text: "", type: "text" },
         index: 0,
         type: "content_block_start",
-      }) +
+      }),
+    piecesOf(text, reply.chunkMs).map((piece) =>
       event("content_block_delta", {
-        delta: { text, type: "text_delta" },
+        delta: { text: piece, type: "text_delta" },
         index: 0,
         type: "content_block_delta",
-      }) +
-      event("content_block_stop", { index: 0, type: "content_block_stop" }) +
+      })
+    ),
+    event("content_block_stop", { index: 0, type: "content_block_stop" }) +
       event("message_delta", {
         delta: { stop_reason: "end_turn", stop_sequence: null },
         type: "message_delta",
         usage,
       }) +
       event("message_stop", { type: "message_stop" }),
-    eventStream
+    reply.chunkMs
   );
 }
 
-function chatResponse(request: FakeModelRequest, text: string, includeUsage: boolean): Response {
+function chatResponse(
+  request: FakeModelRequest,
+  reply: FakeModelReply,
+  includeUsage: boolean
+): Response {
+  const text = reply.text ?? "";
   const usage = {
     completion_tokens: tokens(text),
     prompt_tokens: tokens(request.text),
@@ -244,12 +303,25 @@ function chatResponse(request: FakeModelRequest, text: string, includeUsage: boo
       object: "chat.completion.chunk",
       usage: chunkUsage,
     });
-  return new Response(
-    chunk([{ delta: { content: text, role: "assistant" }, finish_reason: null, index: 0 }], null) +
-      chunk([{ delta: {}, finish_reason: "stop", index: 0 }], null) +
+  return eventStreamResponse(
+    request,
+    "",
+    piecesOf(text, reply.chunkMs).map((piece, i) =>
+      chunk(
+        [
+          {
+            delta: i === 0 ? { content: piece, role: "assistant" } : { content: piece },
+            finish_reason: null,
+            index: 0,
+          },
+        ],
+        null
+      )
+    ),
+    chunk([{ delta: {}, finish_reason: "stop", index: 0 }], null) +
       (includeUsage ? chunk([], usage) : "") +
       "data: [DONE]\n\n",
-    eventStream
+    reply.chunkMs
   );
 }
 
@@ -293,11 +365,20 @@ async function serveModel(
   } else if (reply.status !== undefined && reply.status !== 200) {
     response = errorResponse(protocol, reply.status, reply.text ?? "");
   } else if (protocol === "anthropic") {
-    response = anthropicResponse(request, reply.text ?? "");
+    response = anthropicResponse(request, reply);
   } else {
-    response = chatResponse(request, reply.text ?? "", wire.stream_options?.include_usage === true);
+    response = chatResponse(request, reply, wire.stream_options?.include_usage === true);
   }
-  request.answer = await response.clone().text();
+  const recorded = response.clone().text();
+  // A slow reply goes back at once, so its pieces reach the caller as they are sent; its record
+  // takes the whole answer once the last piece is sent.
+  if (request.stream && reply?.chunkMs) {
+    void recorded.then((text) => {
+      request.answer = text;
+    });
+  } else {
+    request.answer = await recorded;
+  }
   request.answeredAt = Date.now();
   request.status = response.status;
   return response;

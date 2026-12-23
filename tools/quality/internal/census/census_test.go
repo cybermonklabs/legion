@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// classify is ClassifyAt over the work tree, the attributes the tests below commit.
 func classify(t *testing.T, repo string, paths []string) map[string]string {
 	t.Helper()
 	got, err := ClassifyAt(context.Background(), repo, "", paths)

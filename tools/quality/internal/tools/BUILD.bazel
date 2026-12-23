@@ -1,6 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
-load(":npm_cache.bzl", "npm_cache")
 
 go_library(
     name = "tools",
@@ -30,15 +29,43 @@ go_library(
     ],
 )
 
-npm_cache(name = "npm_cache")
-
 _DOCKER_CASES = "^Test(DockerCancellationRemovesOnlyItsOwnedContainer|IntegrationDockerMountReadsARootHoldingAColon)$$"
+
+_TSC_GROUPS = {
+    "tools_tsc_test": [
+        "TestIntegrationTsc",
+        "TestIntegrationTscCompositeProgramWithAReference",
+    ],
+    "tools_tsc_no_check_test": [
+        "TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged",
+        "TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound",
+    ],
+    "tools_tsc_paths_test": [
+        "TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength",
+        "TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLength",
+    ],
+    "tools_tsc_cleanup_test": [
+        "TestIntegrationTscCleanRunsAfterTheContextEnds",
+        "TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft",
+    ],
+    "tools_tsc_programs_test": [
+        "TestIntegrationTscBuildThatCannotStartIsUnreadable",
+        "TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences",
+    ],
+    "tools_tsc_identity_test": [
+        "TestIntegrationTscIdentityPreservesRootContainingValues",
+        "TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries",
+        "TestIntegrationTscIdentityRefusesCounterfactualInputDifferences",
+    ],
+}
+
+_TSC_CASES = anchored([test for tests in _TSC_GROUPS.values() for test in tests])
 
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 
 go_test(
     name = "tools_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "depcruise_test.go",
         "docker_linux_test.go",
@@ -57,22 +84,23 @@ go_test(
         "tsc_test.go",
         "unread_test.go",
     ],
-    args = ["-test.skip=" + _DOCKER_CASES],  # keep
+    args = ["-test.skip=(" + _DOCKER_CASES + ")|(" + _TSC_CASES + ")"],  # keep
     data = glob(["testdata/**"]) + [
-        ":npm_cache",  # keep
         "//:.dependency-cruiser.json",  # keep
         "//:.markdownlint.jsonc",  # keep
         "//:.ryl.toml",  # keep
         "//:.sqruff",  # keep
         "//tools:quality/npm/bun.lock",  # keep
         "//tools:quality/npm/package.json",  # keep
+        "@quality_npm_cache//:cache.tar",  # keep
     ],
-    deadline = 300,  # keep
+    deadline = 45,  # keep
     embed = [":tools"],
     env = {
-        "QUALITY_NPM_CACHE": "$(rlocationpath :npm_cache)",
+        "QUALITY_NPM_CACHE": "$(rlocationpath @quality_npm_cache//:cache.tar)",
         "QUALITY_REQUIRE_TOOLS": "1",
     },  # keep
+    shared_inner = True,  # keep
     tags = ["block-network"],  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     tools = [
@@ -99,6 +127,17 @@ go_test(
     }),
 )
 
+[
+    go_test_part(
+        name = name,
+        of = "tools_test",
+        args = ["-test.run=" + anchored(tests)],
+        shared = True,
+        tools = ["bun"],
+    )
+    for name, tests in _TSC_GROUPS.items()
+]
+
 go_test_part(
     name = "tools_docker_test",
     size = "medium",
@@ -111,8 +150,6 @@ go_test_part(
     tags = ["requires-docker"],
 )
 
-# The pin the boundary check reads golangci-lint's version from (GolangciVersion),
-# //.github/scripts:dispatch_boundary.
 # keep
 exports_files(
     [
@@ -123,9 +160,6 @@ exports_files(
     ],
 )
 
-# The quality report's two image constants (ShellCheckImage, SqruffImage), files of CI's reach
-# that .github/scripts/check-ci-images.sh reads image references out of, for that check's package
-# mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     [
