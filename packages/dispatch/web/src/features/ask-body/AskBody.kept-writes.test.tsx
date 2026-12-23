@@ -14,13 +14,8 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";
 
-// A write of the ask body that a reload ended without Dispatch's verdict, taken up by the body
-// drawn after the reload. The rows mount the form's label of the question (`useQuestionLabel`),
-// which reads the question through the Markdown engine, a module loaded on first use
-// (`markdown-engine.ts`). So the engine is loaded before the rows begin.
 beforeAll(warmMarkdownRenderer);
 
-/** `client` with what its cache holds kept fresh, so the body reads nothing. */
 function heldReads(client: QueryClient): QueryClient {
   client.setDefaultOptions({
     mutations: { retry: false },
@@ -29,14 +24,9 @@ function heldReads(client: QueryClient): QueryClient {
   return client;
 }
 
-// A Retry pressed on the body's own kept question back is a press in the page: where Dispatch
-// refuses it, the body keeps its note of the question back, which says Dispatch's refusal as the
-// one alert, inside the body, while Pending changes still names the write with no alert of its own
-// (b-c-refused-retry).
 test("a kept question back's refused own Retry is the body's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
   const ask = openAsk();
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  // Page 1: Ask back goes out, and Dispatch never answers it.
   const before = heldReads(signedInClient());
   const first = renderCard(<Body ask={ask} />, before);
   let key = "";
@@ -44,8 +34,6 @@ test("a kept question back's refused own Retry is the body's one alert, in Dispa
   try {
     const user = userEvent.setup();
     const body = within(bodyOf(first.view.container));
-    // The ask offers options and none is picked, so the box is the question back's and the
-    // action asks back in one press.
     await user.click(await body.findByRole("textbox", { name: "Ask a question back" }));
     await user.paste("Ship what, exactly?");
     await user.click(body.getByRole("button", { name: "Ask back" }));
@@ -58,7 +46,6 @@ test("a kept question back's refused own Retry is the body's one alert, in Dispa
     writesOf(before).clear();
   }
 
-  // Page 2, after the reload: the body beside Pending changes.
   const { client, writes } = reloadWith(key, kept);
   const second = renderCard(
     <>
@@ -98,14 +85,9 @@ test("a kept question back's refused own Retry is the body's one alert, in Dispa
   }
 });
 
-/** The people picker the card's Hand this question to… opens, while it stands open. */
 const picker = () =>
   within(document.body).queryByRole("textbox", { name: "Hand this question to" });
 
-// A hand-on of the ask that is out - here a kept one's Retry - holds every way the card's menu
-// hands the question on, through the commit after its answer: the menu's item is refused, with
-// why, `a` opens no picker, and so no second hand-on goes out under a new key beside the one still
-// out. Once it lands, `a` opens the picker again.
 test("while a kept hand-on's Retry is out, Hand this question to… is refused, a opens no picker, and no second hand-on goes out", async () => {
   const ask = openAsk();
   const handedOn = answerAskHandOns().mockImplementation(() => new Promise<never>(() => {}));
@@ -115,7 +97,6 @@ test("while a kept hand-on's Retry is out, Hand this question to… is refused, 
     { login: "dana" },
   ]);
   try {
-    // Page 1: the card's menu hands the question to bob, and Dispatch never answers.
     const before = heldReads(signedInClient());
     const first = renderCard(<Body ask={ask} />, before);
     let key = "";
@@ -137,7 +118,6 @@ test("while a kept hand-on's Retry is out, Hand this question to… is refused, 
       writesOf(before).clear();
     }
 
-    // Page 2, after the reload: the card says the kept hand-on, and its Retry goes out.
     const { client, writes } = reloadWith(key, kept);
     const second = renderCard(
       <KeymapProvider>
@@ -159,7 +139,6 @@ test("while a kept hand-on's Retry is out, Hand this question to… is refused, 
       await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(2));
       expect(handedOn.mock.calls[1]?.[2].key).toBe(key);
 
-      // The menu's item is refused, with why, and a press of it opens no picker.
       await user.click(body.getByRole("button", { name: "More actions" }));
       const item = await within(document.body).findByRole("menuitem", {
         name: /^Hand this question to/,
@@ -169,13 +148,11 @@ test("while a kept hand-on's Retry is out, Hand this question to… is refused, 
       await user.click(item);
       expect(picker()).toBeNull();
       await user.keyboard("{Escape}");
-      // Nor does the card's `a`.
       act(() => body.getByRole("radio", { name: "Ship" }).focus());
       await user.keyboard("a");
       expect(picker()).toBeNull();
       expect(handedOn).toHaveBeenCalledTimes(2);
 
-      // The Retry lands: the card's `a` opens the picker again.
       await act(async () => landed.resolve({ ...ask, asked_of: "bob" }));
       await waitFor(() =>
         expect(body.queryByText(/^Dispatch has not confirmed the hand-on/)).toBeNull()

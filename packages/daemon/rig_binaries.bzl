@@ -1,9 +1,5 @@
 """Collect the skill-scenario rig's Go test executables with the e2e tag."""
 
-# The scripts a wrapped Go test's public executable runs (bazel/go/defs.bzl): the deadline and check
-# wrappers, the with_tools_test of a part that names tools (bazel/tools/with-tools.sh) and the
-# service runner of a part that starts services (bazel/go/service-test-run.sh). The rig calls each
-# executable with test flags, which a wrapper reads as its own arguments, so a wrapper is refused.
 _WRAPPERS = ["bazel/sh/deadline.sh", "bazel/go/wrapper.sh", "bazel/tools/with-tools.sh", "bazel/go/service-test-run.sh"]
 
 def _rig_binaries_impl(ctx):

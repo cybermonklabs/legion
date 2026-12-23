@@ -1,20 +1,3 @@
-// packages/envoy/cmd/cipher/pod.go
-//
-// A Kubernetes pod's own enrollment. A pod an operator launches by
-// hand holds no credential a person installed and has no agent-secrets-helper: what it has is the
-// projected ServiceAccount token its own kubelet mounts, which the broker verifies against the
-// cluster's OIDC issuer. So it logs in with that token at POST /v1/launcher-credentials/token for
-// a launcher credential, and enrolls a session key of kind `pod` with that credential's launcher
-// proof. Nothing is stored but the session key and its enrollment id, the two files file mode
-// already reads (identity.go), so every later form — the exec form, request, self, renew — works
-// from AGENT_SECRETS_KEY_DIR unchanged.
-//
-// The token must be the pod's own projected token, not one `kubectl create token` mints: the
-// broker lets a pod's own machine login enrol that pod alone, and a login bound to no pod enrols
-// nothing.
-//
-// This file never verifies the token — the broker does, against the cluster's issuer — and never
-// prints it. It reads the token's claims only to name the pod.
 package main
 
 import (

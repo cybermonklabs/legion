@@ -1,6 +1,3 @@
-// packages/envoy/cmd/cipher/secret_retag.go
-//
-// The retag form: a secret's tag change, written against the tags it was checked on.
 package main
 
 import (

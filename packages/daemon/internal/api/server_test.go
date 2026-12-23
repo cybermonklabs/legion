@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +28,6 @@ type fakeSource struct {
 	claims   []supervise.Claim
 	observed State
 	err      error
-	// claimErr is Claim's failure alone, when set: State, Record and ObservedState still answer.
 	claimErr error
 }
 
@@ -40,7 +38,6 @@ func (f fakeSource) State(_ context.Context, _ pgx.Tx) (State, []supervise.Claim
 	return f.state, f.claims, nil
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (f fakeSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
 	return f.State(ctx, tx)
 }
@@ -52,8 +49,6 @@ func (f fakeSource) ObservedState(_ context.Context, _ pgx.Tx) (State, []supervi
 	return f.observed, f.claims, nil
 }
 
-// Claim is the claim of token among the claims the source answers beside its state, and false
-// where none holds token, or claimErr alone where that is set.
 func (f fakeSource) Claim(_ context.Context, _ pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
 	if f.claimErr != nil {
 		return supervise.Claim{}, false, f.claimErr
@@ -71,8 +66,6 @@ func serve(t *testing.T, src StateSource, method, target string) *httptest.Respo
 	return serveWithTransactions(t, src, &fakeStateTransactions{tx: &fakeTx{}}, method, target)
 }
 
-// serveWithTransactions asks target of a daemon over src and txs, with the operator's bearer, the
-// credential a state read presents (stateReader).
 func serveWithTransactions(t *testing.T, src StateSource, txs *fakeStateTransactions, method, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, Steps: config.DesignGateRootIssues.Steps(), OperatorToken: testOperatorToken})
@@ -86,8 +79,7 @@ func serveWithTransactions(t *testing.T, src StateSource, txs *fakeStateTransact
 type fakeStateTransactions struct {
 	tx   *fakeTx
 	opts pgx.TxOptions
-	// err is the begin's failure, when set.
-	err error
+	err  error
 }
 
 func (f *fakeStateTransactions) BeginTx(_ context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
@@ -101,10 +93,8 @@ func (f *fakeStateTransactions) BeginTx(_ context.Context, opts pgx.TxOptions) (
 type fakeTx struct {
 	committed  bool
 	rolledBack bool
-	// bounded is whether the route has run its statement bound on this transaction.
-	bounded bool
-	// commitErr is the commit's answer, nil for one that committed.
-	commitErr error
+	bounded    bool
+	commitErr  error
 }
 
 func (t *fakeTx) Begin(context.Context) (pgx.Tx, error) { return t, nil }
@@ -125,9 +115,6 @@ func (*fakeTx) Prepare(context.Context, string, string) (*pgconn.StatementDescri
 	return nil, errors.New("unexpected prepare")
 }
 
-// Exec takes the one statement a route runs of its own on this transaction — the state route's
-// bound on its own statements — and refuses every other: those belong to a state source, and the
-// sources here are fakes that run none.
 func (t *fakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 	if strings.HasPrefix(sql, "set local statement_timeout = ") {
 		t.bounded = true
@@ -142,6 +129,7 @@ func (*fakeTx) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
 func (*fakeTx) Conn() *pgx.Conn                                  { return nil }
 
 func TestStateRouteServesTheRecord(t *testing.T) {
+	t.Parallel()
 	src := fakeSource{state: State{
 		Daemon:    DaemonInfo{Project: "legion", SchemaVersion: 1, Boots: 7},
 		Admission: Admission{Cap: 2},
@@ -162,9 +150,6 @@ func TestStateRouteServesTheRecord(t *testing.T) {
 	if got.Daemon.Project != "legion" || got.Daemon.Boots != 7 || got.Admission.Cap != 2 {
 		t.Fatalf("state = %+v, want the source's project, boots and cap", got)
 	}
-	// A nil Go slice or map on the wire is `null`, which the plugin's schema refuses. The empty
-	// record must still be an array and an object — `wakesWaiting` among them, which is empty at
-	// every moment outside a wave (contract 53).
 	body := recorder.Body.String()
 	for _, want := range []string{`"active":[]`, `"waiting":[]`, `"issues":{}`, `"wakesWaiting":[]`} {
 		if !strings.Contains(body, want) {
@@ -174,6 +159,7 @@ func TestStateRouteServesTheRecord(t *testing.T) {
 }
 
 func TestStateRouteUsesARepeatableReadOnlyTransaction(t *testing.T) {
+	t.Parallel()
 	txs := &fakeStateTransactions{tx: &fakeTx{}}
 
 	recorder := serveWithTransactions(t, fakeSource{state: State{}}, txs, http.MethodGet, "/legion/v1/state")
@@ -189,12 +175,8 @@ func TestStateRouteUsesARepeatableReadOnlyTransaction(t *testing.T) {
 	}
 }
 
-// The consumers' lag is read from NATS once the state's snapshot has committed, so no NATS read
-// holds it open, and served beside the state, each consumer's oldest waiting message and its age
-// null when nothing waits or it could not be read, and its last handled null before the first; a
-// read NATS did not answer is the consumer's `unavailable`, and the state is still served. A daemon
-// with no consumers serves an empty list.
 func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
+	t.Parallel()
 	tx := &fakeTx{}
 	handled := time.Date(2026, 10, 28, 9, 14, 2, 0, time.UTC)
 	oldest := time.Date(2026, 10, 28, 9, 2, 26, 0, time.UTC)
@@ -241,18 +223,14 @@ func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 }
 
 func TestStateRouteReportsASourceFailure(t *testing.T) {
-	// The handler logs the failure through the default logger; keep it out of the test output.
-	// slog.SetDefault also points the log package's output at the handler and clears its flags,
-	// and setting the previous default back undoes neither, so both are put back too.
-	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	t.Cleanup(func() {
-		slog.SetDefault(previous)
-		log.SetOutput(output)
-		log.SetFlags(flags)
-	})
-
-	recorder := serve(t, fakeSource{err: errors.New("dial db.internal: refused")}, http.MethodGet, "/legion/v1/state")
+	t.Parallel()
+	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{err: errors.New("dial db.internal: refused")},
+		StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}, Steps: config.DesignGateRootIssues.Steps(),
+		OperatorToken: testOperatorToken, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	recorder := httptest.NewRecorder()
+	server.Handler.ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500; body %s", recorder.Code, recorder.Body)
@@ -266,13 +244,8 @@ func TestStateRouteReportsASourceFailure(t *testing.T) {
 	}
 }
 
-// A caller that hangs up mid-read — an operator who interrupts the read, a poll past its own
-// timeout, a proxy that drops the connection — cuts the state read short with its own context,
-// and that says nothing about the daemon: the route answers as it must and logs the read at
-// Debug, never as an ERROR line an operator is meant to act on. The daemon's own tests read its
-// ERROR lines to judge a boot (internal/daemon's every-installation-read-failed boot), so an
-// ERROR logged for a caller's hang-up is a failure reported against the daemon that had none.
 func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
+	t.Parallel()
 	var logged bytes.Buffer
 	server := NewServer("127.0.0.1", 8437, Options{
 		State: fakeSource{err: context.Canceled}, OperatorToken: testOperatorToken,
@@ -296,11 +269,9 @@ func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
 	}
 }
 
-// The state route's log line names the step of its transaction that failed, with the words each
-// step logged before the read ran through store.TransactWith: the begin, or the commit of a read
-// that succeeded, which the server answered as not committed. A search for either line still
-// finds it.
+// If this test fails because it is brittle, delete it.
 func TestStateRouteLogsWhichStepOfItsTransactionFailed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		step string
 		txs  *fakeStateTransactions
@@ -326,6 +297,7 @@ func TestStateRouteLogsWhichStepOfItsTransactionFailed(t *testing.T) {
 }
 
 func TestHealthzAnswersWithoutTheStore(t *testing.T) {
+	t.Parallel()
 	src := fakeSource{err: errors.New("dial db.internal: refused")}
 
 	recorder := serve(t, src, http.MethodGet, "/healthz")
@@ -336,6 +308,7 @@ func TestHealthzAnswersWithoutTheStore(t *testing.T) {
 }
 
 func TestUnknownPathIsARefusedRoute(t *testing.T) {
+	t.Parallel()
 	recorder := serve(t, fakeSource{}, http.MethodGet, "/legion/v1/trees")
 
 	if recorder.Code != http.StatusNotFound {
@@ -347,6 +320,7 @@ func TestUnknownPathIsARefusedRoute(t *testing.T) {
 }
 
 func TestServerBindsTheConfiguredAddressOnly(t *testing.T) {
+	t.Parallel()
 	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, Steps: config.DesignGateRootIssues.Steps()})
 	if server.Addr != "127.0.0.1:8437" {
 		t.Fatalf("addr = %q, want 127.0.0.1:8437", server.Addr)

@@ -84,6 +84,14 @@ func TestDecodeChecksNamesTheFieldOfARefusedSettlement(t *testing.T) {
 			}
 		})
 	}
+	t.Run("refusals are acknowledged rather than terminated", func(t *testing.T) {
+		badCount := settlementPayload(runs, []string{"unit"}, nil)
+		badCount["failed"] = map[string]any{"count": 2, "checks": []string{"unit"}}
+		requireDroppedAck(t, statusesSubject, settlementEnvelope(t, "checks-refused", badCount), 3)
+		badGeneration := settlementPayload(runs, nil, nil)
+		badGeneration["generation"] = "4"
+		requireDroppedAck(t, statusesSubject, settlementEnvelope(t, "checks-refused-again", badGeneration), 1)
+	})
 	for _, tc := range []struct {
 		name   string
 		change func(map[string]any)
@@ -209,6 +217,21 @@ func consumeDropped(ctx context.Context, message jetstream.Msg, spec ConsumerSpe
 	metadata, _ := message.Metadata()
 	run := consumerRun{spec: spec, repositories: capturedRepositories, pool: testpg.ForProject(pool), names: names, remade: &remadeFailures{}, refused: refused}
 	return consumeMessage(ctx, message, metadata, run, nil)
+}
+
+// requireDroppedAck distinguishes an ordinary acknowledgement from a termination, which also
+// advances JetStream's acknowledgement floor.
+func requireDroppedAck(t *testing.T, subject string, body []byte, deliveries int) {
+	t.Helper()
+	logs := &lockedBuffer{}
+	ctx, spec, names, refused := dropConsumer(t, logs)
+	var acks atomic.Int64
+	message := deliveredMessage{unexpectedMessage: unexpectedMessage{t: t}, subject: subject, data: body, acks: &acks}
+	for delivery := 1; delivery <= deliveries; delivery++ {
+		if !consumeDropped(ctx, message, spec, nil, names, refused) || acks.Load() != int64(delivery) {
+			t.Fatalf("delivery %d: got %d acknowledgements, want one per delivery:\n%s", delivery, acks.Load(), logs)
+		}
+	}
 }
 
 // A checks settlement of a pull request the daemon does not record is kept for the path that

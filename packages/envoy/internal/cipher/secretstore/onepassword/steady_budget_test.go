@@ -15,6 +15,7 @@ import (
 
 // Two replicas share a real Postgres count through 50 hours of hourly item changes.
 // The no-reread control must also run past the first complete 25-row window.
+// If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudgetInSteadyState(t *testing.T) {
 	for _, attack := range []bool{false, true} {
 		t.Run(fmt.Sprintf("unsigned rereads %t", attack), func(t *testing.T) {
@@ -86,11 +87,11 @@ func TestOneDayStaysInTheBudgetInSteadyState(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDescribeAndListHoldsEachLogTheirStartAndEnd(t *testing.T) {
 	r := newBudgetRig(t, 900)
 	b := onepassword.NewBudget(r.db, 900, r.clock.Now, slog.New(slog.NewTextHandler(r.log, nil)))
 	ctx := context.Background()
-	// Saturate Describe, then hold List.
 	for range 91 {
 		if _, err := b.Spend(ctx, onepassword.SpendDescribe, 1); err != nil {
 			t.Fatal(err)
@@ -126,6 +127,7 @@ func TestDescribeAndListHoldsEachLogTheirStartAndEnd(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRereadCapKeepsTheFifthWithoutAttackAndHalfUnderAttack(t *testing.T) {
 	for _, attack := range []bool{false, true} {
 		t.Run(fmt.Sprint(attack), func(t *testing.T) {

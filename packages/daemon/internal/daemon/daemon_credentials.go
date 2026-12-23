@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
 // credentials are what the daemon's own calls present, which boot settles once, before anything
@@ -140,7 +139,7 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 		var err error
 		held, err = client.Token(ctx)
 		return err
-	}, programbound.Of(&bootTimeout), tradeTransient))
+	}, bootTimeoutOf(ctx), tradeTransient))
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: the daemon's broker credential, a token of the session %s, cannot be traded at %s: %w",
 			why, dispatch.DaemonSession(cfg.Project), broker, err)
@@ -184,7 +183,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 		var err error
 		caller, err = daemonDispatch.Whoami(ctx)
 		return err
-	}, programbound.Of(&bootTimeout), dispatch.Unreachable))
+	}, bootTimeoutOf(ctx), dispatch.Unreachable))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -276,7 +275,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 			return nil
 		}
 		return err
-	}, programbound.Of(&bootTimeout), listenerUnanswered))
+	}, bootTimeoutOf(ctx), listenerUnanswered))
 	if err != nil {
 		if !tradeTransient(err) {
 			return listenerCredential{}, fmt.Errorf("%s: the daemon's broker credential, a token of the session %s, cannot be traded again for the boot's role lookup at the Envoy listener at envoy_url %s: %w",

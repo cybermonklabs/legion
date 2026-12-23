@@ -5,7 +5,6 @@ import type { EditorView } from "@milkdown/prose/view";
 const menus = new WeakMap<EditorView, EditorMenu>();
 const shortcuts = new WeakMap<EditorView, Set<() => boolean>>();
 const menuShortcutKeyDown = keydownHandler({
-  // The table menu opens in a table, and the insert menu on an empty line.
   "Mod-/": (_state, _dispatch, view) => {
     for (const open of (view && shortcuts.get(view)) ?? []) if (open()) return true;
     return false;
@@ -90,7 +89,6 @@ export function positionMenuControl(
   button.style.top = `${lineMiddle - bounds.top - box.clientTop + box.scrollTop}px`;
 }
 
-/** The box holds at most one menu. The editable, not the menu, keeps the keyboard focus. */
 export class EditorMenu {
   private readonly dom: HTMLDivElement;
   private readonly view: EditorView;

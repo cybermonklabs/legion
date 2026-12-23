@@ -1,16 +1,3 @@
-// packages/envoy/cmd/cipher/airlock_git_test.go
-//
-// git under an airlock run: after the GIT_CONFIG_COUNT pairs its command inherits, the run appends
-// two pairs for each host the release binds, which send git's calls to that host through the run's
-// proxy with the proxy's credential on the first CONNECT, and, for the run's one GitHub name, two
-// credential pairs for each of its hosts, which empty git's list of helpers and then answer the
-// name's placeholder, which the run writes in CIPHER_GIT_PLACEHOLDER for its helper to print. Each
-// row runs the built agent-secrets against the stand-in Cipher of airlock_run_test.go, reads the
-// command's environment from `env`, and runs real git under it, held to the row's own
-// configuration (gitWorld): no system file, a global file and a HOME of the row's own, and no
-// terminal prompt. No row reaches the network: each CONNECT git makes lands on a stand-in proxy of
-// the row's (gitStandInProxy). Nothing here holds a credential: a placeholder stands for one, and
-// the other tokens are made up.
 package main
 
 import (

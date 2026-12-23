@@ -10,15 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A write of a merged pull request that does not say merged writes nothing: GitHub merges a pull
-// request once, so every column of such a write was read before the merge. #7 merges at head h2,
-// as its task's own or into another issue's branch, and then a write of the read made before the
-// merge arrives: open, at the older head h1, with no merge commit, no merge time and not merged as
-// its own. The row after it is the row before it.
-//
-// The fault it catches is a stale write that undoes any part of the merge (its control: the upsert
-// that takes the written columns, which reads #7 open, or merged with no merge commit, no time and
-// not as its task's own).
 func TestAWriteReadBeforeTheMergeLeavesAMergedPullRequestAsItWas(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

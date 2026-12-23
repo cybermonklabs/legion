@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/tag_printed_test.go
-//
-// What the secret forms print about a tag flag's value, or a NAME, they refuse: the flag and the
-// rule the value broke, never the value. A flag's value is where a person who pasted a credential
-// in the wrong place puts it, and the broker's tag parsers (internal/cipher/policy) quote each
-// entry they refuse, so the forms say a refusal in words of their own.
 package main
 
 import (
