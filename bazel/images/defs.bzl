@@ -1,7 +1,7 @@
 """The loaders for digest-pinned pulls and locally built OCI images.
 
 Each entry of IMAGE_TAGS is one oci_load: its name is the entry's target name, its image is the
-repository MODULE.bazel's oci.pull of that same name makes (rules_oci's alias over the pull's
+repository the oci.pull of that same name in images.MODULE.bazel makes (rules_oci's alias over the pull's
 platforms, which picks the target CPU's image), and its tag is the entry's value. So a loader holds
 the bytes of the pull its name names under the tag its entry gives, and nothing in the BUILD file
 can say otherwise; .github/scripts/check-ci-images.sh holds each pull's digest and each entry's tag

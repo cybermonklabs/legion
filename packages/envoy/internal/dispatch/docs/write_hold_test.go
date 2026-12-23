@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A transaction's version snapshot reuses the rendering of the transaction's own edit. That is
-// sound because nothing moves the fork it was taken from but the transaction's own operations: a
-// browser update the room gains after the write read the document is not in the transaction's
-// version, which is the write's own state (captureWrite), and the settlement that follows the
-// write's publish versions it.
 func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -64,10 +59,6 @@ func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.
 	}
 }
 
-// anchorQueryCounter counts the statements an anchor refresh runs, each by the marker it
-// carries, whether sent alone or in a batch (anchoredMarks sends all of them as one): the open
-// read and the closed read it runs over each table. It is how a second refresh of the same tree
-// in one transaction is visible from outside the package under test.
 type anchorQueryCounter struct{ open, closed atomic.Int64 }
 
 func (c *anchorQueryCounter) counts(sql string) {
@@ -87,7 +78,6 @@ func (c *anchorQueryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 	return ctx
 }
 
-// reads is how many open and closed anchor reads the counter has seen since it was last reset.
 func (c *anchorQueryCounter) reads() (int64, int64) { return c.open.Load(), c.closed.Load() }
 
 func (c *anchorQueryCounter) reset() {
@@ -108,7 +98,6 @@ func (c *anchorQueryCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.Tra
 
 func (c *anchorQueryCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// countedService is newTestService on a pool whose anchor reads are counted.
 func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -134,10 +123,6 @@ func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	return service, artifactID, counter
 }
 
-// seedAnchoredAsk marks quote in the document and commits an open ask anchored to that mark,
-// carrying storedQuote as the quote its row remembers and the block the mark lies in, as a
-// create records it (Anchored.BlockID): these tests count the round trips a refresh spends and
-// not the blocks it writes, so the refresh finds the row's block already its own.
 func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, storedQuote string) {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -178,17 +163,11 @@ func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, s
 	}
 }
 
-// openAnchorReadsPerRefresh and closedAnchorReadsPerRefresh are the statements one refresh pass
-// runs: anchoredMarks reads the open rows and the closed rows of asks and of comments, two
-// statements of each.
 const (
 	openAnchorReadsPerRefresh   = 2
 	closedAnchorReadsPerRefresh = 2
 )
 
-// One edit refreshes each anchor once. Both the edit's own mutation and its version snapshot
-// refresh anchors from the same tree; refreshing twice is a whole extra pass over every open
-// anchor, under the issue row, for no change.
 func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID, counter := countedService(t)
@@ -220,7 +199,6 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 		t.Fatalf("anchor reads = %d open and %d closed, want %d and %d: one refresh pass per edit",
 			open, closed, openAnchorReadsPerRefresh, closedAnchorReadsPerRefresh)
 	}
-	// The refresh's events are appended in the transaction's write phase, at Commit.
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
@@ -236,8 +214,6 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	}
 }
 
-// An edit that moves an anchored quote refreshes that anchor exactly once, whichever pass does
-// it: the row carries the new quote and the change is announced one time.
 func TestAnEditAnnouncesEachChangedAnchorOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _ := countedService(t)
@@ -264,7 +240,6 @@ func TestAnEditAnnouncesEachChangedAnchorOnce(t *testing.T) {
 	if _, err := service.SnapshotVersion(joinedCtx, artifactID, alice); err != nil {
 		t.Fatalf("snapshot version: %v", err)
 	}
-	// The refresh's update and event run in the transaction's write phase, at Commit.
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
@@ -291,8 +266,6 @@ func TestAnEditAnnouncesEachChangedAnchorOnce(t *testing.T) {
 	}
 }
 
-// A version written without a live write of its own - a named version, and settlement - is the
-// only refresh its anchors get, so that pass must still run.
 func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	t.Parallel()
 	service, artifactID, counter := countedService(t)
@@ -302,8 +275,6 @@ func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedAnchoredAsk(t, service, artifactID, askID, "anchored quote", "anchored quote")
 
-	// The browser rewrites the document, dropping the marked text. Nothing else refreshes the
-	// ask's anchor: the named version's own pass is it.
 	browserReplaceText(t, service, artifactID, "the quote is gone", alice)
 	counter.reset()
 	if _, err := namedVersion(t, service, artifactID, "rewritten", alice); err != nil {
@@ -327,8 +298,6 @@ func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	}
 }
 
-// boldBlock returns a live edit that marks a paragraph's text strong without changing a
-// character of it, as a browser does when it selects a line and hits bold.
 func boldBlock(t *testing.T, text string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	return func(tree *pmdoc.Node) *pmdoc.Node {
@@ -352,9 +321,6 @@ func boldBlock(t *testing.T, text string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// A formatting change carries no new text, but it does change the canonical markdown a version
-// records. Made in the room after the write read the document, it is not in the transaction's
-// version, which is the write's own state, and the settlement that follows versions it.
 func TestFormattingTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

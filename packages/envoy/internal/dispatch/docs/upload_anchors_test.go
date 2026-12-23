@@ -14,15 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// uploadAnchor is one open anchor a test places before an upload: a comment, or the one ask a
-// document may hold in these tests (insertAnchoredAsk's fixed id).
 type uploadAnchor struct {
 	kind  MarkKind
 	quote string
 }
 
-// placedAnchor is an open anchor as the room held it before the upload: its row, its mark's range
-// and its mark's attributes.
 type placedAnchor struct {
 	uploadAnchor
 	id     string
@@ -35,8 +31,6 @@ func uploadCommentID(index int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", 100+index)
 }
 
-// placeUploadAnchors marks each of anchors in the room with an open row behind it, as a comment or
-// an ask anchors itself, and returns them as the room then holds them.
 func placeUploadAnchors(t *testing.T, service *Service, artifactID string, anchors []uploadAnchor) []placedAnchor {
 	t.Helper()
 	placed := make([]placedAnchor, 0, len(anchors))
@@ -57,7 +51,6 @@ func placeUploadAnchors(t *testing.T, service *Service, artifactID string, ancho
 	return placed
 }
 
-// readPlacedUploadAnchors checks the marks and records their ranges and attributes before any upload.
 func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, placed []placedAnchor) {
 	t.Helper()
 	before := liveTree(t, service, artifactID)
@@ -75,8 +68,6 @@ func readPlacedUploadAnchors(t *testing.T, service *Service, artifactID string, 
 	}
 }
 
-// placeUploadComments places the size test's disjoint comment marks through MarkQuote
-// and inserts their rows in the same transaction. The size test takes its baseline after this.
 func placeUploadComments(t *testing.T, service *Service, artifactID string, quotes []string) []placedAnchor {
 	t.Helper()
 	placed := make([]placedAnchor, 0, len(quotes))
@@ -115,7 +106,6 @@ func placeUploadComments(t *testing.T, service *Service, artifactID string, quot
 	return placed
 }
 
-// treeMarkdown is tree rendered for a failure message, or why it does not render.
 func treeMarkdown(tree *pmdoc.Node) string {
 	markdown, err := pmdoc.Render(tree)
 	if err != nil {
@@ -137,10 +127,6 @@ func sameMarkAttrs(t *testing.T, markType string, got, want pmdoc.MarkAttrs) boo
 	return encoded(got) == encoded(want)
 }
 
-// An upload over open anchors leaves the room the text it uploaded with each anchor on the text
-// it re-anchors to: the occurrence of its quote standing for the marked one, in the block
-// standing for the block that held the mark, under the attributes the anchor had. An anchor
-// whose quote the upload deleted leaves the document, and its row orphans at settlement.
 func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -244,11 +230,6 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 		})
 	}
 
-	// One live paragraph uploaded as two that hold the quote stands for neither of them: the
-	// paragraph type occurs once in the live run and twice in the upload's, so the comment on it
-	// is orphaned, where an anchor of a block the upload leaves alone stays where it stood. The
-	// row stands apart from the table above, which reads where each anchor lands from the
-	// quote's place in the uploaded tree.
 	t.Run("a quote that moved", func(t *testing.T) {
 		service, artifactID := newTestService(t)
 		service.settle = time.Hour
@@ -284,14 +265,6 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 	})
 }
 
-// An upload that moves an open anchor's quote into the one block standing for the block that
-// held its mark, where the schema allows no mark of its type - an ask's into a code block, a
-// comment's into the front matter, which allows no anchor - is refused as the caller's markdown
-// (ErrInvalidMarkdown, which the routes answer 400), naming the anchor and the place its text
-// landed in, never as a document outside its schema (a 500 or a repair), and the room keeps the
-// tree it held. The place named is the one block the mark could have stood in: another block
-// holding the quote stands for no block of the live document, so the mark could never land
-// there.
 func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -312,9 +285,6 @@ func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testin
 			name: "an ask into the front matter and a code block", kind: MarkAsk, quote: "run the tests",
 			seed:   "Intro.\n\nrun the tests\n",
 			upload: "---\ntitle: run the tests\n---\n\nIntro.\n\n```\nrun the tests\n```\n",
-			// The front matter stands before the unchanged paragraph, where the live run is
-			// empty, so it stands for nothing; the code block stands for the marked paragraph,
-			// one against one.
 			want: `the open ask anchored on "run the tests" would land in a code block`,
 		},
 		{
@@ -344,26 +314,18 @@ func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testin
 	}
 }
 
-// An upload that leaves an open anchor no block standing for the one its mark lay in, or that
-// block no occurrence standing for the marked one, is taken: the anchor keeps no mark, and the
-// refresh of the upload's own write orphans it. It is refused only where the one place the mark
-// would stand allows no mark of its type (an ask's in a code block, above).
 func TestAnUploadThatLeavesNoStandInForAnAnchorOrphansIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, seed, upload, quote string
 	}{
 		{
-			// After the unchanged Intro., one live block faces three uploaded ones, so none
-			// stands for the paragraph the ask's mark lay in.
 			name:   "an ask into two code blocks",
 			seed:   "Intro.\n\nrun the tests\n",
 			quote:  "run the tests",
 			upload: "Intro.\n\n```\nrun the tests\n```\n\nAnd again:\n\n```\nrun the tests\n```\n",
 		},
 		{
-			// The code block stands for the paragraph, one against one, but the quote stands
-			// once in the live block and twice in it, so no occurrence stands for the marked one.
 			name:   "an ask into one code block twice",
 			seed:   "Intro.\n\nrun the tests\n",
 			quote:  "run the tests",
@@ -391,10 +353,6 @@ func TestAnUploadThatLeavesNoStandInForAnAnchorOrphansIt(t *testing.T) {
 	}
 }
 
-// An upload that copies an open anchor's quote where its mark is not allowed - into the front
-// matter, into a code block - and keeps the block the mark stood in is taken, and the anchor
-// stays on that block: the copy stands for no block of the live document, so no mark could land
-// there, however near the anchor it stands.
 func TestAnUploadCopyingAnAnchorsQuoteWhereItsMarkIsNotAllowedKeepsTheAnchorOnTheOriginal(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -441,13 +399,6 @@ func holderType(at pmdoc.TextblockAt) string {
 	return at.Node.Type
 }
 
-// Only marks the schema allows nowhere their quote stands are the caller's, and the refusal names
-// each kind of place it stands in with how many such places, the kinds in the order they were
-// tried, so one pass over the markdown resolves the upload; any other refusal to re-anchor -
-// one among places the schema allows no mark, and a mark type no open anchor carries - is the
-// server's or the stored anchor's: a plain ErrDocSchema, which the routes answer 500 and log, never
-// a document outside its schema that a route would offer to repair, and never an invalid-markdown
-// answer.
 func TestAReanchorErrorIsTheCallersOnlyWhenTheMarkIsNotAllowed(t *testing.T) {
 	t.Parallel()
 	ask := anchoredMark{markType: string(MarkAsk), anchor: model.Anchor{Quote: "run the tests"}}
@@ -510,18 +461,12 @@ func TestAReanchorErrorIsTheCallersOnlyWhenTheMarkIsNotAllowed(t *testing.T) {
 	}
 }
 
-// durableHistory is the document's stored history once every update its room applied is durable:
-// its rows and their bytes, each update kept as the room applied it until a fold.
 func durableHistory(t *testing.T, service *Service, artifactID string) (rows, bytes int) {
 	t.Helper()
 	waitForLandedAppends(t, service, artifactID)
 	return storedUpdateCount(t, service.store, artifactID), storedUpdateBytes(t, service.store, artifactID)
 }
 
-// An upload that changes one token far from every open anchor writes the room an update little
-// larger than that token: the anchored text it leaves unchanged keeps its anchors as they were,
-// rather than losing and regaining each, a re-formatting per anchor that the room and its stored
-// history would keep for the document's life.
 func TestAnUploadChangingOneTokenWritesASmallUpdateOverOpenAnchors(t *testing.T) {
 	t.Parallel()
 	const anchors, uploads, perUploadBound = 20, 3, 2048
@@ -562,15 +507,10 @@ func TestAnUploadChangingOneTokenWritesASmallUpdateOverOpenAnchors(t *testing.T)
 	}
 }
 
-// uploadOccurrence is one comment an occurrence row places before its upload: the row's id, the
-// quote its mark covers and the block id MarkQuote gave that mark, which the row's anchor holds
-// as a create through the API holds it (insertAnchoredCommentWithID writes none).
 type uploadOccurrence struct {
 	id, quote, held string
 }
 
-// newUploadOccurrenceService is a service holding one document of seed, settling only when a test
-// asks it to.
 func newUploadOccurrenceService(t *testing.T, seed string) (*Service, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
@@ -579,9 +519,6 @@ func newUploadOccurrenceService(t *testing.T, seed string) (*Service, string) {
 	return service, artifactID
 }
 
-// markOccurrence marks one occurrence of quote with a comment mark of its own and inserts the
-// comment row behind it, its anchor holding the block id the mark landed in. occurrence is nil
-// for the only match; a quote that stands twice needs its own, since two matches are ambiguous.
 func markOccurrence(t *testing.T, service *Service, artifactID, id, quote string, occurrence *int) uploadOccurrence {
 	t.Helper()
 	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -606,9 +543,6 @@ func markOccurrence(t *testing.T, service *Service, artifactID, id, quote string
 	return uploadOccurrence{id: id, quote: quote, held: anchored.BlockID}
 }
 
-// uploadOver uploads markdown over the document, as a person replacing the whole text does, and
-// settles the room afterwards, so the row each anchor is left with is the one the upload and the
-// settlement that follows it leave.
 func uploadOver(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
 	if _, err := joinedReplaceText(service, artifactID, markdown, model.Actor{Kind: "user", ID: "alice"}); err != nil {
@@ -617,9 +551,6 @@ func uploadOver(t *testing.T, service *Service, artifactID, markdown string) {
 	settleCurrentGeneration(t, service, artifactID)
 }
 
-// markPlace is where a comment's mark stands in tree: the text of the textblock its first
-// character lies in, the id of the one block that holds the whole mark ("" for a mark across
-// top-level blocks, which no one block holds), and whether the document holds the mark at all.
 func markPlace(t *testing.T, tree *pmdoc.Node, placed uploadOccurrence) (string, string, bool) {
 	t.Helper()
 	range_, _, found := pmdoc.FindMark(tree, string(MarkComment), placed.id)
@@ -637,7 +568,6 @@ func markPlace(t *testing.T, tree *pmdoc.Node, placed uploadOccurrence) (string,
 	return blockTextOf(at.Node), block, true
 }
 
-// blockTextOf is the text a textblock holds, its runs joined in document order.
 func blockTextOf(block *pmdoc.Node) string {
 	var text strings.Builder
 	pmdoc.Walk(block, func(node *pmdoc.Node) bool {
@@ -649,8 +579,6 @@ func blockTextOf(block *pmdoc.Node) string {
 	return text.String()
 }
 
-// requireMarkedIn holds a comment the upload marked again: its mark lying in the textblock whose
-// text is where, and its row naming the block that holds the mark.
 func requireMarkedIn(t *testing.T, service *Service, artifactID string, placed uploadOccurrence, when, where string) {
 	t.Helper()
 	tree := liveTree(t, service, artifactID)
@@ -666,9 +594,6 @@ func requireMarkedIn(t *testing.T, service *Service, artifactID string, placed u
 	}
 }
 
-// requireMarkedAcrossBlocks holds a comment whose mark spans top-level blocks, which no one block
-// holds: the mark stands, and the row still names the block id it held, which the upload neither
-// moved nor cleared.
 func requireMarkedAcrossBlocks(t *testing.T, service *Service, artifactID string, placed uploadOccurrence) {
 	t.Helper()
 	_, block, found := markPlace(t, liveTree(t, service, artifactID), placed)
@@ -682,10 +607,6 @@ func requireMarkedAcrossBlocks(t *testing.T, service *Service, artifactID string
 	requireClearRecorded(t, service, placed, nil)
 }
 
-// requireClearedByTheUpload holds a comment the upload could leave no mark: the mark gone, the row
-// orphaned and naming no block, and the clear of the id it held recorded on the row and in its
-// refresh event. A row that held no block id records no clear, since an empty block id names no
-// block.
 func requireClearedByTheUpload(t *testing.T, service *Service, artifactID string, placed uploadOccurrence) {
 	t.Helper()
 	if text, _, found := markPlace(t, liveTree(t, service, artifactID), placed); found {
@@ -704,9 +625,6 @@ func requireClearedByTheUpload(t *testing.T, service *Service, artifactID string
 	requireClearRecorded(t, service, placed, cleared)
 }
 
-// requireClearRecorded holds the record of the clears a row took: the id the row's anchor records
-// as cleared, which is the last of want, and the id each of the row's events carries, oldest
-// first. An empty want asks that no clear is recorded at all.
 func requireClearRecorded(t *testing.T, service *Service, placed uploadOccurrence, want []string) {
 	t.Helper()
 	onTheRow := ""
@@ -745,8 +663,6 @@ func requireClearRecorded(t *testing.T, service *Service, placed uploadOccurrenc
 	}
 }
 
-// calloutHoldingText is the markdown of a callout under id holding text and no mark; an empty id
-// writes a callout that names none, whose id the parse mints.
 func calloutHoldingText(id, text string) string {
 	named := "kind=\"note\" title=\"\""
 	if id != "" {
@@ -755,12 +671,6 @@ func calloutHoldingText(id, text string) string {
 	return ":::callout{" + named + "}\n" + text + "\n:::\n"
 }
 
-// An upload marks an anchor's quote again only at the one occurrence that stands for the marked
-// one: in the block of the uploaded text that stands for the block that held the mark, and there
-// only where the quote stands once on each side. Where the block changed and holds the quote
-// twice, where the live block holds it twice, where the occurrences cannot be paired, or where no
-// uploaded block stands for the marked one, the anchor gets no mark and loses its block id, which
-// the upload records as a clear.
 func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T) {
 	t.Parallel()
 
@@ -774,8 +684,6 @@ func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T
 	t.Run("a callout under the paragraph's id holding one Q", func(t *testing.T) {
 		service, artifactID := newUploadOccurrenceService(t, "Q then Q\n")
 		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
-		// The callout stands for the paragraph by the id its markdown writes, and the
-		// occurrences still do not pair: the live block holds the quote twice.
 		uploadOver(t, service, artifactID, calloutHoldingText(placed.held, "Q"))
 		requireClearedByTheUpload(t, service, artifactID, placed)
 	})
@@ -820,8 +728,6 @@ func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T
 
 	t.Run("two paragraphs holding one block id", func(t *testing.T) {
 		service, artifactID := newUploadOccurrenceService(t, "red Q\n\nblue Q\n")
-		// Peers' merged edits leave one id on two blocks until a settlement repairs it, and the
-		// stored anchor names no path that tells the two apart.
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			tree.Children[1].Attrs.BlockID = tree.Children[0].Attrs.BlockID
 			return tree
@@ -861,10 +767,6 @@ func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T
 		service, artifactID := newUploadOccurrenceService(t, repeatedCalloutSeed)
 		repeatTheCalloutID(t, service, artifactID)
 		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", nil)
-		// The callout holding A stands for its live block, and the uploaded callout writing #k a
-		// second time is left out of the runs, so the marked callout faces no uploaded block; its
-		// paragraph, unique in both texts, keeps its id under the uploaded callout and stands for
-		// its live block there.
 		uploadOver(t, service, artifactID, calloutHoldingText("k", "A")+"\n"+calloutHoldingText("k", "Q"))
 		requireMarkedIn(t, service, artifactID, placed, "after the upload", "Q")
 	})
@@ -873,8 +775,6 @@ func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T
 		service, artifactID := newUploadOccurrenceService(t, repeatedCalloutSeed)
 		repeatTheCalloutID(t, service, artifactID)
 		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", nil)
-		// A and B pair with themselves, and the callout naming no id stands for the marked one,
-		// one against one.
 		uploadOver(t, service, artifactID,
 			calloutHoldingText("k", "A")+"\n"+calloutHoldingText("", "Q!")+"\n"+calloutHoldingText("k", "B"))
 		requireMarkedIn(t, service, artifactID, placed, "after the upload", "Q!")
@@ -882,7 +782,6 @@ func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T
 
 	t.Run("two uploaded callouts that write the repeated id", func(t *testing.T) {
 		service, artifactID := newUploadOccurrenceService(t, calloutHoldingText("k", "Q"))
-		// The second holder of #k is a callout nested inside a list, which no markdown may write.
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			nested, err := pmdoc.Parse("- Item.\n\n" + calloutHoldingText("nested", "Inside."))
 			if err != nil {
@@ -901,13 +800,9 @@ func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T
 	})
 }
 
-// repeatedCalloutSeed is a document of three callouts: one writing #k, one holding the quote a
-// comment is written about, and one whose id a test moves to #k, so that two live blocks hold it.
 var repeatedCalloutSeed = calloutHoldingText("k", "A") + "\n" +
 	calloutHoldingText("old", "Q") + "\n" + calloutHoldingText("second", "B")
 
-// repeatTheCalloutID gives the last callout of repeatedCalloutSeed the id the first holds, as
-// peers' merged edits leave one id on two blocks.
 func repeatTheCalloutID(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -916,12 +811,6 @@ func repeatTheCalloutID(t *testing.T, service *Service, artifactID string) {
 	})
 }
 
-// An upload writes no closed anchor's mark again - a resolved comment's, an ask's no longer open -
-// and gives the row the clear's rule: it keeps its block id while a block of the document holds
-// that id, and takes none otherwise, whether the live document still held its mark or a peer had
-// taken it before. The stand-in rule an open anchor's block follows would clear the id here: of
-// two equal live paragraphs and one uploaded, no block stands for either, though the uploaded one
-// keeps the first one's id.
 func TestAnUploadKeepsAClosedAnchorsBlockIDWhileABlockHoldsIt(t *testing.T) {
 	t.Parallel()
 	for _, closed := range []struct {
@@ -965,13 +854,6 @@ func TestAnUploadKeepsAClosedAnchorsBlockIDWhileABlockHoldsIt(t *testing.T) {
 	}
 }
 
-// A closed row that names the mark an open row names takes the clear's rule all the same, never
-// the verdict the upload gives the open row: a browser-made mark's id is not its row's id, so two
-// rows can name one mark. The upload leaves the open row's mark no place, so the open row loses
-// its block id, while the uploaded Same. holds the id the closed row holds, which the closed row
-// keeps. A refresh reads what a write knows of a mark by its type and id, so only a closed row of
-// the open row's own kind reads the open row's verdict; a resolved comment beside an open ask on
-// one mark id reads none.
 func TestAClosedRowOnAnOpenRowsMarkKeepsItsBlockIDWhereTheUploadClearsTheOpenRows(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1015,7 +897,6 @@ func TestAClosedRowOnAnOpenRowsMarkKeepsItsBlockIDWhereTheUploadClearsTheOpenRow
 	}
 }
 
-// The rows the closed-anchor upload tests insert, each taking its id ($1) and its anchor ($2).
 const (
 	openCommentInsert = `
 		insert into comments (id, issue_key, author, body, anchor)
@@ -1036,8 +917,6 @@ const (
 	`
 )
 
-// newTwoEqualParagraphsService is a service holding one document of two paragraphs reading
-// Same., and the id the first of them holds.
 func newTwoEqualParagraphsService(t *testing.T) (*Service, string, string) {
 	t.Helper()
 	service, artifactID := newUploadOccurrenceService(t, "Same.\n\nSame.\n")
@@ -1049,7 +928,6 @@ func newTwoEqualParagraphsService(t *testing.T) (*Service, string, string) {
 	return service, artifactID, first
 }
 
-// markFirstSame marks the first Same. with a kind mark of id, which lies in the block first.
 func markFirstSame(t *testing.T, service *Service, artifactID string, kind MarkKind, id, first string) {
 	t.Helper()
 	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -1063,8 +941,6 @@ func markFirstSame(t *testing.T, service *Service, artifactID string, kind MarkK
 	}
 }
 
-// insertUploadRow inserts the row insert writes into table under id with anchor, and gives an ask
-// the event that opened it, which an ask's refresh builds its own event from.
 func insertUploadRow(t *testing.T, service *Service, table, insert, id string, anchor map[string]any) {
 	t.Helper()
 	encoded, err := json.Marshal(anchor)
@@ -1093,8 +969,6 @@ func insertUploadRow(t *testing.T, service *Service, table, insert, id string, a
 	}
 }
 
-// requireUploadedSameHolds holds an upload of Same. and Other. over newTwoEqualParagraphsService's
-// document to its uploaded Same. holding the first live Same.'s id, and answers the tree it left.
 func requireUploadedSameHolds(t *testing.T, service *Service, artifactID, first string) *pmdoc.Node {
 	t.Helper()
 	after := liveTree(t, service, artifactID)

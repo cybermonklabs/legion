@@ -314,7 +314,7 @@ func TestAPlanWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T
 // The issue is one the sampler never saw, closed six hours after its implementer's first event,
 // with a `needs_review` at hour 4. Its plan, of the steps `implementer checker reviewer
 // acceptance:owner`, written through the store at hour 1, before the consumer's first pass,
-// holds a step of `checker`, a role the deployment defines, which the step's run starts (metrics'
+// holds a step of `checker`, a role the issue's plan defines, which the step's run starts (metrics'
 // fallbackMarks): with no run, the implementer's phase runs to the status, which names reviewing.
 // The checker's run starts at hour 2, written through the store alone (workflowstore.PutStep), as a
 // Dispatch of the release before writes it, so no event follows: the run starts the step, which
@@ -327,7 +327,7 @@ func TestAPlanWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T
 // signal reaches no one, and the compare finds the issue's stored run_tuples below the count now.
 // When the consumer starts again its first pass makes that compare and computes the issue, so the
 // row is sent back. The implementer's step then runs again from hour 3: that run moves no fact,
-// since the computation reads the runs of the steps of a deployment's roles alone, and still
+// since the computation reads the runs of the steps of the plans' roles alone, and still
 // raises the count, so the pass its signal wakes writes the row's count alone. A pass after that
 // finds no issue whose count differs, and writes nothing. Each stored row is compared with the
 // computation of the issue at that moment, and the run logs the row's facts before and after each
@@ -341,7 +341,7 @@ func TestARunWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T)
 	hour := func(hours float64) time.Time { return start.Add(time.Duration(hours * float64(time.Hour))) }
 	run.exec(t, "write the issue "+issue, `
 		insert into issues (key, project_key, number, title, status, rank, created_by, created_at, closed_at)
-		values ($1, $2, 901, 'An issue a role of the deployment checks', 'done', '00000901', '{"kind":"system","id":"test"}', $3, $4)
+		values ($1, $2, 901, 'An issue a role of its plan checks', 'done', '00000901', '{"kind":"system","id":"test"}', $3, $4)
 	`, issue, project, hour(-1), hour(6))
 	run.writeEvent(t, issue, "implementer", "comment.created", `{}`, hour(0))
 	run.writeEventAs(t, issue, `{"kind":"user","id":"alice"}`, "issue.updated", `{"status":"needs_review"}`, hour(4))

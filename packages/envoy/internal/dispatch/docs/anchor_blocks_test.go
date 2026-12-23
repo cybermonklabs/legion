@@ -19,18 +19,10 @@ import (
 func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	// No settlement runs while the test holds its rows legacy: a settlement that writes no
-	// version refreshes the document's anchors too (commitVersion), and the marks of both rows
-	// below are live, so one landing between the update that leaves them legacy and the backfill
-	// would pin them itself and leave the backfill nothing to pin.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n")
 	askID := insertAnchoredAsk(t, service, artifactID, "Target passage")
 	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
-	// Both rows are legacy ones, as a release before anchors named their block left them: the
-	// last live write above is the comment's own mark, whose refresh gives the ask row - which
-	// stood before it - the block its mark lies in, and this test is about what the backfill
-	// pins.
 	for _, row := range []struct{ table, id string }{{"asks", askID}, {"comments", commentID}} {
 		if _, err := service.store.Pool.Exec(context.Background(),
 			`update `+row.table+` set anchor = anchor - 'block_id' where id = $1`, row.id); err != nil {
@@ -76,20 +68,6 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 	}
 }
 
-// A settlement's anchor refresh owns three fields of an anchor: the quote, the orphan flag and
-// the block id. It reads each row's anchor and writes it back, so a write of the whole column
-// erases whatever another writer put in that anchor after the refresh read it. The advisory lock
-// holds the settlement in its update of the asks, after it read the rows and before it updates
-// the comments.
-//
-// Both writers take the row's owner lock - the settlement through its version write
-// (lockArtifactOwner), the backfill through refs.LockItemOwner - so the interleaving cannot
-// happen and the backfill parks on that lock until the settlement commits. What the test proves
-// is that they serialise on the owner and that each row is left as the writer that owns it left
-// it: the settlement's refresh pins the comment whose mark is live and clears its orphan flag,
-// and the backfill, let through after it, finds that row pinned and passes it by, while the
-// legacy comment whose mark the document lacks is left with no block at all even though its
-// quote stands once in the text.
 func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	t.Parallel()
 	const holdKey = int64(4815162342)
@@ -99,9 +77,6 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	askID := insertAnchoredAsk(t, service, artifactID, "Other passage")
 	commentID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000002", "Target passage")
 
-	// Both rows are stale: their marks are live but their anchors say orphaned, so the refresh
-	// has a reason to write each one. The ask's block is already pinned, which is what keeps the
-	// backfill off the row the settlement locks first.
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update asks
 		set anchor = jsonb_set(jsonb_set(anchor, '{orphaned}', to_jsonb(true)), '{block_id}', to_jsonb('already-pinned'::text), true)
@@ -114,11 +89,6 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	`, commentID); err != nil {
 		t.Fatalf("stale the comment anchor: %v", err)
 	}
-	// The backfill's own contender: a legacy comment as a release before the block identity left
-	// one - resolved, not orphaned, no block id - whose mark the document does not hold and whose
-	// quote stands once in the text. It stays a candidate through the settlement, since the
-	// refresh gives a closed row its mark's block and finds no mark of this one, and the backfill
-	// leaves it unpinned: the quote's block is not this row's to take.
 	const legacyID = "00000000-0000-4000-8000-000000000003"
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		insert into comments (id, issue_key, author, body, anchor, resolved)
@@ -159,8 +129,6 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 		_, _ = service.store.Pool.Exec(context.Background(), `drop function if exists dispatch_test_hold_anchor_refresh()`)
 	})
 
-	// A content change is what makes the settlement write a version, and a version write is what
-	// refreshes the anchors.
 	editLiveTree(t, service, artifactID, replaceRun("Introduction.", "Intro."))
 	settleCtx := testwait.Context(t)
 	if err := service.waitForPendingUpdates(settleCtx, artifactID); err != nil {
@@ -190,10 +158,6 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	}()
 	waitForHeldAnchorRefresh(t, service, holdKey, settled)
 
-	// The backfill runs beside the held settlement, in a goroutine: it takes the comment's owner
-	// lock, which the settlement's version write holds (lockArtifactOwner, refs.LockItemOwner), so
-	// it parks there until the settlement commits. Its own wait is the proof, read off pg_locks
-	// rather than off a clock.
 	backfilled := make(chan backfillResult, 1)
 	go func() {
 		report, err := service.BackfillAnchorBlocks(context.Background())
@@ -234,11 +198,6 @@ func TestAnchorRefreshAndBackfillSerialiseOnTheRowsOwner(t *testing.T) {
 	}
 }
 
-// waitForHeldAnchorRefresh returns once the settlement is inside its anchor refresh, waiting on
-// the advisory lock the test holds. The lock's own wait queue is the settlement's observable
-// position; nothing here assumes how long a step takes. A closed settled means settleRoom
-// returned, which it cannot do while the test's lock holds it in the refresh, so the test fails
-// at once.
 func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64, settled <-chan struct{}) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the settlement to reach its anchor refresh: a transaction waiting on the test's advisory lock %d", key), func() (int, bool) {
@@ -260,18 +219,11 @@ func waitForHeldAnchorRefresh(t *testing.T, service *Service, key int64, settled
 	})
 }
 
-// backfillResult is what a BackfillAnchorBlocks run on a goroutine of its own returned.
 type backfillResult struct {
 	report AnchorBlockBackfill
 	err    error
 }
 
-// waitForHeldOwnerLock returns once a transaction is waiting on owner's lock, which is where a
-// writer that takes it parks while another transaction holds it (store.LockOwner). The lock's own
-// wait queue is that writer's observable position, read as waitForHeldAnchorRefresh reads the
-// test's own key, so nothing here waits a fixed length for a step to happen. A value on returned
-// means the call under test returned before it waited on the lock, so the test fails at once with
-// that value.
 func waitForHeldOwnerLock[T any](t *testing.T, service *Service, owner store.Owner, returned <-chan T) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("a transaction to wait on %s %s's owner lock", owner.Kind, owner.Key), func() (int, bool) {
@@ -294,9 +246,6 @@ func waitForHeldOwnerLock[T any](t *testing.T, service *Service, owner store.Own
 	})
 }
 
-// anchorBlockID is the block id the row's stored anchor names, "" where it names none. It is read
-// from the anchor column rather than through model.Anchor, so a row that holds no block_id key at
-// all - the legacy row this command exists for - reads as naming none.
 func anchorBlockID(t *testing.T, service *Service, table, id string) string {
 	t.Helper()
 	var block *string
@@ -310,9 +259,6 @@ func anchorBlockID(t *testing.T, service *Service, table, id string) string {
 	return *block
 }
 
-// The backfill pins a row only to the block that holds the row's own mark, never to a copy of its
-// quote: an orphaned row with no block id, whose quote stands once in the document as unmarked
-// text, is left with no block and counted skipped, so an orphan is placed nowhere.
 func TestTheAnchorBlockBackfillLeavesAnOrphanWithoutABlock(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -321,11 +267,6 @@ func TestTheAnchorBlockBackfillLeavesAnOrphanWithoutABlock(t *testing.T) {
 	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")
 	askID := insertAnchoredAsk(t, service, artifactID, "Other passage")
 	rows := []struct{ table, id string }{{"comments", commentID}, {"asks", askID}}
-	// Both rows are legacy ones, as a release before anchors named their block left them: the
-	// comment's own mark write above is the last live write, and its refresh gave the ask row -
-	// which stood before it - the block its mark lay in. A row the refresh later takes a block id
-	// off is no candidate of the backfill at all (anchorBlockCandidates), and this row is about
-	// the rows that never named one.
 	for _, row := range rows {
 		if _, err := service.store.Pool.Exec(context.Background(),
 			`update `+row.table+` set anchor = anchor - 'block_id' where id = $1`, row.id); err != nil {
@@ -333,9 +274,6 @@ func TestTheAnchorBlockBackfillLeavesAnOrphanWithoutABlock(t *testing.T) {
 		}
 	}
 
-	// A peer writes the document again with no mark in it and one word changed, so the markdown
-	// changes and the settlement that follows writes a version: each row's quote still stands
-	// once, as unmarked text, and that settlement's refresh orphans the two rows.
 	browserReplaceText(t, service, artifactID, "Introduction, revised.\n\nTarget passage.\n\nOther passage.\n",
 		model.Actor{Kind: "user", ID: "alice"})
 	settleCurrentGeneration(t, service, artifactID)
@@ -362,11 +300,6 @@ func TestTheAnchorBlockBackfillLeavesAnOrphanWithoutABlock(t *testing.T) {
 	}
 }
 
-// A repeated block id is no reason to pin a row to the wrong half. While a peer's split leaves
-// one id on both halves and no settlement has repaired it, a read resolves that id to the first
-// half, which is not the half holding the row's mark, so the backfill leaves the row unpinned.
-// The settlement then repairs the repeat, and its own refresh pins the row to the second half's
-// new id; a second run of the backfill pins nothing, the row already holding its block.
 func TestTheAnchorBackfillLeavesARepeatUnpinned(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -410,10 +343,6 @@ func TestTheAnchorBackfillLeavesARepeatUnpinned(t *testing.T) {
 	}
 }
 
-// splitKeepingOneBlockID splits the top-level block holding word in two, before the run that
-// holds it, with both halves keeping the block's id: what peers' merged edits leave until a
-// settlement repairs it. Each half keeps the marks of the runs it holds, so the mark on word
-// lies in the second half alone.
 func splitKeepingOneBlockID(word string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		for index, child := range tree.Children {
@@ -439,8 +368,6 @@ func splitKeepingOneBlockID(word string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// blockIDHolders is how many blocks of tree hold id, which is two while a peer's split has left
-// one id on both halves.
 func blockIDHolders(tree *pmdoc.Node, id string) int {
 	holders := 0
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {

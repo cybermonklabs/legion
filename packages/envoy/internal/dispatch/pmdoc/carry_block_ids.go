@@ -6,30 +6,11 @@ import (
 	"strconv"
 )
 
-// StandIns is the block of an upload that stands in for each block of the live document it
-// replaces, as the upload's one alignment found it (alignUpload) in the parse that carried the
-// ids (ParseWritten): an unchanged block where the text tells it from every block of its content
-// in its place, and a block changed in place where no other could stand there (settleStandIns).
-// An upload writes an anchor's mark again only inside the block standing for the one that held it
-// (docs' ReplaceText), so a block with no stand-in leaves its anchors with no mark.
 type StandIns struct {
-	// live is the live document the parse aligned, parsed the parse's own tree, and blocks the
-	// block of parsed standing in for each block of live.
 	live, parsed *Node
 	blocks       map[*Node]*Node
 }
 
-// In is each block of live paired with the block of tree that stands in for it, keyed by the
-// block of live itself and not by its id, since a live document can hold one id on two blocks
-// until a settlement repairs it, and two marks in two such blocks must find two blocks.
-//
-// live must be the very tree the parse aligned: In tells it by its root pointer, since a tree
-// equal to it is a document read at another time. tree is the parse's tree or a copy holding
-// each of its blocks where the parse put it, as docs' asUploaded copies it, and In finds each
-// stand-in in tree by that place. It refuses another live tree, and a tree whose blocks stand
-// elsewhere or are of another type, rather than drop a stand-in it cannot place, which would
-// leave an anchor with no mark and no word of why. A parse over no live document has no
-// stand-ins (nil), which In reads as none over no live document and refuses over one.
 func (s *StandIns) In(live, tree *Node) (map[*Node]*Node, error) {
 	if s == nil {
 		if live != nil {
@@ -51,9 +32,6 @@ func (s *StandIns) In(live, tree *Node) (map[*Node]*Node, error) {
 	return stands, nil
 }
 
-// twinBlocks pairs each block of from with the block of to at its place: its index among the
-// block children of its parent, under the twin of that parent. It refuses two trees whose blocks
-// differ in number or in type at any place.
 func twinBlocks(from, to *Node) (map[*Node]*Node, error) {
 	twins := map[*Node]*Node{}
 	var pair func(from, to *Node, path string) error
@@ -77,36 +55,10 @@ func twinBlocks(from, to *Node) (map[*Node]*Node, error) {
 	return twins, pair(from, to, "")
 }
 
-// carryBlockIDs gives each block of next, a whole document's markdown parsed over live, the id of
-// the live block the upload's one alignment pairs it with (alignUpload), where next names no id
-// of its own for it. The markdown names no untyped block's id (GET /text renders none), so without
-// this every such block took a fresh id, and Update wrote a blockId tombstone for each block of
-// the document on every upload. A typed block's markdown names its id when it was rendered from
-// the document, and that id is then part of what the block is; a body an agent composed names
-// none, and an ask that took a fresh id there orphaned the ask row holding a person's answer and
-// opened a second row on the same question. An untouched block keeping its id is what keeps an
-// upload from writing those, and keeps an anchor or a reference keyed on the block on it.
-//
-// An id goes to a block of unchanged content, wherever the upload put it among blocks it
-// inserted, deleted or moved, and to an untyped container the run rule keeps at its place though
-// its contents changed, whose identity is that place rather than what it holds (isUntypedContainer).
-// It goes onto nothing else: every other changed block, a leaf included - an edited or retyped
-// paragraph, heading, code block or frontmatter - a typed block whose markdown names an id no
-// live block holds, a block of a repeated content the alignment leaves out, and every block it
-// pairs with nothing still take a fresh id from EnsureBlockIDs. An id next names anywhere is not
-// carried, nor is one no ask row or anchor could store (storedBlockID). written is the id each
-// block of next names, by path (writtenBlockIDs). A repeat live carries may be carried to both
-// holders, and EnsureBlockIDs keeps it for the first, as it would have.
-//
-// It answers the stand-ins of the same alignment, keyed by the blocks of live, nil where there is
-// no live document. The alignment reads a copy of live without its anchor marks (StripAnchorMarks),
-// whose blocks are live's at the same places; the refusal is of a copy that holds them otherwise,
-// which would be a defect of that copy.
 func carryBlockIDs(next, live *Node, written map[string]string) (*StandIns, error) {
 	return carryBlockIDsWithin(next, live, written, alignBudget)
 }
 
-// carryBlockIDsWithin is carryBlockIDs with budget in place of alignBudget.
 func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int) (*StandIns, error) {
 	if next == nil || live == nil {
 		return nil, nil
@@ -130,10 +82,6 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 	return stands, nil
 }
 
-// carryID gives next live's id when next names no id of its own, unless next names live's id
-// elsewhere (named counts the ids next names) or no ask row or anchor could store it. A block
-// whose markdown names an id, which a typed block's does when it was rendered from the document,
-// keeps the one it names.
 func carryID(next, live *Node, named map[string]int) {
 	if _, has := storedBlockID(next); has {
 		return
@@ -145,35 +93,20 @@ func carryID(next, live *Node, named map[string]int) {
 	next.Attrs = next.Attrs.withID(id)
 }
 
-// UnchangedUploadedBlock reports whether next, a block of an upload, holds the content of live -
-// the block of the live document it stands for - as an upload can write it: a mark covering
-// live's text at one offset covers the same text at that offset in next. The anchor marks a
-// markdown never holds are left out, as are the block ids, which say what a block is and not what
-// it holds: where a block of the upload stands for a live block, a markdown that named an id named
-// that block's own (StandIns), and an id the parse minted or repaired names nothing of the
-// content. So are the attribute values outside the schema of each node and mark, which no
-// markdown writes and which move no offset, as the stand-ins leave them out (writtenKey).
 func UnchangedUploadedBlock(next, live *Node) bool {
 	return equalNodeMarks(next, StripAnchorMarks(live), unchangedWrittenAttrs, sameWrittenMark)
 }
 
-// unchangedWrittenAttrs is unchangedContentAttrs over the attributes an upload writes: the values
-// outside the schema left out.
 func unchangedWrittenAttrs(n, o *Node) bool {
 	nAttrs, oAttrs := n.Attrs, o.Attrs
 	nAttrs.carried, oAttrs.carried = nil, nil
 	return unchangedContentAttrs(&Node{Type: n.Type, Attrs: nAttrs}, &Node{Type: o.Type, Attrs: oAttrs})
 }
 
-// sameWrittenMark is sameMark over the attributes an upload writes: the values outside the schema
-// left out.
 func sameWrittenMark(a, b Mark) bool {
 	return a.Type == b.Type && markAttrsEqual(MarkAttrs{Core: a.Attrs.Core}, MarkAttrs{Core: b.Attrs.Core})
 }
 
-// blockChildren is the blocks among node's children, in document order: every child but the
-// inline nodes a textblock holds. The stand-in rules and the paths a parse records its written
-// ids by count these alone, so a merge of two text runs cannot move a block's place.
 func blockChildren(node *Node) []*Node {
 	if node == nil {
 		return nil
@@ -196,8 +129,6 @@ func blockChildren(node *Node) []*Node {
 	return blocks
 }
 
-// blockPathKey is the path of one block: its index among the block children of its parent, after
-// the path of that parent, which is empty for the document.
 func blockPathKey(parent string, index int) string {
 	if parent == "" {
 		return strconv.Itoa(index)
@@ -205,10 +136,6 @@ func blockPathKey(parent string, index int) string {
 	return parent + "/" + strconv.Itoa(index)
 }
 
-// writtenBlockIDs is the id each block of doc names, keyed by the block's path (blockPathKey). A
-// parse records it before it carries or mints any id, so the upload's alignment reads the ids
-// its markdown wrote and no id the carry or the stamp gave (alignUpload). Only a typed block's
-// markdown names an id, so markdown naming none records nothing.
 func writtenBlockIDs(doc *Node) map[string]string {
 	var written map[string]string
 	var read func(node *Node, path string)
@@ -228,17 +155,6 @@ func writtenBlockIDs(doc *Node) map[string]string {
 	return written
 }
 
-// isUntypedContainer reports whether nodeType is an untyped block whose identity is its place in
-// the tree and not what it holds, the one kind of changed block the run rule's pair gives live's
-// id (carryBlockIDs). Each holds blocks and no text of its own, so an edit inside it changes what it holds and
-// not which block it is: a bullet or an ordered list is the run of items at its place, and a list
-// item, a task item among them (a list item whose checked attribute is set), is one place in that
-// run; a blockquote quotes the blocks it holds; a footnote definition holds the blocks of the
-// note at its place; a table is the grid at its place, and a header row, a row, a header cell and
-// a cell are one row or one cell of that grid, a cell holding the one paragraph written there.
-// Nothing else is on the list: a textblock and a frontmatter block are their text, an hr has
-// neither content nor attributes to change, and html, an image, a hard break and a footnote
-// reference are inline atoms, which hold no block id.
 func isUntypedContainer(nodeType string) bool {
 	switch nodeType {
 	case "bullet_list", "ordered_list", "list_item", "blockquote", "footnote_definition",
@@ -248,14 +164,6 @@ func isUntypedContainer(nodeType string) bool {
 	return false
 }
 
-// unchangedContentAttrs compares a block's attributes in an upload, next, and in the live
-// document with its id left out, which is what the carry gives: an untyped block's whole, and a
-// typed block's but for the server state an upload resets, the answer included. The answer is
-// held apart because the settlement writes back, from the ask's node, what the stored bytes keep
-// of it (docs.rollWindowAskAttributes while another build serves, docs.keptAskState once one
-// does), and an agent composing a document body cannot know the answer a person gave: an answered
-// ask whose question text is unchanged must still read as unchanged, or it takes a fresh id,
-// orphans the row holding that answer and opens a second row on the same question.
 func unchangedContentAttrs(next, live *Node) bool {
 	typ, typed := typedBlock(next.Type)
 	if !typed {

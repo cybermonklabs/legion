@@ -16,24 +16,12 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// AnchorBlockBackfill reports how many legacy anchor rows gained their stable block identity.
 type AnchorBlockBackfill struct {
 	Asks     int
 	Comments int
 	Skipped  int
 }
 
-// BackfillAnchorBlocks pins the block of each legacy anchor row that names none: the block
-// holding the row's own mark, found in the document's tree. A row whose mark the document no
-// longer holds - an orphaned row among them - stays unpinned and is counted skipped, and no row
-// is ever pinned to a copy of its quote, so the command never places an anchor on text that is
-// not the anchor's own. It writes nothing of a row that already names a block, so a second run
-// is a no-op.
-//
-// It writes comment and ask rows while the server serves them, so it takes each row's owner
-// lock before it writes that row, as every other serving writer of an item row does
-// (refs.LockItemOwner, api's item-writer census): one transaction per row, the lock first and
-// the update last (backfillAnchorBlock).
 func (s *Service) BackfillAnchorBlocks(ctx context.Context) (AnchorBlockBackfill, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	var result AnchorBlockBackfill
@@ -77,18 +65,6 @@ func (s *Service) backfillAnchorBlocks(ctx context.Context, table string, kind r
 	return updated, skipped, nil
 }
 
-// anchorBlockCandidates lists the rows of table whose anchor names no block and holds no record
-// of a block a refresh took off it, in id order, as the rows stood when the command started. It
-// takes no lock and decides nothing: each row is read again under its own owner's lock before
-// anything is written of it (backfillAnchorBlock). The cursor is this function's whole body, so
-// it is closed before the first of those transactions opens, which is what keeps the command to
-// one pooled connection at a time (poolguard.ErrNestedAcquire).
-//
-// A row holding cleared_block_id is left out: a refresh took that row's block id off because it
-// could no longer name the row's block (refreshAnchors), and this command is for the rows a
-// release before the block identity existed left with no block at all. The stored orphaned flag
-// filters nothing, since a legacy row can say orphaned while its own mark is live again, and the
-// mark lookup below is what decides.
 func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]string, error) {
 	rows, err := s.store.Pool.Query(ctx, fmt.Sprintf(`
 		select id::text
@@ -116,31 +92,6 @@ func (s *Service) anchorBlockCandidates(ctx context.Context, table string) ([]st
 	return candidates, nil
 }
 
-// backfillAnchorBlock pins the block of one legacy anchor in a transaction of its own, and
-// reports whether it updated the row and whether it skipped it.
-//
-// The order of the transaction's statements is this command's requirement, not its style, and a
-// window test declares it (TestXidWindowAnchorBlockBackfill):
-//
-//   - the row's owner lock, which every writer of a comment or an ask row takes before it
-//     writes that row (refs.LockItemOwner). It is advisory, so it assigns no transaction id;
-//   - the re-read of that row's anchor under the lock, so the decision is made on the row as the
-//     lock froze it: a row another writer pinned, cleared or deleted while this waited for the
-//     lock is left alone, and the mark looked for below is the mark the row names now;
-//   - the mark's block, which is document work: it reads the document through this transaction,
-//     as a write route's document work reads through its own (Service.Join), and the reads it
-//     runs are reads, so the transaction still holds no transaction id when they are done;
-//   - the update, the first and only statement that gives this transaction a transaction id;
-//   - the commit.
-//
-// The guard the update carries,
-//
-//	where id = $1 and nullif(anchor->>'block_id', '') is null and not anchor ? 'cleared_block_id'
-//
-// is there for idempotence: a second run of the command writes nothing, and neither does a row
-// another writer pinned, or a refresh cleared, between the re-read and the update. It is not
-// what holds a writer of this row off while the mark is looked for - the owner lock above it is
-// - and it does not stand in for that lock.
 func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, bool, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
@@ -173,13 +124,6 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind re
 		return false, false, fmt.Errorf("decode %s anchor block: %w", table, err)
 	}
 
-	// The mark is looked for through this transaction, as every document read made while one of
-	// this pool's transactions is open is (Service.Join, queryFrom): a document read that took a
-	// second pooled connection under the open one is what deadlocks the pool
-	// (poolguard.ErrNestedAcquire). The reads it runs here take no transaction id, so the window
-	// still opens at the update below. Nothing is written under this ledger, so none of it is
-	// queued and there is nothing of it to commit; it is discarded as every joiner discards its
-	// own, which hands back whatever live-write handle a read of the document took.
 	joined, ledger := s.Join(ctx, tx)
 	defer ledger.Discard()
 	blockID, err := s.blockOfTheRowsMark(joined, anchor.ArtifactID, pmdoc.MarkRef{Type: markType, ID: anchor.MarkID})
@@ -205,13 +149,6 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, table string, kind re
 	return command.RowsAffected() > 0, false, nil
 }
 
-// blockOfTheRowsMark is the block an anchored row is pinned to: the block the one rule
-// (anchorBlockAfter) gives a row that holds no block id, from the row's own mark in artifactID's
-// live tree, and the empty string where the rule gives none. So the row stays unpinned where the
-// tree holds no mark of it, where the mark lies across top-level blocks or in a block carrying no
-// id yet, and where another block holds that id and comes first in document order - a peer's split
-// that left one id on both halves until the settlement repairs it, which a read resolves to the
-// other half - and the settlement's own refresh writes the id the repair leaves.
 func (s *Service) blockOfTheRowsMark(ctx context.Context, artifactID string, ref pmdoc.MarkRef) (string, error) {
 	tree, err := s.docTree(ctx, artifactID)
 	if err != nil {
@@ -224,19 +161,8 @@ func (s *Service) blockOfTheRowsMark(ctx context.Context, artifactID string, ref
 	return anchored.BlockID, err
 }
 
-// ErrAnchorArtifactSpellingFillGone is the rewrite's record not being there to read: the one row
-// of anchor_artifact_spelling_fill gone, or the table it lives in or a function a statement of the
-// pass calls gone, as the store marks the other fills' (store.ProgressRowGone). Nothing in this
-// release removes any of them - migration 20261221072405 creates the table and inserts the row,
-// and no statement takes any of them away - so a database without them is one somebody repaired by
-// hand, one restored from a dump taken before that migration, or one somebody is in the middle of
-// moving. Waiting brings none of them back, so the loop around the pass says so once and stops
-// (api's runLeasedFill).
 var ErrAnchorArtifactSpellingFillGone = errors.New("the anchor artifact spelling fill has no record to keep its counts in")
 
-// AnchorArtifactSpellingFillDone is whether the one rewrite of the legacy document spellings has
-// recorded itself finished, which is how a process that found the lease held learns it has
-// nothing left to try for (api's runLeasedFill).
 func (s *Service) AnchorArtifactSpellingFillDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.store.Pool.QueryRow(ctx, `select done from anchor_artifact_spelling_fill`).Scan(&done); err != nil {
@@ -246,26 +172,6 @@ func (s *Service) AnchorArtifactSpellingFillDone(ctx context.Context) (bool, err
 	return done, nil
 }
 
-// FillAnchorArtifactSpellings rewrites, in the anchor of every comment and every ask that holds
-// one, a document id spelled as only a release before migration 0148_asks_anchor_artifact_id
-// spelled it - upper case, braced, unhyphenated - into the canonical spelling of the same id,
-// and answers how many rows this pass rewrote.
-//
-// Why it exists. Every reader of a document's anchors finds its rows by comparing the anchor's
-// artifact_id with the document's id as text (anchoredOn), so a row holding another spelling of
-// that very id is outside all of them: the refresh never gives its mark a block, an upload never
-// carries it, and the settlement's sweep never sees its mark. Once the rewrite has reached a
-// row, every one of those reads is the placement the ask reader gives it (store.CastableUUID).
-// It rewrites a spelling and nothing else: no reader changes for the time it runs, and the row
-// names the document it already named, so no event is appended.
-//
-// How it runs. One row at a time, each in a transaction of its own with backfillAnchorBlock's
-// order - the row's owner lock, the re-read of the row under that lock, the update - so no write
-// of this pass races a refresh of the same row, and a row that no longer needs the rewrite is
-// left as it is. Each such transaction also adds its row to the record's count of its table, so
-// the counts are the whole rewrite's across a restart and not one pass's, which is why the one
-// line this logs at the end reports the rewrite entire. A pass that finds the record done reads
-// nothing else.
 func (s *Service) FillAnchorArtifactSpellings(ctx context.Context) (int64, error) {
 	var done bool
 	if err := s.store.Pool.QueryRow(ctx, `select done from anchor_artifact_spelling_fill`).Scan(&done); err != nil {
@@ -276,8 +182,6 @@ func (s *Service) FillAnchorArtifactSpellings(ctx context.Context) (int64, error
 		slog.Info("dispatch: the anchor artifact spelling fill has nothing to do: every anchor names its document in the canonical spelling")
 		return 0, nil
 	}
-	// The moment the whole rewrite began, kept on the record so that the line below reports how
-	// long it took whatever restarts it took, and written once: a later pass finds it set.
 	if _, err := s.store.Pool.Exec(ctx, `
 		update anchor_artifact_spelling_fill set started_at = coalesce(started_at, now())
 	`); err != nil {
@@ -323,13 +227,6 @@ func (s *Service) FillAnchorArtifactSpellings(ctx context.Context) (int64, error
 	return rewritten, nil
 }
 
-// anchorSpellingCandidates lists the rows of table whose anchor names its document in a spelling
-// the rewrite gives the canonical form of (store.LegacyAnchorSpelling), in id order, as the rows
-// stood when the pass started. It takes no lock and decides nothing: each row is read again
-// under its own owner's lock before anything is written of it (respellAnchorArtifact). The
-// cursor is this function's whole body, so it is closed before the first of those transactions
-// opens, which is what keeps the pass to one pooled connection at a time
-// (poolguard.ErrNestedAcquire), as the block backfill beside it is held.
 func (s *Service) anchorSpellingCandidates(ctx context.Context, table string) ([]string, error) {
 	rows, err := s.store.Pool.Query(ctx, fmt.Sprintf(`
 		select id::text from %s where %s order by id
@@ -353,21 +250,6 @@ func (s *Service) anchorSpellingCandidates(ctx context.Context, table string) ([
 	return candidates, nil
 }
 
-// respellAnchorArtifact rewrites one row's anchor artifact_id into the canonical spelling of the
-// document it names, in a transaction of its own, and reports whether it wrote the row.
-//
-// The order of the transaction's statements is backfillAnchorBlock's, for its reasons: the row's
-// owner lock, which every writer of a comment or an ask row takes before it writes that row; the
-// re-read of that row under the lock, which carries the same condition the candidate list did,
-// so a row another writer rewrote, re-anchored or deleted while this waited is left alone and
-// the spelling written is read off the row as the lock froze it; then the update, guarded by
-// that same condition; then the count of this row on the record, so a pass stopped after this
-// commit leaves the next one a count that already holds this row; then the commit.
-//
-// A comment's row is written through refs.CommentAnchorSpelling, which states the comment's
-// anchored_to tuple beside it: the projection census reads a write of a comment's anchor
-// artifact_id as a write of that tuple. An ask's is a plain update, asks holding no column the
-// store projects (graphcensus's censustest.ProjectedColumns).
 func (s *Service) respellAnchorArtifact(ctx context.Context, table string, kind refs.ItemKind, id string) (bool, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {

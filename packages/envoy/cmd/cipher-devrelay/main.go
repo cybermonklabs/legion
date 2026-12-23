@@ -1,22 +1,3 @@
-// Command agent-secrets-devrelay is the local dev stack's stand-in for Dispatch's machine-login
-// relay, so a machine login to the credential-request broker (packages/envoy/cmd/cipherd) can be
-// decided by hand without a Dispatch deployment: it calls the broker's approval routes with a
-// listed caller's own ServiceAccount token, the approving human's login and the login's typed
-// code, the same requests Dispatch's server sends when a signed-in human types the code on its
-// machine-login page and clicks Approve or Deny.
-//
-//	agent-secrets-devrelay machine-approve --code XXXX-XXXX --login <login> --broker <url> --account-token-file <file> [--deny]
-//
-// A secret request has no subcommand here: the broker refuses every route a service calls to
-// decide one (403 DECIDE_ON_BROKER_PAGE), and its approver decides it signed in to the broker on
-// the broker's own page, <broker>/approve/<record>.
-//
-// Environment defaults: AGENT_SECRETS_URL, AGENT_SECRETS_ACCOUNT_TOKEN_FILE,
-// AGENT_SECRETS_APPROVER. The file holds the token of a ServiceAccount the broker lists in
-// BROKER_API_ACCOUNTS, as Dispatch's DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE does; on the local
-// stack, dev-oidc-issuer writes it and rewrites it before it lapses, and each run reads it afresh.
-// The login is whatever the broker should record as the decider: Dispatch sends its session's own
-// login, and the broker refuses any login that is not the record's approver.
 package main
 
 import (
@@ -79,15 +60,12 @@ func exitUsage(err error) int {
 	return exitUsageError
 }
 
-// commonFlags is every subcommand's shared connection and approver configuration.
 type commonFlags struct {
 	broker    cipheraddr.Address
 	tokenFile string
 	login     string
 }
 
-// registerCommonFlags registers the flags every subcommand shares; --broker is a
-// cipheraddr.Address from the moment flag parses it.
 func registerCommonFlags(fs *flag.FlagSet) *commonFlags {
 	c := &commonFlags{}
 	fs.Func("broker", "broker base `URL` (default $AGENT_SECRETS_URL)", func(raw string) error {
@@ -102,7 +80,6 @@ func registerCommonFlags(fs *flag.FlagSet) *commonFlags {
 
 func (c *commonFlags) validate() error {
 	if c.broker.Empty() {
-		// Read here, not as the flag's default, so the usage text names no address at all.
 		c.broker = cipheraddr.New(os.Getenv("AGENT_SECRETS_URL"))
 	}
 	if c.broker.Empty() {
@@ -117,9 +94,6 @@ func (c *commonFlags) validate() error {
 	return nil
 }
 
-// client reads the caller's token from its file and returns a client presenting it. A file that
-// cannot be read, or holds nothing, is an error naming the path, never an empty bearer for the
-// broker to refuse.
 func (c *commonFlags) client() (*apiClient, error) {
 	data, err := os.ReadFile(c.tokenFile)
 	if err != nil {
@@ -129,14 +103,8 @@ func (c *commonFlags) client() (*apiClient, error) {
 	if token == "" {
 		return nil, fmt.Errorf("the account token file %s is empty", c.tokenFile)
 	}
-	// The bearer below is this account's own, so a 3xx answered for the broker must not
-	// carry it to another host (redirects.Refused).
 	return &apiClient{base: c.broker, http: redirects.Refused(&http.Client{Timeout: 30 * time.Second}), token: token}, nil
 }
-
-// ---------------------------------------------------------------------------
-// Listed-caller HTTP client
-// ---------------------------------------------------------------------------
 
 type apiClient struct {
 	base  cipheraddr.Address
@@ -144,11 +112,6 @@ type apiClient struct {
 	http  *http.Client
 }
 
-// apiError is a refusal in the broker's {"code":...,"error":...} error envelope: the HTTP status
-// it came with, and Answer, its code and words as a message may print them
-// (cipheraddr.Address.Words). Beside an address that is not clean, whoever answers at that
-// address can repeat the credential it carries in any text of its answer, so there Answer is
-// cipheraddr.WordsNotPrinted, and of the answer the refusal prints its status alone.
 type apiError struct {
 	Status int
 	Answer string
@@ -158,8 +121,6 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("%s (HTTP %d)", e.Answer, e.Status)
 }
 
-// do sends a request carrying the caller's ServiceAccount token and, on a 2xx response, returns
-// its raw body; any other status decodes the broker's error envelope into an *apiError.
 func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
@@ -169,8 +130,6 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]by
 		}
 		reader = bytes.NewReader(b)
 	}
-	// Each error naming the URL names it through the Address's Error, so no credential the
-	// broker's URL carries prints.
 	req, err := http.NewRequestWithContext(ctx, method, c.base.Raw()+path, reader)
 	if err != nil {
 		return nil, c.base.Error(err)
@@ -199,20 +158,11 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) ([]by
 	return raw, nil
 }
 
-// writeVerbatim prints raw (a broker response body) followed by a newline, for terminal
-// readability.
 func writeVerbatim(w io.Writer, raw []byte) {
 	w.Write(raw)
 	fmt.Fprintln(w)
 }
 
-// ---------------------------------------------------------------------------
-// machine-approve
-// ---------------------------------------------------------------------------
-
-// cmdMachineApprove resolves a pending machine login by its typed code, as Dispatch's
-// machine-login page does, then decides that record with the same code: the code is the only
-// thing that selects a machine login.
 func cmdMachineApprove(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("agent-secrets-devrelay machine-approve", flag.ContinueOnError)
 	fs.SetOutput(stderr)

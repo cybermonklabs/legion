@@ -33,49 +33,6 @@ import { cellsWithoutCopiedMarks, withoutCopiedMarks } from "./record-mark-copie
 import type { CellAlignment } from "./table-cell-alignment";
 import { arrivingIn } from "./transfers";
 
-/**
- * What a paste into the editor means, beyond what `@milkdown/plugin-clipboard` does: a paste keeps
- * the caret's typed block and table cell whole, a paste onto table cells is a grid, a pasted table
- * cell with no alignment of its own keeps the alignment of the cell it replaces, and a pasted soft
- * line break is a hard break. `@milkdown/plugin-clipboard` stays installed, unpatched, for what it
- * alone does (the cleanup of a Google Docs paste's HTML, a copy from VS Code, HTML pasted without a
- * slice, and the text a copy writes), and this plugin runs before it.
- *
- * It answers a paste at two places, in this order:
- *
- * 1. The view's own `handlePaste` (`editorViewOptionsCtx`), which ProseMirror asks before any
- *    plugin's, so before `prosemirror-tables`' own paste handler: a paste onto selected cells, or
- *    with the caret in a cell, goes into the table (`pasteIntoTable`). Anywhere else it declines.
- * 2. The plugin's `handlePaste`, which `src/lib.ts` registers before the gfm preset's table plugins
- *    and before Milkdown's clipboard plugin: HTML with the slice ProseMirror parsed from it, and
- *    plain text, which it parses as markdown, each pasted without splitting the caret's isolating
- *    block (`pasteKeepingIsolating`). It declines a paste into a code block, a copy from VS Code, an
- *    empty clipboard, and HTML without a slice, which Milkdown's clipboard plugin takes as before.
- *
- * Both read a paste that the classifier reads as plain text (./transfers.ts) - Shift+Ctrl+V, or the
- * decision a paste put off to a later task carries - as a clipboard with no HTML, as
- * prosemirror-view's own parse reads it: the table handler reads its tab-separated text and the
- * other parses its markdown. The grid keeps the block ids its clipboard HTML carries, which the
- * block-id plugin decided on that HTML (./editor/schema/block-ids-plugin.ts): the table handler
- * reads the HTML through the view's `transformPastedHTML` props, as prosemirror-view reads it,
- * and each cell and its paragraph keep the id the copy gave them. The marks of the record a copy
- * does not keep leave the text a paste brings before it is inserted (./record-mark-copies.ts):
- * the plain text's own parse and each grid's cells are decided here.
- *
- * Every parse goes through what the editor installs after its plugins: plain text through
- * `parserCtx`, read again at each paste, so `installSelfHealingParser`, `withoutLeafMarks`,
- * `withoutRefusedMarks` and the creation gate of `src/lib.ts` read it; and HTML through
- * `DOMParser.fromSchema`, which answers the schema's cached parser that the creation gate puts
- * there.
- */
-
-/** `@milkdown/plugin-clipboard`'s own way to put a slice in the document, which that module does
- *  not export: an unmarked text alone takes the marks at the caret, anything else is the slice.
- *  A record mark the text takes there is arriving text too, which the copied-mark rule decides
- *  (./record-mark-copies.ts), so a copy pasted over a comment's words does not take the comment.
- *  A closed slice of whole blocks, which ProseMirror's copy of a selected block writes
- *  (`data-pm-slice="0 0 …"`), goes in as its blocks, so a whole paragraph of one plain run is
- *  pasted as that paragraph, with its id, and not as text inside the paragraph at the caret. */
 function dispatchPasteSlice(view: EditorView, slice: Slice): boolean {
   const closed =
     slice.openStart === 0 && slice.openEnd === 0 && slice.content.firstChild?.isBlock === true;
@@ -101,14 +58,6 @@ function dispatchPasteSlice(view: EditorView, slice: Slice): boolean {
   }
 }
 
-//#region a paste keeps typed blocks and table cells whole
-// A paste that would split the caret's isolating block (an ask's question, a callout) is flattened
-// into the caret's text, and so is one with the caret in a table cell's text. Flattened text takes
-// the caret's marks only when the paste is one unmarked line, as an unflattened paste does.
-// Clipboard HTML that is only a copy of cells is a grid paste from the caret's cell, as a paste onto
-// selected cells is (tab-separated text included, and other HTML one line per cell), each cell
-// retyped for the row it lands in and flattened to one line, since a GFM cell holds one. A line is a
-// textblock, or a run of inline content that parsed HTML leaves beside blocks (textLines).
 function isolatingAncestorType($pos: ResolvedPos): NodeType | null {
   for (let depth = $pos.depth; depth > 0; depth--) {
     const type = $pos.node(depth).type;
@@ -144,11 +93,6 @@ function isLineBreak(node: ProseMirrorNode): boolean {
   return node.isLeaf && /\n/.test(node.type.spec.leafText?.(node) ?? "");
 }
 
-// A fragment's lines: each textblock's content, with the textblock, and each run of inline nodes
-// beside blocks, which parsed HTML leaves unwrapped (text before a list, a Gmail line before a
-// div), with none; any other block is read for the lines inside it. A textblock or run holding
-// only blank text or line breaks, such as the empty header row ProseMirror's parse gives a pasted
-// table, is not a line.
 interface TextLine {
   block: ProseMirrorNode | null;
   content: Fragment;
@@ -176,8 +120,6 @@ function textLines(fragment: Fragment): TextLine[] {
   return lines;
 }
 
-/** The block id of the textblock the first line of `fragment` stands in, which the one line a
- *  cell is flattened to keeps; null where that line is a run of inline nodes beside blocks. */
 function firstLineId(fragment: Fragment): string | null {
   const block = textLines(fragment)[0]?.block;
   return block ? blockIdOf(block) : null;
@@ -209,8 +151,6 @@ function pasteKeepingIsolating(view: EditorView, slice: Slice, schema: Schema): 
     : dispatchPasteSlice(view, slice);
 }
 
-/** The type a node of `type` is filled with first. Every table row and cell of the schema has one,
- *  so its absence is a schema this module cannot paste into. */
 function defaultTypeOf(type: NodeType): NodeType {
   const { defaultType } = type.contentMatch;
   if (!defaultType) throw new Error(`a ${type.name} node has no default content type`);
@@ -241,7 +181,6 @@ function gridCells(rows: ProseMirrorNode[]): __Area | null {
   return __pastedCells(new Slice(Fragment.from(rows), 0, 0));
 }
 
-/** A cell of `cellType` holding `slice`, its paragraph under `paragraphId` where one is given. */
 function fitCell(
   cellType: NodeType,
   slice: Slice,
@@ -265,11 +204,6 @@ function fitCell(
   );
 }
 
-// A pasted cell with no alignment of its own (plain text, tab-separated values, or a copied cell
-// that carries none) says nothing of how its column aligns, so it takes the alignment of the cell
-// it replaces: pasted over a header cell, which Milkdown's keepTableAlignPlugin reads for every
-// body cell of its column, it would otherwise take the whole column's alignment away. A cell that
-// carries its own keeps it, and a cell the paste adds to the table aligns nowhere ("none").
 function pastedAlignment(
   cell: ProseMirrorNode,
   rect: TableRect,
@@ -284,9 +218,6 @@ function pastedAlignment(
   return replaced === "left" || replaced === "center" || replaced === "right" ? replaced : "none";
 }
 
-// Each cell retyped for the row it lands in, its block id and its paragraph's kept: a cell the
-// grid repeats to fill a larger selection is a copy, to which the block-id plugin's count rule
-// gives a new id in every repetition after the first.
 function fitCells(cells: __Area, rect: TableRect): __Area {
   const schema = rect.table.type.schema;
   return {
@@ -315,8 +246,6 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
   };
 }
 
-// The cells of clipboard HTML that is only a copy of cells, as ./clipboard-html.ts reads them, each
-// flattened to one line and with the alignment and the block id the copy gave it; or null.
 function copiedCells(html: string, schema: Schema): __Area | null {
   const copied = htmlTableCells(html, schema);
   if (copied === null) return null;
@@ -346,15 +275,11 @@ function htmlLineCells(slice: Slice, schema: Schema): __Area | null {
   return cells.length === 0 ? null : gridCells([row.create(null, cells)]);
 }
 
-// Cells to paste onto a cell selection, read from the clipboard itself: HTML's copied cells or its
-// lines, or plain text's tab-separated values; null leaves the slice to prosemirror-tables.
 function selectionCells(html: string, text: string, slice: Slice, schema: Schema): __Area | null {
   if (html.length > 0) return copiedCells(html, schema) ?? htmlLineCells(slice, schema);
   return text.includes("\t") ? tsvCells(text, schema) : null;
 }
 
-/** The clipboard HTML of a paste as prosemirror-view's parse reads it, through the view's
- *  `transformPastedHTML` props, so the grid reads the block ids that paste decided. */
 function pastedHtml(view: EditorView, raw: string): string {
   let html = raw;
   if (html.length > 0) {
@@ -430,15 +355,7 @@ function pasteIntoTable(
   if (!parsed) return false;
   return pasteFlattened(view, withoutCopiedMarks(view, parsed, true), schema);
 }
-//#endregion
 
-//#region a pasted soft line break is a hard break
-// The editor's shared markdown parser (./remark-plugins.ts, `softBreaks: "inline"`) reads a soft
-// line break as Milkdown's commonmark preset does, as hardbreak{isInline: true}, which the editor
-// draws as a space and every markdown writer stores as a line break. A pasted "alpha\nbeta" keeps
-// its line break, so the plain-text parse makes each soft break a hard one (`isInline: false`),
-// which the editor shows as the break that is stored. No hard break carries a mark, as
-// `withoutLeafMarks` (./editor/schema/leaf-marks.ts) leaves every inline leaf of a parse.
 function withHardBreaks(fragment: Fragment): Fragment {
   const children: ProseMirrorNode[] = [];
   fragment.forEach((node) => {
@@ -450,7 +367,6 @@ function withHardBreaks(fragment: Fragment): Fragment {
   });
   return Fragment.from(children);
 }
-//#endregion
 
 export const clipboardPastePlugin = $prose((ctx) => {
   const schema = ctx.get(schemaCtx);
@@ -473,12 +389,10 @@ export const clipboardPastePlugin = $prose((ctx) => {
         const editable = view.props.editable?.(view.state);
         const { clipboardData } = event;
         if (!editable || !clipboardData) return false;
-        // ProseMirror inserts the text into a code block as it is.
         if (view.state.selection.$from.node().type.spec.code) return false;
         const text = clipboardData.getData("text/plain");
         const vscodeData = clipboardData.getData("vscode-editor-data");
         if (vscodeData) {
-          // A copy from VS Code is a code block of its language: Milkdown's clipboard plugin's.
           const language = (JSON.parse(vscodeData) as { mode?: unknown } | null)?.mode;
           if (text && language) return false;
         }
@@ -487,7 +401,6 @@ export const clipboardPastePlugin = $prose((ctx) => {
         if (html.length > 0 && preProcessedSlice) {
           return pasteKeepingIsolating(view, preProcessedSlice, schema);
         }
-        // HTML without the slice ProseMirror parses: Milkdown's clipboard plugin parses it.
         if (html.length > 0) return false;
         const opened = parsePlainText(text);
         if (!opened) return false;

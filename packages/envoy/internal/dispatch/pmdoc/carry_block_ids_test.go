@@ -15,22 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// An upload writes the whole document's markdown over the live one, and that markdown names no
-// untyped block's id (GET /text renders none), nor any id at all in a body an agent composed. The
-// blocks it leaves unchanged keep the ids live gave them, wherever the upload moved them, so the
-// write tombstones no blockId attribute it did not change, and an anchor or a reference keyed on
-// such a block's id stays on it; an ask keeping its id is what keeps the row holding a person's
-// answer on the question it answers. Only the changed block itself takes a fresh id, and an
-// untyped container holding it keeps its own, whose identity is its place in the tree
-// (carryKept); an id never moves onto other content (a retyped or replaced block), a typed block
-// whose markdown names an id holds the one it names, and a repeat live carries is kept for its
-// first holder alone.
 func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	t.Parallel()
 	spec, _, _ := crafted.LoadSpec(rand.New(rand.NewPCG(715, 1)), "LOAD-1", 25_000)
 
-	// The ask each case below starts from, as the document holds it before the upload: the id is
-	// the document's, and state is the only server attribute it names.
 	const ask = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n"
 
 	oneToken := func(t *testing.T, old, replacement string, wantTypes []string) {
@@ -105,8 +93,6 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 				if newID == "ask-1" || slices.Contains(blockIDsOf(live), newID) {
 					t.Fatalf("the ask naming no id has id %q, a live block's; want a fresh one", newID)
 				}
-				// Only the question changed: it takes a fresh id, and the option list and its
-				// blocks, unchanged and held by no other block of either text, keep live's.
 				if slices.Contains(blockIDsOf(live), newInner[0]) {
 					t.Errorf("the changed question took live id %q, want a fresh one", newInner[0])
 				}
@@ -200,8 +186,6 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 				if newAsk.Type != "ask" || id != test.named {
 					t.Fatalf("block 1 after the upload is a %s with id %q, want the ask holding the id its markdown names, %q", newAsk.Type, id, test.named)
 				}
-				// The ask's own id is the one its markdown names, and each block inside it is
-				// unchanged and held by no other block of either text, so it keeps its live id.
 				oldInner := blockIDsOf(&Node{Type: "doc", Children: live.Children[1].Children})
 				newInner := blockIDsOf(&Node{Type: "doc", Children: newAsk.Children})
 				if !slices.Equal(newInner, oldInner) {
@@ -346,8 +330,6 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 				t.Errorf("unchanged paragraph %d (%q) has id %q, want live's %q", index, TextContent(after.Children[index]), got, want)
 			}
 		}
-		// Either copy of the shared text may keep either live id, but no id moves onto other
-		// content and none is held twice.
 		first, _ := storedBlockID(live.Children[1])
 		second, _ := storedBlockID(live.Children[3])
 		for _, index := range []int{2, 4} {
@@ -447,17 +429,6 @@ func TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	})
 }
 
-// An untyped container's identity is its place in the tree and not what it holds, so an upload
-// that keeps one keeps its id though its contents changed. A list that gains, loses or alters an
-// item is still that list, and an id minted for it would assert a new list exists where none
-// does, reparenting every untouched sibling onto it. A typed block keeps the rule it had: its id
-// is the one its markdown names, so one whose contents changed keeps it and carries its unchanged
-// children's, and one naming another id is another block, of which nothing is carried. A changed
-// block holding inline content is other content and still takes a fresh id, and so does a
-// container the alignment does not keep: one of another kind in that place, one under another
-// parent, and one live never held. A reference keyed on the container it keeps still names a
-// block the document holds. docs' test of the same name holds the same rule through the document
-// upload path and the store: the parent tuples a one-item edit of a 1,980-item list appends.
 func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	t.Parallel()
 	const listDocument = "Opening paragraph.\n\n- Alpha item\n- Beta item\n- Gamma item\n\nClosing paragraph.\n"
@@ -546,8 +517,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		if got := blockIDOfNode(t, callout); got != "renamed" {
 			t.Fatalf("the callout the upload names renamed has id %q", got)
 		}
-		// The callout named anew is another block, and each paragraph inside it is unchanged and
-		// held by no other block of either text, so it keeps its own id under the new callout.
 		for index, child := range callout.Children {
 			if got, want := blockIDOfNode(t, child), blockIDOfNode(t, liveCallout.Children[index]); got != want {
 				t.Errorf("paragraph %d of the callout named anew has id %q, want live's %q", index, got, want)
@@ -650,19 +619,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	})
 }
 
-// A changed block that is no untyped container takes a fresh id, a leaf included, as the spec
-// has it: "A changed leaf still takes a fresh id" (carryKept). A frontmatter block is its text, so
-// one whose text changed is other content, and an anchor or a reference keyed on live's block must
-// not follow it there; the blocks beside it keep their ids.
-//
-// The frontmatter block is the one leaf an upload can change that a carry keeping every changed
-// block other than a textblock would give live's id. A changed paragraph, heading or code block
-// takes a fresh id under that carry too, so a case of one passes whatever the carry does with any
-// other block. The markdown writes no block of HTML (Parse refuses one, ErrBlockHTML): html is an
-// inline atom, which holds no block id, so a changed html atom changes the paragraph holding it,
-// a textblock. No markdown writes a changed hr: an hr holds no content and no attributes, and
-// `---`, `***` and `___` all read as the one hr node (parseBlock), so an upload rewriting one
-// leaves it unchanged, and it keeps its id as every unchanged block does.
 func TestAnUploadGivesAChangedLeafAFreshID(t *testing.T) {
 	t.Parallel()
 	const document = "---\ntitle: Alpha\n---\n\nOpening paragraph.\n\n- Alpha item\n- Beta item\n\nClosing paragraph.\n"
@@ -690,8 +646,6 @@ func TestAnUploadGivesAChangedLeafAFreshID(t *testing.T) {
 	}
 }
 
-// writeLiveDocument writes tree into a fresh document's fragment and returns the document, the
-// fragment and the tree read back from it, as a room holds it.
 func writeLiveDocument(t *testing.T, tree *Node) (*crdt.Doc, *crdt.YXmlFragment, *Node) {
 	t.Helper()
 	doc := crdt.New()
@@ -704,9 +658,6 @@ func writeLiveDocument(t *testing.T, tree *Node) (*crdt.Doc, *crdt.YXmlFragment,
 	return doc, frag, live
 }
 
-// liveMarkdown parses markdown into a fresh document (writeLiveDocument) and returns that
-// document, its fragment, the tree read back from it and the markdown that tree renders as,
-// which is what an upload over it writes.
 func liveMarkdown(t *testing.T, markdown string) (*crdt.Doc, *crdt.YXmlFragment, *Node, string) {
 	t.Helper()
 	parsed, err := Parse(markdown)
@@ -721,9 +672,6 @@ func liveMarkdown(t *testing.T, markdown string) (*crdt.Doc, *crdt.YXmlFragment,
 	return doc, frag, live, rendered
 }
 
-// uploadOver writes markdown over live as an upload does (ParseForWrite, then Update into the
-// document holding live) and returns the tree read back and the size of the update the write
-// added.
 func uploadOver(t *testing.T, doc *crdt.Doc, frag *crdt.YXmlFragment, live *Node, markdown string) (*Node, int) {
 	t.Helper()
 	next, err := ParseForWrite(markdown, live)
@@ -739,12 +687,6 @@ func uploadOver(t *testing.T, doc *crdt.Doc, frag *crdt.YXmlFragment, live *Node
 	return after, len(crdt.EncodeStateAsUpdateV1(doc, before))
 }
 
-// requireOnlyTheChangedLeafChangesID walks before and after in parallel, which must have one
-// shape, and requires exactly one text node to differ, the blocks holding it to be wantTypes
-// (outermost first), the innermost of them - the block the changed text sits in - to carry an id
-// before did not, and every other block to keep its id, each untyped container above the changed
-// text included: such a container's identity is its place in the tree and not its contents
-// (carryKept).
 func requireOnlyTheChangedLeafChangesID(t *testing.T, before, after *Node, wantTypes []string) {
 	t.Helper()
 	var changedText [][]int
@@ -796,7 +738,6 @@ func requireOnlyTheChangedLeafChangesID(t *testing.T, before, after *Node, wantT
 	}
 }
 
-// blockIDsOf is the id of every block in tree that carries one, in document order.
 func blockIDsOf(tree *Node) []string {
 	var ids []string
 	walkBlockIDs(tree, func(id string) bool {
@@ -806,8 +747,6 @@ func blockIDsOf(tree *Node) []string {
 	return ids
 }
 
-// blockIDOfNode is node's stored block id, which every block of a written document carries
-// (EnsureBlockIDs).
 func blockIDOfNode(t *testing.T, node *Node) string {
 	t.Helper()
 	id, ok := storedBlockID(node)
@@ -817,8 +756,6 @@ func blockIDOfNode(t *testing.T, node *Node) string {
 	return id
 }
 
-// standInCallout is the markdown of a callout under id holding text; an empty id writes one that
-// names none, whose id the parse mints.
 func standInCallout(id, text string) string {
 	named := `kind="note" title=""`
 	if id != "" {
@@ -827,13 +764,10 @@ func standInCallout(id, text string) string {
 	return ":::callout{" + named + "}\n" + text + "\n:::\n"
 }
 
-// standInTable is the markdown of a table of two rows, the second cell of the second row being
-// cell.
 func standInTable(cell string) string {
 	return "| Name | Value |\n| --- | --- |\n| alpha | first cell |\n| beta | " + cell + " |\n"
 }
 
-// blockPaths is the path of every block of tree (blockPathKey), by node.
 func blockPaths(tree *Node) map[*Node]string {
 	paths := map[*Node]string{}
 	var read func(node *Node, path string)
@@ -848,26 +782,12 @@ func blockPaths(tree *Node) map[*Node]string {
 	return paths
 }
 
-// An upload's block stands for a live block where no other block of the live document or of the
-// upload could stand in the same place, its content read as an upload writes it: a written id or
-// a content unique in both texts decides first, under any parent; then unchanged content in one
-// place, between two children unique in both texts and in order, that holds as many blocks of
-// that content on each side, in order under one pair of parents, inside no container another
-// block could be; and then a block changed in place whose old and new content no other block of
-// either text holds.
 func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, live, upload string
-		// noBlocks writes the upload as a document holding no block at all, which no markdown
-		// writes: markdown of nothing parses as one empty paragraph. What the row holds is the
-		// rule a live block facing an empty run is left by.
 		noBlocks bool
-		// outside is the path of each live block given an attribute value outside the schema,
-		// which a browser's edit can write and no markdown does.
 		outside []string
-		// stands is the path of the uploaded block standing for each live block, by the live
-		// block's path (blockPathKey), and holds every pair the upload leaves.
 		stands map[string]string
 	}{
 		{
@@ -935,8 +855,6 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 		{
 			name: "a written id naming another block",
 			live: standInCallout("old", "Q"), upload: standInCallout("new", "Q"),
-			// The callout is another block; its paragraph, unique in both texts, keeps its id and
-			// stands for its live block under the new callout.
 			stands: map[string]string{"0/0": "0/0"},
 		},
 		{
@@ -1354,9 +1272,6 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 					block.Attrs.carried = carriedAttrs{"outside": "a browser's value"}
 				}
 			}
-			// The upload's own parse, which carries and mints ids after it has recorded the ids
-			// its markdown named, and answers the stand-ins of the alignment that carried them
-			// (parseForWriteHolding), as docs' ReplaceText parses it.
 			next := &Node{Type: "doc"}
 			var aligned *StandIns
 			if test.noBlocks {
@@ -1388,15 +1303,10 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 	}
 }
 
-// An uploaded block holds its live block's content, so a mark keeps its offset, where the two
-// differ only in what no markdown writes: an attribute value outside the schema, of the block or
-// of a mark, which a browser's edit can write and every upload drops. A change of the words or of
-// a mark's own attribute is a change.
 func TestAnUploadedBlockHoldsItsLiveContentButForWhatNoMarkdownWrites(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, live, upload string
-		// outside gives the live block and each of its marks an attribute value outside the schema.
 		outside   bool
 		unchanged bool
 	}{
@@ -1436,7 +1346,6 @@ func TestAnUploadedBlockHoldsItsLiveContentButForWhatNoMarkdownWrites(t *testing
 	}
 }
 
-// standInPaths reads a stand-in map for a failure, one pair a line in the live blocks' order.
 func standInPaths(stands map[string]string) string {
 	pairs := make([]string, 0, len(stands))
 	for live, next := range stands {
@@ -1446,10 +1355,6 @@ func standInPaths(stands map[string]string) string {
 	return "[" + strings.Join(pairs, " ") + "]"
 }
 
-// The landmark walks of an upload are charged for every block they read, not only for the blocks
-// both runs hold: each unique paragraph of a run moved past many others is walked before and after
-// it, over runs that also hold every paragraph the upload deleted, which those walks read and
-// pair with nothing. So a budget that the walks' own cells fit, but not those reads, falls back.
 func TestAnUploadChargesEveryBlockItsLandmarkWalksRead(t *testing.T) {
 	t.Parallel()
 	const deleted, moved, kept = 5000, 200, 300
@@ -1490,11 +1395,6 @@ func TestAnUploadChargesEveryBlockItsLandmarkWalksRead(t *testing.T) {
 	}
 }
 
-// The pairing an upload runs grows with the document and the size of its change, never with the
-// product of the two runs it pairs: an upload of many equal paragraphs whose two unique ends it
-// swaps pairs every paragraph again within memory in proportion to their count. The bytes are the
-// Go runtime's count, read while no parallel test of the package runs, since this test is not
-// one.
 func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
 	document := func(paragraphs int, first, last string) string {
 		var markdown strings.Builder
@@ -1543,11 +1443,6 @@ func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
 	}
 }
 
-// The stand-ins of an upload grow with the document, never with the square of a group of crossing
-// landmarks: a unique paragraph moved past many unique ones crosses every one of them, so they
-// are one group, and the pairing that settles them allocates in proportion to their count. The
-// bytes are the Go runtime's count, read while no parallel test of the package runs, since this
-// test is not one.
 func TestTheStandInsOfAnUploadGrowWithAGroupOfCrossingLandmarksNotItsSquare(t *testing.T) {
 	allocated := func(moved int) uint64 {
 		var liveText, nextText strings.Builder
@@ -1593,21 +1488,12 @@ func TestTheStandInsOfAnUploadGrowWithAGroupOfCrossingLandmarksNotItsSquare(t *t
 	}
 }
 
-// asUploadedCopy is a copy of an upload's parsed tree as docs' asUploaded takes it: its anchor
-// marks and its server-owned attributes left out, every node cloned and every block where the
-// parse put it.
 func asUploadedCopy(parsed *Node) *Node {
 	uploaded := StripAnchorMarks(parsed)
 	StripServerOwnedAttrs(uploaded)
 	return uploaded
 }
 
-// The upload's one alignment hands its stand-ins to the anchor step: the parse that carries the
-// ids answers them on its read-back, keyed by the blocks of the live document, and each found in a
-// copy of the parsed tree as the upload takes it. A changed block stands in only for the live
-// block it changed in place: two changed blocks that changed places stand in for nothing,
-// whatever their types, while a block that moved unchanged still stands in where it went. They
-// are each row's, and the slow reference's (alignRef).
 func TestTheParseAnswersTheStandInsOfItsOwnAlignment(t *testing.T) {
 	t.Parallel()
 	for _, row := range alignStandRows() {
@@ -1634,9 +1520,6 @@ func TestTheParseAnswersTheStandInsOfItsOwnAlignment(t *testing.T) {
 	}
 }
 
-// A stand-in the anchor step cannot find is refused, never dropped: a dropped one would leave an
-// anchor with no mark and no word of why. The parse's stand-ins are read only in the live
-// document the parse aligned and in a tree whose blocks stand where the parse put them.
 func TestTheParsesStandInsRefuseATreeWhoseBlocksStandElsewhere(t *testing.T) {
 	t.Parallel()
 	_, _, live, _ := liveMarkdown(t, "Intro words.\n\n- item one\n- item two\n\nOutro words.\n")
@@ -1680,8 +1563,6 @@ func TestTheParsesStandInsRefuseATreeWhoseBlocksStandElsewhere(t *testing.T) {
 			}
 		})
 	}
-	// A parse over no live document has no stand-ins, which read as none over no live document
-	// and are refused over one.
 	fresh, none, _, err := ParseWritten("Intro words.\n", nil)
 	if err != nil {
 		t.Fatalf("ParseWritten: %v", err)

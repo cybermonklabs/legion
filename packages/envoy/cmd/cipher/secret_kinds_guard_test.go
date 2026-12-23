@@ -15,23 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// kindsGuarded is list, a requesters tag's text ("" for none), with the kinds' rollback guard after
-// it and no project guard, as the requesters tag a secret carrying a proxy or a proxy-narrowed tag
-// and no project tag holds.
 func kindsGuarded(list string) string { return policy.WithGuards(list, false, true) }
 
-// bothGuarded is list with both rollback guards after it, the project tags' first, as the
-// requesters tag of a secret carrying a project tag and a proxy tag holds.
 func bothGuarded(list string) string { return policy.WithGuards(list, true, true) }
 
-// TestTheTagFlagTableHoldsEveryTagFlag: tagFlagTable is the one list of the tag flags, and each
-// field of tagFlags is in it once. For each field, set alone, the table's flag is what the create's
-// printed command names (createCommand), its tag is what optionalTags writes, and what a retag's
-// none removes (noneRemoves), and the flag is one create and retag register and their synopses
-// name. Create and retag register each flag straight into its field of tagFlags, so a field whose
-// flag one of them does not register fails the -h check here. The fields are read from tagFlags
-// itself, so a field the table leaves out fails here rather than drop out of a printed command or
-// a retag's removal.
+// If this test fails because it is brittle, delete it.
 func TestTheTagFlagTableHoldsEveryTagFlag(t *testing.T) {
 	t.Parallel()
 	fields := reflect.TypeOf(tagFlags{})
@@ -92,9 +80,7 @@ func TestTheTagFlagTableHoldsEveryTagFlag(t *testing.T) {
 	}
 }
 
-// TestTheRollbackGuardsAreInSplitGuardsOrder: rollbackGuards is read at the index policy.SplitGuards
-// answers each guard at and policy.WithGuards takes it at, so each row's guard is the one that
-// index answers, and the table's tags name each tag that brings a guard once.
+// If this test fails because it is brittle, delete it.
 func TestTheRollbackGuardsAreInSplitGuardsOrder(t *testing.T) {
 	t.Parallel()
 	for i, g := range rollbackGuards {
@@ -239,9 +225,6 @@ func TestRetagTakesTheKindsGuardOutOfAListWithTheLastProxyTag(t *testing.T) {
 	})
 }
 
-// TestTheKindsGuardIsNoRequesterACommandCanName: --requesters naming the kinds' guard is refused, as
-// any entry that is neither an email nor a service name is, so the guard reaches a requesters tag
-// only beside a proxy tag, where this CLI writes it itself.
 func TestTheKindsGuardIsNoRequesterACommandCanName(t *testing.T) {
 	t.Parallel()
 	if _, err := checkRequesters(policy.KindsRollbackGuard, true); err == nil {

@@ -1,10 +1,3 @@
-// as_of_undated_writes_test.go holds the comment and ask routes at a cut to the three writes that
-// change a field with no event that dates the change: the orphaning of a comment's anchor, which
-// an accept or a reject that found the mark gone wrote with no event before its 409 appended one,
-// the restore of a decided ask's wording, which an agent's answers and a search give too, and the
-// backfill of anchor blocks, which writes the block id of a comment's or an ask's anchor. A field
-// such a write changed reads at a cut as unknown, named absent, wherever the records cannot say
-// whether the write came before the cut.
 package api
 
 import (
@@ -30,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// memberOf is the member of doc, a decoded answer, at the object keys and array indexes path
-// names, and whether doc holds it.
 func memberOf(doc any, path ...string) (any, bool) {
 	value := doc
 	for _, step := range path {
@@ -58,8 +49,6 @@ func memberOf(doc any, path ...string) (any, bool) {
 	return value, true
 }
 
-// commentAnchorEvents are the comment.anchor_refreshed events of the comment id after the event
-// afterID, each with its anchor's orphaned flag.
 func commentAnchorEvents(t *testing.T, database *store.Store, id string, afterID int64) []bool {
 	t.Helper()
 	var orphaned []bool
@@ -74,14 +63,6 @@ func commentAnchorEvents(t *testing.T, database *store.Store, id string, afterID
 	return orphaned
 }
 
-// Only a comment.anchor_refreshed dates the orphaning of a comment's anchor. The accept and the
-// reject of a suggestion whose mark is gone answer 409 ANCHOR_ORPHANED and commit the orphaning
-// with such an event, so a read at a cut before the 409 gives the anchor as not orphaned and one
-// after it as orphaned, as each read then gave it; so does an anchor refresh that a document
-// write runs. An orphaning such a 409 wrote with no event before it appended one (the row written
-// here as that code wrote it) has no time in the record: a read at a cut after the comment's last
-// event leaves the flag out and names it absent, and still does once the comment's delete, which
-// carries the flag however it came to be set, is written after the cut.
 func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database, served := browserDocumentServer(t)
@@ -114,8 +95,6 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 			"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-accept"},
 			"suggestion": map[string]string{"replace_with": words + " "},
 		}, "alice")
-		// A browser edit takes the words out of the live document, and no refresh runs before
-		// the accept.
 		writeBrowserDocument(t, documentService, issue.PrimaryArtifactID, "The brown fox\n")
 		before := takeCut()
 		beforeAccept := lastEventID(t, database)
@@ -164,8 +143,6 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 		anchored := createThreadComment(t, handler, issue.Key, map[string]any{
 			"body": "Look here.", "anchor": map[string]any{"artifact": "spec", "quote": "brown"},
 		}, "alice")
-		// What an accept or a reject that found the mark gone wrote before its 409 appended a
-		// comment.anchor_refreshed: the flag alone, with no event.
 		if _, err := database.Pool.Exec(context.Background(), `
 			update comments set anchor = jsonb_set(anchor, '{orphaned}', to_jsonb(true)) where id = $1
 		`, anchored.ID); err != nil {
@@ -198,9 +175,6 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 	})
 }
 
-// appendAskEventAsAnEarlierRelease appends to issueKey's log an ask event of kind with payload,
-// as events.Broker.QueueAppend does: the issue's next seq, and its last_seq and updated_at moved
-// to the event.
 func appendAskEventAsAnEarlierRelease(t *testing.T, database *store.Store, issueKey, kind string, payload any) {
 	t.Helper()
 	encoded, err := json.Marshal(payload)
@@ -221,8 +195,6 @@ func appendAskEventAsAnEarlierRelease(t *testing.T, database *store.Store, issue
 	}
 }
 
-// readTreesAt is readAt for a request that sends Dispatch-Trees: 1, whose answer carries the
-// display tree of each text it gives.
 func (w *asOfThreadWorld) readTreesAt(t *testing.T, target string, cut asof.Cut) (any, []string) {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, withAsOf(t, target, cut), nil)
@@ -239,8 +211,6 @@ func (w *asOfThreadWorld) readTreesAt(t *testing.T, target string, cut asof.Cut)
 	return decodeAsOfAnswer(t, target, response), absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
 }
 
-// elementWhere is the index of the first element of the array list whose member key is value,
-// and -1 where none is.
 func elementWhere(list any, value string, key ...string) int {
 	elements, _ := list.([]any)
 	for index, element := range elements {
@@ -251,18 +221,6 @@ func elementWhere(list any, value string, key ...string) int {
 	return -1
 }
 
-// The restore of a decided ask's wording (docs.Service.RestoreDecidedWordings) writes the
-// question, the options, multiple and the urgency back with no event, so the newest event at a
-// cut after it holds the wording it undid, and no record dates it. The ask read at such a cut
-// leaves the four out, with the ask's revision and its part ids, which the present tables hold for
-// the restored wording, and names them absent; with display trees it leaves out the question's
-// tree too, which it names only then. So does each other answer that gives that wording: an
-// agent's answers leave out the question of the ask that the answer is on, and a search for a
-// word only the undone wording holds finds the ask by it and leaves out the hit's snippet, and its
-// tree with display trees. At a cut before the rewording the edit's previous wording is the
-// wording then, which each read gives. An ask edited after the cut by the edit route, which
-// records the wording it replaced, keeps that wording at the cut and names none of the four
-// absent.
 func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database, served := browserDocumentServer(t)
@@ -279,10 +237,6 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		map[string]string{"label": "Yes", "description": "Monday."},
 		map[string]string{"label": "No", "description": "Later."})
 	answered := answerPartAsk(t, handler, ask, "alice", []string{"Yes"}, "")
-	// An agent's answers are the ask.answered events whose published_destinations hold its topic,
-	// which the outbox records as it publishes the answer to the ask's followers, the asking
-	// session among them. This server runs no outbox, so the answer is marked delivered as the
-	// outbox marks it.
 	if tag, err := database.Pool.Exec(context.Background(), `
 		update events set published_destinations = array[$2::text], published_at = now()
 		where type = 'ask.answered' and payload->>'id' = $1
@@ -291,9 +245,6 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	}
 	beforeRewording := takeCut()
 
-	// What a task of the release before LEGION-651 left: the document's rewording in the decided
-	// row, and an ask.edited that carries the reworded ask and the wording it replaced. Only the
-	// reworded wording holds the word "Tuesday".
 	reworded := answered
 	reworded.Question = "Ship on Tuesday?"
 	reworded.Options = []model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}}
@@ -358,9 +309,6 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 
 	t.Run("an agent's answers leave out the question of the answered ask", func(t *testing.T) {
 		answers := "/api/v1/agents/" + asOfAgentSession + "/answers"
-		// The question of the item on the ask and the tree beside it at one cut, with the place
-		// of that item's ask in the answer and the members the read named absent. A read with
-		// display trees carries the tree, so it is the read that holds the tree to the question.
 		askAt := func(t *testing.T, cut asof.Cut, trees bool) (question any, held bool, tree any, treeHeld bool, at string, absent []string) {
 			t.Helper()
 			read := world.readAt
@@ -429,7 +377,6 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 	})
 
-	// An open ask edited after the cut by the edit route.
 	open := createPartAsk(t, handler, issue.Key, "Ship on Wednesday?",
 		map[string]string{"label": "Yes"}, map[string]string{"label": "No"})
 	beforeEdit := takeCut()
@@ -456,16 +403,6 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	}
 }
 
-// The backfill of anchor blocks (docs.Service.BackfillAnchorBlocks, the command
-// backfill-anchor-blocks) writes the block id of a legacy anchor, one that names no block, into
-// the comment's or the ask's row, and appends no event. Where the anchor of the item's newest
-// event at a cut names no block, the record next after the cut decides: the item's first state
-// event after the cut, or its row where none follows. Where that names a block, the backfill can
-// have come before the cut: each read at the cut leaves the block id out and names it absent, and
-// the read of the one comment or ask leaves out the place of the block (anchor_block) too, which
-// depends on it. Every other member of the anchor is given as the event at the cut holds it. A cut
-// whose own event names the block gives it, and a cut whose next event names none gives the null
-// it read then, though the backfill wrote the row after that event.
 func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database, served := browserDocumentServer(t)
@@ -479,16 +416,11 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		"Alpha passage.\n\nBravo passage.\n\nCharlie passage.\n\nDelta passage.\n")
 	spec := issue.PrimaryArtifactID
 
-	// settleSpec runs the settlement the spec owes now, rather than at the end of the settle
-	// window, and waits for its commit: the backfill settles a document it opens that owes one,
-	// which would append that settlement's events.
 	settleSpec := func(t *testing.T) {
 		t.Helper()
 		documentService.SettleNow(spec)
 		awaitSettled(t, database, spec)
 	}
-	// anchored writes a comment and an ask anchored on quotes of their own, whose creates pin
-	// each quote's block, and settles what they left.
 	anchored := func(t *testing.T, commentQuote, askQuote string) (model.Comment, model.Ask) {
 		t.Helper()
 		comment := createThreadComment(t, handler, issue.Key, map[string]any{
@@ -506,10 +438,6 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		settleSpec(t)
 		return comment, ask
 	}
-	// makeLegacy takes the block id off each row and out of every event of the two: the anchors a
-	// release before block ids wrote, which the backfill exists for. It is run after the last
-	// write of the document that reads these rows, since every such write refreshes their anchors
-	// and a refresh gives a row the block its mark lies in.
 	makeLegacy := func(t *testing.T, commentID, askID string) {
 		t.Helper()
 		for _, item := range []struct{ table, id string }{{"comments", commentID}, {"asks", askID}} {
@@ -525,13 +453,6 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			}
 		}
 	}
-	// backfill runs the backfill of anchor blocks, which pins the one comment and the one ask
-	// whose block ids the test took off, and holds it to appending no event. It settles no
-	// document of its own: the caller settles the spec before it makes the rows legacy
-	// (anchored, makeLegacy), and a settlement here would refresh those rows' anchors - a
-	// settlement that writes no version refreshes them too (docs' commitVersion) - and pin them
-	// itself, leaving the backfill nothing to pin. Nothing owes a settlement by now, so the
-	// backfill opens no document that settles under it.
 	backfill := func(t *testing.T) {
 		t.Helper()
 		world.settle(t)
@@ -544,7 +465,6 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			t.Fatalf("the backfill appended the events %d to %d, want none", before+1, after)
 		}
 	}
-	// presentAnchor is the anchor that the present read of one item at target gives in object.
 	presentAnchor := func(t *testing.T, target, object string) map[string]any {
 		t.Helper()
 		anchor, _ := memberOf(world.readNow(t, target), object, "anchor")
@@ -554,8 +474,6 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 		return given
 	}
-	// eventBlockID holds the anchor of the newest event of kind of the item id to the block id
-	// want, "" for none: a state event carries the item as its write read the row.
 	eventBlockID := func(t *testing.T, id, kind, want string) {
 		t.Helper()
 		var blockID *string
@@ -568,8 +486,6 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			t.Fatalf("the %s of %s carries the block id %q, want %q", kind, id, got, want)
 		}
 	}
-	// without and with are an anchor as an answer at a cut gives it, with no block_id member and
-	// with the block_id blockID.
 	without := func(anchor map[string]any) map[string]any {
 		left := maps.Clone(anchor)
 		delete(left, "block_id")
@@ -581,8 +497,6 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		return given
 	}
 
-	// itemRead is a read that gives an item: the read of the one item, which holds it in object,
-	// or a read of several, which holds it in the array at the path list.
 	type itemRead struct {
 		target string
 		object string
@@ -594,7 +508,6 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			{target: "/api/v1/issues/" + issue.Key + "/comments"},
 		}
 	}
-	// askReads are the reads of the ask id, and the issue's read while the ask is open at the cut.
 	askReads := func(id string, open bool) []itemRead {
 		reads := []itemRead{
 			{target: "/api/v1/asks/" + id, object: "ask"},
@@ -605,21 +518,12 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 		return reads
 	}
-	// blockAtTheCut is what an answer at a cut gives of an anchor's block id.
 	type blockAtTheCut int
 	const (
-		// blockUnknown is a block id that no record gives: the answer leaves it out and names it,
-		// and the read of the one item leaves out the place of the block with it.
 		blockUnknown blockAtTheCut = iota
-		// blockGiven is the block id that the item's newest event at the cut names: the read of
-		// the one item leaves out only the place of the block, which it reads from no document.
 		blockGiven
-		// blockNone is no block id: the anchor named no block at the cut, and the answer gives
-		// the null id and no place.
 		blockNone
 	)
-	// requireAnchor reads read of the item id at cut and holds the item's anchor to want, member
-	// for member, and the members of anchors that the answer names absent to those of block.
 	requireAnchor := func(t *testing.T, cut asof.Cut, read itemRead, id string, want map[string]any, block blockAtTheCut) {
 		t.Helper()
 		doc, absent := world.readAt(t, read.target, cut)
@@ -730,9 +634,6 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 	beforeTheResolves := takeCut()
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/comments/"+second.ID+"/resolve", map[string]any{}, "alice")
 	asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/asks/"+secondAsk.ID+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
-	// The resolves are the last writes of the document that read these rows, so the two are left
-	// as a release before block ids left them only now: each resolve refreshes the anchors of the
-	// document it writes, and a refresh gives a row the block its mark lies in.
 	settleSpec(t)
 	world.settle(t)
 	makeLegacy(t, second.ID, secondAsk.ID)
@@ -756,12 +657,8 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 	})
 }
 
-// clearedAnchorSpec is the document every case of the clear anchors in: the comment and the ask
-// stand on words of the paragraph each case takes away.
 const clearedAnchorSpec = "Intro.\n\nAlpha beta.\n\nOutro.\n"
 
-// itemAtTheCut is one row as a read at a cut gives it: the single-record read, which carries
-// anchor_block, and the member that read holds the item under.
 type itemAtTheCut struct{ target, object string }
 
 func commentAtTheCut(id string) itemAtTheCut {
@@ -770,9 +667,6 @@ func commentAtTheCut(id string) itemAtTheCut {
 
 func askAtTheCut(id string) itemAtTheCut { return itemAtTheCut{"/api/v1/asks/" + id, "ask"} }
 
-// clearedAnchorWorld is one case's server: the as-of world that reads at a cut, the document
-// service a peer writes through, the database the case writes what no route writes into, and the
-// issue whose spec it anchors in.
 type clearedAnchorWorld struct {
 	world     *asOfThreadWorld
 	documents *docs.Service
@@ -791,7 +685,6 @@ func newClearedAnchorWorld(t *testing.T, project, title string) *clearedAnchorWo
 	}
 }
 
-// comment creates a comment anchored on quote, whose create pins the block the quote stands in.
 func (w *clearedAnchorWorld) comment(t *testing.T, quote string) model.Comment {
 	t.Helper()
 	created := createThreadComment(t, w.handler, w.key, map[string]any{
@@ -803,7 +696,6 @@ func (w *clearedAnchorWorld) comment(t *testing.T, quote string) model.Comment {
 	return created
 }
 
-// ask opens an ask anchored on quote, whose create pins the block the quote stands in.
 func (w *clearedAnchorWorld) ask(t *testing.T, quote string) model.Ask {
 	t.Helper()
 	created := decodeBody[model.Ask](t, asOfSessionWrite(t, w.handler, http.MethodPost,
@@ -816,8 +708,6 @@ func (w *clearedAnchorWorld) ask(t *testing.T, quote string) model.Ask {
 	return created
 }
 
-// edit runs one batch of edit operations through the document's own route, whose transaction
-// refreshes the anchors.
 func (w *clearedAnchorWorld) edit(t *testing.T, what string, ops ...map[string]any) {
 	t.Helper()
 	response := editDocument(t, w.handler, w.spec, map[string]any{"ops": ops})
@@ -826,36 +716,28 @@ func (w *clearedAnchorWorld) edit(t *testing.T, what string, ops ...map[string]a
 	}
 }
 
-// deleteTheBlock takes the block id out of the document, which orphans the anchors that stood in
-// it and clears the id they held.
 func (w *clearedAnchorWorld) deleteTheBlock(t *testing.T, id string) {
 	t.Helper()
 	w.edit(t, "delete the anchored block", map[string]any{"op": "delete", "block": id})
 }
 
-// editBody rewrites the comment's body, a write that refreshes the document's anchors in its own
-// transaction and builds its comment.edited from the comment it read before that refresh.
 func (w *clearedAnchorWorld) editBody(t *testing.T, id, body string) {
 	t.Helper()
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": body}, "alice")
 }
 
-// settleSpec runs the settlement the spec owes now, rather than at the end of the settle window,
-// and waits for its commit.
 func (w *clearedAnchorWorld) settleSpec(t *testing.T) {
 	t.Helper()
 	w.documents.SettleNow(w.spec)
 	awaitSettled(t, w.database, w.spec)
 }
 
-// cut finishes the server's detached work and takes a cut of the record as it stands.
 func (w *clearedAnchorWorld) cut(t *testing.T) asof.Cut {
 	t.Helper()
 	w.world.settle(t)
 	return databaseCut(t, w.database)
 }
 
-// peer connects alice's browser to the document's room for the rest of the case.
 func (w *clearedAnchorWorld) peer(t *testing.T) *syncedPeer {
 	t.Helper()
 	peer := connectBrowserPeer(t, w.documents, w.spec)
@@ -863,9 +745,6 @@ func (w *clearedAnchorWorld) peer(t *testing.T) *syncedPeer {
 	return peer
 }
 
-// peerEdit makes change in the peer's copy of the document and settles the burst it sent, which
-// is the refresh that follows a peer's update. The wait before the settlement is for the
-// document's pending settlement row, the durable record that the update is in the log.
 func (w *clearedAnchorWorld) peerEdit(t *testing.T, peer *syncedPeer, change func(*pmdoc.Node) error) {
 	t.Helper()
 	peer.edit(t, change)
@@ -882,8 +761,6 @@ func (w *clearedAnchorWorld) peerEdit(t *testing.T, peer *syncedPeer, change fun
 	w.settleSpec(t)
 }
 
-// legacy takes the block id off the row and out of every event of it: the anchor a release before
-// block ids wrote, which no record of this item then names a block in.
 func (w *clearedAnchorWorld) legacy(t *testing.T, table, id string) {
 	t.Helper()
 	if _, err := w.database.Pool.Exec(context.Background(),
@@ -898,8 +775,6 @@ func (w *clearedAnchorWorld) legacy(t *testing.T, table, id string) {
 	}
 }
 
-// orphanWithNoEvent sets the row's orphaned flag as an accept or a reject that found the mark
-// gone wrote it before its 409 appended an event: the flag alone, with no record that dates it.
 func (w *clearedAnchorWorld) orphanWithNoEvent(t *testing.T, table, id string) {
 	t.Helper()
 	if _, err := w.database.Pool.Exec(context.Background(),
@@ -908,8 +783,6 @@ func (w *clearedAnchorWorld) orphanWithNoEvent(t *testing.T, table, id string) {
 	}
 }
 
-// pinWithNoEvent writes the block id into the row as the base's backfill wrote one, with no event:
-// the head's backfill takes no orphaned row, so a test that needs such a pin writes it itself.
 func (w *clearedAnchorWorld) pinWithNoEvent(t *testing.T, table, id, block string) {
 	t.Helper()
 	if _, err := w.database.Pool.Exec(context.Background(),
@@ -919,11 +792,6 @@ func (w *clearedAnchorWorld) pinWithNoEvent(t *testing.T, table, id, block strin
 	}
 }
 
-// backfill runs the anchor-block backfill, which writes the block id of a row that names none and
-// appends no event, and holds it to the rows the case left it. It settles no document of its
-// own: the case settles the spec before it leaves its rows legacy, and a settlement here would
-// refresh those rows' anchors - a settlement that writes no version refreshes them too (docs'
-// commitVersion) - and pin them itself, leaving the backfill nothing to pin.
 func (w *clearedAnchorWorld) backfill(t *testing.T, comments, asks int) {
 	t.Helper()
 	w.world.settle(t)
@@ -937,8 +805,6 @@ func (w *clearedAnchorWorld) backfill(t *testing.T, comments, asks int) {
 	}
 }
 
-// requireNoBlockAtTheCut holds a read at a cut to naming no block: the block id given as the null
-// that names none, not left out, and no place of a block with it.
 func (w *clearedAnchorWorld) requireNoBlockAtTheCut(t *testing.T, when string, item itemAtTheCut, cut asof.Cut) {
 	t.Helper()
 	doc, absent := w.world.readAt(t, item.target, cut)
@@ -952,8 +818,6 @@ func (w *clearedAnchorWorld) requireNoBlockAtTheCut(t *testing.T, when string, i
 	}
 }
 
-// requireBlockLeftOutAtTheCut holds a read at a cut to leaving the block id out and naming it
-// absent: a write with no event changed it, and that write can be later than the cut.
 func (w *clearedAnchorWorld) requireBlockLeftOutAtTheCut(t *testing.T, when string, item itemAtTheCut, cut asof.Cut) {
 	t.Helper()
 	doc, absent := w.world.readAt(t, item.target, cut)
@@ -964,8 +828,6 @@ func (w *clearedAnchorWorld) requireBlockLeftOutAtTheCut(t *testing.T, when stri
 	}
 }
 
-// requireHeldOrLeftOutAtTheCut holds a read at a cut to the block the row held then, or to
-// leaving the block id out: never to another block.
 func (w *clearedAnchorWorld) requireHeldOrLeftOutAtTheCut(t *testing.T, when string, item itemAtTheCut, cut asof.Cut, held string) {
 	t.Helper()
 	doc, absent := w.world.readAt(t, item.target, cut)
@@ -978,7 +840,6 @@ func (w *clearedAnchorWorld) requireHeldOrLeftOutAtTheCut(t *testing.T, when str
 		when, item.target, abbreviateValue(value), given, absent, held)
 }
 
-// requireOrphanedAtTheCut holds a read at a cut to giving the orphaned flag as want.
 func (w *clearedAnchorWorld) requireOrphanedAtTheCut(t *testing.T, when string, item itemAtTheCut, cut asof.Cut, want bool) {
 	t.Helper()
 	doc, absent := w.world.readAt(t, item.target, cut)
@@ -989,8 +850,6 @@ func (w *clearedAnchorWorld) requireOrphanedAtTheCut(t *testing.T, when string, 
 	}
 }
 
-// requireOrphanedLeftOutAtTheCut holds a read at a cut to leaving the orphaned flag out and
-// naming it absent: a write with no event set it, and that write can be later than the cut.
 func (w *clearedAnchorWorld) requireOrphanedLeftOutAtTheCut(t *testing.T, when string, item itemAtTheCut, cut asof.Cut) {
 	t.Helper()
 	doc, absent := w.world.readAt(t, item.target, cut)
@@ -1001,9 +860,6 @@ func (w *clearedAnchorWorld) requireOrphanedLeftOutAtTheCut(t *testing.T, when s
 	}
 }
 
-// markedParagraphs writes the comment's words back into the document under its own mark, in one
-// paragraph or across two: the one edit that attaches an orphan again. Across two it is a mark
-// that spans top-level blocks, which pmdoc.BlockIDForRange gives no block for.
 func markedParagraphs(markID, words string, across bool) func(*pmdoc.Node) error {
 	return func(tree *pmdoc.Node) error {
 		marked := func(text string) *pmdoc.Node {
@@ -1024,11 +880,6 @@ func markedParagraphs(markID, words string, across bool) func(*pmdoc.Node) error
 	}
 }
 
-// An orphan's cleared block id reads at each cut as the record gives it. A refresh that finds no
-// block holding an orphaned anchor's block id clears the row and records the id it cleared, so
-// the as-of read can no longer take a block a later record names for the backfill's undated
-// write: at a cut before the clear the answer gives the block the row held then, or leaves it
-// out, and never another block; at a cut after it the answer names no block and no place.
 func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 	t.Parallel()
 
@@ -1061,9 +912,6 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 		world.deleteTheBlock(t, held)
 		afterTheClear := world.cut(t)
 
-		// A peer writes the comment's words back under its own mark, which attaches it again and
-		// names a block in a refresh event: only the clear's record tells that write from the
-		// backfill's undated one.
 		world.peerEdit(t, world.peer(t), markedParagraphs(comment.Anchor.MarkID, "beta", false))
 
 		world.requireNoBlockAtTheCut(t, "at a cut between the clear and the restoration",
@@ -1126,8 +974,6 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 		world.settleSpec(t)
 		world.deleteTheBlock(t, held)
 		peer := world.peer(t)
-		// A mark across top-level blocks holds no block id, so the refresh that finds it writes
-		// none: the clear stays the newest record of a block.
 		world.peerEdit(t, peer, markedParagraphs(comment.Anchor.MarkID, "beta", true))
 		afterTheRestoration := world.cut(t)
 
@@ -1166,9 +1012,6 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 		world.backfill(t, 1, 1)
 		afterThePin := world.cut(t)
 
-		// A peer's split puts the marks across two top-level blocks, each under an id of its own,
-		// so no block holds the id the rows were pinned to and the clear takes them while their
-		// marks stand: the rows stay attached.
 		world.peerEdit(t, world.peer(t), func(tree *pmdoc.Node) error {
 			if err := splitPeerBlock(tree, "beta", "later-half"); err != nil {
 				return err
@@ -1190,8 +1033,6 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 		peer.edit(t, func(tree *pmdoc.Node) error { return dropPeerBlock(tree, "Alpha ") })
 		peer.barrier(t)
 
-		// The edit's own transaction refreshes the anchors, so its comment.edited is the newest
-		// state event and must not name the block the clear took.
 		world.editBody(t, comment.ID, "On beta, rewritten.")
 		afterTheEdit := world.cut(t)
 
@@ -1207,8 +1048,6 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 		world.orphanWithNoEvent(t, "comments", comment.ID)
 		afterTheOrphaning := world.cut(t)
 
-		// The mark never left the document, so the next refresh attaches the row again and writes
-		// the block id it lacked: a restoration, whose event leaves the flag out at the cut.
 		world.edit(t, "edit the document elsewhere",
 			map[string]any{"op": "replace", "find": "Outro.", "with": "Outro, revised."})
 
@@ -1237,8 +1076,6 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 		world.orphanWithNoEvent(t, "comments", comment.ID)
 		afterTheOrphaning := world.cut(t)
 
-		// The clear keeps the row orphaned and says the flag it read, so the read at the cut
-		// still leaves the flag out: the undated write orphaned it before the cut or after it.
 		world.deleteTheBlock(t, held)
 
 		world.requireOrphanedLeftOutAtTheCut(t, "at a cut between the orphaning and the clear",
@@ -1261,10 +1098,6 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 	})
 }
 
-// A refresh that moves an attached anchor's block id is no restoration. The orphaned flag it
-// records is the one it read, so a cut before the split that moved the id gives the flag as
-// false: a read that took the refresh for a restoration would leave it out, and the dashboard
-// would show the comment at that cut with no flag at all.
 func TestAnAnchorsBlockMoveIsNotReadAsARestorationAtTheCut(t *testing.T) {
 	t.Parallel()
 	world := newClearedAnchorWorld(t, "AOBM", "A block id a split moved")

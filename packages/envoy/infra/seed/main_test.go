@@ -19,14 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// gcpCert is the fake's certificate, for 127.0.0.1. TestMain makes it a root the whole test process
-// trusts through SSL_CERT_FILE, which Go reads once, when it first loads the system's roots: the
-// client then verifies the fake as it verifies Secret Manager, against the roots the system trusts.
 var gcpCert tls.Certificate
 
-// TestMain is the seed package's one, and it governs every test in the package's binary, the AWS
-// store's and the command's included: SSL_CERT_FILE is set for all of them. Setup another test
-// needs, such as testnats.Main's, goes into it rather than into a second TestMain.
 func TestMain(m *testing.M) { os.Exit(runTrustingTheFake(m)) }
 
 func runTrustingTheFake(m *testing.M) int {
@@ -35,7 +29,11 @@ func runTrustingTheFake(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	defer os.RemoveAll(dir)
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

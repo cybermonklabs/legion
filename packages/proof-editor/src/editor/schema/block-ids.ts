@@ -1,42 +1,3 @@
-/**
- * Stable block identity.
- *
- * Every block node carries a `blockId` attribute: a uuid minted when the block is
- * created and kept through edits, moves, splits (the first half keeps the id, the
- * second half gets a new one) and merges. The id renders to the DOM as
- * `data-block-id` and travels through collaboration as an ordinary Yjs element
- * attribute; it is never written to markdown. Hosts use it to point at a block -
- * deep links, anchors, references - without quoting its text.
- *
- * The attribute is named `blockId`, not `id`: Milkdown's heading already has an
- * `id` attribute (its anchor slug, regenerated from the heading text).
- *
- * One rule decides a duplicated id, here and in the document service (`ensureBlockIDs`): after an
- * edit each id names one block. The block that held the id before the edit keeps it, and each
- * block the edit made - a copy, a paste, the later half of a split, a block an insert wrote -
- * gets a new one. Where the edit does not show which block held the id, the first holder in
- * document order keeps it, which is what a load of a whole tree does here and what the server's
- * settlement does there.
- *
- * A paragraph of the document that a paste joins keeps its own id with its own text: its text
- * before the caret keeps it, as a split does, and where none of its text stands before the caret
- * its text after the caret keeps it, wherever that lands. The pasted text it joins takes a new id,
- * or the id a move keeps.
- *
- * A cut and the next paste or drop in the same editor is a move: that paste keeps a block's id
- * where its clipboard names that cut, the cut removed the id - its copy holds it, and fewer blocks
- * hold it after the cut than before - and no block of the document holds it at the paste. The next
- * paste or drop of any kind, a block's handle's included, spends the cut, and an undo or a redo
- * between them does not; a later paste of the same cut, and a block copied from another document
- * or another editor, get new ids. A paste of plain text keeps an id its Markdown writes unless a
- * block of the document held that id before the paste.
- *
- * The browser editor stamps blocks created by local transactions by this rule
- * (`./block-ids-plugin.ts`); remote (y-prosemirror) transactions are left alone, since the peer
- * that created the block stamped it, and a document loaded from the server carries whatever ids
- * the server gave it. The headless engine stamps everything `parseMarkdown` produces
- * (`withBlockIds`).
- */
 import type { Ctx } from "@milkdown/kit/ctx";
 import type {
   DOMOutputSpec,
@@ -76,7 +37,6 @@ export type BlockIdGenerator = () => string;
 const defaultGenerator: BlockIdGenerator = uuidV4;
 let generator: BlockIdGenerator = defaultGenerator;
 
-/** Replaces the id generator so proof-editor tests can use a deterministic one. */
 export function setBlockIdGenerator(next: BlockIdGenerator | null): void {
   generator = next ?? defaultGenerator;
 }
@@ -85,7 +45,6 @@ export function mintBlockId(): string {
   return generator();
 }
 
-/** True for a node that carries a block id: every block node except the document root. */
 export function isIdentifiedBlock(node: ProseMirrorNode): boolean {
   return node.isBlock && node.type.name !== "doc" && BLOCK_ID_ATTR in node.type.spec.attrs!;
 }
@@ -101,7 +60,6 @@ function readBlockId(dom: unknown): string | null {
   return value === null || value === "" ? null : value;
 }
 
-/** Adds `data-block-id` to a DOMOutputSpec without disturbing the rest of it. */
 function withDomBlockId(spec: DOMOutputSpec, blockId: string | null): DOMOutputSpec {
   return blockId === null ? spec : withDomAttributes(spec, { [BLOCK_ID_DOM_ATTR]: blockId });
 }
@@ -126,7 +84,6 @@ function withParsedBlockId(rule: TagParseRule): TagParseRule {
   } as TagParseRule;
 }
 
-/** Extends a block NodeSchema with the `blockId` attribute and its DOM round-trip. */
 export function withBlockIdSpec(spec: NodeSchema): NodeSchema {
   const toDOM = spec.toDOM;
   return {
@@ -141,10 +98,6 @@ function extend<T extends string>(schema: $NodeSchema<T>): $NodeSchema<T> {
   return schema.extendSchema((prev) => (ctx: Ctx) => withBlockIdSpec(prev(ctx)));
 }
 
-/**
- * Every block schema is re-registered with `blockId`, including the upstream
- * code-block and frontmatter schemas the consumer imports.
- */
 export const blockIdSchemas = [
   codeBlockSchemaExt,
   frontmatterSchema,
@@ -164,7 +117,6 @@ export const blockIdSchemas = [
   footnoteDefinitionSchema,
 ].map(extend);
 
-/** A copy of `doc` with every block identified; the input is returned unchanged when nothing is missing. */
 export function withBlockIds(
   doc: ProseMirrorNode,
   mint: BlockIdGenerator = mintBlockId

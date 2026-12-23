@@ -23,12 +23,9 @@ import {
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// The server's anchor state after a live write is read back from Node, so the probe ladder is
-// this row's own: the default one first sees a fact true at 120 ms at 350 ms.
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
 // SLOW(>=2s): one document editor, a comment anchored to a block, a reword and a deletion -
-// every one a real live write.
 test("a block-anchored comment remains with its block through a reword and quote deletion", async ({
   browser,
 }) => {
@@ -68,10 +65,6 @@ test("a block-anchored comment remains with its block through a reword and quote
     await expect(gutter).toBeVisible();
     await gutter.click();
     await expect(page.getByText("References for this block")).toBeVisible();
-    // The comment mark is not inclusive, so typing over the whole passage drops the mark from the
-    // typed words, and the server then orphans the anchor. This row's claim is that a reword that
-    // keeps the mark keeps the anchor, so it rewords only the start; the quote then shows that
-    // the server has read the reworded words.
     await selectEditorText(page, "Target");
     await page.keyboard.type("Reworded");
     await expect(documentEditor(page)).toContainText("Reworded passage");
