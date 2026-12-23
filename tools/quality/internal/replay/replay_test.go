@@ -25,9 +25,6 @@ var (
 
 func day(n int) time.Time { return since.Add(time.Duration(n)*24*time.Hour + time.Hour) }
 
-// repoWithWindow makes a repository whose first commit lies before the window and holds base,
-// then one commit inside the window for each element of changes, dated a day apart. The
-// repository's work tree then holds census as its .gitattributes, uncommitted, as the head's.
 func repoWithWindow(t *testing.T, base map[string]string, census string, changes ...map[string]string) string {
 	t.Helper()
 	repo := t.TempDir()
@@ -194,7 +191,6 @@ func TestReplaySplitsNewAndPresentShellCheckErrors(t *testing.T) {
 		map[string]string{"old.sh": "#!/bin/sh\nOLD\nNEW\n", "new.sh": "#!/bin/sh\nNEW\n"},
 		map[string]string{"README": "no shell file\n"},
 	)
-	// A stand-in ShellCheck: one SC1087 for each line that reads OLD or NEW, on the copy it reads.
 	fake := func(_ context.Context, dir string, files []string) ([]diag.Finding, error) {
 		var found []diag.Finding
 		for _, f := range files {

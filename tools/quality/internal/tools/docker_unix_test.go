@@ -85,10 +85,6 @@ type fakeDocker struct {
 	hold, release string
 }
 
-// fakeDockerWrapper answers every rm in /bin/sh builtins: the product gives an rm the cleanup wait
-// its caller chose, and an exec of this Go test binary can take longer than that on a loaded
-// machine, so an rm that waited for one would end at the product's deadline whatever the rm was
-// meant to do.
 const fakeDockerWrapper = `#!/bin/sh
 if [ "$1" = rm ]; then
 	printf '%s\0' "$@" >"$QUALITY_DOCKER_REMOVAL"
@@ -148,16 +144,12 @@ func newFakeDocker(t *testing.T, mode string) *fakeDocker {
 	return f
 }
 
-// close ends the fixture's listener and every connection it accepted, so a helper blocked on one
-// of them ends too, and opens each FIFO to write, so a blocked rm or watcher ends. It then opens
-// release to read, so a release write that no rm took ends too.
 func (f *fakeDocker) close() {
 	_ = f.listener.Close()
 	for _, conn := range f.conns {
 		_ = conn.Close()
 	}
 	for _, fifo := range []string{f.release, f.hold} {
-		// O_NONBLOCK: with no reader waiting the open fails at once, and there is nothing to end.
 		if w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
 			_ = w.Close()
 		}
@@ -167,15 +159,11 @@ func (f *fakeDocker) close() {
 	}
 }
 
-// holdEnd is the end of an rm's hold: when its write end closed, which is when the rm ended, and
-// what the rm wrote to it before then.
 type holdEnd struct {
 	at    time.Time
 	wrote string
 }
 
-// watchHold opens hold to read, which returns once an rm opens it to write: started closes then.
-// It reads to the end of hold, which comes when the rm ends and its write end closes.
 func (f *fakeDocker) watchHold(t *testing.T) (started <-chan struct{}, ended <-chan holdEnd) {
 	t.Helper()
 	start := make(chan struct{})
@@ -194,17 +182,12 @@ func (f *fakeDocker) watchHold(t *testing.T) (started <-chan struct{}, ended <-c
 	return start, end
 }
 
-// wait accepts the fake docker run's connection and reads its command with no deadline, since the
-// connection comes from a start of this Go test binary, which load can stretch past any fixed
-// bound. It fails the row if its Docker call returns (done) before the connection comes: no
-// connection follows then.
 func (f *fakeDocker) wait(t *testing.T, done <-chan error) []string {
 	t.Helper()
 	type accepted struct {
 		conn net.Conn
 		err  error
 	}
-	// The accept runs beside the wait for done; close ends a leftover one with the listener.
 	result := make(chan accepted, 1)
 	go func() {
 		conn, err := f.listener.Accept()
@@ -231,7 +214,6 @@ func (f *fakeDocker) wait(t *testing.T, done <-chan error) []string {
 	return args
 }
 
-// ownedName is the --name a Docker run was given: the one identity its cancellation removes.
 func ownedName(t *testing.T, args []string) string {
 	t.Helper()
 	i := slices.Index(args, "--name")
@@ -275,7 +257,6 @@ func startDockerCall(t *testing.T, call func(context.Context) error) (context.Ca
 	}()
 	t.Cleanup(func() {
 		cancel()
-		// Join before t.Setenv restores PATH, so even a failed test's removal uses its fake CLI.
 		select {
 		case <-finished:
 		case <-time.After(10 * time.Second):
@@ -292,15 +273,7 @@ func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	dir := t.TempDir()
-	// The removal's deadline counts from the cancellation, and the original client's cleanup and
-	// the rm's start come out of it before the hold below begins. So this row gives the removal a
-	// minute rather than dockerCleanupWait, and its bounds end no sooner than that minute: only the
-	// release ends the removal. The stalled-removal row of
-	// TestDockerCommandCancellationBoundsFailedRemoval holds the product's budget from below, and
-	// the check below holds that budget above the hold.
 	const removalWait = time.Minute
-	// The hold is longer than a second, so a product that gave its removal one second fails this
-	// row, and the product's budget must exceed it.
 	const removalHold = 2 * time.Second
 	if dockerCleanupWait <= removalHold {
 		t.Fatalf("dockerCleanupWait is %v, not more than the %v removal this row holds", dockerCleanupWait, removalHold)
@@ -309,18 +282,12 @@ func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
 		_, err := dockerRunNamed(ctx, dir, "quality-acknowledged-removal", removalWait, "test-image")
 		return err
 	})
-	// A row that fails while the removal is held must not leave the call blocked on its held rm for
-	// the whole minute: close the fixture, which ends the rm's read of its release, before
-	// startDockerCall joins the call.
 	t.Cleanup(f.close)
 	name := ownedName(t, f.wait(t, done))
 	rmStarted, rmEnded := f.watchHold(t)
 	cancelled := time.Now()
 	cancel()
 	removalEnds := cancelled.Add(removalWait)
-	// After its removal deadline the product kills the rm and returns within its session cleanup and
-	// pipe waits, so only a product that neither started the rm nor returned is still running 10s
-	// after that deadline.
 	select {
 	case <-rmStarted:
 	case err := <-done:
@@ -328,7 +295,6 @@ func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
 	case <-time.After(time.Until(removalEnds.Add(10 * time.Second))):
 		t.Fatalf("the Docker call neither started its rm nor returned within 10s of its %v removal deadline", removalWait)
 	}
-	// Hold removal after the rm started, so its start is not part of the hold.
 	phase := time.NewTimer(removalHold)
 	defer phase.Stop()
 	select {
@@ -336,9 +302,6 @@ func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
 		t.Fatalf("finite removal returned before its completion release: %v", err)
 	case <-phase.C:
 	}
-	// After the release the rm waits for nothing, so the end of its hold needs no other bound: it
-	// writes its acknowledgement and exits, or the product killed it first and it wrote nothing. The
-	// fixture's close ends a release that no rm read.
 	go func() { _ = os.WriteFile(f.release, []byte("complete-removal\n"), 0o600) }()
 	if end := <-rmEnded; end.wrote != "removed\n" {
 		t.Fatalf("removal completion = %q, want %q", end.wrote, "removed\n")
@@ -405,10 +368,6 @@ func TestDockerCommandCancellationBoundsFailedRemoval(t *testing.T) {
 			case <-time.After(10*time.Second - time.Since(cancelled)):
 				t.Fatal("Docker cancellation exceeded run's 10s abandonment allowance")
 			}
-			// The product kills the stalled rm dockerCleanupWait after it observed the
-			// cancellation, which is after `cancelled`, so the rm cannot end sooner and load only
-			// makes it later; a product path that does not pass dockerCleanupWait ends it before
-			// then. The call has returned, so the rm is gone.
 			if rmEnded != nil {
 				select {
 				case end := <-rmEnded:

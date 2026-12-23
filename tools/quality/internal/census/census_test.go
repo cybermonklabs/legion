@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// classify is ClassifyAt over the work tree, the attributes the tests below commit.
 func classify(t *testing.T, repo string, paths []string) map[string]string {
 	t.Helper()
 	got, err := ClassifyAt(context.Background(), repo, "", paths)
@@ -236,8 +235,6 @@ func TestCheckNamesASetOrUnsetClassAsUnknown(t *testing.T) {
 	}
 }
 
-// classTokenProblems names each attribute token of text, outside comments, that names
-// quality-class with no value: "line N: <token>".
 func classTokenProblems(text string) []string {
 	var problems []string
 	for i, line := range strings.Split(text, "\n") {

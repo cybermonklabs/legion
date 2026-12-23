@@ -17,16 +17,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# svcinit holds the port it assigns a service until the service binds it (bazel/patches'
-# rules_itest-hold-service-ports.patch): on Linux no bind of port 0 and no connect() gets that port
-# in the window between the assignment and the service's bind, which pg_server.sh's initdb makes
-# about a second long, and a socket without SO_REUSEADDR is refused it.
-# port_hold_test fails where that window is open. porttaker_service tries to bind the server's
-# port once before the server starts and then every 5 ms until the server listens (main.go);
-# server_after_porttaker, a server of //bazel/postgres:server's definition, starts only after the
-# first try. Without the hold, or with a hold that ends before the server's bind, a try gets the
-# port, the server cannot bind it and exits, and svcinit fails the test. With the hold every try is
-# refused, the server starts, and the test reads porttaker's verdict.
 itest_service(
     name = "porttaker_service",
     args = [
@@ -49,9 +39,6 @@ sh_binary(
     srcs = ["ready.sh"],
 )
 
-# Each test target holds //:bazel_pins (.bazelversion), as the test macros give theirs. The check
-# is port_hold_test's runner, which sets PGPORT and PORTTAKER_VERDICT: ci-service-inner keeps it
-# out of CI's selection, as bazel/go/defs.bzl and bazel/sh/defs.bzl tag their service runners.
 sh_test(
     name = "port_hold_check",
     size = "medium",
@@ -63,7 +50,6 @@ sh_test(
     ],
 )
 
-# medium (300 s): the server's 60 s health check and the check's 60 s wait for porttaker's verdict.
 service_test(
     name = "port_hold_test",
     size = "medium",

@@ -177,7 +177,6 @@ func TestMatchRegistryUnchanged(t *testing.T) {
 	t.Logf("checked %d registry maps and 3 README maps, %d patterns over %d HEAD paths", registryCount, patterns, len(paths))
 }
 
-// This test-only matcher is frozen so registry maps cannot silently change their selection.
 func oldMatch(pattern, p string) bool {
 	if !strings.ContainsAny(pattern, "*?[") {
 		return manifest.Under(p, pattern)
