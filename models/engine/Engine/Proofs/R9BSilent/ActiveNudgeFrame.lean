@@ -60,10 +60,17 @@ private theorem nativeWorkerNudgeFrame {s t : RuleRunner.State} {p e} (step : Ru
       intro same
       subst query
       cases (active.symm.trans draining)
-    cases move
-    cases successor <;> cases noted : source.nudge <;>
-      simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit,
-        NativeDutyDrain.State.seedWorkerNudge, noted, put, other] <;> split <;> rfl
+    change (Original.afterNativeDutyDrain s issue _ (.cancelWorkerReservation issue attempt source successor)).workerNudges
+      (query, owed) = s.native.dutyDrain.workerNudges (query, owed)
+    cases successor with
+    | none => rfl
+    | some fresh =>
+      unfold RuleRunner.Rules.afterNativeDutyDrain
+      split
+      · rfl
+      · cases noted : source.nudge with
+        | none => simp [NativeDutyDrain.State.seedWorkerNudge, NativeDutyDrain.State.inherit, noted]
+        | some stamp => simp [NativeDutyDrain.State.seedWorkerNudge, NativeDutyDrain.State.inherit, noted, put, other]
 
 private theorem attachedWorkerNudgeFrame {s t : RuleRunner.State} {p e limits}
     (step : RuleRunner.Step Original s p (.mode e) t) (configured : s.native.limits = some limits)

@@ -1,4 +1,7 @@
-import Engine.Proofs.Outbox.StartDrainProgress
+import Engine.Proofs.Outbox.StartAuthorizationWindow
+import Engine.Proofs.Outbox.StartDrainHistory
+import Engine.Proofs.Outbox.OrdinaryDrainProgress
+import Engine.Proofs.Outbox.ReceiptEpoch
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
