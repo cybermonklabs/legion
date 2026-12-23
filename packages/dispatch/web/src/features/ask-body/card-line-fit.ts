@@ -1,4 +1,5 @@
 import { createRef, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 interface CardLineParts {
   readonly asked: RefObject<HTMLSpanElement | null>;
@@ -41,6 +42,13 @@ function requestRefitFrame(): void {
     refitFrame = undefined;
     requestRefitFrame();
   });
+}
+
+function discardRefit(refit: () => void): void {
+  pendingRefits.delete(refit);
+  if (pendingRefits.size !== 0 || refitFrame === undefined) return;
+  window.cancelAnimationFrame(refitFrame);
+  refitFrame = undefined;
 }
 
 function px(length: string): number {
@@ -196,9 +204,20 @@ export function useCardLineFit({
       watched = boxes;
     };
     watchSizes();
-    const contents = new MutationObserver(() => {
+    const contents = new MutationObserver((records) => {
       watchSizes();
-      refit();
+      if (
+        records.some(({ target }) => {
+          const element = target instanceof Element ? target : target.parentElement;
+          return element?.closest("[data-copy-ref]") != null;
+        })
+      ) {
+        // Copy feedback belongs to this frame, not the batch of background refits.
+        discardRefit(choose);
+        flushSync(choose);
+      } else {
+        refit();
+      }
     });
     contents.observe(end, { characterData: true, childList: true, subtree: true });
     const touchFloor = window.matchMedia("(width < 80rem) and (any-pointer: coarse)");
@@ -206,11 +225,7 @@ export function useCardLineFit({
     document.fonts.addEventListener("loadingdone", refit);
     choose();
     return () => {
-      pendingRefits.delete(choose);
-      if (pendingRefits.size === 0 && refitFrame !== undefined) {
-        window.cancelAnimationFrame(refitFrame);
-        refitFrame = undefined;
-      }
+      discardRefit(choose);
       sizes.disconnect();
       contents.disconnect();
       touchFloor.removeEventListener("change", refit);
