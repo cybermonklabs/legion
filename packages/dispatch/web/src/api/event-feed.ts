@@ -1,9 +1,15 @@
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
-import { notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import {
+  focusManager,
+  notifyManager,
+  type QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { reaskHeldCredentialList } from "../features/credentials/pending";
 import {
+  inboxFetchInFlight,
   markPendingAskThreadInvalidation,
   markPendingAskThreadsOnIssue,
 } from "../features/inbox/ask-thread-freshness";
@@ -13,19 +19,18 @@ import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
 import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
-import { inboxQuery } from "./queries";
+import { inboxAsksKeys, inboxThreadsQuery } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
 import { hearLiveEvent } from "./query-client";
 import {
   hearRefresh,
   type RefreshTarget,
+  refreshOnFocus,
   refreshQueries,
   settleHeardRefreshes,
   trackQueryFetches,
 } from "./query-refresh";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
-
-const inboxQueryKey = inboxQuery().queryKey;
 
 export interface EventPages {
   pageParams: unknown[];
@@ -78,6 +83,9 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
 // burst - later events join the pending batch but do not extend the window.
 export const BATCH_WINDOW_MS = 100;
 
+// Give a replay or event batch one more interval to reach the scheduler before a visibility read.
+const INBOX_FOCUS_WAIT_MS = BATCH_WINDOW_MS * 2;
+
 // Only an incomplete replay refreshes the whole cache. It also withdraws snippet authority.
 // Repeated gaps share one leading/trailing throttle so a rolling
 // restart cannot refetch everything at each reconnect. Unknown event types use the scope ids in
@@ -94,14 +102,16 @@ export const WHOLE_CACHE_REFRESH_MS = 5_000;
  * landing rows first - so the marker makes the card read the ask endpoint instead of trusting
  * the row it mounted from. An event that moves every thread on an issue (`askThreadsIssue`: a
  * claim, a release, a route change) marks the issue the same way, since its refresh reaches only
- * the threads already cached. Exported for the tests, which hold an Inbox fetch open around it.
+ * the threads already cached. Whether an Inbox read is out is the count every list's read keeps
+ * (`inboxFetchInFlight`), any `waiting_on` among them, so an arrival walks no query of the cache.
+ * Exported for the tests, which hold an Inbox fetch open around it.
  */
 export function markAskThreadsSeededByAnInFlightInbox(
   queryClient: QueryClient,
   targets: readonly RefreshTarget[],
   issue: string | null
 ): void {
-  if (queryClient.getQueryState(inboxQueryKey)?.fetchStatus !== "fetching") {
+  if (!inboxFetchInFlight(queryClient)) {
     return;
   }
   for (const { queryKey } of targets) {
@@ -245,27 +255,19 @@ export function useEventFeed({
     const stop = liveSocketFor(queryClient).subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
       onStart: (since, afterGap, replayComplete) => {
+        const resumed = cursor !== null;
         if (cursor === null) {
           cursor = eventPosition(since);
         }
+        // A first subscription without a cursor starts at the head and requests no replay.
+        // For any resume, the server decides whether the replay covered it, even when the
+        // socket rotated normally. A refused replay cannot repair cached reads by itself.
+        const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
-        if (!afterGap) {
-          return;
-        }
-        // Events may have committed while nothing carried the feed - or, when the first handshake
-        // failed, since the page's own reads - so Dispatch queries refresh, once the
-        // feed has started again (refreshing at each send would refetch everything again and
-        // again while Dispatch cannot start it), unless Dispatch says this subscription replays
-        // every event after the resume it was sent (`replay_complete`: a resume the log still
-        // holds): those events refresh what they changed, as any other does. A resume above a
-        // reset log's head says no such thing. The scheduler excludes live-owned and GitHub
-        // queries: Dispatch events change neither. The refresh runs at the start itself, which
-        // follows a reopen `reconnectDelayMs` (`api/live-socket.ts`) already spreads after a
-        // dropped socket, so it waits no further: tabs a restart dropped together and Dispatch
-        // does not replay in full refresh spread as well.
-        if (!replayComplete) {
+        if (missedReplay) {
           refreshEverything();
         }
+        if (!afterGap && !missedReplay) return;
         // The one query a refresh skips: a credential list held at `null` (no broker), which a
         // server restarted since with a broker configured would now answer with a list. A
         // restart replays nothing that says so.
@@ -334,9 +336,18 @@ export function useEventFeed({
         queueRefresh(targets);
       },
     });
+    const stopFocus = focusManager.subscribe((focused) => {
+      if (!focused) return;
+      refreshOnFocus(
+        queryClient,
+        [...inboxAsksKeys(queryClient), inboxThreadsQuery().queryKey],
+        INBOX_FOCUS_WAIT_MS
+      );
+    });
 
     return () => {
       stop();
+      stopFocus();
       window.clearTimeout(flush);
       window.clearTimeout(wholeCacheTrailing);
       pending = [];

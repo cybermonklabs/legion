@@ -1,6 +1,6 @@
 // The page's one live socket: one websocket to `GET /ws/live` per query client, over which every
-// live subscription of the page runs. The Delivery and Pipeline pages' live-owned queries
-// (`meta.live`, `api/queries.ts`'s three delivery reads) subscribe to their views (LEGION-690):
+// live subscription of the page runs. The Delivery page's live-owned query (`meta.live`,
+// `api/queries.ts`'s delivery timeline read) subscribes to its view (LEGION-690):
 // Dispatch answers each with a snapshot, the matching GET route's body, and from then on sends only
 // what changed, and this client writes both into the query cache with `setQueryData`, so the page
 // renders them as any read. The event feed (`subscribeEvents`) and each agent live view
@@ -733,8 +733,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       return;
     }
     if (wasOpen && code === LIVE_SOCKET_MAX_AGE_CLOSE) {
-      // Dispatch rotated a socket that reached its age, or whose upgrade's assertion expired: every
-      // subscription resumes on the next, nothing was missed, and nothing shows.
+      // Rotate without showing a transport failure. Dispatch reports separately whether the
+      // resumed feed replayed everything that committed between sockets.
       open();
       return;
     }

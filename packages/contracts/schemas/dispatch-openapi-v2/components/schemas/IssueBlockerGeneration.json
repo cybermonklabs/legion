@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "generation",
+    "started_at"
+  ],
+  "type": "object"
+}

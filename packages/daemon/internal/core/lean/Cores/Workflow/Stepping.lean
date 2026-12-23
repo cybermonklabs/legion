@@ -187,6 +187,34 @@ def rolePlace (t : Task) (role : String) : Int64 := Id.run do
     p := p + 1
   return 0
 
+/-- Go's `runAtEntry`: the first run, in `runs`' order, of `r`'s claim and role at its entry, where `r` names a claim
+and an entry above 0. Go's loop returns at the first match, which `List.find?` is. -/
+def runAtEntry (runs : List Run) (r : Report) : Run × Bool :=
+  if r.claim == "" || r.entry <= 0 then (default, false)
+  else
+    match runs.find? fun run => run.claim == r.claim && run.role == r.role && run.entry == r.entry with
+    | some run => (run, true)
+    | none => (default, false)
+
+/-- Go's first test in `reportPlace`: `r` names `t`, and the step the route resolved for `r` (`r.place`, the step of the
+run whose start raised the entry `r`'s claim serves) is a step place of `t` (`isStepPlace`) whose role is `r`'s. -/
+def routePlace (t : Task) (r : Report) : Bool :=
+  let (step, ok) := stepAt t r.place
+  r.task == t.id && ok && step.phase != Retro && step.phase != Merging && step.role == r.role
+
+/-- Go's `reportPlace` past its first test: the place of `r`'s run at its entry (`runAtEntry`) where that run is of `t`
+at another place whose role is `r`'s, else `rolePlace t r.role`. -/
+def entryPlace (s : State) (t : Task) (r : Report) : Int64 :=
+  let own := runAtEntry s.runs r
+  if own.2 && own.1.task == t.id && own.1.place != rolePlace t r.role && (stepAt t own.1.place).2 &&
+      (stepAt t own.1.place).1.role == r.role then own.1.place
+  else rolePlace t r.role
+
+/-- Go's `reportPlace`: the place `r` is judged at on `t`, the step the route resolved for `r` where `routePlace` holds,
+else `entryPlace`. -/
+def reportPlace (s : State) (t : Task) (r : Report) : Int64 :=
+  if routePlace t r then r.place else entryPlace s t r
+
 def stepOfRole (t : Task) (role : String) : Int64 := Id.run do
   let mut p : Int64 := 1
   for step in t.line do
@@ -214,18 +242,21 @@ def returnTarget (t : Task) : Int64 := Id.run do
     p := p + 1
   return 0
 
+/-- Go's `returnRefusal`: why a fail that names step `n` to return to from `site` is refused, "" where it may. Each
+step is named as the engine's `returnStep` names it: by its plan's word (`stepWord`), and in the list of the task's
+steps as its plan writes it, with its key (`stepListWord`, `plan.Words`). -/
 def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) (n : Int64) : String := Id.run do
   if t.id == "" then
     return returnNoPlanWords n issue
   if site == 0 then
-    let mut roles : List String := []
+    let mut words : List String := []
     let mut p : Int64 := 1
     for step in t.line do
       if isStepPlace t p then
-        roles := roles ++ [step.role]
+        words := words ++ [stepListWord step]
       p := p + 1
-    return returnNoStepWords n t.id issue reported (" ".intercalate roles)
-  let mut sent := s!"step {site} ({(stepAt t site).1.role})"
+    return returnNoStepWords n t.id issue reported (" ".intercalate words)
+  let mut sent := s!"step {site} ({stepWord (stepAt t site).1})"
   if (stepAt t site).1.phase == Retro then
     sent := "retro"
   else if (stepAt t site).1.phase == Merging then
@@ -234,7 +265,7 @@ def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) 
   if n > steps then
     return returnPastWords n t.id issue steps sent
   else if n >= site then
-    return returnNotBeforeWords n (stepAt t n).1.role t.id issue sent
+    return returnNotBeforeWords n (stepWord (stepAt t n).1) t.id issue sent
   return ""
 
 /-! ## The phase a report is of -/
@@ -340,8 +371,9 @@ def forgetRunningAgent (st : Stepping) (task : String) : Stepping :=
     if found then { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
     else st
 
-def refuse (st : Stepping) (status : Int64) (code words : String) : State × List Effect :=
-  let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words } }
+def refuse (st : Stepping) (status : Int64) (code words : String) (unspent : Bool := false) :
+    State × List Effect :=
+  let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words, unspent } }
   (st.s, st.effects)
 
 def spend (st : Stepping) (r : Report) : Stepping :=

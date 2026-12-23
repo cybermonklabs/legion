@@ -124,7 +124,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, server, listener, service, database.Pool,
+	deadline, err := serveUntilStopped(ctx, stop, server, startServing(stop, server, listener), service, database.Pool,
 		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
@@ -355,12 +355,17 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	}
 }
 
-// A deploy can stop Dispatch while a person's send to one session is with the listener. The send's
-// request is in flight, so HTTP shutdown waits for it, and its delivery runs on past any cut-off:
-// the listener answers after the signal, the attempt settles sent, and only then does Dispatch
-// exit. A process that exited first would leave the attempt pending under a claim no process
-// holds, which the page's retry under the key reads as a send still on its way.
-func TestSIGTERMWithAKeyedSendAtTheListenerSettlesItSentBeforeExit(t *testing.T) {
+// A deploy can stop Dispatch while a person's send to one session is with the listener. The
+// send's request commits its delivery intent and waits up to a second for the relay's outcome,
+// so it answers `sent` where the relay settled it in time and `pending` where it did not
+// (dispatch://INFRA-7343, spec R5). HTTP shutdown waits for that request, so Dispatch does not
+// exit while it runs; a stopping holder, though, gives the publisher hold up and makes no
+// further send, so a send the listener answers after the signal may be cut off before its
+// outcome is recorded. What the stop must not do is lose it: the attempt is left settled, or
+// pending with its intent pending under the claim the write wrote, which the next holder relays
+// under the same dedupe id. The page's retry is answered from the send's Idempotency-Key either
+// way, holding the message the request wrote.
+func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	t.Parallel()
 	const sessionID = "s1"
 	held, release := make(chan struct{}), make(chan struct{})
@@ -441,12 +446,18 @@ func TestSIGTERMWithAKeyedSendAtTheListenerSettlesItSentBeforeExit(t *testing.T)
 		} `json:"deliveries"`
 	}
 	if got.err != nil || got.status != http.StatusCreated || json.Unmarshal(got.body, &message) != nil ||
-		len(message.Deliveries) != 1 || message.Deliveries[0].State != "sent" {
-		t.Fatalf("the send answered %d %s (%v), want 201 with its one attempt sent:\n%s", got.status, got.body, got.err, process.Output.String())
+		len(message.Deliveries) != 1 ||
+		(message.Deliveries[0].State != "sent" && message.Deliveries[0].State != "pending") {
+		t.Fatalf("the send answered %d %s (%v), want 201 with its one attempt sent or still pending:\n%s",
+			got.status, got.body, got.err, process.Output.String())
 	}
 	// Read once the process is gone: what it wrote before it exited is all there is.
-	rows, err := database.Pool.Query(context.Background(),
-		`select attempt, state from message_deliveries where message_id = $1 order by attempt`, message.ID)
+	rows, err := database.Pool.Query(context.Background(), `
+		select d.attempt, d.state,
+		       coalesce((select i.state from delivery_intents i
+		                 where i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt), 'none')
+		from message_deliveries d where d.message_id = $1 order by d.attempt
+	`, message.ID)
 	if err != nil {
 		t.Fatalf("read the send's attempts: %v", err)
 	}
@@ -454,18 +465,26 @@ func TestSIGTERMWithAKeyedSendAtTheListenerSettlesItSentBeforeExit(t *testing.T)
 	var attempts []string
 	for rows.Next() {
 		var attempt int
-		var state string
-		if err := rows.Scan(&attempt, &state); err != nil {
+		var state, intent string
+		if err := rows.Scan(&attempt, &state, &intent); err != nil {
 			t.Fatalf("read an attempt: %v", err)
 		}
-		attempts = append(attempts, strconv.Itoa(attempt)+" "+state)
+		attempts = append(attempts, strconv.Itoa(attempt)+" "+state+" (intent "+intent+")")
+		switch {
+		case state == "sent" || state == "queued":
+		case state == "pending" && intent == "pending":
+		default:
+			t.Errorf("attempt %d is %s with its intent %s, want it settled or pending with a pending intent "+
+				"the next holder's relay takes", attempt, state, intent)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the send's attempts: %v", err)
 	}
-	if !slices.Equal(attempts, []string{"1 sent"}) {
-		t.Fatalf("the send's attempts after exit = %v, want [1 sent]", attempts)
+	if len(attempts) != 1 {
+		t.Fatalf("the send's attempts after exit = %v, want the one it opened", attempts)
 	}
+	t.Logf("the send's attempts after exit: %v", attempts)
 	// The send's Idempotency-Key kept its answer inside the drain, holding its message, so the
 	// page's retry against the next process is answered from it rather than sent again.
 	var status *int
@@ -477,14 +496,15 @@ func TestSIGTERMWithAKeyedSendAtTheListenerSettlesItSentBeforeExit(t *testing.T)
 	}
 }
 
-// A broadcast answers as soon as its messages are committed and delivers behind the response, so
-// a deploy can stop Dispatch with recipients of it still at the listener. Those deliveries are
-// not requests, so the HTTP drain does not cover them: shutdown waits for them itself
-// (api.Register's wait), each on a context the signal does not cancel. The listener answers the
-// held recipient after the signal, every recipient's attempt settles sent, and only then does
-// Dispatch exit. Bound to the process lifetime instead, the signal cut the held recipient off
-// and left every recipient the workers had not reached with a pending attempt no process holds.
-func TestSIGTERMWithABroadcastAtTheListenerSettlesEveryRecipientBeforeExit(t *testing.T) {
+// A broadcast answers as soon as its messages and their delivery intents are committed, and the
+// outbox's relay sends each copy afterwards (dispatch://INFRA-7343), so a deploy can stop
+// Dispatch with a recipient of it still at the listener. A stopping holder gives the publisher
+// hold up and makes no further send, so such a copy is left with its attempt and its intent
+// pending, under the claim this process wrote, and the next holder relays it under the same
+// dedupe id - one copy at the recipient's host, however often it is sent. What the stop must not
+// do is lose one: no recipient's attempt is failed, and every one still pending has its intent
+// pending for the next process to take.
+func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *testing.T) {
 	t.Parallel()
 	const heldSession = "s2"
 	// Each selected session is resolved by id against its own record (`/v1/registry/{id}`).
@@ -550,11 +570,6 @@ func TestSIGTERMWithABroadcastAtTheListenerSettlesEveryRecipientBeforeExit(t *te
 	}
 
 	signalled := process.Terminate(t)
-	select {
-	case <-process.Exited:
-		t.Fatalf("Dispatch exited %v after SIGTERM with a recipient still at the listener:\n%s", time.Since(signalled), process.Output.String())
-	case <-time.After(time.Second):
-	}
 	releaseOnce()
 	t.Logf("the listener answered the held recipient %v after SIGTERM", time.Since(signalled))
 	process.WaitExit(t, "the listener's answer")
@@ -565,7 +580,9 @@ func TestSIGTERMWithABroadcastAtTheListenerSettlesEveryRecipientBeforeExit(t *te
 
 	// Read once the process is gone: what it wrote before it exited is all there is.
 	rows, err := database.Pool.Query(context.Background(), `
-		select m.target, d.attempt, d.state
+		select m.target, d.attempt, d.state,
+		       coalesce((select i.state from delivery_intents i
+		                 where i.post_kind = 'broadcast' and i.post_id = m.id and i.attempt = d.attempt), 'none')
 		from messages m join message_deliveries d on d.message_id = m.id
 		where m.broadcast_id is not null
 		order by m.target, d.attempt
@@ -576,20 +593,27 @@ func TestSIGTERMWithABroadcastAtTheListenerSettlesEveryRecipientBeforeExit(t *te
 	defer rows.Close()
 	var attempts []string
 	for rows.Next() {
-		var target, state string
+		var target, state, intent string
 		var attempt int
-		if err := rows.Scan(&target, &attempt, &state); err != nil {
+		if err := rows.Scan(&target, &attempt, &state, &intent); err != nil {
 			t.Fatalf("read an attempt: %v", err)
 		}
-		attempts = append(attempts, target+" "+strconv.Itoa(attempt)+" "+state)
+		attempts = append(attempts, target+" "+strconv.Itoa(attempt)+" "+state+" (intent "+intent+")")
+		switch {
+		case state == "sent" || state == "queued":
+		case state == "pending" && intent == "pending":
+		default:
+			t.Errorf("%s attempt %d is %s with its intent %s, want it sent or pending with a pending intent "+
+				"the next holder's relay takes", target, attempt, state, intent)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the broadcast's attempts: %v", err)
 	}
-	want := []string{"session:s1 1 sent", "session:s2 1 sent", "session:s3 1 sent"}
-	if !slices.Equal(attempts, want) {
-		t.Fatalf("the broadcast's attempts after exit = %v, want %v", attempts, want)
+	if len(attempts) != 3 {
+		t.Fatalf("the broadcast's attempts after exit = %v, want one for each of its three recipients", attempts)
 	}
+	t.Logf("the broadcast's attempts after exit: %v", attempts)
 }
 
 // A live socket is hijacked from net/http, so HTTP shutdown does not wait for it. Production
@@ -974,7 +998,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	go func() {
 		// As main does: the stop of the intakes, which begins as ctx is cancelled, is what shutdown
 		// waits for beside the delivery sockets.
-		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService,
+		server := &http.Server{Handler: http.NotFoundHandler()}
+		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService,
 			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 		served <- err
 	}()
@@ -1399,12 +1424,13 @@ func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay stri
 // their own. A database that never answers the dial fails the test on the test database URL's own
 // connect_timeout (testdb.WithConnectDeadline), and one that answers the dial but never the read on
 // the open connection fails it at the probe's deadline, the test's give-up, with the probe's own
-// context.DeadlineExceeded. The pool pings every connection it hands out, as pgxpool pings one idle
-// for over a second, so a connection taken once the relay has frozen is held by a ping the frozen
-// database never answers, without the test waiting out that second. The pool closes when the test
-// ends, after the relay has closed every connection through it (cleanups run last registered
-// first), so a probe still held by the frozen relay holds no close; closing it again after
-// closePool's row closed it does nothing.
+// context.DeadlineExceeded. The shared pool pings every connection it hands out, as pgxpool pings
+// one idle for over a second, so a shared connection taken once the relay has frozen is held by a
+// ping the frozen database never answers without the test waiting out that second; the health pool
+// disables acquire-time ping and waits on its own probe statement over the frozen connection. The
+// pool closes when the test ends, after the relay has closed every connection through it (cleanups
+// run last registered first), so a probe still held by the frozen relay holds no close; closing it
+// again after closePool's row closed it does nothing.
 func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -1450,8 +1476,8 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 // only the dial (the two seconds moved into the pool's ConnectTimeout, say) arms nothing on the
 // fake and fails the row at testwait's deadline. Its
 // verdict reads no clock (dispatch://INFRA-3149/comment/1c8db540-4115-4f10-8655-4ef1cfb6d4e3). The
-// probe waits on pgxpool's ping of the open connection, as /healthz's probe every few seconds does
-// once its connection has been idle for over a second.
+// probe waits on its schema read over the open connection, as /healthz's probe every few seconds
+// does when the database stops answering.
 func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t *testing.T) {
 	t.Parallel()
 	pool, relay := relayedPool(t)
@@ -1864,7 +1890,7 @@ type dispatchOptions struct {
 	// sets DISPATCH_NATS_DISABLED=1 instead, which is what every test but the multiprocess
 	// ones wants: they have no NATS to reach.
 	NATSURL string
-	// SkipProvision skips the harness's call to bustest.ProvisionStream.
+	// SkipProvision skips the harness's stream and private-projects provisioning.
 	SkipProvision bool
 	// BindPort makes Dispatch bind this port itself instead of inheriting a listening socket.
 	BindPort int
@@ -1971,6 +1997,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		environment["NATS_URLS"] = options.NATSURL
 		if !options.SkipProvision {
 			bustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
+			_, js := streamCheckBus(t, options.NATSURL)
+			if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+				t.Fatalf("provision private-projects bucket: %v", err)
+			}
 		}
 	}
 	if options.SigningKey != "" {

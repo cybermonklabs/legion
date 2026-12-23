@@ -18,7 +18,7 @@
  *  some later row's shot happened to draw it, and could not say a row passes alone; this names the
  *  row that wrote, whatever any other row draws.
  *
- *  It reads the shot list and the OpenAPI document when it is imported, and imports nothing that
+ *  It reads the shot list and the OpenAPI documents when it is imported, and imports nothing that
  *  reaches `./psql`, as `e2e/visual.e2e.ts` requires of what it imports. */
 
 import { readFileSync } from "node:fs";
@@ -70,19 +70,19 @@ const OPENAPI_FILES = [
   new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url),
   new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
 ];
-const getRoutes: readonly (readonly string[])[] = OPENAPI_FILES.flatMap((file) => {
-  const routes = Object.entries(
-    plainObject(plainObject(JSON.parse(readFileSync(file, "utf8")))?.paths) ?? {}
-  )
+const getRoutes: readonly (readonly string[])[] = OPENAPI_FILES.flatMap((file) =>
+  Object.entries(plainObject(plainObject(JSON.parse(readFileSync(file, "utf8")))?.paths) ?? {})
     .filter(([, item]) => plainObject(item)?.get !== undefined)
-    .map(([route]) => route.split("/"));
-  if (routes.length === 0) {
+    .map(([route]) => route.split("/"))
+);
+for (const file of OPENAPI_FILES) {
+  const prefix = file.pathname.endsWith("-v2.json") ? "/api/v2/" : "/api/v1/";
+  if (!getRoutes.some((route) => route.join("/").startsWith(prefix))) {
     throw new Error(
-      `${file.pathname} names no GET route: every read of its version would be one of no route`
+      `${file.pathname} names no GET route under ${prefix}: every read of it would be one of no route`
     );
   }
-  return routes;
-});
+}
 
 const isWildcard = (segment: string): boolean => segment.startsWith("{") && segment.endsWith("}");
 

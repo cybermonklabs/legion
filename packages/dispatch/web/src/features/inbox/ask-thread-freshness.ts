@@ -68,6 +68,12 @@ export function finishInboxFetch(
   discardEmptyState(queryClient, state);
 }
 
+/** Whether an Inbox query generation is in flight (`beginInboxFetch` to its `finishInboxFetch`):
+ * its answer may have been composed before an event that arrives now. */
+export function inboxFetchInFlight(queryClient: object): boolean {
+  return (stateByQueryClient.get(queryClient)?.activeInboxFetches.size ?? 0) > 0;
+}
+
 /** Records an ask event that arrived while the Inbox was fetching but before this thread existed
  * in the cache. Its card must read the targeted endpoint instead of trusting that in-flight list
  * response. */

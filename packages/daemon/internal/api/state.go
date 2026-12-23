@@ -849,8 +849,8 @@ type Issue struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
-	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
-	// the issue's plan, which no phase names, so the phase alone does not say who works the issue.
+	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the issue's plan,
+	// which no phase names, so the phase alone does not say who works the issue.
 	// Absent at every other phase, whose role is Legion's own step's there: each running task's
 	// TaskView.PhaseEntryRole names it.
 	StepRole string `json:"stepRole,omitempty"`
@@ -1193,7 +1193,7 @@ type Issue struct {
 	// entry (withoutSubmittedReviews).
 	SubmittedReviews []SubmittedReviewView `json:"submittedReviews,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
-	// the slot of the start's claim or before the deployment defined the role of its step; the start
+	// the slot of the start's claim or before the issue's plan named the role of its step; the start
 	// gives its claim another role in a slot whose launcher was built before the credential wait; or the
 	// pod refused the launch of the start's claim. Each is named by its role and the token of the
 	// claim it acts on (StartWaitView, record.SuperviseRequest.ClaimOf), one for each role and claim in the order
@@ -1958,9 +1958,15 @@ type HandoffRecordView struct {
 // the decision on the reviewer's row; for a pull request the issue links that is not its own, the
 // decision it holds itself (record.PullRequest.ReviewDecision, dispatch://INFRA-5910 D6); and none
 // for another pull request on its task's branch that the issue does not link, which no round
-// reviews. It shows from the review that decided it until the next round opens or a new
-// generation clears it, so a request for changes stays through implementing and testing, and an
-// approval through retro and every phase after it; absent until a review in a round decides.
+// reviews. It stays until a newer deciding review replaces it, GitHub dismisses that review (but a
+// request for changes while the step waits for attestation, below), a push leaves a linked pull
+// request's decision on other code than its head, the next round opens, or a new generation clears
+// it. A push or a reopen that brings the pull request to the head of a review submitted on it,
+// which a review copied from another pull request at the head it left held back, puts that review's
+// decision in its place, none for a review GitHub dismissed. While a step waits for attestation, a
+// dismissed approval goes at once, and a dismissed request for changes stays so the reviewer's
+// handoff can still be recorded, until the step leaves that wait. A request for changes can stay
+// through implementing and testing, and an approval through retro and later phases.
 // State is whether the pull request is open, merged, or closed unmerged, always one of the three:
 // a merged issue waits in verifying for the checks of its goal and for the issues beneath it, a
 // root for the rest of its tree (workflow's closeMerged), so an operator reads the merge here
@@ -2734,18 +2740,19 @@ func (s ObservedState) MarshalJSON() ([]byte, error) {
 
 // ObservedIssue is one issue of the observed view: the members of the full view's issue (Issue) that
 // Dispatch observes, each spelled and valued as the full view spells and values it. Tree, Slot,
-// WaitingOn, StepRole and Architect are absent where the full view leaves them absent, and Workers
-// is absent where the full view's `workers` is empty. The full view's other members are not
-// served.
+// WaitingOn, StepRole and Architect are absent where the full view leaves them absent.
+// Generation is absent where the issue has no run, and Workers is absent where the full view's
+// `workers` is empty.
 type ObservedIssue struct {
-	Key       string                        `json:"key"`
-	Phase     phase.Phase                   `json:"phase"`
-	StepRole  string                        `json:"stepRole,omitempty"`
-	Tree      string                        `json:"tree,omitempty"`
-	Slot      *ObservedSlot                 `json:"slot,omitempty"`
-	WaitingOn *WaitingOnView                `json:"waitingOn,omitempty"`
-	Architect *ObservedClaim                `json:"architect,omitempty"`
-	Workers   map[claim.Role]ObservedWorker `json:"workers,omitempty"`
+	Key        string                        `json:"key"`
+	Generation uint64                        `json:"generation,omitempty"`
+	Phase      phase.Phase                   `json:"phase"`
+	StepRole   string                        `json:"stepRole,omitempty"`
+	Tree       string                        `json:"tree,omitempty"`
+	Slot       *ObservedSlot                 `json:"slot,omitempty"`
+	WaitingOn  *WaitingOnView                `json:"waitingOn,omitempty"`
+	Architect  *ObservedClaim                `json:"architect,omitempty"`
+	Workers    map[claim.Role]ObservedWorker `json:"workers,omitempty"`
 }
 
 // ObservedSlot is the admission slot of an issue as the observed view shows it: its index (the full
@@ -2778,7 +2785,7 @@ func observedOf(state State) ObservedState {
 	observed := ObservedState{Daemon: state.Daemon, Settings: state.Settings, Admission: admission,
 		Issues: make(map[string]ObservedIssue, len(state.Issues))}
 	for key, issue := range state.Issues {
-		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
+		view := ObservedIssue{Key: issue.Key, Generation: issue.Generation, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
 		if issue.Slot != nil {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}

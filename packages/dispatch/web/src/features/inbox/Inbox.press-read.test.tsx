@@ -2068,7 +2068,10 @@ test("a column j burst ends one open, at the settled row's paint, and none for t
 // Beside the list, a j while the column has picked no row (its asks drawn, its thread read still
 // out) selects the first row, and the pane of that row draws only when the key's posted task lands
 // it (`PaneSelection.paneId`), so the key's commit holds no pane at all. The open stays the
-// selected row's until its pane draws, and ends at that pane's paint.
+// selected row's until its pane draws, and ends at that pane's paint. A cold load reads the asks
+// with the threads in one request, so the asks stand drawn from an earlier read
+// (`asksReadBefore`: Done, which reads the asks and not the threads, then the list) while the
+// first thread read is out.
 //
 // Control: the open dropped wherever no pane is drawn (useInboxOpenTiming's
 // `paneRef.current === null` alone, without `drawnId === selectedId`) ends it in the key's commit,
@@ -2090,7 +2093,7 @@ test("a column j that picks the first row while no pane is drawn ends its open a
   restores.push(threads.restore, ...mocks.map((mock) => () => mock.mockRestore()));
   const visit = timedVisit();
   const tasks = holdPostedTasks();
-  const { unmount, queryClient } = renderInbox("/", { main: true });
+  const { unmount, queryClient } = renderInbox("/", { asksReadBefore: asks, main: true });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(selectedIds()).toEqual([]);

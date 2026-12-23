@@ -38,7 +38,13 @@ import { ApiError, api } from "../../api/client";
 import { markAskThreadsSeededByAnInFlightInbox, useEventFeed } from "../../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../../api/event-refresh";
 import { type EventsHandlers, liveSocketFor } from "../../api/live-socket";
-import { inboxQuery, inboxThreadsQuery, issueQuery, myAsksKey } from "../../api/queries";
+import {
+  inboxQuery,
+  inboxThreadsQuery,
+  issueQuery,
+  myAsksKey,
+  myInboxKey,
+} from "../../api/queries";
 import {
   MIN_REFETCH_INTERVAL_MS,
   refreshQueries,
@@ -86,6 +92,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { startRequestDocumentReads } from "./ApprovalRequestReview";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
+import { beginInboxFetch } from "./ask-thread-freshness";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { decisionReadinessQuery } from "./decision-readiness";
 import {
@@ -1504,6 +1511,7 @@ test("an approval of two documents answers the ask at the revision shown", async
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
       myAsksKey,
+      myInboxKey,
       ["inbox"],
       ["asks", "CORE-1"],
       ["issue", "CORE-1"],
@@ -1576,6 +1584,7 @@ test("an Inbox approval refreshes the project document list and reference card",
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
       myAsksKey,
+      myInboxKey,
       ["inbox"],
       ["projects"],
       projectList,
@@ -6810,10 +6819,14 @@ test("a decision whose ask an event reached while the Inbox's list read was out,
   const { view } = renderPane({
     ask,
     openTiming: timed.open,
-    // The event comes while the list read the row is from is out, as the feed hears it.
+    // The event comes while the list read the row is from is out, as the feed hears it: the feed
+    // reads that from the Inbox fetch count (`inboxFetchInFlight`), which every Inbox read enters.
     seed: (seeded) => {
       void seeded.prefetchQuery({
-        queryFn: () => new Promise<never>(() => {}),
+        queryFn: ({ client }) => {
+          beginInboxFetch(client);
+          return new Promise<never>(() => {});
+        },
         queryKey: inboxQuery().queryKey,
       });
       const answered = coreEvent("ask.answered", { ...newer });

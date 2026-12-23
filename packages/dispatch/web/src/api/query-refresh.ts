@@ -45,6 +45,7 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *   after the event is the one shown, and the response already on its way is never discarded;
  * - a query whose last fetch began less than `MIN_REFETCH_INTERVAL_MS` ago is fetched at that
  *   start plus the interval;
+ *   a read whose query opts into `refreshAfterSettle` keeps the interval after it settles instead;
  * - while the page is hidden (TanStack's `focusManager`, which reads `visibilitychange`), no
  *   query is fetched here and no timer is held: each keeps the fetch it owes, and the page shown
  *   again fetches each such query once, under these same rules. This holds for every fetch this
@@ -135,6 +136,9 @@ interface QueryRecord {
   /** When the query's last fetch began (the cache's `fetch` action), by the clock, for the
    *  interval. */
   started?: number;
+  /** When the query's last fetch settled, by the clock, for the interval of a query that keeps it
+   *  after it settles (`meta.refreshAfterSettle`). */
+  settled?: number;
   /** The turn the query's last fetch began at. */
   begun?: number;
   /** The turn the fetch its answer came from began at. */
@@ -146,6 +150,9 @@ interface QueryRecord {
   failed?: number;
   /** The timer that will start a refresh the interval holds back. */
   timer?: number;
+  /** Whether the query waits to be fetched beside the Inbox's other half (`driveInboxTogether`),
+   *  which no other drive of it starts before. */
+  focusPending?: boolean;
   /** The checks waiting for the response of a fetch that is out (a first load or a refetch) to
    *  land. */
   deferred?: DeferredCheck;
@@ -387,6 +394,13 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       return;
     }
     const record = state.queries.get(hash);
+    if (
+      record !== undefined &&
+      query.meta?.refreshAfterSettle === true &&
+      (action.type === "error" || (action.type === "success" && action.manual !== true))
+    ) {
+      record.settled = Date.now();
+    }
     if (action.type === "error") {
       if (record?.order !== undefined && !isCancelledError(action.error)) {
         record.order.refused = record.order.started;
@@ -445,7 +459,12 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     }
     // A query that owes a refresh settled: drive it, outside this notification, since the cache
     // is still dispatching the action that settled it.
-    if (query.state.fetchStatus === "idle" && state.owed.has(hash) && record?.timer === undefined) {
+    if (
+      query.state.fetchStatus === "idle" &&
+      state.owed.has(hash) &&
+      record?.timer === undefined &&
+      record?.focusPending !== true
+    ) {
       driveAfter(state, queryClient, hash, 0);
     }
   });
@@ -597,7 +616,11 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     forgive(state, hash);
     return;
   }
-  if (query.state.fetchStatus !== "idle" || record?.timer !== undefined) {
+  if (
+    query.state.fetchStatus !== "idle" ||
+    record?.timer !== undefined ||
+    record?.focusPending === true
+  ) {
     // In flight: the cache subscription drives it again when it settles. Or already scheduled.
     return;
   }
@@ -620,15 +643,7 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     holdUntilShown(state, queryClient);
     return;
   }
-  const started = record?.started;
-  // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
-  const wait =
-    started === undefined
-      ? 0
-      : Math.min(
-          MIN_REFETCH_INTERVAL_MS,
-          Math.max(0, started + MIN_REFETCH_INTERVAL_MS - Date.now())
-        );
+  const wait = refreshWait(state, hash, Date.now());
   if (wait > 0) {
     driveAfter(state, queryClient, hash, wait);
     return;
@@ -638,6 +653,43 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
   // from another's.
   const fetched = state.queries.get(hash);
   if (fetched?.begun !== undefined) fetched.driven = fetched.begun;
+}
+
+function refreshWait(state: SchedulerState, hash: string, now: number): number {
+  const record = state.queries.get(hash);
+  const lastRead = Math.max(record?.started ?? -Infinity, record?.settled ?? -Infinity);
+  // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
+  return Math.min(MIN_REFETCH_INTERVAL_MS, Math.max(0, lastRead + MIN_REFETCH_INTERVAL_MS - now));
+}
+
+/** The Inbox's asks and threads share a transport only if their fetches start in one turn.
+ *  Wait until every selected half can read without breaking its own refresh interval. */
+function driveInboxTogether(
+  state: SchedulerState,
+  queryClient: QueryClient,
+  queries: readonly Query[],
+  minimumWait = 0
+): void {
+  const cache = queryClient.getQueryCache();
+  const now = Date.now();
+  let wait = minimumWait;
+  for (const { queryHash: hash } of queries) {
+    wait = Math.max(wait, refreshWait(state, hash, now));
+    const record = recordOf(state, hash);
+    window.clearTimeout(record.timer);
+    record.timer = undefined;
+    record.focusPending = true;
+  }
+  const fetch = () => {
+    for (const query of queries) {
+      const hash = query.queryHash;
+      if (cache.get(hash) !== query) continue;
+      recordOf(state, hash).focusPending = false;
+      drive(state, queryClient, hash);
+    }
+  };
+  if (wait === 0) fetch();
+  else window.setTimeout(fetch, wait);
 }
 
 /** Subscribes, once, to the page's visibility while the hidden page holds a fetch back; the page
@@ -683,6 +735,34 @@ function driveAfter(
     if (record !== undefined) record.timer = undefined;
     drive(state, queryClient, hash);
   }, ms);
+}
+
+/** A visibility read can wait for the event batch, or use a read already planned or out. It
+ *  cannot pay for an event that arrives after its request starts. Drive all delayed reads in
+ *  the same turn so the asks and threads halves can share one Inbox request. */
+export function refreshOnFocus(
+  queryClient: QueryClient,
+  queryKeys: readonly QueryKey[],
+  delay: number
+): void {
+  const state = schedulerFor(queryClient);
+  const cache = queryClient.getQueryCache();
+  const pending: Query[] = [];
+  for (const queryKey of queryKeys) {
+    const query = cache.find({ exact: true, queryKey });
+    if (query === undefined || !query.isActive() || query.state.fetchStatus !== "idle") continue;
+    const { staleTime } = queryClient.defaultQueryOptions({ queryKey });
+    const maxAge = typeof staleTime === "function" ? staleTime(query) : staleTime;
+    if (query.state.status !== "error" && !query.isStaleByTime(maxAge)) continue;
+    const hash = query.queryHash;
+    if (state.queries.get(hash)?.focusPending === true) continue;
+    // An already owed half must wait beside its peer when a hidden page becomes visible.
+    if (!state.owed.has(hash)) owe(state, query, nextTurn(state));
+    if (!state.owed.has(hash)) continue;
+    recordOf(state, hash).focusPending = true;
+    pending.push(query);
+  }
+  if (pending.length !== 0) driveInboxTogether(state, queryClient, pending, delay);
 }
 
 /**
@@ -766,16 +846,36 @@ export function refreshQueries(
       Number(queryScreenState(queryClient, second.queryHash) === "on") -
       Number(queryScreenState(queryClient, first.queryHash) === "on")
   );
+  // The turn each accepted query is owed from; one already paid (above) is left out.
+  const owedFrom = new Map<Query, number>();
   for (const query of accepted) {
     const record = state.queries.get(query.queryHash);
     const turns = heard && targets !== undefined ? heardTurns(state, query) : undefined;
     const arrivedAt = turns?.heard === undefined ? undefined : turns.arrived;
     if (arrivedAt === undefined || !((record?.answered ?? 0) > arrivedAt)) {
-      owe(state, query, arrivedAt ?? since);
-      drive(state, queryClient, query.queryHash);
+      owedFrom.set(query, arrivedAt ?? since);
+    }
+  }
+  const inbox = focusManager.isFocused()
+    ? accepted.filter(
+        (query) =>
+          owedFrom.has(query) &&
+          query.meta?.sharesInboxRead === true &&
+          query.isActive() &&
+          query.state.fetchStatus === "idle" &&
+          state.queries.get(query.queryHash)?.focusPending !== true
+      )
+    : [];
+  const together = inbox.length > 1 ? new Set(inbox) : undefined;
+  for (const query of accepted) {
+    const from = owedFrom.get(query);
+    if (from !== undefined) {
+      owe(state, query, from);
+      if (!together?.has(query)) drive(state, queryClient, query.queryHash);
     }
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {
       listener();
     }
   }
+  if (together !== undefined) driveInboxTogether(state, queryClient, inbox);
 }
