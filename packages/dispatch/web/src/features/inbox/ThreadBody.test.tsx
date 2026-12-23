@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { afterFrameAndTasks, holdFrames, nextFrame } from "../../__tests__/frames";
+import { holdFrames, nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
@@ -776,12 +776,12 @@ for (const paused of [false, true]) {
     const text = await screen.findByText("Earlier says #rollout.");
     const card = viewport.observed().find((element) => element.contains(text));
     if (card === undefined) throw new Error("the earlier reply is not watched");
-    act(() => {
+    await act(async () => {
       view.rerender(draw(true));
       viewport.show(card);
     });
-    // The reference loader flushes on a timer after the commit, not on an animation frame.
-    await afterFrameAndTasks();
+    // The batch flush is scheduled as a task, not an animation frame.
+    await waitFor(() => expect(batched.mock.calls.length).toBeGreaterThan(0));
     const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
     const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
     expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
