@@ -14,9 +14,9 @@ import (
 // of this server has started (commitPullFlights), which a later read of the same server joins rather
 // than ask GitHub for the pair again (comparisonReader.fetchPair). A read joins inside learn, after
 // its own access check, and only a fetch that has started: a planned pair whose fetch never starts
-// has no flight. The leader's fetch runs on the App's installation token whoever started it and
-// ends on the leader's own bounds, and a joined read reads only its answer, so a joined read that
-// leaves ends nothing the leader started. Reads of two processes do not join.
+// has no flight. The leader's fetch runs on Dispatch's own repository token (Deps.resultsGitHub)
+// whoever started it and ends on the leader's own bounds, and a joined read reads only its answer,
+// so a joined read that leaves ends nothing the leader started. Reads of two processes do not join.
 
 // commitPullFlights is each writer's started fetch of a pair's pull requests on this server, keyed
 // as the claims key the pair (the repository as the read resolved it, and the commit), from the

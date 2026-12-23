@@ -31,10 +31,10 @@ type unprovenRow struct {
 // issue's heads read lists (attributedHeads), once for each pull request: a writer through
 // delivery.Attributor.RefreshPullRequestHead, and a read-only caller through ReadPullRequestHead,
 // whose answers it lays in the order of the rows. It records each merged row it read again as the
-// read's refresh of it (recordRefresh). It reads nothing where Dispatch has no GitHub App, and no
-// row whose stamp records a refusal that a read under the current rule made within
-// delivery.CommitPullSettledFor (refusedRecently), whose cause is that refusal, naming the read
-// that met it. Each row it read again keeps the cause it would stay unproven for
+// read's refresh of it (recordRefresh). It reads nothing where Dispatch reads no GitHub
+// (Deps.resultsGitHub), and no row whose stamp records a refusal that a read under the current
+// rule made within delivery.CommitPullSettledFor (refusedRecently), whose cause is that refusal,
+// naming the read that met it. Each row it read again keeps the cause it would stay unproven for
 // (unprovenCauses): the read again's error, naming the read GitHub refused where the row holds its
 // stamp (nameRefusals), its history read's error, or errStillUnproven. A row fetchSideBySide
 // passed over keeps none (unprovenCause).

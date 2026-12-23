@@ -262,7 +262,7 @@ var _ = declareRoute(routeDecl{
 		"basis for a parent's check because the child recorded a result. A push does not rewrite a recorded " +
 		"result. The old head ceases to be its basis once Dispatch learns that the pull request advanced, " +
 		"unless another eligible basis still matches it.\n\n" +
-		"A read at the present time on a Dispatch that reads GitHub runs in one " +
+		"A read at the present time that may ask GitHub, which only a Dispatch that reads GitHub makes, runs in one " +
 		"of the API's " + countWord(resultsComputationConcurrency) + " results slots, and waits while every slot " +
 		"is taken, until its caller stops waiting. It waits on no GitHub call past " +
 		countInWords(wholeDurationUnits(resultsGitHubTimeout, time.Second), "second") + " after it starts to wait " +
