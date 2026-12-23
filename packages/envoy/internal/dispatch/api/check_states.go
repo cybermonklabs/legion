@@ -469,6 +469,9 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 // issue whose last settle Postgres refused for good (refusedIssues) is named by a due mark alone,
 // so it holds no place of the batch that another issue's unpublished row could take. The partial
 // indexes check_states_unpublished and check_state_sets_unpublished hold those rows alone.
+//
+// A published set computed from another Verification approval or superseded
+// by a legacy publisher also needs no mark.
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
 		select issue_key from (
@@ -477,6 +480,9 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 			select issue_key, null from check_states where event_seq = 0 and not issue_key = any($2)
 			union all
 			select issue_key, null from check_state_sets where event_seq = 0 and not issue_key = any($2)
+			union all
+			select stale.issue_key, null from (`+staleVerificationCheckSetsSQL+`) stale
+				where not stale.issue_key = any($2)
 		) owed
 		group by issue_key order by min(first) nulls last, issue_key limit $1`, c.schedule.batch, c.refused.list())
 	if err != nil {
@@ -551,8 +557,8 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if c.refused.holds(issue) {
 			return false, nil
 		}
-		unpublished, err := holdsUnpublishedStates(ctx, c.pool, issue)
-		if err != nil || !unpublished {
+		owed, err := holdsCheckStatesToPublish(ctx, c.pool, issue)
+		if err != nil || !owed {
 			return false, err
 		}
 	}
@@ -638,12 +644,13 @@ func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, i
 	return marks, failures, nil
 }
 
-func holdsUnpublishedStates(ctx context.Context, q queryer, issue string) (bool, error) {
+func holdsCheckStatesToPublish(ctx context.Context, q queryer, issue string) (bool, error) {
 	var held bool
 	if err := q.QueryRow(ctx, `
 		select exists (select 1 from check_states where issue_key = $1 and event_seq = 0)
-			or exists (select 1 from check_state_sets where issue_key = $1 and event_seq = 0)`, issue).Scan(&held); err != nil {
-		return false, fmt.Errorf("read whether %s holds a check state no event published: %w", issue, err)
+			or exists (select 1 from check_state_sets where issue_key = $1 and event_seq = 0)
+			or exists (select 1 from (`+staleVerificationCheckSetsSQL+`) stale where stale.issue_key = $1)`, issue).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether %s has check states to publish: %w", issue, err)
 	}
 	return held, nil
 }
@@ -684,11 +691,12 @@ type checkStateAt struct {
 // (subjects). expiresAt is the earliest expiry after which a settle must read a record again with
 // no write to mark it (recordCIExpiry), zero for none.
 type checkStatesComputed struct {
-	artifact  *string
-	heads     []headStates
-	retry     bool
-	expiries  []checkStateExpiry
-	expiresAt time.Time
+	artifact        *string
+	approvalVersion int
+	heads           []headStates
+	retry           bool
+	expiries        []checkStateExpiry
+	expiresAt       time.Time
 }
 
 // checkStateExpiry is the expiry of the records one read of a subject found: the subject's
@@ -723,7 +731,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	var doc checkapply.Doc
 	if held {
 		computed.artifact = &artifact.ID
-		if checks, doc, err = c.beforeMergeChecks(ctx, artifact); err != nil {
+		if checks, doc, computed.approvalVersion, err = c.beforeMergeChecks(ctx, artifact); err != nil {
 			return computed, err
 		}
 	}
@@ -879,19 +887,19 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 // beforeMergeChecks reads the effective Verification, then returns its before_merge
 // checks with their results and retractions. The applicability document includes
 // checks of every when because each can name a branch.
-func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
-	all, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil)
+func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, int, error) {
+	all, version, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil)
 	if err != nil {
-		return nil, checkapply.Doc{}, err
+		return nil, checkapply.Doc{}, 0, err
 	}
 	doc := checkapply.DocOf(checkapplyChecks(all))
 	recorded, err := loadCheckResults(ctx, c.pool, artifact.ID)
 	if err != nil {
-		return nil, checkapply.Doc{}, err
+		return nil, checkapply.Doc{}, 0, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, c.pool, artifact.ID)
 	if err != nil {
-		return nil, checkapply.Doc{}, err
+		return nil, checkapply.Doc{}, 0, err
 	}
 	checks := make([]displaymodel.CheckBlock, 0, len(all))
 	for _, check := range all {
@@ -909,7 +917,7 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 		}
 		checks = append(checks, check)
 	}
-	return checks, doc, nil
+	return checks, doc, version, nil
 }
 
 // ownRepository is the repository issue resolves to, lower-cased, and "" where it resolves to none
@@ -1351,6 +1359,16 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		if _, err := tx.Exec(ctx, `delete from check_state_sets where issue_key = $1 and repo = $2 and head_sha = $3`,
 			issue, set.repo, set.head); err != nil {
 			return nil, fmt.Errorf("delete the published set of checks at %s of %s: %w", set.head, issue, err)
+		}
+	}
+	if len(keptSets) > 0 {
+		if _, err := tx.Exec(ctx, `
+			update check_state_sets set check_artifact_id = $2,
+				approved_verification_version = $3, verification_serial = $4
+			where issue_key = $1 and (check_artifact_id, approved_verification_version, verification_serial)
+				is distinct from ($2::uuid, $3::integer, $4::bigint)`,
+			issue, artifact, computed.approvalVersion, serial); err != nil {
+			return nil, fmt.Errorf("store the Verification basis of %s's check sets: %w", issue, err)
 		}
 	}
 	if len(events) > 0 {

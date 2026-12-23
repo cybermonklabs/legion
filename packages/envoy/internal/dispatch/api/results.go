@@ -488,16 +488,14 @@ func (s *server) recordResultWithFreshWords(
 				resolved = true
 				return check.checkResolution, nil
 			}
-			if basisUnderOwnerLocks.approvedDocumentVersion != 0 {
-				checkWordsChanged := basisUnderOwnerLocks.Version != check.Version && basisUnderOwnerLocks.SHA256 != check.SHA256
-				if checkWordsChanged {
-					moved := errorf(apicode.CheckContended,
-						"the approved wording of check %s changed while recording the result, so nothing was recorded: read the check and retry",
-						check.BlockID)
-					moved.retryAfter = checkContendedRetryAfter
-					return checkResolution{}, moved
-				}
-				approved, found, err := approvedCheckResolution(ctx, s.deps.Store.Pool, check.checkBlockRef, basisUnderOwnerLocks.approvedDocumentVersion)
+			// Approval may have moved or been withdrawn. Resolve the same block
+			// again and let the next locked attempt confirm both stamps.
+			basis, err := indexedCheckBlock(ctx, s.deps.Store.Pool, check.checkBlockRef, input.Check, basisUnderOwnerLocks)
+			if err != nil {
+				return checkResolution{}, err
+			}
+			if basis.approvedDocumentVersion != 0 {
+				approved, found, err := approvedCheckResolution(ctx, s.deps.Store.Pool, check.checkBlockRef, basis.approvedDocumentVersion)
 				if err != nil {
 					return checkResolution{}, err
 				}
@@ -510,7 +508,7 @@ func (s *server) recordResultWithFreshWords(
 			if err != nil {
 				return checkResolution{}, err
 			}
-			return checkResolution{indexedCheck: basisUnderOwnerLocks, Attributes: attributes}, nil
+			return checkResolution{indexedCheck: basis, Attributes: attributes}, nil
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			written, found, err := s.recordResultUnderOwnerLocks(
@@ -523,8 +521,8 @@ func (s *server) recordResultWithFreshWords(
 
 // recordResultUnderOwnerLocks is the locked half of that cycle - resolveThenLock's `write` - and
 // the only place this route opens a transaction: it takes both issues' owner locks, re-reads
-// under them the version and digest the index holds for the check, judges the result by the
-// resolution those confirm, writes the row and its event and commits.
+// the current check's version and digest under them, judges the result by the resolution those
+// confirm, writes the row and its event and commits.
 //
 // A resolution the locks contradict is errStaleResolution, with the transaction's deferred
 // rollback run before the error reaches resolveThenLock and nothing written; the version and
@@ -553,7 +551,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	indexed, err := indexedCheckBlock(ctx, tx, check, input.Check)
+	indexed, err := indexedCheckBlock(ctx, tx, check, input.Check, resolved.indexedCheck)
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
@@ -672,8 +670,8 @@ type issueCheckResults struct {
 // request head at all, no result for the case no_head (deriveCIResults): either way Dispatch reads
 // no check run at that commit.
 //
-// At a cut the read reads the checks of the Verification document's version then, makes no read
-// of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
+// At a cut the read uses the Verification version effective then, makes no GitHub read, writes
+// nothing (results_as_of.go), and refuses ?at=.
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -731,7 +729,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
+		checks, _, err = checkBlocksOf(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees)
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, 0, err
@@ -909,38 +907,52 @@ func unknownCheck(value string) error {
 		"%s is no check of this issue's Verification document or of one above it", value)
 }
 
-func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef, named string) (indexedCheck, error) {
-	var indexed indexedCheck
+func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef, named string, prior indexedCheck) (indexedCheck, error) {
+	var live indexedCheck
+	var approvedVersion int
 	err := q.QueryRow(ctx, `
 		select coalesce(approved.version, 0), coalesce(d.changed_version, 0), coalesce(d.text_sha256, '')
 		from artifacts a
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
-		left join lateral (`+latestVerificationApprovalSQL+`) approved on true
-		left join document_blocks d on approved.version is null and d.artifact_id = a.id
+		left join lateral (`+approvedCheckCandidateSQL+`) approved on true
+		left join document_blocks d on d.artifact_id = a.id
 		    and d.block_id = $2 and d.type = 'check'
 		where a.id = $1
-	`, check.ArtifactID, check.BlockID).Scan(&indexed.approvedDocumentVersion, &indexed.Version, &indexed.SHA256)
+	`, check.ArtifactID, check.BlockID).Scan(&approvedVersion, &live.Version, &live.SHA256)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return indexedCheck{}, unknownCheck(named)
 	}
 	if err != nil {
 		return indexedCheck{}, fmt.Errorf("read the check %s of document %s: %w", check.BlockID, check.ArtifactID, err)
 	}
-	if indexed.approvedDocumentVersion != 0 {
-		var blockID string
-		err = q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, indexed.approvedDocumentVersion, []string{check.BlockID}).
-			Scan(&blockID, &indexed.Version, &indexed.SHA256)
-	} else if indexed.Version == 0 {
-		err = pgx.ErrNoRows
+	if approvedVersion != 0 {
+		// The previous resolution already confirmed this block's type in
+		// this version. The index can confirm its stamp without parsing it again.
+		if approvedVersion == prior.approvedDocumentVersion {
+			var blockID string
+			indexed := indexedCheck{approvedDocumentVersion: approvedVersion}
+			err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, approvedVersion, []string{check.BlockID}).
+				Scan(&blockID, &indexed.Version, &indexed.SHA256)
+			if err == nil {
+				return indexed, nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return indexedCheck{}, fmt.Errorf("read the check %s of document %s: %w", check.BlockID, check.ArtifactID, err)
+			}
+		}
+		approved, found, err := approvedCheckResolution(ctx, q, check, approvedVersion)
+		if err != nil {
+			return indexedCheck{}, err
+		}
+		if found {
+			return approved.indexedCheck, nil
+		}
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	if live.Version == 0 {
 		return indexedCheck{}, unknownCheck(named)
 	}
-	if err != nil {
-		return indexedCheck{}, fmt.Errorf("read the check %s of document %s: %w", check.BlockID, check.ArtifactID, err)
-	}
-	return indexed, nil
+	return live, nil
 }
 
 // checkBlockAttributes reads the attributes of one check block out of the live document. The

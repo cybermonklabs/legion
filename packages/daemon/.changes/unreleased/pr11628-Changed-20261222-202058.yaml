@@ -1,5 +1,13 @@
 kind: Changed
-body: When an admitted root passes the 90-minute design-gate deadline without registering a step, the daemon tells its own architect once per run with a `design-report-overdue` notice, even if no controller is registered. The controller is no longer told about any architect stall, including an architect that took nothing or cannot be reached; `legion state` still lists all three.
+body: >-
+  When an admitted root has no design-gate step registered after 90 minutes, the daemon
+  queues one `design-gate-overdue` reminder per run for its own architect, even if no
+  controller is registered. The daemon drops the reminder if the root starts a new run,
+  leaves admitted, or registers any design-gate step before delivery.
+  The controller is no longer told about any architect stall, including an architect
+  that took nothing or cannot be reached; `legion state` still lists all three.
+  Before rolling back, stop the project's daemon and delete its queued reminders as
+  described in `docs/rollbacks/sections/rolling-back-the-release-that-reminds-architects-of-an-overdue-design-gate.md`.
 time: 2026-12-22T20:20:58.301911486Z
 custom:
     Issue: pr11628

@@ -1490,8 +1490,8 @@ const legionIssue = z.object({
    * both as optional. */
   entryQueuedAt: timestamp.optional(),
   entryConfirmedAt: timestamp.optional(),
-  /** For a tree's own root, every arm of the daemon's architect-stalled reading that holds for its
-   * architect at this read, in the order the controller is told them (contract 146):
+  /** For a tree's own root, every arm of the daemon's architect-stall reading that holds for its
+   * architect at this read, in this order (contract 146):
    * `took-nothing`, the task of the entry its `phases` row names was first queued to its claim more
    * than ten minutes ago and no turn confirmed it, counted from that first queueing however many
    * times the daemon sent that entry's task again, where a task whose turn ended with the claim's
@@ -1508,8 +1508,8 @@ const legionIssue = z.object({
    * person as of any root, since the daemon queues the next start of such a root's architect only
    * when that wait is answered; `slow-before-gate`, it stands at `admitted` with no design-gate
    * step registered 90 minutes after the later of its admission and its architect's last raised
-   * entry. The daemon reads the arms by the predicates its own `architect-stalled` wake uses and
-   * serves them whether or not the controller was told, and `legion state`'s plain line prints
+   * entry. The daemon tells the controller of no arm, and sends the root's architect one
+   * `design-gate-overdue` notice per run for `slow-before-gate`; `legion state`'s plain line prints
    * them and names a root for nothing else. Absent for a root no arm holds for and for every issue
    * that is not a tree's root; a daemon before contract 146 writes none, and a caller in a pod
    * whose plugin declares a contract below 146 is served the state without it (the daemon's

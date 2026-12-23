@@ -427,6 +427,7 @@ stop working at once.
   that commit is one of the compared commits, and whether the check's words moved after the result
   was recorded. Adding, changing or removing only the check's `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
+  If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
 
   The results routes and the check-state settler compare the check's words in the same way. If
   neither the result's digest nor its version matches and Dispatch has no record of the earlier

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -145,7 +146,7 @@ func TestTheArchitectSweepDoesNotRunForAnUntakenTaskAlone(t *testing.T) {
 	log := quietLogger()
 	records := record.NewStore()
 	registerProjectController(t, pool, quietStallProject)
-	root := seedQuietArchitectStall(t, pool)
+	root := seedQuietArchitectStall(t, pool, time.Now().UTC().Add(-20*time.Minute))
 
 	engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
@@ -187,14 +188,11 @@ const quietStallProject = "ARCHSTALL"
 
 // seedQuietArchitectStall records the one root of quietStallProject and answers it: at admitted,
 // holding its slot, its architect's phases row at entry 2, and an architect claim given that
-// entry that holds its task, queued twenty minutes ago and confirmed by no turn. That is the
-// first arm of the architect-stalled reading, past its ten minutes, and no role of the project is
-// owed anything the pass sends: the daemon writes no second start while that task stands.
-func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
+// entry that holds its task, queued at queued and confirmed by no turn.
+func seedQuietArchitectStall(t *testing.T, pool *store.Pool, queued time.Time) record.Issue {
 	t.Helper()
 	ctx := context.Background()
 	records := record.NewStore()
-	now := time.Now().UTC()
 	root := record.Issue{Key: "ARCHSTALL-910", Tree: "ARCHSTALL-910", Project: quietStallProject, Title: "the root",
 		Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "ARCHSTALL-910", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
@@ -207,7 +205,6 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 		t.Fatal(err)
 	}
 	const entry = 2
-	queued := now.Add(-20 * time.Minute)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, root); err != nil {
 			return err
@@ -243,7 +240,7 @@ func TestStateShowsAnArchitectStallWithoutAControllerNotice(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	log := quietLogger()
 	records := record.NewStore()
-	root := seedQuietArchitectStall(t, pool)
+	root := seedQuietArchitectStall(t, pool, time.Now().UTC().Add(-20*time.Minute))
 	engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, quietStallProject, log)
@@ -304,6 +301,91 @@ func TestStateShowsAnArchitectStallWithoutAControllerNotice(t *testing.T) {
 	}
 	if arms := served(); !slices.Equal(arms, tookNothing) {
 		t.Fatalf("the state serves %s the arms %v after the sweep, want %v", root.Key, arms, tookNothing)
+	}
+}
+
+func TestDesignGateOverdueReminderDelivery(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"same run", "gate registered", "root readmitted", "root left admitted"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+			pool := isolatedOutboxPool(t)
+			records, log := record.NewStore(), quietLogger()
+			now := time.Now().UTC().Add(time.Minute)
+			root := seedQuietArchitectStall(t, pool, now.Add(-workflow.ArchitectGateWake-5*time.Minute))
+			engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+			admission := admit.New(records, engine, 1, quietStallProject, log)
+			if _, err := intake.ApplyFact(ctx, pool, "entry-sweep", "overdue-design", intake.EntrySweep{}, engine, admission); err != nil {
+				t.Fatalf("sweep the overdue root: %v", err)
+			}
+
+			project, err := claim.ProjectToken(quietStallProject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, err := claim.NewToken(project, root.Key, claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			topic := notify.RoleTopicPrefix + string(token)
+			publisher := &holderPublisher{}
+			publisher.setAbsent(topic)
+			sup, _ := newOutboxSupervisor(t, project, t.TempDir())
+			sup.store = outboxTreeStore(t, pool)
+			runner := &outbox{pool: pool, records: records, notices: publisher, supervisor: sup,
+				project: project, dispatchProject: quietStallProject, now: func() time.Time { return now }, log: log}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("drain without a role holder: %v", err)
+			}
+			var next time.Time
+			var attempts int
+			if err := pool.QueryRow(ctx, `select next_at, attempts from outbox
+				where issue = $1 and kind = 'notice' and payload->>'kind' = 'design-gate-overdue'`, root.Key).Scan(&next, &attempts); err != nil {
+				t.Fatalf("read the overdue reminder after its delivery wait: %v", err)
+			}
+			if tried, got := publisher.snapshot(); tried != 1 || len(got) != 0 || attempts != 1 || !next.After(now) {
+				t.Fatalf("without a holder: %d publishes attempted, %d delivered, row tried %d times (retry after drain: %t); want one waiting attempt",
+					tried, len(got), attempts, next.After(now))
+			}
+
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				switch scenario {
+				case "gate registered":
+					return records.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "spec", LatestVersion: 1})
+				case "root readmitted":
+					// Raise the tree run as readmission does, but leave the queued reminder in place.
+					_, err := tx.Exec(ctx, `update issues set generation = generation + 1, tree_generation = generation + 1 where key = $1`, root.Key)
+					return err
+				case "root left admitted":
+					_, err := recordtest.SeedAt(ctx, tx, records, root, phase.Planning)
+					return err
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("change the root while the reminder waits: %v", err)
+			}
+			publisher.setAbsent()
+			publisher.holdBy(func() string { return "ses" })
+			now = next.Add(time.Second)
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("drain after the architect acquired its role: %v", err)
+			}
+			tried, got := publisher.snapshot()
+			if scenario == "same run" {
+				if tried != 2 || len(got) != 1 || got[0].topic != topic || got[0].holder != "ses" ||
+					got[0].message != "design-gate-overdue on "+root.Key {
+					t.Fatalf("delivery = %+v (%d publish attempts), want the reminder delivered once to %s's session ses", got, tried, topic)
+				}
+			} else if tried != 1 || len(got) != 0 {
+				t.Fatalf("published obsolete reminder after %s: %+v (%d publish attempts, want only the initial wait)", scenario, got, tried)
+			}
+			var waiting bool
+			if err := pool.QueryRow(ctx, `select exists (select from outbox
+				where issue = $1 and kind = 'notice' and payload->>'kind' = 'design-gate-overdue')`, root.Key).Scan(&waiting); err != nil || waiting {
+				t.Fatalf("overdue reminder still queued after the retry = %t, err = %v; want the row finished", waiting, err)
+			}
+		})
 	}
 }
 

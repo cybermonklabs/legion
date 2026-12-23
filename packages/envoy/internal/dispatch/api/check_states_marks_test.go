@@ -1043,26 +1043,55 @@ func migratedOver(t *testing.T, before, through int, what string, seed []seedSta
 	return database
 }
 
-func TestTheVerificationApprovalRemarkOwesStoredCheckStatesForOpenPullRequests(t *testing.T) {
+func TestChangingLegacyDecisionsToSpecDoesNotOweCheckSettlement(t *testing.T) {
 	t.Parallel()
-	database := migratedOver(t, 20261221084308, 20261221230533, "the Verification approval re-mark", []seedStatement{
-		{`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`,
-			[]any{marksOwnRepo}},
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	rig.exec(t, `update projects set gated_steps = '{decisions}' where key = $1`, ciJobProject)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	settleOwed(t, rig)
+
+	rig.exec(t, `update projects set gated_steps = '{spec}' where key = $1`, ciJobProject)
+	if marks := marksOf(t, rig.database, rig.issue); marks != 0 {
+		t.Errorf("normalizing decisions to spec left %d marks, want none: approval is still required", marks)
+	}
+	rig.exec(t, `update projects set gated_steps = '{decisions}' where key = $1`, ciJobProject)
+	settleOwed(t, rig)
+	rig.exec(t, `update projects set gated_steps = '{}' where key = $1`, ciJobProject)
+	if marks := marksOf(t, rig.database, rig.issue); marks != 1 {
+		t.Errorf("removing the only approval step left %d marks, want one", marks)
+	}
+}
+
+func TestTheCheckStateBasisMigrationLeavesLegacySetsWritable(t *testing.T) {
+	t.Parallel()
+	database := migratedOver(t, 20261221084308, 20261221230533, "the check-state Verification basis", []seedStatement{
+		{`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`, nil},
 		{`insert into issues (key, project_key, number, title, created_by, rank) values
-			('ACME-1', 'ACME', 1, 'Attributed pull request', '{"kind":"user","id":"alice"}', 'U1'),
-			('ACME-2', 'ACME', 2, 'Linked pull request', '{"kind":"user","id":"alice"}', 'U2'),
-			('ACME-3', 'ACME', 3, 'Merged pull request', '{"kind":"user","id":"alice"}', 'U3')`, nil},
-		{`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values
-			($1, 70, $3, 'open', 'ACME-1'),
-			($2, 71, $3, 'open', null),
-			($1, 72, $3, 'merged', 'ACME-3')`, []any{marksOwnRepo, marksLinkedRepo, headCommit}},
-		{`insert into issue_external_links (issue_key, url, kind) values
-			('ACME-2', 'https://github.com/' || $1 || '/pull/71', 'url')`, []any{marksLinkedRepoCased}},
-		{`insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state, reason, event_seq) values
-			('ACME-1', $1, $3, 'receipt', '0a3f6c1e-5b2d-4e8a-9c7f-1d2e3f4a5b6c', 2, 'no', 'no_result', 1),
-			('ACME-2', $2, $3, 'receipt', '1a3f6c1e-5b2d-4e8a-9c7f-1d2e3f4a5b6c', 2, 'no', 'no_result', 1),
-			('ACME-3', $1, $3, 'receipt', '2a3f6c1e-5b2d-4e8a-9c7f-1d2e3f4a5b6c', 2, 'no', 'no_result', 1)`,
-			[]any{marksOwnRepo, marksLinkedRepo, headCommit}},
+			('ACME-1', 'ACME', 1, 'Previously published', '{"kind":"user","id":"alice"}', 'U1')`, nil},
+		{`insert into check_state_sets (issue_key, repo, head_sha, event_seq) values
+			('ACME-1', $1, $2, 1)`, []any{marksOwnRepo, headCommit}},
+		{`insert into check_state_serials (issue_key, serial) values ('ACME-1', 1)`, nil},
 	})
-	requireMarks(t, marksAfter(t, database, 0), []string{"ACME-1", "ACME-2"}, []string{"ACME-3"})
+	hub := startCheckStatesHub(t, database)
+	testwait.Receive(t, "the first LISTEN's wake", hub.wake)
+
+	// The old settler can publish again without naming either new column. It
+	// advances the serial even when it leaves the set of check IDs unchanged.
+	if _, err := database.Pool.Exec(t.Context(), `
+		update check_state_serials set serial = 2 where issue_key = 'ACME-1'
+	`); err != nil {
+		t.Fatalf("publish a legacy check-state serial: %v", err)
+	}
+	testwait.Receive(t, "the wake from a publication without a Verification basis", hub.wake)
+	var approval *int
+	var serial *int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select approved_verification_version, verification_serial
+		from check_state_sets where issue_key = 'ACME-1'
+	`).Scan(&approval, &serial); err != nil || approval != nil || serial != nil {
+		t.Fatalf("legacy set approval=%v serial=%v (%v), want both sides of the basis unstamped", approval, serial, err)
+	}
+	if held := marksOf(t, database, "ACME-1"); held != 0 {
+		t.Errorf("legacy settle left %d marks, want the serial to wake the new build without a mark", held)
+	}
 }

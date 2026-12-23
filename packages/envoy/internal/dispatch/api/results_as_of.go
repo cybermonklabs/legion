@@ -29,8 +29,8 @@ func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 		"a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now")
 }
 
-// checkBlocksAtTheCut is checkBlocksOf at the cut ctx carries: every check block of the newest
-// version at the cut of artifact, the Verification document (checkBlocksOfTree), read back as
+// checkBlocksAtTheCut reads the checks of the approved Verification version then, or its newest
+// version at the cut if none is in force. The selected version is read back as
 // every read of a stored version that can refuse it reads one (docs.ReadStoredVersion: admitted
 // by the schema version it declares, then parsed as the present read parses the live text), with
 // its issue and its reference (addressChecks). A version a newer build wrote - it declares a
@@ -44,7 +44,11 @@ func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 // the index held at the cut, and the answer leaves both out (checksAtTheCut). One batch reads the
 // version and what the index recorded of its blocks, and nothing is read from the live document.
 func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
-	stored, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, true)
+	version, err := approvedVerificationVersion(ctx, s.deps.Store.Pool, artifact.ID)
+	if err != nil {
+		return nil, err
+	}
+	stored, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, version, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}

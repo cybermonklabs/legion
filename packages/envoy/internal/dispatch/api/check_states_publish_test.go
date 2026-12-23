@@ -760,6 +760,60 @@ func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 	}
 }
 
+// An older settler used the live draft even in a gated project. Its published rows
+// can outlive the migration and review marks it consumed, even when the head's set
+// of check IDs never changed.
+func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the v1 pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	// Leave the project ungated while publishing v2 to get the old build's
+	// live-draft rows from a real settle, without writing those rows in the test.
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	draft := settleOwed(t, rig)
+	wantEvents(t, "the live draft invalidated the v1 pass", draft, stateWant{check, eachHeadH1, "no", "no_result"})
+	if version := draft[0].Payload.CheckVersion; version == nil || *version != 2 {
+		t.Fatalf("the live draft published %s, want check version 2", draft[0].Raw)
+	}
+
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	review := reviewDocument(t, rig.handler, rig.verification, "alice", "changes_requested", "Keep the receipt optional.")
+	if review.Version != 2 || review.State != "changes_requested" {
+		t.Fatalf("review = %+v, want changes requested on v2", review)
+	}
+	if held := marksOf(t, rig.database, rig.issue); held == 0 {
+		t.Fatal("before emulating the old settler: want a gate or review mark to drain")
+	}
+	// The old build would clear these marks and leave the live-draft rows as they were.
+	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("before the new settler's pass: %d marks remain, want none", held)
+	}
+	if seqs := storedSeqs(t, rig, eachHeadH1); draft[0].Seq <= 0 || seqs[check] != draft[0].Seq || seqs[""] <= 0 {
+		t.Fatalf("before the pass: check and set events = %v, want the v2 check event and an already published set", seqs)
+	}
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, check); !held || row.state != "no" || row.reason != "no_result" {
+		t.Fatalf("before the pass: stored state = %+v (found %t), want the live draft's no/no_result", row, held)
+	}
+
+	after := lastEventID(t, rig.database)
+	rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
+
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, check); !held || row.state != "yes" || row.reason != "" {
+		t.Fatalf("after one pass with no marks: stored state = %+v (found %t), want yes for the approved v1, not no/no_result for the live v2", row, held)
+	}
+	repaired := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass restored the approved check at the same head", repaired, stateWant{check, eachHeadH1, "yes", ""})
+	if version := repaired[0].Payload.CheckVersion; version == nil || *version != 1 {
+		t.Fatalf("the repair published %s, want check version 1", repaired[0].Raw)
+	}
+}
+
 // TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot: the first start of a release that
 // appends check.state_changed publishes each state a release that withheld it stored, none of them
 // a change anybody made then, so those events are quiet; a change is not. ACME-1's head H1
@@ -839,7 +893,7 @@ func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	if held := checkStateEventsAfter(t, rig.database, after); len(held) != 0 {
 		t.Fatalf("a pass while a process of another build lives published %v, want nothing", eventLines(held))
 	}
-	if unpublished, err := holdsUnpublishedStates(ctx, rig.database.Pool, rig.issue); err != nil || !unpublished {
+	if unpublished, err := holdsCheckStatesToPublish(ctx, rig.database.Pool, rig.issue); err != nil || !unpublished {
 		t.Fatalf("%s holds a state no event published: %t (%v), want true", rig.issue, unpublished, err)
 	}
 	rig.exec(t, `delete from server_processes where commit = 'a-build-that-withholds-the-event'`)

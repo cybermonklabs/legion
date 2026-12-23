@@ -704,7 +704,7 @@ func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) 
 	assertStanding("approved-v2", model.PassStandsNo, true, nil)
 }
 
-func TestVerificationResultsUseLiveChecksWhenNoStepRequiresApproval(t *testing.T) {
+func TestVerificationResultsWithAndWithoutAnApprovalRequirement(t *testing.T) {
 	t.Parallel()
 	const (
 		repo       = "acme/widgets"
@@ -714,11 +714,12 @@ func TestVerificationResultsUseLiveChecksWhenNoStepRequiresApproval(t *testing.T
 		liveWords  = "The command exits successfully and prints a receipt."
 	)
 	for _, test := range []struct {
-		name  string
-		steps []string
+		name     string
+		steps    []string
+		approved bool
 	}{
-		{"no steps", []string{}},
-		{"only the retired decisions step", []string{"decisions"}},
+		{"no steps", []string{}, false},
+		{"only the retired decisions step", []string{"decisions"}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			handler, database := resultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })
@@ -739,6 +740,15 @@ func TestVerificationResultsUseLiveChecksWhenNoStepRequiresApproval(t *testing.T
 				checkStatesBlock(added, ciCheckOrdinary, "The receipt identifies the command."))
 			if draft.Version.Number != 2 {
 				t.Fatalf("draft version = %d, want 2", draft.Version.Number)
+			}
+
+			if test.approved {
+				read := readResults(t, handler, issue.Key)
+				if len(read.Checks) != 1 || read.Checks[0].BlockID != check || read.Checks[0].Version != 1 {
+					t.Fatalf("checks with stored gated steps %v = %+v, want only the approved check at v1", test.steps, read.Checks)
+				}
+				standsAt(t, read, check, original.ID, "the approved check while the draft changes it", model.CommitAtBasis, false)
+				return
 			}
 
 			t.Run("read", func(t *testing.T) {

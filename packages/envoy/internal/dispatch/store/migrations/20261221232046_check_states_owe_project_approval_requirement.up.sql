@@ -5,7 +5,6 @@
 -- default repository. A different list that still requires approval does not change the basis.
 create trigger check_states_owe_project_approval_requirement after update of gated_steps on projects
   for each row when (
-    (cardinality(array_remove(old.gated_steps, 'decisions')) > 0) <>
-    (cardinality(array_remove(new.gated_steps, 'decisions')) > 0)
+    (cardinality(old.gated_steps) > 0) <> (cardinality(new.gated_steps) > 0)
   )
   execute function check_states_owe_project();

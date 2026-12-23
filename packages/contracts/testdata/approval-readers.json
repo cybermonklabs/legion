@@ -399,20 +399,25 @@
     },
     {
       "id": "G23",
-      "reads": "check results and the parent approval route share the highest standing design version query. The newest authorized verdict per version decides whether it stands. For Verification results, use that query for all children and for roots whose project gates design; otherwise use the live document.",
+      "reads": "result reads and writes, check settlement, and the parent approval route share the standing design version query. For Verification, all children and roots whose project gates design use the highest version whose latest authorized verdict is an approval; otherwise these consumers use the live document.",
       "anchors": [
         [
           "envoy/internal/dispatch/api/results_settled_check.go",
           "var latestVerificationApprovalSQL ="
         ],
         ["envoy/internal/dispatch/docs/approval_review.go", "func StandingDesignVersionSQL("],
-        ["envoy/internal/dispatch/api/results.go", "func indexedCheckBlock("]
+        ["envoy/internal/dispatch/api/results.go", "func indexedCheckBlock("],
+        ["envoy/internal/dispatch/api/check_states.go", "func (c *checkStatesSettler) owedIssues("]
       ],
       "mode": "go typed",
       "held": [
         [
           "envoy/internal/dispatch/api/check_states_settle_test.go",
           "TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead"
+        ],
+        [
+          "envoy/internal/dispatch/api/check_states_publish_test.go",
+          "TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained"
         ],
         [
           "envoy/internal/dispatch/api/parent_approval_test.go",

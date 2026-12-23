@@ -801,7 +801,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
-	"design-approved", "design-changes-requested", "carried-gate-opened", DesignReportOverdueNotice,
+	"design-approved", "design-changes-requested", "carried-gate-opened", DesignGateOverdueNotice,
 	"basis-ended", "basis-changes-requested", "resting-root",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
@@ -820,9 +820,9 @@ var validNoticeKinds = []NoticeKind{
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
 }
 
-// DesignReportOverdueNotice reminds an admitted root's architect that the deadline to
+// DesignGateOverdueNotice reminds an admitted root's architect that the deadline to
 // register a design-gate step has passed. It goes to the role, not to a specific session.
-const DesignReportOverdueNotice NoticeKind = "design-report-overdue"
+const DesignGateOverdueNotice NoticeKind = "design-gate-overdue"
 
 // basisNoticeKinds are the notices of a step on an ancestor's approval, which may carry the
 // Dispatch reference of the document they are about and the person who acted on it (Notice.Ref,

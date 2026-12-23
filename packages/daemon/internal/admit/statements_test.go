@@ -134,7 +134,7 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 				t.Fatalf("apply the fact that tells the architects of %d stalled roots: %v", held, err)
 			}
 			for i := range held {
-				assertDesignReportOverdue(t, pool, slottedKey(i), 1, "the first fact told the root's architect")
+				assertDesignGateOverdue(t, pool, slottedKey(i), 1, "the first fact told the root's architect")
 			}
 		}
 		// The document the version fact names is the first root's registered spec, at the

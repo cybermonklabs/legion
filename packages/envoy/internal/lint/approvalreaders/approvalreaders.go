@@ -160,6 +160,7 @@ var Anchors = []Anchor{
 	{"G23", "envoy/internal/dispatch/api/results_settled_check.go", "var latestVerificationApprovalSQL ="},
 	{"G23", "envoy/internal/dispatch/docs/approval_review.go", "func StandingDesignVersionSQL("},
 	{"G23", "envoy/internal/dispatch/api/results.go", "func indexedCheckBlock("},
+	{"G23", "envoy/internal/dispatch/api/check_states.go", "func (c *checkStatesSettler) owedIssues("},
 	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalResponse struct"},
 	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalDocument struct"},
 	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func (s *server) takeParentApproval("},
