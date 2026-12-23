@@ -280,7 +280,7 @@ export function NewTokenDialog({
           Cancel
         </button>
         <button aria-disabled={createHeld || undefined} className={submitButton} type="submit">
-          Create token
+          {minting ? "Creating token…" : "Create token"}
         </button>
       </div>
     </ModalForm>
