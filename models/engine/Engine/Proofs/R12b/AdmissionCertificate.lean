@@ -1,18 +1,10 @@
-import Engine.Proofs.R12b.AdmissionReserve
-import Engine.Proofs.R12b.AdmissionFirstTurn
-import Engine.Proofs.R12b.AdmissionDischarge
+import Engine.Proofs.R12b.AdmissionOriginal
 import Engine.Proofs.R12b.BlockerPair
 import Engine.Proofs.R12b.LostSlotPrefix
 
 namespace Engine.V7.Proofs.R12b
 
 open Engine.V6 Contracts
-
-theorem certifiedAdmission : CertifiedOriginal Temporal admission := by
-  intro r input boot causal temporal
-  exact ⟨originalReserveSafe r boot input causal.1, originalGrantSafe r boot input causal.1,
-    originalFirstTurnSafe r boot input causal.1, originalSlotRetention r boot,
-    originalSlotDischarge r boot input causal.1 temporal⟩
 
 private theorem onlyStaleBlockerFault : SingleFault (BlockerTrace.rules true) := by
   unfold SingleFault
@@ -76,7 +68,6 @@ theorem admissionFromDirectWorkingControl (checked : r12_10_directWorking) : r12
 
 #print axioms certifiedLostSlotRelease
 
-#print axioms certifiedAdmission
 #print axioms certifiedBlockerOnlyChange
 #print axioms certifiedAdmissionWitness
 
