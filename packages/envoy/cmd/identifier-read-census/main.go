@@ -103,7 +103,7 @@ var (
 	// expressions; columnListAfter starts the text after one that ends the column list of a common
 	// table expression, nameAfter after one that is an alias written before its column, and
 	// suffixAfter after one that is the start of a name; lastWord is the word a text ends in.
-	namedBefore      = regexp.MustCompile(`(?i)(\b(from|join|into|update|with|recursive)\s+(only\s+)?|\binto\s+[A-Za-z0-9_.⟨⟩]+\s*\(\s*|\bconflict\s*\(\s*)$`)
+	namedBefore      = regexp.MustCompile(`(?i)(\b(from|join|into|update|with|recursive|copy)\s+(only\s+)?|\binto\s+[A-Za-z0-9_.⟨⟩]+\s*\(\s*|\bconflict\s*\(\s*)$`)
 	subqueryBefore   = regexp.MustCompile(`(?i)\b(from|join|lateral|exists|as|materialized)\s*\(\s*$`)
 	aliasListBefore  = regexp.MustCompile(`(?i)\bas\s+[A-Za-z_][A-Za-z0-9_]*\s*\(\s*$`)
 	columnListAfter  = regexp.MustCompile(`(?i)^\s*\)\s*as\s+(not\s+)?(materialized\s+)?\(`)
@@ -220,10 +220,11 @@ func resolutions(stmts []statement, classified map[statement][]site, sch migrate
 		switch {
 		case s.walkUnreached:
 			res.Rules = append(res.Rules, "walk")
-		case rebuilds[s.pos].template != "":
+		case hasRebuild(s):
 			res.Rules = append(res.Rules, "rebuild")
 		default:
-			for name, tables := range completions(s, sch) {
+			completed, _ := completions(s, sch)
+			for name, tables := range completed {
 				res.Rules = append(res.Rules, "completed")
 				res.Texts[name] = tables
 			}
@@ -284,11 +285,14 @@ type review struct {
 }
 
 // rebuild is a statement the census renders only in part (⟨...⟩ marks a part it cannot read), or
-// a fragment naming the alias of the statement it is sent in, rebuilt by hand from its source at
-// the tested main. template is the text rendered at its position, which must match, so a changed
-// statement fails the census rather than keeping a stale rebuild; sql is each statement the code
-// sends there; sites is how those read each table, by the classifier's rules.
+// a fragment naming the alias of the statement it is sent in, rebuilt by hand from its source. file
+// is its source file and template the text the census renders for it, its whitespace run together,
+// by which the census finds the statement wherever the file puts it (rebuildOf), so a changed
+// statement takes no rebuild and leaves its rebuild unused (unusedRebuilds) rather than keeping a
+// stale one; sql is each statement the code sends there; sites is how those read each table, by
+// the classifier's rules.
 type rebuild struct {
+	file     string
 	template string
 	sql      []string
 	sites    []site
@@ -296,28 +300,30 @@ type rebuild struct {
 
 // rebuilds are the statements the census reads by hand, each by its own comment, among them
 // refs/prefix.go's reads of the items an id prefix names (ResolvePrefix). Each of those reads
-// its prefix as uuidRange's range (refs/prefix.go:624-650): the ids whose text starts with the
-// prefix, lowercased, which the sql writes as starts_with and the site as a Prefix column. A scope
-// (an issue key, a document) only narrows a read, so each rebuild leaves its filter out, but keeps
-// the read of the artifact whose ref_key a document scope names.
+// its prefix as uuidRange's range: the ids whose text starts with the prefix, lowercased, which
+// the sql writes as starts_with and the site as a Prefix column. A scope (an issue key, a
+// document) only narrows a read, so each rebuild leaves its filter out, but keeps the read of the
+// artifact whose ref_key a document scope names.
 // andVisible and andReads add access fragments the census reads where they are rendered:
 // andReads's clause (access.OwnedRowClause, access.MessageClause, access.DocumentClause) reads
 // the joins of the statement it is sent in, and any table of its own where access writes it. A
 // fragment a statement's local is assigned is rebuilt on its own, where it classifies unless it is
 // inlined (renderedStatements), and the statement's rebuild holds its reads too.
-var rebuilds = map[string]rebuild{
+var rebuilds = []rebuild{
 	// The document scope of an ask or comment prefix: the artifact whose ref_key the scope names,
-	// which is a document's ref_key a held artifacts row (api/id_prefix.go:321) or the text carries.
-	"internal/dispatch/refs/prefix.go:286": {
+	// which is a document's ref_key a held artifacts row (api's documentRefKey) or the text carries.
+	{
+		file:     "internal/dispatch/refs/prefix.go",
 		template: `and item.artifact_id = (select id from artifacts where ref_key = ⟨args.param(scope.Document)⟩)`,
 		sql:      []string{`select id from artifacts where ref_key = $1`},
 		sites:    []site{{Table: "artifacts", Rule: "keyed", Keys: []string{"ref_key"}}},
 	},
-	// itemPrefixCandidates: the asks or comments (table, prefix.go:271-274) whose id the prefix
+	// itemPrefixCandidates: the asks or comments (table, the kind's item table) whose id the prefix
 	// starts, each with its issue and document by its own keys, and the artifact whose ref_key a
-	// document scope names (:286). Its visibility clause (access.OwnedRowClause) reads the issue's
-	// and the document's columns these joins give.
-	"internal/dispatch/refs/prefix.go:291": {
+	// document scope names (the document scope above). Its visibility clause
+	// (access.OwnedRowClause) reads the issue's and the document's columns these joins give.
+	{
+		file:     "internal/dispatch/refs/prefix.go",
 		template: `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.⟨column⟩, ⟨ItemKind(kind).postMarkColumns("item")⟩ from ⟨table⟩ item left join issues issue on issue.key = item.issue_key left join artifacts doc on doc.id = item.artifact_id where item.id >= ⟨low⟩::uuid and item.id <= ⟨high⟩::uuid⟨scoped⟩⟨visible⟩ order by item.id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql: []string{
 			`select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.question from asks item left join issues issue on issue.key = item.issue_key left join artifacts doc on doc.id = item.artifact_id where starts_with(item.id::text, lower($1)) order by item.id limit 21`,
@@ -333,14 +339,16 @@ var rebuilds = map[string]rebuild{
 		},
 	},
 	// messagePrefixCandidates' candidates: the messages whose id the prefix starts.
-	"internal/dispatch/refs/prefix.go:335": {
+	{
+		file:     "internal/dispatch/refs/prefix.go",
 		template: `select m.id, m.issue_key, m.body, ⟨ItemMessage.postMarkColumns("m")⟩ from messages m where m.id >= ⟨args.param(lower)⟩::uuid and m.id <= ⟨args.param(upper)⟩::uuid`,
 		sql:      []string{`select m.id, m.issue_key, m.body from messages m where starts_with(m.id::text, lower($1)) order by m.id limit 21`},
 		sites:    []site{{Table: "messages", Rule: "keyed", Prefix: []string{"id"}}},
 	},
 	// A direct message candidate's thread: up reads each candidate and then each message it replies
 	// to, by id; thread reads each reply to a message held, by in_reply_to.
-	"internal/dispatch/refs/prefix.go:346": {
+	{
+		file:     "internal/dispatch/refs/prefix.go",
 		template: `, up as ( select c.id as candidate, m.id as node, m.target, m.in_reply_to from candidates c join messages m on m.id = c.id where c.issue_key is null union all select u.candidate, m.id, m.target, m.in_reply_to from up u join messages m on m.id = u.in_reply_to ), root as (select candidate, node, target from up where in_reply_to is null), thread as ( select candidate, node from root union all select t.candidate, m.id from thread t join messages m on m.in_reply_to = t.node )`,
 		sql: []string{
 			`select m.id, m.target, m.in_reply_to from messages m where m.id = $1`,
@@ -353,18 +361,20 @@ var rebuilds = map[string]rebuild{
 	},
 	// inConversation: whether a message of a candidate's thread, by its id, was written by the
 	// viewer's session.
-	"internal/dispatch/refs/prefix.go:361": {
+	{
+		file:     "internal/dispatch/refs/prefix.go",
 		template: `coalesce((select r.target from root r where r.candidate = c.id) = ⟨args.param("session:" + viewer.Session)⟩, false) or exists ( select 1 from thread t join messages m on m.id = t.node where t.candidate = c.id and m.author->>'kind' = 'session' and m.author->>'id' = ⟨args.param(viewer.Session)⟩ )`,
 		sql:      []string{`select exists (select 1 from messages m where m.id = $1 and m.author->>'kind' = 'session' and m.author->>'id' = $2)`},
 		sites:    []site{{Table: "messages", Rule: "keyed", Keys: []string{"id"}}},
 	},
-	// messagePrefixCandidates: the messages whose id the prefix starts (candidates, :335), held to
-	// the viewer where access.MessageClause is written; a direct message candidate's thread
-	// (threads, :346): up reads each candidate and then each message it replies to, by id, and
+	// messagePrefixCandidates: the messages whose id the prefix starts (its candidates, above), held
+	// to the viewer where access.MessageClause is written; a direct message candidate's thread (its
+	// threads, above): up reads each candidate and then each message it replies to, by id, and
 	// thread reads each reply to a message held, by in_reply_to; whether the viewer's session wrote
-	// a message of the thread, by its id (inConversation, :361); and each candidate's issue by its
+	// a message of the thread, by its id (inConversation, above); and each candidate's issue by its
 	// key.
-	"internal/dispatch/refs/prefix.go:367": {
+	{
+		file:     "internal/dispatch/refs/prefix.go",
 		template: `with recursive candidates as (⟨candidates⟩)⟨threads⟩ select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, ⟨inConversation⟩ from candidates c left join issues i on i.key = c.issue_key order by c.id`,
 		sql: []string{
 			`select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body from messages m left join issues i on i.key = m.issue_key where starts_with(m.id::text, lower($1)) order by m.id`,
@@ -379,18 +389,20 @@ var rebuilds = map[string]rebuild{
 		},
 	},
 	// standingWalkSQL's part_of walk: each step reads the current part_of tuple out of a node it
-	// holds (CurrentFarEndSQL, :226-235), keyed by the node's id, the walk's start or the far end of
-	// a tuple a step read, which the closure carries to its fixpoint. A start the closure cannot
-	// reach reads the table whole (walkStartParams, renderedStatements).
-	"internal/dispatch/refs/reasoning_nodes.go:132": {
+	// holds (CurrentFarEndSQL), keyed by the node's id, the walk's start or the far end of a tuple
+	// a step read, which the closure carries to its fixpoint. A start the closure cannot reach reads
+	// the table whole (walkStartParams, renderedStatements).
+	{
+		file:     "internal/dispatch/refs/reasoning_nodes.go",
 		template: "with recursive ⟨name⟩ (⟨columns⟩) as ( select (⟨kindExpr⟩)::text, (⟨idExpr⟩)::text⟨start⟩ union select placed.to_kind, placed.to_id⟨step⟩ from ⟨name⟩ cross join lateral ( ⟨CurrentFarEndSQL(storedKindSQL(name + `.kind`), name + `.id`, graphstore.TuplePartOf)⟩ ) placed where ⟨graphstore.AddressKindSQL(name + `.kind`, name + `.id`)⟩ in (⟨store.QuoteLiterals(standingKinds)⟩) )",
 		sql:      []string{`select newest.to_kind, newest.to_id from (select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.seq, t.asserted from graph_tuples t where t.from_id = $1 and t.kind = 'part_of' order by t.to_kind, t.to_id, t.seq desc) newest where newest.asserted`},
 		sites:    []site{{Table: "graph_tuples", Rule: "keyed", Keys: []string{"from_id"}}},
 	},
-	// StaleSQL: the walk (:132), the lens at its foot by its id, which a tuple the walk read names,
-	// and the document of the foot's address by its ref_key, the part of the address before '#',
-	// which the closure adds for every owner#block value.
-	"internal/dispatch/refs/reasoning_nodes.go:178": {
+	// StaleSQL: the walk (standingWalkSQL's, above), the lens at its foot by its id, which a tuple
+	// the walk read names, and the document of the foot's address by its ref_key, the part of the
+	// address before '#', which the closure adds for every owner#block value.
+	{
+		file:     "internal/dispatch/refs/reasoning_nodes.go",
 		template: "exists (⟨standingWalkSQL(`stale_walk`, kindExpr, idExpr, &below)⟩ select 1 from stale_walk stale_foot cross join lateral ( select stale_lens.attributes->>'artifact_id' as recorded from graph_nodes stale_lens where stale_lens.kind = 'lens' and stale_lens.id = stale_foot.below offset 0 ) stale_lens where ⟨foot⟩ not in (⟨store.QuoteLiterals(standingKinds)⟩) and stale_lens.recorded is not null and (select stale_row.id::text from artifacts stale_row where stale_row.ref_key = split_part(stale_foot.id, '#', 1)) is distinct from stale_lens.recorded)",
 		sql: []string{
 			`select stale_lens.attributes->>'artifact_id' from graph_nodes stale_lens where stale_lens.kind = 'lens' and stale_lens.id = $1`,
@@ -403,10 +415,11 @@ var rebuilds = map[string]rebuild{
 		},
 	},
 	// queueBlockRefs' insert of an item's block mentions (tables, the receiver's itemTables, one of
-	// refs/item_blocks.go:44-50's three): the conflict it meets on the kind's block-mention table,
+	// the three ItemKind.tables gives): the conflict it meets on the kind's block-mention table,
 	// whose key holds the item ($1), so keyed by the item's column, a superset of the rows the
 	// target meets; and each mention's own refs row by its from_id, the item.
-	"internal/dispatch/refs/item_blocks.go:1359": {
+	{
+		file:     "internal/dispatch/refs/item_blocks.go",
 		template: `insert into ⟨tables.refs⟩ (⟨tables.item⟩, block_id, from_node, to_kind, to_id, kind, created_at, source_seq) select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind, coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id) left join refs r on r.from_kind = $6 and r.from_id = $1::uuid::text and r.to_kind = p.to_kind and r.to_id = p.to_id on conflict (⟨tables.item⟩, block_id, to_kind, to_id, kind) do nothing`,
 		sql: []string{
 			`select 1 from comment_block_refs where comment_id = $1`,
@@ -422,14 +435,16 @@ var rebuilds = map[string]rebuild{
 		},
 	},
 	// artifactPrefixCandidates: the documents whose id the prefix starts.
-	"internal/dispatch/refs/prefix.go:443": {
+	{
+		file:     "internal/dispatch/refs/prefix.go",
 		template: `select ⟨documentColumns("a")⟩, a.name from artifacts a where a.id >= ⟨low⟩::uuid and a.id <= ⟨high⟩::uuid⟨scoped⟩⟨visible⟩ order by a.id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql:      []string{`select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, a.name from artifacts a where starts_with(a.id::text, lower($1)) order by a.id limit 21`},
 		sites:    []site{{Table: "artifacts", Rule: "keyed", Prefix: []string{"id"}}},
 	},
 	// blockPrefixCandidates at a pinned version: the document the scope's ref_key names, the texts
 	// of its blocks whose id the prefix starts, and its indexed version.
-	"internal/dispatch/refs/prefix.go:501": {
+	{
+		file:     "internal/dispatch/refs/prefix.go",
 		template: `select t.block_id, t.text, ⟨documentColumns("a")⟩ from artifacts a cross join lateral ( select distinct on (b.block_id) b.block_id, b.text from document_block_texts b where b.artifact_id = a.id and b.version <= ⟨version⟩ and starts_with(lower(b.block_id), ⟨written⟩) order by b.block_id, b.version desc ) t where a.ref_key = ⟨document⟩ and t.text is not null and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = ⟨version⟩)⟨visible⟩ order by t.block_id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql:      []string{`select t.block_id, t.text, a.id::text from artifacts a cross join lateral (select distinct on (b.block_id) b.block_id, b.text from document_block_texts b where b.artifact_id = a.id and b.version <= $3 and starts_with(lower(b.block_id), $2) order by b.block_id, b.version desc) t where a.ref_key = $1 and t.text is not null and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = $3) order by t.block_id limit 21`},
 		sites: []site{
@@ -440,7 +455,8 @@ var rebuilds = map[string]rebuild{
 	},
 	// blockPrefixCandidates at the latest version: the document the scope's ref_key names and its
 	// blocks whose id the prefix starts.
-	"internal/dispatch/refs/prefix.go:517": {
+	{
+		file:     "internal/dispatch/refs/prefix.go",
 		template: `select d.block_id, d.excerpt, ⟨documentColumns("a")⟩ from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = ⟨document⟩ and starts_with(lower(d.block_id), ⟨written⟩)⟨visible⟩ order by d.block_id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql:      []string{`select d.block_id, d.excerpt, a.id::text from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $1 and starts_with(lower(d.block_id), $2) order by d.block_id limit 21`},
 		sites: []site{
@@ -449,32 +465,57 @@ var rebuilds = map[string]rebuild{
 		},
 	},
 	// IssueComponentChainOn's comp_chain reads chain, a walk the statement it is sent in defines
-	// (refs.IssueChainTerm), and every caller names one: api/issue_queries.go:439's subjects_chain,
-	// through issueComponentsTermsOn and issueComponentsTermsAtCutOn (api/issue_components.go:315,
-	// :319, passed as values at api/issue_queries.go:448, :456, :459), and
-	// graphcensus/issue_resolved.go:44's census_chain. It reads no table; the walk's reads are held
-	// where the walk is written.
-	"internal/dispatch/refs/issues.go:405": {
+	// (refs.IssueChainTerm), and every caller names one: api's issue reads' subjects_chain, through
+	// issueComponentsTermsOn and issueComponentsTermsAtCutOn, passed as values, and graphcensus's
+	// resolved-issue read's census_chain. It reads no table; the walk's reads are held where the
+	// walk is written.
+	{
+		file:     "internal/dispatch/refs/issues.go",
 		template: `comp_chain as ( select c.start, c.project_key, c.key, c.parent_key, c.depth from ⟨chain⟩ c where c.in_project )`,
 	},
 	// searchBM25ConditionFirst's scan reads name, the condition_<kind> CTE the read's WITH defines
-	// (:600, kind each of searchIndexedKinds), and ordered, a body scan each caller writes
+	// (kind each of searchIndexedKinds), and ordered, a body scan each caller writes
 	// (searchBM25BodyScan, searchBM25RescoredScan), under answered, the gate over the
-	// condition_candidates CTE (:607, searchBM25ConditionGate). It reads no table; the tables the
-	// CTEs, the scans and the gate read are held where each is written.
-	"internal/dispatch/api/search_bm25.go:608": {
+	// condition_candidates CTE (searchBM25ConditionGate). It reads no table; the tables the CTEs,
+	// the scans and the gate read are held where each is written.
+	{
+		file:     "internal/dispatch/api/search_bm25.go",
 		template: `(select matched.kind, matched.id, matched.written_at, matched.item, matched.name, matched.body, matched.score from ⟨name⟩ matched where ⟨answered⟩) union all (select ordered.kind, ordered.id, ordered.written_at, ordered.item, ordered.name, ordered.body, ordered.score from ⟨ordered⟩ ordered where not (⟨answered⟩))`,
 	},
 }
 
-// rebuilt is the sites of s where rebuilds holds its position, and false otherwise; a rebuild whose
-// template is not s's text fails the census (drift).
+// rebuildOf is the rebuild of s: the one whose file is s's and whose template is s's text, its
+// whitespace run together; false where none is.
+func rebuildOf(s statement) (rebuild, bool) {
+	file := s.pos[:max(0, strings.LastIndex(s.pos, ":"))]
+	text := strings.Join(strings.Fields(s.text), " ")
+	for _, r := range rebuilds {
+		if r.file == file && r.template == text {
+			return r, true
+		}
+	}
+	return rebuild{}, false
+}
+
+// hasRebuild reports whether s has a rebuild (rebuildOf).
+func hasRebuild(s statement) bool {
+	_, ok := rebuildOf(s)
+	return ok
+}
+
+// rebuildSQL is each statement the code sends where s has a rebuild (rebuildOf).
+func rebuildSQL(s statement) []string {
+	r, _ := rebuildOf(s)
+	return r.sql
+}
+
+// rebuilt is the sites of s where it has a rebuild (rebuildOf), at s's position, and false
+// otherwise.
 func rebuilt(s statement) ([]site, bool) {
-	r, ok := rebuilds[s.pos]
+	r, ok := rebuildOf(s)
 	if !ok {
 		return nil, false
 	}
-	fail(r.drift(s))
 	out := make([]site, len(r.sites))
 	for i, st := range r.sites {
 		st.Pos = s.pos
@@ -483,137 +524,1618 @@ func rebuilt(s statement) ([]site, bool) {
 	return out, true
 }
 
-// drift is the error naming s's position where s's text is not the one r was rebuilt from, so a
-// changed source fails the census rather than keeping a stale rebuild; nil where it is.
-func (r rebuild) drift(s statement) error {
-	if got := strings.Join(strings.Fields(s.text), " "); got != r.template {
-		return fmt.Errorf("the statement at %s is not the one its rebuild was made from: %q", s.pos, got)
-	}
-	return nil
-}
-
-// unusedRebuilds is the error naming each rebuild that no statement of stmts takes, and nil where
-// each is taken. A statement that moves off its rebuild's line is classified as any other is, and
-// its rebuild would stand unread. A walk's unreached start takes none, as classify reads it whole
-// before it looks for a rebuild.
+// unusedRebuilds is the error naming each rebuild that no statement of stmts takes (rebuildOf), and
+// nil where each is taken. A statement whose text changed is classified as any other is, and its
+// rebuild would stand unread. A walk's unreached start takes none, as classify reads it whole
+// before it looks for a rebuild; an inlined fragment's takes its rebuild where its text is the
+// rebuild's.
 func unusedRebuilds(stmts []statement) error {
 	taken := map[string]bool{}
 	for _, s := range stmts {
-		if !s.walkUnreached {
-			taken[s.pos] = true
+		if r, ok := rebuildOf(s); ok && !s.walkUnreached {
+			taken[r.file+"\x00"+r.template] = true
 		}
 	}
 	var unused []string
-	for pos := range rebuilds {
-		if !taken[pos] {
-			unused = append(unused, pos)
+	for _, r := range rebuilds {
+		if !taken[r.file+"\x00"+r.template] {
+			unused = append(unused, fmt.Sprintf("%s: %q", r.file, r.template))
 		}
 	}
 	if len(unused) == 0 {
 		return nil
 	}
 	slices.Sort(unused)
-	return fmt.Errorf("no statement is rendered at the position of the rebuild at %s: move the rebuild to its statement's line, or remove it where the code no longer sends that statement", strings.Join(unused, ", "))
+	return fmt.Errorf("no statement of these rebuilds' files renders the text its rebuild was made from: rebuild it from the statement the code now sends, or remove it where the code sends none:\n\t%s", strings.Join(unused, "\n\t"))
 }
 
 // unnamedRelations is the error naming, by position, each name a statement of stmts reads as a
 // table that is neither a table nor a view of the migrations (unknown, by statement, as classify
-// gives it) and none of these, which hold none of the rows of Dispatch's database a request reads;
-// nil where there is none. Each is read in the texts of every statement of stmts and in literals,
-// every string literal of the module (a WITH list's fragment one function writes is read where
-// another fragment of the same statement names it, and the census renders only the functions a
-// route reaches):
-//   - a common table expression a text defines (cteDefinition), its query's parenthesis after a
-//     part or a verb of a format where the code writes it there, whose reads are the defining
-//     text's sites;
-//   - a name a run-time part completes that completes no table or view (classify writes it with
-//     …), where a text defines a common table expression that starts with it or that a part
-//     completes after it (cteStart), as the meaning arms name each kind's meaning_<kind>;
-//   - a name a text hands, as a string literal, to a part the census leaves unread, the call that
-//     writes the common table expression of that name, as refs.standingWalkSQL does;
-//   - the alias a text writes after a part (⟨part⟩ name), or a literal begins with after the space
-//     the code writes it after (` part on …`), which a text reads as the table only where the census
-//     renders the part before it empty, a text no run sends;
-//   - the census's own stand-ins for a part it cannot read (census_unread_N, census_outer:
-//     unreadParts, parseText), whose reads unreadStatements and completions rule;
-//   - a PostgreSQL system catalog: pg_catalog's, which every search path reads before its own
-//     schemas, and information_schema's;
+// gives it) and none of these, which hold none of the rows of Dispatch's database a request reads,
+// and each function, trigger or view whose reads the census cannot hold (classify writes each with
+// why); nil where there is none. walksAt is the walks of the census that reach the function at a
+// position (walkCover), and a definition is a text that defines the name as a common table
+// expression (cteDefinition, or startsCTE for a completed name): a statement's text, or a module
+// string literal's string expression, whose code is its function's or, for a literal in a global's
+// initializer, the code of each function that reads that global (moduleLiteral.users):
+//   - an unqualified name the statement's own texts (its text, variants, own texts and reading)
+//     define;
+//   - an unqualified name, or a name a run-time part completes (start…end, as classify writes one
+//     that completes no table or view), that a definition defines where every walk that reaches the
+//     statement's function reaches a definition's code: each route that holds the statement then
+//     holds the definition's reads, as a WITH list's fragment one function writes is read where
+//     another fragment of the statement names it;
+//   - an unqualified name each of whose writings in the statement's texts lies within a module
+//     literal written there verbatim (its carriers), where every walk that reaches the code of each
+//     carrier reaches a definition's code: the name is sent only where a carrier's code runs, and
+//     each route that runs it holds the definition's reads (carried);
+//   - an unqualified name some module text defines, which no module text uses as a relation but
+//     where that same text defines it, so it can never name a relation of Dispatch's database
+//     (moduleDefines);
+//   - an unqualified name its own texts hand, as a string literal, to a part the census leaves
+//     unread, the call that writes the common table expression of that name, as
+//     refs.standingWalkSQL does, a call of the statement's own function;
+//   - an alias its own texts write after a part (⟨part⟩ name, or public.⟨part⟩ name for one
+//     qualified with public), or that a module literal written verbatim in its texts begins with
+//     after the space the code writes it after (` part on …`), which a text reads as the table only
+//     where the census renders the part before it empty, a text no run sends;
+//   - the census's own stand-ins for a part it cannot read, each as a whole name: census_unread_N,
+//     unqualified or in public, and census_outer (unreadParts, parseText); a whole stand-in read as
+//     a table is a part where a table is named, public.⟨part⟩ among them, which unreadStatements
+//     fails naming, and classify maps one within a name to the completion it stands in;
+//   - a PostgreSQL system catalog: pg_catalog's, and an unqualified pg_ name, which every search
+//     path reads before its own schemas, and information_schema's;
 //   - a relation of the events database, the store telemetry's Reader reads, a ClickHouse database,
 //     not Dispatch's;
-//   - broker_schema_migrations, the broker's migration runner's table (cipher/store's
+//   - an unqualified broker_schema_migrations, the broker's migration runner's table (cipher/store's
 //     versionTable), which pgmigrate's statements read on the broker's database, the census reading
-//     them with each store's table as their callers pass it.
-func unnamedRelations(stmts []statement, literals []string, unknown map[statement][]string) error {
-	texts := slices.Clone(literals)
+//     them with each store's table as their callers pass it;
+//   - every name of a statement whose text reaches no database call (reachOf, as dbReach shows it),
+//     whatever the text looks like, a route's description in prose or a log line among them: no
+//     database is handed the text, so no request reads rows through it;
+//   - in a statement whose text dbReach can neither show reaches a database call nor show reaches
+//     none, a name a text that does not parse writes after FROM or JOIN where SQL cannot go on as
+//     the text does after the relation and any alias (unfollowed, as unparsedRelations marks it):
+//     Postgres parses no such text, so no request reads rows through it;
+//   - every name of such a statement a reviewed entry names (reviewed, undecidedTexts) by its
+//     position and its exact rendered text, with the reason a reviewer found no request runs it.
+//     A text dbReach shows reaches a database call is SQL whatever it looks like, and each of its
+//     names, as each other name of an undecided text, is held to the reasons above. An entry that
+//     covers a text dbReach shows reaches a database call fails, and so does one no undecided
+//     statement matches, its text changed, its position gone or its text decided.
+func unnamedRelations(stmts []statement, literals []moduleLiteral, unknown map[statement][]string, walksAt func(place string) []uint64, reachOf func(statement) reach, reviewed []undecidedText) error {
+	// Each common table expression a statement's texts or a literal's expression defines, by name,
+	// and each one whose start a part completes, by its start and end, with the walks that reach the
+	// code of the text that defines it.
+	defs, starts := map[string][]uint64{}, map[[2]string][]uint64{}
+	index := func(texts []string, walks []uint64) {
+		if walks == nil {
+			return
+		}
+		for _, text := range texts {
+			for _, m := range cteDefinition.FindAllStringSubmatch(text, -1) {
+				name := strings.ToLower(m[1])
+				defs[name] = union(defs[name], walks)
+			}
+			for _, m := range cteStart.FindAllStringSubmatch(text, -1) {
+				k := [2]string{strings.ToLower(m[1]), strings.ToLower(m[2])}
+				starts[k] = union(starts[k], walks)
+			}
+		}
+	}
+	for _, o := range stmts {
+		index(o.texts(), walksAt(o.where()))
+	}
+	byWord := map[string][]moduleLiteral{}
+	moduleDefined, usedElsewhere := map[string]bool{}, map[string]bool{}
+	for _, l := range literals {
+		var walks []uint64
+		for _, u := range l.users {
+			walks = union(walks, walksAt(u))
+		}
+		index([]string{l.enclosing}, walks)
+		for _, w := range slices.Compact(slices.Sorted(slices.Values(identWord.FindAllString(strings.ToLower(l.text), -1)))) {
+			byWord[w] = append(byWord[w], l)
+		}
+		here := map[string]bool{}
+		for _, m := range cteDefinition.FindAllStringSubmatch(l.enclosing, -1) {
+			here[strings.ToLower(m[1])] = true
+			moduleDefined[strings.ToLower(m[1])] = true
+		}
+		for _, name := range append(relationsIn(l.text), relationsIn(l.enclosing)...) {
+			if !here[name] {
+				usedElsewhere[name] = true
+			}
+		}
+	}
+	definedBy := func(name string) []uint64 { return defs[name] }
+	completedBy := func(start, end string) []uint64 {
+		var out []uint64
+		for name, walks := range defs {
+			if completes(name, start, end) {
+				out = union(out, walks)
+			}
+		}
+		for k, walks := range starts {
+			if k[0] == start && (end == "" || k[1] == end) {
+				out = union(out, walks)
+			}
+		}
+		return out
+	}
+	moduleDefines := func(name string) bool { return moduleDefined[name] && !usedElsewhere[name] }
+	var failed, uncalled, covering []string
+	used := make([]bool, len(reviewed))
+	open := map[string]string{}
 	for _, s := range stmts {
-		texts = append(texts, s.text)
-		texts = append(texts, strings.Split(s.variants, variantSep)...)
-		texts = append(texts, strings.Split(s.own, variantSep)...)
-	}
-	all := strings.Join(texts, "\n")
-	defined, started := map[string]bool{}, map[string]bool{}
-	for _, m := range cteDefinition.FindAllStringSubmatch(all, -1) {
-		defined[strings.ToLower(m[1])] = true
-	}
-	for _, m := range cteStart.FindAllStringSubmatch(all, -1) {
-		started[strings.ToLower(m[1])] = true
-	}
-	var failed []string
-	for _, s := range stmts {
+		if len(unknown[s]) == 0 {
+			continue
+		}
+		reached := reachOf(s)
+		if reached == reachesNone {
+			continue
+		}
+		if i := slices.IndexFunc(reviewed, func(e undecidedText) bool { return e.pos == s.pos && e.text == s.text }); i >= 0 {
+			if reached == reachesUnknown {
+				used[i] = true
+				continue
+			}
+			covering = append(covering, s.pos)
+		}
+		own := s.texts()
+		walks := walksAt(s.where())
+		carried := func(name string) bool {
+			held := literalCarriers(own, byWord[name], name)
+			if len(held) == 0 {
+				return false
+			}
+			defs := definedBy(name)
+			for _, l := range held {
+				for _, u := range l.users {
+					if !subset(walksAt(u), defs) {
+						return false
+					}
+				}
+			}
+			return true
+		}
 		for _, name := range unknown[s] {
+			name, prose := strings.CutSuffix(name, unfollowed)
+			if prose && reached == reachesUnknown {
+				continue
+			}
+			if strings.Contains(name, " ") {
+				uncalled = append(uncalled, s.pos+": "+name)
+				if reached == reachesUnknown {
+					open[s.pos] = s.text
+				}
+				continue
+			}
 			schema, bare, qualified := strings.Cut(name, ".")
 			if !qualified {
 				schema, bare = "", name
 			}
-			bare, completed := strings.CutSuffix(bare, "…")
-			word := regexp.QuoteMeta(bare)
+			start, end, completed := strings.Cut(bare, "…")
+			alias := !completed || end == ""
+			word := regexp.QuoteMeta(start)
 			switch {
-			case !completed && defined[bare],
-				completed && (started[bare] || slices.ContainsFunc(slices.Collect(maps.Keys(defined)), func(d string) bool { return strings.HasPrefix(d, bare) })),
-				strings.Contains(bare, "census_unread_"), bare == "census_outer",
-				schema == "pg_catalog", schema == "information_schema", schema == "" && strings.HasPrefix(bare, "pg_"),
-				schema == "events",
-				schema == "" && bare == "broker_schema_migrations",
-				regexp.MustCompile("⟨[^⟩]*[`\"']" + word + "[`\"'][^⟩]*⟩").MatchString(all),
-				regexp.MustCompile(`(?i)⟨[^⟩]*⟩\s+(?:as\s+)?` + word + `\b`).MatchString(all),
-				slices.ContainsFunc(literals, regexp.MustCompile(`(?i)^\s+(?:as\s+)?`+word+`\b`).MatchString):
+			case schema == "pg_catalog", schema == "information_schema", schema == "events":
+				continue
+			case schema == "public" && (standIn.MatchString(bare) || slices.ContainsFunc(own, regexp.MustCompile(`(?i)public\s*\.\s*⟨[^⟩]*⟩\s+(?:as\s+)?`+regexp.QuoteMeta(bare)+`\b`).MatchString)):
+				continue
+			case schema != "":
+			case standIn.MatchString(bare), bare == "census_outer", bare == "broker_schema_migrations", strings.HasPrefix(bare, "pg_"):
+				continue
+			case !completed && definesCTE(bare, own),
+				!completed && walks != nil && subset(walks, definedBy(bare)),
+				!completed && carried(bare),
+				!completed && moduleDefines(bare),
+				completed && startsCTE(start, end, own),
+				completed && walks != nil && subset(walks, completedBy(start, end)),
+				alias && slices.ContainsFunc(own, regexp.MustCompile("⟨[^⟩]*[`\"']"+word+"[`\"'][^⟩]*⟩").MatchString),
+				alias && slices.ContainsFunc(own, regexp.MustCompile(`(?i)⟨[^⟩]*⟩\s+(?:as\s+)?`+word+`\b`).MatchString),
+				alias && aliasLiteral(own, byWord[start], start):
 				continue
 			}
 			failed = append(failed, s.pos+": "+name)
+			if reached == reachesUnknown {
+				open[s.pos] = s.text
+			}
 		}
 	}
-	if len(failed) == 0 {
-		return nil
+	var errs []error
+	if len(failed) > 0 {
+		slices.Sort(failed)
+		errs = append(errs, fmt.Errorf("these statements read as a table a name that no migration creates as a table or a view, so the census cannot name the rows they read: give the census the relation, or a reason it holds none of Dispatch's rows (unnamedRelations):\n\t%s", strings.Join(slices.Compact(failed), "\n\t")))
 	}
-	slices.Sort(failed)
-	return fmt.Errorf("these statements read as a table a name that no migration creates as a table or a view, so the census cannot name the rows they read: give the census the relation, or a reason it holds none of Dispatch's rows (unnamedRelations):\n\t%s", strings.Join(slices.Compact(failed), "\n\t"))
+	if len(uncalled) > 0 {
+		slices.Sort(uncalled)
+		errs = append(errs, fmt.Errorf("these statements call a function, write a table whose trigger or foreign key runs one, or read a view, whose reads the census cannot hold, so it cannot name the rows they read (unnamedRelations, migrated.calls):\n\t%s", strings.Join(slices.Compact(uncalled), "\n\t")))
+	}
+	if len(open) > 0 {
+		var texts []string
+		for _, pos := range slices.Sorted(maps.Keys(open)) {
+			texts = append(texts, fmt.Sprintf("%s: %q", pos, open[pos]))
+		}
+		errs = append(errs, fmt.Errorf("the census can neither show these statements' texts reach a database call nor show they reach none, so a name above in one passes only by a reviewed entry of its position and this text, with the reason no request runs it as SQL (undecidedTexts):\n\t%s", strings.Join(texts, "\n\t")))
+	}
+	if len(covering) > 0 {
+		slices.Sort(covering)
+		errs = append(errs, fmt.Errorf("these reviewed entries name a text the census shows reaches a database call, which is SQL whatever it looks like, so no entry passes it: remove each (undecidedTexts):\n\t%s", strings.Join(covering, "\n\t")))
+	}
+	var stale []string
+	for i, e := range reviewed {
+		if !used[i] && !slices.Contains(covering, e.pos) {
+			stale = append(stale, e.pos)
+		}
+	}
+	if len(stale) > 0 {
+		slices.Sort(stale)
+		errs = append(errs, fmt.Errorf("no statement the census can neither show reaches a database call nor show reaches none renders these reviewed entries' texts at their positions: the text changed, the position is gone or the census now decides it; rewrite or remove each (undecidedTexts):\n\t%s", strings.Join(stale, "\n\t")))
+	}
+	return errors.Join(errs...)
 }
 
-// moduleLiterals is each string literal of pkgs' source, unquoted.
-func moduleLiterals(pkgs []*packages.Package) []string {
-	var out []string
-	for _, p := range pkgs {
-		for _, f := range p.Syntax {
-			ast.Inspect(f, func(n ast.Node) bool {
-				if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-					if text, err := strconv.Unquote(lit.Value); err == nil {
-						out = append(out, text)
-					}
-				}
-				return true
-			})
+// undecidedText is a reviewed statement the census can neither show reaches a database call nor
+// show reaches none, holding a name SQL can follow: the tested main it was read at, its position
+// there, the text the census renders for it, exactly, and why no request runs that text as SQL.
+type undecidedText struct {
+	base, pos, text, why string
+}
+
+// reviewedText is a text a reviewer read, why no request runs it as SQL, and each tested main and
+// position there the census renders it at.
+type reviewedText struct {
+	at        []reviewedPlace
+	text, why string
+}
+
+// reviewedPlace is a position, "file:line", at a tested main.
+type reviewedPlace struct {
+	base, pos string
+}
+
+// reviewedAt is each statement of list read at base: a position and a text are a commit's own, so
+// the positions of another tested main neither pass a name nor fail as gone.
+func reviewedAt(list []reviewedText, base string) []undecidedText {
+	var out []undecidedText
+	for _, r := range list {
+		for _, p := range r.at {
+			if p.base == base {
+				out = append(out, undecidedText{base: p.base, pos: p.pos, text: r.text, why: r.why})
+			}
 		}
 	}
 	return out
 }
 
-// cteDefinition is a common table expression a text defines: its name, before AS and its query's
-// parenthesis, its column list and MATERIALIZED between them, and between AS and the parenthesis a
-// part or a format's verb, or after MATERIALIZED a part, which the code writes there; cteStart is
-// one whose name a part completes, by the name's start before the part.
+// The tested mains the census was taken at whose undecided statements undecidedTexts reads.
+const (
+	reviewedB2 = "298a7f84cee49e726c8f0e7f85faaa7d3b083517"
+	reviewedB3 = "d00d0711341df8d9c0551ca3261a506646c8ac75"
+)
+
+// undecidedTexts are the reviewed undecided statements of the tested mains the census is taken at.
+var undecidedTexts = []reviewedText{
+	{
+		at:   []reviewedPlace{{reviewedB2, "internal/dispatch/api/openapi_document.go:107"}, {reviewedB3, "internal/dispatch/api/openapi_document.go:90"}},
+		text: "Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in internal/dispatch/api) and the query, body and answer types each row declares, by `envoy-dispatch openapi`. Edit those, never this document: it is committed so a client's types can be rendered from it, and `envoy-dispatch openapi --check` refuses a tree where it is stale. Each operation of a /api/v2 row lists the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and those of the layers the server runs it behind, but the router's origin, host and forwarded-address guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the test hooks (SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their /api/v1 shape, so their operations list no x-refusal-codes, a query key they do not declare is not refused, and their PUT and DELETE take no Idempotency-Key. components.x-refusal-codes lists every code /api/v2 can answer, once; every object a Go struct answers declares each member it can hold and, unless its type writes its own JSON (such as AskApproval), no other.",
+		why:  "the OpenAPI document's description, which spec.Info.WithDescription stores in swaggest's openapi31.Info field (openapi_document.go:107 at 298a7f84, :90 at d00d0711) of the document the OpenAPI encoder writes out; no database call takes it",
+	},
+	{
+		at:   []reviewedPlace{{reviewedB2, "internal/dispatch/api/route_api_v2_comments_{id}_body+get.go:14"}, {reviewedB3, "internal/dispatch/api/route_api_v2_comments_{id}_body+get.go:14"}},
+		text: "Read a comment's body, the singleton under the comment that the dashboard editor reads and saves: id, the comment's id; body, the text it stores; indexed, whether its blocks are indexed from that body (false, with no blocks, while the comment is owed a block index); and blocks, its current blocks in body order, each its id, from and to, UTF-16 code units into body, and text, the body's from to to. All are read in one statement, and the answer holds no embedding state, graph node, ref or changed time, which GET /api/v2/comments/{id}?include=blocks answers. It carries a strong ETag of the whole answer, \"<revision>-<digest>\": the comment's revision it was read at, then the hex SHA-256 of the id, the body, indexed and each block's id, from and to. The tag is one for every content coding, PUT /api/v2/comments/{id}/body takes it in If-Match, and an If-None-Match naming it answers 304 with no body. An edit and a delete each change it, and so does a change of indexed or of the blocks while the revision stands, as when rebuild-refs owes the comment its block index and the index that settles it gives the blocks back. A deleted comment's body is empty. The read writes nothing. An id written short - 8 characters or more of the hex digits and hyphens an id starts with - names the one comment that carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has. A process of a build that has no body route answers this method 404 NO_ROUTE.",
+		why:  routeDescription,
+	},
+	{
+		at:   []reviewedPlace{{reviewedB2, "internal/dispatch/docs/deleted_socket.go:116"}, {reviewedB3, "internal/dispatch/docs/deleted_socket.go:60"}},
+		text: "dispatch: refuse a document socket whose room is behind the document's deletes or holds an update the store never will; the page connects again to a room loaded from the store",
+		why:  loggerMessage,
+	},
+	{
+		at:   []reviewedPlace{{reviewedB2, "internal/dispatch/docs/settlement.go:506"}, {reviewedB3, "internal/dispatch/docs/settlement.go:254"}},
+		text: "dispatch: document settlement ended on a room update the store will never hold: its document's delete or its issue's close refused it, or ygo logged it unobserved; the room closes and the document settles from the store",
+		why:  loggerMessage,
+	},
+	{
+		at:   []reviewedPlace{{reviewedB2, "internal/dispatch/docs/settlement.go:511"}, {reviewedB3, "internal/dispatch/docs/settlement.go:259"}},
+		text: "dispatch: document settlement ended on a room update its closed issue refused; the room closes and the document settles from the store",
+		why:  loggerMessage,
+	},
+	{
+		at:   []reviewedPlace{{reviewedB3, "internal/dispatch/api/route_api_v2_issues_{key}+patch.go:15"}},
+		text: "Change an issue, a bearer naming its session in actor: title (over ⟨contracts.IssueTitleMax⟩ characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, needs, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue and 400 STATUS_CHANGE_INPUT beside status-change options) or components; design_gates, the whole set of documents its design-gate steps record, step one of decisions, criteria and spec, artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and notifies nobody; and refuse_open_foreign_children, true beside a status of retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open (any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in issues, in key order, each such child but one of a private project that the request's credential, naming one project, does not name, so issues can be empty. A design_gates step named twice, or an empty artifact_id, and refuse_open_foreign_children beside any other status, are 400 INVALID_ISSUE. needs_add and needs_remove are each a list of issue keys (at most ⟨contracts.MaxIssueBlockers⟩) whose blocked-by links the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than ⟨contracts.MaxIssueBlockers⟩ links, is 400 BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait on itself is 409 ISSUE_CYCLE; a removed key is not checked. A closed issue refuses both (409 ISSUE_CLOSED), and so do status-change options (400 STATUS_CHANGE_INPUT). A write of either alone that changes no link appends no event. The answer to a write that carries either holds needs_change {added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when the write changed nothing. The answer to any other write has no needs_change. Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer that sequence. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would make it wait on itself, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, a close while an issue below is open, and a move of an open issue under a closed issue that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen moves each closed issue above it of such a project to in_progress in the same write. In a listed project or below an issue of a listed project, only a person or the child's project controller can request new work by reopening a closed child. Other requests receive 403 STATUS_WRITE_NOT_PERMITTED. The issue's proven Legion daemon can use a status-only PATCH with expected_sequence to restore the status that preceded its own current acceptance close. It cannot reopen other closes. When a person has since closed an ancestor, the undo writes nothing and answers 200 with the issue as it stands, so the person's close stays. In projects the parent-status rule lists, a status change on a child Legion runs needs a person (a person's own credential, not a person's pod token), the child's proven project controller, or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or triage. A move of a Legion root to backlog also needs a person or its proven controller. A refusal is 403 STATUS_WRITE_NOT_PERMITTED. An event for an actual transition by a proven project status controller carries status_role: controller. Removing the legion label (case-insensitive) needs a person (a person's own credential, not a person's pod token) or the issue's proven project controller, or the entire patch is refused with 403 LEGION_LABEL_NOT_PERMITTED. Without status-change options, answers the issue with advice; a patch that changes nothing appends no event. needs or blocked_by replaces the issue's dependency list; [] clears it. A non-null needs takes precedence unless both names carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT. A null under either name is taken as absent: a null needs leaves blocked_by to decide, and with both null or absent the list stays as it is. With include_children, unlink_children, include_parent or dry_run true, send status and optionally expected_sequence and actor; an option sent as false asks for nothing and is taken as absent. Legacy include_parent true keeps the resuming status-change form across server builds but does not add an ancestor move. The server checks the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and the progress of a keyed attempt. A dry run returns the plan without writing. A refusal of the status change carries the changes that committed before it, but one answered before the options are read carries no changed. Dispatch checks permission for each planned status change before writing anything and checks again under each step's locks. When the request's credential names one project, the status-change form leaves out each issue of a private project that the credential does not name, and each issue that it reaches only through such an issue (a descendant below it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the written project's registered controller uses its own broker credential. A clear of the issue's own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless the written project's registered controller uses its own broker credential. Non-P0 means a resolved priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes P0. The controller's credential must prove the registered session, and Dispatch binds a controller for P0 only when its project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it. Without either authority, Dispatch refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole chain above the issue as the write leaves it, its issues of projects the credential cannot see included. A move that leaves each resolved priority as it was needs no scope, as a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor does unlink_children, since a child it makes a root keeps its own priority and a child with none then takes none. For a close that names priority 0, clears the issue's own priority or names a parent, from a credential without p0, the write checks the issue's priorities and controller authority before it settles the issue's documents. If the priority or controller changes after that read, a close can settle the documents and then be refused. A write that keeps priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue above the issue has is none of its own. rank is {before, after}: the issues this one lands directly before and after in the one board order across every project (rank in byte order, then creation time, then key), each an issue of any project the caller may see; a move naming one lands directly next to it. A neighbour no issue holds, and one of another project the caller may not see, are 400 RANK_INPUT 'rank neighbor does not exist'; the issue itself is 'rank neighbor must name another issue'; and an after that does not come before before is 'rank neighbors are not ordered'. A move between two neighbours of one rank gives each issue of that rank from before on a new rank that keeps every issue's place, each with an issue.updated naming the moved issue as its cause; while a process of an earlier release still serves, that move is 409 RANK_CONTENDED, and so is any move whose place changed three times under it; neither changes anything. 404 ISSUE_NOT_FOUND.",
+		why:  routeDescription,
+	},
+}
+
+// The reasons undecidedTexts gives, with the code each cites at each tested main.
+const (
+	routeDescription = "a route declaration's Description (routeRow.Description, api/routes_versions.go:376 at 298a7f84, :186 at d00d0711), read into the route index (api/routes_table.go:813 and api/v2_index.go:75 at 298a7f84, :447 and :53 at d00d0711) and the OpenAPI operation's description (api/openapi.go:862 at 298a7f84, :646 at d00d0711), text a reader reads; no database call takes it"
+	loggerMessage    = "a *slog.Logger message: docs.Service.log (docs/service.go:766 at 298a7f84, :281 at d00d0711) returns logTo's logger (docs/service.go:779 at 298a7f84, :288 at d00d0711), Deps.Logger or slog.Default(), whose Info hands it to the logger's handler as a log record; no database call takes it"
+)
+
+// where is s's full position (place), or its position where it has none.
+func (s statement) where() string {
+	if s.place != "" {
+		return s.place
+	}
+	return s.pos
+}
+
+// literalCarriers is the module literals each writing of name in texts lies within, each such literal
+// written verbatim in the text; none where a writing of name lies within no literal, or texts
+// write none. A literal whose text a format's verbs change is written in no text verbatim, so a
+// writing it alone carries leaves the name to the other reasons.
+func literalCarriers(texts []string, literals []moduleLiteral, name string) []moduleLiteral {
+	word := regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])(` + regexp.QuoteMeta(name) + `)(?:[^a-z0-9_]|$)`)
+	var holding []moduleLiteral
+	for _, l := range literals {
+		if l.text != "" && word.MatchString(l.text) {
+			holding = append(holding, l)
+		}
+	}
+	var out []moduleLiteral
+	taken := map[int]bool{}
+	writings := 0
+	for _, text := range texts {
+		for _, m := range word.FindAllStringSubmatchIndex(text, -1) {
+			writings++
+			found := false
+			for i, l := range holding {
+				for at := 0; at <= len(text); {
+					k := strings.Index(text[at:], l.text)
+					if k < 0 {
+						break
+					}
+					k += at
+					if k <= m[2] && m[3] <= k+len(l.text) {
+						found = true
+						if !taken[i] {
+							taken[i] = true
+							out = append(out, l)
+						}
+					}
+					at = k + 1
+				}
+			}
+			if !found {
+				return nil
+			}
+		}
+	}
+	if writings == 0 {
+		return nil
+	}
+	return out
+}
+
+// aliasLiteral reports whether a module literal that begins with alias after the space the code
+// writes it after (` alias on …`) is written verbatim in one of texts.
+func aliasLiteral(texts []string, literals []moduleLiteral, alias string) bool {
+	begins := regexp.MustCompile(`(?i)^\s+(?:as\s+)?` + regexp.QuoteMeta(alias) + `\b`)
+	return slices.ContainsFunc(literals, func(l moduleLiteral) bool {
+		return begins.MatchString(l.text) && slices.ContainsFunc(texts, func(t string) bool { return strings.Contains(t, l.text) })
+	})
+}
+
+// relationAt is a name written where a relation is named: after FROM, JOIN, UPDATE, INTO, USING,
+// TABLE, COPY or TRUNCATE, schema-qualified with public or not, or after a comma; identWord is a
+// word of a text that can be a name.
 var (
-	cteDefinition = regexp.MustCompile(`(?i)(?:^|[\s,(])([a-z_][a-z0-9_]*)\s*(?:\([^)]*\)\s*)?as\s+(?:(?:(?:not\s+)?materialized\s+)?(?:(?:⟨[^⟩]*⟩|%(?:\[\d+\])?[a-z])\s*)?\(|(?:not\s+)?materialized\s+⟨)`)
-	cteStart      = regexp.MustCompile(`(?i)(?:^|[\s,(])([a-z_][a-z0-9_]*)⟨[^⟩]*⟩[a-z0-9_]*\s*(?:\([^)]*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(`)
+	relationAt = regexp.MustCompile(`(?i)(\b(?:from|join|update|into|using|table|copy|truncate)\s+(?:only\s+)?(?:public\.)?|,\s*)([a-z_][a-z0-9_]*)`)
+	identWord  = regexp.MustCompile(`[a-z0-9_]+`)
+)
+
+// relationsIn is each name text writes where a relation is named (relationAt), lowercased, a name
+// after a comma only where the comma continues a FROM list (fromListComma).
+func relationsIn(text string) []string {
+	var out []string
+	for _, loc := range relationAt.FindAllStringSubmatchIndex(text, -1) {
+		if text[loc[2]] != ',' || fromListComma(text[:loc[2]]) {
+			out = append(out, strings.ToLower(text[loc[4]:loc[5]]))
+		}
+	}
+	return out
+}
+
+// completes reports whether name is one that a run-time part, with start before it and end after
+// it, can complete to: name starts with start and ends with end, the two apart.
+func completes(name, start, end string) bool {
+	return strings.HasPrefix(name, start) && strings.HasSuffix(name, end) && len(name) >= len(start)+len(end)
+}
+
+// union is the walks of a and b; subset reports whether each walk of a is one of b.
+func union(a, b []uint64) []uint64 {
+	out := make([]uint64, max(len(a), len(b)))
+	for i := range out {
+		if i < len(a) {
+			out[i] |= a[i]
+		}
+		if i < len(b) {
+			out[i] |= b[i]
+		}
+	}
+	return out
+}
+
+func subset(a, b []uint64) bool {
+	for i, w := range a {
+		var o uint64
+		if i < len(b) {
+			o = b[i]
+		}
+		if w&^o != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// texts is each text of s: its own text, its variants, its own texts and its last reading.
+func (s statement) texts() []string {
+	out := []string{s.text}
+	for _, joined := range []string{s.variants, s.own, s.reading} {
+		if joined != "" {
+			out = append(out, strings.Split(joined, variantSep)...)
+		}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(out)))
+}
+
+// definesCTE reports whether a text of texts defines a common table expression named name
+// (cteDefinition).
+func definesCTE(name string, texts []string) bool {
+	return slices.ContainsFunc(texts, func(text string) bool {
+		return slices.ContainsFunc(cteDefinition.FindAllStringSubmatch(text, -1), func(m []string) bool { return strings.ToLower(m[1]) == name })
+	})
+}
+
+// startsCTE reports whether a text of texts defines a common table expression a name a run-time
+// part completes, start…end, can name: one whose name it completes to (cteDefinition, completes),
+// or one whose start a part completes, the same end after the part where end is written
+// (cteStart).
+func startsCTE(start, end string, texts []string) bool {
+	return slices.ContainsFunc(texts, func(text string) bool {
+		return slices.ContainsFunc(cteDefinition.FindAllStringSubmatch(text, -1), func(m []string) bool {
+			return completes(strings.ToLower(m[1]), start, end)
+		}) || slices.ContainsFunc(cteStart.FindAllStringSubmatch(text, -1), func(m []string) bool {
+			return strings.ToLower(m[1]) == start && (end == "" || strings.ToLower(m[2]) == end)
+		})
+	})
+}
+
+// moduleLiteral is a string literal of the module's source: its full position, its text unquoted,
+// the text of the outermost string expression it is written in, as render reads it (enclosing),
+// and the positions of the code that sends it: its own, in a function, or each read of the global
+// whose initializer it is written in, through each global another initializer reads it into.
+type moduleLiteral struct {
+	place, text, enclosing string
+	users                  []string
+}
+
+// moduleLiterals is each string literal of pkgs' source that stands in a string expression, with
+// that expression's outermost string expression as render reads it (globals as renderGlobals
+// renders them), named by its full position (place), with the code that sends it (users); a
+// function literal's body within such an expression is read as code of its own, since what it
+// returns is no part of the expression's text.
+func moduleLiterals(pkgs []*packages.Package, globals map[types.Object]string, place func(token.Pos) string) []moduleLiteral {
+	reads := map[types.Object][]string{}
+	within := map[types.Object][]types.Object{}
+	for _, p := range pkgs {
+		type spec struct {
+			from, to token.Pos
+			objs     []types.Object
+		}
+		var specs []spec
+		for _, f := range p.Syntax {
+			for _, decl := range f.Decls {
+				if gen, ok := decl.(*ast.GenDecl); ok {
+					for _, s := range gen.Specs {
+						if vs, ok := s.(*ast.ValueSpec); ok {
+							var objs []types.Object
+							for _, name := range vs.Names {
+								if obj := p.TypesInfo.Defs[name]; obj != nil {
+									objs = append(objs, obj)
+								}
+							}
+							specs = append(specs, spec{vs.Pos(), vs.End(), objs})
+						}
+					}
+				}
+			}
+		}
+		slices.SortFunc(specs, func(a, b spec) int { return cmp.Compare(a.from, b.from) })
+		for id, obj := range p.TypesInfo.Uses {
+			switch obj.(type) {
+			case *types.Var, *types.Const:
+			default:
+				continue
+			}
+			if obj.Pkg() == nil || obj.Parent() != obj.Pkg().Scope() {
+				continue
+			}
+			i := sort.Search(len(specs), func(i int) bool { return specs[i].from > id.Pos() }) - 1
+			if i >= 0 && id.Pos() < specs[i].to {
+				within[obj] = append(within[obj], specs[i].objs...)
+				continue
+			}
+			reads[obj] = append(reads[obj], place(id.Pos()))
+		}
+	}
+	memo := map[types.Object][]string{}
+	var usersOf func(obj types.Object, seen map[types.Object]bool) []string
+	usersOf = func(obj types.Object, seen map[types.Object]bool) []string {
+		if u, ok := memo[obj]; ok {
+			return u
+		}
+		if seen[obj] {
+			return nil
+		}
+		seen[obj] = true
+		out := slices.Clone(reads[obj])
+		for _, owner := range within[obj] {
+			out = append(out, usersOf(owner, seen)...)
+		}
+		out = slices.Compact(slices.Sorted(slices.Values(out)))
+		memo[obj] = out
+		return out
+	}
+	var out []moduleLiteral
+	for _, p := range pkgs {
+		info := p.TypesInfo
+		var outer func(n ast.Node, users func(token.Pos) []string)
+		outer = func(n ast.Node, users func(token.Pos) []string) {
+			ast.Inspect(n, func(m ast.Node) bool {
+				e, ok := m.(ast.Expr)
+				if !ok {
+					return true
+				}
+				if lit, ok := e.(*ast.FuncLit); ok {
+					outer(lit.Body, func(pos token.Pos) []string { return []string{place(pos)} })
+					return false
+				}
+				if tv, ok := info.Types[e]; !ok || tv.Type == nil || !isString(tv.Type) {
+					return true
+				}
+				enclosing := render(info, e, globals)
+				ast.Inspect(e, func(m ast.Node) bool {
+					switch v := m.(type) {
+					case *ast.FuncLit:
+						outer(v.Body, func(pos token.Pos) []string { return []string{place(pos)} })
+						return false
+					case *ast.BasicLit:
+						if text, err := strconv.Unquote(v.Value); err == nil && v.Kind == token.STRING {
+							out = append(out, moduleLiteral{place: place(v.Pos()), text: text, enclosing: enclosing, users: users(v.Pos())})
+						}
+					}
+					return true
+				})
+				return false
+			})
+		}
+		for _, f := range p.Syntax {
+			for _, decl := range f.Decls {
+				gen, ok := decl.(*ast.GenDecl)
+				if !ok {
+					outer(decl, func(pos token.Pos) []string { return []string{place(pos)} })
+					continue
+				}
+				for _, spec := range gen.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					var objs []types.Object
+					for _, name := range vs.Names {
+						if obj := info.Defs[name]; obj != nil {
+							objs = append(objs, obj)
+						}
+					}
+					users := func(token.Pos) []string {
+						var u []string
+						for _, obj := range objs {
+							u = append(u, usersOf(obj, map[types.Object]bool{})...)
+						}
+						return slices.Compact(slices.Sorted(slices.Values(u)))
+					}
+					for _, v := range vs.Values {
+						outer(v, users)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// walkCover is, for each function of the program, by its source's file, which of the census's
+// walks reach it (coveredFunc), the walks being those routeReads gives, by index; every walk
+// reaches a function the route layers' walk reaches, since every route holds the layers' sites
+// (sitesOf). A function no walk reaches is held too, so a position in it, a closure's among them,
+// is never taken for its enclosing function's. at caches each position's function.
+type walkCover struct {
+	funcs map[string][]*coveredFunc
+	at    map[string]*coveredFunc
+}
+
+// coveredFunc is one function's source span, from its first line and column to its last, and the
+// walks that reach it, a bit each.
+type coveredFunc struct {
+	from, to [2]int
+	walks    []uint64
+}
+
+func newWalkCover(walks [][]*ssa.Function, layers, program []*ssa.Function, fset *token.FileSet, position func(token.Pos) string) *walkCover {
+	c := &walkCover{funcs: map[string][]*coveredFunc{}, at: map[string]*coveredFunc{}}
+	words := (len(walks) + 63) / 64
+	byExtent := map[[2]token.Pos]*coveredFunc{}
+	covered := func(fn *ssa.Function) *coveredFunc {
+		src := fn
+		if src.Syntax() == nil && fn.Origin() != nil {
+			src = fn.Origin()
+		}
+		syn := src.Syntax()
+		if syn == nil {
+			return nil
+		}
+		key := [2]token.Pos{syn.Pos(), syn.End()}
+		if cf := byExtent[key]; cf != nil {
+			return cf
+		}
+		at := position(syn.Pos())
+		file := at[:strings.LastIndex(at, ":")]
+		from, to := fset.Position(syn.Pos()), fset.Position(syn.End())
+		cf := &coveredFunc{from: [2]int{from.Line, from.Column}, to: [2]int{to.Line, to.Column}, walks: make([]uint64, words)}
+		byExtent[key] = cf
+		c.funcs[file] = append(c.funcs[file], cf)
+		return cf
+	}
+	for i, w := range walks {
+		for _, fn := range w {
+			if cf := covered(fn); cf != nil {
+				cf.walks[i/64] |= 1 << (i % 64)
+			}
+		}
+	}
+	for _, fn := range program {
+		covered(fn)
+	}
+	for _, fn := range layers {
+		if cf := covered(fn); cf != nil {
+			for i := range walks {
+				cf.walks[i/64] |= 1 << (i % 64)
+			}
+		}
+	}
+	return c
+}
+
+// function is the innermost function the walks reach whose source span holds place, a
+// "file:line:column" position, or, where place names no column, whose span holds its line; nil
+// where none does.
+func (c *walkCover) function(place string) *coveredFunc {
+	if cf, ok := c.at[place]; ok {
+		return cf
+	}
+	file, line, column := place, 0, -1
+	if i := strings.LastIndex(file, ":"); i >= 0 {
+		n, _ := strconv.Atoi(file[i+1:])
+		file, line = file[:i], n
+		if j := strings.LastIndex(file, ":"); j >= 0 {
+			if l, err := strconv.Atoi(file[j+1:]); err == nil {
+				file, line, column = file[:j], l, n
+			}
+		}
+	}
+	before := func(a, b [2]int) bool { return a[0] < b[0] || a[0] == b[0] && a[1] <= b[1] }
+	var best *coveredFunc
+	for _, cf := range c.funcs[file] {
+		holds := cf.from[0] <= line && line <= cf.to[0]
+		if column >= 0 {
+			holds = before(cf.from, [2]int{line, column}) && before([2]int{line, column}, cf.to)
+		}
+		if holds && (best == nil || before(best.from, cf.from) && before(cf.to, best.to)) {
+			best = cf
+		}
+	}
+	c.at[place] = best
+	return best
+}
+
+// walksAt is the walks that reach the function at place (function); nil where none does.
+func (c *walkCover) walksAt(place string) []uint64 {
+	if cf := c.function(place); cf != nil && slices.ContainsFunc(cf.walks, func(w uint64) bool { return w != 0 }) {
+		return cf.walks
+	}
+	return nil
+}
+
+// dbReach shows what a statement's text reaches (reach): a database call, where it finds the text
+// handed to a function of a database package or of a package that imports one (importsDB), or to a
+// method of an interface a database package declares, or the module declares over a database
+// package's types (implementers); no database call, where it follows the text everywhere it can go
+// and finds none; and neither, where it finds no database call but stops following the text
+// somewhere. It follows the text through the source of pkgs, the module's packages it loaded with
+// their syntax: through concatenation, conversion, a variable, a struct field (each read of it), a
+// slice, array or map that holds it, a module function's parameter, a function's results (each
+// call of it), and a call outside pkgs to a package that imports no database package, through its
+// results, its receiver and each argument that can hold the text after the call (holder), a
+// method's receiver it takes the address of among them. It stops at a function value, a method of
+// an interface a module type implements, or that a database package's type implements though
+// neither such a package nor the module declares it, the results of a method an interface can
+// call, a channel, a variable or field of a package outside pkgs, a package whose imports it did
+// not load, and past reachBudget steps, and keeps, for each statement, where it found the database
+// call or first stopped, and why (reasons), which the census's failure names. Reflection that
+// encodes a whole struct (encoding/json, fmt) hands on the struct's encoding, not the text, and a
+// call outside pkgs that keeps the text in its own package's state gives it back by no call the
+// census follows: neither is followed.
+type dbReach struct {
+	fset        *token.FileSet
+	pkgs        []*packages.Package
+	rel         func(filename string) string
+	files       map[string]reachFile
+	byTok       map[*token.File]reachFile
+	inModule    map[string]bool
+	deps        map[string]*packages.Package
+	uses        map[types.Object][]*ast.Ident
+	parents     map[*ast.File]map[ast.Node]ast.Node
+	dbMemo      map[string]importReach
+	ifaces      map[string]map[string]bool
+	impls       map[*types.Interface][2]bool
+	dbTypes     []types.Type
+	moduleTypes []types.Type
+	whys        map[string]string
+}
+
+// reach is what dbReach shows of a statement's text.
+type reach int
+
+const (
+	// reachesNone is a text dbReach followed everywhere it can go, to no database call.
+	reachesNone reach = iota
+	// reachesUnknown is a text dbReach found no database call for but stopped following somewhere.
+	reachesUnknown
+	// reachesDB is a text dbReach found handed to a database call.
+	reachesDB
+)
+
+// reachFile is one file of pkgs and its package.
+type reachFile struct {
+	file *ast.File
+	pkg  *packages.Package
+}
+
+const reachBudget = 200000
+
+// newDBReach is the dbReach of pkgs, each file named by rel as statements' positions name it.
+func newDBReach(pkgs []*packages.Package, fset *token.FileSet, rel func(filename string) string) *dbReach {
+	r := &dbReach{fset: fset, pkgs: pkgs, rel: rel, files: map[string]reachFile{}, byTok: map[*token.File]reachFile{}, inModule: map[string]bool{},
+		deps: map[string]*packages.Package{}, parents: map[*ast.File]map[ast.Node]ast.Node{}, dbMemo: map[string]importReach{}, ifaces: map[string]map[string]bool{},
+		impls: map[*types.Interface][2]bool{}, whys: map[string]string{}}
+	packages.Visit(pkgs, nil, func(p *packages.Package) { r.deps[p.PkgPath] = p })
+	for _, p := range pkgs {
+		r.inModule[p.PkgPath] = true
+		for _, f := range p.Syntax {
+			rf := reachFile{f, p}
+			r.byTok[fset.File(f.Pos())] = rf
+			r.files[rel(fset.Position(f.Pos()).Filename)] = rf
+		}
+	}
+	return r
+}
+
+// isDBPackage reports whether the package of path talks to a database.
+func isDBPackage(path string) bool {
+	return path == "database/sql" || strings.HasPrefix(path, "database/sql/") || strings.HasPrefix(path, "github.com/jackc/") || strings.HasPrefix(path, "github.com/lib/pq")
+}
+
+// importsDB reports whether the package of path is a database package or imports one, through any
+// number of others, with the database package it imports or the import the census did not load,
+// which counts as one, and whether the census knows: a package of the standard library imports none
+// but database/sql's own, and any other is known by the import graph the census loaded. An import
+// is followed by the path of the package it loads, not as the source writes it, which differs for
+// a package the standard library vendors (net/http's golang.org/x/net/http/httpguts), and in the
+// order of those paths, so via is the same at every run. The import of database/sql/driver by a
+// package of driverValues is no database package's.
+func (r *dbReach) importsDB(path string) (reaches, known bool, via string) {
+	if isDBPackage(path) {
+		return true, true, path
+	}
+	if v, ok := r.dbMemo[path]; ok {
+		return v.reaches, true, v.via
+	}
+	p := r.deps[path]
+	if p == nil {
+		return false, !strings.Contains(strings.SplitN(path, "/", 2)[0], "."), path
+	}
+	var v importReach
+	for _, imp := range slices.SortedFunc(maps.Values(p.Imports), func(a, b *packages.Package) int { return strings.Compare(a.PkgPath, b.PkgPath) }) {
+		if imp.PkgPath == "database/sql/driver" && driverValues[path] != "" {
+			continue
+		}
+		if d, known, through := r.importsDB(imp.PkgPath); d || !known {
+			v = importReach{reaches: true, via: through}
+			break
+		}
+	}
+	r.dbMemo[path] = v
+	return v.reaches, true, v.via
+}
+
+// importReach is what importsDB answers of a package it loaded.
+type importReach struct {
+	reaches bool
+	via     string
+}
+
+// driverValues are the reviewed packages outside the module that import database/sql/driver only
+// for the Valuer and Scanner a value implements, each with the reason it runs no statement: that
+// package declares the interfaces a driver implements and opens no connection, so code importing it
+// runs a statement only on a driver's connection it holds. Any other package that imports it counts
+// as importing a database package.
+var driverValues = map[string]string{
+	"github.com/google/uuid": "v1.6.0 names driver.Value only as the result of UUID.Value (sql.go:57) and NullUUID.Value (null.go:52); its package state is the name spaces, the node ID, the clock sequence and the random pool (hash.go:14, node.go:11, time.go:25, uuid.go:39), and no function takes or keeps a connection",
+}
+
+// implementers reports, of iface, whether a type of a database package implements it, so a call of
+// its method can be a database call, and whether a type of pkgs does, so it can run module code a
+// call of an interface's method leaves unfollowed. A generic type counts where its method set holds
+// each of iface's methods by name, whatever its type arguments.
+func (r *dbReach) implementers(iface *types.Interface) (db, module bool) {
+	if v, ok := r.impls[iface]; ok {
+		return v[0], v[1]
+	}
+	if r.dbTypes == nil && r.moduleTypes == nil {
+		for path, p := range r.deps {
+			switch {
+			case isDBPackage(path) && p.Types != nil:
+				for _, name := range p.Types.Scope().Names() {
+					if tn, ok := p.Types.Scope().Lookup(name).(*types.TypeName); ok {
+						r.dbTypes = append(r.dbTypes, tn.Type())
+					}
+				}
+			case r.inModule[path] && p.TypesInfo != nil:
+				for _, o := range p.TypesInfo.Defs {
+					if tn, ok := o.(*types.TypeName); ok && !tn.IsAlias() && !types.IsInterface(tn.Type()) {
+						r.moduleTypes = append(r.moduleTypes, tn.Type())
+					}
+				}
+			}
+		}
+	}
+	implements := func(t types.Type) bool {
+		if named, ok := t.(*types.Named); ok && named.TypeParams().Len() > 0 {
+			set := types.NewMethodSet(types.NewPointer(t))
+			for i := range iface.NumMethods() {
+				if set.Lookup(iface.Method(i).Pkg(), iface.Method(i).Name()) == nil {
+					return false
+				}
+			}
+			return true
+		}
+		return types.Implements(t, iface) || !types.IsInterface(t) && types.Implements(types.NewPointer(t), iface)
+	}
+	db, module = slices.ContainsFunc(r.dbTypes, implements), slices.ContainsFunc(r.moduleTypes, implements)
+	r.impls[iface] = [2]bool{db, module}
+	return db, module
+}
+
+// reaches is what dbReach shows of the text of s, the outermost string expression at its full
+// position: unknown where the census finds no such expression there.
+func (r *dbReach) reaches(s statement) reach {
+	e, rf, ok := r.exprAt(s.where())
+	if !ok {
+		r.whys[s.where()] = "no string expression starts there"
+		return reachesUnknown
+	}
+	t := &reachRun{r: r, exprs: map[ast.Expr]bool{}, objs: map[types.Object]bool{}, rets: map[funcResult]bool{}}
+	switch {
+	case t.expr(e, rf):
+		r.whys[s.where()] = t.found
+		return reachesDB
+	case t.why != "":
+		r.whys[s.where()] = t.why
+		return reachesUnknown
+	}
+	return reachesNone
+}
+
+// reasons is, for each statement whose text reaches found to reach a database call or could not
+// rule one out, where the census found the call or first stopped following the text, and why,
+// sorted.
+func (r *dbReach) reasons() []string {
+	var out []string
+	for place, why := range r.whys {
+		out = append(out, place+": "+why)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// exprAt is the outermost string expression of pkgs that starts at place, a "file:line:column".
+func (r *dbReach) exprAt(place string) (ast.Expr, reachFile, bool) {
+	i := strings.LastIndex(place, ":")
+	if i < 0 {
+		return nil, reachFile{}, false
+	}
+	j := strings.LastIndex(place[:i], ":")
+	if j < 0 {
+		return nil, reachFile{}, false
+	}
+	line, errLine := strconv.Atoi(place[j+1 : i])
+	column, errColumn := strconv.Atoi(place[i+1:])
+	rf, ok := r.files[place[:j]]
+	if errLine != nil || errColumn != nil || !ok {
+		return nil, reachFile{}, false
+	}
+	tf := r.fset.File(rf.file.Pos())
+	if line < 1 || line > tf.LineCount() || column < 1 {
+		return nil, reachFile{}, false
+	}
+	pos := tf.LineStart(line) + token.Pos(column-1)
+	var found ast.Expr
+	ast.Inspect(rf.file, func(n ast.Node) bool {
+		if found != nil || n == nil || n.Pos() > pos || n.End() <= pos {
+			return false
+		}
+		if e, ok := n.(ast.Expr); ok && n.Pos() == pos {
+			if tv, ok := rf.pkg.TypesInfo.Types[e]; ok && tv.Type != nil && isString(tv.Type) {
+				found = e
+				return false
+			}
+		}
+		return true
+	})
+	return found, rf, found != nil
+}
+
+// parent is the node of rf's file that holds n.
+func (r *dbReach) parent(rf reachFile, n ast.Node) ast.Node {
+	m := r.parents[rf.file]
+	if m == nil {
+		m = map[ast.Node]ast.Node{}
+		var stack []ast.Node
+		ast.Inspect(rf.file, func(n ast.Node) bool {
+			if n == nil {
+				stack = stack[:len(stack)-1]
+				return true
+			}
+			if len(stack) > 0 {
+				m[n] = stack[len(stack)-1]
+			}
+			stack = append(stack, n)
+			return true
+		})
+		r.parents[rf.file] = m
+	}
+	return m[n]
+}
+
+// fileAt is the file of pkgs that holds pos.
+func (r *dbReach) fileAt(pos token.Pos) (reachFile, bool) {
+	rf, ok := r.byTok[r.fset.File(pos)]
+	return rf, ok
+}
+
+// usesOf is each identifier of pkgs that uses o, or an instance of it, in source order: by file
+// name, then offset. A token.Pos would order files as the file set added them, which go/packages
+// leaves to the goroutines that parse them, so a run's first reach would change from run to run.
+func (r *dbReach) usesOf(o types.Object) []*ast.Ident {
+	if r.uses == nil {
+		r.uses = map[types.Object][]*ast.Ident{}
+		for _, p := range r.pkgs {
+			for id, used := range p.TypesInfo.Uses {
+				r.uses[originOf(used)] = append(r.uses[originOf(used)], id)
+			}
+		}
+		at := func(id *ast.Ident) (string, int) {
+			f := r.fset.File(id.Pos())
+			return f.Name(), f.Offset(id.Pos())
+		}
+		for _, ids := range r.uses {
+			slices.SortFunc(ids, func(a, b *ast.Ident) int {
+				af, ao := at(a)
+				bf, bo := at(b)
+				return cmp.Or(strings.Compare(af, bf), cmp.Compare(ao, bo))
+			})
+		}
+	}
+	return r.uses[originOf(o)]
+}
+
+// originOf is the generic object an instance of o is made from, o itself where it is none.
+func originOf(o types.Object) types.Object {
+	switch o := o.(type) {
+	case *types.Func:
+		return o.Origin()
+	case *types.Var:
+		return o.Origin()
+	}
+	return o
+}
+
+// funcDecl is the declaration of f in pkgs, with a body.
+func (r *dbReach) funcDecl(f *types.Func) (*ast.FuncDecl, reachFile, bool) {
+	rf, ok := r.fileAt(f.Pos())
+	if !ok {
+		return nil, rf, false
+	}
+	for _, d := range rf.file.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Pos() == f.Pos() {
+			return fd, rf, fd.Body != nil
+		}
+	}
+	return nil, rf, false
+}
+
+// interfaceMethods is the name of each method an interface of the package of path declares, the
+// only interfaces an unexported method can satisfy.
+func (r *dbReach) interfaceMethods(path string) map[string]bool {
+	if m, ok := r.ifaces[path]; ok {
+		return m
+	}
+	m := map[string]bool{}
+	if p := r.deps[path]; p != nil && p.TypesInfo != nil {
+		add := func(t types.Type) {
+			if it, ok := t.Underlying().(*types.Interface); ok {
+				for i := range it.NumMethods() {
+					m[it.Method(i).Name()] = true
+				}
+			}
+		}
+		for _, tv := range p.TypesInfo.Types {
+			if tv.Type != nil {
+				add(tv.Type)
+			}
+		}
+		for _, o := range p.TypesInfo.Defs {
+			if tn, ok := o.(*types.TypeName); ok {
+				add(tn.Type())
+			}
+		}
+	}
+	r.ifaces[path] = m
+	return m
+}
+
+// paramIdent is the identifier of the i-th parameter params declares, the last for an argument of
+// a variadic signature past it; nil where it has none, and false where no parameter takes it.
+func paramIdent(params *ast.FieldList, i int, variadic bool) (*ast.Ident, bool) {
+	var names []*ast.Ident
+	for _, field := range params.List {
+		if len(field.Names) == 0 {
+			names = append(names, nil)
+		}
+		names = append(names, field.Names...)
+	}
+	if i >= len(names) && !variadic || len(names) == 0 {
+		return nil, false
+	}
+	return names[min(i, len(names)-1)], true
+}
+
+// reachRun is one run of dbReach.reaches: each expression, object and function result it has
+// followed, its steps, the variables, fields and parameters it is following the text through
+// (via), where and why it found the text handed to a database call, and where and why it first
+// stopped following the text.
+type reachRun struct {
+	r     *dbReach
+	exprs map[ast.Expr]bool
+	objs  map[types.Object]bool
+	rets  map[funcResult]bool
+	steps int
+	via   []string
+	found string
+	why   string
+}
+
+func (t *reachRun) spent() bool {
+	t.steps++
+	return t.steps > reachBudget
+}
+
+// at is pos as "file:line: why".
+func (t *reachRun) at(pos token.Pos, why string) string {
+	p := t.r.fset.Position(pos)
+	return fmt.Sprintf("%s:%d: %s", t.r.rel(p.Filename), p.Line, why)
+}
+
+// stop gives up following the text at pos, keeping the first place the run gave up and why: this
+// way finds no database call, and the run goes on along every other, so a database call any of
+// them finds still decides.
+func (t *reachRun) stop(pos token.Pos, why string) bool {
+	if t.why == "" {
+		t.why = t.at(pos, why)
+	}
+	return false
+}
+
+// reached answers that the text reaches a database call, at pos, and keeps where and why, with
+// the variables, fields and parameters the text went through to it, so a reviewer can follow it.
+func (t *reachRun) reached(pos token.Pos, why string) bool {
+	t.found = t.at(pos, why)
+	if len(t.via) > 0 {
+		t.found += " (through " + strings.Join(t.via, ", ") + ")"
+	}
+	return true
+}
+
+// expr reports whether e, an expression of rf that holds the text, can hand it to a database call,
+// by what holds e.
+func (t *reachRun) expr(e ast.Expr, rf reachFile) bool {
+	if t.exprs[e] {
+		return false
+	}
+	t.exprs[e] = true
+	if t.spent() {
+		return t.stop(e.Pos(), "past the census's step budget")
+	}
+	info := rf.pkg.TypesInfo
+	switch p := t.r.parent(rf, e).(type) {
+	case *ast.ParenExpr, *ast.StarExpr, *ast.SliceExpr, *ast.TypeAssertExpr:
+		return t.expr(p.(ast.Expr), rf)
+	case *ast.UnaryExpr:
+		return p.Op == token.AND && t.expr(p, rf)
+	case *ast.BinaryExpr:
+		return p.Op == token.ADD && t.expr(p, rf)
+	case *ast.IndexExpr:
+		return p.X == e && t.expr(p, rf)
+	case *ast.IndexListExpr:
+		return p.X == e && t.expr(p, rf)
+	case *ast.SelectorExpr:
+		if call, ok := t.r.parent(rf, p).(*ast.CallExpr); ok && call.Fun == p {
+			return t.call(call, -1, rf)
+		}
+		if sel := info.Selections[p]; sel == nil || sel.Kind() != types.FieldVal {
+			return t.stop(p.Pos(), "a selector the census cannot follow")
+		}
+		return false
+	case *ast.CallExpr:
+		i := slices.Index(p.Args, e)
+		if i < 0 {
+			return t.stop(p.Pos(), "a call of the value")
+		}
+		return t.call(p, i, rf)
+	case *ast.KeyValueExpr:
+		if p.Value != e {
+			return false
+		}
+		lit, ok := t.r.parent(rf, p).(*ast.CompositeLit)
+		if !ok {
+			return t.stop(p.Pos(), "a key-value pair outside a composite literal")
+		}
+		if key, ok := p.Key.(*ast.Ident); ok {
+			if field, ok := info.Uses[key].(*types.Var); ok && field.IsField() {
+				return t.obj(field)
+			}
+		}
+		return t.expr(lit, rf)
+	case *ast.CompositeLit:
+		if tv := info.TypeOf(p); tv != nil {
+			if st, ok := tv.Underlying().(*types.Struct); ok {
+				i := slices.Index(p.Elts, e)
+				if i < 0 || i >= st.NumFields() {
+					return t.stop(p.Pos(), "a struct literal's element the census cannot place")
+				}
+				return t.obj(st.Field(i))
+			}
+		}
+		return t.expr(p, rf)
+	case *ast.AssignStmt:
+		i := slices.Index(p.Rhs, e)
+		if i < 0 {
+			return false
+		}
+		if len(p.Lhs) == len(p.Rhs) {
+			return t.target(p.Lhs[i], rf)
+		}
+		return slices.ContainsFunc(p.Lhs, func(l ast.Expr) bool { return t.target(l, rf) })
+	case *ast.ValueSpec:
+		i := slices.Index(p.Values, e)
+		if i < 0 {
+			return t.stop(p.Pos(), "a declaration's type")
+		}
+		names := p.Names
+		if len(p.Names) == len(p.Values) {
+			names = names[i : i+1]
+		}
+		return slices.ContainsFunc(names, func(n *ast.Ident) bool { return n.Name != "_" && t.obj(info.Defs[n]) })
+	case *ast.ReturnStmt:
+		return t.returned(p, e, rf)
+	case *ast.RangeStmt:
+		if p.X != e {
+			return false
+		}
+		return slices.ContainsFunc([]ast.Expr{p.Key, p.Value}, func(v ast.Expr) bool { return v != nil && t.target(v, rf) })
+	case *ast.ExprStmt, *ast.IfStmt, *ast.SwitchStmt, *ast.CaseClause, *ast.IncDecStmt, *ast.ForStmt:
+		return false
+	}
+	return t.stop(e.Pos(), fmt.Sprintf("an expression held by %T", t.r.parent(rf, e)))
+}
+
+// target reports whether a write of the text to lhs, an expression of rf, can hand it to a
+// database call: the variable or field written, or the slice, array, map or pointer written into.
+func (t *reachRun) target(lhs ast.Expr, rf reachFile) bool {
+	info := rf.pkg.TypesInfo
+	switch x := ast.Unparen(lhs).(type) {
+	case *ast.Ident:
+		return x.Name != "_" && t.obj(info.ObjectOf(x))
+	case *ast.SelectorExpr:
+		if sel := info.Selections[x]; sel != nil {
+			if sel.Kind() != types.FieldVal {
+				return t.stop(x.Pos(), "a write to a selector the census cannot follow")
+			}
+			return t.obj(sel.Obj())
+		}
+		return t.obj(info.Uses[x.Sel])
+	case *ast.IndexExpr:
+		return t.target(x.X, rf)
+	case *ast.StarExpr:
+		return t.target(x.X, rf)
+	}
+	return t.stop(lhs.Pos(), fmt.Sprintf("a write to %T", ast.Unparen(lhs)))
+}
+
+// holdsNoText reports whether a value of t, a boolean or a number, can hold no text: a name SQL
+// reads is a string, which no such value holds whole.
+func holdsNoText(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&(types.IsBoolean|types.IsNumeric) != 0
+}
+
+// obj reports whether o, a variable or field of pkgs that holds the text, can hand it to a database
+// call, by each read of it; one of a boolean or numeric type holds no text (holdsNoText).
+func (t *reachRun) obj(o types.Object) bool {
+	v, ok := o.(*types.Var)
+	if ok && holdsNoText(v.Type()) {
+		return false
+	}
+	if !ok || v.Pkg() == nil || !t.r.inModule[v.Pkg().Path()] {
+		pos := token.NoPos
+		if o != nil {
+			pos = o.Pos()
+		}
+		return t.stop(pos, fmt.Sprintf("%v, of a package the census did not load with its source", o))
+	}
+	v = v.Origin()
+	if t.objs[v] {
+		return false
+	}
+	t.objs[v] = true
+	if t.spent() {
+		return t.stop(v.Pos(), "past the census's step budget")
+	}
+	at := t.r.fset.Position(v.Pos())
+	t.via = append(t.via, fmt.Sprintf("%s at %s:%d", v.Name(), t.r.rel(at.Filename), at.Line))
+	defer func() { t.via = t.via[:len(t.via)-1] }()
+	for _, id := range t.r.usesOf(v) {
+		rf, ok := t.r.fileAt(id.Pos())
+		if !ok {
+			return t.stop(id.Pos(), "a use of "+v.Name()+" outside the files the census loaded")
+		}
+		var e ast.Expr = id
+		switch p := t.r.parent(rf, id).(type) {
+		case *ast.SelectorExpr:
+			if p.Sel == id {
+				e = p
+			} else if v.IsField() {
+				return t.stop(id.Pos(), "a read of field "+v.Name()+" the census cannot follow")
+			}
+		case *ast.KeyValueExpr:
+			if v.IsField() && p.Key == id {
+				continue
+			}
+			if v.IsField() {
+				return t.stop(id.Pos(), "a read of field "+v.Name()+" the census cannot follow")
+			}
+		default:
+			if v.IsField() {
+				return t.stop(id.Pos(), "a read of field "+v.Name()+" the census cannot follow")
+			}
+		}
+		if assign, ok := t.r.parent(rf, e).(*ast.AssignStmt); ok && slices.Contains(assign.Lhs, e) {
+			continue
+		}
+		if t.expr(e, rf) {
+			return true
+		}
+	}
+	return false
+}
+
+// call reports whether a call of rf that takes the text as its i-th argument, or as its receiver
+// where i is -1, can hand it to a database call.
+func (t *reachRun) call(call *ast.CallExpr, i int, rf reachFile) bool {
+	info := rf.pkg.TypesInfo
+	fun := ast.Unparen(call.Fun)
+	if tv, ok := info.Types[fun]; ok && tv.IsType() {
+		return t.expr(call, rf)
+	}
+	if id, ok := fun.(*ast.Ident); ok {
+		if b, ok := info.Uses[id].(*types.Builtin); ok {
+			switch b.Name() {
+			case "append", "min", "max":
+				return t.expr(call, rf)
+			case "copy":
+				return i == 1 && t.target(call.Args[0], rf)
+			case "len", "cap", "print", "println", "delete", "close", "clear", "panic":
+				return false
+			}
+			return t.stop(call.Pos(), "a call of builtin "+b.Name())
+		}
+	}
+	if lit, ok := fun.(*ast.FuncLit); ok {
+		param, ok := paramIdent(lit.Type.Params, i, info.TypeOf(lit).(*types.Signature).Variadic())
+		if i < 0 || !ok {
+			return t.stop(call.Pos(), "a function literal's call the census cannot place the text in")
+		}
+		return param != nil && param.Name != "_" && t.obj(info.Defs[param])
+	}
+	switch x := fun.(type) {
+	case *ast.IndexExpr:
+		fun = x.X
+	case *ast.IndexListExpr:
+		fun = x.X
+	}
+	var f *types.Func
+	switch x := fun.(type) {
+	case *ast.Ident:
+		f, _ = info.Uses[x].(*types.Func)
+	case *ast.SelectorExpr:
+		f, _ = info.Uses[x.Sel].(*types.Func)
+	}
+	if f == nil {
+		return t.stop(call.Pos(), "a call of a function value")
+	}
+	f = f.Origin()
+	path := ""
+	if f.Pkg() != nil {
+		path = f.Pkg().Path()
+	}
+	sig := f.Type().(*types.Signature)
+	if recv := sig.Recv(); recv != nil && types.IsInterface(recv.Type()) {
+		// An interface a database package declares, or one the module declares over a database
+		// package's types, is a database call; one a package of neither declares, such as io.Writer,
+		// a database package's type implements only by the way, so its call can run any implementer.
+		db, module := t.r.implementers(recv.Type().Underlying().(*types.Interface))
+		switch {
+		case isDBPackage(path), db && t.r.inModule[path]:
+			if bindParameter(sig, call, i, info) {
+				return false
+			}
+			return t.reached(call.Pos(), "a call of interface method "+f.FullName()+", which a database package declares or the module declares over a database package's types")
+		case module:
+			t.stop(call.Pos(), "a call of interface method "+f.FullName()+", which module types implement")
+		case db:
+			t.stop(call.Pos(), "a call of interface method "+f.FullName()+", which a database package's type implements, though neither a database package nor the module declares it")
+		}
+		return t.outside(call, fun, sig, i, rf)
+	}
+	if t.r.inModule[path] {
+		decl, drf, ok := t.r.funcDecl(f)
+		if !ok {
+			return t.stop(call.Pos(), "a call of "+f.FullName()+", whose body the census did not load")
+		}
+		var param *ast.Ident
+		if i < 0 {
+			if decl.Recv == nil || len(decl.Recv.List) == 0 || len(decl.Recv.List[0].Names) == 0 {
+				return false
+			}
+			param = decl.Recv.List[0].Names[0]
+		} else if param, ok = paramIdent(decl.Type.Params, i, sig.Variadic()); !ok {
+			return t.stop(call.Pos(), "an argument no parameter of "+f.FullName()+" takes")
+		}
+		return param != nil && param.Name != "_" && t.obj(drf.pkg.TypesInfo.Defs[param])
+	}
+	switch reaches, known, via := t.r.importsDB(path); {
+	case reaches && isDBPackage(path) && bindParameter(sig, call, i, info):
+		return false
+	case reaches && via == path:
+		return t.reached(call.Pos(), "a call of "+f.FullName()+", whose package is a database package")
+	case reaches && isDBPackage(via):
+		return t.reached(call.Pos(), "a call of "+f.FullName()+", whose package imports the database package "+via)
+	case reaches:
+		return t.reached(call.Pos(), "a call of "+f.FullName()+", whose package imports "+via+", whose imports the census did not load")
+	case !known:
+		t.stop(call.Pos(), "a call of "+f.FullName()+", whose package's imports the census did not load")
+	}
+	return t.outside(call, fun, sig, i, rf)
+}
+
+// bindParameter reports whether the text, the i-th argument of call, a database call of sig, goes
+// to it as no part of the statement's SQL: in its context.Context parameter, which pgx and
+// database/sql read for cancellation, a deadline and their own keys' values, never for SQL, so a
+// text a context carries reaches no statement that way; or in its variadic ...any parameter with a
+// static type of no methods, which pgx and database/sql send as a value, never as SQL. A value
+// with methods can be one that writes the SQL (pgx's QueryRewriter), so it stays the call's SQL.
+func bindParameter(sig *types.Signature, call *ast.CallExpr, i int, info *types.Info) bool {
+	params := sig.Params()
+	if i >= 0 && (i < params.Len()-1 || i == params.Len()-1 && !sig.Variadic()) && isContext(params.At(i).Type()) {
+		return true
+	}
+	if i < 0 || !sig.Variadic() || i < params.Len()-1 {
+		return false
+	}
+	if iface, ok := params.At(params.Len() - 1).Type().(*types.Slice).Elem().Underlying().(*types.Interface); !ok || !iface.Empty() {
+		return false
+	}
+	arg := info.TypeOf(call.Args[i])
+	return arg != nil && types.NewMethodSet(arg).Len() == 0 && types.NewMethodSet(types.NewPointer(arg)).Len() == 0
+}
+
+// isContext reports whether t is the standard library's context.Context.
+func isContext(t types.Type) bool {
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "context" && n.Obj().Name() == "Context"
+}
+
+// outside reports whether a call of rf whose body the census does not follow, of sig through fun,
+// that takes the text as its i-th argument, or as its receiver where i is -1, can hand it to a
+// database call: through its results, its receiver, the variable whose address a method with a
+// pointer receiver takes among them, and each other argument that can hold the text after it.
+func (t *reachRun) outside(call *ast.CallExpr, fun ast.Expr, sig *types.Signature, i int, rf reachFile) bool {
+	if t.expr(call, rf) {
+		return true
+	}
+	if sel, ok := fun.(*ast.SelectorExpr); ok && i >= 0 && sig.Recv() != nil && (t.holder(sel.X, rf) || addressed(sig, rf.pkg.TypesInfo.TypeOf(sel.X)) && t.target(sel.X, rf)) {
+		return true
+	}
+	for j, a := range call.Args {
+		if j != i && t.holder(a, rf) {
+			return true
+		}
+	}
+	return false
+}
+
+// addressed reports whether a call of a method of sig on a value of type x takes the value's
+// address, as a call of a method with a pointer receiver on a variable does, so the method can keep
+// what it is handed in the variable.
+func addressed(sig *types.Signature, x types.Type) bool {
+	_, byPointer := sig.Recv().Type().(*types.Pointer)
+	if x == nil {
+		return byPointer
+	}
+	_, onPointer := x.Underlying().(*types.Pointer)
+	return byPointer && !onPointer
+}
+
+// holder reports whether a, an expression of rf handed to a call outside pkgs beside the text,
+// can hold the text after the call and hand it to a database call: a pointer, slice, map, channel
+// or interface, and an address taken, followed as written; a function literal's parameters, which
+// the callee can hand the text; any other function value, which the census cannot follow.
+func (t *reachRun) holder(a ast.Expr, rf reachFile) bool {
+	info := rf.pkg.TypesInfo
+	a = ast.Unparen(a)
+	if u, ok := a.(*ast.UnaryExpr); ok && u.Op == token.AND {
+		return t.target(u.X, rf)
+	}
+	if lit, ok := a.(*ast.FuncLit); ok {
+		for _, field := range lit.Type.Params.List {
+			for _, n := range field.Names {
+				if n.Name != "_" && t.obj(info.Defs[n]) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	tv, ok := info.Types[a]
+	if !ok || tv.Type == nil || tv.IsType() || tv.Value != nil {
+		return false
+	}
+	switch tv.Type.Underlying().(type) {
+	case *types.Pointer, *types.Slice, *types.Map, *types.Chan, *types.Interface:
+		if _, fresh := a.(*ast.CompositeLit); fresh {
+			return false
+		}
+		return t.target(a, rf)
+	case *types.Signature:
+		return t.stop(a.Pos(), "a function value handed to a call outside the module")
+	}
+	return false
+}
+
+// returned reports whether a return statement of rf that returns the text as e can hand it to a
+// database call: through each call of the function it returns from, by the result e is of those
+// the statement lists.
+func (t *reachRun) returned(ret *ast.ReturnStmt, e ast.Expr, rf reachFile) bool {
+	result := -1
+	if len(ret.Results) > 1 {
+		result = slices.Index(ret.Results, e)
+	}
+	var n ast.Node = ret
+	for {
+		n = t.r.parent(rf, n)
+		switch fn := n.(type) {
+		case nil:
+			return t.stop(ret.Pos(), "a return outside a function")
+		case *ast.FuncLit:
+			call, ok := t.r.parent(rf, fn).(*ast.CallExpr)
+			if !ok || call.Fun != fn {
+				return t.stop(fn.Pos(), "the results of a function literal used as a value")
+			}
+			return t.expr(call, rf)
+		case *ast.FuncDecl:
+			f, ok := rf.pkg.TypesInfo.Defs[fn.Name].(*types.Func)
+			if !ok {
+				return t.stop(fn.Pos(), "a function the census cannot name")
+			}
+			return t.results(f, result)
+		}
+	}
+}
+
+// funcResult is one result of a function, by its index, or all of them where the index is -1.
+type funcResult struct {
+	f      *types.Func
+	result int
+}
+
+// results reports whether the results of f, a function of pkgs that returns the text as its
+// result-th result (each of them where result is -1), can hand it to a database call, by each call
+// of f: where a call's results are assigned or declared each to its own variable, only that
+// result's variable holds the text. True where f is used as a value, or is a method an interface
+// can call, whose calls the census cannot see.
+func (t *reachRun) results(f *types.Func, result int) bool {
+	f = f.Origin()
+	if t.rets[funcResult{f, result}] {
+		return false
+	}
+	t.rets[funcResult{f, result}] = true
+	if t.spent() {
+		return t.stop(f.Pos(), "past the census's step budget")
+	}
+	if f.Type().(*types.Signature).Recv() != nil && (f.Exported() || t.r.interfaceMethods(f.Pkg().Path())[f.Name()]) {
+		return t.stop(f.Pos(), "the results of "+f.FullName()+", a method an interface can call")
+	}
+	for _, id := range t.r.usesOf(f) {
+		rf, ok := t.r.fileAt(id.Pos())
+		if !ok {
+			return t.stop(id.Pos(), "a use of "+f.FullName()+" outside the files the census loaded")
+		}
+		var node ast.Expr = id
+		if sel, ok := t.r.parent(rf, id).(*ast.SelectorExpr); ok && sel.Sel == id {
+			node = sel
+		}
+		call, ok := t.r.parent(rf, node).(*ast.CallExpr)
+		if !ok || call.Fun != node {
+			return t.stop(id.Pos(), "a use of "+f.FullName()+" as a value")
+		}
+		if result >= 0 {
+			switch p := t.r.parent(rf, call).(type) {
+			case *ast.AssignStmt:
+				if len(p.Rhs) == 1 && len(p.Lhs) > result {
+					if t.target(p.Lhs[result], rf) {
+						return true
+					}
+					continue
+				}
+			case *ast.ValueSpec:
+				if len(p.Values) == 1 && len(p.Names) > result {
+					if name := p.Names[result]; name.Name != "_" && t.obj(rf.pkg.TypesInfo.Defs[name]) {
+						return true
+					}
+					continue
+				}
+			}
+		}
+		if t.expr(call, rf) {
+			return true
+		}
+	}
+	return false
+}
+
+// cteDefinition is a common table expression a text defines: its name, before AS and its query's
+// parenthesis, its column list (parts the census cannot read among its columns) and MATERIALIZED
+// between them, and between AS and the parenthesis a part or a format's verb, or after
+// MATERIALIZED a part, which the code writes there; cteStart is one whose name a part completes, by
+// the name's start before the part, which may be none, and its end after it.
+var (
+	cteDefinition = regexp.MustCompile(`(?i)(?:^|[\s,(])([a-z_][a-z0-9_]*)\s*(?:\((?:[^()⟨]|⟨[^⟩]*⟩)*\)\s*)?as\s+(?:(?:(?:not\s+)?materialized\s+)?(?:(?:⟨[^⟩]*⟩|%(?:\[\d+\])?[a-z])\s*)?\(|(?:not\s+)?materialized\s+⟨)`)
+	cteStart      = regexp.MustCompile(`(?i)(?:^|[\s,(])([a-z_][a-z0-9_]*)?⟨[^⟩]*⟩([a-z0-9_]*)\s*(?:\((?:[^()⟨]|⟨[^⟩]*⟩)*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(`)
 )
 
 // unreadStatements is the error naming, by position, text and reason, each statement of stmts that
@@ -624,7 +2146,7 @@ var (
 func unreadStatements(stmts []statement) error {
 	var unread []string
 	for _, s := range stmts {
-		if s.inlined || s.walkUnreached || rebuilds[s.pos].template != "" || !readsUnreadTable(s) {
+		if s.inlined || s.walkUnreached || hasRebuild(s) || !readsUnreadTable(s) {
 			continue
 		}
 		why := s.why
@@ -642,18 +2164,19 @@ func unreadStatements(stmts []statement) error {
 	return fmt.Errorf("the census cannot read the table of %d statements: give each the set of tables its code can name, or a rebuild:\n%s", len(unread), strings.Join(unread, "\n"))
 }
 
-// statement is one SQL string expression: its position, its text as render reads it (which a
-// rebuild's template matches), its variants as the renderer reads it, the texts it can take, of
-// those the ones that parse, its own texts, its variants read with every module call left unread
-// (renderScope.ownText), and the texts of its last reading, the wider one's where the census read
-// it again and each part rule text in place of the texts that rule read again (reading), each
-// joined by variantSep. inlined marks a value assigned to a local variable that another statement
-// of the function renders in its place; walkUnreached, a call that passes a part_of walk a start
-// the closure cannot reach, its text the call's. read is each field, parameter and part its
-// variants read, with the texts each gives, as JSON; and why is why a table of it is left unread
-// (whyUnread).
+// statement is one SQL string expression: its position, its full position (file, line and column,
+// place), its text as render reads it (which a rebuild's template matches), its variants as the
+// renderer reads it, the texts it can take, of those the ones that parse, its own texts, its
+// variants read with every module call left unread (renderScope.ownText), and the texts of its
+// last reading, the wider one's where the census read it again and each part rule text in place
+// of the texts that rule read again (reading), each joined by variantSep. inlined marks a value
+// assigned to a local variable that another statement of the function renders in its place;
+// walkUnreached, a call that passes a part_of walk a start the closure cannot reach, its text the
+// call's. read is each field, parameter and part its variants read, with the texts each gives, as
+// JSON; and why is why a table of it is left unread (whyUnread).
 type statement struct {
 	pos           string
+	place         string
 	text          string
 	variants      string
 	parsed        string
@@ -721,7 +2244,7 @@ func main() {
 	slices.Sort(opened)
 	fmt.Fprintf(os.Stderr, "struct types a generic instance opens first: %d: %s\n", len(opened), strings.Join(opened, "; "))
 	calls, escapes := moduleCalls(modulePkgs)
-	rend := &renderer{globals: globals, globalExprs: moduleGlobals(modulePkgs), funcs: moduleFuncs(modulePkgs), structs: structs, varStructs: varStructs, calls: calls, escapes: escapes}
+	rend := &renderer{globals: globals, globalExprs: moduleGlobals(modulePkgs), funcs: moduleFuncs(modulePkgs), structs: structs, varStructs: varStructs, calls: calls, escapes: escapes, called: sch.called}
 	rend.walks = rend.walkStartParams()
 	routes := routegraph.Routes(prog, apiPkg)
 	held := map[string]bool{}
@@ -741,6 +2264,10 @@ func main() {
 		return name + ":" + strconv.Itoa(p.Line)
 	}
 	rend.position = rel
+	place := func(pos token.Pos) string {
+		return rel(pos) + ":" + strconv.Itoa(prog.Fset.Position(pos).Column)
+	}
+	rend.place = place
 	complete := slices.ContainsFunc(modulePkgs, func(p *packages.Package) bool {
 		return p.Name == "main" && p.PkgPath == serverPath
 	})
@@ -785,7 +2312,8 @@ func main() {
 			layerRoots = append(layerRoots, f)
 		}
 	}
-	layers := statementsOf(reach(layerRoots))
+	layerReach := reach(layerRoots)
+	layers := statementsOf(layerReach)
 
 	c := census{BaseCommit: strings.TrimSpace(string(head)), Routes: map[string][]int{}}
 	list := &siteList{index: map[string]int{}}
@@ -800,7 +2328,7 @@ func main() {
 				classified[s] = sites
 			}
 			for _, st := range sites {
-				ids = append(ids, list.add(st, review{st, s.text, strings.Split(s.variants, variantSep), rebuilds[s.pos].sql, parseError(s)}))
+				ids = append(ids, list.add(st, review{st, s.text, strings.Split(s.variants, variantSep), rebuildSQL(s), parseError(s)}))
 			}
 		}
 		return ids
@@ -824,7 +2352,8 @@ func main() {
 	}
 	var members map[string][]string
 	var outsideMuxes []string
-	c.Routes, members, outsideMuxes, err = routeReads(routes, decl.roots, muxes, values.functions, reach, sitesOf)
+	var walks [][]*ssa.Function
+	c.Routes, members, outsideMuxes, walks, err = routeReads(routes, decl.roots, muxes, values.functions, reach, sitesOf)
 	fail(err)
 	fail(values.err())
 	routesAt, err := cut.completeRoutes(c.Routes, atCut, members)
@@ -834,7 +2363,17 @@ func main() {
 	stmts := slices.Collect(maps.Keys(classified))
 	fail(unusedRebuilds(stmts))
 	fail(unreadStatements(stmts))
-	fail(unnamedRelations(stmts, moduleLiterals(modulePkgs), unknown))
+	cover := newWalkCover(walks, layerReach, values.functions, prog.Fset, rel)
+	databases := newDBReach(modulePkgs, prog.Fset, func(filename string) string {
+		name, err := filepath.Rel(moduleDir, filename)
+		if err != nil {
+			return filename
+		}
+		return name
+	})
+	if err := unnamedRelations(stmts, moduleLiterals(modulePkgs, globals, place), unknown, cover.walksAt, databases.reaches, reviewedAt(undecidedTexts, c.BaseCommit)); err != nil {
+		fail(fmt.Errorf("%w\nwhere the census found each such text's database call, or first stopped following a text it found none for (dbReach):\n\t%s", err, strings.Join(databases.reasons(), "\n\t")))
+	}
 	c.Statements = resolutions(stmts, classified, sch)
 	for i, res := range c.Statements {
 		if tables := cut.shadowsAt[res.Pos]; len(tables) > 0 {
@@ -890,8 +2429,35 @@ func main() {
 	fmt.Fprintf(os.Stderr, "routes that read at a cut: %d, each read of a shadowed table read as its shadow at %d positions\n", routesAt, len(cut.shadowsAt))
 	served := slices.Sorted(maps.Keys(members))
 	fmt.Fprintf(os.Stderr, "routes that serve other routes through a mux, each holding their reads: %d: %s\n", len(served), strings.Join(served, ", "))
-	fmt.Fprintf(os.Stderr, "muxes no route reads, served only by code outside every route's walk: %d: %s\n", len(outsideMuxes), strings.Join(outsideMuxes, "; "))
+	fmt.Fprintf(os.Stderr, "muxes no route reads, served only by code outside every route's walk, which uses each only to serve a request: %d: %s\n", len(outsideMuxes), strings.Join(outsideMuxes, "; "))
+	called := calledBy(stmts, sch)
+	fmt.Fprintf(os.Stderr, "functions the migrations leave: %d, tables with triggers: %d; functions a text of a statement a route holds calls, each held as the tables its body reads: %d: %s\n", len(sch.functions), len(sch.triggers), len(called), strings.Join(called, ", "))
+	for _, name := range slices.Sorted(maps.Keys(sch.calls)) {
+		fmt.Fprintf(os.Stderr, "\tcall %s: %s\n", name, strings.Join(sch.calls[name].tables, " "))
+	}
+	for _, table := range slices.Sorted(maps.Keys(sch.fired)) {
+		for _, event := range triggerEvents {
+			if r, ok := sch.fired[table][event]; ok {
+				fmt.Fprintf(os.Stderr, "\twrite %s %d: %s\n", table, event, strings.Join(r.tables, " "))
+			}
+		}
+	}
 	fmt.Fprintf(os.Stderr, "routes %d, sites %d, base %s\n", len(c.Routes), len(c.Sites), c.BaseCommit)
+}
+
+// calledBy is each function the migrations leave that a text of stmts calls (migrated.called).
+func calledBy(stmts []statement, sch migrated) []string {
+	set := map[string]bool{}
+	if sch.called != nil {
+		for _, s := range stmts {
+			for _, text := range s.texts() {
+				for _, m := range sch.called.FindAllStringSubmatch(text, -1) {
+					set[strings.ToLower(m[1])] = true
+				}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
 }
 
 // siteList is the census's sites, each once by its identity (siteID), with the review of each.
@@ -1579,12 +3145,16 @@ func servedMuxes(reached []*ssa.Function, muxes map[*types.Var][]string) []*type
 
 // routeReads is each route's sites ("<method> <path>", at each path it is mounted at), those
 // sitesOf gives the functions its walk (reach) reaches from its handler and from the functions its
-// declaration names beside it (extra, by route), and the routes each serves through each mux field
-// its walk reads (servedMuxes). A field of muxes no route reads that a function of program reads
-// serves no route, as only code outside every route's walk serves its routes: outside names each
-// such field and the functions that read it. It fails naming a route of extra no route is, and a
-// field of muxes no function of program reads, whose readers the census cannot see.
-func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, muxes map[*types.Var][]string, program []*ssa.Function, reach func([]*ssa.Function) []*ssa.Function, sitesOf func([]*ssa.Function) []int) (map[string][]int, map[string][]string, []string, error) {
+// declaration names beside it (extra, by route), the routes each serves through each mux field its
+// walk reads (servedMuxes), and each walk it made, the functions it reached, once for the routes
+// whose roots are the same. A field of muxes no route reads serves no route where each function of
+// program that reads it uses the mux only to serve a request (servesOnly): only code outside every
+// route's walk then serves the mux's routes, and it hands the mux to no route; outside names each
+// such field and the functions that read it. It fails naming a route of extra no route is, a field
+// of muxes no function of program reads, whose readers the census cannot see, and a field no route
+// reads that a function uses otherwise, since a route can then serve the mux through what that
+// function hands on.
+func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, muxes map[*types.Var][]string, program []*ssa.Function, reach func([]*ssa.Function) []*ssa.Function, sitesOf func([]*ssa.Function) []int) (map[string][]int, map[string][]string, []string, [][]*ssa.Function, error) {
 	sites := map[string][]int{}
 	members := map[string][]string{}
 	read := map[*types.Var]bool{}
@@ -1593,6 +3163,7 @@ func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, mux
 		served []*types.Var
 	}
 	byRoots := map[string]walked{}
+	var walks [][]*ssa.Function
 	for _, r := range routes {
 		for _, p := range r.FullPatterns() {
 			name := r.Method + " " + p
@@ -1604,6 +3175,7 @@ func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, mux
 			w, ok := byRoots[key.String()]
 			if !ok {
 				reached := reach(roots)
+				walks = append(walks, reached)
 				w = walked{sitesOf(reached), servedMuxes(reached, muxes)}
 				byRoots[key.String()] = w
 			}
@@ -1616,18 +3188,22 @@ func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, mux
 	}
 	for _, name := range slices.Sorted(maps.Keys(extra)) {
 		if _, ok := sites[name]; !ok {
-			return nil, nil, nil, fmt.Errorf("a declaration names the functions of %s, but no route the census holds is %s", name, name)
+			return nil, nil, nil, nil, fmt.Errorf("a declaration names the functions of %s, but no route the census holds is %s", name, name)
 		}
 	}
-	var unread, outside []string
+	var unread, outside, handed []string
 	for _, field := range slices.SortedFunc(maps.Keys(muxes), func(a, b *types.Var) int { return strings.Compare(a.Name(), b.Name()) }) {
 		if read[field] {
 			continue
 		}
 		var by []string
 		for _, fn := range program {
-			if readsField([]*ssa.Function{fn}, field) {
-				by = append(by, fn.String())
+			if !readsField([]*ssa.Function{fn}, field) {
+				continue
+			}
+			by = append(by, fn.String())
+			if !servesOnly(fn, field) {
+				handed = append(handed, field.Name()+" (by "+fn.String()+")")
 			}
 		}
 		if len(by) == 0 {
@@ -1638,9 +3214,75 @@ func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, mux
 		outside = append(outside, field.Name()+" (read by "+strings.Join(by, ", ")+")")
 	}
 	if len(unread) > 0 {
-		return nil, nil, nil, fmt.Errorf("no function the census holds reads the server's %s, which holds a mux of routes (routeMuxes), so the census cannot tell which routes serve them", strings.Join(unread, ", "))
+		return nil, nil, nil, nil, fmt.Errorf("no function the census holds reads the server's %s, which holds a mux of routes (routeMuxes), so the census cannot tell which routes serve them", strings.Join(unread, ", "))
 	}
-	return sites, members, outside, nil
+	if len(handed) > 0 {
+		slices.Sort(handed)
+		return nil, nil, nil, nil, fmt.Errorf("no route reads the server's mux of routes %s, but a function outside every route's walk uses it other than to serve a request with it (servesOnly), so a route can serve its routes through what that function hands on, and the census cannot tell which", strings.Join(handed, ", "))
+	}
+	return sites, members, outside, walks, nil
+}
+
+// servesOnly reports whether fn uses each value it loads from field, a field of api's server, only
+// as the receiver of a call of ServeHTTP, so it serves a request with the mux where it reads it and
+// hands the mux on to no other code.
+func servesOnly(fn *ssa.Function, field *types.Var) bool {
+	receiverOnly := func(v ssa.Value) bool {
+		for _, r := range *v.Referrers() {
+			if _, debug := r.(*ssa.DebugRef); debug {
+				continue
+			}
+			call, ok := r.(ssa.CallInstruction)
+			if !ok {
+				return false
+			}
+			c := call.Common()
+			switch {
+			case c.IsInvoke() && c.Value == v && c.Method.Name() == "ServeHTTP" && !slices.Contains(c.Args, v):
+			case !c.IsInvoke() && c.StaticCallee() != nil && c.StaticCallee().Name() == "ServeHTTP" && c.Signature().Recv() != nil &&
+				len(c.Args) > 0 && c.Args[0] == v && !slices.Contains(c.Args[1:], v):
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch v := instr.(type) {
+			case *ssa.FieldAddr:
+				p, ok := v.X.Type().Underlying().(*types.Pointer)
+				if !ok {
+					continue
+				}
+				if st, ok := p.Elem().Underlying().(*types.Struct); !ok || st.Field(v.Field) != field {
+					continue
+				}
+				for _, r := range *v.Referrers() {
+					switch u := r.(type) {
+					case *ssa.Store:
+						if u.Addr != v {
+							return false
+						}
+					case *ssa.UnOp:
+						if u.Op != token.MUL || !receiverOnly(u) {
+							return false
+						}
+					case *ssa.DebugRef:
+					default:
+						if !receiverOnly(v) {
+							return false
+						}
+					}
+				}
+			case *ssa.Field:
+				if st, ok := v.X.Type().Underlying().(*types.Struct); ok && st.Field(v.Field) == field && !receiverOnly(v) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // routeNameRE is a route's name as a key of a map of api writes it: "<METHOD> <path>".
@@ -4584,11 +6226,11 @@ func (r *readClass) value(e ast.Expr, env map[types.Object]constant.Value) (cons
 	return tv.Value, tv.Value != nil
 }
 
-// censusSchema is the tables and views the census can name: those the migrations in dir leave
-// (schemaOf), and the migration runner's own table (migrationVersionsTable), which B's statements
-// read like any table: the store's health check reads its newest version, and a document step's
-// catch-up, a post's history read at a cut and the comments, messages and projects shadows the
-// time a migration applied.
+// censusSchema is what the census can name: what the migrations in dir leave (schemaOf), and the
+// migration runner's own table (migrationVersionsTable), which B's statements read like any table:
+// the store's health check reads its newest version, and a document step's catch-up, a post's
+// history read at a cut and the comments, messages and projects shadows the time a migration
+// applied. A function's body that reads that table is read again with it (resolve).
 func censusSchema(dir string, pkgs []*packages.Package) (migrated, error) {
 	sch, err := schemaOf(dir)
 	if err != nil {
@@ -4599,6 +6241,7 @@ func censusSchema(dir string, pkgs []*packages.Package) (migrated, error) {
 		return migrated{}, err
 	}
 	sch.tables[name] = versions
+	sch.resolve()
 	return sch, nil
 }
 
@@ -4706,39 +6349,50 @@ func shadowSites(st site, sch migrated) (sites []site, bound string, err error) 
 	return sites, bound, nil
 }
 
-// initCallees is each module function called in the initializer of a module global fn reads: a
-// statement fn sends from that global runs those functions' text, which the census reads where it
-// is written, so they count among fn's successors.
+// initCallees is each module function called in the initializer of a module global fn reads, or of
+// a global such an initializer reads, through any number of them: a statement fn sends from that
+// global runs those functions' text, which the census reads where it is written, so they count
+// among fn's successors.
 func initCallees(prog *ssa.Program, fn *ssa.Function, globals map[types.Object]globalSource) []*ssa.Function {
 	var next []*ssa.Function
 	seen := map[types.Object]bool{}
+	var queue []types.Object
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			for _, op := range instr.Operands(nil) {
 				if op == nil || *op == nil {
 					continue
 				}
-				g, ok := (*op).(*ssa.Global)
-				if !ok || seen[g.Object()] {
-					continue
+				if g, ok := (*op).(*ssa.Global); ok && !seen[g.Object()] {
+					seen[g.Object()] = true
+					queue = append(queue, g.Object())
 				}
-				seen[g.Object()] = true
-				src, ok := globals[g.Object()]
-				if !ok {
-					continue
-				}
-				ast.Inspect(src.expr, func(n ast.Node) bool {
-					if call, ok := n.(*ast.CallExpr); ok {
-						if callee := calleeOf(src.info, call); callee != nil {
-							if f := prog.FuncValue(callee); f != nil {
-								next = append(next, f)
-							}
-						}
-					}
-					return true
-				})
 			}
 		}
+	}
+	for ; len(queue) > 0; queue = queue[1:] {
+		src, ok := globals[queue[0]]
+		if !ok {
+			continue
+		}
+		ast.Inspect(src.expr, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				if callee := calleeOf(src.info, n); callee != nil {
+					if f := prog.FuncValue(callee); f != nil {
+						next = append(next, f)
+					}
+				}
+			case *ast.Ident:
+				if o := src.info.Uses[n]; o != nil && !seen[o] {
+					if _, global := globals[o]; global {
+						seen[o] = true
+						queue = append(queue, o)
+					}
+				}
+			}
+			return true
+		})
 	}
 	return next
 }
@@ -4769,8 +6423,12 @@ func renderGlobals(pkgs []*packages.Package) map[types.Object]string {
 	return out
 }
 
-func looksSQL(s string) bool {
-	return len(s) >= 12 && sqlVerb.MatchString(s) && sqlClause.MatchString(s)
+// looksSQL reports whether s reads as SQL: a verb and a clause of a statement, or a call of a
+// function the migrations leave (called, migrated.called; nil where the census reads none), as an
+// access clause handed to another statement is, whose reads are the function's, held where its
+// text is rendered.
+func looksSQL(s string, called *regexp.Regexp) bool {
+	return len(s) >= 12 && (sqlVerb.MatchString(s) && sqlClause.MatchString(s) || called != nil && called.MatchString(s))
 }
 
 func isString(t types.Type) bool {
@@ -4867,7 +6525,8 @@ func render(info *types.Info, e ast.Expr, globals map[types.Object]string) strin
 // (bindParams), reassigns written by body and parameter, binding holds each function being
 // bound, and unbound is why each parameter paramTexts leaves out is left out; trace, while a
 // statement is read, is each field (fieldName) and parameter it reads by a closed set, with that
-// set's texts.
+// set's texts. called is a call of a function the migrations leave (migrated.called), which makes
+// a text SQL (looksSQL), and place a position's file, line and column (statement.place).
 type renderer struct {
 	globals     map[types.Object]string
 	globalExprs map[types.Object]globalSource
@@ -4878,6 +6537,7 @@ type renderer struct {
 	calls       map[*types.Func][]callSite
 	escapes     map[*types.Func]token.Pos
 	position    func(token.Pos) string
+	place       func(token.Pos) string
 	choices     map[ast.Node][]choiceKey
 	expanded    map[*ast.CompositeLit][]structLiteral
 	expanding   map[*ast.CompositeLit]bool
@@ -4887,6 +6547,16 @@ type renderer struct {
 	reassigns   map[reassignKey]bool
 	unbound     map[unboundKey]string
 	trace       map[string][]string
+	called      *regexp.Regexp
+}
+
+// placeOf is pos's file, line and column as r.place names them, or pos's position as rel names
+// it where r has no place.
+func (r *renderer) placeOf(pos token.Pos, rel func(token.Pos) string) string {
+	if r.place != nil {
+		return r.place(pos)
+	}
+	return rel(pos)
 }
 
 // structSource is every composite literal of one module struct type that names a field, each read
@@ -6822,7 +8492,7 @@ type binder struct {
 // bodyStatements is renderedStatements of the function whose body and type are body and ftype,
 // read with its package's info. A statement that reads a table whose name the census cannot read
 // is read again with the function's string parameters bound to the texts every call of it passes
-// them (b).
+// them (b). Each call of a CopyFrom method is a statement too, the COPY it sends (copyFrom).
 func (r *renderer) bodyStatements(info *types.Info, body *ast.BlockStmt, ftype *ast.FuncType, b binder, rel func(token.Pos) string) []statement {
 	assignedValue, target := map[ast.Expr]bool{}, map[ast.Expr]bool{}
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -6859,7 +8529,7 @@ func (r *renderer) bodyStatements(info *types.Info, body *ast.BlockStmt, ftype *
 			return true
 		}
 		text := render(info, e, r.globals)
-		if !looksSQL(text) {
+		if !looksSQL(text, r.called) {
 			return true
 		}
 		var variants, own []string
@@ -6887,7 +8557,7 @@ func (r *renderer) bodyStatements(info *types.Info, body *ast.BlockStmt, ftype *
 		parse()
 		pos := rel(e.Pos())
 		reading := slices.Clone(variants)
-		wide := rebuilds[pos].template == "" && readsUnreadTable(statement{text: text, reading: strings.Join(reading, variantSep)})
+		wide := !hasRebuild(statement{pos: pos, text: text}) && readsUnreadTable(statement{text: text, reading: strings.Join(reading, variantSep)})
 		if wide {
 			maxVariants = wideVariants
 			bound := b.bind()
@@ -6933,7 +8603,7 @@ func (r *renderer) bodyStatements(info *types.Info, body *ast.BlockStmt, ftype *
 			variants = slices.Compact(slices.Sorted(slices.Values(append(variants, again...))))
 			parse()
 		}
-		s := statement{pos: pos, text: text, variants: strings.Join(variants, variantSep), parsed: strings.Join(parsed, variantSep), own: strings.Join(own, variantSep), reading: strings.Join(reading, variantSep)}
+		s := statement{pos: pos, place: r.placeOf(e.Pos(), rel), text: text, variants: strings.Join(variants, variantSep), parsed: strings.Join(parsed, variantSep), own: strings.Join(own, variantSep), reading: strings.Join(reading, variantSep)}
 		if wide && readsUnreadTable(s) {
 			if parts, replaced := r.partTexts(renderScope{info: info, body: body, env: b.bind(), visiting: map[types.Object]bool{}}, e, s, read); parts != nil {
 				variants = slices.Compact(slices.Sorted(slices.Values(append(variants, parts...))))
@@ -6965,12 +8635,22 @@ func (r *renderer) bodyStatements(info *types.Info, body *ast.BlockStmt, ftype *
 		})
 	}
 	params := paramIndex(ftype)
+	called := map[ast.Expr]bool{}
 	ast.Inspect(body, func(n ast.Node) bool {
 		if _, ok := n.(*ast.FuncLit); ok {
 			return false
 		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
+			return true
+		}
+		called[call.Fun] = true
+		if text, ok := copyFrom(info, call, ftype, b.name); ok {
+			s := statement{pos: rel(call.Pos()), place: r.placeOf(call.Pos(), rel), text: text}
+			if parseText(text) != nil {
+				s.parsed = text
+			}
+			out = append(out, s)
 			return true
 		}
 		at, walks := r.walks[calleeOf(info, call)]
@@ -6981,11 +8661,97 @@ func (r *renderer) bodyStatements(info *types.Info, body *ast.BlockStmt, ftype *
 			return true
 		}
 		if slices.ContainsFunc(r.alts(sc, call.Args[at]), func(start string) bool { return !reachableStart.MatchString(strings.TrimSpace(start)) }) {
-			out = append(out, statement{pos: rel(call.Pos()), text: render(info, call, r.globals), walkUnreached: true})
+			out = append(out, statement{pos: rel(call.Pos()), place: r.placeOf(call.Pos(), rel), text: render(info, call, r.globals), walkUnreached: true})
+		}
+		return true
+	})
+	ast.Inspect(body, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
+		}
+		if sel, ok := n.(*ast.SelectorExpr); ok && !called[sel] && copyFromValue(info, sel) {
+			text := "copy ⟨" + types.ExprString(sel) + "⟩ from stdin"
+			out = append(out, statement{pos: rel(sel.Pos()), place: r.placeOf(sel.Pos(), rel), text: text, parsed: text})
 		}
 		return true
 	})
 	return out
+}
+
+// identifierType is pgx's Identifier, the table name a CopyFrom call takes.
+const identifierType = "github.com/jackc/pgx/v5.Identifier"
+
+// copyFrom is the statement call, a call of a CopyFrom method of pgx or of the module's that takes
+// a table's pgx.Identifier, sends: a COPY of that table FROM STDIN, which writes the table, so it
+// fires its insert triggers (writtenTables), and reads none of its rows, as a plain INSERT reads
+// none. The table is its first argument of that type, named as Identifier.Sanitize names it where
+// the argument is a literal of constant parts, and a part the census cannot read otherwise, which
+// unreadStatements fails naming. A call in a function named CopyFrom (fname, ftype) that passes on
+// its own Identifier parameter sends none of its own: each call of that function is a call of a
+// CopyFrom method, read where it is written, and a method value of it fails naming it
+// (copyFromValue).
+func copyFrom(info *types.Info, call *ast.CallExpr, ftype *ast.FuncType, fname string) (string, bool) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "CopyFrom" {
+		return "", false
+	}
+	at := slices.IndexFunc(call.Args, func(a ast.Expr) bool {
+		tv, ok := info.Types[ast.Unparen(a)]
+		return ok && tv.Type != nil && types.TypeString(tv.Type, nil) == identifierType
+	})
+	if at < 0 {
+		return "", false
+	}
+	arg := ast.Unparen(call.Args[at])
+	if id, ok := arg.(*ast.Ident); ok && fname == "CopyFrom" && ftype.Params != nil {
+		for _, field := range ftype.Params.List {
+			for _, name := range field.Names {
+				if info.Defs[name] != nil && info.Defs[name] == info.Uses[id] {
+					return "", false
+				}
+			}
+		}
+	}
+	table := "⟨" + types.ExprString(arg) + "⟩"
+	if lit, ok := arg.(*ast.CompositeLit); ok {
+		var parts []string
+		for _, elt := range lit.Elts {
+			tv := info.Types[elt]
+			if tv.Value == nil || tv.Value.Kind() != constant.String {
+				parts = nil
+				break
+			}
+			parts = append(parts, sanitized(constant.StringVal(tv.Value)))
+		}
+		if parts != nil {
+			table = strings.Join(parts, ".")
+		}
+	}
+	return "copy " + table + " from stdin", true
+}
+
+// copyFromValue reports whether sel, a selector no call calls, is a CopyFrom method value that
+// takes a pgx.Identifier: whatever calls it later sends a COPY of a table the census cannot name
+// where it is written, so the census reads it as one whose table it cannot read, and fails naming
+// it (unreadStatements).
+func copyFromValue(info *types.Info, sel *ast.SelectorExpr) bool {
+	if sel.Sel.Name != "CopyFrom" {
+		return false
+	}
+	tv, ok := info.Types[sel]
+	if !ok || tv.Type == nil {
+		return false
+	}
+	sig, ok := tv.Type.Underlying().(*types.Signature)
+	if !ok {
+		return false
+	}
+	for i := range sig.Params().Len() {
+		if types.TypeString(sig.Params().At(i).Type(), nil) == identifierType {
+			return true
+		}
+	}
+	return false
 }
 
 // tableRef is one table a statement reads, under one alias, the schema the statement names it in
@@ -7047,32 +8813,34 @@ func (s *scope) cteOf(alias string) string {
 
 // classifier holds the tables one statement reads (refs) and, by the address of each SELECT's
 // parse node, the scope it reads in (scopes); a read of a view is a read of its definition's query.
+// unread is why it cannot hold a read of a function's body or a trigger's (migrated.calls, fired).
 type classifier struct {
 	schema  migrated
 	refs    []*tableRef
 	scopes  map[uintptr]*scope
 	cteUses map[string]int
 	pushes  bool
+	unread  []string
 }
 
 // classify is the sites of statement s: none for a value another statement renders in its place
-// (inlined), whose reads that statement's sites hold, though a rebuild at its position is held to
-// its text (drift); graph_tuples whole for a walk start the closure cannot reach (walkUnreached);
-// those of its rebuild where it has one (rebuilds); and otherwise the union of each parsing text's
+// (inlined), whose reads that statement's sites hold; graph_tuples whole for a walk start the
+// closure cannot reach (walkUnreached); those of its rebuild where it has one (rebuildOf); and
+// otherwise the union of each parsing text's
 // (classifyTree), read whole and unclassified each schema table whose name, or the name of a view
-// that reads it (baseTables), stands as a word of the SQL of a text of its reading that does not
-// parse (unparsedTexts), whatever a parsing text reads of it, each table a name completed at run
-// time can complete to, read whole (completions), and, read whole and unclassified, each table
-// that none of them reads and that one of s's own texts (its calls left unread, as their callees'
-// statements read their tables where they are written) mentions, itself or through a view, where
-// it does not parse, or in a ⟨part⟩ where it does. unknown is each name a parsing text reads as a
-// table that is no table or view of sch and that no completion reads, a name a run-time part
-// completes to none of them written with a trailing … (unnamedRelations).
+// that reads it (named), stands as a word of the SQL of a text of its reading that does not parse
+// (unparsedTexts), whatever a parsing text reads of it, and each table a function such a text calls
+// reads (callsIn), each table a name completed at run time can complete to, read whole
+// (completions), and, read whole and unclassified, each table that none of them reads and that one
+// of s's own texts (its calls left unread, as their callees' statements read their tables where
+// they are written) mentions, itself or through a view, where it does not parse, or in a ⟨part⟩
+// where it does. unknown is each name a parsing text reads as a table that is no table or view of
+// sch and that no completion reads, a name a run-time part completes to none of them written with
+// … where the part stands, each name a text that does not parse reads where FROM or JOIN names a
+// relation that is none of them (unparsedRelations), for unnamedRelations to fail naming or pass by
+// its reasons, and each function, trigger or view whose reads the census cannot hold, with why.
 func classify(s statement, sch migrated) (out []site, unknown []string) {
 	if s.inlined {
-		if r, ok := rebuilds[s.pos]; ok {
-			fail(r.drift(s))
-		}
 		return nil, nil
 	}
 	if s.walkUnreached {
@@ -7100,13 +8868,20 @@ func classify(s statement, sch migrated) (out []site, unknown []string) {
 		}
 	}
 	for _, text := range s.unparsedTexts() {
-		code, _ := sqlCode(placeholder.ReplaceAllString(text, " "))
-		for _, word := range nameWord.FindAllString(strings.ToLower(code), -1) {
-			for _, t := range sch.named(word) {
-				sited[t] = true
-				add(site{Table: t, Pos: s.pos, Rule: "whole-unclassified"})
-			}
+		code, _ := sqlCode(placeholder.ReplaceAllString(text, "\x00"))
+		code = strings.ToLower(code)
+		held := sch.callsIn(code)
+		for _, word := range nameWord.FindAllString(code, -1) {
+			r := sch.named(word)
+			held.tables = append(held.tables, r.tables...)
+			held.unread = append(held.unread, r.unread...)
 		}
+		for _, t := range held.tables {
+			sited[t] = true
+			add(site{Table: t, Pos: s.pos, Rule: "whole-unclassified"})
+		}
+		unknown = append(unknown, held.unread...)
+		unknown = append(unknown, unparsedRelations(text, code, sch)...)
 	}
 	for _, text := range append([]string{s.text}, strings.Split(s.own, variantSep)...) {
 		unread := text
@@ -7114,14 +8889,17 @@ func classify(s statement, sch migrated) (out []site, unknown []string) {
 			unread = strings.Join(placeholder.FindAllString(text, -1), " ")
 		}
 		for _, m := range mentionedRE.FindAllStringSubmatch(strings.ToLower(unread), -1) {
-			for _, t := range sch.named(m[1]) {
+			r := sch.named(m[1])
+			for _, t := range r.tables {
 				if !sited[t] {
 					add(site{Table: t, Pos: s.pos, Rule: "whole-unclassified"})
 				}
 			}
+			unknown = append(unknown, r.unread...)
 		}
 	}
-	completed := completions(s, sch)
+	completed, unread := completions(s, sch)
+	unknown = append(unknown, unread...)
 	for _, tables := range completed {
 		for _, t := range tables {
 			sited[t] = true
@@ -7130,6 +8908,16 @@ func classify(s statement, sch migrated) (out []site, unknown []string) {
 	}
 	var names []string
 	for _, name := range slices.Compact(slices.Sorted(slices.Values(unknown))) {
+		if strings.Contains(name, "census_unread_") && !standIn.MatchString(strings.TrimPrefix(name, "public.")) {
+			if key, ok := completionOf(name, completed); ok {
+				if len(completed[key]) == 0 {
+					names = append(names, strings.TrimPrefix(key, "completed "))
+				}
+				continue
+			}
+			names = append(names, name)
+			continue
+		}
 		switch tables, ok := completed["completed "+name+"…"]; {
 		case !ok:
 			names = append(names, name)
@@ -7140,40 +8928,118 @@ func classify(s statement, sch migrated) (out []site, unknown []string) {
 	return out, names
 }
 
-// named is the tables a read of name reads: the table name, or each table the view name's
-// definition reads (baseTables); none for any other name.
-func (sch migrated) named(name string) []string {
-	if sch.tables[name] != nil {
-		return []string{name}
-	}
-	return sch.baseTables(name)
-}
+// standIn is the whole of a name unreadParts stands in for a part the census cannot read.
+var standIn = regexp.MustCompile(`^census_unread_[0-9]+$`)
 
-// baseTables is each table the definition of the view name reads, through each view it reads.
-func (sch migrated) baseTables(name string) []string {
-	var out []string
-	var walk func(v any)
-	walk = func(v any) {
-		switch tv := v.(type) {
-		case map[string]any:
-			if rel, _ := tv["relname"].(string); rel != "" {
-				if sch.tables[rel] != nil {
-					out = append(out, rel)
-				} else if def := sch.views[rel]; def != nil {
-					walk(def)
-				}
-			}
-			for _, x := range tv {
-				walk(x)
-			}
-		case []any:
-			for _, x := range tv {
-				walk(x)
-			}
+// completionOf is the completion of completed (by "completed " and its start…end, completions)
+// that name, a name a parsing text of a statement reads as a table, stands for: name holds, between
+// the completion's start and end, the stand-in unreadParts writes for the part that completes it
+// (census_unread_N, followed by a dot where a letter follows the part); false where none does.
+func completionOf(name string, completed map[string][]string) (string, bool) {
+	for _, key := range slices.Sorted(maps.Keys(completed)) {
+		start, end, _ := strings.Cut(strings.TrimPrefix(key, "completed "), "…")
+		if regexp.MustCompile(`^(?:public\.)?` + regexp.QuoteMeta(start) + `census_unread_[0-9]+\.?` + regexp.QuoteMeta(end) + `$`).MatchString(name) {
+			return key, true
 		}
 	}
-	walk(sch.views[name])
-	return slices.Compact(slices.Sorted(slices.Values(out)))
+	return "", false
+}
+
+// named is what a read of name reads, a word of a text the census cannot parse or a name a part
+// mentions: the table name, a materialized view's own rows among them, and what a read of the view
+// name reads (migrated.viewed): each table its definition reads, through each view it reads and
+// each function it calls; nothing for any other name.
+func (sch migrated) named(name string) reads {
+	var r reads
+	if sch.tables[name] != nil {
+		r.tables = append(r.tables, name)
+	}
+	if v, ok := sch.viewed[name]; ok {
+		r.tables = append(r.tables, v.tables...)
+		r.unread = append(r.unread, v.unread...)
+	}
+	return r
+}
+
+// fromWord is a name a text writes where FROM or JOIN names a relation, schema-qualified or not.
+var fromWord = regexp.MustCompile(`\b(from|join)\s+(?:only\s+)?(?:([a-z_][a-z0-9_]*)\s*\.\s*)?([a-z_][a-z0-9_]*)`)
+
+// relationEnd is how SQL goes on after a relation FROM or JOIN names, past a star for its
+// descendant tables and an alias, a whole word: the text ends, or a part, a comma, a parenthesis,
+// a semicolon or a word that goes on with a FROM list or a statement follows. A text that goes on
+// otherwise is no statement Postgres parses there, as a sentence of prose is not.
+var relationEnd = regexp.MustCompile(`^\s*(?:\*\s*)?(?:(?:as\s+)?[a-z_][a-z0-9_]*\b\s*)?(?:$|[,();\x00]|(?:where|join|inner|left|right|full|cross|natural|on|using|group|order|limit|offset|union|except|intersect|for|returning|window|having|fetch|tablesample|with|when|then|else|end|select|values|set|do|into)\b)`)
+
+// unfollowed marks a name unparsedRelations gives that SQL cannot follow as the text does after it
+// (relationEnd), for unnamedRelations to pass where the census cannot tell whether the text
+// reaches a database call.
+const unfollowed = "#unfollowed"
+
+// unparsedRelations is each name text, a text of a statement that does not parse, reads where FROM
+// or JOIN names a relation that is no table or view of sch, no common table expression text
+// defines (cteDefinition) and no system catalog's, schema-qualified where text qualifies it, read
+// in code, text's SQL as sqlCode gives it, lowercased, each part the census could not read a NUL,
+// and marked unfollowed where SQL cannot go on as the text does after it. A name a part completes
+// is the completion rule's (completions), a name a parenthesis follows is a function's, whose
+// reads are its call's (callsIn), and the FROM of IS DISTINCT FROM or of a function's arguments
+// names no relation (argumentFrom).
+func unparsedRelations(text, code string, sch migrated) []string {
+	defined := map[string]bool{}
+	for _, m := range cteDefinition.FindAllStringSubmatch(text, -1) {
+		defined[strings.ToLower(m[1])] = true
+	}
+	var out []string
+	for _, loc := range fromWord.FindAllStringSubmatchIndex(code, -1) {
+		after := code[loc[1]:]
+		schema, name := "", code[loc[6]:loc[7]]
+		if loc[4] >= 0 {
+			schema = code[loc[4]:loc[5]]
+		}
+		written := name
+		if schema != "" {
+			written = schema + "." + name
+		}
+		switch {
+		case code[loc[2]:loc[3]] == "from" && argumentFrom(code[:loc[0]]),
+			strings.HasPrefix(after, "\x00"),
+			strings.HasPrefix(strings.TrimLeft(after, " \t\r\n"), "("),
+			schema == "" && (name == "lateral" || name == "rows"),
+			schema == "pg_catalog", schema == "information_schema", schema == "" && strings.HasPrefix(name, "pg_"),
+			(schema == "" || schema == "public") && (sch.tables[name] != nil || sch.views[name] != nil),
+			schema == "" && defined[name]:
+		case !relationEnd.MatchString(after):
+			out = append(out, written+unfollowed)
+		default:
+			out = append(out, written)
+		}
+	}
+	return out
+}
+
+// argumentFrom reports whether a FROM that follows before names no relation: IS [NOT] DISTINCT
+// FROM's, or one among the arguments of EXTRACT, SUBSTRING, TRIM, OVERLAY or POSITION.
+func argumentFrom(before string) bool {
+	if lastWord.FindString(strings.TrimRight(before, " \t\r\n")) == "distinct" {
+		return true
+	}
+	depth := 0
+	for i := len(before) - 1; i >= 0; i-- {
+		switch before[i] {
+		case ')':
+			depth++
+		case '(':
+			if depth > 0 {
+				depth--
+				continue
+			}
+			switch lastWord.FindString(strings.TrimRight(before[:i], " \t\r\n")) {
+			case "extract", "substring", "trim", "overlay", "position":
+				return true
+			}
+			return false
+		}
+	}
+	return false
 }
 
 // copyTree is a copy of the parse tree v that shares no map or list with it, so a classifier that
@@ -7198,28 +9064,37 @@ func copyTree(v any) any {
 
 // completedName is a name written where a table is named, after a word that names the place or a
 // comma that continues a FROM list (fromListComma), that a part the census cannot read completes
-// (its start, and the name characters after the part), or that ends a text, which the code can
-// complete when it writes the next.
-var completedName = regexp.MustCompile(`(?i)(\b(?:from|join|into|update|using)\s+|,\s*)(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)(?:(⟨[^⟩]*⟩)([a-z0-9_]*)|$)`)
+// (its start, which may be none, as a schema prefix's part leaves it, and the name characters after
+// the part), or that ends a text, which the code can complete when it writes the next.
+var completedName = regexp.MustCompile(`(?i)(\b(?:from|join|into|update|using|copy)\s+|,\s*)(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)?(?:(⟨[^⟩]*⟩)([a-z0-9_]*)|$)`)
 
 // completions is, by "completed" and each name completed at run time in a text of s (completedName),
 // with … where the run-time part stands, the schema tables it can complete to: those whose names
-// start with its start and end with what follows the part, and those each view so named reads
-// (baseTables). A name that ends a text is one only where it is no schema table or view and no
-// common table expression the text defines, since a text that ends a complete name is read as
-// that name.
-func completions(s statement, sch migrated) map[string][]string {
+// start with its start and end with what follows the part, and what each view so named reads
+// (named); and why the census cannot hold the reads of such a view. A name that ends a text is one
+// only where it is no schema table or view and no common table expression the text defines, since
+// a text that ends a complete name is read as that name; a part with neither a start nor an end is
+// a table part, which unreadStatements fails naming.
+func completions(s statement, sch migrated) (map[string][]string, []string) {
 	out := map[string][]string{}
+	var unread []string
 	texts := append([]string{s.text}, strings.Split(s.variants, variantSep)...)
 	texts = append(texts, strings.Split(s.own, variantSep)...)
+	texts = append(texts, s.readingTexts()...)
 	for _, text := range slices.Compact(slices.Sorted(slices.Values(texts))) {
 		for _, loc := range completedName.FindAllStringSubmatchIndex(text, -1) {
 			if text[loc[2]] == ',' && !fromListComma(text[:loc[2]]) {
 				continue
 			}
-			start, part, end := strings.ToLower(text[loc[4]:loc[5]]), "", ""
+			start, part, end := "", "", ""
+			if loc[4] >= 0 {
+				start = strings.ToLower(text[loc[4]:loc[5]])
+			}
 			if loc[6] >= 0 {
 				part, end = text[loc[6]:loc[7]], strings.ToLower(text[loc[8]:loc[9]])
+			}
+			if start == "" && end == "" {
+				continue
 			}
 			if part == "" {
 				defines := regexp.MustCompile(`(?i)(?:^|[\s,(])` + regexp.QuoteMeta(start) + `\s*(?:\([^)]*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(`)
@@ -7229,14 +9104,16 @@ func completions(s statement, sch migrated) map[string][]string {
 			}
 			name := "completed " + start + "…" + end
 			for _, t := range append(slices.Collect(maps.Keys(sch.tables)), slices.Collect(maps.Keys(sch.views))...) {
-				if strings.HasPrefix(t, start) && strings.HasSuffix(t, end) && len(t) >= len(start)+len(end) {
-					out[name] = append(out[name], sch.named(t)...)
+				if completes(t, start, end) {
+					r := sch.named(t)
+					out[name] = append(out[name], r.tables...)
+					unread = append(unread, r.unread...)
 				}
 			}
 			out[name] = slices.Compact(slices.Sorted(slices.Values(out[name])))
 		}
 	}
-	return out
+	return out, unread
 }
 
 // parseText is the parse tree of one text of a statement, its unread parts stood in for as in a
@@ -7438,9 +9315,9 @@ var operandBefore = map[string]bool{
 }
 
 // unreadTablePart is a part the census could not read written where a table is named, after a word
-// that names the place or a comma that continues a FROM list (fromListComma), with the name
-// characters that follow it, and its source.
-var unreadTablePart = regexp.MustCompile(`(?i)(\b(?:from|join|into|update|using)\s+|,\s*)(?:only\s+)?(?:public\.)?\$?(⟨([^⟩]*)⟩\w*)`)
+// that names the place (a COPY's among them, copyFrom) or a comma that continues a FROM list
+// (fromListComma), with the name characters that follow it, and its source.
+var unreadTablePart = regexp.MustCompile(`(?i)(\b(?:from|join|into|update|using|copy)\s+|,\s*)(?:only\s+)?(?:public\.)?\$?(⟨([^⟩]*)⟩\w*)`)
 
 // unreadTableParts is the source of each part of text the census could not read where a table is
 // named, but of a name text itself defines as a common table expression, and of the target of an
@@ -7891,6 +9768,7 @@ func classifyRead(pos string, tree any, sch migrated, whole bool) (out []site, u
 			out = append(out, st)
 		}
 	}
+	unknown = append(unknown, c.unread...)
 	return out, slices.Compact(slices.Sorted(slices.Values(unknown)))
 }
 
@@ -7930,8 +9808,17 @@ func list(v any) []any {
 	return l
 }
 
+// walk adds the reads of v, a node of the parse tree of a statement read in sc, to c: each call of
+// a function the migrations leave reads each table its body reads (call), and each write of a
+// table each table the triggers it fires read (fire), both held whole.
 func (c *classifier) walk(v any, sc *scope) {
 	if kind, body, ok := node(v); ok {
+		if kind == "FuncCall" {
+			c.call(body)
+		}
+		for _, w := range writtenTables(kind, body) {
+			c.hold(c.schema.fire(w))
+		}
 		switch kind {
 		case "SelectStmt":
 			c.selectStmt(body, sc)
@@ -7959,6 +9846,22 @@ func (c *classifier) walk(v any, sc *scope) {
 		case "InsertStmt":
 			c.insert(body, sc)
 			return
+		case "MergeStmt":
+			inner := &scope{aliases: map[string]*tableRef{}, parent: sc}
+			c.withClause(body, inner)
+			c.from(body["relation"], inner)
+			c.from(body["sourceRelation"], inner)
+			for _, k := range []string{"joinCondition", "mergeWhenClauses", "returningList"} {
+				c.walk(body[k], inner)
+			}
+			return
+		case "CopyStmt":
+			inner := &scope{aliases: map[string]*tableRef{}, parent: sc}
+			if from, _ := body["is_from"].(bool); !from && body["relation"] != nil {
+				c.from(body["relation"], inner)
+			}
+			c.walk(body["query"], inner)
+			return
 		case "SubLink":
 			c.selectOf(body["subselect"], sc)
 			c.walk(body["testexpr"], sc)
@@ -7979,6 +9882,24 @@ func (c *classifier) walk(v any, sc *scope) {
 			c.walk(x, sc)
 		}
 	}
+}
+
+// call holds what a call of a function the migrations leave reads (migrated.calls), where body,
+// a FuncCall, names one in public.
+func (c *classifier) call(body map[string]any) {
+	if name, ok := publicName(svals(list(body["funcname"]))); ok {
+		if r, ok := c.schema.calls[name]; ok {
+			c.hold(r)
+		}
+	}
+}
+
+// hold adds each table of r to c's reads, whole, and keeps why the census cannot hold the rest.
+func (c *classifier) hold(r reads) {
+	for _, t := range r.tables {
+		c.refs = append(c.refs, &tableRef{table: t, keys: map[string]bool{}})
+	}
+	c.unread = append(c.unread, r.unread...)
 }
 
 // qual is a filter a statement applies, its WHERE or a join's condition, and keyable, the tables
@@ -8351,10 +10272,14 @@ func (c *classifier) from(v any, sc *scope) []qual {
 			return nil
 		}
 		if def := c.schema.views[table]; def != nil && (schema == "" || schema == "public") {
-			// The definition's names were resolved where the view was created, not among this
-			// statement's common table expressions, so its query is walked in no scope of the
-			// statement's.
+			// The definition's names were bound where the view was created, and follow each rename
+			// since (renameRelation), not this statement's common table expressions, so its query is
+			// walked in no scope of the statement's. A materialized view's rows are a snapshot of
+			// their own, read whole beside what its definition reads.
 			c.walk(copyTree(def), nil)
+			if c.schema.tables[table] != nil {
+				c.hold(reads{tables: []string{table}})
+			}
 			sc.aliases[alias] = nil
 			return nil
 		}
@@ -8923,28 +10848,81 @@ func siteID(st site) string {
 	return string(raw)
 }
 
-// migrated is what the migrations leave: each table with its columns, and each view, plain or
-// materialized, with the query its definition runs, a SelectStmt parse node.
+// migrated is what the migrations leave: each table with its columns, a materialized view among
+// them with none, since its rows are a snapshot of its own, whose columns key no read the census
+// knows; each view, plain or materialized, with the query its definition runs, a SelectStmt parse
+// node; each function the migrations create in public, by name, with each of its overloads; and
+// each table's triggers, by table and name. Once resolve has run, calls is what a call of each
+// function reads, fired what a write of each table reads through the triggers it fires, by the
+// write's trigger event, viewed what a read of each view reads (reads), and called a call of one
+// of those functions as SQL writes it: its name, in public or unqualified, and its parenthesis.
 type migrated struct {
-	tables map[string]map[string]bool
-	views  map[string]any
+	tables    map[string]map[string]bool
+	views     map[string]any
+	functions map[string][]*sqlFunction
+	triggers  map[string]map[string]sqlTrigger
+	calls     map[string]reads
+	fired     map[string]map[int]reads
+	viewed    map[string]reads
+	called    *regexp.Regexp
 }
 
-// schemaOf is the tables and views the migrations leave, read in file order: a table created,
-// its columns added, renamed and dropped, and the table renamed and dropped; a view created,
-// replaced (CREATE OR REPLACE VIEW), renamed and dropped. A baseline (pgmigrate's, a file whose
-// first line is baselineMarker) builds for an empty database what the files it covers build,
-// which stay beside it, so the census reads those files and not the baseline, whose tables would
-// put back the columns of its cut over what the files that sort before it and it does not cover
-// add; it fails naming a covered file the directory does not hold.
+// sqlFunction is one overload of a function the migrations leave: its argument types, the parse
+// tree of each statement and expression its body runs, whether the body was bound where the
+// function was created (a BEGIN ATOMIC or RETURN body, whose names a later rename of a relation
+// follows, as a view's do), and why the census cannot read the body ("" where it can).
+type sqlFunction struct {
+	signature string
+	body      []any
+	atomic    bool
+	unread    string
+}
+
+// sqlTrigger is one trigger on a table: the function it runs, the events it fires on (the trigger
+// event bits), its WHEN condition's parse tree and the names its REFERENCING clause gives the
+// write's transition tables, the old and new rows of the table, which its function reads as such.
+type sqlTrigger struct {
+	function    string
+	events      int
+	when        any
+	transitions []string
+}
+
+// The trigger events a write fires, the bits of a trigger's events as Postgres's parser writes
+// them (CreateTrigStmt's events, pg_trigger's tgtype).
+const (
+	onInsert   = 1 << 2
+	onDelete   = 1 << 3
+	onUpdate   = 1 << 4
+	onTruncate = 1 << 5
+)
+
+var triggerEvents = []int{onInsert, onDelete, onUpdate, onTruncate}
+
+// reads is what a call of a function, a write that fires a table's triggers or a read of a view
+// reads: each table, held whole, and why the census cannot read the rest, each naming the
+// function, trigger or view and the reason, for unnamedRelations to fail naming.
+type reads struct {
+	tables []string
+	unread []string
+}
+
+// schemaOf is what the migrations leave, read in file order (apply): a table created, its columns
+// added, renamed and dropped, and the table renamed and dropped; a view, plain or materialized,
+// created, replaced (CREATE OR REPLACE VIEW), renamed and dropped; a function created, replaced,
+// renamed and dropped; a trigger created, replaced, renamed and dropped; and what each statement
+// of a DO block leaves. A baseline (pgmigrate's, a file whose first line is baselineMarker) builds
+// for an empty database what the files it covers build, which stay beside it, so the census reads
+// those files and not the baseline, whose tables would put back the columns of its cut over what
+// the files that sort before it and it does not cover add; it fails naming a covered file the
+// directory does not hold, and each file whose statements it cannot read.
 func schemaOf(dir string) (migrated, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
 	if err != nil {
 		return migrated{}, err
 	}
 	sort.Strings(files)
-	tables := map[string]map[string]bool{}
-	views := map[string]any{}
+	sch := migrated{tables: map[string]map[string]bool{}, views: map[string]any{}, functions: map[string][]*sqlFunction{}, triggers: map[string]map[string]sqlTrigger{}}
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
@@ -8958,104 +10936,1128 @@ func schemaOf(dir string) (migrated, error) {
 			}
 			continue
 		}
-		tree, err := parseJSON(string(raw))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "migration %s does not parse: %v\n", filepath.Base(f), err)
-			continue
+		if err := sch.apply(string(raw), filepath.Base(f)); err != nil {
+			return migrated{}, err
 		}
-		root, _ := tree.(map[string]any)
-		for _, st := range list(root["stmts"]) {
-			raw, _ := st.(map[string]any)
-			kind, body, ok := node(raw["stmt"])
-			if !ok {
+	}
+	sch.resolve()
+	return sch, nil
+}
+
+// apply reads sql, the migration file file, into sch statement by statement. It fails naming file
+// where sql does not parse: a file the census skipped would leave an older definition of each
+// view, function and trigger it replaces, and none of the tables it creates.
+func (sch migrated) apply(sql, file string) error {
+	tree, err := parseJSON(sql)
+	if err != nil {
+		return fmt.Errorf("the migration %s does not parse, so the census cannot read what it leaves (schemaOf): %w", file, err)
+	}
+	root, _ := tree.(map[string]any)
+	for _, raw := range list(root["stmts"]) {
+		st, _ := raw.(map[string]any)
+		if err := sch.applyStatement(st["stmt"], statementSource(sql, st), file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// statementSource is the text of st, one statement of the parse of sql, by its location and
+// length, a length of 0 running to the end of sql.
+func statementSource(sql string, st map[string]any) string {
+	at, _ := st["stmt_location"].(float64)
+	n, _ := st["stmt_len"].(float64)
+	start, end := min(int(at), len(sql)), len(sql)
+	if n > 0 {
+		end = min(start+int(n), len(sql))
+	}
+	return sql[start:end]
+}
+
+// applyStatement reads one statement of the migration file, v as Postgres's parser gives it and
+// text as written, into sch. A rename of a relation is followed in each stored definition bound
+// where it was made (renameRelation), and a DROP ... CASCADE drops each such definition that names
+// the relation (dropRelation). It fails naming file where the census cannot read what the
+// statement leaves: a DO block it cannot read (doBlock), a function created outside public
+// (createFunction), a relation or function moved to another schema, a prepared statement run, a
+// rename a stored definition cannot follow, or a call, run as the migration runs, of a function
+// that changes the schema or whose body the census cannot read (changer); a view's, a function's
+// or a trigger's own calls run only once it is read, called or fired.
+func (sch migrated) applyStatement(v any, text, file string) error {
+	kind, body, ok := node(v)
+	if !ok {
+		return nil
+	}
+	switch kind {
+	case "ViewStmt", "CreateFunctionStmt", "CreateTrigStmt", "DoStmt":
+	default:
+		if name := sch.changer(v); name != "" {
+			return fmt.Errorf("the migration %s calls %s, whose body changes the schema or is one the census cannot read, so it cannot tell what the call leaves (schemaOf): %s", file, name, strings.Join(strings.Fields(text), " "))
+		}
+	}
+	relname := func() string {
+		rel, _ := body["relation"].(map[string]any)
+		name, _ := rel["relname"].(string)
+		return name
+	}
+	switch kind {
+	case "CreateStmt":
+		cols := map[string]bool{}
+		for _, e := range list(body["tableElts"]) {
+			if k, def, ok := node(e); ok && k == "ColumnDef" {
+				if name, _ := def["colname"].(string); name != "" {
+					cols[name] = true
+				}
+			}
+		}
+		sch.tables[relname()] = cols
+	case "ViewStmt":
+		view, _ := body["view"].(map[string]any)
+		if name, _ := view["relname"].(string); name != "" {
+			sch.views[name] = body["query"]
+		}
+	case "CreateTableAsStmt":
+		into, _ := body["into"].(map[string]any)
+		rel, _ := into["rel"].(map[string]any)
+		if name, _ := rel["relname"].(string); name != "" && body["objtype"] == "OBJECT_MATVIEW" {
+			sch.views[name] = body["query"]
+			sch.tables[name] = map[string]bool{}
+		}
+	case "AlterTableStmt":
+		table := relname()
+		for _, cmd := range list(body["cmds"]) {
+			_, b, ok := node(cmd)
+			if !ok || sch.tables[table] == nil {
 				continue
 			}
-			relname := func() string {
-				rel, _ := body["relation"].(map[string]any)
-				name, _ := rel["relname"].(string)
-				return name
+			switch b["subtype"] {
+			case "AT_AddColumn":
+				if _, def, ok := node(b["def"]); ok {
+					if name, _ := def["colname"].(string); name != "" {
+						sch.tables[table][name] = true
+					}
+				}
+			case "AT_DropColumn":
+				if name, _ := b["name"].(string); name != "" {
+					delete(sch.tables[table], name)
+				}
 			}
-			switch kind {
-			case "CreateStmt":
-				cols := map[string]bool{}
-				for _, e := range list(body["tableElts"]) {
-					if k, def, ok := node(e); ok && k == "ColumnDef" {
-						if name, _ := def["colname"].(string); name != "" {
-							cols[name] = true
-						}
+		}
+	case "RenameStmt":
+		newName, _ := body["newname"].(string)
+		if newName == "" {
+			break
+		}
+		switch body["renameType"] {
+		case "OBJECT_TABLE", "OBJECT_VIEW", "OBJECT_MATVIEW":
+			return sch.renameRelation(relname(), newName, file)
+		case "OBJECT_COLUMN":
+			table := relname()
+			if oldName, _ := body["subname"].(string); sch.tables[table] != nil && oldName != "" {
+				delete(sch.tables[table], oldName)
+				sch.tables[table][newName] = true
+			}
+		case "OBJECT_FUNCTION":
+			if name, sig, all := functionObject(body["object"]); name != "" {
+				var moved []*sqlFunction
+				sch.functions[name] = slices.DeleteFunc(sch.functions[name], func(fn *sqlFunction) bool {
+					if all || fn.signature == sig {
+						moved = append(moved, fn)
+						return true
 					}
+					return false
+				})
+				if len(sch.functions[name]) == 0 {
+					delete(sch.functions, name)
 				}
-				tables[relname()] = cols
-			case "ViewStmt":
-				view, _ := body["view"].(map[string]any)
-				if name, _ := view["relname"].(string); name != "" {
-					views[name] = body["query"]
+				for _, fn := range moved {
+					sch.addFunction(newName, fn)
 				}
-			case "CreateTableAsStmt":
-				into, _ := body["into"].(map[string]any)
-				rel, _ := into["rel"].(map[string]any)
-				if name, _ := rel["relname"].(string); name != "" && body["objtype"] == "OBJECT_MATVIEW" {
-					views[name] = body["query"]
+			}
+		case "OBJECT_TRIGGER":
+			table := relname()
+			if old, _ := body["subname"].(string); sch.triggers[table] != nil {
+				if t, ok := sch.triggers[table][old]; ok {
+					delete(sch.triggers[table], old)
+					sch.triggers[table][newName] = t
 				}
-			case "AlterTableStmt":
-				table := relname()
-				for _, cmd := range list(body["cmds"]) {
-					_, b, ok := node(cmd)
-					if !ok || tables[table] == nil {
-						continue
-					}
-					switch b["subtype"] {
-					case "AT_AddColumn":
-						if _, def, ok := node(b["def"]); ok {
-							if name, _ := def["colname"].(string); name != "" {
-								tables[table][name] = true
-							}
-						}
-					case "AT_DropColumn":
-						if name, _ := b["name"].(string); name != "" {
-							delete(tables[table], name)
-						}
-					}
+			}
+		}
+	case "DropStmt":
+		cascade := body["behavior"] == "DROP_CASCADE"
+		for _, obj := range list(body["objects"]) {
+			switch body["removeType"] {
+			case "OBJECT_TABLE", "OBJECT_VIEW", "OBJECT_MATVIEW":
+				if names := objectNames(obj); len(names) > 0 {
+					sch.dropRelation(names[len(names)-1], cascade)
 				}
-			case "RenameStmt":
-				table := relname()
-				switch body["renameType"] {
-				case "OBJECT_TABLE", "OBJECT_VIEW", "OBJECT_MATVIEW":
-					newName, _ := body["newname"].(string)
-					if newName != "" && tables[table] != nil {
-						tables[newName] = tables[table]
-						delete(tables, table)
-					}
-					if newName != "" && views[table] != nil {
-						views[newName] = views[table]
-						delete(views, table)
-					}
-				case "OBJECT_COLUMN":
-					oldName, _ := body["subname"].(string)
-					newName, _ := body["newname"].(string)
-					if tables[table] != nil && oldName != "" && newName != "" {
-						delete(tables[table], oldName)
-						tables[table][newName] = true
-					}
+			case "OBJECT_FUNCTION":
+				if name, sig, all := functionObject(obj); name != "" {
+					sch.dropFunction(name, sig, all, cascade)
 				}
-			case "DropStmt":
-				for _, obj := range list(body["objects"]) {
-					_, l, ok := node(obj)
-					names := svals(list(l["items"]))
-					if !ok || len(names) == 0 {
-						continue
-					}
-					switch body["removeType"] {
-					case "OBJECT_TABLE":
-						delete(tables, names[len(names)-1])
-					case "OBJECT_VIEW", "OBJECT_MATVIEW":
-						delete(views, names[len(names)-1])
-					}
+			case "OBJECT_TRIGGER":
+				if names := objectNames(obj); len(names) >= 2 {
+					delete(sch.triggers[names[len(names)-2]], names[len(names)-1])
+				}
+			}
+		}
+	case "CreateFunctionStmt":
+		return sch.createFunction(body, text, file)
+	case "CreateTrigStmt":
+		sch.createTrigger(body)
+	case "DoStmt":
+		return sch.doBlock(text, file)
+	case "AlterObjectSchemaStmt":
+		return fmt.Errorf("the migration %s moves a relation or a function to the schema %v, where the census does not read Dispatch's relations and functions (schemaOf): %s", file, body["newschema"], strings.Join(strings.Fields(text), " "))
+	case "ExecuteStmt":
+		return fmt.Errorf("the migration %s runs a prepared statement, whose statement the census does not read (schemaOf): %s", file, strings.Join(strings.Fields(text), " "))
+	}
+	return nil
+}
+
+// objectNames is the name parts of obj, an object a DROP names as a list of names: a relation's,
+// or a trigger's after its table's.
+func objectNames(obj any) []string {
+	_, l, ok := node(obj)
+	if !ok {
+		return nil
+	}
+	return svals(list(l["items"]))
+}
+
+// functionObject is the function obj, an object with arguments a DROP or ALTER FUNCTION names,
+// names: its name, in public, its argument types (typeList), and all where it names no argument
+// list, which names every overload; "" for a function of another schema.
+func functionObject(obj any) (name, signature string, all bool) {
+	_, o, ok := node(obj)
+	if !ok {
+		return "", "", false
+	}
+	name, ok = publicName(svals(list(o["objname"])))
+	if !ok {
+		return "", "", false
+	}
+	all, _ = o["args_unspecified"].(bool)
+	return name, typeList(list(o["objargs"])), all
+}
+
+// publicName is the name names, the parts of a qualified name, gives an object of public, where
+// the migrations leave Dispatch's relations and functions: one part, or public's and one; false
+// for another schema's.
+func publicName(names []string) (string, bool) {
+	switch {
+	case len(names) == 1:
+		return names[0], true
+	case len(names) == 2 && names[0] == "public":
+		return names[1], true
+	}
+	return "", false
+}
+
+// publicRelation is the name of the relation rel, a RangeVar, names in public; "" for another
+// schema's.
+func publicRelation(rel any) string {
+	m, _ := rel.(map[string]any)
+	if kind, b, ok := node(m); ok && kind == "RangeVar" {
+		m = b
+	}
+	name, _ := m["relname"].(string)
+	if schema, _ := m["schemaname"].(string); schema != "" && schema != "public" {
+		return ""
+	}
+	return name
+}
+
+// typeList is a function's argument types as a CREATE FUNCTION's parameters, or a DROP or ALTER
+// FUNCTION's argument list, write them, each by the last part of its type's name with [] for each
+// array bound, so both read the same overload alike.
+func typeList(args []any) string {
+	var out []string
+	for _, t := range args {
+		tn, _ := t.(map[string]any)
+		if kind, b, ok := node(t); ok && kind == "TypeName" {
+			tn = b
+		}
+		name := ""
+		if names := svals(list(tn["names"])); len(names) > 0 {
+			name = strings.ToLower(names[len(names)-1])
+		}
+		out = append(out, name+strings.Repeat("[]", len(list(tn["arrayBounds"]))))
+	}
+	return strings.Join(out, ", ")
+}
+
+// renameRelation renames the table, view or materialized view old to name, with its triggers, and
+// follows the rename in each stored definition that names old, a view's or a BEGIN ATOMIC body's,
+// since Postgres binds those to the relation itself where they are made; a function body written
+// as a string binds its names each time it runs, so it reads the relations of those names the
+// migrations leave. It fails naming a stored definition that also defines a common table
+// expression named old, whose reads of old the census cannot tell from the expression's.
+func (sch migrated) renameRelation(old, name, file string) error {
+	if sch.tables[old] == nil && sch.views[old] == nil {
+		return nil
+	}
+	for _, view := range slices.Sorted(maps.Keys(sch.views)) {
+		if !renameIn(sch.views[view], old, name) {
+			return fmt.Errorf("the migration %s renames %s to %s, which the view %s reads, but that view also defines a common table expression %s, so the census cannot tell which of its names the rename follows (schemaOf)", file, old, name, view, old)
+		}
+	}
+	for _, fname := range slices.Sorted(maps.Keys(sch.functions)) {
+		for _, fn := range sch.functions[fname] {
+			for _, tree := range fn.body {
+				if fn.atomic && !renameIn(tree, old, name) {
+					return fmt.Errorf("the migration %s renames %s to %s, which the function %s(%s) reads, but its body also defines a common table expression %s, so the census cannot tell which of its names the rename follows (schemaOf)", file, old, name, fname, fn.signature, old)
 				}
 			}
 		}
 	}
-	return migrated{tables: tables, views: views}, nil
+	if cols, ok := sch.tables[old]; ok {
+		sch.tables[name] = cols
+		delete(sch.tables, old)
+	}
+	if def, ok := sch.views[old]; ok {
+		sch.views[name] = def
+		delete(sch.views, old)
+	}
+	if t, ok := sch.triggers[old]; ok {
+		sch.triggers[name] = t
+		delete(sch.triggers, old)
+	}
+	return nil
+}
+
+// renameIn names name in tree, a stored definition, each relation it names old in public, and
+// reports false, changing nothing, where tree also defines a common table expression named old.
+func renameIn(tree any, old, name string) bool {
+	if !relationIn(tree, old) {
+		return true
+	}
+	if ctesOf(tree)[old] {
+		return false
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if rel, _ := tv["relname"].(string); rel == old && publicRelation(tv) == old {
+				tv["relname"] = name
+			}
+			for _, x := range tv {
+				walk(x)
+			}
+		case []any:
+			for _, x := range tv {
+				walk(x)
+			}
+		}
+	}
+	walk(tree)
+	return true
+}
+
+// relationIn reports whether tree names the relation name of public.
+func relationIn(tree any, name string) bool {
+	found := false
+	var walk func(v any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if rel, _ := tv["relname"].(string); rel == name && publicRelation(tv) == name {
+				found = true
+			}
+			for _, x := range tv {
+				walk(x)
+			}
+		case []any:
+			for _, x := range tv {
+				walk(x)
+			}
+		}
+	}
+	walk(tree)
+	return found
+}
+
+// ctesOf is the name of each common table expression tree defines.
+func ctesOf(tree any) map[string]bool {
+	out := map[string]bool{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if name, _ := tv["ctename"].(string); name != "" {
+				out[name] = true
+			}
+			for _, x := range tv {
+				walk(x)
+			}
+		case []any:
+			for _, x := range tv {
+				walk(x)
+			}
+		}
+	}
+	walk(tree)
+	return out
+}
+
+// dropRelation drops the table, view or materialized view name with its triggers, and, where the
+// drop cascades, each view and BEGIN ATOMIC function whose stored definition names it, as Postgres
+// drops each object bound to the relation.
+func (sch migrated) dropRelation(name string, cascade bool) {
+	delete(sch.tables, name)
+	delete(sch.views, name)
+	delete(sch.triggers, name)
+	if !cascade {
+		return
+	}
+	for _, view := range slices.Sorted(maps.Keys(sch.views)) {
+		if def := sch.views[view]; def != nil && relationIn(def, name) {
+			sch.dropRelation(view, true)
+		}
+	}
+	for _, fname := range slices.Sorted(maps.Keys(sch.functions)) {
+		kept := slices.DeleteFunc(sch.functions[fname], func(fn *sqlFunction) bool {
+			return fn.atomic && slices.ContainsFunc(fn.body, func(tree any) bool { return relationIn(tree, name) })
+		})
+		if len(kept) == 0 {
+			sch.dropFunction(fname, "", true, true)
+			continue
+		}
+		sch.functions[fname] = kept
+	}
+}
+
+// dropFunction drops the overload of name whose argument types are signature, or every overload
+// where all, and, where the drop cascades and leaves none, each trigger that runs it. A DROP whose
+// argument types the census reads as no overload's leaves them all: a call reads every overload's
+// tables, so one kept is read wider, never short.
+func (sch migrated) dropFunction(name, signature string, all, cascade bool) {
+	kept := slices.DeleteFunc(sch.functions[name], func(fn *sqlFunction) bool { return all || fn.signature == signature })
+	if len(kept) > 0 {
+		sch.functions[name] = kept
+		return
+	}
+	delete(sch.functions, name)
+	if !cascade {
+		return
+	}
+	for _, triggers := range sch.triggers {
+		maps.DeleteFunc(triggers, func(_ string, t sqlTrigger) bool { return t.function == name })
+	}
+}
+
+// addFunction adds fn as an overload of name, in place of one of the same argument types, as a
+// CREATE OR REPLACE FUNCTION replaces it.
+func (sch migrated) addFunction(name string, fn *sqlFunction) {
+	overloads := slices.DeleteFunc(sch.functions[name], func(o *sqlFunction) bool { return o.signature == fn.signature })
+	sch.functions[name] = append(overloads, fn)
+}
+
+// createFunction reads a CREATE [OR REPLACE] FUNCTION, body as the parser gives it and text as
+// written, into sch. Its body is read as Postgres runs it: a BEGIN ATOMIC or RETURN body from the
+// statement's own parse, a LANGUAGE sql body by parsing its string, and a plpgsql body by
+// PL/pgSQL's parser (plpgsqlBody). The census cannot read a body in any other language, one that
+// does not parse, or a plpgsql body that runs a statement it writes at run time (EXECUTE), so a
+// call of such a function fails naming it (resolve, unnamedRelations). It fails naming file where
+// the function is created outside public, where no statement of Dispatch's calls it by a name the
+// census reads.
+func (sch migrated) createFunction(body map[string]any, text, file string) error {
+	names := svals(list(body["funcname"]))
+	name, ok := publicName(names)
+	if !ok {
+		return fmt.Errorf("the migration %s creates the function %s outside public, where the census does not read Dispatch's functions (schemaOf)", file, strings.Join(names, "."))
+	}
+	var params []any
+	for _, p := range list(body["parameters"]) {
+		if _, fp, ok := node(p); ok && fp["mode"] != "FUNC_PARAM_OUT" && fp["mode"] != "FUNC_PARAM_TABLE" {
+			params = append(params, fp["argType"])
+		}
+	}
+	fn := &sqlFunction{signature: typeList(params)}
+	language, as := "", []string(nil)
+	for _, o := range list(body["options"]) {
+		_, opt, ok := node(o)
+		if !ok {
+			continue
+		}
+		switch opt["defname"] {
+		case "language":
+			if _, s, ok := node(opt["arg"]); ok {
+				language, _ = s["sval"].(string)
+			}
+		case "as":
+			if _, l, ok := node(opt["arg"]); ok {
+				as = svals(list(l["items"]))
+			}
+		}
+	}
+	switch {
+	case body["sql_body"] != nil:
+		fn.body, fn.atomic = []any{body["sql_body"]}, true
+	case language == "sql" && len(as) == 1:
+		tree, err := parseJSON(as[0])
+		if err != nil {
+			fn.unread = "has a body that does not parse: " + err.Error()
+			break
+		}
+		root, _ := tree.(map[string]any)
+		for _, st := range list(root["stmts"]) {
+			m, _ := st.(map[string]any)
+			fn.body = append(fn.body, m["stmt"])
+		}
+	case language == "plpgsql":
+		code, unread := plpgsqlBody(text)
+		fn.unread = unread
+		for _, st := range code {
+			if st.dynamic && fn.unread == "" {
+				fn.unread = "runs a statement it writes at run time: EXECUTE " + strings.Join(strings.Fields(st.text), " ")
+			}
+			fn.body = append(fn.body, st.tree)
+		}
+	default:
+		fn.unread = "has a body written in " + cmp.Or(language, "no language it names") + ", which the census does not read"
+	}
+	sch.addFunction(name, fn)
+	return nil
+}
+
+// createTrigger reads a CREATE [OR REPLACE] TRIGGER into sch: the trigger of its name on its table
+// runs its function, named with its schema where that is not public, on its events, under its WHEN
+// condition, with the transition tables its REFERENCING clause names.
+func (sch migrated) createTrigger(body map[string]any) {
+	table := publicRelation(body["relation"])
+	name, _ := body["trigname"].(string)
+	names := svals(list(body["funcname"]))
+	if table == "" || name == "" || len(names) == 0 {
+		return
+	}
+	function, ok := publicName(names)
+	if !ok {
+		function = strings.Join(names, ".")
+	}
+	events, _ := body["events"].(float64)
+	var transitions []string
+	for _, rel := range list(body["transitionRels"]) {
+		if _, b, ok := node(rel); ok {
+			if n, _ := b["name"].(string); n != "" {
+				transitions = append(transitions, n)
+			}
+		}
+	}
+	if sch.triggers[table] == nil {
+		sch.triggers[table] = map[string]sqlTrigger{}
+	}
+	sch.triggers[table][name] = sqlTrigger{function: function, events: int(events), when: body["whenClause"], transitions: transitions}
+}
+
+// doBlock reads a DO block, text, into sch: each statement its PL/pgSQL code runs, as a statement
+// of the migration's own, and each it writes at run time (EXECUTE), as the statement its format
+// string writes (formatStatement), in the order the code gives them. It fails naming file where
+// the census cannot read the code, a statement written at run time is no format string's or does
+// not parse, or one names by a format argument a relation, column, function or trigger
+// (formatNamed): a statement the census cannot read could create, change or drop any of them; and
+// where an expression of the code calls a function that changes the schema (changer).
+func (sch migrated) doBlock(text, file string) error {
+	code, unread := plpgsqlBody(text)
+	if unread != "" {
+		return fmt.Errorf("the migration %s runs a DO block whose code the census cannot read, so it cannot tell what the block leaves (schemaOf): %s", file, unread)
+	}
+	for _, st := range code {
+		if name := sch.changer(st.tree); name != "" {
+			return fmt.Errorf("the migration %s calls %s in a DO block, whose body changes the schema or is one the census cannot read, so it cannot tell what the call leaves (schemaOf): %s", file, name, strings.Join(strings.Fields(st.text), " "))
+		}
+		stmt := st.text
+		if st.dynamic {
+			var ok bool
+			if stmt, ok = formatStatement(st.text); !ok {
+				return fmt.Errorf("the migration %s runs, in a DO block, a statement it writes at run time from %s, which is no format string the census reads, so it cannot tell what that statement leaves (schemaOf)", file, strings.Join(strings.Fields(st.text), " "))
+			}
+		}
+		tree, err := parseJSON(stmt)
+		if err != nil {
+			if !st.dynamic {
+				continue
+			}
+			return fmt.Errorf("the migration %s runs, in a DO block, the statement %q, which does not parse, so the census cannot tell what it leaves (schemaOf): %w", file, stmt, err)
+		}
+		root, _ := tree.(map[string]any)
+		for _, raw := range list(root["stmts"]) {
+			m, _ := raw.(map[string]any)
+			if st.dynamic && formatNamed(m["stmt"]) {
+				return fmt.Errorf("the migration %s runs, in a DO block, %q, which names by an argument of its format a relation, a column, a function or a trigger, so the census cannot tell what it leaves (schemaOf)", file, stmt)
+			}
+			if err := sch.applyStatement(m["stmt"], statementSource(stmt, m), file); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// formatStand is what stands for each argument of a format string a DO block runs (formatStatement),
+// a name no migration gives a relation, column, function or trigger, and formatSpec is one of the
+// format's specifiers.
+const formatStand = "census_format"
+
+var formatSpec = regexp.MustCompile(`%(?:\d+\$)?-?(?:\d+|\*(?:\d+\$)?)?[sIL%]`)
+
+// formatStatement is the statement q, a dynamic EXECUTE's expression, writes: a string literal, or
+// format's result of a literal format string, each of its specifiers but %% stood in for by
+// formatStand; false for any other expression.
+func formatStatement(q string) (string, bool) {
+	tree, err := parseJSON("SELECT " + q)
+	if err != nil {
+		return "", false
+	}
+	root, _ := tree.(map[string]any)
+	stmts := list(root["stmts"])
+	if len(stmts) != 1 {
+		return "", false
+	}
+	st, _ := stmts[0].(map[string]any)
+	_, sel, _ := node(st["stmt"])
+	targets := list(sel["targetList"])
+	if len(targets) != 1 {
+		return "", false
+	}
+	_, rt, _ := node(targets[0])
+	val := unwrap(rt["val"])
+	if s, ok := stringConst(val); ok {
+		return s, true
+	}
+	kind, call, ok := node(val)
+	if !ok || kind != "FuncCall" {
+		return "", false
+	}
+	if name := svals(list(call["funcname"])); !slices.Equal(name, []string{"format"}) && !slices.Equal(name, []string{"pg_catalog", "format"}) {
+		return "", false
+	}
+	args := list(call["args"])
+	if len(args) == 0 {
+		return "", false
+	}
+	format, ok := stringConst(unwrap(args[0]))
+	if !ok {
+		return "", false
+	}
+	return formatSpec.ReplaceAllStringFunc(format, func(spec string) string {
+		if spec == "%%" {
+			return "%"
+		}
+		return formatStand
+	}), true
+}
+
+// stringConst is the text of v where it is a string constant.
+func stringConst(v any) (string, bool) {
+	kind, body, ok := node(v)
+	if !ok || kind != "A_Const" {
+		return "", false
+	}
+	sval, ok := body["sval"].(map[string]any)
+	if !ok {
+		return "", false
+	}
+	s, ok := sval["sval"].(string)
+	return s, ok
+}
+
+// formatNamed reports whether v, a statement a DO block writes at run time, names by a format
+// argument (formatStand) a relation, a column, a function or a trigger. key is the field a value
+// stands in, a node's wrapper (String, RangeVar, ...) passing its field on.
+func formatNamed(v any) bool {
+	named := false
+	var walk func(key string, v any)
+	walk = func(key string, v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			for k, x := range tv {
+				if s, ok := x.(string); ok && strings.Contains(s, formatStand) {
+					switch k {
+					case "relname", "schemaname", "colname", "newname", "subname", "trigname", "ctename":
+						named = true
+					case "sval":
+						if key == "funcname" || key == "objname" || key == "items" {
+							named = true
+						}
+					}
+				}
+				if k != "" && k[0] >= 'A' && k[0] <= 'Z' {
+					walk(key, x)
+				} else {
+					walk(k, x)
+				}
+			}
+		case []any:
+			for _, x := range tv {
+				walk(key, x)
+			}
+		}
+	}
+	walk("", v)
+	return named
+}
+
+// plStatement is one statement or expression PL/pgSQL code runs: its text, its parse tree, and
+// whether it is a statement the code writes at run time (EXECUTE), its text then the expression
+// that writes it.
+type plStatement struct {
+	text    string
+	tree    any
+	dynamic bool
+}
+
+// plpgsqlBody is each statement and expression the PL/pgSQL code of text, a CREATE FUNCTION or a
+// DO statement, runs, in the order PL/pgSQL's parser (pg_query's) gives them, each parsed as
+// plpgsqlTree reads it, and why the census cannot read the code ("" where it can): the parser
+// refuses it, or one of them does not parse.
+func plpgsqlBody(text string) (code []plStatement, unread string) {
+	raw, err := parsePlPgSQL(text)
+	if err != nil {
+		return nil, "PL/pgSQL's parser refuses its body: " + err.Error()
+	}
+	var fns any
+	if err := json.Unmarshal([]byte(raw), &fns); err != nil {
+		return nil, "PL/pgSQL's parser gives no JSON the census reads: " + err.Error()
+	}
+	var walk func(key string, v any, inDynamic bool)
+	walk = func(key string, v any, inDynamic bool) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if e, ok := tv["PLpgSQL_expr"].(map[string]any); ok {
+				q, _ := e["query"].(string)
+				mode, _ := e["parseMode"].(float64)
+				tree, err := plpgsqlTree(q, int(mode))
+				if err != nil && unread == "" {
+					unread = fmt.Sprintf("has a statement or expression %q that does not parse: %v", strings.Join(strings.Fields(q), " "), err)
+				}
+				code = append(code, plStatement{text: q, tree: tree, dynamic: key == "dynquery" || inDynamic && key == "query"})
+				return
+			}
+			dynamic := key == "PLpgSQL_stmt_dynexecute" || key == "PLpgSQL_stmt_dynfors"
+			for _, k := range slices.Sorted(maps.Keys(tv)) {
+				walk(k, tv[k], dynamic)
+			}
+		case []any:
+			for _, x := range tv {
+				walk("", x, false)
+			}
+		}
+	}
+	walk("", fns, false)
+	return code, unread
+}
+
+// plpgsqlTree is the parse tree of q, a statement or expression of PL/pgSQL code, by the parse
+// mode PL/pgSQL's parser gives it (Postgres's RawParseMode): a statement as written (0), an
+// expression as a SELECT of it (2), an assignment as a SELECT of the value it assigns (3 to 5).
+func plpgsqlTree(q string, mode int) (any, error) {
+	switch mode {
+	case 0:
+		return parseJSON(q)
+	case 2:
+		return parseJSON("SELECT " + q)
+	case 3, 4, 5:
+		return parseJSON("SELECT " + assignedValue(q))
+	}
+	return nil, fmt.Errorf("no parse mode %d the census reads", mode)
+}
+
+// assignedValue is the value a PL/pgSQL assignment assigns: what follows its target's := or =,
+// outside parentheses, brackets and quotes.
+func assignedValue(q string) string {
+	depth := 0
+	for i := 0; i < len(q); i++ {
+		switch c := q[i]; {
+		case c == '\'' || c == '"':
+			if end := strings.IndexByte(q[i+1:], c); end >= 0 {
+				i += end + 1
+			}
+		case c == '(' || c == '[':
+			depth++
+		case c == ')' || c == ']':
+			depth--
+		case depth == 0 && strings.HasPrefix(q[i:], ":="):
+			return q[i+2:]
+		case depth == 0 && c == '=':
+			return q[i+1:]
+		}
+	}
+	return q
+}
+
+func parsePlPgSQL(text string) (out string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			fail(fmt.Errorf("PL/pgSQL's parser panicked on %q: %v", text, r))
+		}
+	}()
+	return pgquery.ParsePlPgSqlToJSON(text)
+}
+
+// tableWrite is a table a statement writes, in public, and the trigger events the write fires.
+type tableWrite struct {
+	table  string
+	events int
+}
+
+// writtenTables is each table the statement node kind, body writes, with the trigger events the
+// write fires: an INSERT's target its insert triggers, and its update triggers too where an ON
+// CONFLICT DO UPDATE can update; an UPDATE's its update triggers, a DELETE's its delete triggers, a
+// MERGE's all three, a TRUNCATE's tables their truncate triggers and a COPY FROM's target its insert
+// triggers. A table of another schema fires no trigger the census reads: the migrations create
+// every trigger in public.
+func writtenTables(kind string, body map[string]any) []tableWrite {
+	write := func(rel any, events int) []tableWrite {
+		if table := publicRelation(rel); table != "" {
+			return []tableWrite{{table, events}}
+		}
+		return nil
+	}
+	switch kind {
+	case "InsertStmt":
+		events := onInsert
+		if conflict, _ := body["onConflictClause"].(map[string]any); conflict["action"] == "ONCONFLICT_UPDATE" {
+			events |= onUpdate
+		}
+		return write(body["relation"], events)
+	case "UpdateStmt":
+		return write(body["relation"], onUpdate)
+	case "DeleteStmt":
+		return write(body["relation"], onDelete)
+	case "MergeStmt":
+		return write(body["relation"], onInsert|onUpdate|onDelete)
+	case "TruncateStmt":
+		var out []tableWrite
+		for _, rel := range list(body["relations"]) {
+			out = append(out, write(rel, onTruncate)...)
+		}
+		return out
+	case "CopyStmt":
+		if from, _ := body["is_from"].(bool); from {
+			return write(body["relation"], onInsert)
+		}
+	}
+	return nil
+}
+
+// treeRead is what one parse tree reads by itself: each table it names, a materialized view's own
+// rows among them; each view it names; each function the migrations leave that it calls; each table
+// it writes with the trigger events the write fires; and each name it reads as a relation that is
+// none of those, no common table expression it defines, no temporary table its function creates and
+// no system catalog's (unknown). A locking clause's names are the FROM list's, so read there.
+type treeRead struct {
+	tables, views, calls []string
+	writes               []tableWrite
+	unknown              []string
+}
+
+// treeReads is what v, a parse tree of a statement or expression, reads (treeRead); local is each
+// temporary table the function v is a statement of creates.
+func (sch migrated) treeReads(v any, local map[string]bool) treeRead {
+	var r treeRead
+	ctes := ctesOf(v)
+	var walk func(v any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if kind, body, ok := node(tv); ok {
+				if kind == "LockingClause" {
+					return
+				}
+				if kind == "FuncCall" {
+					if name, ok := publicName(svals(list(body["funcname"]))); ok && sch.functions[name] != nil {
+						r.calls = append(r.calls, name)
+					}
+				}
+				r.writes = append(r.writes, writtenTables(kind, body)...)
+			}
+			if name, _ := tv["relname"].(string); name != "" {
+				schema, _ := tv["schemaname"].(string)
+				switch {
+				case schema == "pg_catalog", schema == "information_schema", schema == "pg_temp", schema == "" && strings.HasPrefix(name, "pg_"):
+				case schema != "" && schema != "public":
+					r.unknown = append(r.unknown, schema+"."+name)
+				case sch.tables[name] != nil || sch.views[name] != nil:
+					if sch.tables[name] != nil {
+						r.tables = append(r.tables, name)
+					}
+					if sch.views[name] != nil {
+						r.views = append(r.views, name)
+					}
+				case schema == "" && (ctes[name] || local[name]):
+				default:
+					r.unknown = append(r.unknown, name)
+				}
+			}
+			for _, x := range tv {
+				walk(x)
+			}
+		case []any:
+			for _, x := range tv {
+				walk(x)
+			}
+		}
+	}
+	walk(v)
+	return r
+}
+
+// temporaryTables is each temporary table the statements body create.
+func temporaryTables(body []any) map[string]bool {
+	out := map[string]bool{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if kind, b, ok := node(tv); ok && (kind == "CreateStmt" || kind == "CreateTableAsStmt") {
+				rel, _ := b["relation"].(map[string]any)
+				if into, ok := b["into"].(map[string]any); ok {
+					rel, _ = into["rel"].(map[string]any)
+				}
+				if name, _ := rel["relname"].(string); name != "" && rel["relpersistence"] == "t" {
+					out[name] = true
+				}
+			}
+			for _, x := range tv {
+				walk(x)
+			}
+		case []any:
+			for _, x := range tv {
+				walk(x)
+			}
+		}
+	}
+	walk(body)
+	return out
+}
+
+// readNode is what one function, one view, or one write of a table with one trigger event, reads
+// itself, and what it runs or reads next: the functions it calls, the views it reads and the writes
+// it makes, a write's being its triggers'.
+type readNode struct {
+	tables, unread, next []string
+}
+
+func callNode(name string) string { return "call " + name }
+
+func viewNode(name string) string { return "view " + name }
+
+func writeNode(table string, event int) string { return "write " + table + " " + strconv.Itoa(event) }
+
+// add puts what r, read in the code of who, reads into n.
+func (n *readNode) add(r treeRead, who string) {
+	n.tables = append(n.tables, r.tables...)
+	for _, name := range r.calls {
+		n.next = append(n.next, callNode(name))
+	}
+	for _, name := range r.views {
+		n.next = append(n.next, viewNode(name))
+	}
+	for _, w := range r.writes {
+		for _, event := range triggerEvents {
+			if w.events&event != 0 {
+				n.next = append(n.next, writeNode(w.table, event))
+			}
+		}
+	}
+	for _, name := range r.unknown {
+		n.unread = append(n.unread, who+" reads "+name+", which no migration creates as a table or a view")
+	}
+}
+
+// resolve fills calls, fired and viewed. A call of a function reads each table its body reads, and
+// what each function it calls, each view it reads and each write it makes reads, a transition
+// table of a trigger that runs it being the trigger's table, held whole; a read of a view what its
+// definition reads so; and a write of a table, for each trigger on the table whose events hold the
+// write's, what its WHEN condition and its function read; each to any depth (closure).
+func (sch *migrated) resolve() {
+	transitional := map[string]map[string][]string{}
+	for table, triggers := range sch.triggers {
+		for _, t := range triggers {
+			for _, name := range t.transitions {
+				if transitional[t.function] == nil {
+					transitional[t.function] = map[string][]string{}
+				}
+				transitional[t.function][name] = append(transitional[t.function][name], table)
+			}
+		}
+	}
+	g := map[string]readNode{}
+	for name, overloads := range sch.functions {
+		var n readNode
+		for _, fn := range overloads {
+			who := name + "(" + fn.signature + ")"
+			if fn.unread != "" {
+				n.unread = append(n.unread, who+" "+fn.unread)
+				continue
+			}
+			local := temporaryTables(fn.body)
+			for _, tree := range fn.body {
+				r := sch.treeReads(tree, local)
+				for rel, tables := range transitional[name] {
+					if slices.Contains(r.tables, rel) || slices.Contains(r.views, rel) || slices.Contains(r.unknown, rel) {
+						r.tables = append(r.tables, tables...)
+					}
+				}
+				r.unknown = slices.DeleteFunc(r.unknown, func(rel string) bool { return transitional[name][rel] != nil })
+				n.add(r, who)
+			}
+		}
+		g[callNode(name)] = n
+	}
+	for name, def := range sch.views {
+		var n readNode
+		n.add(sch.treeReads(def, nil), "the view "+name)
+		g[viewNode(name)] = n
+	}
+	for table, triggers := range sch.triggers {
+		for _, event := range triggerEvents {
+			var n readNode
+			for _, tname := range slices.Sorted(maps.Keys(triggers)) {
+				t := triggers[tname]
+				if t.events&event == 0 {
+					continue
+				}
+				who := "the trigger " + tname + " on " + table
+				n.add(sch.treeReads(t.when, nil), who)
+				if sch.functions[t.function] == nil {
+					n.unread = append(n.unread, who+" runs "+t.function+", which no migration creates")
+					continue
+				}
+				n.next = append(n.next, callNode(t.function))
+			}
+			g[writeNode(table, event)] = n
+		}
+	}
+	closure := func(start string) reads {
+		var r reads
+		seen := map[string]bool{start: true}
+		for queue := []string{start}; len(queue) > 0; queue = queue[1:] {
+			n := g[queue[0]]
+			r.tables = append(r.tables, n.tables...)
+			r.unread = append(r.unread, n.unread...)
+			for _, next := range n.next {
+				if !seen[next] {
+					seen[next] = true
+					queue = append(queue, next)
+				}
+			}
+		}
+		r.tables = slices.Compact(slices.Sorted(slices.Values(r.tables)))
+		r.unread = slices.Compact(slices.Sorted(slices.Values(r.unread)))
+		return r
+	}
+	sch.calls, sch.fired, sch.viewed = map[string]reads{}, map[string]map[int]reads{}, map[string]reads{}
+	for name := range sch.functions {
+		sch.calls[name] = closure(callNode(name))
+	}
+	for name := range sch.views {
+		sch.viewed[name] = closure(viewNode(name))
+	}
+	for table := range sch.triggers {
+		for _, event := range triggerEvents {
+			if r := closure(writeNode(table, event)); len(r.tables) > 0 || len(r.unread) > 0 {
+				if sch.fired[table] == nil {
+					sch.fired[table] = map[int]reads{}
+				}
+				sch.fired[table][event] = r
+			}
+		}
+	}
+	if len(sch.calls) > 0 {
+		var names []string
+		for _, name := range slices.Sorted(maps.Keys(sch.calls)) {
+			names = append(names, regexp.QuoteMeta(name))
+		}
+		sch.called = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.$])(?:public\s*\.\s*)?(` + strings.Join(names, "|") + `)\s*\(`)
+	}
+}
+
+// callsIn is what the calls code, the SQL of a text that does not parse (sqlCode), lowercased,
+// makes of functions the migrations leave read (migrated.called, migrated.calls).
+func (sch migrated) callsIn(code string) reads {
+	var r reads
+	if sch.called == nil {
+		return r
+	}
+	for _, m := range sch.called.FindAllStringSubmatch(code, -1) {
+		called := sch.calls[strings.ToLower(m[1])]
+		r.tables = append(r.tables, called.tables...)
+		r.unread = append(r.unread, called.unread...)
+	}
+	return r
+}
+
+// changer is the first function, by name, that v, a statement a migration runs, calls, itself or
+// through the functions it calls, whose body creates, changes or drops a relation, a function or a
+// trigger, or that the census cannot read; "" where v calls none. The census reads what a
+// migration's own statements leave, not what a function they call does.
+func (sch migrated) changer(v any) string {
+	seen := map[string]bool{}
+	var visit func(v any) string
+	visit = func(v any) string {
+		for _, name := range slices.Sorted(slices.Values(sch.treeReads(v, nil).calls)) {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			for _, fn := range sch.functions[name] {
+				if fn.unread != "" || slices.ContainsFunc(fn.body, changesSchema) {
+					return name
+				}
+				for _, tree := range fn.body {
+					if found := visit(tree); found != "" {
+						return found
+					}
+				}
+			}
+		}
+		return ""
+	}
+	return visit(v)
+}
+
+// changesSchema reports whether tree holds a statement that creates, changes or drops a relation,
+// a function or a trigger.
+func changesSchema(tree any) bool {
+	found := false
+	var walk func(v any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			if kind, _, ok := node(tv); ok {
+				switch kind {
+				case "CreateStmt", "CreateTableAsStmt", "ViewStmt", "AlterTableStmt", "RenameStmt", "DropStmt",
+					"CreateFunctionStmt", "CreateTrigStmt", "AlterObjectSchemaStmt", "DoStmt":
+					found = true
+				}
+			}
+			for _, x := range tv {
+				walk(x)
+			}
+		case []any:
+			for _, x := range tv {
+				walk(x)
+			}
+		}
+	}
+	walk(tree)
+	return found
+}
+
+// fire is what a write of table w makes its triggers read, for each of its events (migrated.fired).
+func (sch migrated) fire(w tableWrite) reads {
+	var r reads
+	for _, event := range triggerEvents {
+		if w.events&event != 0 {
+			fired := sch.fired[w.table][event]
+			r.tables = append(r.tables, fired.tables...)
+			r.unread = append(r.unread, fired.unread...)
+		}
+	}
+	return r
 }
 
 // baselineMarker is the first line of a baseline, and coversRE a line of its header that names a

@@ -101,55 +101,70 @@ func TestAPartAfterACommentOrADollarQuoteIsNotQuoted(t *testing.T) {
 	}
 }
 
-// TestRebuildDriftFailsByName holds each hand rebuild to the statement it was made from: the
-// statement passes, however its whitespace runs, and a change to the source that renders it fails
-// the census naming its position.
-func TestRebuildDriftFailsByName(t *testing.T) {
-	for pos, r := range rebuilds {
-		if err := r.drift(statement{pos: pos, text: "\n\t" + strings.ReplaceAll(r.template, " ", "\n\t\t") + "\n"}); err != nil {
-			t.Errorf("the statement the rebuild at %s was made from must pass: %v", pos, err)
+// TestARebuildIsFoundByItsStatementsText holds each hand rebuild to the statement it was made
+// from, found by its file and its text, not its line: the statement takes its rebuild at any line
+// of its file, however its whitespace runs, and no other file's statement of the same text takes
+// it. As the must-fail control, a change to the source that renders it takes no rebuild, and
+// unusedRebuilds then fails naming the rebuild's file and text.
+func TestARebuildIsFoundByItsStatementsText(t *testing.T) {
+	for i, r := range rebuilds {
+		for _, line := range []int{1, 4000 + i} {
+			s := statement{pos: r.file + ":" + strconv.Itoa(line), text: "\n\t" + strings.ReplaceAll(r.template, " ", "\n\t\t") + "\n"}
+			if got, ok := rebuildOf(s); !ok || got.template != r.template {
+				t.Errorf("the statement the rebuild of %s was made from must take it at line %d: %v", r.file, line, ok)
+			}
+		}
+		if _, ok := rebuildOf(statement{pos: "internal/dispatch/other.go:1", text: r.template}); ok {
+			t.Errorf("a statement of another file must take no rebuild of %s", r.file)
 		}
 	}
-	const pos = "internal/dispatch/refs/item_blocks.go:1359"
-	r, ok := rebuilds[pos]
-	if !ok {
-		t.Fatalf("no rebuild at %s", pos)
+	at := slices.IndexFunc(rebuilds, func(r rebuild) bool { return strings.HasSuffix(r.template, "do nothing") })
+	if at < 0 {
+		t.Fatal("no rebuild of queueBlockRefs' insert")
 	}
-	changed := strings.Replace(r.template, "do nothing", "do update set kind = excluded.kind", 1)
-	if err := r.drift(statement{pos: pos, text: changed}); err == nil || !strings.Contains(err.Error(), pos) {
-		t.Errorf("a changed statement must fail naming %s: %v", pos, err)
+	r := rebuilds[at]
+	changed := statement{pos: r.file + ":7", text: strings.Replace(r.template, "do nothing", "do update set kind = excluded.kind", 1)}
+	if _, ok := rebuildOf(changed); ok {
+		t.Errorf("a changed statement must take no rebuild")
+	}
+	var rendered []statement
+	for i, r := range rebuilds {
+		if i != at {
+			rendered = append(rendered, statement{pos: r.file + ":" + strconv.Itoa(i+1), text: r.template})
+		}
+	}
+	if err := unusedRebuilds(append(rendered, changed)); err == nil || !strings.Contains(err.Error(), r.file) || !strings.Contains(err.Error(), "do nothing") {
+		t.Errorf("a changed statement must leave its rebuild unused and fail naming it: %v", err)
 	} else {
 		t.Logf("must-fail control a changed source: %v", err)
 	}
 }
 
-// TestUnusedRebuildFailsByName holds the census to taking each rebuild: statements rendered at
-// every rebuild's position pass, an inlined fragment's among them, and the same statements with
-// one of them on another line, as a change above it in its file leaves it, fail naming the
-// position its rebuild still names, as they do where only a walk's unreached start sits there.
+// TestUnusedRebuildFailsByName holds the census to taking each rebuild: statements rendered with
+// every rebuild's text pass, an inlined fragment's among them, wherever their files put them. As
+// the must-fail controls, the same statements with one of them gone fail naming its rebuild, as
+// they do where only a walk's unreached start renders its text.
 func TestUnusedRebuildFailsByName(t *testing.T) {
 	var rendered []statement
-	for pos, r := range rebuilds {
-		rendered = append(rendered, statement{pos: pos, text: r.template, inlined: pos == "internal/dispatch/refs/prefix.go:346" || pos == "internal/dispatch/refs/prefix.go:361"})
+	for i, r := range rebuilds {
+		rendered = append(rendered, statement{pos: r.file + ":" + strconv.Itoa(9000+i), text: r.template, inlined: strings.HasPrefix(r.template, ", up as") || strings.HasPrefix(r.template, "coalesce((select r.target")})
 	}
 	if err := unusedRebuilds(rendered); err != nil {
-		t.Errorf("a statement at each rebuild's position must pass: %v", err)
+		t.Errorf("a statement rendering each rebuild's text must pass: %v", err)
 	}
-	const pos = "internal/dispatch/refs/prefix.go:286"
-	moved := slices.Clone(rendered)
-	at := slices.IndexFunc(moved, func(s statement) bool { return s.pos == pos })
+	at := slices.IndexFunc(rendered, func(s statement) bool { return strings.HasPrefix(s.text, "and item.artifact_id") })
 	if at < 0 {
-		t.Fatalf("no rebuild at %s", pos)
+		t.Fatal("no rebuild of the document scope of an item prefix")
 	}
-	moved[at].pos = "internal/dispatch/refs/prefix.go:287"
-	if err := unusedRebuilds(moved); err == nil || !strings.Contains(err.Error(), pos) {
-		t.Errorf("a rebuild no statement is rendered at must fail naming %s: %v", pos, err)
+	gone := slices.Delete(slices.Clone(rendered), at, at+1)
+	if err := unusedRebuilds(gone); err == nil || !strings.Contains(err.Error(), "and item.artifact_id") {
+		t.Errorf("a rebuild no statement renders must fail naming it: %v", err)
 	} else {
-		t.Logf("must-fail control a statement moved off its rebuild's line: %v", err)
+		t.Logf("must-fail control a statement no longer rendered: %v", err)
 	}
-	unreached := append(moved, statement{pos: pos, text: "⟨standingWalkSQL(name, kindExpr, idExpr, &below)⟩", walkUnreached: true})
-	if err := unusedRebuilds(unreached); err == nil || !strings.Contains(err.Error(), pos) {
-		t.Errorf("a walk's unreached start must take no rebuild, so %s must fail: %v", pos, err)
+	unreached := append(gone, statement{pos: rendered[at].pos, text: rendered[at].text, walkUnreached: true})
+	if err := unusedRebuilds(unreached); err == nil || !strings.Contains(err.Error(), "and item.artifact_id") {
+		t.Errorf("a walk's unreached start must take no rebuild: %v", err)
 	}
 }
 
@@ -582,11 +597,11 @@ func TestATablePartAfterACommaOrUsingIsRead(t *testing.T) {
 	}
 	columns := map[string]map[string]bool{"issues": {"id": true}, "meaning_vectors": {"id": true}}
 	for _, text := range []string{"select m.id from issues i, meaning_⟨k⟩s m", "delete from issues i using meaning_⟨k⟩s m"} {
-		if got := completions(statement{text: text}, migrated{tables: columns}); !slices.Equal(got["completed meaning_…s"], []string{"meaning_vectors"}) {
+		if got, _ := completions(statement{text: text}, migrated{tables: columns}); !slices.Equal(got["completed meaning_…s"], []string{"meaning_vectors"}) {
 			t.Errorf("a name a part completes in %q must read each table it can complete to: %q", text, got)
 		}
 	}
-	if got := completions(statement{text: "select i.id, meaning_⟨k⟩s from issues i"}, migrated{tables: columns}); len(got) != 0 {
+	if got, _ := completions(statement{text: "select i.id, meaning_⟨k⟩s from issues i"}, migrated{tables: columns}); len(got) != 0 {
 		t.Errorf("a name a part completes outside a FROM list must read none: %q", got)
 	}
 }
@@ -1262,6 +1277,13 @@ func read(kind int) string {
 // name.merged the function read with its calls' texts merged rather than kept apart by call path.
 func functionStatements(t *testing.T, src, name string) []statement {
 	t.Helper()
+	return functionStatementsCalling(t, src, name, nil)
+}
+
+// functionStatementsCalling is functionStatements, a call of a function the migrations leave
+// (called, migrated.called) making a text SQL.
+func functionStatementsCalling(t *testing.T, src, name string, called *regexp.Regexp) []statement {
+	t.Helper()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "p.go", src, 0)
 	if err != nil {
@@ -1275,7 +1297,8 @@ func functionStatements(t *testing.T, src, name string) []statement {
 	structs, vars := moduleStructs(pkgs)
 	calls, escapes := moduleCalls(pkgs)
 	at := func(p token.Pos) string { return "p.go:" + strconv.Itoa(fset.Position(p).Line) }
-	r := &renderer{globals: renderGlobals(pkgs), globalExprs: moduleGlobals(pkgs), funcs: moduleFuncs(pkgs), structs: structs, varStructs: vars, calls: calls, escapes: escapes, position: at}
+	place := func(p token.Pos) string { return at(p) + ":" + strconv.Itoa(fset.Position(p).Column) }
+	r := &renderer{globals: renderGlobals(pkgs), globalExprs: moduleGlobals(pkgs), funcs: moduleFuncs(pkgs), structs: structs, varStructs: vars, calls: calls, escapes: escapes, position: at, place: place, called: called}
 	name, merged := strings.CutSuffix(name, ".merged")
 	outer, literal := strings.CutSuffix(name, ".literal")
 	for _, decl := range file.Decls {
@@ -1311,16 +1334,25 @@ func functionStatements(t *testing.T, src, name string) []statement {
 
 // outside is the source of each package of another module a package of the tests imports: a
 // codec that writes through what it is given and gives back a value of any type, and stand-ins for
-// a carrier, for errors, for fmt's Sprintf and for pgx's Identifier.
+// a carrier, for errors, for fmt's Sprintf and for pgx's Identifier and a connection's calls.
 var outside = map[string]string{
 	"example.com/codec":       "package codec\n\nfunc Decode(b []byte, v any) error { return nil }\n\nfunc Load[T any]() T { var t T; return t }\n",
 	"context":                 "package context\n\ntype Context interface{ Value(key any) any }\n\nfunc WithValue(parent Context, key, val any) Context { return parent }\n",
 	"errors":                  "package errors\n\nfunc New(text string) error { return nil }\n\nfunc As(err error, target any) bool { return false }\n",
 	"fmt":                     "package fmt\n\nfunc Sprintf(format string, a ...any) string { return \"\" }\n",
-	"github.com/jackc/pgx/v5": "package pgx\n\ntype Identifier []string\n\nfunc (ident Identifier) Sanitize() string { return \"\" }\n",
+	"github.com/jackc/pgx/v5": "package pgx\n\nimport \"context\"\n\ntype Identifier []string\n\nfunc (ident Identifier) Sanitize() string { return \"\" }\n\ntype Conn struct{}\n\nfunc (c *Conn) Query(sql string, args ...any) error { return nil }\n\nfunc (c *Conn) Exec(sql string, args ...any) error { return nil }\n\nfunc (c *Conn) QueryRow(ctx context.Context, sql string, args ...any) error { return nil }\n\nfunc (c *Conn) WriteString(s string) (int, error) { return 0, nil }\n",
+	"strings":                 "package strings\n\ntype Builder struct{ buf []byte }\n\nfunc (b *Builder) WriteString(s string) (int, error) { return 0, nil }\n\nfunc (b *Builder) String() string { return \"\" }\n\nfunc Contains(s, substr string) bool { return false }\n",
+	"io":                      "package io\n\ntype Writer interface{ Write(p []byte) (int, error) }\n\ntype StringWriter interface{ WriteString(s string) (int, error) }\n",
+	"log/slog":                "package slog\n\ntype Logger struct{}\n\nfunc (l *Logger) Info(msg string, args ...any) {}\n",
+	"example.com/vend":        "package vend\n\nfunc Note(s string) {}\n",
+	"github.com/google/uuid":  "package uuid\n\nfunc Validate(s string) error { return nil }\n",
+	"example.com/sqlvalued":   "package sqlvalued\n\nfunc Note(s string) {}\n",
+	"example.com/sqldriven":   "package sqldriven\n\nfunc Note(s string) {}\n",
+	"example.com/loose":       "package loose\n\nfunc Note(s string) {}\n",
 }
 
-// outsideImporter type-checks the packages of outside from their source.
+// outsideImporter type-checks the packages of outside from their source, each importing the
+// others.
 type outsideImporter struct {
 	fset *token.FileSet
 	done map[string]*types.Package
@@ -1338,7 +1370,7 @@ func (im outsideImporter) Import(path string) (*types.Package, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := (&types.Config{}).Check(path, im.fset, []*ast.File{file}, nil)
+	p, err := (&types.Config{Importer: im}).Check(path, im.fset, []*ast.File{file}, nil)
 	im.done[path] = p
 	return p, err
 }
@@ -2039,18 +2071,22 @@ func began() string { return "select m.applied_at from schema_migrations m where
 // TestAViewReadHoldsTheTablesItsDefinitionReads holds schemaOf and the classifier to the views the
 // migrations leave: a read of a view holds each table its definition reads, as the definition
 // reads it, through a view the definition reads too, by the definition a CREATE OR REPLACE VIEW
-// leaves, a renamed view by its new name and a materialized view as a view, in a text that parses
-// and as a word of one that does not. As the must-fail controls, a dropped view's name, and a name
-// neither a table nor a view, is unknown, and unnamedRelations fails naming it and its position,
-// while it passes the names that hold none of Dispatch's rows: a system catalog, a common table
-// expression another text defines and an alias read as a table where a part renders empty.
+// leaves, a renamed view by its new name, a view over a table renamed since by the table's new
+// name, which a new table of the old name does not take, and a materialized view by its definition
+// and by its own rows, whole, in a text that parses and as a word of one that does not. As the
+// must-fail controls, a dropped view's name, a view a DROP ... CASCADE of the table under it
+// dropped, and a name neither a table nor a view are unknown, and schemaOf fails naming a view
+// that also defines a common table expression of a renamed table's name. unnamedRelations then
+// fails naming each unknown name and its position (TestEachExemptionIsHeldToItsStatement).
 func TestAViewReadHoldsTheTablesItsDefinitionReads(t *testing.T) {
 	dir := t.TempDir()
 	for name, sql := range map[string]string{
-		"0001_init.up.sql": "create table files (repo text, number int, base_ref text);\ncreate table pushes (repo text, base_ref text, at timestamptz);\ncreate table old_lists (repo text);\n",
+		"0001_init.up.sql": "create table files (repo text, number int, base_ref text);\ncreate table pushes (repo text, base_ref text, at timestamptz);\ncreate table old_lists (repo text);\ncreate table drafts (repo text);\ncreate table cascaded (repo text);\n",
 		"0002_views.up.sql": "create view current_files as select f.repo, f.number from files f left join pushes p on p.repo = f.repo and p.base_ref = f.base_ref where p.at is null;\n" +
-			"create view lists as select repo from old_lists;\ncreate view nested as select c.repo from current_files c;\ncreate view gone as select repo from files;\ncreate view before as select repo from pushes;\n",
-		"0003_replace.up.sql": "create or replace view lists as select repo from files;\ndrop view gone;\nalter view before rename to after;\ncreate materialized view figures as select repo from pushes;\n",
+			"create view lists as select repo from old_lists;\ncreate view nested as select c.repo from current_files c;\ncreate view gone as select repo from files;\ncreate view before as select repo from pushes;\n" +
+			"create view over_drafts as select repo from drafts;\ncreate view over_cascaded as select repo from cascaded;\ncreate view over_over as select repo from over_cascaded;\n",
+		"0003_replace.up.sql": "create or replace view lists as select repo from files;\ndrop view gone;\nalter view before rename to after;\ncreate materialized view figures as select repo from pushes;\n" +
+			"alter table drafts rename to drafts_old;\ncreate table drafts (repo text, kept boolean);\ndrop table cascaded cascade;\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(sql), 0o644); err != nil {
 			t.Fatal(err)
@@ -2103,6 +2139,12 @@ func legsRead() string { return "select 1 from own_window_" }
 func idleRead() string { return "select i.repo from idle_subjects i" }
 
 func removalRead() string { return "select max(removal.repo) from removal" }
+
+func overDrafts() string { return "select d.repo from over_drafts d" }
+
+func cascadedRead() string { return "select o.repo from over_over o" }
+
+func qualified() string { return "select p.repo from public.own_rows p" }
 `
 	reads := func(name string) ([]string, []string) {
 		stmts := functionStatements(t, src, name)
@@ -2130,7 +2172,8 @@ func removalRead() string { return "select max(removal.repo) from removal" }
 		"nestedWord": {"files whole-unclassified ", "pushes whole-unclassified "},
 		"replaced":   {"files whole "},
 		"renamed":    {"pushes whole "},
-		"figures":    {"pushes whole "},
+		"figures":    {"figures whole ", "pushes whole "},
+		"overDrafts": {"drafts_old whole "},
 	} {
 		if got := viewRules(functionStatements(t, src, name)); !slices.Equal(got, want) {
 			t.Errorf("%s must read %q: %q", name, want, got)
@@ -2139,8 +2182,10 @@ func removalRead() string { return "select max(removal.repo) from removal" }
 	for name, want := range map[string][]string{
 		"dropped":      {"gone"},
 		"unknown":      {"unmigrated"},
+		"cascadedRead": {"over_over"},
 		"catalog":      {"pg_catalog.pg_class", "pg_inherits"},
 		"fragment":     {"own_rows"},
+		"qualified":    {"public.own_rows"},
 		"aliased":      {"census_unread_901", "t…"},
 		"standingRead": {"standing"},
 		"legsRead":     {"own_window_…"},
@@ -2151,25 +2196,992 @@ func removalRead() string { return "select max(removal.repo) from removal" }
 			t.Errorf("%s must read no table and name %q unknown: %q %q", name, want, got, unknown)
 		}
 	}
+	shadowed := t.TempDir()
+	if err := os.WriteFile(filepath.Join(shadowed, "0001_init.up.sql"), []byte("create table t (a int);\ncreate view w as with t as (select a from t) select a from t;\nalter table t rename to t2;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := schemaOf(shadowed); err == nil || !strings.Contains(err.Error(), "view w") || !strings.Contains(err.Error(), "0001_init.up.sql") {
+		t.Errorf("a rename of a table a view reads beside a common table expression of its name must fail naming the view and the file: %v", err)
+	} else {
+		t.Logf("must-fail control a rename a view's names cannot follow: %v", err)
+	}
 	var stmts []statement
 	unknown := map[statement][]string{}
-	for _, name := range []string{"dropped", "unknown", "catalog", "fragment", "defines", "aliased", "standingRead", "legs", "legsRead", "idleRead", "removalRead"} {
+	for _, name := range []string{"dropped", "unknown", "cascadedRead", "catalog", "fragment", "qualified", "defines", "aliased", "standingRead", "legs", "legsRead", "idleRead", "removalRead"} {
 		for _, s := range functionStatements(t, src, name) {
 			stmts = append(stmts, s)
 			_, unknown[s] = classify(s, sch)
 		}
 	}
-	err = unnamedRelations(stmts, []string{"), idle_subjects as (", " removal\n\t\twhere removal.repo = $1"}, unknown)
-	if err == nil || !strings.Contains(err.Error(), "p.go:15: gone") || !strings.Contains(err.Error(), "p.go:17: unmigrated") {
-		t.Errorf("a dropped view's name and a name no migration creates must fail naming each and its position: %v", err)
-	} else {
-		t.Logf("must-fail control names no migration creates: %v", err)
+	literals := []moduleLiteral{
+		{place: "p.go:90:1", text: "), idle_subjects as (", enclosing: "with attempts as (select 1), idle_subjects as (", users: []string{"p.go:90"}},
+		{place: "p.go:91:1", text: " removal", enclosing: "select max(removal.repo) from ⟨tables.texts⟩ removal", users: []string{"p.go:91"}},
 	}
+	err = unnamedRelations(stmts, literals, unknown, func(string) []uint64 { return []uint64{1} }, func(statement) reach { return reachesDB }, nil)
+	for _, named := range []string{"p.go:15: gone", "p.go:17: unmigrated", "p.go:47: over_over", "p.go:49: public.own_rows"} {
+		if err == nil || !strings.Contains(err.Error(), named) {
+			t.Errorf("a dropped view's name, a view a cascade dropped, a name no migration creates and a qualified name sharing a common table expression's must fail naming each and its position (%s): %v", named, err)
+		}
+	}
+	t.Logf("must-fail control names no migration creates: %v", err)
 	for _, held := range []string{"pg_catalog.pg_class", "pg_inherits", "own_rows", "census_unread_901", "t…", "standing", "own_window_…", "idle_subjects", "removal…"} {
 		if err != nil && regexp.MustCompile(`(?m): `+regexp.QuoteMeta(held)+`$`).MatchString(err.Error()) {
 			t.Errorf("a name that holds none of Dispatch's rows (%s) must pass: %v", held, err)
 		}
 	}
+}
+
+// TestEachExemptionIsHeldToItsStatement holds unnamedRelations to its reasons, each read in the
+// statement's own texts or in a definition whose code every walk that reaches the statement's
+// function reaches (walksAt): a common table expression the statement's own texts define passes a
+// name, even where no walk is known to reach it, and one another statement or a module literal's
+// expression defines passes it only so; a name each writing of which in the statement lies in a
+// literal whose code only walks that reach a definition reach passes, every such literal; a name
+// every module literal writes only in an expression that defines it passes anywhere; a completed
+// name passes by a common table expression whose name starts and ends as it does; an alias after
+// a part, public's among them, a name handed to a part and a literal that begins with an alias
+// pass where the statement's own texts hold them; the census's whole stand-ins, unqualified or in
+// public, the catalogs, the events database and the broker's migration table pass, each
+// unqualified but for the catalogs' and the events database's schemas; every name of a text that
+// reaches no database call, a route's description or a log line, passes; of a text dbReach can
+// tell neither of, a name SQL cannot follow as the text does (unfollowed) passes; and every name
+// of such a text a reviewed entry names by its position and exact text passes, the text itself
+// named in the failure where no entry does. As the must-fail controls, each name whose reason sits
+// only where some walk reaching the statement does not reach, or that no walk is known to reach, a
+// name one of whose carriers such a walk reaches or one writing of which no literal carries, an
+// alias after a part, a handed name and an alias literal that only another statement or no
+// statement writes, a qualified name of another schema or of public but for a stand-in or an alias
+// after a part, a stand-in within a name, a completed name whose end no common table expression
+// shares, a name a literal writes outside a defining expression, a function whose body the census
+// cannot read, prose's words in a text that reaches a database call, and a name SQL can follow in
+// a text dbReach can tell neither of, fail naming the statement; and a reviewed entry whose text
+// changed, whose position is gone, or whose text dbReach shows reaches a database call fails
+// naming the entry and passes no name.
+func TestEachExemptionIsHeldToItsStatement(t *testing.T) {
+	statements := []struct {
+		s       statement
+		unknown []string
+	}{
+		{statement{pos: "q.go:1", text: "select o.repo from own_rows o"}, []string{"own_rows"}},
+		{statement{pos: "q.go:2", text: "own_rows as (select repo from files)"}, nil},
+		{statement{pos: "q.go:3", text: "select 1 from tv"}, []string{"tv…"}},
+		{statement{pos: "q.go:4", text: "tv_versions as (select 1)"}, nil},
+		{statement{pos: "q.go:5", text: "select 1 from meaning_⟨k⟩_x m"}, []string{"meaning_…_x"}},
+		{statement{pos: "q.go:6", text: "meaning_doc as (select 1)"}, nil},
+		{statement{pos: "q.go:7", text: "select 1 from leg_⟨k⟩_fit m"}, []string{"leg_…_fit"}},
+		{statement{pos: "q.go:8", text: "leg_doc_fit as (select 1)"}, nil},
+		{statement{pos: "q.go:9", text: "select 1 from census_outer join files f on true"}, []string{"census_outer", "information_schema.tables", "events.x", "broker_schema_migrations", "pg_class", "census_unread_902", "public.census_unread_903", "census_unread_901_x", "public.census_unread_904_x", "other.census_outer", "public.broker_schema_migrations", "public.pg_x"}},
+		{statement{pos: "q.go:10", text: "select 1 from idle i"}, []string{"idle"}},
+		{statement{pos: "q.go:11", text: "select r.x from removal where r.x = 1"}, []string{"removal…"}},
+		{statement{pos: "q.go:12", text: "select f(1)"}, []string{"f(text) has a body written in c, which the census does not read"}},
+		{statement{pos: "q.go:13", text: "select 1 from aa"}, []string{"aa"}},
+		{statement{pos: "q.go:14", text: "select 1 from ⟨t⟩ aa"}, []string{"aa"}},
+		{statement{pos: "q.go:15", text: "select 1 from bb"}, []string{"bb"}},
+		{statement{pos: "q.go:16", text: "⟨walk(`bb`)⟩ select 1"}, []string{"bb"}},
+		{statement{pos: "q.go:17", text: "select c.x from cc"}, []string{"cc…"}},
+		{statement{pos: "q.go:18", text: "select 1 from jj j union select 1 from jj k"}, []string{"jj"}},
+		{statement{pos: "q.go:19", text: "select 1 from kk k join kk m on true"}, []string{"kk"}},
+		{statement{pos: "q.go:28", text: "select 1 from ee", own: "ee as (select 1)"}, []string{"ee"}},
+		{statement{pos: "q.go:29", text: "select 1 from ff_⟨k⟩", own: "ff_⟨k⟩ as (select 1)"}, []string{"ff_…"}},
+		{statement{pos: "q.go:30", text: "select 1 from public.⟨t⟩ gg"}, []string{"public.gg"}},
+		{statement{pos: "q.go:31", text: "select 1 from public.gg"}, []string{"public.gg"}},
+		{statement{pos: "q.go:32", text: "select 1 from hh_⟨k⟩", own: "hh_doc as (select 1)"}, []string{"hh_…"}},
+		{statement{pos: "q.go:33", text: "Move under a parent from above and update the issue"}, []string{"above" + unfollowed}},
+		{statement{pos: "q.go:34", text: "dispatch: the room closes and the document settles from the store"}, []string{"the"}},
+	}
+	var stmts []statement
+	unknown := map[statement][]string{}
+	for _, st := range statements {
+		stmts = append(stmts, st.s)
+		unknown[st.s] = st.unknown
+	}
+	literal := func(at, text, enclosing string) moduleLiteral {
+		return moduleLiteral{place: at + ":1", text: text, enclosing: enclosing, users: []string{at}}
+	}
+	literals := []moduleLiteral{
+		literal("q.go:50", "), idle as (", "with a as (select 1), idle as ("),
+		literal("q.go:51", "idle i join issues", "with idle as (select 1) select 1 from idle i join issues"),
+		literal("q.go:52", " removal where r.x = 1", "select r.x from ⟨t⟩ removal where r.x = 1"),
+		literal("q.go:53", "from idle", "select 1 from idle"),
+		literal("q.go:54", " cc on true", "select c.x from ⟨t⟩ cc on true"),
+		literal("q.go:55", "from jj j", "select 1 from jj j"),
+		literal("q.go:56", "from jj k", "select 1 from jj k"),
+		literal("q.go:57", "jj as (select 1)", "jj as (select 1)"),
+		literal("q.go:58", "from kk k", "select 1 from kk k"),
+		literal("q.go:59", "kk as (select 1)", "kk as (select 1)"),
+	}
+	everywhere := func(string) []uint64 { return []uint64{0b11} }
+	// Route 1 holds every statement and route 2 only the statements: the definitions and the
+	// literals sit on route 1 alone, but where overrides gives other walks, or none for 0.
+	split := func(overrides map[string]uint64) func(string) []uint64 {
+		return func(at string) []uint64 {
+			if w, ok := overrides[at]; ok {
+				if w == 0 {
+					return nil
+				}
+				return []uint64{w}
+			}
+			if n, _ := strconv.Atoi(strings.TrimPrefix(at, "q.go:")); n >= 50 || slices.Contains([]int{2, 4, 6, 8}, n) {
+				return []uint64{0b01}
+			}
+			return []uint64{0b11}
+		}
+	}
+	named := func(err error, s string) bool {
+		return err != nil && regexp.MustCompile(`(?m)^\t`+regexp.QuoteMeta(s)+`$`).MatchString(err.Error())
+	}
+	reachAll := func(statement) reach { return reachesDB }
+	err := unnamedRelations(stmts, literals, unknown, everywhere, reachAll, nil)
+	for _, passes := range []string{"q.go:1: own_rows", "q.go:3: tv…", "q.go:7: leg_…_fit", "q.go:9: census_outer", "q.go:9: information_schema.tables", "q.go:9: events.x", "q.go:9: broker_schema_migrations", "q.go:9: pg_class", "q.go:9: census_unread_902", "q.go:9: public.census_unread_903", "q.go:10: idle", "q.go:11: removal…", "q.go:14: aa", "q.go:16: bb", "q.go:18: jj", "q.go:19: kk", "q.go:28: ee", "q.go:29: ff_…", "q.go:30: public.gg", "q.go:32: hh_…"} {
+		if named(err, passes) {
+			t.Errorf("%s must pass where every walk reaching it reaches its reason's text: %v", passes, err)
+		}
+	}
+	for _, fails := range []string{"q.go:5: meaning_…_x", "q.go:9: census_unread_901_x", "q.go:9: public.census_unread_904_x", "q.go:9: other.census_outer", "q.go:9: public.broker_schema_migrations", "q.go:9: public.pg_x", "q.go:12: f(text) has a body written in c, which the census does not read", "q.go:13: aa", "q.go:15: bb", "q.go:17: cc…", "q.go:31: public.gg", "q.go:33: above", "q.go:34: the"} {
+		if !named(err, fails) {
+			t.Errorf("%s must fail naming it: %v", fails, err)
+		}
+	}
+	t.Logf("must-fail control names no reason passes: %v", err)
+	prose := func(class reach) func(statement) reach {
+		return func(s statement) reach {
+			if s.pos == "q.go:33" || s.pos == "q.go:34" {
+				return class
+			}
+			return reachesDB
+		}
+	}
+	err = unnamedRelations(stmts, literals, unknown, everywhere, prose(reachesNone), nil)
+	if err == nil || strings.Contains(err.Error(), "q.go:33") || strings.Contains(err.Error(), "q.go:34") || !named(err, "q.go:13: aa") {
+		t.Errorf("the names of a text that reaches no database call must pass, and the census must still fail on the others: %v", err)
+	}
+	err = unnamedRelations(stmts, literals, unknown, everywhere, prose(reachesUnknown), nil)
+	if named(err, "q.go:33: above") || !named(err, "q.go:34: the") || !named(err, "q.go:13: aa") {
+		t.Errorf("in a text dbReach can tell neither of, a name SQL cannot follow must pass and one SQL can follow must fail: %v", err)
+	}
+	room := "dispatch: the room closes and the document settles from the store"
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("\tq.go:34: %q", room)) {
+		t.Errorf("an undecided statement whose name fails must be named with its text, for a reviewed entry: %v", err)
+	}
+	reviewed := func(pos, text string) []undecidedText {
+		return []undecidedText{{pos: pos, text: text, why: "a log message"}}
+	}
+	err = unnamedRelations(stmts, literals, unknown, everywhere, prose(reachesUnknown), reviewed("q.go:34", room))
+	if named(err, "q.go:34: the") || named(err, "q.go:34") || !named(err, "q.go:13: aa") {
+		t.Errorf("a reviewed entry of an undecided statement's position and text must pass its names, and the census must still fail on the others: %v", err)
+	}
+	for _, entry := range []undecidedText{{pos: "q.go:34", text: "dispatch: the room closes"}, {pos: "q.go:99", text: room}} {
+		err = unnamedRelations(stmts, literals, unknown, everywhere, prose(reachesUnknown), []undecidedText{entry})
+		if !named(err, "q.go:34: the") || !named(err, entry.pos) || !strings.Contains(err.Error(), "rewrite or remove each") {
+			t.Errorf("an entry whose text changed or whose position is gone must fail naming it, and pass no name: %v", err)
+		} else {
+			t.Logf("must-fail control a stale reviewed entry: %v", err)
+		}
+	}
+	err = unnamedRelations(stmts, literals, unknown, everywhere, reachAll, reviewed("q.go:34", room))
+	if !named(err, "q.go:34: the") || !named(err, "q.go:34") || !strings.Contains(err.Error(), "so no entry passes it") {
+		t.Errorf("an entry of a text dbReach shows reaches a database call must fail naming it, and pass no name: %v", err)
+	} else {
+		t.Logf("must-fail control a reviewed entry of a strict text: %v", err)
+	}
+	if got := reviewedAt([]reviewedText{{at: []reviewedPlace{{"b1", "q.go:34"}, {"b2", "q.go:99"}}, text: room}}, "b1"); len(got) != 1 || got[0].pos != "q.go:34" || got[0].text != room {
+		t.Errorf("only the entries read at the run's tested main may apply, and another's must neither pass nor fail as gone: %v", got)
+	}
+	err = unnamedRelations(stmts, literals, unknown, split(map[string]uint64{"q.go:53": 0b11, "q.go:56": 0b10}), reachAll, nil)
+	for _, fails := range []string{"q.go:1: own_rows", "q.go:3: tv…", "q.go:7: leg_…_fit", "q.go:10: idle", "q.go:18: jj", "q.go:19: kk"} {
+		if !named(err, fails) {
+			t.Errorf("%s must fail where a walk reaching it reaches no definition, nor its carriers only such walks: %v", fails, err)
+		}
+	}
+	t.Logf("must-fail control reasons a walk reaching the statement does not reach: %v", err)
+	err = unnamedRelations(stmts, literals, unknown, split(nil), reachAll, nil)
+	for _, passes := range []string{"q.go:10: idle", "q.go:18: jj"} {
+		if named(err, passes) {
+			t.Errorf("%s must pass where only walks that reach a definition reach each literal that writes it in the statement: %v", passes, err)
+		}
+	}
+	for _, fails := range []string{"q.go:1: own_rows", "q.go:19: kk"} {
+		if !named(err, fails) {
+			t.Errorf("%s must fail where a walk reaching it reaches no definition and a writing of it lies in no literal: %v", fails, err)
+		}
+	}
+	err = unnamedRelations(stmts, literals, unknown, split(map[string]uint64{"q.go:1": 0, "q.go:28": 0, "q.go:29": 0, "q.go:32": 0}), reachAll, nil)
+	for _, passes := range []string{"q.go:28: ee", "q.go:29: ff_…", "q.go:32: hh_…"} {
+		if named(err, passes) {
+			t.Errorf("%s must pass by the statement's own definition where no walk is known to reach it: %v", passes, err)
+		}
+	}
+	if !named(err, "q.go:1: own_rows") {
+		t.Errorf("a name another statement defines must fail where no walk is known to reach the statement: %v", err)
+	}
+	if err := unnamedRelations(stmts, literals[:2], unknown, split(nil), reachAll, nil); named(err, "q.go:10: idle") {
+		t.Errorf("a name every literal of which sits in an expression that defines it must pass: %v", err)
+	}
+}
+
+// TestALiteralIsSentByTheCodeThatReadsIt holds moduleLiterals to the code that sends each literal:
+// a literal in a function is sent where it is written, and one in a global's initializer by each
+// function that reads that global, through each global whose initializer reads it. As the
+// must-fail controls, the global's own initializer and a function that reads no such global send
+// none.
+func TestALiteralIsSentByTheCodeThatReadsIt(t *testing.T) {
+	const src = `package p
+
+const inner = "with idle as (select 1) "
+
+var outer = inner + "select 1 from idle"
+
+func reads() string { return outer }
+
+func readsInner() string { return inner + "select 2" }
+
+func other() string { return "select 3 from files" }
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}, Instances: map[*ast.Ident]types.Instance{}}
+	if _, err := (&types.Config{}).Check(modulePath+"/p", fset, []*ast.File{file}, info); err != nil {
+		t.Fatal(err)
+	}
+	pkgs := []*packages.Package{{Syntax: []*ast.File{file}, TypesInfo: info}}
+	place := func(p token.Pos) string {
+		pos := fset.Position(p)
+		return "p.go:" + strconv.Itoa(pos.Line) + ":" + strconv.Itoa(pos.Column)
+	}
+	got := map[string][]string{}
+	for _, l := range moduleLiterals(pkgs, renderGlobals(pkgs), place) {
+		for _, u := range l.users {
+			got[l.text] = append(got[l.text], u[:strings.LastIndex(u, ":")])
+		}
+	}
+	for text, want := range map[string][]string{
+		"with idle as (select 1) ": {"p.go:7", "p.go:9"},
+		"select 1 from idle":       {"p.go:7"},
+		"select 2":                 {"p.go:9"},
+		"select 3 from files":      {"p.go:11"},
+	} {
+		if users := slices.Compact(slices.Sorted(slices.Values(got[text]))); !slices.Equal(users, want) {
+			t.Errorf("%q must be sent by the code at %q: %q", text, want, users)
+		}
+	}
+}
+
+// TestAGlobalsInitializerRunsWhatItsGlobalsRun holds initCallees to the functions a global's
+// initializer runs, through each global it reads: a function that reads outer, whose initializer
+// calls wrap on inner, reaches wrap and build, inner's initializer's call. As the must-fail
+// control, a function no global it reads runs is no successor.
+func TestAGlobalsInitializerRunsWhatItsGlobalsRun(t *testing.T) {
+	const src = `package p
+
+var inner = build()
+
+var outer = wrap(inner)
+
+func build() string { return "advances as (select 1)" }
+
+func wrap(s string) string { return "with " + s + " select 1 from advances" }
+
+func unused() string { return "select 1" }
+
+type server struct{}
+
+func (s *server) reads() string { return outer }
+`
+	prog, p := ssaRoutes(t, src)
+	reads := prog.FuncValue(p.Types.Scope().Lookup("server").Type().(*types.Named).Method(0))
+	var got []string
+	for _, f := range initCallees(prog, reads, moduleGlobals([]*packages.Package{p})) {
+		got = append(got, f.Name())
+	}
+	slices.Sort(got)
+	if want := []string{"build", "wrap"}; !slices.Equal(got, want) {
+		t.Errorf("a function that reads outer must reach %q, inner's initializer's call among them: %q", want, got)
+	}
+}
+
+// migrationsDir is a directory of migration files, by name.
+func migrationsDir(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, sql := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(sql), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// functionsSrc writes statements that call the functions, and write the tables with the triggers,
+// TestACallOfAMigratedFunctionReadsWhatItsBodyReads's migrations leave.
+const functionsSrc = `package p
+
+import "github.com/jackc/pgx/v5"
+
+func sqlBody() string { return "select i.key from issues i where visible($1, i.project_key)" }
+
+func nestedCall() string { return "select nested($1)" }
+
+func atomicBody() string { return "select counted($1) from projects p" }
+
+func throughView() string { return "select v.key from visible_issues v" }
+
+func fragment() string { return "or visible($1, p.key)" }
+
+func unparsed() string { return "select visible($1, p.key) from projects p where ((" }
+
+func temporary() string { return "select scratch()" }
+
+func inserts() string { return "insert into audit (id) values ($1)" }
+
+func deletes() string { return "delete from audit where id = $1" }
+
+func merges() string { return "merge into ledger l using projects p on l.id = 1 when not matched then insert (id) values (1)" }
+
+func dynamicCall() string { return "select dynamic($1)" }
+
+func ghostCall() string { return "select ghostly() from projects" }
+
+func updates() string { return "update audit set id = $2 where id = $1" }
+
+func notes() string { return "insert into notes (id) values ($1)" }
+
+type tx interface {
+	CopyFrom(table pgx.Identifier, rows [][]any) (int64, error)
+}
+
+func copies(t tx) { t.CopyFrom(pgx.Identifier{"audit"}, nil) }
+
+func copiesNamed(t tx, name string) { t.CopyFrom(pgx.Identifier{name}, nil) }
+
+func copiesLater(t tx) func(pgx.Identifier, [][]any) (int64, error) { return t.CopyFrom }
+
+type pool struct{ t tx }
+
+func (p *pool) CopyFrom(table pgx.Identifier, rows [][]any) (int64, error) { return p.t.CopyFrom(table, rows) }
+`
+
+// TestACallOfAMigratedFunctionReadsWhatItsBodyReads holds schemaOf and the classifier to the
+// functions and triggers the migrations leave: a call of a function, in a text that parses or as a
+// word a parenthesis follows in one that does not, holds whole each table its body reads, a
+// LANGUAGE sql body, a BEGIN ATOMIC body and a plpgsql body's statements, expressions and
+// assignments alike, through each function it calls; a view that calls one holds what the function
+// reads; a temporary table its body creates is its own; a text that only calls such a function is
+// a statement (looksSQL); and a write fires each trigger on its table whose events hold it, an
+// INSERT's, a DELETE's, a MERGE's and a COPY FROM's (copyFrom) among them, holding what the
+// trigger's function and WHEN condition read, a transition table its REFERENCING clause names as
+// the trigger's table and a locking clause's names as the FROM list's, but no trigger of another
+// event, and a CopyFrom that passes its own table on sends nothing of its own. As the must-fail
+// controls, a call of a function whose body runs a statement it writes at run time, or reads a
+// name no migration creates, and a write whose trigger runs a function no migration creates, are
+// named with why for unnamedRelations to fail naming, and a COPY of a table the census cannot read
+// and a CopyFrom method value fail naming their positions (unreadStatements).
+func TestACallOfAMigratedFunctionReadsWhatItsBodyReads(t *testing.T) {
+	dir := migrationsDir(t, map[string]string{
+		"0001_init.up.sql": "create table issues (key text primary key, project_key text);\ncreate table projects (key text primary key);\ncreate table access_rows (person text, project_key text);\ncreate table members (person text);\ncreate table audit (id bigint);\ncreate table logs (id bigint);\ncreate table ledger (id bigint);\ncreate table notes (id bigint, issue_key text);\n",
+		"0002_functions.up.sql": `create function visible(p text, k text) returns boolean language sql stable as $$ select exists (select 1 from access_rows a where a.person = p and a.project_key = k) $$;
+create function nested(p text) returns boolean language plpgsql as $$
+declare n bigint;
+begin
+  select count(*) into n from projects;
+  n := (select count(*) from members);
+  return visible(p, 'x');
+end $$;
+create function counted(k text) returns bigint language sql begin atomic select count(*) from issues where project_key = k; end;
+create function dynamic(t text) returns void language plpgsql as $$ begin execute format('delete from %I', t); end $$;
+create function ghostly() returns bigint language sql as $$ select count(*) from ghost $$;
+create function scratch() returns bigint language plpgsql as $$ begin create temp table scratch_rows (id int) on commit drop; insert into scratch_rows select 1; return (select count(*) from scratch_rows); end $$;
+create function log_audit() returns trigger language plpgsql as $$ begin insert into logs (id) values (new.id); return new; end $$;
+create function forget() returns trigger language plpgsql as $$ begin delete from members; return old; end $$;
+create trigger audit_log after insert on audit for each row execute function log_audit();
+create trigger audit_forget after delete on audit for each row execute function forget();
+create trigger audit_missing after update on audit for each row execute function missing();
+create trigger ledger_log after insert on ledger for each row when (visible('a', 'b')) execute function log_audit();
+create function note_issues() returns trigger language plpgsql as $$ declare k text; begin select i.key into k from fresh f join issues i on i.key = f.issue_key for no key update of i; return null; end $$;
+create trigger notes_fresh after insert on notes referencing new table as fresh for each statement execute function note_issues();
+create view visible_issues as select i.key from issues i where visible('a', i.project_key);
+`,
+	})
+	sch, err := schemaOf(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := func(name string) (sites, unknown []string) {
+		for _, s := range functionStatementsCalling(t, functionsSrc, name, sch.called) {
+			got, names := classify(s, sch)
+			for _, st := range got {
+				sites = append(sites, st.Table+" "+st.Rule+" "+strings.Join(st.Keys, "+"))
+			}
+			unknown = append(unknown, names...)
+		}
+		slices.Sort(sites)
+		return sites, unknown
+	}
+	for name, want := range map[string][]string{
+		"sqlBody":     {"access_rows whole ", "issues whole "},
+		"nestedCall":  {"access_rows whole ", "members whole ", "projects whole "},
+		"atomicBody":  {"issues whole ", "projects whole "},
+		"throughView": {"access_rows whole ", "issues whole "},
+		"fragment":    {"access_rows whole "},
+		"unparsed":    {"access_rows whole-unclassified ", "projects whole-unclassified "},
+		"temporary":   nil,
+		"inserts":     {"logs whole "},
+		"deletes":     {"audit keyed id", "members whole "},
+		"merges":      {"access_rows whole ", "ledger whole ", "logs whole ", "projects whole "},
+		"copies":      {"logs whole "},
+		"notes":       {"issues whole ", "notes whole "},
+	} {
+		if got, unknown := reads(name); !slices.Equal(got, want) || len(unknown) != 0 {
+			t.Errorf("%s must read %q and name nothing unknown: %q %q", name, want, got, unknown)
+		}
+	}
+	if got := functionStatements(t, functionsSrc, "fragment"); len(got) != 0 {
+		t.Errorf("a text that calls no function the migrations leave, read with none, must be no statement: %v", got)
+	}
+	if got := functionStatementsCalling(t, functionsSrc, "CopyFrom", sch.called); len(got) != 0 {
+		t.Errorf("a CopyFrom that passes its own table on must send nothing of its own: %v", got)
+	}
+	for name, why := range map[string]string{
+		"dynamicCall": "dynamic(text) runs a statement it writes at run time: EXECUTE format('delete from %I', t)",
+		"ghostCall":   "ghostly() reads ghost, which no migration creates as a table or a view",
+		"updates":     "the trigger audit_missing on audit runs missing, which no migration creates",
+	} {
+		if _, unknown := reads(name); !slices.Contains(unknown, why) {
+			t.Errorf("%s must name %q for unnamedRelations to fail naming: %q", name, why, unknown)
+		} else {
+			t.Logf("must-fail control %s: %q", name, why)
+		}
+	}
+	for name, text := range map[string]string{"copiesNamed": "copy ⟨pgx.Identifier{…}⟩ from stdin", "copiesLater": "copy ⟨t.CopyFrom⟩ from stdin"} {
+		if err := unreadStatements(functionStatementsCalling(t, functionsSrc, name, sch.called)); err == nil || !strings.Contains(err.Error(), text) {
+			t.Errorf("%s, a COPY of a table the census cannot read, must fail naming %q: %v", name, text, err)
+		} else {
+			t.Logf("must-fail control %s: %v", name, err)
+		}
+	}
+}
+
+// TestTheMigrationsAreReadWholeOrFailByName holds schemaOf to what each migration leaves: a DO
+// block's statements are read as the migration's own, a table it creates among them, and a
+// statement it writes at run time from a format string as that string writes it; a rename of a
+// table moves its triggers and is followed in a BEGIN ATOMIC body; a function is called by the
+// name a rename gives it, and a dropped one by none. As the must-fail controls, a migration that
+// does not parse, a DO block that writes a statement at run time from no format string or that
+// names a relation by a format's argument, and a statement that calls a function whose body
+// changes the schema, fail naming the file.
+func TestTheMigrationsAreReadWholeOrFailByName(t *testing.T) {
+	sch, err := schemaOf(migrationsDir(t, map[string]string{
+		"0001_init.up.sql": "create table files (repo text);\ncreate table audit (id bigint);\ncreate table logs (id bigint);\n" +
+			"do $$ begin create table made_in_do (id int); end $$;\n" +
+			"do $$ declare h int := 3; begin execute format('alter table files add constraint short check (length(repo) < %s) not valid', h); end $$;\n",
+		"0002_renames.up.sql": "create function log_audit() returns trigger language plpgsql as $$ begin insert into files (repo) values ('x'); return new; end $$;\n" +
+			"create trigger audit_log after insert on audit for each row execute function log_audit();\nalter table audit rename to audit_old;\n" +
+			"create function counted() returns bigint language sql begin atomic select count(*) from logs; end;\nalter table logs rename to logs_old;\n" +
+			"create function old_name() returns bigint language sql as $$ select count(*) from files $$;\nalter function old_name() rename to new_name;\n" +
+			"create function dropped() returns bigint language sql as $$ select 1 $$;\ndrop function dropped();\n" +
+			"create function replaced() returns bigint language sql as $$ select count(*) from audit_old $$;\ncreate or replace function replaced() returns bigint language sql as $$ select count(*) from files $$;\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sch.tables["made_in_do"] == nil {
+		t.Errorf("a table a DO block creates must be one the migrations leave: %v", slices.Sorted(maps.Keys(sch.tables)))
+	}
+	if got := sch.fired["audit_old"][onInsert].tables; !slices.Equal(got, []string{"files"}) {
+		t.Errorf("a renamed table's trigger must fire on its new name: %q", got)
+	}
+	if got := sch.calls["counted"].tables; !slices.Equal(got, []string{"logs_old"}) {
+		t.Errorf("a BEGIN ATOMIC body must follow a rename of the table it reads: %q", got)
+	}
+	if _, old := sch.calls["old_name"]; old || !slices.Equal(sch.calls["new_name"].tables, []string{"files"}) {
+		t.Errorf("a renamed function must be called by its new name alone: %v", slices.Sorted(maps.Keys(sch.calls)))
+	}
+	if _, ok := sch.calls["dropped"]; ok {
+		t.Errorf("a dropped function must be called by no name")
+	}
+	if got := sch.calls["replaced"].tables; !slices.Equal(got, []string{"files"}) {
+		t.Errorf("a function CREATE OR REPLACE replaced must read what its last body reads: %q", got)
+	}
+	for what, sql := range map[string]string{
+		"a migration that does not parse":                    "create table (;\n",
+		"a DO block's statement written from no format":      "do $$ declare q text := 'create table x (id int)'; begin execute q; end $$;\n",
+		"a DO block's relation named by a format argument":   "do $$ begin execute format('create table %I (id int)', 'x'); end $$;\n",
+		"a call of a function whose body changes the schema": "create function mk() returns void language plpgsql as $$ begin create table mk_t (id int); end $$;\nselect mk();\n",
+		"such a call in a DO block's expression":             "create function mk() returns boolean language plpgsql as $$ begin create table mk_t (id int); return true; end $$;\ndo $$ begin if mk() then null; end if; end $$;\n",
+	} {
+		if _, err := schemaOf(migrationsDir(t, map[string]string{"0001_bad.up.sql": sql})); err == nil || !strings.Contains(err.Error(), "0001_bad.up.sql") {
+			t.Errorf("%s must fail naming the file: %v", what, err)
+		} else {
+			t.Logf("must-fail control %s: %v", what, err)
+		}
+	}
+}
+
+// TestAStandInWithinANameIsReadAsItsCompletion holds classify to a name a run-time part completes
+// inside it (meaning_⟨k⟩_x, meaning_⟨k⟩s) or from its start (⟨k⟩issues, as a schema prefix's part
+// writes one): it reads each table its start and end can complete to, held whole, and, where it
+// completes to none, names the completion start…end unknown, never the census's stand-in for the
+// part. As the must-fail control, a part that stands alone where a table is named completes to no
+// table and stays the whole stand-in, the table part unreadStatements fails naming.
+func TestAStandInWithinANameIsReadAsItsCompletion(t *testing.T) {
+	const src = `package p
+
+func underscored(k string) string { return "select m.id from meaning_" + k + "_x m where m.id = $1" }
+
+func lettered(k string) string { return "select m.id from meaning_" + k + "s m where m.id = $1" }
+
+func prefixed(k string) string { return "select m.id from " + k + "issues m where m.id = $1" }
+
+func bare(k string) string { return "select m.id from " + k + " m where m.id = $1" }
+`
+	for _, c := range []struct {
+		fn      string
+		tables  map[string]map[string]bool
+		sites   []string
+		unknown []string
+	}{
+		{"underscored", map[string]map[string]bool{"meaning_doc_x": {"id": true}}, []string{"meaning_doc_x whole "}, nil},
+		{"underscored", map[string]map[string]bool{"issues": {"id": true}}, nil, []string{"meaning_…_x"}},
+		{"lettered", map[string]map[string]bool{"meaning_vectors": {"id": true}}, []string{"meaning_vectors whole "}, nil},
+		{"lettered", map[string]map[string]bool{"issues": {"id": true}}, nil, []string{"meaning_…s"}},
+		{"prefixed", map[string]map[string]bool{"issues": {"id": true}, "old_issues": {"id": true}}, []string{"issues whole ", "old_issues whole "}, nil},
+		{"prefixed", map[string]map[string]bool{"projects": {"id": true}}, nil, []string{"…issues"}},
+		{"bare", map[string]map[string]bool{"issues": {"id": true}}, nil, []string{"census_unread_901"}},
+	} {
+		var sites, unknown []string
+		for _, s := range functionStatements(t, src, c.fn) {
+			got, names := classify(s, migrated{tables: c.tables})
+			for _, st := range got {
+				sites = append(sites, st.Table+" "+st.Rule+" "+strings.Join(st.Keys, "+"))
+			}
+			unknown = append(unknown, names...)
+		}
+		if !slices.Equal(sites, c.sites) || !slices.Equal(unknown, c.unknown) {
+			t.Errorf("%s over %v must read %q and name %q unknown: %q %q", c.fn, slices.Sorted(maps.Keys(c.tables)), c.sites, c.unknown, sites, unknown)
+		}
+	}
+}
+
+// TestAnUnparsedTextNamesOnlyRelationsTheCensusKnows holds unparsedRelations to each name a text
+// that does not parse reads where FROM or JOIN names a relation: a table, of public or unqualified,
+// a view, a common table expression the text defines, a function's call, a name a part completes,
+// a system catalog, and the FROM of IS DISTINCT FROM and of EXTRACT's arguments pass. Any other
+// name, unqualified or of another schema, is named, marked unfollowed where SQL cannot go on as
+// the text does after the relation and any alias, a word of prose among them; as the must-fail
+// controls, a name followed as SQL follows a relation (the text's end, a comma, a parenthesis,
+// WHERE, an alias and a join, a star) is named unmarked, as classify names it.
+func TestAnUnparsedTextNamesOnlyRelationsTheCensusKnows(t *testing.T) {
+	sch := migrated{tables: map[string]map[string]bool{"files": {"repo": true}, "pushes": {"repo": true}}, views: map[string]any{"recent": map[string]any{}}}
+	for text, want := range map[string][]string{
+		"select x.id from nowhere x where ((":                                     {"nowhere"},
+		"select f.repo from files f join other.thing o on true where ((":          {"other.thing"},
+		"select f.repo from public.files f join pushes p on true where ((":        nil,
+		"select r.repo from recent r where ((":                                    nil,
+		"with w as (select 1) select * from w where ((":                           nil,
+		"select extract(epoch from at) from files where ((":                       nil,
+		"select 1 from files where a is distinct from b ((":                       nil,
+		"select * from unnest($1) u where ((":                                     nil,
+		"select * from meaning_⟨k⟩ m where ((":                                    nil,
+		"select c.relname from pg_catalog.pg_class c join pg_inherits h where ((": nil,
+		"select 1 from nowhere":                                                   {"nowhere"},
+		"select 1 from nowhere as n, files f where ((":                            {"nowhere"},
+		"select 1 from nowhere * where ((":                                        {"nowhere"},
+		"select 1 from nowhere n natural join files where ((":                     {"nowhere"},
+		"Move under a parent from above and update the issue":                     {"above" + unfollowed},
+		"settled from the store will never hold, and select the rest":             {"the" + unfollowed},
+		"select 1 from other.place it holds; update":                              {"other.place" + unfollowed},
+		"from that version. answers 200 the report":                               {"that" + unfollowed},
+	} {
+		code, _ := sqlCode(placeholder.ReplaceAllString(text, "\x00"))
+		if got := unparsedRelations(text, strings.ToLower(code), sch); !slices.Equal(got, want) {
+			t.Errorf("%q must name %q: %q", text, want, got)
+		}
+	}
+	_, unknown := classify(statement{pos: "p.go:1", text: "select x.id from nowhere x where ((", variants: "select x.id from nowhere x where (("}, sch)
+	if !slices.Contains(unknown, "nowhere") {
+		t.Errorf("classify must name an unparsed text's unknown relation: %q", unknown)
+	} else {
+		t.Logf("must-fail control an unparsed text's unknown relation: %q", unknown)
+	}
+}
+
+// reachSrc writes texts that reach a database call, reach none, and that dbReach can tell neither
+// of, for TestATextThatReachesADatabaseCallIsSQL.
+const reachSrc = `package p
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+
+	"example.com/loose"
+	"example.com/vend"
+	"github.com/jackc/pgx/v5"
+)
+
+type route struct{ Description string }
+
+func declared() route { return route{Description: "Move under a parent from above and update the issue"} }
+
+func shown(r route) string { return fmt.Sprintf("%s", r.Description) }
+
+func queried(c *pgx.Conn) { c.Query("select 1 from nowhere and so on") }
+
+func run(c *pgx.Conn, sql string) { c.Exec(sql) }
+
+func passed(c *pgx.Conn) { run(c, "select 1 from elsewhere and so on") }
+
+type kept struct{ sql string }
+
+func held() kept { return kept{sql: "select 1 from stored and so on"} }
+
+func sent(c *pgx.Conn, k kept) { c.Query(k.sql) }
+
+func valued() func() string { return func() string { return "select 1 from hidden and so on" } }
+
+func wrapped(c *pgx.Conn) { err := errors.New("select 1 from wrapped and so on"); c.Query(err.Error()) }
+
+func built(c *pgx.Conn) { var b strings.Builder; b.WriteString("select 1 from built and so on"); c.Query(b.String()) }
+
+func noted() { vend.Note("select 1 from noted and so on") }
+
+type queryer interface{ Query(sql string, args ...any) error }
+
+func asked(q queryer) { q.Query("select 1 from asked and so on") }
+
+type dbWriter struct{ c *pgx.Conn }
+
+func (w dbWriter) Write(p []byte) (int, error) { w.c.Exec(string(p)); return 0, nil }
+
+func written(w io.Writer, p []byte) { copy(p, "select 1 from written and so on"); w.Write(p) }
+
+type service struct{ logger *slog.Logger }
+
+func (s *service) log() *slog.Logger { return s.logger }
+
+func logged(s *service) { s.log().Info("settled from the store will never hold, and select the rest") }
+
+func loggedSQL(s *service) { s.log().Info("select 1 from nowhere_logged where id = ((") }
+
+func queriedProse(c *pgx.Conn) { c.Query("Move under a parent from above and update the issue") }
+
+func loosed() { loose.Note("select 1 from loosed and so on") }
+
+func streamed(w io.StringWriter) { w.WriteString("select 1 from streamed and so on") }
+
+func parameter(c *pgx.Conn, note string) { c.Exec("select 1", note) }
+
+func parameterized(c *pgx.Conn) { parameter(c, "Move under a parent from above and update the issue") }
+
+type rewriter string
+
+func (r rewriter) RewriteQuery() string { return string(r) }
+
+func rewritten(c *pgx.Conn) { c.Exec("select 1", rewriter("select 1 from rewritten and so on")) }
+
+func askedNote(q queryer) { q.Query("select 1", "Move under a parent from above and update the issue") }
+`
+
+// TestATextThatReachesADatabaseCallIsSQL holds dbReach and unnamedRelations to the three classes
+// of a text. A text handed to a database call, itself, as a module function's parameter, through a
+// struct field a database call reads, through the result of a call outside the module, through the
+// variable a method of such a call with a pointer receiver keeps it in, or to a method of an
+// interface the module declares and a database package's type implements, reaches one, as does a
+// text in a call's variadic ...any arguments whose type has methods (a QueryRewriter). A struct
+// field's description read only into a format the code returns to no one, a text that reaches a
+// database call only through its variadic ...any arguments with a type of no methods, a bind
+// parameter, and a text handed to a package whose imports, followed by the path of the package
+// each loads (a vendored one's differs from its source path), lead to no database package, reach
+// none. A text a function value returns, one handed to a method of an interface a module type
+// implements, or that a database package's type implements though neither such a package nor the
+// module declares it (io's), one a *slog.Logger a module method returns is handed, and one handed
+// to a package whose imports the census did not load, are neither, each naming where the census
+// found the call, with the variables, fields and parameters it went through, or first stopped.
+// pgx's stand-in imports nothing, so only its being a database package makes the call one. As the
+// must-fail controls, a text handed to a query fails naming its unknown relation, prose-shaped or
+// not; and an undecided text fails naming an unknown relation SQL can follow as the text does,
+// while a word of the log line beside it that SQL cannot follow, and the description, pass.
+func TestATextThatReachesADatabaseCallIsSQL(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", reachSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}, Instances: map[*ast.Ident]types.Instance{}}
+	imported := map[string]*types.Package{}
+	if _, err := (&types.Config{Importer: outsideImporter{fset, imported}}).Check(modulePath+"/p", fset, []*ast.File{file}, info); err != nil {
+		t.Fatal(err)
+	}
+	pgx := &packages.Package{PkgPath: "github.com/jackc/pgx/v5", Types: imported["github.com/jackc/pgx/v5"]}
+	vend := &packages.Package{PkgPath: "example.com/vend", Imports: map[string]*packages.Package{"golang.org/x/thing": {PkgPath: "vendor/golang.org/x/thing"}}}
+	databases := newDBReach([]*packages.Package{{PkgPath: modulePath + "/p", Syntax: []*ast.File{file}, TypesInfo: info, Fset: fset, Imports: map[string]*packages.Package{pgx.PkgPath: pgx, vend.PkgPath: vend}}}, fset, func(name string) string { return name })
+	for name, want := range map[string]reach{
+		"declared": reachesNone, "noted": reachesNone, "parameterized": reachesNone, "askedNote": reachesNone,
+		"queried": reachesDB, "passed": reachesDB, "held": reachesDB, "wrapped": reachesDB, "built": reachesDB, "asked": reachesDB, "queriedProse": reachesDB, "rewritten": reachesDB,
+		"valued.literal": reachesUnknown, "written": reachesUnknown, "logged": reachesUnknown, "loggedSQL": reachesUnknown, "loosed": reachesUnknown, "streamed": reachesUnknown,
+	} {
+		stmts := functionStatementsCalling(t, reachSrc, name, nil)
+		if len(stmts) != 1 {
+			t.Fatalf("%s must render one statement: %v", name, stmts)
+		}
+		if _, _, ok := databases.exprAt(stmts[0].where()); !ok {
+			t.Errorf("%s's statement must be found at %s", name, stmts[0].where())
+		}
+		if got := databases.reaches(stmts[0]); got != want {
+			t.Errorf("%s's text must reach %d (none 0, unknown 1, a database call 2), got %d", name, want, got)
+		}
+	}
+	reasons := strings.Join(databases.reasons(), "\n")
+	for _, why := range []string{
+		"p.go:21: a call of (*github.com/jackc/pgx/v5.Conn).Query, whose package is a database package",
+		"p.go:23: a call of (*github.com/jackc/pgx/v5.Conn).Exec, whose package is a database package (through sql at p.go:23)",
+		"p.go:33: the results of a function literal used as a value",
+		"p.go:43: a call of interface method (" + modulePath + "/p.queryer).Query, which a database package declares or the module declares over a database package's types",
+		"p.go:49: a call of interface method (io.Writer).Write, which module types implement",
+		"p.go:55: a write to *ast.CallExpr",
+		"p.go:61: a call of example.com/loose.Note, whose package's imports the census did not load",
+		"p.go:63: a call of interface method (io.StringWriter).WriteString, which a database package's type implements, though neither a database package nor the module declares it",
+	} {
+		if !strings.Contains(reasons, why) {
+			t.Errorf("the census must name where it found a text's database call or first stopped following it, %q among them: %s", why, reasons)
+		}
+	}
+	var stmts []statement
+	unknown := map[statement][]string{}
+	for _, name := range []string{"declared", "queried", "logged", "loggedSQL", "queriedProse"} {
+		for _, s := range functionStatementsCalling(t, reachSrc, name, nil) {
+			stmts = append(stmts, s)
+			_, unknown[s] = classify(s, migrated{})
+		}
+	}
+	err = unnamedRelations(stmts, nil, unknown, func(string) []uint64 { return []uint64{1} }, databases.reaches, nil)
+	if !failsNaming(err, "p.go:21: nowhere") || !failsNaming(err, "p.go:57: nowhere_logged") || !failsNaming(err, "p.go:59: above") || failsNaming(err, "p.go:17: above") || failsNaming(err, "p.go:55: the") {
+		t.Errorf("a text handed to a query must fail naming each unknown relation, an undecided one each SQL can follow, and a description no database call reads and a log line's word SQL cannot follow must pass: %v", err)
+	} else {
+		t.Logf("must-fail controls a query's prose and an undecided text's SQL: %v", err)
+	}
+}
+
+// TestAReachIsTheSameWhateverOrderTheFilesLoadIn holds dbReach to an order of a text's uses that
+// the order the files were parsed in, which go/packages leaves to its goroutines, does not change:
+// a global's text one file queries and another executes reaches its first database call at the
+// same place, and names the same reasons, whichever file the file set holds first. As the
+// must-fail control, the two orders are each run, so a census that follows uses in the file set's
+// order names a.go's call for one and b.go's for the other.
+func TestAReachIsTheSameWhateverOrderTheFilesLoadIn(t *testing.T) {
+	files := map[string]string{
+		"a.go": "package p\n\nimport \"github.com/jackc/pgx/v5\"\n\nvar sql = \"select 1 from nowhere and so on\"\n\nfunc queried(c *pgx.Conn) { c.Query(sql) }\n",
+		"b.go": "package p\n\nimport \"github.com/jackc/pgx/v5\"\n\nfunc executed(c *pgx.Conn) { c.Exec(sql) }\n",
+	}
+	reasons := func(order ...string) []string {
+		fset := token.NewFileSet()
+		var parsed []*ast.File
+		for _, name := range order {
+			f, err := parser.ParseFile(fset, name, files[name], 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed = append(parsed, f)
+		}
+		info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}, Instances: map[*ast.Ident]types.Instance{}}
+		if _, err := (&types.Config{Importer: outsideImporter{fset, map[string]*types.Package{}}}).Check(modulePath+"/p", fset, parsed, info); err != nil {
+			t.Fatal(err)
+		}
+		databases := newDBReach([]*packages.Package{{PkgPath: modulePath + "/p", Syntax: parsed, TypesInfo: info, Fset: fset}}, fset, func(name string) string { return name })
+		if got := databases.reaches(statement{pos: "a.go:5", place: "a.go:5:11"}); got != reachesDB {
+			t.Fatalf("the global's text must reach a database call, got %d", got)
+		}
+		return databases.reasons()
+	}
+	if ab, ba := reasons("a.go", "b.go"), reasons("b.go", "a.go"); !slices.Equal(ab, ba) {
+		t.Errorf("the reach must not depend on the order the files were parsed in: %q against %q", ab, ba)
+	}
+}
+
+// driverSrc hands texts to packages outside the module that import database/sql/driver, for
+// TestAReviewedPackageImportsTheDriverPackageForValuesAlone.
+const driverSrc = `package p
+
+import (
+	"example.com/sqldriven"
+	"example.com/sqlvalued"
+	"github.com/google/uuid"
+)
+
+func validated() { uuid.Validate("select 1 from validated and so on") }
+
+func valued() { sqlvalued.Note("select 1 from valued and so on") }
+
+func driven() { sqldriven.Note("select 1 from driven and so on") }
+`
+
+// TestAReviewedPackageImportsTheDriverPackageForValuesAlone holds importsDB to its reviewed
+// packages (driverValues): a text handed to github.com/google/uuid, which imports
+// database/sql/driver only for its values, reaches no database call. As the must-fail controls, a
+// text handed to another package that imports database/sql/driver reaches one, naming that
+// package, and one handed to a package that imports two database packages names the first in path
+// order, pgx's before database/sql.
+func TestAReviewedPackageImportsTheDriverPackageForValuesAlone(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", driverSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}, Instances: map[*ast.Ident]types.Instance{}}
+	if _, err := (&types.Config{Importer: outsideImporter{fset, map[string]*types.Package{}}}).Check(modulePath+"/p", fset, []*ast.File{file}, info); err != nil {
+		t.Fatal(err)
+	}
+	imports := func(path string, deps ...*packages.Package) *packages.Package {
+		p := &packages.Package{PkgPath: path, Imports: map[string]*packages.Package{}}
+		for _, d := range deps {
+			p.Imports[d.PkgPath] = d
+		}
+		return p
+	}
+	driver := imports("database/sql/driver")
+	pkg := imports(modulePath+"/p",
+		imports("github.com/google/uuid", driver),
+		imports("example.com/sqlvalued", driver),
+		imports("example.com/sqldriven", imports("example.com/apgx", imports("github.com/jackc/pgx/v5")), imports("example.com/bsql", imports("database/sql"))))
+	pkg.Syntax, pkg.TypesInfo, pkg.Fset = []*ast.File{file}, info, fset
+	databases := newDBReach([]*packages.Package{pkg}, fset, func(name string) string { return name })
+	for name, want := range map[string]reach{"validated": reachesNone, "valued": reachesDB, "driven": reachesDB} {
+		stmts := functionStatementsCalling(t, driverSrc, name, nil)
+		if len(stmts) != 1 {
+			t.Fatalf("%s must render one statement: %v", name, stmts)
+		}
+		if got := databases.reaches(stmts[0]); got != want {
+			t.Errorf("%s's text must reach %d (none 0, unknown 1, a database call 2), got %d", name, want, got)
+		}
+	}
+	reasons := strings.Join(databases.reasons(), "\n")
+	for _, why := range []string{
+		"p.go:11: a call of example.com/sqlvalued.Note, whose package imports the database package database/sql/driver",
+		"p.go:13: a call of example.com/sqldriven.Note, whose package imports the database package github.com/jackc/pgx/v5",
+	} {
+		if !strings.Contains(reasons, why) {
+			t.Errorf("the census must name the database package a call's package imports, %q among them: %s", why, reasons)
+		}
+	}
+	if strings.Contains(reasons, "github.com/google/uuid") {
+		t.Errorf("a text handed to a reviewed package must reach no database call: %s", reasons)
+	}
+}
+
+// contextSrc hands a text to a database call in a context and as its SQL, for
+// TestATextInADatabaseCallsContextIsNoSQL.
+const contextSrc = `package p
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type routeKey struct{}
+
+func described(c *pgx.Conn, ctx context.Context) {
+	ctx = context.WithValue(ctx, routeKey{}, "Move under a parent from above and update the issue")
+	c.QueryRow(ctx, "select 1")
+}
+
+func queriedRow(c *pgx.Conn, ctx context.Context) { c.QueryRow(ctx, "select 1 from nowhere and so on") }
+`
+
+// TestATextInADatabaseCallsContextIsNoSQL holds dbReach to the context.Context parameter of a
+// database call taking no SQL: a text a context carries into the call reaches no database call.
+// As the must-fail control, a text in the same call's SQL parameter reaches one.
+func TestATextInADatabaseCallsContextIsNoSQL(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", contextSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}, Instances: map[*ast.Ident]types.Instance{}}
+	imported := map[string]*types.Package{}
+	if _, err := (&types.Config{Importer: outsideImporter{fset, imported}}).Check(modulePath+"/p", fset, []*ast.File{file}, info); err != nil {
+		t.Fatal(err)
+	}
+	pgx := &packages.Package{PkgPath: "github.com/jackc/pgx/v5", Types: imported["github.com/jackc/pgx/v5"]}
+	databases := newDBReach([]*packages.Package{{PkgPath: modulePath + "/p", Syntax: []*ast.File{file}, TypesInfo: info, Fset: fset, Imports: map[string]*packages.Package{pgx.PkgPath: pgx}}}, fset, func(name string) string { return name })
+	for name, want := range map[string]reach{"described": reachesNone, "queriedRow": reachesDB} {
+		stmts := functionStatementsCalling(t, contextSrc, name, nil)
+		if len(stmts) != 1 {
+			t.Fatalf("%s must render one statement: %v", name, stmts)
+		}
+		if got := databases.reaches(stmts[0]); got != want {
+			t.Errorf("%s's text must reach %d (none 0, unknown 1, a database call 2), got %d: %s", name, want, got, strings.Join(databases.reasons(), "\n"))
+		}
+	}
+}
+
+// holdSrc hands texts on through a result of several and through a boolean, for
+// TestATextGoesOnlyWhereAValueCanHoldIt.
+const holdSrc = `package p
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func split(s string) (string, []any) { return "select 1", []any{s} }
+
+func splitQueried(c *pgx.Conn) {
+	sql, args := split("Move under a parent from above and update the issue")
+	c.Exec(sql, args...)
+}
+
+func splitSQL(s string) (string, []any) { return s, nil }
+
+func splitSQLQueried(c *pgx.Conn) {
+	sql, args := splitSQL("select 1 from nowhere and so on")
+	c.Exec(sql, args...)
+}
+
+func checked(c *pgx.Conn) {
+	found := strings.Contains("Move under a parent from above and update the issue", "x")
+	c.Query(fmt.Sprintf("%v", found))
+}
+`
+
+// TestATextGoesOnlyWhereAValueCanHoldIt holds dbReach to the values that can hold a text: a text
+// a function returns as one of several results reaches only that result's variable at a call that
+// assigns each its own, so one returned beside the SQL among a call's bind values reaches no
+// database call, and a boolean an outside call returns holds no text. As the must-fail control,
+// a text returned as the SQL result reaches the call.
+func TestATextGoesOnlyWhereAValueCanHoldIt(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", holdSrc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}, Instances: map[*ast.Ident]types.Instance{}}
+	imported := map[string]*types.Package{}
+	if _, err := (&types.Config{Importer: outsideImporter{fset, imported}}).Check(modulePath+"/p", fset, []*ast.File{file}, info); err != nil {
+		t.Fatal(err)
+	}
+	pgx := &packages.Package{PkgPath: "github.com/jackc/pgx/v5", Types: imported["github.com/jackc/pgx/v5"]}
+	databases := newDBReach([]*packages.Package{{PkgPath: modulePath + "/p", Syntax: []*ast.File{file}, TypesInfo: info, Fset: fset, Imports: map[string]*packages.Package{pgx.PkgPath: pgx}}}, fset, func(name string) string { return name })
+	for name, want := range map[string]reach{"splitQueried": reachesNone, "splitSQLQueried": reachesDB, "checked": reachesNone} {
+		stmts := functionStatementsCalling(t, holdSrc, name, nil)
+		if len(stmts) != 1 {
+			t.Fatalf("%s must render one statement: %v", name, stmts)
+		}
+		if got := databases.reaches(stmts[0]); got != want {
+			t.Errorf("%s's text must reach %d (none 0, unknown 1, a database call 2), got %d: %s", name, want, got, strings.Join(databases.reasons(), "\n"))
+		}
+	}
+}
+
+// failsNaming reports whether err names the line want, a position and a name, whole.
+func failsNaming(err error, want string) bool {
+	return err != nil && regexp.MustCompile(`(?m)\t`+regexp.QuoteMeta(want)+`$`).MatchString(err.Error())
 }
 
 // TestABaselineStandsForTheFilesItCovers holds schemaOf to the files a pgmigrate baseline
@@ -2414,6 +3426,14 @@ func (s *server) serves() { s.reads.serve() }
 func (s *server) tests() bool { return s.reads == nil }
 
 func (s *server) stores() { s.reads = &mux{} }
+
+func (m *mux) ServeHTTP() { m.n++ }
+
+func (s *server) servesHTTP() { s.reads.ServeHTTP() }
+
+func keepMux(m *mux) {}
+
+func (s *server) handsOn() { keepMux(s.reads) }
 `
 
 // TestARouteEntersEveryHandlerItReachesAndReadsTheMuxItServes holds the walk (walkRoute,
@@ -2480,10 +3500,13 @@ func TestARouteEntersEveryHandlerItReachesAndReadsTheMuxItServes(t *testing.T) {
 
 // TestEachPathOfARouteHoldsItsReadsAndMembers holds routeReads to each path a route is mounted at:
 // both paths of a route both versions serve hold the sites of its walk and the routes of the mux
-// it reads, and a path whose declaration names a function beside its handler (extra) holds that
-// function's reads too. A mux field no route reads, that a function no route reaches reads, serves
-// no route and is named with that function. As the must-fail controls, extra naming a route no
-// route is, and a mux field no function of the program reads, fail naming it.
+// it reads, a path whose declaration names a function beside its handler (extra) holds that
+// function's reads too, and the routes with the same roots share one walk. A mux field no route
+// reads, that a function no route reaches reads only to serve a request with it (ServeHTTP),
+// serves no route and is named with that function. As the must-fail controls, extra naming a
+// route no route is, a mux field no function of the program reads, and a mux field no route reads
+// that such a function uses otherwise, calling another method of it, testing it or handing it to
+// another function, fail naming it.
 func TestEachPathOfARouteHoldsItsReadsAndMembers(t *testing.T) {
 	prog, methods, server := ssaPackage(t, handlersSrc)
 	reach := func(roots []*ssa.Function) []*ssa.Function {
@@ -2507,7 +3530,7 @@ func TestEachPathOfARouteHoldsItsReadsAndMembers(t *testing.T) {
 	muxes := map[*types.Var][]string{server.Field(0): {"GET /api/v1/a"}}
 	extra := map[string][]*ssa.Function{"POST /api/v2/y": {methods["calls"]}}
 	program := slices.Collect(maps.Values(methods))
-	sites, members, outside, err := routeReads(routes, extra, muxes, program, reach, sitesOf)
+	sites, members, outside, walks, err := routeReads(routes, extra, muxes, program, reach, sitesOf)
 	if err != nil || outside != nil {
 		t.Fatal(outside, err)
 	}
@@ -2519,8 +3542,19 @@ func TestEachPathOfARouteHoldsItsReadsAndMembers(t *testing.T) {
 	if got := sites["POST /api/v2/y"]; !slices.Equal(got, []int{0, 2}) || members["POST /api/v2/y"] != nil {
 		t.Errorf("a path must hold the reads of a function its declaration names beside its handler: %v %q", got, members["POST /api/v2/y"])
 	}
-	if _, members, outside, err := routeReads(routes[1:], nil, muxes, program, reach, sitesOf); err != nil || members["POST /api/v2/y"] != nil || len(outside) != 1 || !strings.Contains(outside[0], "reads (read by ") || !strings.Contains(outside[0], ".serves") {
-		t.Errorf("a mux only a function no route reaches reads must serve no route and name that function: %q %q %v", members, outside, err)
+	if len(walks) != 2 || !slices.Contains(walks[0], methods["serves"]) || !slices.Contains(walks[1], methods["called"]) {
+		t.Errorf("the routes must make one walk for each set of roots, each the functions it reaches: %v", walks)
+	}
+	serving := []*ssa.Function{methods["servesHTTP"], methods["stores"], methods["calls"], methods["called"]}
+	if _, members, outside, _, err := routeReads(routes[1:], nil, muxes, serving, reach, sitesOf); err != nil || members["POST /api/v2/y"] != nil || len(outside) != 1 || !strings.Contains(outside[0], "reads (read by ") || !strings.Contains(outside[0], ".servesHTTP") {
+		t.Errorf("a mux only a function no route reaches reads, to serve a request with it, must serve no route and name that function: %q %q %v", members, outside, err)
+	}
+	for _, other := range []string{"serves", "tests", "handsOn"} {
+		if _, _, _, _, err := routeReads(routes[1:], nil, muxes, append(slices.Clone(serving), methods[other]), reach, sitesOf); err == nil || !strings.Contains(err.Error(), "reads (by ") || !strings.Contains(err.Error(), "."+other) {
+			t.Errorf("a mux no route reads that %s uses other than to serve a request must fail naming it: %v", other, err)
+		} else {
+			t.Logf("must-fail control a mux %s uses otherwise: %v", other, err)
+		}
 	}
 	ghost := map[*types.Var][]string{types.NewVar(token.NoPos, nil, "ghost", server.Field(0).Type()): {"GET /api/v1/a"}}
 	for what, c := range map[string]struct {
@@ -2532,11 +3566,58 @@ func TestEachPathOfARouteHoldsItsReadsAndMembers(t *testing.T) {
 		"a declaration's functions of a route no route is": {routes, map[string][]*ssa.Function{"POST /nowhere": {methods["calls"]}}, muxes, "POST /nowhere"},
 		"a mux no function reads":                          {routes, nil, ghost, "ghost"},
 	} {
-		if _, _, _, err := routeReads(c.routes, c.extra, c.muxes, program, reach, sitesOf); err == nil || !strings.Contains(err.Error(), c.named) {
+		if _, _, _, _, err := routeReads(c.routes, c.extra, c.muxes, program, reach, sitesOf); err == nil || !strings.Contains(err.Error(), c.named) {
 			t.Errorf("%s must fail naming %s: %v", what, c.named, err)
 		} else {
 			t.Logf("must-fail control %s: %v", what, err)
 		}
+	}
+}
+
+// TestAPositionIsReachedByTheWalksOfItsFunction holds walkCover to the walks routeReads gives: a
+// position is reached by each walk that reaches the innermost function whose source holds it, by
+// line and column, so a closure on the same line takes none of its enclosing function's, and by
+// every walk where the route layers' walk reaches that function. As the must-fail controls, a
+// position in a closure no walk reaches, though a walk reaches the function it is written in, and
+// a position in no function, are reached by none.
+func TestAPositionIsReachedByTheWalksOfItsFunction(t *testing.T) {
+	prog, methods, _ := ssaPackage(t, handlersSrc)
+	reach := func(roots ...*ssa.Function) []*ssa.Function {
+		return walkRoute(roots, func(fn *ssa.Function) []*ssa.Function { return routegraph.Successors(prog, fn, nil) })
+	}
+	place := func(p token.Pos) string {
+		pos := prog.Fset.Position(p)
+		return pos.Filename + ":" + strconv.Itoa(pos.Line) + ":" + strconv.Itoa(pos.Column)
+	}
+	position := func(p token.Pos) string {
+		pos := prog.Fset.Position(p)
+		return pos.Filename + ":" + strconv.Itoa(pos.Line)
+	}
+	end := func(fn *ssa.Function) string { return place(fn.Syntax().End() - 1) }
+	program := slices.Collect(maps.Values(methods))
+	for _, fn := range methods {
+		program = append(program, fn.AnonFuncs...)
+	}
+	closure := methods["wirePointed"].AnonFuncs[0]
+	walks := [][]*ssa.Function{reach(methods["calls"]), reach(methods["serves"]), {methods["wirePointed"]}, {methods["setWrapped"]}}
+	cover := newWalkCover(walks, nil, program, prog.Fset, position)
+	for what, c := range map[string]struct {
+		at   string
+		want []uint64
+	}{
+		"a function one walk reaches":                       {end(methods["called"]), []uint64{0b0001}},
+		"a function another walk reaches":                   {end(methods["serves"]), []uint64{0b0010}},
+		"a function past its closure":                       {end(methods["wirePointed"]), []uint64{0b0100}},
+		"a function past a closure on the same line":        {end(methods["setWrapped"]), []uint64{0b1000}},
+		"a closure no walk reaches, in a function one does": {place(closure.Syntax().Pos()), nil},
+		"no function": {"route_p.go:100000:1", nil},
+	} {
+		if got := cover.walksAt(c.at); !slices.Equal(got, c.want) {
+			t.Errorf("%s (%s) must be reached by %b: %b", what, c.at, c.want, got)
+		}
+	}
+	if got := newWalkCover(walks, reach(methods["serves"]), program, prog.Fset, position).walksAt(end(methods["serves"])); !slices.Equal(got, []uint64{0b1111}) {
+		t.Errorf("a function the route layers' walk reaches must be reached by every walk: %b", got)
 	}
 }
 
