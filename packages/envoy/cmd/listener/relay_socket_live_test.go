@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -101,6 +102,9 @@ type relayLiveOptions struct {
 	stub bool
 	// edgeProjects is ENVOY_EDGE_PROJECTS, relayLiveProject by default, comma-separated.
 	edgeProjects string
+	// accessClock is what the broker's project-access client ages its answers by
+	// (projectaccess.Client.UseClock), the wall clock when nil.
+	accessClock func() time.Time
 }
 
 func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
@@ -131,8 +135,12 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		rig.access = projectaccesstest.NewServer(t,
 			map[string]projectaccesstest.Row{relayLiveProject: {Visibility: "private", Owner: "owner@example.com", Listed: []string{relayLivePerson, relayLiveOtherPerson}}},
 			map[string]string{relayLivePerson: "restricted", relayLiveOtherPerson: "restricted"})
+		access := projectaccess.New(rig.access.URL, rig.access.Account, nil)
+		if options.accessClock != nil {
+			access.UseClock(options.accessClock)
+		}
 		rig.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(relayLiveTokenLife),
-			ciphertest.WithProjectAccess(projectaccess.New(rig.access.URL, rig.access.Account, nil)))
+			ciphertest.WithProjectAccess(access))
 		transport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
 		t.Cleanup(transport.CloseIdleConnections)
 		rig.unsigned = &http.Client{Transport: transport}
@@ -815,11 +823,15 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 // Row 6: the project-access stand-in stops listing PRIV for S's person. The open socket stays open
 // until its token's expiry, since the token stays live until then, and closes 4401, and the reopen's
 // trade is refused naming the project once the broker's answer about the person ages out
-// (projectaccess.CacheTTL from the removal, the bound the broker gives a removal). Control, in the
-// same row: the other person, kept on the list, is traded a fresh token and opens the socket again.
+// (projectaccess.CacheTTL from the removal, the bound the broker gives a removal). The broker ages
+// its answers on a clock the row holds, not on a loaded machine's wall clock: it stands from the
+// rig's start, so every answer the setup fetched was asked at the removal by it, and the row moves
+// it to the removal plus CacheTTL before the reopen's trade. Control, in the same row: the other
+// person, kept on the list, is traded a fresh token and opens the socket again.
 func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	t.Parallel()
-	rig := newRelayLiveRig(t, relayLiveOptions{})
+	answers := clocktest.New(time.Now())
+	rig := newRelayLiveRig(t, relayLiveOptions{accessClock: answers.Now})
 	removed := rig.login(t, "ses_live_removed", relayLivePerson)
 	kept := rig.login(t, "ses_live_kept", relayLiveOtherPerson)
 	removedToken, keptToken := rig.mustTrade(t, removed), rig.mustTrade(t, kept)
@@ -828,25 +840,34 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	rig.register(t, kept, keptToken.token, "epoch-1")
 
 	rig.access.SetRow(relayLiveProject, projectaccesstest.Row{Visibility: "private", Owner: "owner@example.com", Listed: []string{relayLiveOtherPerson}})
-	removedAt := time.Now()
-	closed := requireClosed(t, removedClient, time.Until(removedToken.expires)+relayLiveCloseBound, relaySocketCloseExpired, relaySocketReasonExpired,
+	removedAt := answers.Now()
+	closed := requireClosed(t, removedClient, testwait.UntilGiveUp(t), relaySocketCloseExpired, relaySocketReasonExpired,
 		relayLivePerson+"'s token, after the person left "+relayLiveProject)
 	if early := removedToken.expires.Sub(closed); early > time.Second {
 		t.Fatalf("the socket closed %s before its token's expiry, want it open until then", early.Round(time.Millisecond))
 	}
-	requireClosed(t, keptClient, time.Until(keptToken.expires)+relayLiveCloseBound, relaySocketCloseExpired, relaySocketReasonExpired, relayLiveOtherPerson+"'s token")
+	requireClosed(t, keptClient, testwait.UntilGiveUp(t), relaySocketCloseExpired, relaySocketReasonExpired, relayLiveOtherPerson+"'s token")
 
-	refused, gaveUp := rig.tradeInWait(t, removed)
-	for deadline := removedAt.Add(projectaccess.CacheTTL + 5*time.Second); gaveUp == nil && (refused.status != http.StatusBadRequest || !strings.Contains(refused.description, relayLiveProject)); refused, gaveUp = rig.tradeInWait(t, removed) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the reopen's trade for %s was answered %d %q %s after the removal, want 400 naming %s within %s", relayLivePerson, refused.status, refused.description, time.Since(removedAt).Round(time.Second), relayLiveProject, projectaccess.CacheTTL)
+	answers.Set(removedAt.Add(projectaccess.CacheTTL))
+	var reopened tradeAnswer
+	for {
+		answer, gaveUp := rig.tradeInWait(t, removed)
+		if gaveUp != nil {
+			t.Fatalf("gave up waiting for the broker's decision on the reopen's trade for %s: its last answer was %d %q, and the next trade had no answer by the give-up: %v", relayLivePerson, reopened.status, reopened.description, gaveUp)
 		}
+		if reopened = answer; answer.status != http.StatusServiceUnavailable {
+			break
+		}
+		// 503 is the broker's answer while it cannot ask Dispatch, which asks to be tried again. The
+		// token route refills its bucket every 500 ms (api.DefaultTokenLimit), so it is asked once a
+		// second, and the clock moves a second with it, so the failure the broker keeps ages out.
 		time.Sleep(time.Second)
+		answers.Advance(time.Second)
 	}
-	if gaveUp != nil {
-		t.Fatalf("gave up waiting for the reopen's trade for %s to be refused naming %s: the trade %s after the removal had no answer by the give-up: %v", relayLivePerson, relayLiveProject, time.Since(removedAt).Round(time.Second), gaveUp)
+	if reopened.status != http.StatusBadRequest || !strings.Contains(reopened.description, relayLiveProject) {
+		t.Fatalf("the reopen's trade for %s was answered %d %q with the broker's clock %s after the removal, want 400 naming %s once %s has passed",
+			relayLivePerson, reopened.status, reopened.description, answers.Now().Sub(removedAt), relayLiveProject, projectaccess.CacheTTL)
 	}
-	t.Logf("the reopen's trade was refused %s after the removal", time.Since(removedAt).Round(time.Millisecond))
 	rig.open(t, kept, rig.mustTrade(t, kept).token)
 	rig.requireNoViolation(t)
 }
