@@ -278,11 +278,15 @@ theorem consumedAttemptMode (r : Runner Original) (input : InputTrace) (n issue 
 
 private theorem configuredConnectionLabel {s t : RuleRunner.State} {p event id}
     (step : RuleRunner.Step Original s p event t) (configured : s.native.limits = some limits)
-    (captured : event.capturedFleet = some (.connected id)) : event = .acceptReady id := by
+    (captured : event.capturedFleet = some (.connected id)) :
+    event = .acceptReady id ∨ event = .recoverReady id := by
   cases step <;> simp [RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at captured
   case acceptReady =>
     cases captured
-    rfl
+    exact Or.inl rfl
+  case recoverReady =>
+    cases captured
+    exact Or.inr rfl
   case gap =>
     cases ‹GapControls.Event› <;> simp at captured
     subst_vars
@@ -293,16 +297,25 @@ private theorem configuredConnectionLabel {s t : RuleRunner.State} {p event id}
     obtain ⟨_, guard⟩ : ∃ next, Original.permitsNativeFleet s (.connected id) next := ⟨_, by assumption⟩
     simp [RuleRunner.Rules.permitsNativeFleet, configured] at guard
 
+private theorem recoveredReadyTicket {s t : RuleRunner.State} {p id}
+    (edge : RuleRunner.Step Original s p (.recoverReady id) t) :
+    ∃ ticket, s.fleet.pending id ticket ∧ s.fleet.sent id = some () := by
+  cases edge
+  expose_names
+  exact ⟨frame.ticket, live.1, live.2.1⟩
+
 theorem configuredReadyTicket (r : Runner Original) (n id : Nat)
     (configured : (r.state n).native.limits = some limits) (seen : Seen r n (.connected id)) :
     ∃ ticket, (timed (r.state n)).pending id ticket ∧ (timed (r.state n)).sent id = some () := by
   have label := observedReadyCaptured r n id seen
   have edge := r.nativeStepAt n _ rfl (by intro a tag; rw [tag] at label; cases label)
   rw [originalPolicy] at edge
-  have exactReady := configuredConnectionLabel edge configured label
-  obtain ⟨ticket, before, sent, _⟩ :=
-    (r.nativeStepAt n _ exactReady (by intro a bad; cases bad)).readyReceipt.2.2.1
-  exact ⟨ticket, before, sent⟩
+  rcases configuredConnectionLabel edge configured label with direct | recovered
+  · rw [direct] at edge
+    obtain ⟨ticket, before, sent, _⟩ := edge.readyReceipt.2.2.1
+    exact ⟨ticket, before, sent⟩
+  · rw [recovered] at edge
+    exact recoveredReadyTicket edge
 
 #print axioms configuredReadyTicket
 
@@ -315,16 +328,23 @@ private theorem coreReadyWrites {w next : World} {id : SessionId} {a : Attempt}
   subst a
   simp [put]
 
-private theorem connectedAttempt {s t : RuleRunner.State} {p id}
-    (step : RuleRunner.Step Original s p (.acceptReady id) t) :
+private theorem connectedAttempt {s t : RuleRunner.State} {p event id}
+    (step : RuleRunner.Step Original s p event t)
+    (tag : event = .acceptReady id ∨ event = .recoverReady id) :
     ∃ ticket, s.fleet.pending id ticket ∧ t.fleet.results id = some (.running s.fleet.now) ∧
       (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .running⟩ := by
-  cases step
-  expose_names
-  refine ⟨ticket, pending, by simp [NativeTiming.acceptReady, put], ?_⟩
-  have started := coreReadyWrites receives pending.2.2
-  unfold world NativeTiming.acceptReady
-  split <;> exact started
+  rcases tag with rfl | rfl <;> cases step
+  · expose_names
+    refine ⟨ticket, pending, by simp [NativeTiming.acceptReady, put], ?_⟩
+    have started := coreReadyWrites receives pending.2.2
+    unfold world NativeTiming.acceptReady
+    split <;> exact started
+  · expose_names
+    have pending : s.fleet.pending id frame.ticket := live.1
+    refine ⟨frame.ticket, pending, by simp [NativeTiming.acceptReady, put], ?_⟩
+    have started := coreReadyWrites receives pending.2.2
+    unfold world NativeTiming.acceptReady
+    split <;> exact started
 
 /-- A configured successful connection consumes the queued first-turn
 grant for the attempt it actually sets running. -/
@@ -340,8 +360,7 @@ theorem readyConsumesExecutionStamp (r : Runner Original) (input : InputTrace) (
   have edge := r.nativeStepAt n _ rfl (by intro a sender; rw [sender] at label; cases label)
   rw [originalPolicy] at edge
   have accepted := configuredConnectionLabel edge configured label
-  obtain ⟨ticket, pending, settle, running⟩ :=
-    connectedAttempt (r.nativeStepAt n _ accepted (by intro a bad; cases bad) |> fun h => originalPolicy r n ▸ h)
+  obtain ⟨ticket, pending, settle, running⟩ := connectedAttempt edge accepted
   obtain ⟨attempt, found, owns⟩ := known
   have exactAttempt := Option.some.inj (pending.2.2.symm.trans found)
   subst attempt
@@ -353,23 +372,6 @@ theorem readyConsumesExecutionStamp (r : Runner Original) (input : InputTrace) (
     (by rw [configured]; rfl) label (by rw [address]; exact consumed) (by rw [address]; exact queued)
 
 #print axioms readyConsumesExecutionStamp
-
-theorem nativeFinishFence (r : Runner Original) (input : InputTrace) (n issue epoch : Nat)
-    (mode : OpaqueModeDrain.Mode) (configured : (r.state n).native.limits.isSome = true)
-    (taken : r.event n = .drain (.finishSwitch issue epoch mode)) :
-    ∀ addr effect, ((project r input).modeLedger n issue).effects addr = some effect →
-      ∃ d, ((project r input).modeLedger n issue).nativeDispositions addr = some d ∧
-        ((project r input).modeLedger (n+1) issue).nativeDispositions addr = some d := by
-  have native := r.nativeStepAt n _ taken (by intro a bad; cases bad)
-  obtain ⟨_, covered, unchanged, _, _⟩ := native.drainEffect.finishCovered
-  have remains : (r.state (n+1)).native.limits.isSome = true := by rw [native.keepsLimits]; exact configured
-  intro addr effect found
-  have queued : ((r.state n).native.drain.rows issue).effects addr = some effect := by
-    simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using found
-  obtain ⟨d, disposed⟩ := covered addr effect queued
-  change ((r.state n).native.drain.rows issue).dispositions addr = some d at disposed
-  exact ⟨d, by simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using disposed,
-    by simpa [project, ProjectedModeLedger, remains, NativeDrain.State.ledger, unchanged] using disposed⟩
 
 private theorem captureDispositions (s : RuleRunner.NativeState) (f t : TimedFleet.State)
     (e : TimedFleet.Event) (i : IssueId) :
@@ -385,30 +387,54 @@ private theorem gapDispositions (s : RuleRunner.NativeState) (f t : TimedFleet.S
   · rfl
   · cases e <;> first | rfl | exact captureDispositions _ _ _ _ _
 
-private theorem attachedDispositions (s : RuleRunner.NativeState) (issue i : IssueId)
+private def Ordinary (d : OpaqueModeDrain.Disposition) : Prop := ∀ generation, d ≠ .grantHandedOver generation
+
+private def KeepsOrdinary (s t : NativeDrain.State) (i : IssueId) : Prop :=
+  ∀ addr d, Ordinary d → (t.rows i).dispositions addr = some d → (s.rows i).dispositions addr = some d
+
+private theorem ordinaryFrame {s t : NativeDrain.State} {i : IssueId}
+    (same : (t.rows i).dispositions = (s.rows i).dispositions) : KeepsOrdinary s t i := by
+  intro addr d _ present
+  rwa [same] at present
+
+private theorem handoverKeepsOrdinary (s : NativeDrain.State) (f : TimedFleet.State) (issue i : IssueId)
+    (mode : OpaqueModeDrain.Mode) (generation : Nat) :
+    KeepsOrdinary s (s.handoverGrants f issue mode generation) i := by
+  intro addr d ordinary found
+  by_cases same : i = issue
+  · subst i
+    simp only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, ite_eq_left (rfl : issue = issue)] at found
+    split at found
+    · exact (ordinary generation (Option.some.inj found).symm).elim
+    · exact found
+  · simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, same] using found
+
+private theorem attachedDispositions (s : RuleRunner.NativeState) (f : TimedFleet.State) (issue i : IssueId)
     (mode : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
-    ((s.afterAttachedMode issue mode event).drain.rows i).dispositions = (s.drain.rows i).dispositions := by
+    KeepsOrdinary s.drain (s.afterAttachedMode f issue mode event).drain i := by
   unfold RuleRunner.NativeState.afterAttachedMode
-  change ((if s.limits.isSome then s.drain.followAttached issue mode event else s.drain).rows i).dispositions =
-    (s.drain.rows i).dispositions
   split
   · unfold NativeDrain.State.followAttached
-    split <;> rfl
-  · rfl
+    suffices stable : KeepsOrdinary s.drain (s.drain.switchAttachedGrants f issue mode event) i by
+      split <;> exact stable
+    cases event <;> first | exact ordinaryFrame rfl | exact handoverKeepsOrdinary _ _ _ _ _ _
+    case abortSwitch =>
+      unfold NativeDrain.State.switchAttachedGrants
+      split <;> first | exact ordinaryFrame rfl | exact handoverKeepsOrdinary _ _ _ _ _ _
+  · exact ordinaryFrame rfl
 
 private theorem drainDispositions {rules : Rules} {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step rules s p e t) (i : IssueId) :
-    (t.native.drain.rows i).dispositions = (s.native.drain.rows i).dispositions ∨
-    ∃ event, e = .drain event := by
-  cases step <;> try exact Or.inl rfl
-  case mode => exact Or.inl (attachedDispositions _ _ _ _ _)
-  case ingress => cases ‹RuleRunner.Ingress› <;> exact Or.inl rfl
-  case gap => exact Or.inl (gapDispositions _ _ _ _ _)
+    KeepsOrdinary s.native.drain t.native.drain i ∨ ∃ event, e = .drain event := by
+  cases step <;> try exact Or.inl (ordinaryFrame rfl)
+  case mode => exact Or.inl (attachedDispositions _ _ _ _ _ _)
+  case ingress => cases ‹RuleRunner.Ingress› <;> exact Or.inl (ordinaryFrame rfl)
+  case gap => exact Or.inl (ordinaryFrame (gapDispositions _ _ _ _ _))
   case drain => exact Or.inr ⟨_, rfl⟩
   case releaseEndInput =>
     unfold RuleRunner.NativeState.recordReleaseEnd
-    split <;> exact Or.inl rfl
-  all_goals exact Or.inl (captureDispositions _ _ _ _ _)
+    split <;> exact Or.inl (ordinaryFrame rfl)
+  all_goals exact Or.inl (ordinaryFrame (captureDispositions _ _ _ _ _))
 
 private theorem exactWrite {s : NativeDrain.State} {i j : IssueId} {a address : NativeDrain.Addr}
     {d disposition : OpaqueModeDrain.Disposition} {after : Table NativeDrain.Addr OpaqueModeDrain.Disposition}
@@ -438,6 +464,7 @@ private def DisposedAt (r : Runner Original) (input : InputTrace) (n issue : Nat
         (world (r.state n)).dispatch.obligations obligation = none ∧
         (world (r.state (n+1))).dispatch.obligations obligation = some owed ∧ owed.key.issue = issue ∧
         (∀ deadline, dl = some deadline → owed.deadline = deadline)
+  | .grantHandedOver _ => False
 
 private def DrainDispositionData (s : NativeDrain.State) (f g : TimedFleet.State)
     (event : NativeDrain.Event) (issue : IssueId) (addr : NativeDrain.Addr) (d : OpaqueModeDrain.Disposition) : Prop :=
@@ -454,14 +481,20 @@ private def DrainDispositionData (s : NativeDrain.State) (f g : TimedFleet.State
         (NativeDrain.world f).dispatch.obligations id = none ∧
         (NativeDrain.world g).dispatch.obligations id = some owed ∧ owed.key.issue = issue ∧
         (∀ deadline, dl = some deadline → owed.deadline = deadline)
+  | .grantHandedOver _ => False
 
 private theorem nativeDispositionData {s t : NativeDrain.State} {f g p event}
     (edge : NativeDrain.Step s f p event t g) (issue : IssueId) (addr : NativeDrain.Addr)
     (d : OpaqueModeDrain.Disposition)
+    (ordinary : Ordinary d)
     (present : (t.rows issue).dispositions addr = some d)
     (different : (s.rows issue).dispositions addr ≠ some d) :
     DrainDispositionData s f g event issue addr d := by
   cases edge <;> try exact (different present).elim
+  case finishSwitch =>
+    exact (different (handoverKeepsOrdinary _ _ _ _ _ _ addr d ordinary present)).elim
+  case abortSwitch =>
+    exact (different (handoverKeepsOrdinary _ _ _ _ _ _ addr d ordinary present)).elim
   case authorizeStartCancellation =>
     expose_names
     apply (different ?_).elim
@@ -510,6 +543,7 @@ private theorem nativeDispositionData {s t : NativeDrain.State} {f g p event}
 
 theorem nativeDispositionSafety (r : Runner Original) (input : InputTrace) (n issue : Nat)
     (addr : NativeDrain.Addr) (d : OpaqueModeDrain.Disposition)
+    (ordinary : Ordinary d)
     (configured : (r.state n).native.limits.isSome = true)
     (present : ((project r input).modeLedger (n+1) issue).nativeDispositions addr = some d)
     (different : ((project r input).modeLedger n issue).nativeDispositions addr ≠ some d) :
@@ -530,10 +564,9 @@ theorem nativeDispositionSafety (r : Runner Original) (input : InputTrace) (n is
   have fresh : ((r.state n).native.drain.rows issue).dispositions addr ≠ some d := by
     simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using different
   rcases drainDispositions step issue with stable | ⟨event, label⟩
-  · rw [stable] at actual
-    exact (fresh actual).elim
+  · exact (fresh (stable addr d ordinary actual)).elim
   · have native := (r.nativeStepAt n _ label (by intro a bad; cases bad)).drainEffect
-    have data := nativeDispositionData native issue addr d actual fresh
+    have data := nativeDispositionData native issue addr d ordinary actual fresh
     obtain ⟨unused, effect, known, detail⟩ := data
     refine ⟨by simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using unused, effect,
       by simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using known, ?_⟩
@@ -551,60 +584,13 @@ theorem nativeDispositionSafety (r : Runner Original) (input : InputTrace) (n is
       obtain ⟨missing, deadline, id, owed, transfer, unused, committed, exactIssue, kept⟩ := detail
       exact ⟨by simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using missing,
         deadline, id, owed, label.trans (congrArg RuleRunner.Event.drain transfer), unused, committed, exactIssue, kept⟩
+    | grantHandedOver generation => exact (ordinary generation rfl).elim
 
-private theorem attachedNativeCovered {s t : RuleRunner.State} {p i event}
-    (edge : RuleRunner.Step Original s p (.mode event) t)
-    (attached : s.modeIssue = some i) (configured : s.native.limits.isSome = true)
-    (exit : (∃ epoch target, event = .finishSwitch epoch target) ∨
-      (∃ epoch, event = .abortSwitch epoch)) :
-    (s.native.drain.ledger s.fleet i).covered ∧
-      (t.native.drain.rows i).dispositions = (s.native.drain.rows i).dispositions := by
-  have data : ∃ j, s.modeIssue = some j ∧ Original.permitsAttachedMode s j event ∧
-      (t.native.drain.rows i).dispositions = (s.native.drain.rows i).dispositions := by
-    cases edge
-    exact ⟨_, by assumption, by assumption, attachedDispositions _ _ _ _ _⟩
-  obtain ⟨j, bound, permits, unchanged⟩ := data
-  have equal := Option.some.inj (bound.symm.trans attached)
-  subst j
-  refine ⟨?_, unchanged⟩
-  cases cfg : s.native.limits with
-  | none => simp [cfg] at configured
-  | some limits =>
-    have both : s.native.drain.permitsAttached s.fleet i Original.mode event ∧
-        (NativeDrain.mirrorsControl event = true → s.attachedControlAgrees i) := by
-      simpa only [RuleRunner.Rules.permitsAttachedMode, cfg] using permits
-    have guard := both.1
-    rcases exit with ⟨_, _, rfl⟩ | ⟨_, rfl⟩
-    · exact guard.resolve_right (by intro impossible; cases impossible.1)
-    · exact guard
-
-theorem attachedDrainCoverage (r : Runner Original) (input : InputTrace) (n i : Nat)
-    (event : OpaqueModeDrain.Event) (label : r.event n = .mode event)
-    (attached : (r.state n).modeIssue = some i) (configured : (r.state n).native.limits.isSome = true)
-    (exit : (∃ epoch target, event = .finishSwitch epoch target) ∨
-      (∃ epoch, event = .abortSwitch epoch)) :
-    ∀ addr effect, ((project r input).modeLedger n i).effects addr = some effect →
-    ∃ d, ((project r input).modeLedger n i).nativeDispositions addr = some d ∧
-      ((project r input).modeLedger (n+1) i).nativeDispositions addr = some d := by
-  have edge := r.nativeStepAt n _ label (by intro a bad; cases bad)
-  have still : (r.state (n+1)).native.limits.isSome = true := by rw [edge.keepsLimits]; exact configured
-  rw [originalPolicy] at edge
-  obtain ⟨coverage, unchanged⟩ := attachedNativeCovered edge attached configured exit
-  intro addr effect listed
-  have queued : ((r.state n).native.drain.rows i).effects addr = some effect := by
-    simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using listed
-  obtain ⟨d, known⟩ := coverage addr effect queued
-  change ((r.state n).native.drain.rows i).dispositions addr = some d at known
-  exact ⟨d, by simpa [project, ProjectedModeLedger, configured, NativeDrain.State.ledger] using known,
-    by simpa [project, ProjectedModeLedger, still, NativeDrain.State.ledger, unchanged] using known⟩
-
-#print axioms attachedDrainCoverage
 #print axioms nativeDispositionSafety
 
 #print axioms attachedCommitFence
 #print axioms attachedFinishFence
 #print axioms attachedDisposition
 #print axioms capturedModeFence
-#print axioms nativeFinishFence
 
 end Engine.V7.Contracts.Ownership
