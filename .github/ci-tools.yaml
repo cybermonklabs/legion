@@ -739,6 +739,20 @@ tools:
     mirror_from: https://get.helm.sh/helm-v3.20.2-linux-arm64.tar.gz
     mirror_member: ""
 
+  - name: promtool
+    version: 3.16.0
+    digest: 68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34
+    digest_of: the release tarball prometheus-3.16.0.linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/prometheus/prometheus/releases/download/v3.16.0/prometheus-3.16.0.linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/prometheus/prometheus/releases/download/v3.16.0/prometheus-3.16.0.linux-amd64.tar.gz
+    mirror_member: ""
+
   # bazelisk, which .github/actions/setup-bazel puts on PATH as `bazel`: it reads .bazelversion
   # and runs the Bazel the bazel row below pins, which that action places in its cache. The
   # digest is the one GitHub records for this release asset, and the release's own
