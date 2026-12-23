@@ -23,12 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
+// newDispatchGitHubCounter is the process's GitHub call counter, which logs the first call of each
+// code path that names no caller kind (githubrate.UntaggedMsg) to output in the form every other line
+// of the process takes (logging.NewCloudHandler).
 func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 	counter := githubrate.NewCounter()
-	counter.SetUntaggedLog(slog.New(slog.NewJSONHandler(output, nil)))
+	counter.SetUntaggedLog(slog.New(logging.NewCloudHandler(output)))
 	return counter
 }
 
@@ -164,8 +168,7 @@ func (startup *startupState) configureRuntime() {
 	// before the first GitHub client is built so no call escapes it. Dispatch's holds come from its
 	// ledger of limits (ratelimit.Store), not from the counter's secondary-limit notes.
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
-	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
+	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit), slog.Default(), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
 	// Per-process worker.
 	go receipts.Run(ctx)
