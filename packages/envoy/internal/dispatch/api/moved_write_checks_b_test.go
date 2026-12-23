@@ -61,6 +61,7 @@ var movedWriteCasesB = []movedWriteCase{
 	{"api-b/32", projectCreateCheck},
 	{"api-b/33", legionSettingPutCheck},
 	{"api-b/34", legionSettingDeleteCheck},
+	{"api-b/37", carryCheck},
 }
 
 // sliceBProject is the project every case of this file files its issues in.
@@ -1023,5 +1024,35 @@ func legionSettingDeleteCheck(t *testing.T) (*store.Store, storetest.CheckCase) 
 		Write:  s.write(request, s.read("setting", `select state_url from legion_settings where project = $1`, sliceBProject)),
 		Change: running(`delete from legion_settings where project = $1`, sliceBProject),
 		Want:   "status=404 code=NOT_FOUND setting=none",
+	}
+}
+
+// carryCheck: the agent's edit that puts X's approved text back, which the carry would approve in
+// the person's name, waits for the lock of the list of terms of the root X stands under, the last
+// step of its live write's hold; the holder moves Y out of the root meanwhile. Y's definition of
+// zephyr, which the list kept before X's, then leaves the list, so the gate (carryBreaksForm),
+// which reads the list under the lock, finds no second definition in X's version, and the carry
+// approves it.
+func carryCheck(t *testing.T) (*store.Store, storetest.CheckCase) {
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+	tree := seedSpecFormTree(t, handler, database, deps)
+	y := createFormIssue(t, handler, tree.root, "Defines zephyr", specWithTerms(termLine("zephyr", "The west wind of one valley.")))
+	approveFormDocument(t, handler, y.PrimaryArtifactID)
+	x := createFormIssue(t, handler, tree.outside, "Approved first", specWithTerms(termLine("zephyr", "The warm wind of one harbour.")))
+	reviewDocument(t, handler, x.PrimaryArtifactID, "alice", "approved", "")
+	reparentFormIssue(t, handler, x.Key, tree.root)
+	agentEdit(t, handler, x.PrimaryArtifactID, 2, replaceOp("one harbour", "a harbour"))
+	request := bearerCheckRequest(t, http.MethodPost, "/api/v1/artifacts/"+x.PrimaryArtifactID+"/edits",
+		map[string]any{"actor": sessionActor(), "ops": []map[string]string{replaceOp("a harbour", "one harbour")}})
+	s := sliceBServer{handler: handler, database: database, served: served}
+	s.quiet(t)
+	return database, storetest.CheckCase{
+		Row:  "api-b/37",
+		Form: "LiveWriteReservation",
+		Lock: storetest.HeldKey(specTermsKey(tree.root)),
+		Write: s.write(request, s.read("approved",
+			`select string_agg(version::text, ',' order by version) from artifact_reviews where artifact_id = $1 and state = 'approved'`, x.PrimaryArtifactID)),
+		Change: running(`update issues set parent_key = null where key = $1`, y.Key),
+		Want:   "status=200 code=none approved=1,3",
 	}
 }
