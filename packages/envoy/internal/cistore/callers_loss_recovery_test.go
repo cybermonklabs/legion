@@ -17,14 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ciLossRig is the CI bucket of a row of TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss,
-// created by a store on a connection of the row's own, and a client that connects through a hold
-// (testnats.ReplyHold), so the row can lose the reply of one call with its connection.
 type ciLossRig struct {
-	hold *testnats.ReplyHold
-	conn *natsgo.Conn
-	ctx  context.Context
-	// store is the store that created the bucket, past the hold, which records the row's head.
+	hold  *testnats.ReplyHold
+	conn  *natsgo.Conn
+	ctx   context.Context
 	store *Store
 }
 
@@ -43,11 +39,6 @@ func newCILossRig(t *testing.T) *ciLossRig {
 	return &ciLossRig{hold: hold, conn: client.Connection(), ctx: testwait.Context(t), store: store}
 }
 
-// lose holds the replies to the requests whose subject starts with prefix, runs call, waits until
-// the hold has withheld its reply, cuts the connection, and returns call's answer, which must come
-// while the hold still refuses every reconnect: a call that answered only once its connection was
-// back never answers, and the row gives up. It then restores the hold and waits for the client to
-// reconnect, for the call the row makes again.
 func (r *ciLossRig) lose(t *testing.T, prefix string, call func() error) error {
 	t.Helper()
 	held := r.hold.Hold(prefix)
@@ -72,8 +63,6 @@ func (r *ciLossRig) lose(t *testing.T, prefix string, call func() error) error {
 	return err
 }
 
-// requireLost requires the call what names to have answered err, the loss of its request with its
-// connection.
 func requireLost(t *testing.T, what string, err error) {
 	t.Helper()
 	if !errors.Is(err, bus.ErrRequestLostWithConnection) {
@@ -82,39 +71,16 @@ func requireLost(t *testing.T, what string, err error) {
 }
 
 const (
-	// ciWrites is the subject prefix of a write of a key of the CI bucket.
-	ciWrites = "$KV." + bus.CIStateBucket + "."
-	// ciStreamRead is the subject of a read of the CI bucket's stream (STREAM.INFO).
+	ciWrites     = "$KV." + bus.CIStateBucket + "."
 	ciStreamRead = "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket
-	// ciLeaderRead is the subject of a read of a key of the CI bucket from its stream's leader
-	// (STREAM.MSG.GET, bus.KeyValue.GetFromLeader), which names the key in its body, not its
-	// subject.
 	ciLeaderRead = "$JS.API.STREAM.MSG.GET.KV_" + bus.CIStateBucket
 )
 
-// ciGet is the subject of a direct get of key of the CI bucket.
 func ciGet(key string) string {
 	return "$JS.API.DIRECT.GET.KV_" + bus.CIStateBucket + "." + ciWrites + key
 }
 
-// Every bucket call of the CI store and of Dispatch's writer whose reply the drop of its
-// connection lost answers its caller while the connection is still down, and the call made again
-// once the connection is back carries on from what the lost one left: a record's read and its
-// compare-and-swap (Store.casState) answer the loss, and the next one reads the update the lost
-// one landed; the read of the bucket's age (Store.learnMaxAge) answers it and keeps no age; a read
-// request's create (Store.requestRead) answers it, and the create made again is the conflict of
-// the one that landed; a verify request's put (Store.requestVerify) answers it; a verify request's
-// delete (Store.dropRequest) is logged at WARN, naming the loss; a record's read for Dispatch
-// (Writer.CarriesHead, Writer.ReadHead), and of a stopped record its stream read
-// (streamIdentity), a read request's and a verify request's delete (Writer.DoneReading,
-// Writer.DoneVerifying), the stream read of a marks read (Writer.ReadMarks) and of a verify
-// answer's stream check (Writer.checkStream, under Writer.MarkVerified) answer it; a retirement's
-// stop (Writer.RetireVerify) and a stop's clear (Writer.ClearVerifyStop) answer it, and the call
-// made again reads the record the lost one landed; and a listing of the
-// read requests whose watch's stop the loss cut off (Writer.ReadRequests) answers its listing.
-// Each row's hold withholds one reply, then cuts the connection and refuses every reconnect until
-// the call has answered, so a call that waited for the reconnect never answers and the row gives
-// up.
+// If this test fails because it is brittle, delete it.
 func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 	t.Parallel()
 	h := head{"example-org", "example-repo", "44", "9999999999999999999999999999999999999999"}

@@ -1,6 +1,3 @@
-// The publish transport: its judgement of a publish's transport (PublishTakesJetStream) and the
-// publishes on that answer (PublishAckWithin, PublishAckWithinKeptFor, PublishEachWithin, PublishAckOn).
-
 package bus
 
 import (
@@ -43,8 +40,6 @@ func (c *Client) PublishTakesJetStream(ctx context.Context, topic string) bool {
 	return jetStream
 }
 
-// publishTakesJetStream is PublishTakesJetStream's decision, before its test hook
-// (WithAfterPublishTransport) is told of it.
 func (c *Client) publishTakesJetStream(ctx context.Context, topic string) bool {
 	if !c.UsesCoreTransport(topic) {
 		return true
@@ -56,13 +51,6 @@ func (c *Client) publishTakesJetStream(ctx context.Context, topic string) bool {
 	return c.DeployedStreamCaptures(topic)
 }
 
-// rereadForTransport is a publish transport's read of the deployed subjects again
-// (PublishTakesJetStream): it starts one on the connection the client is connected over unless
-// the last ended within streamSubjectsRereadGap. It joins a read in flight once subjectsRereadWait
-// has passed since subjectsRereadStarted. That age includes the connection-lock wait, before the
-// read's own bound starts (startRereadLocked). It waits for the read it starts or joins to end or
-// for ctx to. It reads nothing on a client whose NATS user may not read the stream
-// (subjectsRefused).
 func (c *Client) rereadForTransport(ctx context.Context) {
 	if c.subjectsRefused.Load() {
 		return
@@ -178,16 +166,10 @@ func (c *Client) PublishAckByKeyOn(ctx context.Context, item contracts.Envelope,
 	return c.publishAckOnAs(ctx, item, jetStream, nil, ForwardMsgID(item.DedupeKey, item.Topic))
 }
 
-// publishAckOn publishes on the caller's chosen transport without judging it again, with header
-// on the stored path, under the envelope's own message id (StoredMsgID).
 func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {
 	return c.publishAckOnAs(ctx, item, jetStream, header, "")
 }
 
-// publishAckOnAs is publishAckOn under msgID on the stored path, and under the envelope's own
-// message id where msgID is empty. Either way the stored publish is publishJetStream's, which holds
-// the envelope under that id to the relay frame's room as well as the max payload
-// (ownTopicTooLarge).
 func (c *Client) publishAckOnAs(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header, msgID string) (StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return StoredAck{}, subjectNotDeployed(item.Topic)
