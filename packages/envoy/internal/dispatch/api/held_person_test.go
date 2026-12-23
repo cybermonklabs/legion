@@ -372,7 +372,7 @@ func TestARuleThatHoldsNobodyLeavesARecordedHoldUnread(t *testing.T) {
 func TestATokenWhoseHoldCannotBeReadIsRefusedUnavailable(t *testing.T) {
 	t.Parallel()
 	requireHoldDatabase(t)
-	handler, database, _ := newTestServer(t, testServerOptions{standing: standingAnswers{}})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{standing: standingAnswers{}})
 	token := personalTokenOwnedBy(t, database, "alice", model.ScopePerson)
 	confirm := func(age string) {
 		t.Helper()
@@ -381,6 +381,7 @@ func TestATokenWhoseHoldCannotBeReadIsRefusedUnavailable(t *testing.T) {
 		`, "alice", age); err != nil {
 			t.Fatalf("date alice's confirmation %s back: %v", age, err)
 		}
+		served.deps.IdentityCache.ForgetLogin("alice")
 	}
 
 	confirm("2 hours")

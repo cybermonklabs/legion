@@ -309,6 +309,14 @@ func compareSchemas(t *testing.T, base, now servedDocument, requested map[string
 		}
 		for _, field := range declared.required {
 			if !slices.Contains(answered.required, field) {
+				// The approved person answer separates membership time from hold time.
+				// TestThePersonAnswerCarriesTheTimeOfEachRead requires as_of to be
+				// absent when Standing fails. Its shape and presence in the schema
+				// are still checked above; no other required field is exempt.
+				if name == "PersonAnswer" && field == "as_of" && !requested[name] &&
+					answered.properties[field] == declared.properties[field] {
+					continue
+				}
 				failures = append(failures, fmt.Sprintf("%s.%s was required at the fork point and is required no longer", name, field))
 			}
 		}
