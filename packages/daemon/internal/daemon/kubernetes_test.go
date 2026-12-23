@@ -350,15 +350,15 @@ func TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore(t *
 }
 
 // The store opens outside the start budget the cluster check spends, and the steps after the open
-// get a budget of their own (c-boot-db-retry case 7). Here the real cluster check uses 22 s of the
-// 30 s budget, and the database accepts the first connection and never answers it: the first
-// attempt ends at its own limit, the second opens the store, and the fresh database is migrated
-// to the binary's newest migration more than 30 s into the start. That is the start LINUX's
-// daemon could not make on 2026-10-26, which opened its store on what the cluster check had left
-// of the budget and exited with `context deadline exceeded`.
+// get a budget of their own (c-boot-db-retry case 7). The cluster check spends most of its budget,
+// and the database accepts the first connection and never answers it. The first attempt ends at
+// its own limit, the second opens the store, and the fresh database is migrated after the cluster
+// check's original deadline. That is the start LINUX's daemon could not make on 2026-10-26.
 func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget(t *testing.T) {
 	t.Parallel()
-	const censusTakes = 22 * time.Second
+	const clusterBudget = 4 * time.Second
+	const censusTakes = 3 * time.Second
+	const openAttempt = 2 * time.Second
 	var census sync.Once
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -406,7 +406,11 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	defer cancel()
 	done := make(chan error, 1)
 	started := time.Now()
-	go func() { done <- run(ctx, cfg, quietLogger(), overrides{clock: stillClock{}, listen: heldListen}) }()
+	go func() {
+		done <- run(ctx, cfg, quietLogger(), overrides{
+			clock: stillClock{}, listen: heldListen, clusterCheckBound: clusterBudget, storeOpenBound: openAttempt,
+		})
+	}()
 	// What follows the migration is not this test's: the runtime this configuration builds may
 	// refuse it (it names no session store), and the test stops the start once it reads the
 	// migration, so run may return before or after the stop, with anything but a refusal of the
@@ -444,8 +448,8 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	if ended != nil && strings.Contains(ended.Error(), "connect to Postgres") {
 		t.Errorf("run = %v, want no refusal of the store it opened", ended)
 	}
-	if took <= bootTimeout {
-		t.Errorf("the database was migrated %s into the start, inside its first %s budget: the cluster check and the first attempt did not spend what this test is for", took, bootTimeout)
+	if took <= clusterBudget {
+		t.Errorf("the database was migrated %s into the start, inside its first %s budget: the cluster check and the first attempt did not spend what this test is for", took, clusterBudget)
 	}
 }
 

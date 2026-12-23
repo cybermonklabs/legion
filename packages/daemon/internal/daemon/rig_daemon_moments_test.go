@@ -389,6 +389,7 @@ func newFakeMoment(t *testing.T, name string, steps ...string) (*rigDaemon, rigW
 
 func testRigMoments(t *testing.T) {
 	t.Parallel()
+	run, wait := subtestsAtOnce(t)
 	for _, tc := range []struct {
 		world string
 		at    phase.Phase
@@ -402,7 +403,7 @@ func testRigMoments(t *testing.T) {
 		{"child-in-retro", phase.Retro},
 		{"child-in-merging", phase.Merging},
 	} {
-		t.Run(tc.world, func(t *testing.T) {
+		run(tc.world, func(t *testing.T) {
 			r, file := newFakeMoment(t, tc.world)
 			replaced := r.transfer(file, nil)
 			if file.paneStartsFirst() && tc.at == phase.Implementing {
@@ -438,10 +439,12 @@ func testRigMoments(t *testing.T) {
 			}
 		})
 	}
+	wait()
 }
 
 func testRigCaseSteps(t *testing.T) {
 	t.Parallel()
+	run, wait := subtestsAtOnce(t)
 	for _, tc := range []struct {
 		moment string
 		steps  []string
@@ -452,7 +455,7 @@ func testRigCaseSteps(t *testing.T) {
 		{"accept-unmet", []string{"implementer", "tester", "acceptance:owner"}, phase.Accepting},
 		{"notice-merging", []string{"implementer", "tester", "reviewer"}, phase.Merging},
 	} {
-		t.Run(tc.moment, func(t *testing.T) {
+		run(tc.moment, func(t *testing.T) {
 			r, file := newFakeMoment(t, tc.moment, tc.steps...)
 			replaced := r.transfer(file, nil)
 			r.wantPhaseAfter(tc.moment+"'s moment", tc.at)
@@ -473,6 +476,7 @@ func testRigCaseSteps(t *testing.T) {
 			}
 		})
 	}
+	wait()
 }
 
 func (r *rigDaemon) wantChildCommentAfterMove(issue string) {

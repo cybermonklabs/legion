@@ -167,7 +167,12 @@ type overrides struct {
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them to milliseconds.
-	storeOpenRetry *bootprobe.Retry
+	storeOpenRetry    *bootprobe.Retry
+	clusterCheckBound time.Duration
+	storeOpenBound    time.Duration
+
+	rateEventsFirstTick <-chan time.Time
+
 	// storeTracer sees each statement the boot's store sends (store.OpenTraced); nil is none, as in
 	// production. A test that holds the daemon to the claims reads it makes sets it.
 	storeTracer pgx.QueryTracer

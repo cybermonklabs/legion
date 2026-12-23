@@ -33,6 +33,11 @@ type credentials struct {
 	listener listenerCredential
 }
 
+type brokerRenewalHooks struct {
+	after   func(time.Duration) <-chan time.Time
+	renewed func(context.Context, *cipherclient.Token) error
+}
+
 // settleCredentials settles, at boot and before anything opens (run), the credentials the daemon's
 // own calls present: the transport every Dispatch call goes through (dispatchCredential), and what
 // every call to the Envoy listener presents (listenerCredentialOf). envoyToken is the bearer
@@ -48,7 +53,7 @@ type credentials struct {
 // loop, whichever of the two needs it. The renewal and the repeated declaration start only once
 // every check here has passed, so a boot that refuses leaves none running. These reads and the
 // first trade are boot's alone, never `legion config check`'s (readBoot).
-func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, release string, declareEvery time.Duration, getenv func(string) string, log *slog.Logger) (credentials, error) {
+func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, release string, declareEvery time.Duration, getenv func(string) string, log *slog.Logger, hooks ...brokerRenewalHooks) (credentials, error) {
 	brokerClient, held, err := tradeBrokerCredential(ctx, cfg, getenv, log)
 	if err != nil {
 		return credentials{}, err
@@ -63,7 +68,11 @@ func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, relea
 	}
 	settled := credentials{dispatch: dispatchTransport, listener: listener}
 	if brokerClient != nil {
-		go renewBrokerCredential(ctx, brokerClient, held, dispatch.DaemonSession(cfg.Project), log)
+		var renewal brokerRenewalHooks
+		if len(hooks) > 0 {
+			renewal = hooks[0]
+		}
+		go renewBrokerCredential(ctx, brokerClient, held, dispatch.DaemonSession(cfg.Project), log, renewal)
 	}
 	if dispatchClient != nil {
 		go declareContract(ctx, dispatchClient, declareEvery, log)
@@ -330,15 +339,26 @@ func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 // 5 minutes, no wait longer than half of what is left of the token in hand while that is live. A
 // refusal no retry cures ends it, logged once at Error; the transports then trade on the call that
 // finds no token still good, as they would with no loop, and that call answers the refusal.
-func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, held *cipherclient.Token, session string, log *slog.Logger) {
-	due := time.NewTimer(time.Until(client.RenewalAt(held)))
-	defer due.Stop()
+func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, held *cipherclient.Token, session string, log *slog.Logger, hooks brokerRenewalHooks) {
+	var due <-chan time.Time
+	wait := time.Until(client.RenewalAt(held))
+	if hooks.after != nil {
+		due = hooks.after(wait)
+	} else {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		due = timer.C
+	}
 	select {
 	case <-ctx.Done():
 		return
-	case <-due.C:
+	case <-due:
 	}
-	if err := client.Run(ctx, func(context.Context, *cipherclient.Token) error { return nil }); err != nil {
+	onToken := hooks.renewed
+	if onToken == nil {
+		onToken = func(context.Context, *cipherclient.Token) error { return nil }
+	}
+	if err := client.Run(ctx, onToken); err != nil {
 		log.Error("legion daemon's broker credential renewal stopped", "session", session, "error", err)
 	}
 }

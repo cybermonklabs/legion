@@ -693,13 +693,17 @@ func TestABootedDaemonStoresItsGithubRateMessages(t *testing.T) {
 			t.Errorf("the daemon's last none-scope message after graceful stop is %+v; want leaving=true", messages)
 		}
 	})
-	if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, quietLogger(), quickAppMints()); err != nil {
+	tick := make(chan time.Time, 1)
+	if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, quietLogger(), quickAppMints(), func(o *overrides) {
+		o.rateEventsFirstTick = tick
+	}); err != nil {
 		t.Fatalf("boot = %v, want the daemon serving with a token manager of its own", err)
 	}
+	tick <- time.Now().Truncate(githubrateevents.Interval).Add(githubrateevents.Interval)
 
 	const noneSubject = "notifications.envoy.github_rate._none.legion-daemon"
 	var none []storedRate
-	if !testwait.Holds(3*time.Minute, time.Second, func() bool {
+	if !testwait.Holds(3*time.Minute, testwait.Poll, func() bool {
 		none = onSubject(storedRates(t, streams), noneSubject)
 		return len(none) > 0
 	}) {
