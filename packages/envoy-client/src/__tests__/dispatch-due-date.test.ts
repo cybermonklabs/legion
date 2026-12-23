@@ -247,6 +247,7 @@ describe("dispatch issue and dispatch issue-update write the due date", () => {
     expect(stdout).toBe(`DUE_DATE_INPUT: ${dueDateRefusal("")}\n`);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("issue-update says the due date it set and that it cleared it", async () => {
     const set = await run(current, [
       "issue-update",
@@ -265,6 +266,7 @@ describe("dispatch issue and dispatch issue-update write the due date", () => {
 });
 
 describe("dispatch read prints the due date", () => {
+  // If this test fails because it is brittle, delete it.
   test(`dispatch read prints Due date: ${DUE} under Repository, and Due date: none for an issue without one`, async () => {
     for (const [key, line] of [
       ["ACME-1", `Due date: ${DUE}`],
@@ -282,6 +284,7 @@ describe("dispatch read prints the due date", () => {
 });
 
 describe("against a Dispatch that predates due dates", () => {
+  // If this test fails because it is brittle, delete it.
   test("an issue-update naming the due date against a Dispatch whose read has no due_date sends nothing", async () => {
     for (const flags of [
       ["--due-date", "2026-12-10"],
@@ -324,6 +327,7 @@ describe("against a Dispatch that predates due dates", () => {
     expect(stdout.split("\n")[0]).toBe('ACME-1: title "Renamed"');
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an issue-update whose read carries due_date and whose answer does not says the due date was not saved", async () => {
     for (const [key, flags, lost] of [
       ["ACME-2", ["--due-date", DUE], `${DUE} was not saved`],
@@ -346,6 +350,7 @@ describe("against a Dispatch that predates due dates", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a dispatch issue naming a due date answered without due_date says the due date was not saved", async () => {
     const created = await run(older, create("--due-date", DUE));
     expect(created.code, created.stdout).toBe(1);

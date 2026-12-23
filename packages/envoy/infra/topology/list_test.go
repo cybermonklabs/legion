@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// listing is the object `list --json` prints, in the shape the hub's storage sizing reads: the
-// table's version, the digest of its inputs, the file store each hub member needs and every row.
 type listing struct {
 	Version      string `json:"version"`
 	InputsDigest string `json:"inputsDigest"`
@@ -32,12 +30,7 @@ type listing struct {
 	} `json:"stores"`
 }
 
-// `list --json` prints, with no hub, the table's version, its inputs' digest, the file store a
-// hub member needs for every row's byte limit with its Raft room, and every row in order with its
-// kind, owner, limits, copies and durables; the CI events row comes out with its 72-hour age,
-// three copies, its byte limit and ClickHouse's durable, and the three rows after intake's two,
-// the merge-state and webhook redelivery buckets and the presence bucket's stream, with their
-// owners, ages and copies, no byte limit and no durable.
+// If this test fails because it is brittle, delete it.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -111,9 +104,9 @@ func TestTopologyListIncludesIntake(t *testing.T) {
 	require.Equal(t, 3, bodies.Replicas)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTopologyApplyRecognizesGoogleAudience(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	// Without --servers, argument validation must stop before requesting a token.
 	require.Equal(t, 2, run(t.Context(), []string{"apply", "--google-audience", "test-topology"}, "", &stdout, &stderr))
 	require.Contains(t, stderr.String(), "--servers is required")
 	require.NotContains(t, stderr.String(), "a flag it does not take")
@@ -128,10 +121,6 @@ func TestTopologyApplyRefusesGoogleAudienceWithAnyOtherCredential(t *testing.T) 
 	}
 }
 
-// `list --json` prints the CI events row at its byte limit, sized for workflow_job and
-// workflow_run together, 134,836,387,840 bytes, and the file store a hub member needs exceeds the
-// one for the row at the workflow_job load alone, 106,184,048,640 bytes, by the rise with its
-// tenth for Raft: 1.1 × 28,652,339,200 bytes.
 func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -150,7 +139,6 @@ func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
 	require.Equal(t, int64(31_517_573_120), listed.FileStore-reconcile.FileStore(jobsAlone))
 }
 
-// `list` prints JSON alone, so a call without --json is a usage error.
 func TestTopologyListRequiresJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -159,8 +147,6 @@ func TestTopologyListRequiresJSON(t *testing.T) {
 	require.Contains(t, stderr.String(), "--json")
 }
 
-// The file store a hub member needs is every row's byte limit with a tenth more for Raft, in whole
-// bytes rounded up: 1 MiB and 3 bytes need 1,153,437 bytes, not 1,153,436.
 func TestTheFileStoreIsTheByteLimitsWithTheirRaftRoom(t *testing.T) {
 	t.Parallel()
 	rows := topology.Declared()[2:3]
@@ -172,8 +158,6 @@ type brokenWriter struct{}
 
 func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
 
-// `list --json` exits 1 and names the failure when its output cannot be written, so a caller does
-// not take an empty table for the declared one.
 func TestTopologyListFailsWhenItsOutputCannotBeWritten(t *testing.T) {
 	t.Parallel()
 	var stderr bytes.Buffer
