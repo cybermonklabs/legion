@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b.BlockerFork
+import Engine.Proofs.R12b.AdmissionCertificate
 
 namespace Engine.V7.Proofs.R12b.RankVerdict
 
@@ -569,6 +570,268 @@ theorem rankCutQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) receive
       cases faulty <;> exact exactDelivery (fun _ => none) (fun _ => rfl) key result found
     subst key
     cases faulty <;> intro missing <;> cases missing
+
+open FairContinuation
+
+private def entries : Nat → Option Input
+  | 0 => some (.dispatch (birth 0))
+  | 1 => some (.dispatch (birth 1))
+  | 2 => nativeInputAt (event 2)
+  | 3 => nativeInputAt (event 3)
+  | 4 => nativeInputAt (event 4)
+  | 6 => nativeInputAt (event 6)
+  | 7 => nativeInputAt (event 7)
+  | 9 => nativeInputAt (event 9)
+  | 11 => some (.dispatch (stopLabel 0))
+  | 12 => some (.dispatch (stopLabel 1))
+  | 17 => some (.senderAccepted grantRef)
+  | _ => none
+
+def input : InputTrace := sampleScript entries (fun _ => true) {}
+
+private theorem inputSame : MatchedArrivals input input 9 false :=
+  sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl)
+
+@[simp] private theorem inputAt (n : Nat) : input.at n = entries n := by simp [input]
+
+local macro "rank_cases " n:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later)
+
+attribute [local simp] entries event settledOwner settledEvent settledSignal owner
+attribute [local simp] BlockerTrace.event nativeInputAt Input.isNativeIntake DispatchCommand timedEvent
+attribute [local simp] RuleRunner.Event.capturedFleet RuleRunner.EligibilityVerdict.event NativeDuties.Event.timedEvent
+attribute [local simp] birth basisLabel stopLabel refusalEdge reserveLabel publishLabel
+
+private theorem prefixLabels {faulty} (tail : Runner (selectedRules faulty)) (uniform initial mail)
+    (ticks : ∀ n, tail.owner n = .daemon ∧ tail.event n = .fleet .tick ∧ tail.senderEvent n = none) :
+    let r := (settledPrefix faulty).join tail uniform initial mail
+    ∀ n, r.owner n = settledOwner n ∧ r.event n = settledEvent n ∧ r.senderEvent n = settledSignal n := by
+  intro r n
+  let p := settledPrefix faulty
+  by_cases before : n < 19
+  · exact (p.joinBefore tail uniform initial mail).2 n before
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 19 ≤ n by omega)
+    change (p.join tail uniform initial mail).owner (19 + k) = _ ∧
+      (p.join tail uniform initial mail).event (19 + k) = _ ∧
+      (p.join tail uniform initial mail).senderEvent (19 + k) = _
+    rw [p.joinOwnerAtTail tail uniform initial mail k, p.joinEventAtTail tail uniform initial mail k,
+      p.joinSenderEventAtTail tail uniform initial mail k, Nat.add_comm 19 k]
+    exact ticks k
+
+private theorem nativeFits {faulty} (r : Runner (selectedRules faulty))
+    (labels : ∀ n, r.event n = settledEvent n) : NativeInputsFit r input := by
+  constructor
+  · intro n command
+    rw [labels]
+    rank_cases n <;> simp
+  · intro n command native
+    rw [labels]
+    rank_cases n <;> simp <;> (intro h; cases h <;> cases native)
+
+private theorem rankCausalInputs {faulty} (tail : Runner (selectedRules faulty)) (uniform initial mail)
+    (ticks : ∀ n, tail.owner n = .daemon ∧ tail.event n = .fleet .tick ∧ tail.senderEvent n = none) :
+    CausalInputs ((settledPrefix faulty).join tail uniform initial mail) input := by
+  let p := settledPrefix faulty
+  let r := p.join tail uniform initial mail
+  have labels := prefixLabels tail uniform initial mail ticks
+  have atEvent (n : Nat) := (labels n).2.1
+  have senderEvent (n : Nat) := (labels n).2.2
+  refine ⟨⟨nativeFits r atEvent, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
+  · intro n id; rw [atEvent]; rank_cases n <;> simp
+  · intro n stop; rw [atEvent]; rank_cases n <;> simp
+  · intro n id; simp only [Seen, atEvent]; rank_cases n <;> simp
+  · intro n ask; simp only [Seen, atEvent]; rank_cases n <;> simp
+  · intro n episode; simp only [Seen, atEvent]; rank_cases n <;> simp
+  · intro n episode; rw [atEvent]; rank_cases n <;> simp
+  · intro n id; rw [atEvent]; rank_cases n <;> simp
+  · intro n; rw [atEvent]; rank_cases n <;> simp
+  · intro n e; rw [senderEvent, (labels n).1, atEvent]; rank_cases n <;> simp
+  · intro n req; rw [senderEvent]; rank_cases n <;> simp
+  · intro n req; rw [senderEvent]; rank_cases n <;> simp
+  · intro n req; rw [senderEvent]; rank_cases n <;> simp
+  · intro n e; rw [(labels n).1, atEvent]; rank_cases n <;> simp
+  · intro n e; simp only [Seen, (labels n).1, atEvent]
+    rank_cases n <;> simp <;> first | (intro h; cases h; simp) | trivial
+  · exact ((p.joinBefore tail uniform initial mail).1 0 (by decide)).1 ▸ rfl
+  · intro n id; rw [atEvent]; rank_cases n <;> simp
+  · intro n stop; rw [atEvent]; rank_cases n <;> simp
+  · intro n req arrived
+    have exactSample : n = 17 ∧ req = grantRef := by
+      rank_cases n <;> simp at arrived
+      exact ⟨rfl, arrived.symm⟩
+    obtain ⟨rfl, rfl⟩ := exactSample
+    refine ⟨17, Nat.le_refl 17, ?_⟩
+    rw [((p.joinBefore tail uniform initial mail).1 17 (by decide)).1]
+    cases faulty <;> intro h <;> cases h
+
+private theorem startsAtBoot {faulty} (tail : Runner (selectedRules faulty)) (uniform initial mail) :
+    Boots ((settledPrefix faulty).join tail uniform initial mail) := by
+  have boot := ((settledPrefix faulty).joinBefore tail uniform initial mail).1 0 (by decide)
+  unfold Boots
+  rw [boot.1, boot.2]
+  refine ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  · intro cursor absent; cases absent
+  · intro cursor absent; cases absent
+
+private theorem noReleaseCarry (faulty : Bool) : (settledPrefix faulty).ReleaseCarry := by
+  intro n before episode active _
+  cases faulty <;> rank_cases n <;> first | cases active | omega
+
+private theorem creationAt {faulty} (tail : Runner (selectedRules faulty)) (uniform initial mail)
+    (ticks : ∀ n, tail.owner n = .daemon ∧ tail.event n = .fleet .tick ∧ tail.senderEvent n = none)
+    (i : Nat) (bound : i < 2) : (project ((settledPrefix faulty).join tail uniform initial mail) input).creationOrder i = i := by
+  let p := settledPrefix faulty
+  let r := p.join tail uniform initial mail
+  let observed := fun ordinal => ∃ n, Seen r n (.base (.engine (.engine (.create i)))) ∧
+    (world (r.state (n + 1))).dispatch.creationOrdinals i = some ordinal
+  have step i : r.event i = settledEvent i := (prefixLabels tail uniform initial mail ticks i).2.1
+  have states := (p.joinBefore tail uniform initial mail).1
+  have ordinal : observed i := by
+    refine ⟨i, ?_, ?_⟩
+    · rcases i with _ | _ | later <;> first | exact congrArg timedEvent (step _) | omega
+    · rw [(states (i + 1) (by omega)).1]
+      rcases i with _ | _ | later <;> first | rfl | omega
+  classical
+  have existsOrdinal : ∃ x, observed x := ⟨i, ordinal⟩
+  change (if h : ∃ x, observed x then some (Classical.choose h) else none).getD 0 = i
+  rw [dite_eq_left existsOrdinal]
+  obtain ⟨n, born, recorded⟩ := Classical.choose_spec existsOrdinal
+  simp only [Seen, step] at born
+  have indices : (n = 0 ∧ i = 0) ∨ (n = 1 ∧ i = 1) := by
+    rank_cases n <;> simp at born
+    all_goals omega
+  rcases indices with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+  all_goals
+    rw [(states _ (by decide)).1] at recorded
+    exact (Option.some.inj recorded).symm
+
+private def policy (faulty : Bool) : Policy (selectedRules faulty) Nat Unit := by
+  cases faulty
+  · exact Settled.policy (rankCutQuiet false) .original (slotsEmpty false)
+  · exact Settled.policy (rankCutQuiet true) .protectedVerdict (slotsEmpty true)
+
+private theorem onlyProtectedVerdict : SingleFault mutant := by
+  unfold SingleFault
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inl ⟨by decide, ?_⟩
+  intro q member
+  simp [mutant] at member
+  exact member
+
+private theorem adding {faulty} (r : Runner (selectedRules faulty))
+    (empty : (fleet (r.state 10)).occupied = [])
+    (held : (fleet (r.state 11)).occupied = [reservation faulty]) :
+    NewReservation r 10 (reservation faulty) := by
+  unfold NewReservation
+  rw [held, empty]
+  exact ⟨List.mem_cons_self .., fun absent => by cases absent⟩
+
+theorem certifiedProtectedVerdict : r12_16_wrongWinner := by
+  obtain ⟨a, b, _, _, start, aRuns, bRuns, aFair, bFair⟩ :=
+    Policy.pairedFairRun (policy false) (policy true) rfl 0
+  have aStarts : a.state 0 = (settledPrefix false).state 19 := by
+    have cell := (aRuns.2 0).1
+    rw [start] at cell
+    exact cell
+  have bStarts : b.state 0 = (settledPrefix true).state 19 := by
+    have cell := (bRuns.2 0).1
+    rw [start] at cell
+    exact cell
+  have aMail : a.sender 0 = (settledPrefix false).sender 19 := (aRuns.2 0).2.1
+  have bMail : b.sender 0 = (settledPrefix true).sender 19 := (bRuns.2 0).2.1
+  have aTicks (n : Nat) : a.owner n = .daemon ∧ a.event n = .fleet .tick ∧ a.senderEvent n = none :=
+    ⟨(aRuns.2 n).2.2.1, (aRuns.2 n).2.2.2.1, (aRuns.2 n).2.2.2.2.1⟩
+  have bTicks (n : Nat) : b.owner n = .daemon ∧ b.event n = .fleet .tick ∧ b.senderEvent n = none :=
+    ⟨(bRuns.2 n).2.2.1, (bRuns.2 n).2.2.2.1, (bRuns.2 n).2.2.2.2.1⟩
+  let good := (settledPrefix false).join a aRuns.1 aStarts aMail
+  let bad := (settledPrefix true).join b bRuns.1 bStarts bMail
+  have aFits := rankCausalInputs a aRuns.1 aStarts aMail aTicks
+  have bFits := rankCausalInputs b bRuns.1 bStarts bMail bTicks
+  have aBoot := startsAtBoot a aRuns.1 aStarts aMail
+  have bBoot := startsAtBoot b bRuns.1 bStarts bMail
+  have aTemporal := (settledPrefix false).temporalJoin a aRuns.1 aStarts aMail (noReleaseCarry false) aFair
+  have bTemporal := (settledPrefix true).temporalJoin b bRuns.1 bStarts bMail (noReleaseCarry true) bFair
+  have aStates := ((settledPrefix false).joinBefore a aRuns.1 aStarts aMail).1
+  have bStates := ((settledPrefix true).joinBefore b bRuns.1 bStarts bMail).1
+  have a9 : good.state 9 = delivered := (aStates 9 (by decide)).1
+  have b9 : bad.state 9 = delivered := (bStates 9 (by decide)).1
+  have a10 : good.state 10 = selectedCut false := (aStates 10 (by decide)).1
+  have b10 : bad.state 10 = selectedCut true := (bStates 10 (by decide)).1
+  have a11 : good.state 11 = reserved false := (aStates 11 (by decide)).1
+  have b11 : bad.state 11 = reserved true := (bStates 11 (by decide)).1
+  have aOrder i (bound : i < 2) := creationAt a aRuns.1 aStarts aMail aTicks i bound
+  have bOrder i (bound : i < 2) := creationAt b bRuns.1 bStarts bMail bTicks i bound
+  have goodRank : ¬ Wins (good.state 9) (project good input) 1 .needsGrant 0 .needsGrant := by
+    rw [a9]
+    change ¬ (project good input).creationOrder 1 ≤ (project good input).creationOrder 0
+    rw [aOrder 1 (by decide), aOrder 0 (by decide)]
+    decide
+  have badRank : ∀ n, bad.state n = delivered ∨ bad.state n = selectedCut true →
+      ¬ Wins (bad.state n) (project bad input) 1 .needsGrant 0 .needsGrant := by
+    intro n h
+    rcases h with h | h <;> rw [h] <;>
+      change ¬ (project bad input).creationOrder 1 ≤ (project bad input).creationOrder 0
+    all_goals rw [bOrder 1 (by decide), bOrder 0 (by decide)]; decide
+  have badHigh : Candidate (bad.state 10) (project bad input) 10 0 todo .needsGrant := by
+    rw [b10]
+    exact ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ held => by cases held⟩
+  have badReservation : NewReservation bad 10 (reservation true) :=
+    adding bad (by rw [b10]; rfl) (by rw [b11]; rfl)
+  have causal : CausalArrivals good bad input input :=
+    ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
+      fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
+  refine ⟨onlyProtectedVerdict, certifiedAdmission, good, bad, input, input, 9,
+    (reservation false, reservation true, 1, 7), aBoot, bBoot, aFits, bFits, rfl, inputSame, causal,
+    ?_, ?_, aTemporal, bTemporal, ?_, ?_, ?_, ?_, certifiedAdmission good _ aBoot aFits aTemporal, ?_⟩
+  · intro n early
+    have ga := aStates n (by omega)
+    have gb := bStates n (by omega)
+    have same : (settledPrefix false).state n = (settledPrefix true).state n := by
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | excess <;> first | rfl | omega
+    exact ⟨ga.1.trans (same.trans gb.1.symm), ga.2.trans gb.2.symm⟩
+  · intro n early
+    have ga := ((settledPrefix false).joinBefore a aRuns.1 aStarts aMail).2 n (by omega)
+    have gb := ((settledPrefix true).joinBefore b bRuns.1 bStarts bMail).2 n (by omega)
+    exact ⟨ga.1.trans gb.1.symm, ga.2.1.trans gb.2.1.symm, ga.2.2.trans gb.2.2.symm⟩
+  · refine ⟨todo, landedIssue, landedIssue, (by decide), ?_, (by decide), rfl, rfl, rfl,
+      ?_, ?_, ?_, goodRank, ?_⟩
+    · rw [a9]; rfl
+    · rw [a9]; exact ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ held => by cases held⟩
+    · rw [a9]; exact ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ held => by cases held⟩
+    · rw [a9]; rfl
+    · rw [a9]; rfl
+  · refine ⟨todo, landedIssue, landedIssue, (by decide), ?_, (by decide), rfl, rfl, rfl,
+      ?_, ?_, ?_, badRank 9 (.inl b9), ?_⟩
+    · rw [b9]; rfl
+    · rw [b9]; exact ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ held => by cases held⟩
+    · rw [b9]; exact ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ held => by cases held⟩
+    · rw [b9]; rfl
+    · rw [b9]; rfl
+  · refine ⟨?_, 10, (by decide), adding good (by rw [a10]; rfl) (by rw [a11]; rfl)⟩
+    unfold Seen
+    rw [(prefixLabels a aRuns.1 aStarts aMail aTicks 9).2.1]
+    rfl
+  · refine ⟨?_, 10, (by decide), badReservation, ?_, todo, badHigh, badRank 10 (.inr b10)⟩
+    · unfold Seen
+      rw [(prefixLabels b bRuns.1 bStarts bMail bTicks 9).2.1]
+      rfl
+    · intro other
+      have held := other.1
+      rw [b11] at held
+      change reservation false ∈ [reservation true] at held
+      have issue := congrArg (fun res : Admission.Reservation => res.key.issue) (List.mem_singleton.mp held)
+      cases issue
+  · intro obeys
+    obtain ⟨_, _, _, _, _, wins⟩ := (obeys.1 10 _ badReservation).2.2
+    exact badRank 10 (.inr b10) (wins _ _ _ badHigh)
+
+#print axioms certifiedProtectedVerdict
+
+#print axioms rankCausalInputs
+#print axioms creationAt
 
 #print axioms rankCutQuiet
 
