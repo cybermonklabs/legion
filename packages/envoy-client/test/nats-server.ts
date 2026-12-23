@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -362,6 +362,10 @@ export function natsServerWithConfig(directory: string, configuration: string): 
   const name = `legion-nats-test-${crypto.randomUUID()}`;
   const config = path.join(directory, `${name}.conf`);
   const host = loopbackHost();
+  const native = process.env["TESTNATS_SERVER_2_10_29"];
+  const journal = path.join(directory, `${name}.log`);
+  const store = path.join(directory, `${name}-store`);
+  let processUnderTest: Bun.Subprocess | undefined;
   let url: string | undefined;
   // The server's monitor, `host:port`, which the first `stop` reads its clients from; set once
   // `start` read it. That stop retires it as soon as its read has ended, before its removal can
@@ -375,64 +379,68 @@ export function natsServerWithConfig(directory: string, configuration: string): 
     },
     async start(deadline) {
       writeFileSync(config, configuration, { mode: 0o644 });
-      // Each step's failure names the container and the step; the error it wraps says whether
-      // the step's docker call failed or the start's time ran out. A container a later step
-      // fails on is left for `stop`, whose removal takes a created container too.
-      await docker(
-        deadline,
-        "the start's",
-        "create",
-        // A container that dies on its own is gone with it, so the readiness loop's `docker logs`
-        // fails at once instead of spinning to its deadline (docs/testing/bun-tests.md).
-        "--rm",
-        "--name",
-        name,
-        // Capped, as every container the repository's tests start is on a shared host: a test
-        // server holds a few small streams.
-        "--cpus",
-        "1",
-        "--memory",
-        "512m",
-        // The machine's own network, so the ports below are the kernel's choice where the test
-        // dials them, not a publish of Docker's.
-        "--network",
-        "host",
-        natsImage(),
-        "-c",
-        NATS_CONFIG_PATH,
-        // The server's own address, and a port the kernel chooses there for its clients and one
-        // for its monitor, which `stop` reads. The monitor binds the same address unless the
-        // configuration names an `http` host, which `boundAddress` refuses.
-        "-a",
-        host,
-        "-p",
-        "-1",
-        "-m",
-        "-1"
-      ).catch((error: unknown) => {
-        throw new Error(`NATS container ${name}: its docker create failed: ${reason(error)}`);
-      });
-      await docker(deadline, "the start's", "cp", config, `${name}:${NATS_CONFIG_PATH}`).catch(
-        (error: unknown) => {
-          throw new Error(
-            `NATS container ${name}: its docker cp of the configuration failed: ${reason(error)}`
+      if (native) {
+        const fd = openSync(journal, "w");
+        try {
+          processUnderTest = Bun.spawn(
+            [native, "-c", config, "-a", host, "-p", "-1", "-m", "-1", "-sd", store],
+            { stdout: fd, stderr: fd }
           );
+        } finally {
+          closeSync(fd);
         }
-      );
-      await docker(deadline, "the start's", "start", name).catch((error: unknown) => {
-        throw new Error(`NATS container ${name}: its docker start failed: ${reason(error)}`);
-      });
+      } else {
+        await docker(
+          deadline,
+          "the start's",
+          "create",
+          "--rm",
+          "--name",
+          name,
+          "--cpus",
+          "1",
+          "--memory",
+          "512m",
+          "--network",
+          "host",
+          natsImage(),
+          "-c",
+          NATS_CONFIG_PATH,
+          "-a",
+          host,
+          "-p",
+          "-1",
+          "-m",
+          "-1"
+        ).catch((error: unknown) => {
+          throw new Error(`NATS container ${name}: its docker create failed: ${reason(error)}`);
+        });
+        await docker(deadline, "the start's", "cp", config, `${name}:${NATS_CONFIG_PATH}`).catch(
+          (error: unknown) => {
+            throw new Error(
+              `NATS container ${name}: its docker cp of the configuration failed: ${reason(error)}`
+            );
+          }
+        );
+        await docker(deadline, "the start's", "start", name).catch((error: unknown) => {
+          throw new Error(`NATS container ${name}: its docker start failed: ${reason(error)}`);
+        });
+      }
       // nats-server logs to stderr: the two ports it bound, then that it is ready.
       let log: string;
       for (let logs = 1; ; logs += 1) {
-        const read = await docker(deadline, "the start's", "logs", name).catch((error: unknown) => {
-          throw new Error(
-            `NATS container ${name} was not ready after ${logs} reads of its logs: ${reason(error)}`
-          );
-        });
-        if (read.stderr.includes("Server is ready")) {
-          log = read.stderr;
-          break;
+        log = native
+          ? readFileSync(journal, "utf-8")
+          : (
+              await docker(deadline, "the start's", "logs", name).catch((error: unknown) => {
+                throw new Error(
+                  `NATS container ${name} was not ready after ${logs} reads of its logs: ${reason(error)}`
+                );
+              })
+            ).stderr;
+        if (log.includes("Server is ready")) break;
+        if (native && (processUnderTest?.exitCode !== null || performance.now() >= deadline)) {
+          throw new Error(`NATS process ${name} did not become ready: ${log}`);
         }
         await Bun.sleep(100);
       }
@@ -474,11 +482,23 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         // With -v, so the removal takes any anonymous volume of the container with it. With -f, a
         // container that is not there, one a start never made or `--rm` already removed, is no
         // error: docker exits 0 for it.
-        await docker(deadline, "the removal's", "rm", "-f", "-v", name);
+        if (native) {
+          if (processUnderTest) {
+            processUnderTest.kill("SIGKILL");
+            await processUnderTest.exited;
+            processUnderTest = undefined;
+          }
+        } else {
+          await docker(deadline, "the removal's", "rm", "-f", "-v", name);
+        }
       } catch (error) {
         throw new Error(`NATS container ${name}: its docker rm failed: ${reason(error)}`);
       } finally {
         rmSync(config, { force: true });
+        if (native) {
+          rmSync(store, { recursive: true, force: true });
+          rmSync(journal, { force: true });
+        }
       }
       if (clients instanceof Error) throw new Error(`NATS container ${name}: ${clients.message}`);
       if (clients.length > 0) {
@@ -490,6 +510,7 @@ export function natsServerWithConfig(directory: string, configuration: string): 
       }
     },
     async log(deadline) {
+      if (native) return readFileSync(journal, "utf-8");
       // `docker logs` splits the container's output into the two streams it was written to.
       const { stdout, stderr } = await docker(deadline, "the log read's", "logs", name).catch(
         (error: unknown) => {

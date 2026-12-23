@@ -1,17 +1,23 @@
-"""Guard gateway credential refusal and share neutral baseline rows."""
+"""Check production credential refusal and search pacing."""
 
 import io
 import os
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from http.server import HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from quality_judge_test import PROMPT
-from quality_run import RunRefused
+from dispatch_read import SEARCH_USER_AGENT
+from quality_judge_test import PROMPT, SET_MODEL
+from quality_run import MODES, RunRefused, read_saved_run
+from quality_run_test import SearchHandler, write_rows
 from quality_score_test import FixtureReads
-from quality_set_test import ISSUE, agent, data
+from quality_set import REFERENCE_SET_ISSUE
+from quality_set_test import ISSUE, agent, context, data, header
 from score_set import main
 
 CUT = "2026-11-23T21:57:00+01:00"
@@ -66,3 +72,69 @@ class OutcomeTest(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assertEqual(err, message + "\n")
 
+
+    def test_production_paces_search_modes_and_publishes_each_report_once(self):
+        good = "issue:ACME-1"
+        qid = "A052"
+        slug = "set-v2-jsonl-gz"
+        row = dict(agent(qid, pool={good: 2}), context=context())
+        self.client.routes.update({
+            self.artifacts: [
+                {"kind": "file", "slug": slug, "versions": [{"number": 1}]},
+                {"kind": "doc", "name": "judge-prompt.md", "id": "rubric"},
+            ],
+            f"{self.artifacts}/{slug}/versions/1": data(
+                row, meta={**header(2, frozen=True), "judge_model": SET_MODEL}),
+            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
+            f"/api/v1/issues/{REFERENCE_SET_ISSUE}": {"children": []},
+            "/api/v1/issues/ACME-1": {
+                "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"},
+        })
+        baseline = self.directory / "one.gz"
+        write_rows(baseline, *(baseline_row(qid, mode, good) for mode in MODES))
+        server = HTTPServer(("127.0.0.1", 0), SearchHandler)
+        self.addCleanup(server.server_close)
+        server.requests = []
+        server.answers = [(200, {"results": [{"kind": "issue", "id": "ACME-1"}]}) for _ in MODES]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+
+        bearer = self.directory / "bearer"
+        bearer.write_text("stand-in-token\n", encoding="utf-8")
+        waits, written = [], {}
+        names = {mode: f"answers-production-{mode}.jsonl.gz" for mode in MODES}
+
+        def record_pause(seconds):
+            waits.append((seconds, len(server.requests)))
+
+        def upload(issue, name, path, *, omit_env, token=None):
+            self.assertEqual(issue, ISSUE)
+            saved = read_saved_run(path)
+            self.assertEqual(name, names[saved.mode])
+            self.assertIsNone(token)
+            self.assertNotIn(name, written)
+            written[name] = saved
+
+        with (
+            patch.dict(os.environ, DISPATCH_URL=f"http://127.0.0.1:{server.server_port}",
+                       DISPATCH_TOKEN_FILE=str(bearer), no_proxy="127.0.0.1"),
+            patch("score_set.ReadOnlyDispatch", return_value=self.client),
+            patch("score_set.write_artifact", side_effect=upload),
+            patch("score_set.time", SimpleNamespace(sleep=record_pause)),
+        ):
+            out, _ = self.invoke(["production", "--set-issue", ISSUE, "--baseline", str(baseline),
+                                  "--cache", str(self.directory / "cache"), "--model-under-test", "none", "--no-judge"])
+        self.assertCountEqual([params.get("keywords_only", []) for _, _, params, *_ in server.requests],
+                              [[], ["true"]])
+        self.assertEqual([request[3:] for request in server.requests],
+                         [(SEARCH_USER_AGENT, "Bearer stand-in-token")] * 2)
+        self.assertEqual(waits, [(1.0, 1)])
+        self.assertCountEqual(written, names.values())
+        for mode, name in names.items():
+            self.assertEqual(written[name].header["label"], f"production-{mode}")
+            self.assertEqual(written[name].header["set_version"], 2)
+            self.assertEqual(written[name].header["pace_s"], 1.0)
+            self.assertIn(f"production-{mode}: ", out)
+        self.assertIn("nDCG@10: baseline 1.00 (n=1), later 1.00 (n=1)", out)
