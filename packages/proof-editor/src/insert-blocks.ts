@@ -15,6 +15,7 @@ import {
   wrapInHeadingCommand,
   wrapInOrderedListCommand,
 } from "@milkdown/preset-commonmark";
+import { offRuleAncestor } from "./content-shapes";
 import { mayMakeTask } from "./outliner-actions";
 import { capture, caretParagraph, slashQuery } from "./table-commands";
 
@@ -91,15 +92,20 @@ function dividerAt(tr: Transaction, at: number): boolean {
 
 export function insertBlockFits(ctx: Ctx, state: EditorState, block: InsertBlock): boolean {
   const $head = caretParagraph(state);
-  if (!$head || slashQuery($head) === undefined) return false;
+  if (!$head || slashQuery($head) === undefined || offRuleAncestor($head) !== undefined)
+    return false;
   if (block === "task-list" && !mayMakeTask(state)) return false;
-  if (block !== "divider") return presetCommand(ctx, block)(state);
-  const hr = state.schema.nodes.hr;
-  const index = $head.index(-1);
-  return (
-    hr !== undefined &&
-    $head.node(-1).canReplace(index, index + 1, Fragment.fromArray([hr.create(), $head.parent]))
-  );
+  try {
+    if (block !== "divider") return presetCommand(ctx, block)(state);
+    const hr = state.schema.nodes.hr;
+    const index = $head.index(-1);
+    return (
+      hr !== undefined &&
+      $head.node(-1).canReplace(index, index + 1, Fragment.fromArray([hr.create(), $head.parent]))
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function insertBlockTransaction(

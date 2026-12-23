@@ -68,6 +68,8 @@ interface RestoredRow {
   ordinal: number;
   recovery: boolean;
   sent: Uint8Array;
+  /** The bytes the row was stored as, which a copy this tab keeps of it in memory holds. */
+  stored: Uint8Array;
 }
 
 interface KeptRepair {
@@ -764,6 +766,7 @@ export function startPendingSync({
             ordinal: nextOrdinal,
             recovery: true,
             sent: row.update,
+            stored: row.update,
           };
           restoredRows.push(restoredRow);
           let diff: Uint8Array | undefined;
@@ -799,6 +802,7 @@ export function startPendingSync({
             ordinal: nextOrdinal,
             recovery: false,
             sent: row.update,
+            stored: row.update,
           });
           Y.applyUpdate(doc, row.update, remoteOrigin);
           send(row.update);
@@ -833,58 +837,6 @@ export function startPendingSync({
     lastRefused = undefined;
     seed = undefined;
     await report();
-  };
-
-  const refusedUnread = async (named: ReadonlyMap<number, number>): Promise<RefusalOutcome> => {
-    const restoredOrdinary = restoredRows.filter((row) => !row.recovery);
-    const held = derived;
-    const { recovery, tainted, touches } = planRefusal(doc, named, repairs, [
-      ...restoredOrdinary.map((row) => row.sent),
-      ...recorded.map((entry) => entry.update),
-      ...held.map((entry) => entry.update),
-    ]);
-    const droppedRestored = restoredOrdinary.filter((_, index) => tainted[index]);
-    const droppedRecorded = new Set(
-      recorded.filter((_, index) => tainted[restoredOrdinary.length + index])
-    );
-    const droppedHeld = new Set(
-      held.filter((_, index) => tainted[restoredOrdinary.length + recorded.length + index])
-    );
-    const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.sent));
-    const keptEdits = [
-      ...droppedRestored.map((row) => ({ key: row.key, update: row.sent })),
-      ...[...droppedRecorded].flatMap((entry) =>
-        entry.seq === undefined
-          ? []
-          : [{ key: newFormKey(artifactId, doc.clientID, entry.seq), update: entry.update }]
-      ),
-    ];
-    const kept = [
-      ...keptEdits,
-      ...recoveryParks.map((row) => ({
-        key: row.key,
-        kind: "recovery" as const,
-        update: row.sent,
-      })),
-    ];
-    if (kept.length > 0) {
-      await keepInMemory(artifactId, kept, deleteCount, writer);
-    }
-    const gone = new Set([...droppedRestored, ...recoveryParks].map((row) => keyText(row.key)));
-    if (
-      restoredRows.some((row) => !gone.has(keyText(row.key))) ||
-      recorded.some((entry) => !droppedRecorded.has(entry))
-    ) {
-      keepRecoveryInMemory(artifactId, recovery, deleteCount, writer);
-    }
-    await forgetRefused((entry) => droppedRecorded.has(entry), droppedHeld, gone);
-    const dropped = droppedRestored.length + droppedRecorded.size;
-    return {
-      changed: dropped > 0 || droppedHeld.size > 0 || recoveryParks.length > 0,
-      dropped,
-      kept: keptEdits.length,
-      keptInTab: keptEdits.length,
-    };
   };
 
   return {
@@ -1021,10 +973,12 @@ export function startPendingSync({
         if (destroyed) {
           return NOTHING_DROPPED;
         }
-        if (rows === undefined) {
-          return await refusedUnread(named);
-        }
-        const stored = rows.filter((row) => row.kind !== "recovery");
+        const read = rows !== undefined;
+        const stored: { key: PendingKey; update: Uint8Array }[] = read
+          ? rows.filter((row) => row.kind !== "recovery")
+          : restoredRows
+              .filter((row) => !row.recovery)
+              .map((row) => ({ key: row.key, update: row.stored }));
         const storedSeqs = new Set(
           stored.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
         );
@@ -1044,49 +998,60 @@ export function startPendingSync({
         const droppedHeld = new Set(
           held.filter((_, index) => tainted[stored.length + unstored.length + index])
         );
-        const storedRecovery = new Map(
-          rows.filter((row) => row.kind === "recovery").map((row) => [keyText(row.key), row.update])
-        );
-        const recoveryParks = restoredRows.filter(
-          (row) => row.recovery && touches(storedRecovery.get(keyText(row.key)) ?? row.sent)
-        );
+        const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
         const park = [...parkedRows.map((row) => row.key), ...recoveryParks.map((row) => row.key)];
-        const unwritten = [...droppedUnstored].flatMap((entry) =>
-          entry.stored === false && entry.seq !== undefined
-            ? [{ key: newFormKey(artifactId, doc.clientID, entry.seq), update: entry.update }]
+        const gone = new Set(park.map(keyText));
+        const keptEdits = [...droppedUnstored].flatMap((entry) =>
+          entry.seq !== undefined && (!read || entry.stored === false)
+            ? [
+                {
+                  key: newFormKey(artifactId, doc.clientID, entry.seq),
+                  mayBeStored: entry.stored === true,
+                  update: entry.update,
+                },
+              ]
             : []
         );
-        let replaced = true;
-        try {
-          await edits.replace({ add: [{ kind: "recovery", update: recovery }], park });
-        } catch (error) {
-          replaced = false;
-          console.error("Could not keep the browser's refused document edits apart", error);
+        let replaced = false;
+        if (read) {
+          try {
+            await edits.replace({ add: [{ kind: "recovery", update: recovery }], park });
+            replaced = true;
+          } catch (error) {
+            console.error("Could not keep the browser's refused document edits apart", error);
+          }
         }
-        if (unwritten.length > 0) {
-          await keepInMemory(artifactId, unwritten, deleteCount, writer);
+        if (keptEdits.length > 0) {
+          await keepInMemory(artifactId, keptEdits, deleteCount, writer);
         }
         if (!replaced) {
           const keptRows = [
-            ...parkedRows.map((row) => ({ key: row.key, update: row.update })),
+            ...parkedRows.map((row) => ({ key: row.key, mayBeStored: true, update: row.update })),
             ...recoveryParks.map((row) => ({
               key: row.key,
               kind: "recovery" as const,
-              update: storedRecovery.get(keyText(row.key)) ?? row.sent,
+              mayBeStored: true,
+              update: row.stored,
             })),
           ];
           if (keptRows.length > 0) {
             await keepInMemory(artifactId, keptRows, deleteCount, writer);
           }
-          if (
-            unstored.some(
-              (entry, index) => entry.stored === false && !tainted[stored.length + index]
-            )
-          ) {
+          // Where an edit the server has not answered holds no refused content and may be in no
+          // row, no stored recovery row holds it either: the recovery update is kept in memory for
+          // that admission, which sends what it adds. On a store that can be read, that is an edit
+          // whose write failed; on one that cannot be read, any such edit or restored row, whose
+          // row may have gone with the site's data.
+          const unanswered = read
+            ? unstored.some(
+                (entry, index) => entry.stored === false && !tainted[stored.length + index]
+              )
+            : restoredRows.some((row) => !gone.has(keyText(row.key))) ||
+              unstored.some((entry) => !droppedUnstored.has(entry));
+          if (unanswered) {
             keepRecoveryInMemory(artifactId, recovery, deleteCount, writer);
           }
         }
-        const gone = new Set(park.map(keyText));
         const parkedSeqs = new Set(
           parkedRows.filter((row) => row.key[1] === doc.clientID).map((row) => row.key[2])
         );
@@ -1099,8 +1064,8 @@ export function startPendingSync({
         return {
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
           dropped: parkedRows.length + droppedUnstored.size,
-          kept: parkedRows.length + unwritten.length,
-          keptInTab: unwritten.length + (durable && replaced ? 0 : parkedRows.length),
+          kept: parkedRows.length + keptEdits.length,
+          keptInTab: keptEdits.length + (durable && replaced ? 0 : parkedRows.length),
         };
       } catch (error) {
         console.error("Could not keep the browser's refused document edits apart", error);
@@ -1120,6 +1085,22 @@ export function startPendingSync({
         await edits.park([row.key]);
       } catch (error) {
         console.error("Could not keep a pending document edit saved before a rebuild", error);
+        // The store parked nothing, so the row is kept in this tab's memory as one that parks, as
+        // a refusal keeps the rows its store did not park: the next admission in this tab parks
+        // the stored row and does not send it (`admit`).
+        await keepInMemory(
+          artifactId,
+          [
+            {
+              key: row.key,
+              mayBeStored: true,
+              update: row.stored,
+              ...(row.recovery ? { kind: "recovery" as const } : {}),
+            },
+          ],
+          deleteCount,
+          writer
+        );
       }
       await report();
     },

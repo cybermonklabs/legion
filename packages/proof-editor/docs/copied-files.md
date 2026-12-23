@@ -56,8 +56,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 21. Asks whose content breaks the ask's rule.
     `src/lib.ts` installs no `typedBlockRemarkPlugin`: its typed-block step is `remarkLiveTypedBlocks` from `./read-only-directives`, the `'live'` mode of the parse list's typed-block step (59), after the mark plugins.
-    `src/lib.ts` calls `relaxAskContentCheck(schema)` from `./ask-content` before it binds the shared document, and installs `./ask-content-plugin`'s `keepUnselectedAskBlocks` (`.use(keepUnselectedAskBlocks)`) and its `brokenAskInputGuards` through the view's direct props, composed as kinds 65 and 66 describe.
-    `src/lib-headless.ts` builds its schema through `createProofSchema` (`./proof-schema.ts`), which calls `relaxAskContentCheck` after building the schema, and `src/lib-headless.ts`'s `parseMarkdown` and `readOnly` comments name the live editor's step.
+    `src/lib.ts` calls `relaxContentChecks(schema, blockSchema)` from `./content-shapes` before it binds the shared document (94), and installs `./ask-content-plugin`'s `keepHeldAndAskBlocks` (`.use(keepHeldAndAskBlocks)`) and its `brokenAskInputGuards` through the view's direct props, composed as kinds 65 and 66 describe.
+    `src/lib-headless.ts` builds its schema through `createProofSchema` (`./proof-schema.ts`), which calls `relaxContentChecks` after building the schema, and `src/lib-headless.ts`'s `parseMarkdown` and `readOnly` comments name the live editor's step.
     `src/lib-remark-directive-plugin.ts` drops `typedBlockRemarkPlugin`.
     `src/typed-block-commands.ts`'s `retype` and `canRetype` take the body through `retypedBody`, which requires the typed node's content to match it, so a block is never retyped into an ask it cannot be.
     `canRetype` takes no unused schema argument, and its sole call in `blockMenuItems` passes none.
@@ -86,6 +86,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     The commands offer, insert, retype into and write only the typed blocks, attributes and enum values the editor may create (`creatable`, `creatableValue`).
     `src/lib.ts`'s `installCreationGate` makes a markdown parse through `parserCtx` (a text/plain paste, a suggestion's accept) and an editable editor's `setMarkdown` throw for content holding a node, mark, typed block, attribute or enum value the editor may not create yet (`assertCreatable`), and puts `creatableDomParser` in `schema.cached`, so an HTML paste or drop reads no such node or mark, and `parsedDomAttrs` reads no typed block's section holding such an attribute or value.
     A read-only editor's `setMarkdown`, the collab sync and the headless engine still read all of them.
+    `validateBlockSchema` checks a `content_versions` entry of a typed block, and of `list_item`, the one node that may carry one (`validateContentVersions`): it is keyed by a content rule (`isContentRule` from `./content-shape-entries`), its `since` runs from 1 to the schema's version, and its `creatable_since` is present and either null or from that `since` on, and a member it holds beyond the two is ignored; an entry on another node or on a mark is refused.
 
 28. Editors that write no marks of Proof's own.
     `src/lib.ts`'s `proofMarks` option (true by default): set to `false`, the editor installs neither `authoredTrackerPlugin`, nor `markPopoverPlugin` and `arrowCommentPlugin`, nor `dispatchActionBarPlugin`, and registers no popover hook.
@@ -156,7 +157,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 52. `src/lib.css` holds the rule that ends a peer's caret label at the caret (`.proof-collab-cursor__label--inward`), which `./collab-cursor-plugin` puts on a label that would pass the end of its box.
 
 53. Readings, and the ask node that holds an ask's answer.
-    In `src/block-schema.ts`: the `ask` attribute kind, read through `assertScalarReference` from `./block-pointers` (item 78); a type's `parents`, which `validateBlockSchema` checks, and which put the type in no node group but after the content of each parent it names (`admittedAfterContent`, `typedBlockContent`, `TypedBlockSpecContext`); an attribute whose `markdown` is false, which markdown neither carries nor sets; a server attribute, which holds no default (`writtenDefault`); and a paste of a typed block naming something of another issue than the document's, which is not read as that block (`otherIssueRefusal`, and `blockSchemaPlugins`' `documentRef`).
+    In `src/block-schema.ts`: the `ask` attribute kind, read through `assertScalarReference` from `./block-pointers` (item 78); a type's `parents`, which `validateBlockSchema` checks, and which put the type in no node group but after the content of each parent it names (`admittedAfterContent` from `./content-shape-entries`, `typedBlockContent`, `TypedBlockSpecContext`); an attribute whose `markdown` is false, which markdown neither carries nor sets; a server attribute, which holds no default (`writtenDefault`); and a paste of a typed block naming something of another issue than the document's, which is not read as that block (`otherIssueRefusal`, and `blockSchemaPlugins`' `documentRef`).
     In `src/typed-block-commands.ts`: `validateValue`'s `ask` case, `dispatchUnlessRefused`'s `otherIssueRefusal`, and a block menu that offers no type naming parents.
     In `src/lib.ts`: the comment on `documentRef` naming `otherIssueRefusal`, and the pass of `documentRef` to `blockSchemaPlugins`.
     In the suites: `src/tests/block-schema.test.ts`'s cases for the ask attribute, the attribute markdown never carries, the reading, the ask or decision holding readings, and the refusal of another issue; and `src/tests/typed-block-commands.test.ts`'s insert case, whose ask holds no `state`.
@@ -187,7 +188,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 62. The collab-free display entry (`@legion/proof-editor/display`).
     `src/editor/schema/block-ids.ts` keeps the schema half and `withBlockIds`, and drops the ProseMirror plugin half and its `y-prosemirror` import, which move to `./block-ids-plugin.ts`; `src/tests/block-ids.test.ts` and `src/tests/typed-block-commands.test.ts` import `createBlockIdsPlugin` from `../editor/schema/block-ids-plugin.js`.
     `src/lib-headless.ts` builds its schema through `createProofSchema` (with `MarkdownParsedSpec`) from `./proof-schema.js` instead of calling `Editor.make()`, and imports and re-exports `SoftBreaks` and `RawHtml` from `./markdown-policies.js`.
-    `src/lib.ts` imports `blockIdPlugins` from `./editor/schema/block-ids-plugin` and `brokenAskInputGuards` and `keepUnselectedAskBlocks` from `./ask-content-plugin`, with the two comments beside their installation naming `./ask-content-plugin.ts`.
+    `src/lib.ts` imports `blockIdPlugins` from `./editor/schema/block-ids-plugin` and `brokenAskInputGuards` and `keepHeldAndAskBlocks` from `./ask-content-plugin`, with the two comments beside their installation naming `./ask-content-plugin.ts`.
 
 63. What Dispatch's editor widget module and its node views take from the editing entry (`.`), so that the web app imports no editor library itself.
     `src/lib.ts` re-exports `DOMSerializer` and `ProseMirrorNode` from `./display`, `TextSelection` from `@milkdown/kit/prose/state`, `EditorView`, `NodeView`, `NodeViewConstructor` and `ViewMutationRecord` from `@milkdown/kit/prose/view`, and Yjs's `Doc` as `YDoc`.
@@ -196,7 +197,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
 
 65. The insert menu, the table menu, the table repair, the pending picture and the link address box.
-    `src/lib.ts` calls `relaxTableContentCheck(schema)` from `./table-repair` after `relaxAskContentCheck` and before binding the shared document, and installs `.use(tableRepairPlugin)`.
+    `src/lib.ts` calls `relaxTableContentCheck(schema)` from `./table-repair` after `relaxContentChecks` and before binding the shared document, and installs `.use(tableRepairPlugin)`.
     It installs `.use(tableMenuPlugin)`, `.use(insertMenuPlugin)`, `.use(linkBoxPlugin(opts.blockSchema))` from `./link-box`, and `.use(fileIntakePlugin)`.
     The direct `handleKeyDown` asks `menuKeyDown` before the ask guard; an Undo or Redo key goes before both, through the wrapper that 66 names.
     The handle adds `setInsertHost`, `resolvePendingPicture` (using the editor's `parserCtx`), `removePendingPicture` and `insertPendingPicture`.
@@ -206,7 +207,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 66. Shared Undo in `src/lib.ts`, through `./shared-undo`.
     `src/lib.ts` takes the `undo` option, `'shared'` or `'local'`, which is `'local'` by default.
-    For `'shared'` alone it installs `sharedUndoBatchPlugin` from `./shared-undo` after `keepUnselectedAskBlocks` and 65's plugins.
+    For `'shared'` alone it installs `sharedUndoBatchPlugin` from `./shared-undo` after `keepHeldAndAskBlocks` and 65's plugins.
     Its direct view props are `brokenAskInputGuards`, with 65's `handleKeyDown`, passed through that module's `withSharedUndoKeys` for `'shared'` and through its `withLocalUndoKeys` for `'local'`, so the `view.setProps` that 21 names takes one of the two wrappers, whose `keydown`, and the shared one's `beforeinput`, take an Undo or Redo key before the menus and the ask guards; the comment beside them names `./shared-undo.ts` too.
     For `'shared'` alone it calls that module's `startSharedUndo` in the build's `live`, its `connectWithSharedUndo` in place of `collabService.connect()` in the build's `adopt`, and its `releaseSharedUndo` in `destroy`, after the collab service disconnects.
     For `'local'` it calls that module's `connectWithLocalUndo` in place of `collabService.connect()` in the build's `adopt`.
@@ -344,6 +345,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     A level is given its room only where the level around it, whose room it inherits, keeps another.
 
 93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
+
+94. Content shapes, the manifest's `content_versions`, through legion's own `./content-shapes` and `./uncreatable-shape-error`.
+    In `src/block-schema.ts`: `uncreatableNode` answers an `Error` in place of a message, and refuses too a node that holds a content shape the schema's version does not create (`uncreatableShape`), as an `UncreatableShapeError`; `assertCreatable` throws the error it answers; the `typedBlockSpec` parse runner builds, with `state.close()` and `state.push`, a block whose content follows a content shape's wider rule where `createAndFill` cannot (`readContentShapeNode`), with a comment saying why; and the spec's comment names `relaxContentChecks`.
+    In `src/lib.ts`: `relaxContentChecks(schema, opts.blockSchema)` in place of the ask's relax (21).
+    `src/lib-headless.ts`'s `readOnly` comment says that both modes are reads that keep a block holding a content shape typed, and names `relaxContentChecks`.
+    `src/tests/block-schema.test.ts` builds the four typed blocks holding a list through `createChecked`, and `src/tests/typed-block-commands.test.ts` holds that `retypeBlock` makes no requirement around a list, both over the release's manifest from `tests/content-shapes-fixture.ts`; the latter's comment names `relaxContentChecks`.
+
+95. Lists in typed blocks.
+    `src/block-schema.ts`'s `typedBlockContent` takes the editor's schema version and gives a type whose `block+` entry is creatable at it the rule `block+` in place of its own, so commands, input rules, paste and `createAndFill` follow it; `typedBlockSpec` passes its `version` to it, and its comment says so.
 
 ## The two micromark copies
 

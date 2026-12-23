@@ -2,12 +2,16 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import minutesAttributeValues from "../../contracts/fixtures/minutes-attribute-values.json";
 import type { BlockSchema, TypedBlockAttributes } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import { withMarksEditor } from "./marks-editor";
+import { UncreatableShapeError } from "../src/uncreatable-shape-error";
+import { corpusFile, readerBlockSchema } from "./content-shapes-fixture";
+import { typeText, withMarksEditor } from "./marks-editor";
+import { HOST, labels } from "./menu-dom";
 import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
 
 const manifest = JSON.parse(
@@ -252,9 +256,84 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
   );
 });
 
+/** Whether `doc` holds a requirement whose content breaks its own `paragraph+` rule. */
+function holdsWidenedRequirement(doc: ProseMirrorNode): boolean {
+  let widened = false;
+  doc.descendants((node) => {
+    if (
+      node.type.name === "requirement" &&
+      !node.type.contentMatch.matchFragment(node.content)?.validEnd
+    )
+      widened = true;
+    return !widened;
+  });
+  return widened;
+}
+
+test("no write of the editor creates a requirement holding a list, whose content shape it reads and may not create, and a paragraph-only requirement is still created and edited", async () => {
+  const requirement = corpusFile("requirement", "paragraph-then-list");
+  const listMarkdown = "Before\n\n- First item\n- Second item\n";
+  await withMarksEditor(
+    listMarkdown,
+    ({ handle, view }) => {
+      const list = view.state.doc.child(1);
+      expect(list.type.name).toBe("bullet_list");
+      expect(handle.retypeBlock(list.attrs.blockId, "requirement")).toBe(false);
+      expect(view.state.doc.child(1).type.name).toBe("bullet_list");
+
+      expect(handle.insertTypedBlock("requirement")).toBe(true);
+      const inserted = blockOfType(view.state.doc, "requirement");
+      let line = -1;
+      view.state.doc.descendants((node, pos) => {
+        if (node === inserted) line = pos + 2;
+        return line === -1;
+      });
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, line)));
+      typeText(view, "Words");
+      expect(blockOfType(view.state.doc, "requirement").textContent).toBe("Words");
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, line)));
+      typeText(view, "-");
+      typeText(view, " ");
+      expect(blockOfType(view.state.doc, "requirement").textContent).toBe("- Words");
+      expect(holdsWidenedRequirement(view.state.doc)).toBe(false);
+
+      const emptied = view.state.tr.delete(line, line + "- Words".length);
+      view.dispatch(emptied.setSelection(TextSelection.create(emptied.doc, line)));
+      expect(blockOfType(view.state.doc, "requirement").textContent).toBe("");
+      view.focus();
+      handle.setInsertHost(HOST);
+      typeText(view, "/");
+      expect(labels(view)).toEqual(["Image", "Link"]);
+      const slash = view.state.selection.from;
+      view.dispatch(view.state.tr.delete(slash - 1, slash));
+
+      withHTMLElementGlobal(() => pastePlainText(view, requirement.markdown));
+      expect(holdsWidenedRequirement(view.state.doc)).toBe(false);
+      expect(view.state.doc.textContent).toContain("late-requirement-1");
+      withHTMLElementGlobal(() =>
+        pasteHtml(
+          view,
+          '<section data-proof-block-type="requirement"><p>Pasted words</p><ul><li><p>Pasted item</p></li></ul></section>'
+        )
+      );
+      expect(holdsWidenedRequirement(view.state.doc)).toBe(false);
+      expect(view.state.doc.textContent).toContain("Pasted item");
+
+      const before = view.state.doc;
+      expect(() => handle.setMarkdown(requirement.markdown)).toThrow(UncreatableShapeError);
+      expect(view.state.doc).toBe(before);
+    },
+    { blockSchema: readerBlockSchema }
+  );
+});
+
 const sizeCreatableSince = 19;
 
-const beforeSizeManifest = { ...manifest, version: sizeCreatableSince - 1 } as BlockSchema;
+const beforeSizeManifest = {
+  ...manifest,
+  version: sizeCreatableSince - 1,
+  types: manifest.types.map(({ content_versions: _, ...type }) => type),
+} as BlockSchema;
 
 test("task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", async () => {
   const task = manifest.types.find((type) => type.name === "plan_task");
@@ -267,9 +346,8 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     since: 16,
     creatable_since: sizeCreatableSince,
   });
-  const reader = await createHeadlessProof({
-    blockSchema: { ...manifest, version: sizeCreatableSince },
-  });
+  expect(manifest.version).toBeGreaterThanOrEqual(sizeCreatableSince);
+  const reader = await createHeadlessProof({ blockSchema: manifest });
   for (const { written, minutes } of minutesAttributeValues.valid) {
     const doc = reader.parseMarkdown(
       `:::plan_task{#task size="${written}" skills="[&#x22;developing-ci&#x22;]" docs="[&#x22;README.md&#x22;]"}\nBody.\n:::`
@@ -304,10 +382,11 @@ test("task skills and docs are created at 16, size is read from 16 and created f
       )
     ).toThrow(`must be a whole number of minutes from 1 to ${MINUTES_ATTRIBUTE_MAX}`);
   }
+  // A build of version 15 declares no content shape: each is read from this manifest's version.
   const older: BlockSchema = {
     ...manifest,
     version: 15,
-    types: manifest.types.map((type) =>
+    types: manifest.types.map(({ content_versions: _, ...type }) =>
       type.name === "plan_task"
         ? {
             ...type,
@@ -377,7 +456,7 @@ test("this manifest's editor creates a task's size, as the plain integer, and ke
   );
 });
 
-test("this manifest's editor creates plan_role, a task's issue and a check's ci_repo and branches, which the editor of the version before it cannot", async () => {
+test("this manifest's editor creates plan_role, a task's issue and a check's ci_repo and branches, which the editor of version 18 cannot", async () => {
   const markdown = ":::plan_task{#task}\nBody.\n:::\n\n:::check{#check}\nCheck it.\n:::";
   const attributes: [string, string, TypedBlockAttributes][] = [
     ["task", "plan_task", { issue: "dispatch://ACME-1" }],
@@ -477,7 +556,7 @@ test("a stored task keeps its attestation target but the reader cannot introduce
   );
 });
 
-test("a size a task holds as a build of 16 stored it is kept, which the editor of the version before this manifest cannot change and this manifest's editor changes", async () => {
+test("a size a task holds as a build of 16 stored it is kept, which the editor of version 18 cannot change and this manifest's editor changes", async () => {
   await withMarksEditor(
     ':::plan_task{#task size="90m"}\nBody.\n:::',
     ({ handle, view }) => {

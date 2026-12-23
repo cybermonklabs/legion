@@ -78,6 +78,7 @@ bun_test(
         ] + _MARKDOWN_ONLY_HELPERS,
     ) + [
         "src/tests/harness.ts",
+        "tests/fixtures/pending-edits-previous-release.json",
         ":sdk_tarballs",
         "//packages/contracts:fixtures/minutes-attribute-values.json",
         "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
@@ -92,6 +93,7 @@ bun_test(
     size = "small",
     srcs = _LIVE_EDITING_TESTS,
     data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [
+        "tests/content-shapes-fixture.ts",
         "tests/held-clock.ts",
         "tests/list-key-carets.ts",
         "tests/menu-dom.ts",

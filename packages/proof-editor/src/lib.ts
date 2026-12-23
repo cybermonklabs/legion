@@ -95,8 +95,7 @@ import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { relaxAskContentCheck } from "./ask-content";
-import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
+import { brokenAskInputGuards, keepHeldAndAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
 import { autolinkHandlers } from "./autolink-address";
 import {
@@ -115,6 +114,7 @@ import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
+import { relaxContentChecks } from "./content-shapes";
 import { copySelectionPlugin } from "./copy-selection";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
@@ -972,7 +972,7 @@ async function theConstruction(
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
-    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
+    .use(keepHeldAndAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
     .use(tableRepairPlugin)
     .use(tableMenuPlugin)
     // Each table cell's one-line width, for the host's table rules (./cell-line-widths.ts)
@@ -1046,8 +1046,9 @@ async function theConstruction(
   // mapping is populated.
   const collabService = editor.ctx.get(collabServiceCtx);
   // Before the shared document renders: an ask or a decision two collaborators left off its
-  // content rule must not be deleted from it (see ./ask-content.ts).
-  relaxAskContentCheck(editor.ctx.get(schemaCtx));
+  // content rule, and a block holding a content shape the block schema reads, must not be deleted
+  // from it (see ./content-shapes.ts).
+  relaxContentChecks(editor.ctx.get(schemaCtx), opts.blockSchema);
   relaxTableContentCheck(editor.ctx.get(schemaCtx));
   collabService.bindDoc(opts.ydoc);
   collabService.mergeOptions({

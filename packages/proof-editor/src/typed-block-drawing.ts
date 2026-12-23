@@ -1,9 +1,11 @@
 import {
+  Fragment,
   MarkType,
   NodeType,
   type Node as ProseMirrorNode,
   type Schema,
 } from "@milkdown/prose/model";
+import { readsContentShape } from "./content-shapes";
 
 export type MdastNode = {
   type: string;
@@ -22,6 +24,8 @@ type TypedBlockDecision = {
   schema: Schema;
   source: string;
   accepts(node: MdastNode): boolean;
+  /** Whether the parse is a write's, which takes in no content shape (`remarkDecideTypedBlocks`). */
+  written: boolean;
 };
 
 type ParseRule = { parseMarkdown?: { match(node: MdastNode): boolean } };
@@ -134,9 +138,27 @@ function drawDirective(node: MdastNode, children: MdastNode[], source: string): 
   return drawn;
 }
 
+/**
+ * Whether a read that is no write keeps the typed block `name` around `children`: their
+ * placeholders follow the wider rule of a content shape the type has (`readsContentShape`), which
+ * the parse runner builds where Milkdown's `createAndFill` cannot.
+ */
+function readsAsContentShape(schema: Schema, name: string, children: MdastNode[]): boolean {
+  const type = schema.nodes[name];
+  const content = type === undefined ? undefined : placeholders(schema, children);
+  return (
+    type !== undefined && content !== undefined && readsContentShape(type, Fragment.from(content))
+  );
+}
+
 function decideDirective(node: MdastNode, decision: TypedBlockDecision): MdastNode[] {
   const children = decideTypedBlocks(node.children ?? [], decision);
-  if (decision.accepts(node) && fitsContentRule(decision.schema, node.name ?? "", children)) {
+  const name = node.name ?? "";
+  if (
+    decision.accepts(node) &&
+    (fitsContentRule(decision.schema, name, children) ||
+      (!decision.written && readsAsContentShape(decision.schema, name, children)))
+  ) {
     return [{ ...node, children }];
   }
   return drawDirective(node, children, decision.source);
@@ -150,13 +172,23 @@ function decideTypedBlocks(nodes: MdastNode[], decision: TypedBlockDecision): Md
   });
 }
 
-export function remarkDecideTypedBlocks(schema: Schema, accepts: (node: MdastNode) => boolean) {
+/**
+ * The decision of every container directive of a parse (`decideTypedBlocks`). `written` marks the
+ * parse of a write, a paste or a suggestion's accept, which keeps a block typed only where it fits
+ * its own rule, so no write takes in a content shape the editor may not create.
+ */
+export function remarkDecideTypedBlocks(
+  schema: Schema,
+  accepts: (node: MdastNode) => boolean,
+  written = false
+) {
   return (tree: MdastNode, file: { toString(): string }): void => {
     if (tree.children !== undefined) {
       tree.children = decideTypedBlocks(tree.children, {
         schema,
         source: markdownSource(file),
         accepts,
+        written,
       });
     }
   };

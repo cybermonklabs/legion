@@ -1,9 +1,11 @@
 import type { Fragment, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import { Selection, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
+import { ReplaceStep } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { initProseMirrorDoc, updateYFragment, ySyncPluginKey } from "y-prosemirror";
 import type * as Y from "yjs";
 
+import { breaksBaseRule } from "./content-shapes";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { fragmentDiff } from "./fragment-diff";
 import { DOCUMENT_LOAD_META } from "./table-editing";
@@ -220,6 +222,15 @@ function startOf(doc: ProseMirrorNode, index: number): number {
   return doc.resolve(0).posAtIndex(index);
 }
 
+/** Whether `node`, or a node of it around `pos`, breaks its type's own content rule. */
+function offRuleAround(node: ProseMirrorNode, pos: number): boolean {
+  const $pos = node.resolve(pos);
+  for (let depth = 0; depth <= $pos.depth; depth++) {
+    if (breaksBaseRule($pos.node(depth))) return true;
+  }
+  return false;
+}
+
 export interface ProgressiveBuild {
   adopt(mapping: ProsemirrorMapping): void;
   betweenBatches?: (batchesDone: number) => Promise<void>;
@@ -329,7 +340,16 @@ export async function buildTheDocumentInBatches({
       const diff = fragmentDiff(current.content, drawn.content);
       if (diff === null) return;
       const inside = from + 1;
-      tr.replace(inside + diff.start, inside + diff.endA, drawn.slice(diff.start, diff.endB));
+      const slice = drawn.slice(diff.start, diff.endB);
+      const offRule =
+        offRuleAround(current, diff.start) ||
+        offRuleAround(current, diff.endA) ||
+        offRuleAround(drawn, diff.start) ||
+        offRuleAround(drawn, diff.endB);
+      const step = new ReplaceStep(inside + diff.start, inside + diff.endA, slice);
+      if (!offRule || tr.maybeStep(step).failed !== null) {
+        tr.replace(inside + diff.start, inside + diff.endA, slice);
+      }
     });
     return 0;
   };
