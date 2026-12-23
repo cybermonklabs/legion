@@ -895,6 +895,7 @@ func Dispatch(machineID string) Permissions {
 	// The info of ClickHouse's durable, which each pass of Dispatch's github_rate messages reads
 	// before it publishes (githubrateevents.DurableReads); no other call on that durable.
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
+	publish = append(publish, KVWrite(topology.AuditControlBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
 		Publish:     publish,
