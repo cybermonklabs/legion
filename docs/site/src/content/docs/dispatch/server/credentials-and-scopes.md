@@ -447,8 +447,10 @@ The result write and its dry run, in both API versions, leave out checks from pr
 If no visible check matches, they answer `400 UNKNOWN_CHECK` without a document version, as they do for a missing check.
 A `409 CHECK_AMBIGUOUS` names only visible matches.
 The server reads the caller's grants after it queries for the check's version, including on a retry of a versioned check reference.
-It also checks access before an unversioned write retry reads the check again and under the issue locks before it writes a result or appends its event.
-`POST /api/v1/results/{id}/retract` makes it in the project check, beside the check of the result's own issue, before the request's `Idempotency-Key` is read and before the body is read, and again before it takes that issue's owner lock.
+It checks access before an unversioned write retry reads the check again and before a dry run answers without a retry.
+Under the issue locks it checks access before returning a conflict about changed check words, writing a result, or appending its event.
+`POST /api/v1/results/{id}/retract` checks the scope of the result's issue and of the check's issue before it reads the `Idempotency-Key` or the body.
+It checks the scope of the check's issue again before taking that issue's owner lock.
 For a check of a private project that the credential does not name, it answers `403 PROJECT_SCOPE` with the message of a result that does not exist, whatever the request holds.
 A status change's cascade can write a descendant of another project: `include_children` moves it or `unlink_children` unlinks it.
 `POST /api/v1/issues/{key}/status-change` and its dry run make the same check for each issue a step of the call writes, under the issues' owner locks and before the first step (`planStatusChangeUnderLocks`).
@@ -459,12 +461,13 @@ An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_childr
 
 The sight gate holds every route, read or write, to what its caller sees (`internal/dispatch/api/sight.go`).
 Every route states a sight class, and the server refuses to start with a route that states none.
-It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
+The gate resolves the caller's viewer (`access.Resolve`) and carries it to the prefix layer and the handler.
 Every class but `sightOwn` and `sightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
 `GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached.
 A broker token that names a project writes a project's row under the project check, not the gate: its list decides the write, a write that names a private project's document by its id is held to what its person reads too, and a restricted member's token writes the projects it lists alone, so a public project it does not list answers `403 PROJECT_SCOPE`.
 The gate still reads what such a write's person sees, once, in front of the project check, and refuses a caller it could not read, a store error or a timeout among the causes, with that failure, never falling back to the list.
-The project check and every hold of its handler that names another row take that one read, the holds seeing the project the token lists beside it, so such a write is told no more of another project's row its person does not see than of a row nobody holds.
+When a handler checks what the caller may see, its viewer includes the project the token names.
+A handler can read the grants again, as the result routes do above, without dropping the project the token names.
 The gate holds every read by that token, and every write by a credential that names no project, as it holds any other request.
 A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
 

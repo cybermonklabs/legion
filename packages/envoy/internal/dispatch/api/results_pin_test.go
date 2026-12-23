@@ -91,14 +91,16 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 	for _, tc := range []struct {
 		name, route, edit                  string
 		v2, unpinned, restore, personScope bool
-		removeGrant, holdRefresh           bool
+		removeGrant, holdRefresh, noEdit   bool
 	}{
 		{name: "preview of stale pin", route: "/results/dry-run"},
+		{name: "preview with a current pin", route: "/results/dry-run", noEdit: true},
+		{name: "preview without a pin", route: "/results/dry-run", unpinned: true, noEdit: true},
 		{name: "write with stale pin", route: "/results"},
 		{name: "write with restored words", route: "/results", restore: true},
 		{name: "v2 write with restored words", route: "/results", v2: true, restore: true},
 		{name: "v2 preview after grant removal", route: "/results/dry-run", v2: true, removeGrant: true},
-		{name: "v2 write loses grant during refresh", route: "/results", v2: true, restore: true, removeGrant: true, holdRefresh: true},
+		{name: "v2 write loses grant during refresh", route: "/results", v2: true, removeGrant: true, holdRefresh: true},
 		{name: "unpinned write with reworded check", route: "/results", unpinned: true},
 		{name: "unpinned retry after grant removal", route: "/results", unpinned: true, removeGrant: true},
 		{name: "first write with unchanged pinned words", route: "/results", edit: rewordedSibling},
@@ -125,8 +127,12 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 					},
 				})
 			var read *heldResultVersionRead
-			if tc.holdRefresh {
+			unpinnedRetry := tc.unpinned && !tc.noEdit
+			if tc.holdRefresh || unpinnedRetry {
 				read = &heldResultVersionRead{held: make(chan struct{}), release: make(chan struct{})}
+				if unpinnedRetry {
+					read.contains = "rollback"
+				}
 				options.tracer = read
 			}
 			rig := newPrivateProjectRig(t, options)
@@ -140,6 +146,17 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 			child := rig.issue(t, brokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
 			owner := "/api/v1/issues/" + parent
 			document := uploadDocument(t, rig.handler, owner, "verification.md", siblingChecks).Artifact.ID
+			var checkReads *heldCheckReads
+			if unpinnedRetry {
+				unblocked := make(chan struct{})
+				close(unblocked)
+				checkReads = &heldCheckReads{
+					API: rig.served.deps.Docs, artifactID: document, stop: stop,
+					resolved: make(chan struct{}), release: unblocked,
+					reading: make(chan struct{}), reread: unblocked,
+				}
+				rig.served.deps.Docs = checkReads
+			}
 			if tc.removeGrant {
 				seedMember(t, rig.database, rig.deps, accessRestricted, string(model.MemberRestricted), brokerTestProject)
 				seedMember(t, rig.database, rig.deps, accessRestricted, string(model.MemberRestricted), privateTestProject)
@@ -164,12 +181,25 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 			done := startResultRequest(rig.handler, request)
 
 			awaitResultStep(t, "look up the commit", held, done)
-			edit := tc.edit
-			if edit == "" {
-				edit = siblingChecksReworded
+			if !tc.noEdit {
+				edit := tc.edit
+				if edit == "" {
+					edit = siblingChecksReworded
+				}
+				uploadDocument(t, rig.handler, owner, "verification.md", edit)
+				requireIndexedAt(t, rig.database, document, 2)
 			}
-			uploadDocument(t, rig.handler, owner, "verification.md", edit)
-			requireIndexedAt(t, rig.database, document, 2)
+			if tc.edit != "" {
+				for _, stamp := range []struct {
+					block   string
+					version int
+				}{{"k1", 1}, {"k3", 2}} {
+					indexed, err := indexedCheckBlock(t.Context(), rig.database.Pool, checkBlockRef{ArtifactID: document, BlockID: stamp.block})
+					if err != nil || indexed.Version != stamp.version {
+						t.Fatalf("indexed %s at v%d, want v%d: %v", stamp.block, indexed.Version, stamp.version, err)
+					}
+				}
+			}
 			if tc.restore {
 				uploadDocument(t, rig.handler, owner, "verification.md", siblingChecks)
 				requireIndexedAt(t, rig.database, document, 3)
@@ -177,7 +207,11 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 			if read != nil {
 				read.armed.Store(true)
 				close(release)
-				awaitResultStep(t, "read the newer document version", read.held, done)
+				step := "read the newer document version"
+				if unpinnedRetry {
+					step = "roll back the stale first attempt"
+				}
+				awaitResultStep(t, step, read.held, done)
 			}
 			if tc.removeGrant {
 				accessWrite(t, rig.database, "remove the restricted member's grant", func(tx pgx.Tx) error {
@@ -195,6 +229,18 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 			requireResultRefusedAfterAccessLoss(t, rig, parent, child, unblock, done, func() *httptest.ResponseRecorder {
 				return rig.serve(present())
 			})
+			if checkReads != nil {
+				select {
+				case <-checkReads.resolved:
+				default:
+					t.Error("the unpinned request did not read the check before the edit")
+				}
+				select {
+				case <-checkReads.reading:
+					t.Error("the unpinned retry read the live check after access was lost")
+				default:
+				}
+			}
 		})
 	}
 }
@@ -203,7 +249,7 @@ func TestAResultWriteRechecksProjectAccessUnderOwnerLocks(t *testing.T) {
 	t.Parallel()
 	read := &heldResultVersionRead{
 		held: make(chan struct{}), release: make(chan struct{}),
-		contains: "select changed_version, text_sha256 from document_blocks",
+		contains: "select max(number) from artifact_versions where artifact_id = $1",
 	}
 	rig := newPrivateProjectRig(t, testServerOptions{tracer: read})
 	parent := rig.issue(t, privateTestProject, "Holds the check", nil)
@@ -215,10 +261,39 @@ func TestAResultWriteRechecksProjectAccessUnderOwnerLocks(t *testing.T) {
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	read.armed.Store(true)
 	done := startResultRequest(rig.handler, request)
-	awaitResultStep(t, "read the index under the owner locks", read.held, done)
+	awaitResultStep(t, "read the saved version under the owner locks", read.held, done)
 
 	rig.makePrivate(t)
 	requireResultRefusedAfterAccessLoss(t, rig, parent, child, read.release, done, func() *httptest.ResponseRecorder {
+		return rig.send(t, scopedToken, http.MethodPost, path, body)
+	})
+}
+
+func TestAnUnpinnedResultDoesNotReportContentionAfterAccessLoss(t *testing.T) {
+	t.Parallel()
+	locks := &heldResultStatements{
+		stop: t.Context().Done(), held: make(chan struct{}), release: make(chan struct{}),
+	}
+	rig := newPrivateProjectRig(t, testServerOptions{tracer: locks})
+	parent := rig.issue(t, privateTestProject, "Holds the changing check", nil)
+	child := rig.issue(t, brokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
+	owner := "/api/v1/issues/" + parent
+	document := uploadDocument(t, rig.handler, owner, "verification.md", siblingChecks).Artifact.ID
+	path := "/api/v1/issues/" + child + "/results"
+	body := resultBody("k1", "pass", headCommit, nil)
+	request := rig.caller.presenting(t, http.MethodPost, path, scopedToken, body).
+		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+	done := startResultRequest(rig.handler, request)
+
+	awaitResultStep(t, "lock the issues on the first attempt", locks.held, done)
+	uploadDocument(t, rig.handler, owner, "verification.md", siblingChecksReworded)
+	requireIndexedAt(t, rig.database, document, 2)
+	locks.release <- struct{}{}
+	awaitResultStep(t, "lock the issues on the retry", locks.held, done)
+	uploadDocument(t, rig.handler, owner, "verification.md", siblingChecksRewordedAgain)
+	requireIndexedAt(t, rig.database, document, 3)
+	rig.makePrivate(t)
+	requireResultRefusedAfterAccessLoss(t, rig, parent, child, locks.release, done, func() *httptest.ResponseRecorder {
 		return rig.send(t, scopedToken, http.MethodPost, path, body)
 	})
 }

@@ -286,16 +286,9 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
-	if request.check.pinnedDocumentVersion != 0 {
-		// A save during preflight can move the check. Refresh both the pin and its attributes.
-		latest, err := settledVersionNumber(r.Context(), s.deps.Store.Pool, request.check.ArtifactID)
-		if err == nil && latest != request.check.pinnedDocumentVersion {
-			request.check.checkResolution, err = s.refreshResultPin(r.Context(), &request)
-		}
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	if err := s.refreshResultPreview(r.Context(), &request); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	if err := refuseMissingNegativeControl(request.check.BlockID, request.check.Attributes.When, request.input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -317,6 +310,22 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
+}
+
+func (s *server) refreshResultPreview(ctx context.Context, request *resultRequest) error {
+	pool := s.deps.Store.Pool
+	if current := request.check.pinnedDocumentVersion; current != 0 {
+		latest, err := settledVersionNumber(ctx, pool, request.check.ArtifactID)
+		if err != nil {
+			return err
+		}
+		if latest != current {
+			request.check.checkResolution, err = s.refreshResultPin(ctx, request)
+			return err
+		}
+	}
+	// Preflight can wait for GitHub even when there is no new document version to resolve.
+	return refuseHiddenResultCheck(ctx, pool, request.callerProject, request.check.IssueKey, request.input.Check)
 }
 
 // refuseMissingNegativeControl refuses a pass of a before_merge check whose negative_control is
@@ -659,10 +668,8 @@ func (s *server) recordResultUnderOwnerLocks(
 	if indexed.Version == 0 && resolved.pinnedDocumentVersion == 0 {
 		return recordedCheckResult{}, indexedCheck{}, unknownCheck(input.Check)
 	}
-	if indexed != resolved.indexedCheck {
-		return recordedCheckResult{}, indexed, errStaleResolution
-	}
-	if resolved.pinnedDocumentVersion != 0 {
+	stale := indexed != resolved.indexedCheck
+	if !stale && resolved.pinnedDocumentVersion != 0 {
 		latest, err := settledVersionNumber(ctx, tx, check.ArtifactID)
 		if err != nil {
 			return recordedCheckResult{}, indexedCheck{}, err
@@ -676,13 +683,14 @@ func (s *server) recordResultUnderOwnerLocks(
 			`, check.ArtifactID, latest).Scan(&latestIndexed); err != nil {
 				return recordedCheckResult{}, indexedCheck{}, err
 			}
-			if !latestIndexed {
-				return recordedCheckResult{}, indexed, errStaleResolution
-			}
+			stale = !latestIndexed
 		}
 	}
 	if err := refuseHiddenResultCheck(ctx, tx, callerProject, check.IssueKey, input.Check); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
+	}
+	if stale {
+		return recordedCheckResult{}, indexed, errStaleResolution
 	}
 	// Asked again under the locks: a document write can have given the block a ci_check since the
 	// resolve, and a result recorded since takes the block back from CI. Both are read in this
