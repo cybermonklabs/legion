@@ -92,6 +92,7 @@ go_test(
         "compact_test.go",
         "completion_interleaving_test.go",
         "controller_hold_test.go",
+        "credential_retry_test.go",
         "credit_paths_test.go",
         "cyberpolicy_test.go",
         "deadprocess_test.go",

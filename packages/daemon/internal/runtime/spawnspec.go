@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -25,6 +26,30 @@ func SecretFilePath(stateDir, name string) string { return filepath.Join(Secrets
 type ControllerCredential func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error)
 
 var ErrNoGitHubOwner = errors.New("the App is installed on no account, so there is no GitHub owner to mint a lease for")
+
+// CredentialRefused is a launch whose GitHub token GitHub refused for a role of it: the App's
+// installation on the owner is missing or suspended, or grants nothing the token asks for
+// (appauth's LaunchFailure). Its message is Err's. Nothing was started, and every later try meets
+// the same answer until a person changes the installation, so the caller charges no launch failure
+// and holds the launch with the refusal on the claim (supervise's credentialHeld).
+type CredentialRefused struct{ Err error }
+
+func (e *CredentialRefused) Error() string { return e.Err.Error() }
+func (e *CredentialRefused) Unwrap() error { return e.Err }
+
+// CredentialWaits is a launch whose GitHub token could not be minted for a reason a later try may
+// not meet: no answer, an outage, a rate limit, a grant that waits on a person, or a failure of the
+// App's token_command that does not say which (appauth's LaunchFailure). Its message is Err's.
+// RetryAfter is the wait GitHub's rate limit asked for, zero where it asked none. The caller
+// charges no launch failure and tries again after its backoff, or after RetryAfter where that is
+// longer (supervise's credentialWaits).
+type CredentialWaits struct {
+	Err        error
+	RetryAfter time.Duration
+}
+
+func (e *CredentialWaits) Error() string { return e.Err.Error() }
+func (e *CredentialWaits) Unwrap() error { return e.Err }
 
 func GHConfigDir(stateDir string, token claim.Token) string {
 	return SecretFilePath(stateDir, string(token)+claim.GHDirSuffix)
