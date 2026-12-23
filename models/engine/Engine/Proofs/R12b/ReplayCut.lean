@@ -94,7 +94,7 @@ private theorem offlineCreate (rules : Rules) :
   have native : rules.permitsNativeGap disconnected (.fleet createLabel) createdFleet := ⟨trivial, trivial⟩
   exact ⟨.gap boot rfl (.disconnect snapshot rfl) (by intro _ found; cases found) trivial trivial trivial,
     .gap disconnected rfl createStep (by intro _ found; cases found)
-      (Or.inr (by cases h : rules.parent <;> simp [createLabel, h, ParentCapacityControls.removedRule])) native drain⟩
+      (Or.inr (by cases rules.parent <;> simp [createLabel, ParentCapacityControls.removedRule])) native drain⟩
 
 /-- The stale-view premises occur after an actual Dispatch write while the
 configured daemon is disconnected, not after injecting a snapshot value. -/

@@ -57,7 +57,7 @@ private theorem birthStep (rules : Rules) {s : RuleRunner.State} (i : IssueId)
   have authorized : rules.permitsNativeFleet s (birth i) (birthFleet s i) := by
     simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, noInput, birth]
   exact .fleet _ (.native native) (by intro j h; rw [unattached] at h; cases h) ungapped trivial
-    (Or.inr (by cases h : rules.parent <;> simp [birth, h, TimedFleet.ParentCapacityControls.removedRule])) authorized drain
+    (Or.inr (by cases rules.parent <;> simp [birth, TimedFleet.ParentCapacityControls.removedRule])) authorized drain
 
 /-- Both issues in the blocker probe have real Dispatch creation edges. -/
 theorem blockerProbeCreatedAtBoot :
@@ -363,7 +363,7 @@ theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
       · rintro j ⟨kind, rid⟩ consumed
         cases kind <;> cases consumed
   refine ⟨t, .fleet s (.native dispatch) modes ungapped trivial
-    (Or.inr (by cases h : rules.parent <;> simp [stopLabel, h, TimedFleet.ParentCapacityControls.removedRule])) native drain,
+    (Or.inr (by cases rules.parent <;> simp [stopLabel, TimedFleet.ParentCapacityControls.removedRule])) native drain,
     ?_, rfl, rfl, rfl, unattached, ungapped, unbuffered, rfl⟩
   change w.dispatch.issues i = _
   simp [w, World.stopFamily, Issue.key, put]
@@ -425,7 +425,7 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
           simp [NativeDrain.captureCommit, refusalEdge, f, next, put] at committed
         · simp [NativeDrain.captureCommit, refusalEdge, Ne.symm same] at committed
   refine ⟨t, reason, .fleet s (.native actual) ?_ ungapped trivial
-    (Or.inr (by cases h : rules.parent <;> simp [refusalEdge, h, TimedFleet.ParentCapacityControls.removedRule])) native drain,
+    (Or.inr (by cases rules.parent <;> simp [refusalEdge, TimedFleet.ParentCapacityControls.removedRule])) native drain,
     ?_, rfl, rfl, rfl, unattached, ungapped, unbuffered, rfl, reply⟩
   · intro _ attached
     rw [unattached] at attached
@@ -474,7 +474,7 @@ theorem releaseRefusedReservation (rules : Rules) (s : RuleRunner.State)
       · rintro i ⟨kind, id⟩ captured
         cases kind <;> cases captured
   refine ⟨t, .fleet s (.native actual) ?_ ungapped trivial
-    (Or.inr (by cases h : rules.parent <;> simp [h, TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, refused, rfl⟩
+    (Or.inr (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.removedRule])) native drain, ?_, rfl, refused, rfl⟩
   · intro _ attached
     rw [unattached] at attached
     cases attached

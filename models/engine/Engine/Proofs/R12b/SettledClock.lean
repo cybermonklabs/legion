@@ -39,7 +39,8 @@ private theorem capturedClock (s : RuleRunner.State) (n : Nat)
     (noQueuedRelease : s.native.pendingRelease = none)
     (ended : ∀ id a, (world s).daemon.attempts id = some a → a.phase = .ended) :
     s.native.captureFleet (atClock s n).fleet .tick (atClock s (n + 1)).fleet = s.native := by
-  have metering := quietWorkerSpend s n ended
+  have metering : NativeTiming.meters (atClock s n).fleet s.native.spent (atClock s (n + 1)).fleet.now =
+      s.native.spent := quietWorkerSpend s n ended
   have drainFrame : s.native.drain.afterFleet (atClock s n).fleet .tick (atClock s (n + 1)).fleet = s.native.drain := by
     simp [NativeDrain.State.afterFleet, tickDoesNotQueue, tickDoesNotCommit]
   cases configured : s.native.limits.isSome <;>
@@ -77,11 +78,16 @@ theorem nextClock (s : RuleRunner.State) (rules : Rules) (n : Nat)
   have timing : rules.permitsNativeFleet before .tick after.fleet := by
     cases configured : s.native.limits <;>
       simp [RuleRunner.Rules.permitsNativeFleet, before, atClock, configured, RuleRunner.Rules.allowsNormal, unbuffered]
-  have actual := RuleRunner.Step.fleet (rules := rules) before (.native (.tick before.fleet))
-    (by intro _ attached; change s.modeIssue = _ at attached; rw [unattached] at attached; cases attached)
-    ungapped trivial (Or.inr (by cases h : rules.parent <;> simp [h, ParentCapacityControls.removedRule])) timing drain
-  have frame := capturedClock s n noQueuedRelease ended
-  simpa only [before, after, frame] using actual
+  let next : RuleRunner.State := {
+    before with fleet := after.fleet, native := s.native.captureFleet before.fleet .tick after.fleet }
+  have actual : RuleRunner.Step rules before .daemon (.fleet .tick) next :=
+    .fleet _ (.native (.tick _))
+      (by intro _ attached; change s.modeIssue = _ at attached; rw [unattached] at attached; cases attached)
+      ungapped trivial (Or.inr (by cases rules.parent <;> simp [ParentCapacityControls.removedRule])) timing drain
+  have frame : s.native.captureFleet before.fleet .tick after.fleet = s.native :=
+    capturedClock s n noQueuedRelease ended
+  have equal : next = atClock s (n + 1) := by unfold next; rw [frame] <;> rfl
+  exact equal ▸ actual
 
 #print axioms nextClock
 

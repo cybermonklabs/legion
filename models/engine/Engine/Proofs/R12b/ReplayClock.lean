@@ -68,7 +68,8 @@ theorem settledClockEdge (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
     simp only [RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.captureFleet,
       RuleRunner.NativeState.afterFleet, NativeDuties.State.captureFleet,
       RuleRunner.NativeState.captureReleasePendingTick, RuleRunner.NativeState.captureReleaseDebtTick,
-      NativeChoice.observesFleet, Bool.and_false, Bool.false_eq_true, ite_false, drains, passed, meter, noQueue]
+      NativeChoice.observesFleet, RuleRunner.NativeState.captureWorkerEndTick, Bool.and_false,
+      Bool.false_eq_true, ite_false, drains, passed, meter, noQueue]
     all_goals
       change { s.native with pendingRelease := none } = s.native
       generalize s.native = checkpoint at noQueue ⊢
