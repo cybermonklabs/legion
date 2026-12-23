@@ -5,7 +5,8 @@ import Engine.Proofs.Outbox.DrainProgress
 import Engine.Proofs.Outbox.GrantStamp
 import Engine.Proofs.Outbox.GrantActiveReply
 import Engine.Proofs.Outbox.GrantDrainOrigin
-import Engine.Proofs.Outbox.QueueEpoch
+import Engine.Proofs.Outbox.HeldGrantDrain
+import Engine.Proofs.Outbox.ReceiptEpoch
 import Engine.Proofs.Outbox.WorkProgress
 import Engine.Proofs.Ownership.FiniteRows
 import Engine.Proofs.R9.OutboxQuiet

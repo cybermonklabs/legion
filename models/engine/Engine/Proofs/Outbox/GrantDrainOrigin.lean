@@ -17,6 +17,10 @@ structure PermanentGrantDrain (r : Runner Original) (res : Admission.Reservation
   epochAt : ∀ m ≥ fence+1, ((r.state m).native.drain.ledger (timed (r.state m)) res.key.issue).epoch = epoch
   rowEpochAt : ∀ m ≥ fence+1,
     ∃ row, (world (r.state m)).dispatch.issues res.key.issue = some row ∧ row.modeEpoch = epoch
+  heldAtFence : NativeDrain.HeldPendingGrant (timed (r.state fence)) res.key.issue id
+  stampAtFence : ∃ row effect, (world (r.state fence)).dispatch.issues res.key.issue = some row ∧
+    row.modeEpoch + 1 = epoch ∧
+    WorkWindowAt (r.state fence) res.key.issue (.admissionGrant row.modeEpoch, id) row effect
 
 /-- Permanent starvation is possible only in one actual, later fence of the
 same still-todo issue. In particular, the typed drain's snapshot was taken
@@ -42,10 +46,16 @@ theorem grantStarvationTracesToTodoFence (r : Runner Original) (boot : Boots r) 
     lastFenceBeforePermanentDrain r limits (configured 0) (source+1) begin res.key.issue startLe
       (fun j lower _ => by obtain ⟨_, row, seen, _⟩ := todoSlots j lower; exact ⟨row, seen⟩)
       ⟨_, initial.active⟩ ⟨old, target, (draining begin (Nat.le_refl _)).1⟩ noExit
+  have active := fenceRequiresActive r fence res.key.issue target (configured fence) fenceLabel
+  obtain ⟨row, effect, visible, installed⟩ := grantWindowFromHeldHistory r boot limits (configured 0) fence id res
+    source (by omega) original label fresh allocated found (fun j lower _ => (todoSlots j lower).1) active
+  have nextEpoch := fenceAdvancesExactEpoch r fence res.key.issue target (configured fence) fenceLabel row visible
+  have epoch := (aligned (fence+1) (Nat.le_refl _)).2.1
   refine ⟨fence, stamp, old, target, fenceLabel, (todoSlots fence afterReserve).2, neverExit,
     (fun m after => (todoSlots m (by omega)).1), (fun m after => (todoSlots m (by omega)).2),
     (fun m after => (aligned m after).1), (fun m after => (aligned m after).2.1),
-    (fun m after => (aligned m after).2.2)⟩
+    (fun m after => (aligned m after).2.2), (todoSlots fence afterReserve).1,
+    ⟨row, effect, visible, nextEpoch.symm.trans epoch, installed⟩⟩
 
 #print axioms grantStarvationTracesToTodoFence
 

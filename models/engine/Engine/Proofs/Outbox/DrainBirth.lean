@@ -8,7 +8,7 @@ open OpaqueModeDrain (Mode)
 def FenceLabel (s : RuleRunner.State) (event : RuleRunner.Event) (issue : IssueId) (target : Mode) : Prop :=
   event = .drain (.fence issue target) ∨ (s.modeIssue = some issue ∧ event = .mode (.fence target))
 
-private theorem fenceRequiresActive (r : Runner Original) (j issue : Nat) (target : Mode)
+theorem fenceRequiresActive (r : Runner Original) (j issue : Nat) (target : Mode)
     (configured : (r.state j).native.limits = some limits) (label : FenceLabel (r.state j) (r.event j) issue target) :
     ∃ old, ((r.state j).native.drain.ledger (timed (r.state j)) issue).phase = .active old := by
   rcases label with native | ⟨attached, taken⟩
@@ -22,6 +22,33 @@ private theorem fenceRequiresActive (r : Runner Original) (j issue : Nat) (targe
     subst issue_1
     rw [RuleRunner.Rules.permitsAttachedMode, configured] at drain
     exact drain.1
+
+theorem fenceAdvancesExactEpoch (r : Runner Original) (j issue : Nat) (target : Mode)
+    (configured : (r.state j).native.limits = some limits)
+    (label : FenceLabel (r.state j) (r.event j) issue target)
+    (row : Issue) (found : (world (r.state j)).dispatch.issues issue = some row) :
+    ((r.state (j+1)).native.drain.ledger (timed (r.state (j+1))) issue).epoch = row.modeEpoch + 1 := by
+  rcases label with native | ⟨attached, taken⟩
+  · have step := (r.nativeStepAt j _ native (by intro _ bad; cases bad)).drainEffect
+    cases step
+    expose_names
+    have same := Option.some.inj (‹(NativeDrain.world _).dispatch.issues issue = some _›.symm.trans found)
+    subst row
+    simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]
+  · have step := r.nativeStepAt j _ taken (by intro _ bad; cases bad)
+    cases step
+    expose_names
+    have exactIssue := Option.some.inj (bound.symm.trans attached)
+    subst issue_1
+    obtain ⟨before, saved, epoch, _⟩ := observes
+    have equal := Option.some.inj (saved.symm.trans found)
+    subst before
+    cases move
+    simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, NativeDrain.mirrorsControl,
+      NativeDrain.State.setControl, NativeDrain.State.ledger, OpaqueModeDrain.State.fence, configured, put, epoch]
+
+#print axioms fenceRequiresActive
+#print axioms fenceAdvancesExactEpoch
 
 private theorem enteredDrainIsFence (r : Runner Original) (limits : Limits)
     (configured : (r.state 0).native.limits = some limits) (j issue : Nat)

@@ -64,8 +64,8 @@ theorem grantWindowFromHeldHistory (r : Runner Original) (boot : Boots r) (limit
     (active : ∃ mode, ((r.state n).native.drain.ledger (timed (r.state n)) res.key.issue).phase = .active mode) :
     ∃ row effect, (world (r.state n)).dispatch.issues res.key.issue = some row ∧
       WorkWindowAt (r.state n) res.key.issue (.admissionGrant row.modeEpoch, id) row effect := by
-  rcases lastBefore (fun j => DrainExitLabel (r.state j) (r.event j) res.key.issue) (source+1) n with
-  | inl noExit =>
+  rcases lastBefore (fun j => DrainExitLabel (r.state j) (r.event j) res.key.issue) (source+1) n with noExit | recent
+  ·
     obtain ⟨opened, stored, initial⟩ := reserveOpensGrantWindow r boot limits config source res.key.issue id
       first res label found fresh allocated rfl
     obtain ⟨row, current, window⟩ := grantWindowThroughActive r boot limits config (source+1) n res.key.issue
@@ -73,8 +73,7 @@ theorem grantWindowFromHeldHistory (r : Runner Original) (boot : Boots r) (limit
     refine ⟨row, _, current, ?_⟩
     rw [window.rowEpoch]
     exact window
-  | inr recent =>
-    obtain ⟨j, later, before, conclusion, noExit⟩ := recent
+  · obtain ⟨j, later, before, conclusion, noExit⟩ := recent
     obtain ⟨generation, actual⟩ := exitHasInstalledEpoch conclusion
     obtain ⟨mode, opened, stored, initial⟩ := conclusionOpensGrantWindow r boot limits config j res.key.issue id
       generation actual (held j later (Nat.le_of_lt before))

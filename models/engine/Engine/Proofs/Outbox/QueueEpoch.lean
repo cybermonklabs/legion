@@ -5,15 +5,70 @@ namespace Engine.V7.Contracts.Proofs.Outbox
 
 open Engine.V6 TimedFleet
 
+structure QueueStamp (addr : NativeDrain.Addr) (effect : OpaqueModeDrain.Effect) : Prop where
+  address : NativeDrain.address effect = addr
+  notMerge : addr.1 ≠ .mergeAuthorization
+  grantEpoch : ∀ generation, addr.1 = .admissionGrant generation → effect.epoch = generation
+
+private theorem grantAuthorGeneration {f g : TimedFleet.State} {label : TimedFleet.Event} {issue id generation : Nat}
+    (author : NativeDrain.authors f g label issue (.admissionGrant generation, id) = true)
+    {row : Issue} (known : (NativeDrain.world f).dispatch.issues issue = some row) :
+    row.modeEpoch = generation := by
+  cases label <;> try (solve | cases author)
+  case base edge =>
+    cases edge <;> try (solve | cases author)
+    case admission edge =>
+      cases edge <;> try (solve | cases author)
+      case reserve =>
+        have generationMatches := (Bool.and_eq_true_iff.mp author).2
+        rw [known] at generationMatches
+        exact of_decide_eq_true generationMatches
+    case engine edge =>
+      cases edge <;> try (solve | cases author)
+      all_goals cases ‹Engine.V6.Event› <;> cases author
+    case terminal edge => cases edge <;> cases author
+
+private theorem mergeNeverAuthored (f g : TimedFleet.State) (label : TimedFleet.Event) (issue id : Nat) :
+    NativeDrain.authors f g label issue (.mergeAuthorization, id) = false := by
+  cases label <;> try rfl
+  case base edge =>
+    cases edge <;> try rfl
+    case admission edge => cases edge <;> rfl
+    case terminal edge => cases edge <;> rfl
+    case engine edge =>
+      cases edge <;> try rfl
+      all_goals cases ‹Engine.V6.Event› <;> rfl
+
+private theorem captureStamp {d : NativeDrain.State} {f g : TimedFleet.State} {label : TimedFleet.Event}
+    {issue addr effect row} (saved : NativeDrain.captureQueue d f g label issue addr = some effect)
+    (address : NativeDrain.address effect = addr) (known : (NativeDrain.world f).dispatch.issues issue = some row)
+    (exactEpoch : row.modeEpoch = effect.epoch) : QueueStamp addr effect := by
+  obtain ⟨kind, id⟩ := addr
+  refine ⟨address, ?_, ?_⟩
+  · intro impossible
+    change kind = .mergeAuthorization at impossible
+    subst kind
+    have never : NativeDrain.captureQueue d f g label issue (.mergeAuthorization, id) = none := by
+      cases label <;> simp only [NativeDrain.captureQueue, mergeNeverAuthored, Bool.false_eq_true, ↓reduceIte]
+    rw [never] at saved
+    cases saved
+  · intro generation same
+    change kind = .admissionGrant generation at same
+    subst kind
+    have author : NativeDrain.authors f g label issue (.admissionGrant generation, id) = true := by
+      cases label <;> simp only [NativeDrain.captureQueue] at saved <;>
+        split at saved <;> first | assumption | cases saved
+    exact exactEpoch.symm.trans (grantAuthorGeneration author known)
+
 private def QueueEpochAt (s : RuleRunner.State) (issue : IssueId) : Prop :=
   ∀ addr effect, (s.native.drain.rows issue).effects addr = some effect →
-    NativeDrain.address effect = addr ∧ ∃ row, (world s).dispatch.issues issue = some row ∧ effect.epoch ≤ row.modeEpoch
+    QueueStamp addr effect ∧ ∃ row, (world s).dispatch.issues issue = some row ∧ effect.epoch ≤ row.modeEpoch
 
 private theorem handoverRead {s : NativeDrain.State} {f : TimedFleet.State} {issue generation : Nat}
     {mode : OpaqueModeDrain.Mode} {addr : NativeDrain.Addr} {effect : OpaqueModeDrain.Effect}
     (seen : ((s.handoverGrants f issue mode generation).rows issue).effects addr = some effect) :
     (s.rows issue).effects addr = some effect ∨
-      (NativeDrain.address effect = addr ∧ effect.epoch = generation) := by
+      (QueueStamp addr effect ∧ effect.epoch = generation) := by
   classical
   obtain ⟨kind, id⟩ := addr
   by_cases installs : kind = .admissionGrant generation ∧ s.canHandoverGrant f issue generation id
@@ -21,7 +76,7 @@ private theorem handoverRead {s : NativeDrain.State} {f : TimedFleet.State} {iss
       Option.some.inj (by simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, installs] using seen)
     rcases installs with ⟨rfl, _⟩
     subst effect
-    exact Or.inr ⟨rfl, rfl⟩
+    exact Or.inr ⟨⟨rfl, by intro no; cases no, fun g same => OpaqueModeDrain.Kind.admissionGrant.inj same⟩, rfl⟩
   · exact Or.inl (by simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, installs] using seen)
 
 private theorem queuedOnCapture (r : Runner Original) (n issue : Nat) (limits : Limits)
@@ -30,7 +85,7 @@ private theorem queuedOnCapture (r : Runner Original) (n issue : Nat) (limits : 
     {addr : NativeDrain.Addr} {effect : OpaqueModeDrain.Effect}
     (seen : ((r.state (n+1)).native.drain.rows issue).effects addr = some effect) :
     ((r.state n).native.drain.rows issue).effects addr = some effect ∨
-      (NativeDrain.address effect = addr ∧ ∃ row, (world (r.state (n+1))).dispatch.issues issue = some row ∧
+      (QueueStamp addr effect ∧ ∃ row, (world (r.state (n+1))).dispatch.issues issue = some row ∧
         effect.epoch ≤ row.modeEpoch) := by
   obtain ⟨guard, wrote, _⟩ := step.captureEdge (by rw [config]; rfl) captured
   rw [wrote] at seen
@@ -45,13 +100,14 @@ private theorem queuedOnCapture (r : Runner Original) (n issue : Nat) (limits : 
     obtain ⟨address, _, row, before, active⟩ := guard.2.1 issue addr effect found
     obtain ⟨next, after, epoch, _⟩ := guard.1 issue row before
     change ((r.state n).native.drain.ledger (timed (r.state n)) issue).activeAt row effect at active
-    exact Or.inr ⟨address, next, after, Nat.le_of_eq (active.2.2.2.1.symm.trans epoch.symm)⟩
+    have stamp := captureStamp found address before active.2.2.2.1
+    exact Or.inr ⟨stamp, next, after, Nat.le_of_eq (active.2.2.2.1.symm.trans epoch.symm)⟩
 
 private theorem oldQueueEpoch (r : Runner Original) (limits : Limits)
     (configured : (r.state 0).native.limits = some limits) (n issue : Nat)
     (before : QueueEpochAt (r.state n) issue) {addr effect}
     (saved : ((r.state n).native.drain.rows issue).effects addr = some effect) :
-    NativeDrain.address effect = addr ∧ ∃ row, (world (r.state (n+1))).dispatch.issues issue = some row ∧
+    QueueStamp addr effect ∧ ∃ row, (world (r.state (n+1))).dispatch.issues issue = some row ∧
       effect.epoch ≤ row.modeEpoch := by
   obtain ⟨address, row, found, bound⟩ := before addr effect saved
   obtain ⟨next, stored, later⟩ := R9.issueModeEpochNeverBackwards r limits configured n issue row found (n+1) (Nat.le_succ n)
@@ -60,7 +116,7 @@ private theorem oldQueueEpoch (r : Runner Original) (limits : Limits)
 theorem nativeQueueEpochBound (r : Runner Original) (boot : Boots r) (limits : Limits)
     (configured : (r.state 0).native.limits = some limits) (n issue : Nat) :
     ∀ addr effect, ((r.state n).native.drain.rows issue).effects addr = some effect →
-      NativeDrain.address effect = addr ∧ ∃ row, (world (r.state n)).dispatch.issues issue = some row ∧ effect.epoch ≤ row.modeEpoch := by
+      QueueStamp addr effect ∧ ∃ row, (world (r.state n)).dispatch.issues issue = some row ∧ effect.epoch ≤ row.modeEpoch := by
   change QueueEpochAt (r.state n) issue
   induction n with
   | zero =>

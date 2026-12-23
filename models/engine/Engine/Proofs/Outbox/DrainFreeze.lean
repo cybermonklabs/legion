@@ -18,8 +18,8 @@ private theorem captureWhileDraining {s t : RuleRunner.State} {p event label iss
   | some effect =>
     obtain ⟨_, _, row, _, eligible⟩ := guards.2.1 issue address effect found
     change (s.native.drain.ledger s.fleet issue).activeAt row effect at eligible
-    rw [draining] at eligible
-    cases eligible.2.1
+    have clash := draining.symm.trans eligible.2.1
+    cases clash
 
 private theorem attachedFreeze (s : RuleRunner.State) (owner issue : Nat)
     (next : OpaqueModeDrain.State) (e : OpaqueModeDrain.Event) (bound : s.modeIssue = some owner)
