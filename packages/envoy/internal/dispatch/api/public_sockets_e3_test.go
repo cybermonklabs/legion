@@ -1,10 +1,9 @@
 package api
 
 import (
+	"context"
 	"net/http/httptest"
 	"reflect"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,8 +34,13 @@ func publicSocketStore(t *testing.T) (*store.Store, *storetest.StatementRecorder
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice@example.com", "bob@example.com")
 	recorder := &storetest.StatementRecorder{}
-	traced := storetest.Reopened(t, database, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = recorder })
+	traced := tracePublicSocketStore(t, database, recorder)
 	return traced, recorder
+}
+
+func tracePublicSocketStore(t *testing.T, database *store.Store, tracer pgx.QueryTracer) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, database, func(cfg *pgxpool.Config) { cfg.ConnConfig.Tracer = tracer })
 }
 
 func countSocketStatements(statements []string, contains string) int {
@@ -106,6 +110,10 @@ func publicRoomKeepsExistingReadPace(t *testing.T) {
 	testwait.Receive(t, "the public room access notice", delivered)
 	checkedThrough(t, rig.served, clock, first, 2, time.Second, 1)
 	requireRoomOpen(t, "the public room after an access notice and two heartbeats", peer)
+	if err := peer.AskForDocument(); err != nil {
+		t.Fatalf("request the public document after an access notice: %v", err)
+	}
+	testwait.Receive(t, "the public room to answer a document request after the access notice", peer.Answers)
 	if n := countSocketStatements(recorder.Statements()[before:], "coalesce(a.project_key, ''), coalesce(p.visibility"); n != 1 {
 		t.Errorf("the public socket read the room's project %d times, want just the existing upgrade guard", n)
 	}
@@ -117,7 +125,9 @@ func publicAgentViewDoesNotReadSession(t *testing.T) {
 	const replay = `{"v":1,"kind":"replay","from":"the session's history"}`
 	const live = `{"v":1,"kind":"turn","from":"the session's next batch"}`
 	source.SetReplay(plannerSessionID, agentstream.Frame(replay))
-	rig := newLiveSocketRig(t, testServerOptions{store: database, agentStream: source, liveSocketPingClock: clocktest.Held()}, nil)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, agentStream: source, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
 	client := rig.dialBuild(t, "dev", asUser("bob@example.com"))
 	before := len(recorder.Statements())
 	client.subscribeAgent(t, "agent", plannerSessionID)
@@ -132,7 +142,8 @@ func publicAgentViewDoesNotReadSession(t *testing.T) {
 		t.Errorf("frame = %s, want %s", got, live)
 	}
 	statements := recorder.Statements()[before:]
-	if n := countSocketStatements(statements, "session_owners") + countSocketStatements(statements, "agent_sessions"); n != 0 {
+	if n := countSocketStatements(statements, "session_owners") + countSocketStatements(statements, "agent_sessions") +
+		countSocketStatements(statements, "session_content_visible"); n != 0 {
 		t.Errorf("one public agent view made %d session reads, want none", n)
 	}
 }
@@ -152,6 +163,11 @@ func publicDeliveryUsesOneView(t *testing.T) {
 	alice.send(t, deliverySubscribe("timeline", view))
 	bob.send(t, deliverySubscribe("timeline", view))
 	first, second := alice.snapshot(t, "timeline"), bob.snapshot(t, "timeline")
+	for _, snapshot := range []DeliveryLiveSnapshot{first, second} {
+		if _, ok := snapshot.Revs.Items["prs"]["acme/widgets#1"]; !ok {
+			t.Fatalf("snapshot revisions %v omit the seeded pull request", snapshot.Revs.Items)
+		}
+	}
 	hub := rig.served.deliveryHub
 	hub.mu.Lock()
 	count := len(hub.generation.views)
@@ -165,23 +181,36 @@ func publicDeliveryUsesOneView(t *testing.T) {
 
 func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	t.Parallel()
-	database, recorder := publicSocketStore(t)
+	database := storetest.Open(t)
+	seedPeople(t, database, "bob@example.com")
+	gate := storetest.NewStatementGate()
+	database = tracePublicSocketStore(t, database, gate)
 	notices := newNoticeHub(database)
 	held := &heldWrites{}
-	rig := newLiveSocketRig(t, testServerOptions{store: database, notices: notices.hub, liveSocketPingClock: clocktest.Held()}, held.listen)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, notices: notices.hub, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, held.listen)
 	delivered := make(chan struct{}, 1)
-	notices.hub.Handle(store.AccessChangedChannel, func(string) { delivered <- struct{}{} })
+	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(delivered) })
 	notices.run(t)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	client := rig.dialBuild(t, "dev", asUser("bob@example.com"))
 	subscribeEvents(t, client, "events", nil)
 	socket := rig.sockets(t, 1)[0]
 	held.hold(t)
-	before := len(recorder.Statements())
 	last := seedEvents(t, database, issue, 4, 0)
 	waitUntil(t, "three event frames queued behind one write", func() bool {
 		return held.waiting.Load() > 0 && len(socket.stream) == 3
 	})
+	reread := make(chan struct{})
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		if !strings.HasPrefix(query.SQL, eventSelect) || len(query.Args) != 3 {
+			return false
+		}
+		after, afterOK := query.Args[0].(int64)
+		through, throughOK := query.Args[1].(int64)
+		return afterOK && throughOK && after == last-3 && through >= last
+	}, func(context.Context, *pgx.Conn) { close(reread) })
 	accessWrite(t, database, "list a reader on a project that stays public", func(tx pgx.Tx) error {
 		_, _, err := access.AddPrincipal(t.Context(), tx, rig.served.deps.Events, "OPEN", access.PrincipalPerson, "bob@example.com", model.Actor{Kind: "user", ID: "alice@example.com"})
 		return err
@@ -192,25 +221,15 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 		t.Fatalf("access write ended at event %d, want %d after the four seeded events", end, last+1)
 	}
 	held.release()
-	var got []string
-	for range 5 {
-		got = append(got, eventFeedEvent(t, client, "events").ID)
-	}
-	want := make([]string, 0, 5)
+	end = seedEvents(t, database, issue, 1, 0)
 	for id := last - 3; id <= end; id++ {
-		want = append(want, strconv.FormatInt(id, 10))
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("public feed across the change = %v, want each event once in order: %v", got, want)
-	}
-	var replayed bool
-	for _, stmt := range recorder.Statements()[before:] {
-		if strings.Contains(stmt, "select e.id, e.issue_key,") && !strings.Contains(stmt, "c.created_at = $4") {
-			replayed = true
-			break
+		if got := nextEventID(t, client, "events"); got != id {
+			t.Fatalf("public feed across the change: got event %d, want %d", got, id)
 		}
 	}
-	if !replayed {
-		t.Error("the writer sent the queued frames without reading them again after the access notice")
+	select {
+	case <-reread:
+	default:
+		t.Error("the writer sent the queued frames without reading them again from the last written event")
 	}
 }

@@ -240,6 +240,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuseSignIn(w, signIn)
 		return
 	}
+	if _, carried := store.SocketReader(r.Context()); !carried {
+		r = r.WithContext(store.WithSocketReader(r.Context(), caller.Actor))
+	}
 	id, err := uuid.Parse(room)
 	if err != nil {
 		documentNotFound(w)

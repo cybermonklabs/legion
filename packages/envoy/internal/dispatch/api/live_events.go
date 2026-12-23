@@ -56,7 +56,7 @@ const (
 	// liveEventsBuffer is how many relayed events one events subscription may fall behind before
 	// the relay's stream drops it: 64. A dropped subscription subscribes to the relay again and
 	// catches up what it missed from the event log, within the replay's bounds
-	// (resumeAfterOverflow).
+	// (resumeEvents).
 	liveEventsBuffer = 64
 )
 
@@ -165,7 +165,12 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 		}
 	}
 
-	replay, err := s.resolveEventReplay(ctx, since, subscription.head, head, replacedFrom, behind)
+	readerCtx, epoch, err := s.socketViewContext(ctx, stream)
+	if err != nil {
+		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+		return
+	}
+	replay, err := s.resolveEventReplay(readerCtx, since, subscription.head, head, replacedFrom, behind)
 	if err != nil {
 		through := subscription.head
 		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log", err: err, through: &through, lag: replay.lag})
@@ -174,7 +179,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
-	if !sendReplayedEvents(ctx, stream, sub, replay.events) {
+	if !sendReplayedEvents(ctx, stream, sub, replay.events, epoch) {
 		return
 	}
 
@@ -191,7 +196,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	// A subscription that falls liveEventsBuffer events behind is dropped by the relay's stream,
 	// which closes its channel while the generation runs on (Stream.Publish). The loop reads what
 	// the channel still holds, subscribes again and catches up from the log what it missed after
-	// after (resumeAfterOverflow), then goes on live on the new subscription. A backlog past the
+	// after (resumeEvents), then goes on live on the new subscription. A backlog past the
 	// replay's bounds ends the subscription instead: the page subscribes again from the last id
 	// it applied, which resolves its position as any resume does.
 	//
@@ -201,56 +206,73 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	// as it then stands.
 	after := replay.after
 	for {
+		accessChanged := false
 		select {
 		case <-ctx.Done():
 			return
+		case <-epoch:
+			accessChanged = true
 		case event, open := <-subscription.events:
 			if open {
 				if event.Event.ID <= after {
 					continue
 				}
-				if stream.SendWait(ctx, liveEventFrame(sub, event)) != nil {
+				if stream.SendWait(ctx, liveEventFrameAt(sub, event, epoch)) != nil {
 					return
 				}
 				after = event.Event.ID
 				continue
 			}
+		}
+		select {
+		case <-subscription.ended:
+			endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "the event relay ended its run: the event log was reset, or the server is shutting down"})
+			return
+		default:
+		}
+		if accessChanged {
+			var open bool
+			after, open = writtenEventCursor(ctx, stream, replay.start)
+			if !open {
+				return
+			}
 			select {
 			case <-subscription.ended:
-				// The relay ended this generation: the log was reset under its cursor. The page
-				// subscribes again from the last id it applied. A shutdown ends the generation
-				// too, but it closes the socket with 1012 and stops its writer (live_socket.go),
-				// so no ended frame reaches the page then: this one is a reset's.
-				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "the event relay ended its run: the event log was reset, or the server is shutting down"})
+				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "the event relay ended before the access-change catch-up"})
 				return
 			default:
 			}
-			// Each drop logs one line, and so does what follows it: the catch-up, or the end. The
-			// drop itself counts nothing, so its lag is unknown; the line after it says what the
-			// catch-up counted.
+			readerCtx, epoch, err = s.socketViewContext(ctx, stream)
+			if err != nil {
+				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+				return
+			}
+		} else {
 			slog.Info("dispatch: the event relay dropped an events subscription that fell behind", "sub", sub, "after", after, "lag", replayLag{})
-			next, caughtUp, end := s.resumeAfterOverflow(ctx, after)
-			if end.reason != "" {
-				endEventsBehind(ctx, stream, sub, after, end)
-				return
-			}
-			subscription.cancel()
-			subscription = next
-			if !sendReplayedEvents(ctx, stream, sub, caughtUp.events) {
-				slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
-				return
-			}
-			slog.Info("dispatch: an events subscription caught up from the event log after a relay drop", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
-			after = caughtUp.after
 		}
+		next, caughtUp, end := s.resumeEvents(readerCtx, after)
+		if end.reason != "" {
+			endEventsBehind(ctx, stream, sub, after, end)
+			return
+		}
+		subscription.cancel()
+		subscription = next
+		if !sendReplayedEvents(ctx, stream, sub, caughtUp.events, epoch) {
+			slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
+			return
+		}
+		if !accessChanged {
+			slog.Info("dispatch: an events subscription caught up from the event log after a relay drop", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
+		}
+		after = caughtUp.after
 	}
 }
 
 // sendReplayedEvents writes each replayed event's frame on sub, in order; false once the
 // subscription has ended.
-func sendReplayedEvents(ctx context.Context, stream liveStreamer, sub string, events []relayedEvent) bool {
+func sendReplayedEvents(ctx context.Context, stream liveStreamer, sub string, events []relayedEvent, epoch <-chan struct{}) bool {
 	for _, event := range events {
-		if stream.SendWait(ctx, liveEventFrame(sub, event)) != nil {
+		if stream.SendWait(ctx, liveEventFrameAt(sub, event, epoch)) != nil {
 			return false
 		}
 	}
@@ -258,7 +280,7 @@ func sendReplayedEvents(ctx context.Context, stream liveStreamer, sub string, ev
 }
 
 // eventReplay is what one events subscription is replayed before its live events, or after an
-// overflow (resumeAfterOverflow): the events to send, whether they are everything the page lacks
+// overflow (resumeEvents): the events to send, whether they are everything the page lacks
 // (complete), the id its events_start names (start), the id at or below which the live loop
 // skips an event (after), and what the replay's reads counted of the backlog (lag), for the
 // lines that log a catch-up or an end.
@@ -399,9 +421,8 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
 	}
 	lag := replayLag{events: lagExactly(behind)}
-	// The replay serves whoever subscribed, and this read resolves no credential of theirs, so it
-	// reads as one that proves no author: an ask reserved for its author carries no detail here
-	// (refs' visibility registry).
+	// The socket reader is carried on ctx. Keep the existing author-independent
+	// rendering of the shared feed: an ask reserved for its author carries no detail here.
 	missed, err := s.readEventsAfterID(ctx, model.Actor{}, from, published, maxLiveReplay)
 	if err != nil {
 		return eventReplay{lag: lag}, err
@@ -424,15 +445,14 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 	return eventReplay{events: replayed, complete: complete, start: from, after: published, lag: lag}, nil
 }
 
-// resumeAfterOverflow answers a subscription the relay dropped, holding every event through after:
-// a new relay subscription and what it missed, (after, published] of that new subscription,
-// resolved as a resume from after (resolveEventReplay). The new subscription is made before the
+// resumeEvents hands over to a new relay subscription and replays what it missed
+// after the last retained event (resolveEventReplay). The new subscription is made before the
 // caller cancels the dropped one, so the generation runs on between them. A catch-up that is not
 // complete (past the replay's bounds, or from a log reset meanwhile) or that failed answers why in
 // end, whose reason is empty for one that caught up: the subscription then ends, and its page
 // subscribes again from the last id it applied. Which bound a backlog passed is the count its
 // read stopped at (replayThrough); a failed read and a reset name no bound.
-func (s *server) resumeAfterOverflow(ctx context.Context, after int64) (relaySubscription, eventReplay, eventsEnd) {
+func (s *server) resumeEvents(ctx context.Context, after int64) (relaySubscription, eventReplay, eventsEnd) {
 	next, err := s.eventRelay.subscribe(ctx, liveEventsBuffer)
 	if err != nil {
 		return relaySubscription{}, eventReplay{}, eventsEnd{reason: "could not subscribe to the event stream relay", err: err}
@@ -559,6 +579,12 @@ func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
 	return LiveEventFrame{
 		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,
 	}
+}
+
+func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) LiveEventFrame {
+	frame := liveEventFrame(sub, event)
+	frame.epoch, frame.position = epoch, event.Event.ID
+	return frame
 }
 
 // encodeLiveEvent is one event's own JSON encoding, which a frame carries whole. Its trees ride

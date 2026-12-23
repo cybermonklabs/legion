@@ -144,12 +144,31 @@ type streamedLiveSub struct {
 type liveSubscriptionStream struct {
 	socket  *liveSocket
 	stopped atomic.Bool
+	// Only the writer touches writtenEvent. An eventCursorBarrier reads it in queue order.
+	writtenEvent int64
 }
 
 // liveStreamFrame is one frame on a socket's stream queue, with the subscription that queued it.
 type liveStreamFrame struct {
 	from  *liveSubscriptionStream
 	frame any
+}
+
+// eventCursorBarrier reports the last successful event write after the writer
+// has drained that subscription's earlier frames, including discarded ones.
+type eventCursorBarrier chan int64
+
+func writtenEventCursor(ctx context.Context, stream liveStreamer, start int64) (int64, bool) {
+	reply := make(eventCursorBarrier, 1)
+	if stream.SendWait(ctx, reply) != nil {
+		return 0, false
+	}
+	select {
+	case last := <-reply:
+		return max(last, start), true
+	case <-ctx.Done():
+		return 0, false
+	}
 }
 
 func (stream *liveSubscriptionStream) SendWait(ctx context.Context, frame any) error {
@@ -228,17 +247,26 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		if held != nil && held.streamed != nil {
 			s.endLive(socket, sub, held)
 		}
-		subscription := deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume}
+		ctx := poolguard.WithTransactionTracking(socket.ctx)
+		var caller model.Actor
+		var err error
 		if kind == legionBoardView {
-			// A board is held to the projects its caller sees now (deliveryLiveSpec.seenBy), read
-			// as every route reads them (viewerOf), on the socket's own context.
-			viewer, err := s.viewerOf(poolguard.WithTransactionTracking(socket.ctx), socket.caller)
-			if err != nil {
-				slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)
-				socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees"))
-				return
-			}
-			subscription.Visible, subscription.Caller = viewer.Sees, socket.caller
+			// The board's admission reads the current grants independently of cached views.
+			caller = socket.caller
+			var viewer model.Viewer
+			viewer, err = s.viewerOf(ctx, caller)
+			caller.Viewer = &viewer
+		} else {
+			caller, _, err = s.liveSocketReader(ctx, socket)
+		}
+		if err != nil {
+			slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)
+			socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees"))
+			return
+		}
+		subscription := deliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller}
+		if kind == legionBoardView {
+			subscription.Visible = caller.Viewer.Sees
 		}
 		if s.deliveryHub.Subscribe(socket, subscription) {
 			socket.subs[sub] = &liveSub{}
