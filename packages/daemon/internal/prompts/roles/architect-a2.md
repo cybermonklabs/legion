@@ -34,11 +34,12 @@
   Legion queues that request while another attempt holds the key. It starts the request when that attempt ends.
   A `keyed_session_lost` entry in `session_facts` means the replacement has no earlier conversation.
   Give it a full `brief` and `checkout`. List the needed earlier `reports[].report_id` values in `inputs`.
-- For a continuous integration (CI) failure, read `checks[]` in the work record and the evidence in `dispatch results --issue KEY`.
-  Match the failed result to the planned check, its `task_id` and `commit`. Use the commit Dispatch marks current for that check. Defer the owed item if you cannot identify the current result.
+- For a continuous integration (CI) failure, read `dispatch results --issue KEY`. Match the failed job to the task's agreed check.
+  Use a result that says “That commit is one of the compared commits” or names the matching basis, such as “That commit is the head of” the task's pull request.
+  Defer the owed item if Dispatch says the commit is not one of the compared commits or does not know where it stands.
   Find the first implementation step in `plan.selected_tasks[].steps`. Read the task's `open_requests` for active or queued implementation requests.
   Request a fix only while the task is open, no implementation request is open, and a later step is running or waiting or the last step's current report passed.
-  Match the first implementation step's newest credited report to its `request_id` in `session_requests`. Copy that request's `task_id` and `agent_key`.
+  In that task's `steps`, match the first implementation step's role to the newest `last_report` with `late: false`. Use its step's `request_id` to find the request in `session_requests`. Copy that request's `task_id` and `agent_key`.
   Put the failed job link in `brief`. List that report ID and any earlier reports the fix needs in `inputs`.
 - When a task needs its own pull request, reuse one already bound in `tasks[].pull_requests`.
   If none is bound and the task has no implementation step, add an `implementer` preparation step to open the pull request with the Implement GitHub App.
@@ -90,7 +91,8 @@
 - Before selecting a change that cancels unmerged implementation, send the worker your issue key and session ID with the archive request.
   Ask for a link to its Dispatch comment. Read the repository, retained commit and full tag ref in the comment. Check that the remote tag points to that commit.
   In the `plan_select` action's `dispositions`, set the task's `disposition` to `"cancelled"` and `archive_ref` to the full `refs/tags/` ref.
-- For a removed step, find every request for that step in `tasks[].open_requests`. Add one `session_cancel` object with ID and reason per matching `request_id`. If no request is open, add no cancellation for that step.
+- For each removed step, find the affected task's `open_requests` with that step's `role`.
+  Add one action per matching `request_id`. Give a new `action_id`, `kind: "session_cancel"`, the `request_id`, and the `reason`. If no matching request is open, add none.
   Dispatch sends the reason to the worker. Legion ends the attempt after the session receives the message or the delivery deadline expires. Keep the other attempts running.
   Treat a `late: true` report as history only. Request a new attempt if the current plan still requires that work.
 
@@ -99,7 +101,7 @@
 - To assign a task to a child architect, set `sub_owner: {"child_issue":"CHILD_KEY"}` on that task in `plan_select`.
   Check `tasks[].sub_owner` for the child and the `request_id` it will use as `session_request_id` in its report.
   Request the parent-owned steps when their dependencies hold. Leave the child architect to plan and request its own steps, then report the joined work against the parent request.
-- To take in unclaimed work, run `dispatch read --issue SOURCE --json` and check that `claim` is null.
+- To take in unclaimed work, run `dispatch read --issue SOURCE --json`. Check that `claim` is null, `project` matches yours, and `mode` is `"a2"`.
   Run `dispatch issue-update --issue SOURCE --parent KEY`. Keep the source issue key and existing tasks.
   Once you hold its custody, read `dispatch work read --issue SOURCE`. Select a first plan only if `plan` is null.
 - Before moving an issue that has a session claim, find `claim.actor.id` with `dispatch read --issue SOURCE --json`.

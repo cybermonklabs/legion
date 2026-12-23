@@ -38,7 +38,7 @@ import (
 
 var updateGolden = flag.Bool("update", false, "rewrite the manifest goldens this package pins")
 
-func TestArchitectPodUsesResolvedKind(t *testing.T) {
+func TestArchitectPodEnvironmentMapsResolvedKind(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleReviewer} {
 		spec := runtime.SpawnSpec{

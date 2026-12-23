@@ -76,6 +76,20 @@ e4_ask_answered() {
       "$run_dir/work.json" >/dev/null
 }
 
+e4_check_issue_asks() {
+  local ask=$1 parent=$2 child=$3 source=$4 key
+  for key in "$parent" "$child" "$source"; do
+    architect_a2_read "issues/$key/asks?state=all&limit=200" >"$run_dir/asks-$key.json" ||
+      fail "Dispatch could not list asks for $key"
+  done
+  jq -es --arg id "$ask" --arg parent "$parent" '
+    length == 3 and all(.[]; .offset == 0 and
+      (.items | type) == "array" and .total == (.items | length)) and
+    [.[].items[] | {id, issue_key}] == [{id: $id, issue_key: $parent}]' \
+    "$run_dir/asks-$parent.json" "$run_dir/asks-$child.json" "$run_dir/asks-$source.json" >/dev/null ||
+    fail "expected only the waited ask $ask across $parent, $child and $source"
+}
+
 e4_key_busy() {
   local record="$run_dir/work.json" state="$run_dir/state-busy.json"
   e4_record "$issue" "$record" && daemon_state >"$state" &&
@@ -151,9 +165,17 @@ e4_cancelled() {
       "$run_dir/engine-events.json" >/dev/null
 }
 
+e4_cancel_reason() {
+  jq -er --arg request "$1" '
+    [.decisions[].actions[] | select(.kind == "session_cancel" and .request_id == $request) | .reason] |
+    select(length == 1) | .[0] | strings | select(length > 0)' "$run_dir/work.json"
+}
+
 e4_cancel_cards() {
   jq -c --arg reason "$1" --arg request "$2" 'select(.type == "custom_message" and .customType == "envoy-message" and
-    .details.dispatchMessageId == $request and (.content | any(.. | strings; contains($reason))))' "$3"
+    .details.dispatchMessageId == $request and (.content | any(.. | strings;
+      split("\n") | any(.[]; sub("^ +"; "") |
+        . == ("body: " + $reason) or . == ("body: " + ($reason | @json))))))' "$3"
 }
 
 e4_late_report() {
@@ -321,6 +343,7 @@ EOF
   edited_at=$(jq -er '.edited_at // "null"' "$run_dir/ask-before-answer.json")
   architect_a2_operator answer --ask "$ask" --edited-at "$edited_at" --text cedar >"$run_dir/answer.txt"
   until_true 600 "the same declared wait to wake and its answer obligation to be decided" e4_ask_answered "$ask"
+  e4_check_issue_asks "$ask" "$parent" "$child" "$source"
   pass
 
   begin e4-key-busy-and-resume
@@ -345,14 +368,16 @@ EOF
   : >"$work/e4-cancel-go"
   until_true 600 "one reason receipt followed by the attempt ending" e4_cancelled "$request"
   path=$(e4_session_file "$session")
-  cancel_reason='E4: the fixture replaced the draft.'
-  jq -c --arg request "$request" 'select(.details.dispatchMessageId != $request)' "$path" >"$run_dir/without-cancel.jsonl"
-  e4_cancel_cards "$cancel_reason" "$request" "$run_dir/without-cancel.jsonl" >"$run_dir/cancel-control.jsonl"
-  [[ ! -s $run_dir/cancel-control.jsonl ]] ||
-    fail "the cancellation check passed without the Envoy message"
+  cancel_reason=$(e4_cancel_reason "$request") || fail "Dispatch did not record one reason for cancellation $request"
   e4_cancel_cards "$cancel_reason" "$request" "$path" >"$run_dir/cancel-card.jsonl"
   jq -es 'length == 1' "$run_dir/cancel-card.jsonl" >/dev/null ||
-    fail "the exact worker's transcript does not contain the cancellation reason once"
+    fail "the exact worker's transcript does not contain the recorded cancellation reason once"
+  jq -c --arg request "$request" 'if .details.dispatchMessageId == $request
+    then .content = "envoy:\n    body: fixture control replaced the reason\n" else . end' \
+    "$path" >"$run_dir/wrong-cancel-reason.jsonl"
+  e4_cancel_cards "$cancel_reason" "$request" "$run_dir/wrong-cancel-reason.jsonl" >"$run_dir/cancel-control.jsonl"
+  [[ ! -s $run_dir/cancel-control.jsonl ]] ||
+    fail "the cancellation check accepted the exact request with the wrong reason"
   architect_a2_read "issues/$issue" | jq --arg id "$(uuidgen)" --arg request "$request" --arg attempt "$attempt" '
     {request_id:$id, run_epoch, mode_epoch, expected_revision:.last_seq, authority_epoch:null,
       session_request_id:$request, session_attempt:$attempt, outcome:"pass", work_round:1, round_id:null,
@@ -389,5 +414,9 @@ EOF
   begin e4-preparation
   until_true 600 "the selected preparation and review steps to report at one head" e4_prep_reports
   e4_prep_receipts || fail "the Implement App must open the pull request, and the Review App must approve its exact head"
+  pass
+
+  begin e4-person-only-asks
+  e4_check_issue_asks "$ask" "$parent" "$child" "$source"
   pass
 }
