@@ -236,6 +236,148 @@ func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *t
 	}
 }
 
+func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
+	t.Parallel()
+	for _, replacement := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replacement=%t", replacement), func(t *testing.T) {
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			p := readinessTestPull("MERGEABLE", "base")
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			merge := p["potentialMergeCommit"].(map[string]any)
+			sha := strings.Repeat("8", 40)
+			if replacement {
+				if err := r.sweepGitHubReadiness(ctx); err != nil {
+					t.Fatal(err)
+				}
+				p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
+				merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
+			}
+			merge["oid"] = sha
+			merge["readinessMerge"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 10)
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			e := readinessDelivery(t, "check_run", map[string]any{"action": "created", "repository": map[string]any{"full_name": "acme/widgets"},
+				"check_run": map[string]any{"id": 20, "head_sha": sha, "name": "ci-ok", "status": "queued", "app": map[string]any{"id": 15368}}})
+			if _, err := in.route(ctx, nil, e); err != nil {
+				t.Fatal(err)
+			}
+			err := r.sweepGitHubReadiness(ctx)
+			got := readGitHubReadinessTest(t, r)
+			if got["merge_checks"] != nil || !errors.Is(err, errReadinessIncomplete) {
+				t.Errorf("unobserved test merge exposed run 10 after queued run 20: %v (sweep %v)", got["merge_checks"], err)
+			}
+			merge["readinessMerge"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 20)
+			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["merge_checks"] == nil {
+				t.Fatalf("a completed read of the witnessed run did not restore test merge checks: %v", err)
+			}
+		})
+	}
+}
+
+func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	p := readinessTestPull("MERGEABLE", "base")
+	p["readinessHead"] = readinessCheckRollup("head-7", "ci-ok", "QUEUED", "", 20)
+	fake.pulls = []map[string]any{p}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	primeReadiness(t, r)
+	got := readGitHubReadinessTest(t, r)["head_checks"].(map[string]any)
+	if runs := got["contexts"].([]any); len(runs) != 1 || runs[0].(map[string]any)["run"] != float64(20) {
+		t.Fatalf("the first read did not save queued run 20: %v", got)
+	}
+	p["readinessHead"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
+	for range 2 {
+		err := r.sweepGitHubReadiness(t.Context())
+		if got := readGitHubReadinessTest(t, r)["head_checks"]; got != nil || !errors.Is(err, errReadinessIncomplete) {
+			t.Errorf("a later read exposed superseded successful run 10: %v (sweep %v)", got, err)
+		}
+	}
+	p["readinessHead"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 21)
+	if err := r.sweepGitHubReadiness(t.Context()); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
+		t.Fatalf("a newer run did not restore head checks: %v", err)
+	}
+}
+
+func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	p := readinessTestPull("MERGEABLE", "base")
+	fake.pulls = []map[string]any{p}
+	primeReadiness(t, r)
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	deliver := func(id int64, login, state, at string) {
+		t.Helper()
+		key := fmt.Sprintf("review-%d", id)
+		body := windowReviewBody(7, id, login, state, "head-7", "head-7", at)
+		body["review"].(map[string]any)["node_id"] = key
+		if _, err := in.route(ctx, nil, windowBodyEnvelope(t, key, "pr.7.review", "pull_request_review", body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setOpinion := func(id int, login, at string) {
+		p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
+			map[string]any{"id": fmt.Sprintf("review-%d", id), "databaseId": id, "state": "APPROVED", "submittedAt": at,
+				"author": map[string]any{"login": login}, "commit": map[string]any{"oid": "head-7"}},
+		}
+	}
+	deliver(701, "alice", "changes_requested", "2026-09-03T12:01:00Z")
+	deliver(702, "bob", "approved", "2026-09-03T12:02:00Z")
+	setOpinion(702, "bob", "2026-09-03T12:02:00Z")
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
+		t.Fatalf("Bob's approval let a stale APPROVED decision clear Alice's request: %v", err)
+	}
+	deliver(703, "alice", "approved", "2026-09-03T12:03:00Z")
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
+		t.Fatalf("Alice's approval delivery let a read that missed it clear the request: %v", err)
+	}
+	setOpinion(703, "alice", "2026-09-03T12:03:00Z")
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
+		t.Fatalf("the read of Alice's replacement approval left the decision unread: %v", err)
+	}
+	setOpinion(702, "bob", "2026-09-03T12:02:00Z")
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
+		t.Fatalf("a subsequent replica missed Alice's replacement but restored approval: %v", err)
+	}
+}
+
+func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	p := readinessTestPull("MERGEABLE", "base")
+	fake.pulls = []map[string]any{p}
+	primeReadiness(t, r)
+	fake.base = "base-2"
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	for _, move := range [][2]string{{"base-1", "base-2"}, {"base", "base-1"}} {
+		e := windowBodyEnvelope(t, "push-"+move[1], "push.branch.main", "push", windowPushBody(move[0], move[1], "file.txt"))
+		if _, err := in.route(ctx, nil, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
+	merge := p["potentialMergeCommit"].(map[string]any)
+	merge["oid"] = "test-merge-2"
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["conflict"] != "UNKNOWN" {
+		t.Fatalf("a stale test merge cleared the conflict invalidation: %v", err)
+	}
+	merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
+	err := r.sweepGitHubReadiness(ctx)
+	got := readGitHubReadinessTest(t, r)
+	if err != nil || got["conflict"] != "MERGEABLE" || got["base"] != "base-2" {
+		t.Fatalf("reverse pushes pinned conflict away from GitHub's verified base: %v (sweep %v)", got, err)
+	}
+}
+
 type readinessWebhookSink struct {
 	in       *Intake
 	sequence uint64
