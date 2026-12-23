@@ -128,6 +128,8 @@ type intakeTuning struct {
 	// a test that moves the hold clock on it moves it past an armed tick (heldDurable.run). Nil
 	// outside tests.
 	checked atomic.Pointer[func()]
+	// recordWatchAttached lets the watch tests wait until snapshots can be delivered.
+	recordWatchAttached atomic.Pointer[func()]
 	// awaitingSettings, when set, runs as Intake.Run begins to wait for its settings cache's first
 	// read (SettingsCache.Read), so a test knows the intake is waiting for it. Nil outside tests.
 	awaitingSettings atomic.Pointer[func()]
