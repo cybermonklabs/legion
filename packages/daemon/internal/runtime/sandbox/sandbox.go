@@ -247,7 +247,6 @@ type Runtime struct {
 	podShapes map[podShapeKey]string
 	// cacheConfig is how each repository's cache is made, cacheRepositories the repositories the
 	// caches follow, those of the project's live issue records and of the launches since the
-	// daemon last read them, paused the project's pause flag, which holds the cache sweep
 	// (Options.RepositoryCache, Options.CacheRepositories, Options.Paused), and cacheDial opens
 	// every connection the health read makes (net.Dialer's own; a test routes the Service's name
 	// itself).

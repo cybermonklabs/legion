@@ -16,7 +16,6 @@ import (
 // to the one and starting to the other. localInitFailure lives here too. It reads failedInit's
 // failure again, for a kept volume (keptVolume): whether the failure is the volume's own fault,
 // which a new volume cures. And so does beforeLaunchers, the widest of these readings: a pod whose
-// launchers cannot have started, which a stop reads as having nothing to stop (Suspend).
 // neverStarted lives here too, though it reads a pod's conditions rather than its init containers,
 // and judges every pod the runtime launches, the project controller's as well as an issue's: a pod
 // scheduled onto a node that never made it ready to start, which a relaunch replaces rather than
