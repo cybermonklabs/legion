@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sentStatements records individual queries and the statements in opening batches.
 type sentStatements struct {
 	mu  sync.Mutex
 	sql []string
@@ -49,13 +48,10 @@ func (s *sentStatements) statements() []string {
 	return slices.Clone(s.sql)
 }
 
-// tookEpochLine is the line a daemon logs once its boot took its project's leader epoch.
 const tookEpochLine = "legion daemon took the leader epoch of its project"
 
-// deposedLine is the line a daemon logs when a write of its store found a newer epoch.
 const deposedLine = "legion daemon was deposed: another boot of its project took a newer leader epoch"
 
-// awaitServed waits for b's daemon to serve, failing the test on any other answer.
 func awaitServed(t *testing.T, b *separateBoot) {
 	t.Helper()
 	if err := testwait.Receive(t, "the daemon's serve", b.answers); err != errServed {
@@ -63,8 +59,6 @@ func awaitServed(t *testing.T, b *separateBoot) {
 	}
 }
 
-// firstHolding and lastHolding are the index of the first and the last statement of sent that
-// holds part, -1 for none.
 func firstHolding(sent []string, part string) int {
 	return slices.IndexFunc(sent, func(sql string) bool { return strings.Contains(sql, part) })
 }
@@ -115,7 +109,6 @@ func TestADeposedDaemonExitsAndWritesNothingMore(t *testing.T) {
 	if _, err := observer.Exec(context.Background(), `update leader set epoch = epoch + 1 where project = $1`, cfg.Project); err != nil {
 		t.Fatal(err)
 	}
-	// The stop stamps the boot: a write, which the gate finds deposed.
 	_ = b.stop(t)
 	if code := testwait.Receive(t, "the deposed daemon's exit", exits); code != 1 {
 		t.Fatalf("the deposed daemon exited with status %d, want 1", code)

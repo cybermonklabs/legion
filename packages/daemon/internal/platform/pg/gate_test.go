@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// leaderDatabase is a database of its own with the table the leader migration creates, read from
-// the embedded migration itself, and statement_probe (id int).
 func leaderDatabase(t *testing.T, prefix string) string {
 	t.Helper()
 	all, err := migrations.All()
@@ -55,8 +53,6 @@ func leaderDatabase(t *testing.T, prefix string) string {
 	return dsn
 }
 
-// gatedPool is a pool on dsn gated on project, whose connections report to the tracer it returns,
-// and whose deposals count in the counter it returns.
 func gatedPool(t *testing.T, dsn, project string) (*Pool, *sentTracer, *atomic.Int32) {
 	t.Helper()
 	sent := &sentTracer{}
@@ -70,9 +66,6 @@ func gatedPool(t *testing.T, dsn, project string) (*Pool, *sentTracer, *atomic.I
 	return pool, sent, &deposed
 }
 
-// observerOf is a pgx pool on dsn, outside every gate and class: the test's own reads of the
-// database. dsn holds pool keys (testdb.Database), which a pool reads and a plain connection would
-// send the server as settings.
 func observerOf(t *testing.T, dsn string) *pgxpool.Pool {
 	t.Helper()
 	observer, err := pgxpool.New(context.Background(), dsn)
@@ -83,7 +76,6 @@ func observerOf(t *testing.T, dsn string) *pgxpool.Pool {
 	return observer
 }
 
-// rowsOf is the number of statement_probe rows of id on dsn, read on a connection of its own.
 func rowsOf(t *testing.T, dsn string, id int) int {
 	t.Helper()
 	observer, err := pgxpool.New(context.Background(), dsn)
@@ -211,7 +203,7 @@ func TestTheEpochTakeWaitsForEachOpenWriteOfTheOlderEpoch(t *testing.T) {
 	inBody, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	open := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(open) // a failure below still lets A's write end before the pools close
+	t.Cleanup(open)
 	wrote := make(chan error, 1)
 	writeCtx := testwait.Context(t)
 	go func() {
@@ -328,7 +320,6 @@ func TestAWriteBeforeTheEpochTakeIsRefusedBeforeItIsSent(t *testing.T) {
 	if got := sent.with(""); len(got) != before {
 		t.Fatalf("the refused writes sent %q, want nothing", got[before:])
 	}
-	// A read runs before the take, and so does the take, which writes without the gate.
 	if err := pool.Read(ctx, ReadCommitted, func(ctx context.Context, tx Tx) error {
 		_, err := tx.Exec(ctx, Read("select 1"))
 		return err
@@ -429,9 +420,6 @@ func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *
 	})
 }
 
-// ungatedWrites are the functions of this package that write with no opening batch: the migration
-// form's transaction, the take's, a dialled connection's send outside any transaction, and a pooled
-// connection handed out outside any transaction (Acquire).
 var ungatedWrites = map[string]bool{"(*Session).Migrate": true, "(*Pool).TakeEpoch": true, "(*Conn).Exec": true, "(*Pool).Acquire": true}
 
 const (
@@ -439,9 +427,6 @@ const (
 	mergeHistoryCensus = "cmd/legion readMergeCandidates"
 )
 
-// wantUngatedWriters inventories the unbatched writers, direct pool constructors, and the
-// transaction openers in the report and census functions. Read function objects from the type
-// checker so aliasing a writer still counts.
 func wantUngatedWriters(t *testing.T, want map[string]int) {
 	t.Helper()
 	loaded, _, repository := daemonModule(t)
@@ -533,8 +518,6 @@ func wantUngatedWriters(t *testing.T, want map[string]int) {
 	}
 }
 
-// readOnlyStoreCall accepts only a directly called store.TransactWith whose options set
-// pgx.ReadOnly. An alias, missing mode, or opaque options value is not proof of a read.
 func readOnlyStoreCall(call *ast.CallExpr, info *types.Info) *ast.Ident {
 	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if !ok || len(call.Args) != 4 {
@@ -571,7 +554,6 @@ func readOnlyStoreCall(call *ast.CallExpr, info *types.Info) *ast.Ident {
 
 const typedPkgPath = "github.com/sjawhar/legion/daemon/internal/platform/pg"
 
-// funcName is a declaration's name as a guard lists it: "(*T).M" for a method, "f" for a function.
 func funcName(fn *ast.FuncDecl) string {
 	if fn.Recv == nil || len(fn.Recv.List) == 0 {
 		return fn.Name.Name
@@ -656,8 +638,6 @@ func TestNoTransactionOnTheDaemonsDatabaseTakesSQLTextFromItsOptions(t *testing.
 	injectedLevel := pgx.TxIsoLevel("read committed read write; set transaction read write; --")
 	commitThenInsert := func(id int) string { return fmt.Sprintf("commit; insert into statement_probe values (%d)", id) }
 	before := len(sent.with(""))
-	// Each row's probe id is its index plus one: its body inserts that id, or, where commitInserts is
-	// set, its CommitQuery does after the COMMIT, and the count reads that id.
 	for i, refusal := range []struct {
 		name          string
 		on            BeginPool

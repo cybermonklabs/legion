@@ -13,26 +13,16 @@ import (
 
 const sessionEndBound = 5 * time.Second
 
-// Session is one pooled connection that its caller holds across statements, until Release or
-// Close: the merge-read slot, whose session lock must stay on one connection, and the migrator,
-// whose session it resets before the connection goes back. It counts in use in the class of the
-// context it was taken on (ClassOf) from the hand-out until Release or Close, and the guard refuses
-// its caller a second pooled connection for as long. Its caller serializes its calls.
 type Session struct {
 	pool    *Pool
 	conn    *pgxpool.Conn
 	handout *handout
 	once    sync.Once
-	// held is each session lock TryLock took and Unlock has not freed, which Release frees.
-	held []Key
-	// reset is whether Migrate ran on the connection, so its session must be reset before the
-	// connection goes back to the pool.
-	reset bool
-	// ended is whether Release or Close has run: the connection is no longer the session's to use.
-	ended bool
+	held    []Key
+	reset   bool
+	ended   bool
 }
 
-// Session takes a pooled connection in the class ctx names, through the pool's one hand-out.
 func (p *Pool) Session(ctx context.Context) (*Session, error) {
 	conn, handed, err := p.acquire(ctx)
 	if err != nil {
@@ -41,8 +31,6 @@ func (p *Pool) Session(ctx context.Context) (*Session, error) {
 	return &Session{pool: p, conn: conn, handout: handed}, nil
 }
 
-// TryLock takes a session lock of the registry, one that takes no arguments, on the session's
-// connection, and never waits.
 func (s *Session) TryLock(ctx context.Context, key Key) (bool, error) {
 	taken, err := TryLock(ctx, s.conn, key)
 	if err == nil && taken {
@@ -51,7 +39,6 @@ func (s *Session) TryLock(ctx context.Context, key Key) (bool, error) {
 	return taken, err
 }
 
-// Unlock frees a session lock TryLock took on the session's connection.
 func (s *Session) Unlock(ctx context.Context, key Key) (bool, error) {
 	unlocked, err := Unlock(ctx, s.conn, key)
 	if err == nil && unlocked {
@@ -62,25 +49,12 @@ func (s *Session) Unlock(ctx context.Context, key Key) (bool, error) {
 	return unlocked, err
 }
 
-// Transact runs write in one transaction on the session's connection through the pool's own
-// commit machinery (TransactRaw), so write's hooks and bounds are those of every other transaction.
-// Its statements pass the argument rule, and it counts in the session's class. It begins as every
-// write of the pool begins (beginOn), so on a gated pool it holds the leader gate.
 func (s *Session) Transact(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return TransactRaw(ctx, &sessionBegin{session: s}, pgx.TxOptions{}, write)
 }
 
-// ErrSessionEnded is a session's Transact after its Release or Close: the connection is no longer
-// the session's, and a transaction on another one would not hold the session's lock.
 var ErrSessionEnded = errors.New("platform/pg: the session has ended")
 
-// sessionBegin begins the session's transaction on the session's connection, once, and refuses
-// where the session has already ended (ErrSessionEnded). Every later begin through it is an
-// outcome read of a commit whose reply was lost (readOutcome, and the watcher's pollOutcome, which
-// runs after Transact returns and so after the caller may have given the session's connection
-// back), so it takes a connection of the pool's and never reads the session's. The first begin runs
-// on the session's caller, which serializes it with Release and Close; a later one may run on the
-// watcher, which reads only begun, set before the watcher starts.
 type sessionBegin struct {
 	session *Session
 	begun   bool
@@ -102,16 +76,10 @@ func (b *sessionBegin) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	if err != nil {
 		return nil, err
 	}
-	// No conn: the transaction's end gives nothing back, since the session holds the connection.
 	tx.handout = b.session.handout
 	return tx, nil
 }
 
-// Release gives the connection back, once: it frees each session lock the session still holds,
-// resets a migration's session, then returns the connection to the pool. A connection pgx has
-// already closed returns to the pool, which destroys it. One whose unlock or reset failed carries a
-// session nobody knows, so Release removes it from the pool and closes it (Close), which ends its
-// session and every lock it held, and logs the failure at WARN.
 func (s *Session) Release(ctx context.Context) {
 	s.release(ctx, "")
 }
@@ -136,15 +104,6 @@ func (s *Session) release(ctx context.Context, migration string) {
 	})
 }
 
-// end frees the session's locks and resets a migration's session.
-//
-// The reset runs DISCARD ALL and then pgx's DeallocateAll. DISCARD ALL gives each setting its reset
-// value, ends a SET ROLE, and drops temporary tables and the server's prepared statements. pgx
-// caches prepared statements on each connection, and after DISCARD ALL it would still name
-// statements the server dropped, so the next cached query would fail with SQLSTATE 26000;
-// DeallocateAll empties those caches. The reset keeps the idle bound: Open gives it to each
-// connection as a startup parameter, and DISCARD ALL gives such a setting its startup value, not
-// the server's default.
 func (s *Session) end(ctx context.Context) error {
 	for _, key := range s.held {
 		unlocked, err := Unlock(ctx, s.conn, key)
@@ -165,8 +124,6 @@ func (s *Session) end(ctx context.Context) error {
 	return s.conn.Conn().DeallocateAll(ctx)
 }
 
-// Close removes the connection from the pool and closes it, once, which ends its session and every
-// lock it held.
 func (s *Session) Close(ctx context.Context) {
 	s.once.Do(func() {
 		s.ended = true
@@ -175,8 +132,6 @@ func (s *Session) Close(ctx context.Context) {
 	})
 }
 
-// close closes the connection on a context ctx's end does not cancel, bounded by sessionEndBound,
-// so the Terminate is sent even for a caller that stopped.
 func (s *Session) close(ctx context.Context) {
 	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionEndBound)
 	defer cancel()

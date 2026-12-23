@@ -5,14 +5,6 @@ import (
 	"time"
 )
 
-// TestADiffGitHubCannotBuildIsADeployThatDoesNotHold: GitHub's compare of a deploy's commit with a
-// merge commit builds its diff from their merge base to the merge, and where the deploy holds the
-// merge that base is the merge itself and the diff is empty, never too long to generate. So
-// GitHub's 422 `not_available` ("this diff is taking too long to generate") is its answer that
-// the deploy does not hold the merge. Where a pull request's first candidate answers it, the first
-// pass stores that pair's no in commit_holds, reads no commit, goes on to the second candidate,
-// which holds the merge, and attributes the pull request to it, recording no end of a turn
-// (attribution_tried_at). The next pass asks GitHub nothing about the pull request.
 func TestADiffGitHubCannotBuildIsADeployThatDoesNotHold(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)

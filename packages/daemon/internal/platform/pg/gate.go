@@ -64,14 +64,6 @@ const (
 	nextEpoch = `insert into leader (project, epoch) values ($1, 1) on conflict (project) do update set epoch = leader.epoch + 1, boot = null returning epoch`
 )
 
-// refuseOptionsText refuses options that carry SQL text pgx would send as given (ErrOptionsText): a
-// BeginQuery, sent in place of the BEGIN pgx builds from the other fields; a CommitQuery, sent in
-// place of COMMIT; and an IsoLevel, AccessMode or DeferrableMode that is not empty or one of pgx's
-// constants, each written into that BEGIN as given. Any of them can open a read-only transaction
-// read-write, or run a statement after the COMMIT, past the leader gate. admitBegin and
-// Conn.BeginTx call it before anything else. SessionStoreConn.BeginTx does not: the session
-// database's client sends its whole opening as a BeginQuery, and that database holds no project's
-// data.
 func refuseOptionsText(options pgx.TxOptions) error {
 	switch {
 	case options.BeginQuery != "":
@@ -113,8 +105,6 @@ func (p *Pool) admitWrite(options pgx.TxOptions) error {
 	return nil
 }
 
-// depose records the deposal e found, calls the gate's Deposed once with the first one, and
-// returns that first one: from it on, the pool refuses each write (admitWrite).
 func (p *Pool) depose(e *DeposedError) *DeposedError {
 	if !p.deposed.CompareAndSwap(nil, e) {
 		return p.deposed.Load()

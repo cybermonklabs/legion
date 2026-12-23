@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// roundTrips records each round trip a pool's connections make: a query (Exec, Query, QueryRow,
-// COMMIT) as its text, and a batch as its texts joined with " ; " under "batch: ".
 type roundTrips struct {
 	mu    sync.Mutex
 	trips []string
@@ -73,7 +71,6 @@ func TestAWriteTransactionSpendsTwoRoundTripsBeyondItsBody(t *testing.T) {
 		_, err := tx.Exec(ctx, Write("insert into statement_probe values (1)"))
 		return err
 	}
-	// The first run prepares the body's statement; the second sends what every later run sends.
 	for run := range 2 {
 		trips.take()
 		if err := pool.Write(ctx, write); err != nil {
@@ -125,7 +122,6 @@ func TestADeclaredFirstStatementIsSentInTheOpeningBatch(t *testing.T) {
 		if xid != tx.Xid() {
 			t.Errorf("Tx.Xid = %q, the server's id = %q", tx.Xid(), xid)
 		}
-		// The body's context declares nothing: a write it opens joins, and sends no declaration.
 		return pool.Write(ctx, func(context.Context, Tx) error { return nil })
 	})
 	if err != nil {

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 )
 
-// Boot replay calls the store's guarded reader for the project's unapplied launches. The trace
-// checks this call path in addition to the record package's test of the reader's guard.
 func TestReplayLaunchesSendsItsReadOfTheProjectsLaunches(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

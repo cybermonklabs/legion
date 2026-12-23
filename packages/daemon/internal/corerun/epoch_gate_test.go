@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// sentText records each statement a store's connections send, each statement of a batch among
-// them (pgx.QueryTracer, pgx.BatchTracer): a write's BEGIN is the first statement of its opening
-// batch.
 type sentText struct {
 	mu  sync.Mutex
 	sql []string

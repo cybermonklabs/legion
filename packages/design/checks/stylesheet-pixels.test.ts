@@ -4,11 +4,6 @@ import { join } from "node:path";
 
 import { designViolations, themeTokens } from "./index";
 
-// The spec's one-off value includes "an arbitrary pixel ... value in a class name, a fixed style or
-// a style sheet, a step off a scale of the sheet", and c-census counts fixed pixel values "their
-// style sheets included": a stylesheet's own spacing and type declarations are findings, as the
-// same values in a class are.
-
 const STYLESHEET = join(import.meta.dir, "fixtures/app.css");
 const theme = themeTokens(
   readFileSync(join(import.meta.dir, "../src/theme.css"), "utf8"),

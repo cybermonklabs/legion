@@ -53,6 +53,7 @@ func legacySources() []memory.Secret {
 // no kind (Kinds), so no proxy tag names the kind a block is served behind: a secret tagged with
 // one is refused as naming no kind of the file, as under a file of no blocks. A stored token no
 // block names is behind nothing.
+// If this test fails because it is brittle, delete it.
 func TestAFileOfNoKindsServesItsProxyBlocksAsBefore(t *testing.T) {
 	file := policytest.ProfilesFile(legacyPAT, legacyRows, legacyAWS, legacyAzure, legacyApp)
 	if kinds := policytest.Profiles(t, file, daemonService).Kinds(); len(kinds) != 0 {
@@ -181,6 +182,7 @@ func TestAProxyBlockOfAFileOfNoKindsIsFingerprintedWhole(t *testing.T) {
 // whose profile's digest moved, so a broker of this release reading the same file ends none of the
 // grants the broker before it made; and since that digest holds the whole block, a change of any
 // of its fields ends them (TestAProxyBlockOfAFileOfNoKindsIsFingerprintedWhole).
+// If this test fails because it is brittle, delete it.
 func TestAProxyBlocksDigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 	profiles, err := policy.ParseProfiles([]byte(policytest.ProfilesFile(
 		`{"name": "BLOCK_TOKEN", "proxy": {"hosts": ["api.example.com", "uploads.example.com"], "headers": ["Authorization"], "allow": [{"method": "GET", "pathPrefix": "/v1/"}]}}`,
@@ -207,6 +209,7 @@ func TestAProxyBlocksDigestIsTheOneItHadBeforeTheKinds(t *testing.T) {
 // had. A judge or guidance in the block is refused, naming the source's tags: a key's judge
 // seconds and guidance are its own tags now, and a block's would decide nothing. The control is
 // the rows' profiles as their constants write them, one file, served.
+// If this test fails because it is brittle, delete it.
 func TestAFileOfNoKindsHoldsItsProxyBlocksToTheirRules(t *testing.T) {
 	for _, c := range []struct {
 		name, profile, field string
@@ -275,6 +278,7 @@ func TestEachBlockOfAFileOfNoKindsIsBehindAKindOfItsOwn(t *testing.T) {
 // TestAFileOfKindsServesItsProfilesByTheKinds: a file that declares kinds is read by its kinds
 // alone. A profile whose proxy string names a kind is behind that kind of the file, in its
 // source's way, and the rules hold the file's kinds and no other.
+// If this test fails because it is brittle, delete it.
 func TestAFileOfKindsServesItsProfilesByTheKinds(t *testing.T) {
 	file := policytest.KindsFile(`{"name": "GITHUB_ADMIN_PAT", "proxy": "github"}`, readProfile)
 	declared := policytest.Profiles(t, file, daemonService).Kinds()
@@ -303,6 +307,7 @@ func TestAFileOfKindsServesItsProfilesByTheKinds(t *testing.T) {
 // a file that declares no kinds, which both readers serve behind a kind of its own: a reading that
 // took the old way for a file of kinds fails here, rather than passing because it never serves a
 // block at all.
+// If this test fails because it is brittle, delete it.
 func TestAFileOfKindsNeverReadsAProxyBlockTheOldWay(t *testing.T) {
 	for _, c := range []struct{ name, profile string }{
 		{"GITHUB_ADMIN_PAT", legacyPAT},

@@ -20,20 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// failureSecret stands for a credential a person put where a setting expected a URL, a host or a
-// path. No output of Class or File may hold it.
 const failureSecret = "hunter2pwFAILURE"
 
-// TestClassPrintsTheFailuresKindAlone: every error a request to a server other than the broker
-// can end in prints as its class, in this package's fixed text, whatever its own text repeats of
-// the URL or the answer - the whole URL a parse error quotes, the user name and query net/http
-// leaves in a *url.Error, the body x/oauth2 keeps - and still unwraps to the error itself.
 func TestClassPrintsTheFailuresKindAlone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	parseErr := &url.Error{Op: "parse", URL: "https://user:" + failureSecret + "@host.example/%zz", Err: url.EscapeError("%zz")}
-	// A port the test holds and nothing listens on: a closed listener's port is any process's to
-	// take, and one that takes it answers the request.
 	closed := testport.Refused(t)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+failureSecret+"@"+closed+"/?token="+failureSecret, nil)
 	if err != nil {
@@ -76,11 +68,6 @@ func TestClassPrintsTheFailuresKindAlone(t *testing.T) {
 	}
 }
 
-// TestAnsweredNamesTheStatusAndARegisteredCodeAlone: a server's refusal prints its status and,
-// where the body names one, its error code - an OAuth `error` or Google's `error.status` - only
-// when that code is one of the registered ones this package spells itself. No other text of the
-// body prints: not a description, not a message, not a code of the server's own, which can be
-// anything, an echo of the request included.
 func TestAnsweredNamesTheStatusAndARegisteredCodeAlone(t *testing.T) {
 	for _, c := range []struct {
 		name, body, want string
@@ -99,10 +86,6 @@ func TestAnsweredNamesTheStatusAndARegisteredCodeAlone(t *testing.T) {
 	}
 }
 
-// TestFilePrintsTheOperationAndTheSystemsReasonAlone: a file call's error names its operation and
-// the system's reason for it, never the path it was handed - which, for a setting that names a
-// secret's file, is where a person who pasted the secret itself put it - and still unwraps to the
-// error itself, so errors.Is(err, fs.ErrNotExist) holds. Any other error is its class.
 func TestFilePrintsTheOperationAndTheSystemsReasonAlone(t *testing.T) {
 	_, missing := os.ReadFile(filepath.Join(t.TempDir(), failureSecret))
 	_, isDir := os.ReadFile(t.TempDir())
@@ -142,9 +125,6 @@ func TestFilePrintsTheOperationAndTheSystemsReasonAlone(t *testing.T) {
 	}
 }
 
-// TestMaskedPrintsItsTextAndUnwrapsToTheError: a failure a caller has put in words of its own - a
-// status the transport recorded, fixed text - prints those words alone and none of the error's
-// text, and still unwraps to the error, so errors.Is and errors.As classify it as before.
 func TestMaskedPrintsItsTextAndUnwrapsToTheError(t *testing.T) {
 	cause := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
 	err := fmt.Errorf("get https://%s@issuer.example: %w", failureSecret, cause)
