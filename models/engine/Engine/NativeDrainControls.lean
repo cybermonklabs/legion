@@ -61,7 +61,9 @@ theorem twoIssueRunnerDrain (merge : OpaqueMerge.State) :
       · subst id
         have inherited : c.native.dutyDrain.cut c.fleet 1 .a2 0 (.work 8) = none :=
           NativeDutyDrain.State.inheritedExcluded (prior := (.wait 42, 7)) rfl rfl rfl
-        exact False.elim (by rw [inherited] at present; cases present)
+        change c.native.dutyDrain.cut c.fleet 1 .a2 0 (.work 8) = some d at present
+        rw [inherited] at present
+        cases present
       · have noneThere : NativeDutyDrain.source c.fleet (.work id) = none := by
           change ((put (fun _ => none) 8 (some _)) id).map _ = none
           simp [put, same]

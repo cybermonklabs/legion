@@ -188,6 +188,9 @@ def SenderService {rules : Rules} (r : Runner rules) (p : Part) (action : Sender
       RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) (.sender action)) →
     ∃ m ≥ n, r.owner m = p ∧ r.senderEvent m = some action
 
+def ActiveDeliveryReader (s : RuleRunner.State) (key : EscalationKey) (attempt : SessionId) : Prop :=
+  s.native.limits = none ∨ s.nativeActiveReader key attempt
+
 /-- Only a lawful offered delivery counts as an opportunity. A raw ingress
 that can only be ignored does not enable service. -/
 def DutyDeliveryEnabled {rules : Rules} (r : Runner rules) (n : Nat)
@@ -195,7 +198,8 @@ def DutyDeliveryEnabled {rules : Rules} (r : Runner rules) (n : Nat)
   let s := r.state n
   (∃ next fleet finalization,
     NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon (.delivery duty attempt)
-      next fleet finalization ∧ s.keepsMode fleet ∧ s.permitsDutyIntake duty attempt next) ∧
+      next fleet finalization ∧ s.keepsMode fleet ∧
+      (∀ key, next.reads (duty, attempt) = some key → ActiveDeliveryReader s key attempt)) ∧
     RuleRunner.NativeUrgency.permits (r.policy n) s (.dutyInput duty attempt)
 
 def DutyService {rules : Rules} (r : Runner rules) (duty : NativeDuties.Duty) (attempt : SessionId) : Prop :=
@@ -566,6 +570,7 @@ def DutyOpen (s : RuleRunner.State) (key : EscalationKey) : DutyId → Prop
   | .refusal id => ∃ d, (timed s).refusalDuties id = some d ∧ d.key = key ∧
       (timed s).refusalDecisions id = none
 
+/-- Raw exact uptake, which may be a passive read during a fence. -/
 def ReadDuty {rules : Rules} (r : Runner rules) (b : Boundary) (m : Nat) (id : DutyId)
     (key : EscalationKey) (attempt : SessionId) : Prop :=
   (world (r.state (m + 1))).currentArchitect key attempt ∧
@@ -574,6 +579,10 @@ def ReadDuty {rules : Rules} (r : Runner rules) (b : Boundary) (m : Nat) (id : D
    | .parent d => (timed (r.state m)).deliveries (d, attempt) = none ∧
        (timed (r.state (m + 1))).deliveries (d, attempt) = some ()
    | _ => b.deliveryReceipts m id attempt)
+
+def AccountableReadDuty {rules : Rules} (r : Runner rules) (b : Boundary) (m : Nat) (duty : DutyId)
+    (key : EscalationKey) (attempt : SessionId) : Prop :=
+  ReadDuty r b m duty key attempt ∧ ActiveDeliveryReader (r.state m) key attempt
 
 def DutyExecutable (s : RuleRunner.State) (key : EscalationKey) (duty : DutyId) : Prop :=
   DutyOpen s key duty ∧ (timed s).current key ∧ (fleet s).hasAdmittedSlot key ∧
@@ -585,8 +594,9 @@ def FirstExecutable {rules : Rules} (r : Runner rules) (n : Nat) (key : Escalati
 
 def DeliveryOutcome {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) (duty : DutyId) : Prop :=
-  (∃ h < n, ∃ attempt, ReadDuty r b h duty key attempt ∧ (world (r.state n)).currentArchitect key attempt) ∨
-  ∃ m ≥ n, (∃ attempt, DutyOpen (r.state m) key duty ∧ ReadDuty r b m duty key attempt) ∨
+  (∃ h < n, ∃ attempt, AccountableReadDuty r b h duty key attempt ∧
+    (world (r.state n)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state n) key attempt) ∨
+  ∃ m ≥ n, (∃ attempt, DutyOpen (r.state m) key duty ∧ AccountableReadDuty r b m duty key attempt) ∨
     IssueReplaced r m key ∨ ¬ DutyOpen (r.state m) key duty
 
 def CurrentWait (s : RuleRunner.State) (key : EscalationKey) (askId : Nat) : Prop :=
@@ -600,36 +610,68 @@ def DutyClock (s : RuleRunner.State) : DutyId → Option (Nat × Nat)
   | .parent id => ((fleet s).engine.owed id).map fun d => (d.owedSince, d.deadline)
   | .refusal id => ((timed s).refusalDuties id).map fun d => (0, d.nextBy)
 
-/-- A mode fence does not dispose of a duty by itself. The same typed source
-must be handled, lawfully cancelled or carried with its clock at the CAS. -/
-def DutyModeDisposition {rules : Rules} (r : Runner rules) (n : Nat)
-    (key : EscalationKey) (duty : DutyId) : Prop :=
-  ∃ m ≥ n, ∃ old record,
+def DutyFenceAt {rules : Rules} (r : Runner rules) (issue old fence : Nat) : Prop :=
+  let s := r.state fence
+  let ledger := s.native.drain.ledger s.fleet issue
+  ledger.phase = .active .a2 ∧ ledger.epoch = old ∧
+  ∃ target, r.event fence = .drain (.fence issue target) ∨
+    (s.modeIssue = some issue ∧ r.event fence = .mode (.fence target))
+
+def DutyDrainAt (s : RuleRunner.State) (issue old : Nat) : Prop :=
+  let ledger := s.native.drain.ledger s.fleet issue
+  ledger.epoch = old + 1 ∧ ∃ target, ledger.phase = .draining .a2 target
+
+def DutyInstallAt {rules : Rules} (r : Runner rules) (issue old m : Nat)
+    (owner : OpaqueModeDrain.Mode) (epoch : Nat) : Prop :=
+  DutyDrainAt (r.state m) issue old ∧
+    ((epoch = old + 1 ∧ (r.event m = .drain (.finishSwitch issue epoch owner) ∨
+      ((r.state m).modeIssue = some issue ∧ r.event m = .mode (.finishSwitch epoch owner)))) ∨
+     (owner = .a2 ∧ epoch = old + 2 ∧ (r.event m = .drain (.abortSwitch issue (old + 1)) ∨
+      ((r.state m).modeIssue = some issue ∧ r.event m = .mode (.abortSwitch (old + 1))))))
+
+/-- A fence is not itself a disposition. The exact row is first recorded
+during that drain and a carried source is installed by that drain's CAS. -/
+def DutyModeDispositionAt {rules : Rules} (r : Runner rules) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) (old fence : Nat) : Prop :=
+  DutyFenceAt r key.issue old fence ∧
+  ∃ m ≥ n, fence < m ∧ DutyDrainAt (r.state m) key.issue old ∧ ∃ record,
     r.event m = .dutyDrain key.issue old duty.native record ∧
     record.debt.key = key ∧ DutyClock (r.state n) duty = some (record.debt.since, record.debt.deadline) ∧
     (r.state m).native.dutyDrain.dispositions (key.issue, old, duty.native) = none ∧
     (r.state (m + 1)).native.dutyDrain.dispositions (key.issue, old, duty.native) = some record ∧
     (record.conclusion = .carry → ∃ installed > m, ∃ owner epoch,
-      (r.state installed).native.dutyDrain.successors (key.issue, old, duty.native) =
+      DutyInstallAt r key.issue old installed owner epoch ∧
+      (r.state (installed + 1)).native.dutyDrain.successors (key.issue, old, duty.native) =
         some ⟨record.debt, owner, epoch⟩ ∧
-      ∃ row, (world (r.state installed)).dispatch.issues key.issue = some row ∧
+      NativeDutyDrain.source (timed (r.state (installed + 1))) duty.native = some record.debt ∧
+      ∃ row, (world (r.state (installed + 1))).dispatch.issues key.issue = some row ∧
         row.key key.issue = key ∧ row.modeEpoch = epoch ∧ NativeDrain.issueMode row = owner)
 
-/-- A sent attempt's drain record names its real execution grant, not its
-start ID reinterpreted as a different kind or another attempt's receipt. -/
+def DutyModeDisposition {rules : Rules} (r : Runner rules) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) : Prop :=
+  ∃ old fence, DutyModeDispositionAt r n key duty old fence
+
+/-- The execution grant and the duty are disposed under the same old
+mode epoch and exact fence, not merely on the same run key. -/
 def SentAttemptModeDisposition {rules : Rules} (r : Runner rules) (send : Nat)
-    (key : EscalationKey) (id : SessionId) : Prop :=
-  ∃ old disposition m, send < m ∧
-    ((r.state (send + 1)).native.drain.rows key.issue).effects (.executionGrant, id) =
-      some ⟨id, .executionGrant, .a2, old⟩ ∧
-    ((r.state m).native.drain.rows key.issue).dispositions (.executionGrant, id) = none ∧
-    ((r.state (m + 1)).native.drain.rows key.issue).dispositions (.executionGrant, id) = some disposition
+    (key : EscalationKey) (id : SessionId) (old fence : Nat) : Prop :=
+  let addr : NativeDrain.Addr := (.executionGrant, id)
+  let effect : OpaqueModeDrain.Effect := ⟨id, .executionGrant, .a2, old⟩
+  send < fence ∧ DutyFenceAt r key.issue old fence ∧
+  ((r.state (send + 1)).native.drain.rows key.issue).effects addr = some effect ∧
+  ∃ m > fence, ∃ disposition,
+    DutyDrainAt (r.state m) key.issue old ∧
+    ((r.state m).native.drain.rows key.issue).effects addr = some effect ∧
+    ((r.state m).native.drain.rows key.issue).dispositions addr = none ∧
+    ((r.state (m + 1)).native.drain.rows key.issue).dispositions addr = some disposition ∧
+    (r.event m = .drain (.cancel key.issue addr) ∨ r.event m = .drain (.complete key.issue addr) ∨
+      ∃ successor, r.event m = .drain (.transfer key.issue addr successor))
 
 def DeliveryOpportunity {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey)
     (duty : DutyId) (attempt : SessionId) : Prop :=
   DutyExecutable (r.state n) key duty ∧ (world (r.state n)).currentArchitect key attempt ∧
     NativeDuties.Intake (r.state n).native.duties (timed (r.state n)) duty.native attempt ∧
-    ((r.state n).native.limits = none ∨ (r.state n).nativeDutyReader key duty.native attempt) ∧
+    ActiveDeliveryReader (r.state n) key attempt ∧
     RuleRunner.NativeUrgency.permits (r.policy n) (r.state n) (.dutyInput duty.native attempt)
 
 /-- A permitted wait delegates the next outside act, not the duty or its clock.
@@ -690,7 +732,9 @@ def FreshDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
       ticket.key = key → ticket.role = .architect →
       (¬ ∃ a, (world (r.state send)).currentArchitect key a) →
       DutyOpen (r.state send) key duty → RuntimeAvailable r b send id ticket →
-      DeliveryOutcome r b n key duty ∨ (DutyModeDisposition r n key duty ∧ SentAttemptModeDisposition r send key id) ∨
+      DeliveryOutcome r b n key duty ∨
+      (∃ old fence, DutyModeDispositionAt r n key duty old fence ∧
+        SentAttemptModeDisposition r send key id old fence) ∨
       ∃ accepted > send,
         Seen r accepted (.connected id) ∧ (world (r.state (accepted + 1))).currentArchitect key id ∧
         DutyClock (r.state (accepted + 1)) duty = DutyClock (r.state n) duty ∧

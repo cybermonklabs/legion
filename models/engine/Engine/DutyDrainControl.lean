@@ -232,15 +232,19 @@ theorem passiveOldReaderKeepsDebt (merge : OpaqueMerge.State) :
     Step {} (oldReaderFenced merge) .daemon (.dutyInput duty 8) (readDuty (oldReaderFenced merge) 8) ∧
     NativeDutyDrain.source (readDuty (oldReaderFenced merge) 8).fleet duty = some debt ∧
     (readDuty (oldReaderFenced merge) 8).native.dutyDrain.dispositions address = none ∧
-    (readDuty (oldReaderFenced merge) 8).native.dutyDrain.successors address = none := by
+    (readDuty (oldReaderFenced merge) 8).native.dutyDrain.successors address = none ∧
+    ¬ (oldReaderFenced merge).nativeActiveReader key 8 := by
   have oldReader : (oldReaderFenced merge).nativeDutyReader key duty 8 := by
     refine Or.inr ⟨Mode.a1, 0, debt, rfl, rfl, rfl, oldReaderSnapshot merge, rfl, ?_, rfl⟩
     change ((NativeDutyDrain.eligible (readerAt (before merge) 8 0).fleet 0 duty).bind
       (fun d => (NativeDuties.world (readerAt (before merge) 8 0).fleet).daemon.architectAuthority d.key)).orElse
       (fun _ => none) = some 8
     rw [oldReaderEligible] <;> rfl
-  exact ⟨oldReaderFence merge, actualRead _ _ rfl ⟨owed, rfl, rfl, rfl⟩
-    ⟨switchedRow, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩ oldReader, rfl, rfl, rfl⟩
+  refine ⟨oldReaderFence merge, actualRead _ _ rfl ⟨owed, rfl, rfl, rfl⟩
+    ⟨switchedRow, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩ oldReader, rfl, rfl, rfl, ?_⟩
+  intro accountable
+  obtain ⟨_, _, _, _, phase, _⟩ := accountable.1
+  cases phase
 
 private noncomputable def returned (merge : OpaqueMerge.State) : State :=
   let s := recorded merge

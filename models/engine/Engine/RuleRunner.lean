@@ -462,6 +462,12 @@ def State.dutyDrainMayRecord (s : State) (i : IssueId) (epoch : Nat) (duty : Nat
   ∃ target, ledger.phase = .draining .a2 target ∧
     NativeDutyDrain.CanRecord s.native.dutyDrain s.fleet i .a2 epoch duty record
 
+def State.nativeActiveReader (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
+  let epoch := (s.native.drain.ledger s.fleet key.issue).epoch
+  let intent := (s.native.drain.rows key.issue).effects (.start, id)
+  nativeDeciderOwns s.native.drain s.fleet key ∧
+    (intent = some ⟨id, .start, .a2, epoch⟩ ∨ epoch = 0 ∧ intent = none)
+
 /-- An old session can passively read only a duty already addressed to it
 at the fence. Its attempt stamp cannot count as the next decider's receipt. -/
 def State.nativeDutyReader (s : State) (key : EscalationKey) (duty : NativeDuties.Duty)
@@ -469,8 +475,7 @@ def State.nativeDutyReader (s : State) (key : EscalationKey) (duty : NativeDutie
   let ledger := s.native.drain.ledger s.fleet key.issue
   let intent := (s.native.drain.rows key.issue).effects (.start, id)
   let stamped := fun epoch => intent = some ⟨id, .start, .a2, epoch⟩
-  (nativeDeciderOwns s.native.drain s.fleet key ∧
-    (stamped ledger.epoch ∨ ledger.epoch = 0 ∧ intent = none)) ∨
+  s.nativeActiveReader key id ∨
   ∃ target epoch debt, ledger.phase = .draining .a2 target ∧ ledger.epoch = epoch + 1 ∧ stamped epoch ∧
     s.native.dutyDrain.snapshots (key.issue, epoch, duty) = some debt ∧ debt.key = key ∧
     s.native.dutyDrain.readers (key.issue, epoch, duty) = some id ∧
