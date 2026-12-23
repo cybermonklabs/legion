@@ -344,8 +344,10 @@ var readKeysPrepared = [...]struct{ name, sql string }{
 
 // sliceNamesKey is the key of a connection's mark (pgconn.PgConn.CustomData, a map that lives and
 // dies with the connection): sliceNamesPrepared once prepareSliceNames has prepared both names on
-// it, sliceNamesStale where a batch found a name gone since, and no value where neither happened.
-const sliceNamesKey = "texttrees.sliceNames"
+// it, sliceNamesStale where a batch found a name gone since, and no value where neither happened,
+// or where a reset of the connection's session dropped the names and the mark with them
+// (store.SessionMarkPrefix).
+const sliceNamesKey = store.SessionMarkPrefix + "texttrees.sliceNames"
 
 // sliceNames is a value of a connection's mark (sliceNamesKey).
 type sliceNames string

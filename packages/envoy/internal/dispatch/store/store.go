@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1192,11 +1193,11 @@ const keyUnlock = "select pg_advisory_unlock($1)"
 // never serves another caller and holds every later runner behind it. name says which key in its
 // log lines.
 //
-// It passes pgmigrate.ResetSession, which runs between the unlock and the release: a migration's
-// own text can run a SET without LOCAL, and its stored code can call set_config(…, false), either
-// of which would otherwise stay on this pooled connection for the pool's next caller. The reset
-// runs DISCARD ALL, which also releases the session's advisory locks, so it must run after the
-// unlock has answered true, not before, or pg_advisory_unlock would have nothing to free.
+// It passes resetSession, which runs between the unlock and the release: a migration's own text
+// can run a SET without LOCAL, and its stored code can call set_config(…, false), either of which
+// would otherwise stay on this pooled connection for the pool's next caller. The reset runs
+// DISCARD ALL, which also releases the session's advisory locks, so it must run after the unlock
+// has answered true, not before, or pg_advisory_unlock would have nothing to free.
 //
 // duty.ErrSessionClosed is logged at INFO: a boot cancelled inside the transaction has already
 // closed the connection, over its in-flight statement's failure or over BeginFunc's rollback on
@@ -1204,7 +1205,7 @@ const keyUnlock = "select pg_advisory_unlock($1)"
 // because the key may still be held by a session the unlock could not reach, or the reset left the
 // session's state unknown.
 func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, key)
+	err := duty.FreeSessionLockThenReset(conn, resetSession, keyUnlock, key)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -1214,6 +1215,26 @@ func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
 		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
 			"key", key, "error", err)
 	}
+}
+
+// SessionMarkPrefix begins the key of each connection mark (pgconn.PgConn.CustomData) that records
+// what the connection's session holds, such as a statement prepared under a name of its own, so
+// resetSession deletes the mark with the state it discards.
+const SessionMarkPrefix = "session."
+
+// resetSession is pgmigrate.ResetSession, which discards conn's session state, its prepared
+// statements and pgx's list of them among it, and then the deletion of each of conn's marks under
+// SessionMarkPrefix: a mark left would tell its reader that conn still holds what the reset
+// dropped. It is the one reset of a connection that goes back to a serving pool.
+func resetSession(ctx context.Context, conn *pgx.Conn) error {
+	err := pgmigrate.ResetSession(ctx, conn)
+	marks := conn.PgConn().CustomData()
+	for key := range marks {
+		if strings.HasPrefix(key, SessionMarkPrefix) {
+			delete(marks, key)
+		}
+	}
+	return err
 }
 
 // closeAndDrop ends pooled, a connection of a pool whose session state is unknown or holds what no
