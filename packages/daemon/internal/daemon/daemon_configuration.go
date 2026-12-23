@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
@@ -133,7 +134,8 @@ type overrides struct {
 	// zero is their production bound, bootCallBound for a claim-step call and bootTimeout for the
 	// restore. A test of those bounds sets it a few seconds, so a call that does not answer meets
 	// its bound in seconds rather than half a minute. Production never sets it.
-	bootCall time.Duration
+	bootCall       time.Duration
+	bootClaimClock clock.Clock
 	// bootCallBegan is told, of each bounded call of the boot (plan.claimCall,
 	// plan.heldCatchUpsRestore), the call's name, the moment its context was made and that context's
 	// deadline, before the call runs: the seam a test of the boot's bounds reads each call's bound
@@ -626,7 +628,8 @@ type plan struct {
 	// bootCall is the bound a test gave each dependency call of the boot's claim steps and the
 	// restore of the held catch-ups (overrides.bootCall); zero is their production bound,
 	// bootCallBound for a claim-step call (claimCallBound) and bootTimeout for the restore.
-	bootCall time.Duration
+	bootCall       time.Duration
+	bootClaimClock clock.Clock
 	// bootCallBegan is told of each bounded call of the boot as its context is made
 	// (overrides.bootCallBegan, tellBootCall); nil tells no one.
 	bootCallBegan func(call string, began, deadline time.Time)
@@ -811,7 +814,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
-		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
+		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
 		releaseTiming:   o.releaseTiming,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,

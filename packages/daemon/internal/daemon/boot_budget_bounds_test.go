@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -181,24 +182,29 @@ type runtimeCallEnded struct {
 // its reconciliation.
 type heldSuspend struct {
 	*fake.Runtime
-	hold  time.Duration
-	ended chan runtimeCallEnded
+	clock   *clocktest.Fake
+	hold    time.Duration
+	waiting chan struct{}
+	ended   chan runtimeCallEnded
 }
 
 func (r *heldSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
-	began := time.Now()
-	deadline, _ := ctx.Deadline()
-	timer := time.NewTimer(r.hold)
+	began := r.clock.Now()
+	timer := r.clock.NewTimer(r.hold)
+	defer timer.Stop()
+	r.waiting <- struct{}{}
 	var err error
 	select {
-	case <-timer.C:
-		err = r.Runtime.Suspend(ctx, loc)
+	case <-timer.C():
+		err = ctx.Err()
+		if err == nil {
+			err = r.Runtime.Suspend(ctx, loc)
+		}
 	case <-ctx.Done():
-		timer.Stop()
 		err = ctx.Err()
 	}
 	select {
-	case r.ended <- runtimeCallEnded{claim: loc.Claim, began: began, returned: time.Now(), deadline: deadline, err: err}:
+	case r.ended <- runtimeCallEnded{claim: loc.Claim, began: began, returned: r.clock.Now(), err: err}:
 	default:
 	}
 	return err
@@ -504,10 +510,25 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		hold := bootTimeout * 3 / 5
 		cfg := testConfig(t)
 		takers := seedSessionTakers(t, cfg, "LEGION-901", "LEGION-902")
-		rt := &heldSuspend{Runtime: fake.NewRuntime(), hold: hold, ended: make(chan runtimeCallEnded, 8)}
+		clock := clocktest.New(time.Now())
+		rt := &heldSuspend{Runtime: fake.NewRuntime(), clock: clock, hold: hold, waiting: make(chan struct{}, len(takers)), ended: make(chan runtimeCallEnded, 8)}
 		o := fakeRuntime(rt, &built{})
+		o.bootClaimClock = clock
 		calls := recordBootCalls(&o)
 		cancel, done, logs := runLogging(t, cfg, o)
+
+		for range takers {
+			select {
+			case <-rt.waiting:
+			case err := <-done:
+				t.Fatalf("run returned %v before both suspensions reached the runtime; log:\n%s", err, logs)
+			case <-testwait.Context(t).Done():
+				t.Fatalf("not all suspensions reached the runtime; log:\n%s", logs)
+			}
+			now := clock.Now()
+			requireBootTimers(t, clock, now.Add(hold), now.Add(bootCallBound()))
+			clock.Advance(hold)
+		}
 
 		awaitStarted(t, done, logs)
 		// Both suspensions ran inside the boot, before it said it started, so each has told how it
@@ -524,13 +545,16 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		slices.SortFunc(ended, func(a, b runtimeCallEnded) int { return a.began.Compare(b.began) })
 		for _, e := range ended {
 			if e.err != nil {
-				t.Errorf("the suspension of %s, given until %s, ended with %v after %s, want it to end inside its own bound",
-					e.claim, e.deadline.UTC().Format(time.RFC3339Nano), e.err, e.returned.Sub(e.began))
+				t.Errorf("the suspension of %s ended with %v after %s, want it to end inside its own bound",
+					e.claim, e.err, e.returned.Sub(e.began))
 			}
 		}
 		if took := ended[1].returned.Sub(ended[0].began); took <= bootTimeout {
 			t.Errorf("the second suspension (of %s) ended %s after the first (of %s) began, want more than bootTimeout (%s)",
 				ended[1].claim, took, ended[0].claim, bootTimeout)
+		}
+		if ended[1].began.Before(ended[0].returned) {
+			t.Errorf("the suspension of %s began before the suspension of %s returned", ended[1].claim, ended[0].claim)
 		}
 		for _, taker := range takers {
 			calls.requireBound(t, suspendCall(taker), bootCallBound())
@@ -544,10 +568,12 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		st := openTestStore(t, cfg)
 		locks := holdClaimRows(t, st.Pool().Config(), tokens...)
 		o := fakeRuntime(fake.NewRuntime(), &built{})
+		clock := clocktest.New(time.Now())
+		o.bootClaimClock = clock
 		calls := recordBootCalls(&o)
 		cancel, done, logs := runLogging(t, cfg, o)
 
-		writes := holdEachWrite(t, st.Pool(), done, logs, hold, locks...)
+		writes := holdEachWrite(t, st.Pool(), done, logs, clock, bootCallBound(), hold, locks...)
 		awaitStarted(t, done, logs)
 		requireBeganAfterLetGo(t, writes[0], writes[1])
 		for _, token := range tokens {
@@ -563,10 +589,12 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		locks := holdClaimRows(t, st.Pool().Config(), tokens...)
 		o := fakeRuntime(fake.NewRuntime(), &built{})
 		o.bootCall = bound
+		clock := clocktest.New(time.Now())
+		o.bootClaimClock = clock
 		calls := recordBootCalls(&o)
 		cancel, done, logs := runLogging(t, cfg, o)
 
-		writes := holdEachWrite(t, st.Pool(), done, logs, hold, locks...)
+		writes := holdEachWrite(t, st.Pool(), done, logs, clock, bound, hold, locks...)
 		awaitStarted(t, done, logs)
 		requireBeganAfterLetGo(t, writes[0], writes[1])
 		for _, token := range tokens {
@@ -583,10 +611,12 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		row := holdClaimRows(t, st.Pool().Config(), launch)[0]
 		o := fakeRuntime(fake.NewRuntime(), &built{})
 		o.bootCall = bound
+		clock := clocktest.New(time.Now())
+		o.bootClaimClock = clock
 		calls := recordBootCalls(&o)
 		cancel, done, logs := runLogging(t, cfg, o)
 
-		steps := holdEachWrite(t, st.Pool(), done, logs, hold, names, row)
+		steps := holdEachWrite(t, st.Pool(), done, logs, clock, bound, hold, names, row)
 		awaitStarted(t, done, logs)
 		if steps[0].waiter.lock != names {
 			t.Errorf("the first call of the boot to wait on the test's locks waited on %s, want holdRecordedSessions' insert waiting on %s", steps[0].waiter.lock.what, names.what)
@@ -596,6 +626,13 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 		calls.requireBound(t, restoreWriteCall(launch), bound)
 		stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 	})
+}
+
+func requireBootTimers(t *testing.T, clock *clocktest.Fake, want ...time.Time) {
+	t.Helper()
+	if armed := clock.Armed(); !slices.EqualFunc(armed, want, time.Time.Equal) {
+		t.Fatalf("boot timers armed for %v, want %v", armed, want)
+	}
 }
 
 // bootEndGuard is how long after a blocked call of the boot ended a test of its bound waits for
