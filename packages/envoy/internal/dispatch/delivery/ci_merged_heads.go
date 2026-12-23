@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -55,11 +56,7 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 	if !merged {
 		return nil
 	}
-	owner, name, err := refs.SplitGitHubRepo(repo)
-	if err != nil {
-		return err
-	}
-	record, held, err := in.mergedHeadRecords.Head(ctx, owner, name, strconv.Itoa(number), sha)
+	err = RecordMergedHeadCI(ctx, in.pool, repo, number, sha, in.mergedHeadRecords, source)
 	var overflow *cistore.OverflowError
 	switch {
 	case errors.As(err, &overflow):
@@ -70,29 +67,19 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 			"source", source, "error", err)
 		return nil
 	case err != nil:
-		return fmt.Errorf("%w: read the CI record of %s#%d at %s: %w", errMergedHeadCINotKept, repo, number, sha, err)
-	case !held:
-		return nil
-	}
-	if err := RecordMergedHeadCI(ctx, in.pool, repo, number, sha, record, source); err != nil {
 		return fmt.Errorf("%w: %w", errMergedHeadCINotKept, err)
 	}
 	return nil
 }
 
-// RecordMergedHeadCI keeps the runs of record, the listener's record of pull request number of repo
-// at sha, in ci_merged_head_runs, in one transaction of its own, and keeps nothing unless
-// pull_request_heads holds the pull request merged at sha under any spelling of repo. source is the
-// writer, which the rows it changes record.
+// RecordMergedHeadCI keeps the listener's runs for the merged head in one transaction.
+// Read the current record under the head lock so a delayed writer cannot put an older answer
+// back after another writer has kept the corrected result.
 //
-// Under an advisory lock of the head it reads the head's kept runs and folds record into them by
-// the settler's rule (cistore.MergeStates), and upserts each row the fold changed and deletes none.
-// So a run kept moves only to one that ranks higher, a write of what the rows hold already writes
-// nothing, and two writers of one head, the merge and a settlement, or either and a backfill, keep
-// what either alone would in any order. That fold is the write's idempotency: it takes no claim of
-// the delivery (claimEffect), so a delivery seen again folds in the record of its time, and a
-// writer with no delivery folds in the same way.
-func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, number int, sha string, record cistore.State, source string) error {
+// For the same Dispatch verification run, the live reader has already ordered its physical
+// records. The archive lacks their identities and generations, so its copy must not enter
+// that comparison again. Other checks and different run IDs retain the ordinary archive fold.
+func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, number int, sha string, records CIRecords, source string) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("open the write of the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
@@ -108,11 +95,26 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	if !merged {
 		return nil
 	}
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return err
+	}
+	record, present, err := records.Head(ctx, owner, name, strconv.Itoa(number), sha)
+	if err != nil {
+		return fmt.Errorf("read the CI record of %s#%d at %s: %w", repo, number, sha, err)
+	}
+	if !present {
+		return nil
+	}
 	stored, _, err := MergedHeadCI(ctx, tx, repo, sha)
 	if err != nil {
 		return err
 	}
 	folded := cistore.MergeStates(stored, cistore.State{Checks: record.Checks})
+	const verification = checknames.DispatchVerificationCheck
+	if live := record.Checks[verification]; live.CheckRunID != 0 && live.CheckRunID == stored.Checks[verification].CheckRunID {
+		folded.Checks[verification] = live
+	}
 	var keys, names, statuses, conclusions, urls, appIDs, observed []string
 	var ids []int64
 	for key, check := range folded.Checks {

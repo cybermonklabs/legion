@@ -50,3 +50,5 @@ go packages/daemon/internal/classify ^TestAMarkedRunsNewConclusionAtTheSameIDRep
 go packages/daemon/internal/classify ^TestAMarkedFailedRunIsInTheFenceAndInNoCIList$ packages/daemon/internal/classify/ungrouped_runs_test.go
 go packages/daemon/internal/intake ^TestTheDecoderReadsARunInNoGroupByItsOwnWord$ packages/daemon/internal/intake/checks_skipped_test.go packages/contracts/fixtures/checks-settlement/dispatch-verification-marked.json
 go packages/daemon/internal/workflow ^TestAMarkedRunsConclusionChangeWakesTheMerger$ packages/daemon/internal/workflow/wake_settlement_merging_test.go packages/daemon/internal/workflow/wake_test.go
+go packages/envoy/internal/dispatch/delivery ^TestAKeptVerificationRunTakesTheLiveFoldedCorrection$ packages/envoy/internal/dispatch/delivery/ci_merged_heads_test.go
+go packages/envoy/internal/dispatch/delivery ^TestAnOlderArchiveWriterReadsAgainAfterTheNewerWriterCommits$ packages/envoy/internal/dispatch/delivery/ci_merged_heads_test.go

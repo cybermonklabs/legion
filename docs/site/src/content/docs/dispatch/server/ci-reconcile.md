@@ -9,6 +9,7 @@ Past that, a run whose end the listener missed holds the head for ever, and a he
 A check run or completed check suite that names no pull request can update records the listener already holds for its commit, including those for a fork or merged head.
 It cannot create or restore a record after expiry.
 A late run can settle a merged head again, and Dispatch keeps the new result when it reads that settlement.
+For a Dispatch verification run it has already kept, Dispatch takes the current result from the listener's records, which can correct an earlier failure for the same run.
 The listener does not write GitHub's `status` events to its CI record, even when it publishes a CI copy.
 Dispatch reads one head from GitHub where an event or the listener says that head may be behind; no pass lists a repository's open pull requests.
 Two losses past the redelivery window are therefore not repaired.
