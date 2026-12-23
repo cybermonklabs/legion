@@ -24,7 +24,9 @@ func TestTwoBuildsSettleEachOwedAttemptOnce(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	const previousTag, currentTag = "settle-previous", "settle-current"
-	const session, total = "twobuild-settle-session", 300
+	// More attempts than one pass settles within its interval, so both builds' passes run while
+	// attempts are still owed.
+	const session, total = "twobuild-settle-session", 3000
 	ctx := testwait.Context(t)
 
 	old := builds.options(map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "2s"})
@@ -74,9 +76,9 @@ func TestTwoBuildsSettleEachOwedAttemptOnce(t *testing.T) {
 		}
 		return left == 0
 	})
-	if !builds.b.logged(`msg="dispatch duty: leased pass ran"`, "lease="+api.DeliveryResumeLease) {
-		t.Errorf("the current worker logged no delivery-resume pass:\n%s", builds.b.Output.String())
-	}
+	testwait.Eventually(t, "the current worker's delivery-resume pass", func() bool {
+		return builds.b.logged(`msg="dispatch duty: leased pass ran"`, "lease="+api.DeliveryResumeLease)
+	})
 	var settled, receipts, doubled int
 	if err := builds.database.Pool.QueryRow(ctx, `
 		with counted as (
