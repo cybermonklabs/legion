@@ -54,6 +54,16 @@ const (
 	// matrixClosedChild is a closed child of matrixOpenParent, which only a person or the
 	// project's controller reopens in a project the parent-status rule lists (decidePatchReopen).
 	matrixClosedChild
+	// matrixMovedClose is closed by the matrix at priority 0 with a move next to itself, which the
+	// p0 rule refuses before the move's plan does (refuseP0BeforeSettlement, planBoardMove).
+	matrixMovedClose
+	// matrixValidMoveClose is closed by the matrix with a move to a valid place, which the check
+	// answers at-call (closeMoveAtCall).
+	matrixValidMoveClose
+	// matrixLabelCapMoved holds the label cap and is moved by the matrix under a done parent, which
+	// the parent-status rule refuses before the cap does (parentStatusConflictOf,
+	// patchLabelsMergeRefusal).
+	matrixLabelCapMoved
 	// matrixDeepRoot is the root of a chain of parentDepthCap+1 issues, each the parent of the next,
 	// down to matrixDeepBottom, under which a new child would stand past the depth cap.
 	matrixDeepRoot
@@ -156,6 +166,9 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 		matrixLegionChild:        {"title": "A child Legion runs", "parent": matrixIssue(matrixLegionRoot)},
 		matrixLegionLabelled:     {"title": "An issue that carries the legion label", "labels": []string{legion.Label}},
 		matrixClosedChild:        {"title": "A closed child the matrix reopens", "parent": matrixIssue(matrixOpenParent)},
+		matrixMovedClose:         {"title": "An issue the matrix closes at priority 0 with a move next to itself"},
+		matrixValidMoveClose:     {"title": "An issue the matrix closes with a move to a valid place"},
+		matrixLabelCapMoved:      {"title": "An issue that holds the label cap, moved under a done parent", "labels": labels},
 	} {
 		if number == 0 {
 			continue
@@ -258,6 +271,14 @@ func matrixIssuesWant(writer matrixWant, byClass map[string]matrixWant) func(cre
 		}
 		return writer
 	}
+}
+
+// wantCloseMoveAtCall is the at-call of a close's move (closeMoveAtCall), which names the
+// statement of the close's settlement the check cannot read; status is its call's, 0 for any.
+func wantCloseMoveAtCall(status int) matrixWant {
+	want := wantRuleAtCall("RANK_INPUT")
+	want.status, want.message = status, "store.argumentReleaser.TraceRelease"
+	return want
 }
 
 // matrixCreateGate is the refusal of each class that holds neither the person scope nor the
@@ -379,6 +400,26 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "closed-issue-moved",
 		targets: map[string]string{"issue": matrixIssue(matrixClosed)}, policy: map[string]any{"after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
 		want: matrixIssuesWant(wantAllowed(), nil)},
+	// The write refuses the p0 rule's priority before it plans the move, and the parent-status rule
+	// before the label cap, so each case answers the earlier refusal where the later one holds too.
+	// Where the p0 rule lets the close through, its move is at-call (closeMoveAtCall).
+	{tool: "dispatch_issue_update", state: "close-at-priority-0-moved-next-to-itself",
+		targets: map[string]string{"issue": matrixIssue(matrixMovedClose)},
+		policy:  map[string]any{"status": "done", "priority": 0, "before": matrixIssue(matrixMovedClose)},
+		want:    matrixIssuesWant(wantDenied("OAUTH_SCOPE_REQUIRED"), map[string]matrixWant{"browser": wantCloseMoveAtCall(http.StatusBadRequest)}),
+		// The move's plan reads the issue's rank, which makes it a read of the row.
+		restricted: new(wantTargetWritable())},
+	// A close plans its move after its settlement, whose statements the check cannot read, so a
+	// close that moves the issue to a valid place is at-call too.
+	{tool: "dispatch_issue_update", state: "close-moved-to-a-valid-place",
+		targets:    map[string]string{"issue": matrixIssue(matrixValidMoveClose)},
+		policy:     map[string]any{"status": "done", "after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
+		want:       matrixIssuesWant(wantCloseMoveAtCall(0), nil),
+		restricted: new(wantTargetWritable())},
+	{tool: "dispatch_issue_update", state: "labels-past-the-cap-under-a-done-parent",
+		targets: map[string]string{"issue": matrixIssue(matrixLabelCapMoved)},
+		policy:  map[string]any{"labels_add": []any{"matrix-label-past-the-cap"}, "parent": matrixIssue(matrixDoneParent)},
+		want:    matrixIssuesWant(wantDenied("PARENT_STATUS_CONFLICT"), nil)},
 	{tool: "dispatch_issue_update", state: "status-change-with-a-move",
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"status": "done", "include_children": true, "before": matrixIssue(matrixOwnP0)},
 		want:       matrixIssuesWant(wantDenied("STATUS_CHANGE_INPUT"), nil),

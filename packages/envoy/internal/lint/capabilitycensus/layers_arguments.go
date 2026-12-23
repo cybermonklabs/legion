@@ -204,7 +204,7 @@ func (r *reader) routeExpr(n *node, expression ast.Expr, param, field *types.Var
 			return false
 		}
 		seen[variable] = true
-		writes := r.varWrites(n, variable)
+		writes := slices.DeleteFunc(r.varWrites(n, variable), func(write varWrite) bool { return write.through })
 		return len(writes) == 1 && writes[0].defines && writes[0].value != nil && r.routeExpr(n, writes[0].value, param, field, seen)
 	case *ast.SelectorExpr:
 		selection, ok := info.Selections[x]

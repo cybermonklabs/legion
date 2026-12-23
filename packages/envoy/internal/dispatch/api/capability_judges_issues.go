@@ -75,7 +75,8 @@ func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error
 // each closed issue above it that the parent-status rule reopens with it (reopenAboveAskStatesAtCall).
 // A rule over what the write itself wrote is at-call where the call's inputs make it apply: the
 // wait-path check of a parent link the write writes (assertParentLeavesNoDependencyCycle), and of
-// blockers beside it.
+// blockers beside it. So is the plan of a close that moves the issue (closeMoveAtCall), which the
+// write makes after the close's settlement.
 func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCaller, call issueWriteCall) (*ruleAtCall, error) {
 	input, key, callerProject := call.fields, call.key, call.writer.callerProject
 	if move := input.Rank; move != nil {
@@ -92,6 +93,9 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		if err := probeEqualMove(ctx, q, call); err != nil {
 			return nil, err
 		}
+		// Made right after the probe, which leaves its plan's error to the plan, and answered where
+		// the write plans, after the close's own refusals.
+		moveAtCall := closeMoveAtCall(call)
 		if err := refuseP0BeforeSettlement(ctx, q, call.writer, key, read.p0); err != nil {
 			return nil, err
 		}
@@ -99,6 +103,9 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			if err := s.unauthorizedCloseRefusal(ctx, q, call, read); err != nil {
 				return nil, err
 			}
+		}
+		if moveAtCall != nil {
+			return moveAtCall, nil
 		}
 	}
 	if _, err := planBoardMove(ctx, q, call); err != nil {
@@ -166,6 +173,9 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
+	// Made right after patchLabelsOf, which leaves the cap to it, and answered where the write
+	// sets the row's labels, after the refusals below.
+	mergeRefusal := patchLabelsMergeRefusal(call, read, before)
 	plan := issueWritePlanOfPatch(call, read, before)
 	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, labels, labelsAfter, reopen)
 	if err != nil {
@@ -190,8 +200,8 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 	}
-	if err := patchLabelsMergeRefusal(call, read, before); err != nil {
-		return nil, err
+	if mergeRefusal != nil {
+		return nil, mergeRefusal
 	}
 	var documents *ruleAtCall
 	if closing || reopening {
@@ -273,6 +283,18 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 func parentWaitPathAtCall() *ruleAtCall {
 	return ruleAtCallOf(apicode.DependencyCycle,
 		"the write checks the wait path of the parent link it writes, which only the write itself reads")
+}
+
+// closeMoveAtCall is the plan of a close that moves the issue (planBoardMove), which the write
+// makes after the close's settlement (settleIssueBeforeClose): the census cannot read every
+// statement that settlement sends, so nothing shows the plan reads the rows the check would read,
+// and only the write plans the move. A close that moves nothing plans nothing.
+func closeMoveAtCall(call issueWriteCall) *ruleAtCall {
+	if call.fields.Rank == nil {
+		return nil
+	}
+	return ruleAtCallOf(apicode.RankInput, "a close plans its move after its settlement, which sends a statement the check cannot read "+
+		"(store.argumentReleaser.TraceRelease's), so only the write plans the move")
 }
 
 // issueAskStatesAtCall is the document work of a close (closing) or a reopen of the issue key,

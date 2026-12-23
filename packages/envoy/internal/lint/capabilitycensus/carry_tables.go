@@ -1,17 +1,28 @@
 package capabilitycensus
 
-// carryHelpers are the carry helpers of the judges' walks (Census.CarryHelpers).
-var carryHelpers = map[string]string{
-	"api.server.judgeStep.refused":      "it answers an error of 500 or more as it stands, and any other as the step's denial with the code and message the call answers (deniedStep)",
-	"api.askOwnerAtCall":                "it names a closed issue's refusal or a deleted document's at-call with its own code, and answers any other error as it stands",
-	"api.heldUnlessNotFound":            "it answers a read's 404 as a row no one holds, which readStepTargets answers at-call TARGET_NOT_READABLE, and any other error as it stands",
-	"api.missingRowAtCall":              "it answers a read's pgx.ErrNoRows as the at-call it is handed, since the call reads the row again on its own transaction, and any other error as it stands",
-	"api.missingTargetUnreadable":       "it answers a read's pgx.ErrNoRows as errStepTargetUnreadable, which judgeStep answers at-call TARGET_NOT_READABLE, and any other error as it stands",
-	"api.refuseMissingArtifact":         "it answers a read's pgx.ErrNoRows as the write's ARTIFACT_NOT_FOUND (a clause Translations names), and any other error as it stands",
-	"api.refuseBoardRank":               "it answers each boardrank error as the write's RANK_INPUT or RANK_CONTENDED refusal (clauses Translations names), and any other error as it stands",
-	"api.carriedBlocksRefusal":          "it answers itemblocks' carried-blocks error as the write's INVALID_COMMENT (a clause Translations names), and any other error as it stands",
-	"api.claimAtCall":                   "it names the claim at-call where a session holds it and only its liveness decides, and answers any other error as it stands",
-	"api.server.judgeIssueWrite.atCall": "it answers the document work's pending at-call where one is held, which comes first in the write's order, and otherwise the at-call it is handed",
+// carryHelpers are the carry helpers of the judges' walks, each with the hash of its code, which
+// its reason reads (Census.CarryHelpers).
+var carryHelpers = map[string]CarryEntry{
+	"api.server.judgeStep.refused": {Reason: "it answers an error of 500 or more as it stands, and any other as the step's denial with the code and message the call answers (deniedStep)",
+		Code: "d190dfb5883dffcb"},
+	"api.askOwnerAtCall": {Reason: "it names a closed issue's refusal or a deleted document's at-call with its own code, and answers any other error as it stands",
+		Code: "4bf2f09801a52ea0"},
+	"api.heldUnlessNotFound": {Reason: "it answers a read's 404 as a row no one holds, which readStepTargets answers at-call TARGET_NOT_READABLE, and any other error as " +
+		"it stands", Code: "2425d33f3255b4b7"},
+	"api.missingRowAtCall": {Reason: "it answers a read's pgx.ErrNoRows as the at-call it is handed, since the call reads the row again on its own transaction, and " +
+		"any other error as it stands", Code: "ab6c2631768b76c6"},
+	"api.missingTargetUnreadable": {Reason: "it answers a read's pgx.ErrNoRows as errStepTargetUnreadable, which judgeStep answers at-call TARGET_NOT_READABLE, and " +
+		"any other error as it stands", Code: "dcd3f86658102fe5"},
+	"api.refuseMissingArtifact": {Reason: "it answers a read's pgx.ErrNoRows as the write's ARTIFACT_NOT_FOUND (a clause Translations names), and any other error as " +
+		"it stands", Code: "9ed24235a1744c7e"},
+	"api.refuseBoardRank": {Reason: "it answers each boardrank error as the write's RANK_INPUT or RANK_CONTENDED refusal (clauses Translations names), and any other " +
+		"error as it stands", Code: "a77497ae18e3d9c4"},
+	"api.carriedBlocksRefusal": {Reason: "it answers itemblocks' carried-blocks error as the write's INVALID_COMMENT (a clause Translations names), and any other " +
+		"error as it stands", Code: "46e0ff5bf7c60c86"},
+	"api.claimAtCall": {Reason: "it names the claim at-call where a session holds it and only its liveness decides, and answers any other error as it stands",
+		Code: "3768413192ac5793"},
+	"api.server.judgeIssueWrite.atCall": {Reason: "it answers the document work's pending at-call where one is held, which comes first in the write's order, and " +
+		"otherwise the at-call it is handed", Code: "95ceee1bf6ae4cb5"},
 }
 
 // carryTranslations are the clauses and the call sites of the judges' walks that answer an error
@@ -33,11 +44,193 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "the function literal #1 in api.server.judgeIssueWrite", Form: "documents != nil", Ordinal: 1}: {Reason: "the " +
 		"document work's pending at-call comes first in the write's order, so it is the step's at-call where it is held, before any found later", Code: "95ceee1bf6ae4cb5"},
 	{Function: "api.server.judgeIssueWrite", Form: "api.issueAskStatesAtCall", Ordinal: 1}: {Reason: "the document work's at-call is held until the rules after it in the " +
-		"write's order are judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "12617bf13e1e604d"},
+		"write's order are judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "3babe7c3940d3e75"},
+	{Function: "api.server.judgeIssueWrite", Form: "api.reopenAboveAskStatesAtCall", Ordinal: 1}: {Reason: "the document work's at-call of the issues the rule " +
+		"reopens above, read only where the issue's own document work holds none, is held as that one is, until the rules after it in the write's order are " +
+		"judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "3babe7c3940d3e75"},
 	{Function: "api.patchLabelsOf", Form: "api.labelsMergeRefusal", Ordinal: 1}: {Reason: "the cap only decides here whether the merge is written; the judge " +
-		"and the write each refuse it later, after the rules the write runs before it, through patchLabelsMergeRefusal, in the write's order", Later: "api.patchLabelsMergeRefusal", Code: "6581e1c05ed826f4"},
+		"calls patchLabelsMergeRefusal right after patchLabelsOf, on the check's one read-only snapshot, and returns its refusal where the write refuses " +
+		"the merge, after the rules writeIssueAttempt runs before it, as the write does; patchLabelsMergeRefusal answers nil to a PATCH with no labels_add, " +
+		"which the write does not ask, and sends no statement, so no row the write writes between the two changes its answer (laterAtCall). That the " +
+		"write asks it of the same call, read and before rests on the census's matching of calls by the variables their arguments name, and on no " +
+		"function the write hands, between the two, a value that can share memory with call, read or before writing through it, which Holds pins: a " +
+		"value whose type can hold a reference into a type theirs can, or a func value or an interface, values readIssueWrite copied from call's fields " +
+		"among them; a string, a number, a context.Context and a database handle hold no reference a callee can write through, a database handle's " +
+		"writes being laterAtCall's to read. No pinned function stores such a value where an unpinned one can reach it (a package variable, a field of " +
+		"a value that outlives the request, a channel, an escaping closure, context.WithValue), and only a pinned function can add such a store, so that " +
+		"edit fails the entry",
+		Later: "api.patchLabelsMergeRefusal", Code: "6581e1c05ed826f4", Holds: map[string]string{
+			"api.ParentStatusRule.On":                                 "cdc1fa42307decc6",
+			"api.ParentStatusRule.holds":                              "49e457f5fa444a28",
+			"api.ParentStatusRule.reach":                              "b0e20b74eeed606b",
+			"api.carriesLegion":                                       "9ad4d58550d6a550",
+			"api.checkLegionLabelRemoval":                             "b97145297af8a361",
+			"api.childrenOf":                                          "ea0ad6ef543c39f5",
+			"api.closedUnderTheRule":                                  "d029d6f72938d411",
+			"api.closureBudget.Query":                                 "5f72903054c4bbce",
+			"api.closureBudget.QueryRow":                              "539ba26d35ed9ad4",
+			"api.closureBudget.spend":                                 "7128463373402055",
+			"api.credentialProvesSession":                             "c8f5f9f6f193f003",
+			"api.issueWritePlanOfPatch":                               "5421dd0f2ca4c461",
+			"api.issueWriteStep.changesParent":                        "d2295fe2f4b1064d",
+			"api.issueWriteStep.changesStatus":                        "cff37935fc35c21b",
+			"api.issueWriter.provesProjectDaemon":                     "971eb1f02d220541",
+			"api.openBelow":                                           "57976a7429315bbf",
+			"api.ownAdvances":                                         "fbeae844011ad5df",
+			"api.parentStatusConflictOf":                              "be06ca59499dd2cf",
+			"api.personOrStatusRepair":                                "4503f8ec4d1939e7",
+			"api.plannedIssue.open":                                   "81b04c91479b932f",
+			"api.projectControllerMatches":                            "af146a8e3df78b67",
+			"api.projectStatusControllerMatches":                      "5082a3fb1df1025e",
+			"api.readChildStatusScope":                                "f17d1c8b1ccdf3d6",
+			"api.readRuleSubtrees":                                    "bf0a52149007c437",
+			"api.readStatusController":                                "ffcebf62407e6340",
+			"api.refuseAdvancesRevision":                              "c8cc81d39341a2da",
+			"api.refusedRow.Scan":                                     "b506e80239cf61e3",
+			"api.seenBy":                                              "7c02e2c265717f15",
+			"api.seenConflictIssues":                                  "302bb207a0a02910",
+			"api.server.authorizeChildStatus":                         "05d8d3545be1b930",
+			"api.server.judgeIssueWrite":                              "3babe7c3940d3e75",
+			"api.server.patchStatusRights":                            "f305e63be6e59d13",
+			"api.server.writeIssueAttempt":                            "8bb5e97b787e40c1",
+			"api.stringPointersEqual":                                 "472c0f4284304a57",
+			"api.unreadTargetQueryer.Query":                           "a60c9b1019b3125d",
+			"api.unreadTargetQueryer.QueryRow":                        "86c9225a9389683b",
+			"asof.Bind":                                               "4fc79d4865d1e764",
+			"asof.CutFrom":                                            "c3018bcd21e8e227",
+			"asof.artifactRetirementsShadow":                          "7355cb3f4a1a03b0",
+			"asof.artifactsShadow":                                    "076bf7e66f00daed",
+			"asof.documentRetiredOnOwner":                             "7b34918bec0ca6b2",
+			"asof.refuse":                                             "bf9587727c99119e",
+			"asof.shadowList":                                         "61079a35d7bbd227",
+			"boardrank.Allocate":                                      "ba784bbb6c26a8ea",
+			"boardrank.PlanMove":                                      "4be223d011c709d1",
+			"boardrank.adjacent":                                      "aedac31d1e6c0751",
+			"boardrank.neighbour":                                     "e82ace95e58dc4b9",
+			"boardrank.placeRun":                                      "ece059699043f598",
+			"boardrank.readRank":                                      "8af3430d160cfdaa",
+			"boardrank.readRun":                                       "85bec7a1266186b5",
+			"boardrank.scanPosition":                                  "b2f5a4bf51656a3b",
+			"bus.consumerReplyWitness.Value":                          "da0b5ac055f3ebef",
+			"poolguard.Check":                                         "4991905434ae0223",
+			"poolguard.Hold":                                          "d91f19b0448e6988",
+			"poolguard.HoldsPooledConnection":                         "79b0a47d8b7b88f8",
+			"poolguard.Tracked":                                       "58dfd9c4097f772c",
+			"refs.taggedQueryer.Query":                                "bcd0dca3ce315b0b",
+			"refs.taggedQueryer.QueryRow":                             "acfa82a2bd5152b3",
+			"store.Pool.Query":                                        "11c8710976f1c206",
+			"store.Pool.QueryRow":                                     "89ebda32e453bc40",
+			"store.Pool.guard":                                        "aa08372df9a253f7",
+			"store.Pool.queryAtCut":                                   "a30d6559a9f63bd7",
+			"store.Pool.queryRowAtCut":                                "97ef77374ac79820",
+			"store.Queued.failed":                                     "25b10e3f017b7b03",
+			"store.batchRow.Scan":                                     "540fd974dfc331fc",
+			"store.cutRow.Scan":                                       "64f1f043b9550cdb",
+			"store.cutTx.Query":                                       "07acfd26b3b79588",
+			"store.cutTx.QueryRow":                                    "bacaab4f6bd3414e",
+			"store.endRead":                                           "a823d22409a189b5",
+			"store.errRow.Scan":                                       "eda900af872c4971",
+			"store.logRefusal":                                        "84a0191e3d038ec3",
+			"store.timedSpan.Value":                                   "9c7e424291c4068e",
+			"store.trackedRows.Close":                                 "dcd74a106ecb6a5c",
+			"store.trackedRows.Next":                                  "899beb94ee5ce237",
+			"store.trackedRows.Scan":                                  "1cad441b5f09b0f6",
+			"store.trackedTx.Rollback":                                "1bbfaddc7890add1",
+			"store.trackedTx.end":                                     "9344d7a8b771add0",
+			"the function literal #1 in api.closedUnderTheRule":       "42029463c0c8cd31",
+			"the function literal #1 in api.openBelow":                "a7431b9ee51bee39",
+			"the function literal #1 in api.seenConflictIssues":       "2e2ac278e6d6b9b7",
+			"the function literal #1 in api.server.writeIssueAttempt": "93a4d293bc1bc1e4",
+			"the function literal #1 in boardrank.readRun":            "bd8563e005a4303f",
+			"the function literal #1 in store.Pool.queryAtCut":        "0403150d542d70a2",
+		}},
+	{Function: "api.probeEqualMove", Form: "err != nil || !plan.Equal", Ordinal: 1}: {Reason: "a plan the probe cannot make leaves its answer to planBoardMove, " +
+		"which answers that error (refuseBoardRank). The write plans after the close's settlement, which sends a statement the census cannot read " +
+		"(laterAtCall names it), so the judge holds no answer of the plan's: right after the probe it calls closeMoveAtCall, which answers the plan " +
+		"at-call for a close that moves the issue, and returns that at-call where the write plans, after a close's p0 and close-rights refusals, as " +
+		"writeIssueAttempt plans after refuseP0BeforeSettlement and refuseUnauthorizedCloseBeforeSettlement; a close that moves nothing plans nothing. " +
+		"That the write plans the move the probe read rests on the census's matching of calls by the variables their arguments name, and on no function " +
+		"the write hands, between the two, a value that can share memory with call writing through it, which Holds pins: a value whose type can hold a " +
+		"reference into a type call's can, or a func value or an interface; a string, a number, ctx and tx hold no reference a callee can write " +
+		"through, tx's writes being laterAtCall's to read. No pinned function stores such a value where an unpinned one can reach it (a package " +
+		"variable, a field of a value that outlives the request, a channel, an escaping closure, context.WithValue), and only a pinned function can add " +
+		"such a store, so that edit fails the entry. A move that is not between equal neighbours has no rollout refusal",
+		Later: "api.planBoardMove", Code: "7d2910a5befbc4d5", Holds: map[string]string{
+			"api.ParentStatusRule.On":                            "cdc1fa42307decc6",
+			"api.ParentStatusRule.holds":                         "49e457f5fa444a28",
+			"api.carriesLegion":                                  "9ad4d58550d6a550",
+			"api.checkLegionLabelRemoval":                        "b97145297af8a361",
+			"api.closeChecksRights":                              "f05020c8a7f93910",
+			"api.controllerP0Role":                               "1ad52dc90c7ba94d",
+			"api.credentialProvesSession":                        "c8f5f9f6f193f003",
+			"api.decidePatchP0":                                  "495e63131b58c1ad",
+			"api.discardLedger":                                  "297d01dfe4fedb85",
+			"api.intPointersEqual":                               "fc410608b62c04cd",
+			"api.isPriorityZero":                                 "4d85c0a6ff9945d7",
+			"api.issueStatus":                                    "db21828706a88d1d",
+			"api.issueWriteStep.changesParent":                   "d2295fe2f4b1064d",
+			"api.issueWriteStep.changesStatus":                   "cff37935fc35c21b",
+			"api.issueWriter.provesProjectDaemon":                "971eb1f02d220541",
+			"api.makesP0WithoutScope":                            "c34185e61ee35e5f",
+			"api.p0Write.movesOrClears":                          "75626b95576a8743",
+			"api.passedDownPriority":                             "6af0b154244edb34",
+			"api.patchP0Refusal":                                 "5f47fba2c1eba3b6",
+			"api.personOrStatusRepair":                           "4503f8ec4d1939e7",
+			"api.priorityMove.makesP0":                           "2720e4bf41e3199f",
+			"api.projectControllerMatches":                       "af146a8e3df78b67",
+			"api.projectP0ControllerMatches":                     "c9f3c4ff06ac0b8e",
+			"api.projectStatusControllerMatches":                 "5082a3fb1df1025e",
+			"api.readChildStatusScope":                           "f17d1c8b1ccdf3d6",
+			"api.readPriorityMove":                               "a5e63ca20b6a2491",
+			"api.readStatusController":                           "ffcebf62407e6340",
+			"api.refuseP0BeforeSettlement":                       "8330df29a72709bd",
+			"api.refusedRow.Scan":                                "b506e80239cf61e3",
+			"api.server.authorizeChildStatus":                    "05d8d3545be1b930",
+			"api.server.judgeIssueWrite":                         "3babe7c3940d3e75",
+			"api.server.readyPool":                               "0e4b43bdedfb4bc9",
+			"api.server.refuseUnauthorizedCloseBeforeSettlement": "0eb185fdeaa47093",
+			"api.server.settleIssueBeforeClose":                  "154f3c48796b49b1",
+			"api.server.unauthorizedCloseRefusal":                "8d745be634a3d557",
+			"api.server.writeIssueAttempt":                       "8bb5e97b787e40c1",
+			"api.stringPointersEqual":                            "472c0f4284304a57",
+			"api.unreadTargetQueryer.QueryRow":                   "86c9225a9389683b",
+			"asof.Bind":                                          "4fc79d4865d1e764",
+			"asof.CutFrom":                                       "c3018bcd21e8e227",
+			"asof.artifactRetirementsShadow":                     "7355cb3f4a1a03b0",
+			"asof.artifactsShadow":                               "076bf7e66f00daed",
+			"asof.documentRetiredOnOwner":                        "7b34918bec0ca6b2",
+			"asof.refuse":                                        "bf9587727c99119e",
+			"asof.shadowList":                                    "61079a35d7bbd227",
+			"bus.consumerReplyWitness.Value":                     "da0b5ac055f3ebef",
+			"docs.Ledger.Discard":                                "932349154ae2ba30",
+			"docs.LoggedError":                                   "3d5b2b6bbcbefaa2",
+			"docs.Service.Join":                                  "8668e9e132cb631c",
+			"docs.withLedger":                                    "00cf7c921499231b",
+			"poolguard.Check":                                    "4991905434ae0223",
+			"poolguard.HoldsPooledConnection":                    "79b0a47d8b7b88f8",
+			"store.Pool.QueryRow":                                "89ebda32e453bc40",
+			"store.Pool.guard":                                   "aa08372df9a253f7",
+			"store.Pool.queryRowAtCut":                           "97ef77374ac79820",
+			"store.Queued.failed":                                "25b10e3f017b7b03",
+			"store.batchRow.Scan":                                "540fd974dfc331fc",
+			"store.cutRow.Scan":                                  "64f1f043b9550cdb",
+			"store.cutTx.QueryRow":                               "bacaab4f6bd3414e",
+			"store.endRead":                                      "a823d22409a189b5",
+			"store.errRow.Scan":                                  "eda900af872c4971",
+			"store.logRefusal":                                   "84a0191e3d038ec3",
+			"store.timedSpan.Value":                              "9c7e424291c4068e",
+			"store.trackedRows.Close":                            "dcd74a106ecb6a5c",
+			"store.trackedRows.Next":                             "899beb94ee5ce237",
+			"store.trackedRows.Scan":                             "1cad441b5f09b0f6",
+			"store.trackedTx.Rollback":                           "1bbfaddc7890add1",
+			"store.trackedTx.end":                                "9344d7a8b771add0",
+			"the function literal #1 in store.Pool.queryAtCut":   "0403150d542d70a2",
+		}},
 	{Function: "api.server.judgeIssueStatusChange", Form: "api.issueAskStatesAtCall", Ordinal: 1}: {Reason: "each step's document work at-call is held and returned once " +
 		"the step's own refusals are judged, in the write's order", Code: "2a836848c68993ef"},
+	{Function: "api.server.judgeIssueStatusChange", Form: "api.reopenAboveAskStatesAtCall", Ordinal: 1}: {Reason: "a reopen's document work at-call of the issues " +
+		"the rule reopens above it, read only where the step's own holds none, is returned right after it where held (if documents != nil), as the step's own is",
+		Code: "2a836848c68993ef"},
 	{Function: "api.server.planStatusChangeOn", Form: "api.parentStatusConflictOf", Ordinal: 1}: {Reason: "the conflict is returned as the plan's conflict " +
 		"(statusChangePlan.conflict), which judgeIssueStatusChange returns right after the plan's error and changeIssueStatusFrom answers before any step " +
 		"writes; its error is returned (if err != nil); where the named issue's reopen after it is refused (requireChildReopenAuthority) or a read fails, " +
@@ -91,7 +284,6 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.server.resolveStepPrefixes", Form: "api.server.resolveShortIDs", Ordinal: 1}:                                      {Reason: "missing is the 404 of a prefix nothing carries, answered as a target the call cannot read (readable false), which judgeIDPrefixes answers in layerJudgement.unreadable; the error is returned", Code: "6ef2b025769339a8"},
 	{Function: "api.server.readIssueCreate", Form: "api.resolveIssueRef", Ordinal: 1}:                                                 {Reason: "an external link no issue holds is a new import, which the function goes on to judge; any other error is returned (if !errors.Is(err, pgx.ErrNoRows))", Code: "08556d9350a5c107"},
 	{Function: "api.refuseIssueCreateWithoutScope", Form: "api.missingScopeError", Ordinal: 1}:                                        {Reason: "the scope refusal is returned with issue create's own code, ISSUE_CREATE_SCOPE_REQUIRED, set on it first", Code: "0ae1078f8f8642b7"},
-	{Function: "api.probeEqualMove", Form: "err != nil || !plan.Equal", Ordinal: 1}:                                                   {Reason: "a plan the probe cannot make leaves its answer to planBoardMove, which the judge runs next and which answers that error (refuseBoardRank); a move that is not between equal neighbours has no rollout refusal", Later: "api.planBoardMove", Code: "7d2910a5befbc4d5"},
 	{Function: "api.resolveIssueWaits", Form: "api.issueWaitsInput.code", Ordinal: 1}:                                                 {Reason: "the field's refusal code, which boundedIssueKeys gives the refusal of a list past its bound", Code: "742038f885eed301"},
 	{Function: "api.issueWaitsInput.notFound", Form: "api.issueWaitsInput.code", Ordinal: 1}:                                          {Reason: "the field's refusal code, which the function's own refusal takes (errorf)", Code: "37c4f8178124d049"},
 	{Function: "api.issueWaitsInput.selfRefused", Form: "api.issueWaitsInput.code", Ordinal: 1}:                                       {Reason: "the field's refusal code, which the function's own refusal takes (errorf)", Code: "0e6535e07de5eda1"},
@@ -233,15 +425,19 @@ var carryResults = map[SiteKey]ResultCarry{
 }
 
 // carryRewrites are the defer statements on the judges' walks that change a result after a return
-// statement and change no answer (Census.Rewrites).
-var carryRewrites = map[SiteKey]string{
-	{Function: "pmdoc.parseMarkdownSource", Form: "(func() literal)", Ordinal: 1}: "the deferred literal sets the results only where the parse panicked, to the zero document and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives",
-	{Function: "pmdoc.findDecisionCard", Form: "(func() literal)", Ordinal: 1}:    "the deferred literal sets the results only where the read panicked, to the zero card and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives",
+// statement and change no answer, each with the hash of its function's code, which its reason
+// reads (Census.Rewrites).
+var carryRewrites = map[SiteKey]CarryEntry{
+	{Function: "pmdoc.parseMarkdownSource", Form: "(func() literal)", Ordinal: 1}: {Reason: "the deferred literal sets the results only where the parse panicked, " +
+		"to the zero document and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives", Code: "5b8cdff34c92c402"},
+	{Function: "pmdoc.findDecisionCard", Form: "(func() literal)", Ordinal: 1}: {Reason: "the deferred literal sets the results only where the read panicked, to " +
+		"the zero card and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives", Code: "34b42ca6c7b945d5"},
 }
 
 // carryContexts are the functions on the judges' walks that return a context.Context they derive
-// with a cause or a value, each with why that context carries no refusal (Census.Contexts).
-var carryContexts = map[string]string{
-	"api.withHidden": "the value it derives the context with is hiddenNames, the ids and the issue keys a request names that its caller " +
-		"does not see: two lists of strings, which hold no error, no code and no at-call",
+// with a cause or a value, each with why that context carries no refusal and the hash of its code,
+// which that reads (Census.Contexts).
+var carryContexts = map[string]CarryEntry{
+	"api.withHidden": {Reason: "the value it derives the context with is hiddenNames, the ids and the issue keys a request names that its caller " +
+		"does not see: two lists of strings, which hold no error, no code and no at-call", Code: "66c6d2ed5aa3e442"},
 }
