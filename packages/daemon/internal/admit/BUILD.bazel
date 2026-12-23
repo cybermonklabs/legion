@@ -108,6 +108,7 @@ go_test(
         "flow_pass_test.go",
         "flow_restart_test.go",
         "flow_rule_test.go",
+        "flow_tick_test.go",
         "gate_steps_test.go",
         "generation_plan_test.go",
         "handed_over_decisions_test.go",
