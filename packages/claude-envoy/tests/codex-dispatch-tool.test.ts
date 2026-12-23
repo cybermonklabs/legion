@@ -27,8 +27,8 @@ import { dispatchToolSpecs } from "@legion/contracts"
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlags,
-  commandFlagTable,
   commandName,
+  parseCommand,
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command"
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
@@ -293,22 +293,27 @@ describe("Codex dispatch tool subcommand classification", () => {
     // (`artifact --path`, `ask`/`comment`/`message --image`) and `--<field>-file` / `--<field>-json-file`
     // read local paths; any new flag whose name suggests writing a host file must be reviewed and
     // either refused or explicitly accounted for here.
-    const fileReaderHelp = /^--[a-z0-9-]+ read from a file; - reads stdin\./
     const hostWriteFlagPattern =
       /^--(output|out|save|download|dest|destination|write|export|target-file|to-file)(?:-|$)/
+    const probePath = "/flag-input-probe"
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
       const tool = toolForCommand(name)
       expect(tool).toBeDefined()
       if (tool === undefined) continue
       const refused = new Set(Object.keys(entry.refusedOptions ?? {}))
-      const suspicious = commandFlagTable(tool)
-        .map((row) => ({ flag: row.flag.split(" ", 1)[0] ?? row.flag, text: row.text }))
-        .filter(
-          ({ flag, text }) =>
-            !fileReaderHelp.test(text) && hostWriteFlagPattern.test(flag) && !refused.has(flag),
-        )
-        .map(({ flag }) => flag)
+      const suspicious = commandFlags(tool).filter((flag) => {
+        if (!hostWriteFlagPattern.test(flag) || refused.has(flag)) return false
+        const reads: string[] = []
+        // Only observe the parser's read, not validation of the rest of the command.
+        parseCommand([...name.split(" "), flag, probePath], {
+          readText(path) {
+            reads.push(path)
+            return "null"
+          },
+        })
+        return reads.length !== 1 || reads[0] !== probePath
+      })
       expect({ command: name, suspicious }).toEqual({ command: name, suspicious: [] })
     }
   })

@@ -690,18 +690,39 @@ async function runWorker(options: {
   }
 }
 
-/** The text of every user message in a Messages request, joined. */
-function userText(request: Request): string {
+function userMessages(request: Request): { role: "user"; content?: unknown }[] {
   const messages = Array.isArray(request.body["messages"]) ? request.body["messages"] : []
-  return JSON.stringify(
-    messages.filter(
-      (message: unknown) =>
-        typeof message === "object" &&
-        message !== null &&
-        "role" in message &&
-        message.role === "user",
-    ),
+  return messages.filter(
+    (message: unknown): message is { role: "user"; content?: unknown } =>
+      typeof message === "object" &&
+      message !== null &&
+      "role" in message &&
+      message.role === "user",
   )
+}
+
+/** The provider-visible text of user messages, without JSON escaping or tool metadata. */
+function userText(request: Request): string {
+  const texts: string[] = []
+  for (const { content } of userMessages(request)) {
+    if (typeof content === "string") {
+      texts.push(content)
+    } else if (Array.isArray(content)) {
+      for (const block of content) {
+        if (
+          typeof block === "object" &&
+          block !== null &&
+          "type" in block &&
+          block.type === "text" &&
+          "text" in block &&
+          typeof block.text === "string"
+        ) {
+          texts.push(block.text)
+        }
+      }
+    }
+  }
+  return texts.join("\n")
 }
 
 /** The stream's synthetic user messages: what Claude Code wrote into the session itself. */
@@ -1146,7 +1167,9 @@ test.skipIf(skipped)(
     })
 
     expect(run.turns).toHaveLength(4)
-    const [, loaded = "", refused = "", ran = ""] = run.turns.map(userText)
+    const [, loaded = "", refused = "", ran = ""] = run.turns.map((request) =>
+      JSON.stringify(userMessages(request)),
+    )
     // 1. The skill loaded under the name its sibling calls it by, from the implementer's own plugin.
     expect(loaded).toContain(
       join("implementer", "superpowers", "skills", "test-driven-development"),
@@ -1186,7 +1209,7 @@ test.skipIf(skipped)(
         ],
       })
       expect(run.turns, role).toHaveLength(2)
-      const [, answered = ""] = run.turns.map(userText)
+      const [, answered = ""] = run.turns.map((request) => JSON.stringify(userMessages(request)))
       return answered
     }
 
