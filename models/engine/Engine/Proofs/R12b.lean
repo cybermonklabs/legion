@@ -18,3 +18,4 @@ import Engine.Proofs.R9
 import Engine.Proofs.R12b.EarlyAnswerHistory
 import Engine.Proofs.R12b.WorkerInvariant
 import Engine.Proofs.R12b.RetryHistory
+import Engine.Proofs.R12b.ParentHistory

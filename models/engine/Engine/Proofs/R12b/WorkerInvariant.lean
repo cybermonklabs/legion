@@ -96,13 +96,13 @@ private theorem originalFleetKeepsWorkers {s t : Fleet.State} {p e} (edge : Flee
       | contradiction
       | exact withStableAttempts rfl keep prior
       | exact withStableAttempts
-          (Move.everyWriteUsesFactOwner ‹Move _ .dispatch _ _› .attempt (by decide)) keep prior
+          (everyWriteUsesFactOwner ‹Move _ .dispatch _ _› .attempt (by decide)) keep prior
   case terminal =>
     cases ‹TerminalStep _ _ _ _› <;> first
       | exact unchangedWork prior rfl
       | contradiction
       | exact withStableAttempts
-          (Move.everyWriteUsesFactOwner (‹TerminalCommit _ _ _›).worldMove .attempt (by decide)) keep prior
+          (everyWriteUsesFactOwner (‹TerminalCommit _ _ _›).worldMove .attempt (by decide)) keep prior
 
 private theorem originalTimedKeepsWorkers {s t : TimedFleet.State} {p e} (edge : TimedFleet.Step s p e t)
     (prior : AuthorizedAttempts s.fleet.engine.world) : WorkersAcross s.fleet.engine.world t.fleet.engine.world :=
