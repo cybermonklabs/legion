@@ -3,6 +3,7 @@ package textversions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -30,12 +31,23 @@ func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(observer.Release)
+	// A backend starting on the test's database counts while its startup transaction holds its
+	// virtual transaction ID, so each read waits for the count to equal want. A count that stays
+	// wrong, a transaction that ended and is still counted, or one the read misses, still fails.
 	assertSignal := func(want int, when string) {
 		t.Helper()
-		got, _, err := ReadLoadSignal(ctx, observer)
-		if err != nil || got != want {
-			t.Fatalf("load signal %s = %d, %v; want %d", when, got, err, want)
-		}
+		last := -1
+		testwait.Eventually(t, fmt.Sprintf("the load signal %s to equal %d", when, want), func() bool {
+			got, _, err := ReadLoadSignal(ctx, observer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != last {
+				t.Logf("load signal %s = %d", when, got)
+				last = got
+			}
+			return got == want
+		})
 	}
 
 	// An idle client connection has no transaction. The reader's own backend is running the
