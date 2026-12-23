@@ -1,0 +1,20 @@
+Upstream: https://github.com/strace/strace/commit/6f2b7d381e20449e7c34326dfd5ff3fc1a88ca32
+
+--- a/src/gcc_compat.h
++++ b/src/gcc_compat.h
+@@ -54,2 +54,3 @@
+ #  define ATTRIBUTE_PACKED	__attribute__((__packed__))
++#  define ATTRIBUTE_UNUSED	__attribute__((__unused__))
+ # else
+@@ -58,2 +59,3 @@
+ #  define ATTRIBUTE_PACKED	/* empty */
++#  define ATTRIBUTE_UNUSED	/* empty */
+ # endif
+--- a/src/sigreturn.c
++++ b/src/sigreturn.c
+@@ -18,3 +18,3 @@
+-/* The following function might be unused, hence the inline qualifier.  */
+-static inline void
++/* The following function might be unused.  */
++static void ATTRIBUTE_UNUSED
+ print_sigmask_addr_size(const void *const addr, const unsigned int size)

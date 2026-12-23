@@ -15,7 +15,6 @@ const GLYPHS = {
   vertical: "|",
 };
 
-/** A theme that adds no colour, so a row reads the card's characters alone. */
 const theme: MessageRendererTheme = {
   fg: (_color, text) => text,
   bold: (text) => text,
@@ -33,11 +32,6 @@ function renderer(): MessageRenderer {
   return registered;
 }
 
-/**
- * The rows of the card's text as a terminal 200 columns wide draws it, collapsed or expanded,
- * each without the box's border and indent: from the card's first line, `envoy:`, to its last
- * row before the box's bottom padding.
- */
 function textRows(content: string, expanded: boolean): string[] {
   const component = renderer()({ customType: "envoy-message", content }, { expanded }, theme);
   if (component === undefined) throw new Error("renderer returned no component");
@@ -50,7 +44,6 @@ function textRows(content: string, expanded: boolean): string[] {
   return rows.slice(from, to);
 }
 
-/** `content`'s lines as `textRows` reads them. */
 function trimmed(lines: readonly string[]): string[] {
   return lines.map((line) => line.trim());
 }
@@ -72,9 +65,6 @@ function card(fields: Record<string, unknown>): string {
   ).content;
 }
 
-/** A person's message to the session through Dispatch's message route, as its card shows it:
- *  measured on 2026-11-22 in production, the card ended in `…` and its body showed only after
- *  Ctrl+O (dispatch://INFRA-5271, R2). */
 function dispatchMessage(body: string): string {
   const actor = { id: "alice", kind: "user" };
   return card({
@@ -102,7 +92,6 @@ function dispatchMessage(body: string): string {
   });
 }
 
-/** An agent's message whose sender holds a role, so the card carries both reply hints. */
 function roleHolderMessage(payload: string): string {
   return card({
     source_session: PEER,
@@ -116,7 +105,6 @@ describe("a collapsed envoy-message card", () => {
     const body = "Reply with the single word fromweb and nothing else.";
     const lines = dispatchMessage(body).split("\n");
     const at = lines.indexOf(`      body: ${body}`);
-    // The header of such a card is longer than the fold, which is how the body was folded away.
     expect(at).toBeGreaterThan(12);
 
     expect(textRows(lines.join("\n"), false)).toEqual([
@@ -170,14 +158,12 @@ describe("a collapsed envoy-message card", () => {
 });
 
 describe("an envoy-message card's rows", () => {
-  /** The card's rows for `content`, expanded, at `width`, painted with `host`'s theme. */
   function rows(content: string, width: number, host = theme): readonly string[] {
     const card = renderer()({ customType: "envoy-message", content }, { expanded: true }, host);
     if (card === undefined) throw new Error("renderer returned no card");
     return card.render(width);
   }
 
-  /** One text row of a bordered card whose interior is `inner` columns wide. */
   function boxed(text: string, inner: number): string {
     return `|${` ${text}`.padEnd(inner)}|`;
   }
@@ -221,7 +207,6 @@ describe("an envoy-message card's rows", () => {
   });
 
   test("start an indented word that fits no row after its indent on the first row, with no blank row before it", () => {
-    // At 14 columns the text is 10 wide: the label takes rows 2 and 3, the blank row 4.
     expect(rows("    abcdefgh", 14).slice(5, 7)).toEqual([boxed("abcdefgh", 12), boxed("", 12)]);
   });
 

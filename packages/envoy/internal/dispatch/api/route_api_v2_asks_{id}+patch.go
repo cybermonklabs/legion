@@ -28,7 +28,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{askAskedOfAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: v2AskIDs(),
-		// A reword of a block ask rewrites its block (docs.SetAskBlockText).
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal,
 			issueClosedRefusal, documentDeletedRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal, askInvalidRefusal,

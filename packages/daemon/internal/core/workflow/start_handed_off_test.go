@@ -5,26 +5,17 @@ import (
 	"testing"
 )
 
-// The core alone decides if the agent is busy. A busy hand-off waits, and the same busy
-// hand-off twice opens one wait.
 func TestAStartHandedToTheCoreIsDecidedThere(t *testing.T) {
 	t.Parallel()
-	// freeAtReview is task a at its reviewing step with no wait, the task m that worked the agent
-	// done: the agent is free.
 	freeAtReview := with(busyReviewer(""), func(s *State) {
 		s.Tasks[0].At = 4
 		s.Tasks[1].State = TaskDone
 	})
-	// owing is the core's owe of a's reviewing start, its agent free.
 	owing := reviewerResumed(freedReviewer())
-	// stored is freeAtReview with the record's snapshot of the running steps: a's own open run at
-	// its place is stored under the agent-named claim "legacy" while its line names the reviewer's
-	// claim, and task m runs under "legacy".
 	stored := with(freeAtReview, func(s *State) {
 		s.RunningAgentsKnown = true
 		s.RunningAgents = []AgentOccupant{{Task: "a", Place: 4, ClaimAgent: "legacy"}, {Task: "m", Place: 1, ClaimAgent: "legacy"}}
 	})
-	// lineOnly is stored without a's own run: the start runs under the line's claim, which nothing holds.
 	lineOnly := with(stored, func(s *State) { s.RunningAgents = []AgentOccupant{{Task: "m", Place: 1, ClaimAgent: "legacy"}} })
 	waiting := with(busyReviewer(""), func(s *State) {
 		s.Tasks[0].At = 4
@@ -81,9 +72,6 @@ func TestAStartHandedToTheCoreIsDecidedThere(t *testing.T) {
 	}
 }
 
-// A wait opened against a stored claim is released when that claim's run ends, and not while it
-// runs: the hand-on reads the agent the waiting start runs as now (startIdentity), not the line's
-// names the wait recorded.
 func TestAWaitHeldByAStoredClaimStartsOnlyOnceThatClaimIsFree(t *testing.T) {
 	t.Parallel()
 	waiting := with(busyReviewer(""), func(s *State) {
