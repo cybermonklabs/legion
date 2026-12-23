@@ -801,9 +801,7 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, first co
 		}
 		if pending != nil && ctx.Err() == nil && closeAnswer(got.err) {
 			select {
-			case taken := <-pending:
-				followed, _ = followed.takenOver(taken)
-			case <-followed.life:
+			case followed = <-pending:
 			case <-ctx.Done():
 			}
 			pending = nil
