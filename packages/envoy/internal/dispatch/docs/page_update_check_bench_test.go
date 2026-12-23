@@ -96,7 +96,7 @@ func runPageUpdateCheck(b *testing.B, service *Service, traced *store.Store, cou
 	writer := doc.Clone(crdt.WithClientID(costBenchPageClient))
 	testcleanup.Add(b, writer.Destroy)
 	if check {
-		service.installPageUpdateCheck(room, doc)
+		service.installPageUpdateCheck(room, doc, &roomRendering{})
 	}
 	typed := blocks/10*5 + 1
 	requirement := costBenchBlock(b, writer, typed)
@@ -493,7 +493,7 @@ func (f *durableFixture) probeLoadGuarded(b *testing.B) {
 	}
 	f.probe(b, func() {}, func() {
 		doc := f.loadOnce(b)
-		f.service.installPageUpdateCheck(f.artifactID, doc)
+		f.service.installPageUpdateCheck(f.artifactID, doc, &roomRendering{})
 		f.service.onRoomReady(f.artifactID, doc)
 	})
 	if f.service.roomFailed(f.artifactID) {
@@ -585,7 +585,7 @@ func (f *durableFixture) loadMarked(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		doc = f.loadOnce(b)
-		f.service.installPageUpdateCheck(f.artifactID, doc)
+		f.service.installPageUpdateCheck(f.artifactID, doc, &roomRendering{})
 		f.service.onRoomReady(f.artifactID, doc)
 	}
 	b.StopTimer()

@@ -727,7 +727,7 @@ func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Servic
 	before := highestTuple(t, database)
 	ticked := make(chan BlockIndexTick, 1)
 	go func() {
-		tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+		tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, nil)
 		if err != nil {
 			t.Errorf("the fenced tick: %v", err)
 		}
