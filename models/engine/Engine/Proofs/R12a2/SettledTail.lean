@@ -10,7 +10,7 @@ open RuleRunner (SenderState RequestRef DurableReply SenderStep)
 /-- A stopped or closed cut can keep its old rows, attempt history, and
 answered requests. None of those durable records should be deleted to make
 an idle continuation fair. -/
-structure Settled (s : RuleRunner.State) (mail : SenderState) : Prop where
+structure Calm (s : RuleRunner.State) (mail : SenderState) : Prop where
   unattached : s.modeIssue = none
   ungapped : s.gap = none
   untracked : s.request = none
@@ -21,7 +21,6 @@ structure Settled (s : RuleRunner.State) (mail : SenderState) : Prop where
   ready : ∃ episode, (fleet s).release = .ready episode
   attemptsEnded : ∀ id a, (world s).daemon.attempts id = some a → a.phase = .ended
   noCandidates : ∀ i x route, ¬ (fleet s).admission.candidate i x route
-  noSlots : (fleet s).occupied = []
   noEligibleAge : ∀ key, (fleet s).engine.eligibleSince key = none
   noRetry : ∀ key : ParentDutyKey, (fleet s).engine.retries key.child = none ∨ ¬ key.current (world s)
   noPersonWait : ∀ i, (world s).daemon.personWaits i = none
@@ -46,6 +45,34 @@ structure Settled (s : RuleRunner.State) (mail : SenderState) : Prop where
   mailNotOffered : ∀ req, mail.offered req = none
   mailNotExpired : ∀ req, mail.expired req = none
 
+structure Settled (s : RuleRunner.State) (mail : SenderState) : Prop extends Calm s mail where
+  noSlots : (fleet s).occupied = []
+
+structure SlotGuards (s : RuleRunner.State) : Prop where
+  noRelease : ∀ r ∈ (fleet s).occupied,
+    ¬ ((∃ why, (fleet s).grantReplies r.id = some (.refused why)) ∨
+      ∃ x, (world s).dispatch.issues r.key.issue = some x ∧
+        (x.key r.key.issue ≠ r.key ∨ x.row.status = .done ∨ x.row.status = .backlog ∨
+          x.row.status = .icebox ∨ x.row.status = .triage))
+  workerAbsent : ∀ k id next, ¬ Fleet.Step (fleet s) .daemon (.engine (.workerIntent k id)) next
+  noChoice : ∀ n k since, s.native.choice.candidate k since → ¬ NativeChoice.idleScope (atClock s n).fleet k
+
+private theorem emptySlotGuards {s : RuleRunner.State} {mail : SenderState} (closed : Settled s mail) :
+    SlotGuards s := by
+  have absent {key} : ¬ (fleet s).hasAdmittedSlot key := by
+    rintro ⟨r, member, _⟩
+    rw [closed.noSlots] at member
+    cases member
+  refine ⟨?_, ?_, ?_⟩
+  · intro r member _
+    rw [closed.noSlots] at member
+    cases member
+  · intro k id next move
+    cases move
+    exact absent (by assumption : (fleet s).startsOpen ∧ (fleet s).hasAdmittedSlot k).2
+  · intro n k since _ scope
+    exact absent scope.2.1
+
 variable {s : RuleRunner.State} {mail : SenderState}
 
 private theorem impossibleValue {α : Type} {observed : Option α} {x : α}
@@ -53,17 +80,17 @@ private theorem impossibleValue {α : Type} {observed : Option α} {x : α}
   rw [empty] at seen
   cases seen
 
-private theorem noRunning (closed : Settled s mail) (n : Nat) (id : SessionId) (key : EscalationKey) (role : Role) :
+private theorem noRunning (closed : Calm s mail) (n : Nat) (id : SessionId) (key : EscalationKey) (role : Role) :
     (world (atClock s n)).daemon.attempts id ≠ some ⟨key, role, .running⟩ := by
   intro found
   cases closed.attemptsEnded id _ found
 
-private theorem noPending (closed : Settled s mail) (n : Nat) (id : SessionId) (ticket : StartClock) :
+private theorem noPending (closed : Calm s mail) (n : Nat) (id : SessionId) (ticket : StartClock) :
     ¬ (atClock s n).fleet.pending id ticket := by
   intro pending
   cases closed.attemptsEnded id _ pending.2.2
 
-private theorem noWorkReady (closed : Settled s mail) (n : Nat) (duty : DispatchDuty) :
+private theorem noWorkReady (closed : Calm s mail) (n : Nat) (duty : DispatchDuty) :
     ¬ duty.effect.ready (world (atClock s n)) := by
   cases duty with
   | deliver id =>
@@ -73,7 +100,7 @@ private theorem noWorkReady (closed : Settled s mail) (n : Nat) (duty : Dispatch
     rintro ⟨_, _, _, _, _, _, present, _⟩
     exact impossibleValue (closed.noWorkChoice obligation) present
 
-private theorem noDuty (closed : Settled s mail) (n : Nat) (duty : NativeDuties.Duty) (id : SessionId) (next f z) :
+private theorem noDuty (closed : Calm s mail) (n : Nat) (duty : NativeDuties.Duty) (id : SessionId) (next f z) :
     ¬ NativeDuties.Step s.native.duties (atClock s n).fleet s.native.finalization .daemon (.delivery duty id) next f z := by
   intro move
   cases move
@@ -91,7 +118,7 @@ attribute [local simp] daemonSelected dispatchSelected daemonTimed dispatchTimed
 attribute [local simp] timedEvent RuleRunner.Event.capturedFleet NativeDuties.Event.timedEvent
 attribute [local simp] RuleRunner.EligibilityVerdict.event
 
-private theorem daemonBase (closed : Settled s mail) {n : Nat} {action : Fleet.Action} {next : Fleet.State}
+private theorem daemonBase (closed : Calm s mail) (slots : SlotGuards s) {n : Nat} {action : Fleet.Action} {next : Fleet.State}
     (move : Fleet.Step (fleet (atClock s n)) .daemon action next) (guard : (atClock s n).fleet.baseGuard action)
     (selected : daemonTimed (.base action)) : False := by
   cases action <;> try simp at selected
@@ -104,9 +131,7 @@ private theorem daemonBase (closed : Settled s mail) {n : Nat} {action : Fleet.A
     case release =>
       cases move
       cases ‹Admission.Step _ _ _ _›
-      obtain ⟨_, member⟩ : ∃ res, res ∈ (fleet s).occupied := ⟨_, by assumption⟩
-      rw [closed.noSlots] at member
-      cases member
+      exact slots.noRelease _ (by assumption) (by assumption)
   case work action =>
     cases action <;> try simp at selected
     cases move
@@ -137,26 +162,16 @@ private theorem daemonBase (closed : Settled s mail) {n : Nat} {action : Fleet.A
         expose_names
         exact noRunning closed n attemptId owed.key .architect live
 
-private theorem noDaemonTimed (closed : Settled s mail) {n : Nat} {e : TimedFleet.Event} {t : TimedFleet.State}
+private theorem noDaemonTimed (closed : Calm s mail) (slots : SlotGuards s) {n : Nat} {e : TimedFleet.Event}
+    {t : TimedFleet.State}
+    (notStart : ∀ key id, e = .start key id → ¬ (fleet s).hasAdmittedSlot key)
     (move : TimedFleet.Step (atClock s n).fleet .daemon e t) (selected : daemonTimed e) : False := by
   cases move
-  case base => exact daemonBase closed (by assumption) (by assumption) selected
+  case base => exact daemonBase closed slots (by assumption) (by assumption) selected
   case start =>
-    obtain ⟨key, _, _, intent⟩ : ∃ key id next,
-        Fleet.Step (fleet (atClock s n)) .daemon (.engine (.retryArchitect key id)) next := ⟨_, _, _, by assumption⟩
-    cases intent
-    obtain ⟨_, _, held, _⟩ := (by assumption : (fleet (atClock s n)).startsOpen ∧ (fleet (atClock s n)).hasAdmittedSlot key)
-    change _ ∈ (fleet s).occupied at held
-    rw [closed.noSlots] at held
-    cases held
-  case worker =>
-    obtain ⟨key, _, _, intent⟩ : ∃ key id next,
-        Fleet.Step (fleet (atClock s n)) .daemon (.engine (.workerIntent key id)) next := ⟨_, _, _, by assumption⟩
-    cases intent
-    obtain ⟨_, _, held, _⟩ := (by assumption : (fleet (atClock s n)).startsOpen ∧ (fleet (atClock s n)).hasAdmittedSlot key)
-    change _ ∈ (fleet s).occupied at held
-    rw [closed.noSlots] at held
-    cases held
+    cases ‹Fleet.Step (fleet (atClock s n)) .daemon (.engine (.retryArchitect _ _)) _›
+    exact notStart _ _ rfl (by assumption : (fleet s).startsOpen ∧ (fleet s).hasAdmittedSlot _).2
+  case worker => exact slots.workerAbsent _ _ _ (by assumption)
   case send => exact noPending closed n _ _ (by assumption)
   case timeout => exact noPending closed n _ _ (by assumption)
   case retire => exact noPending closed n _ _ (by assumption)
@@ -166,7 +181,7 @@ private theorem noDaemonTimed (closed : Settled s mail) {n : Nat} {e : TimedFlee
     cases actor
   all_goals simp at selected
 
-private theorem dispatchBase (closed : Settled s mail) {n : Nat} {action : Fleet.Action} {next : Fleet.State}
+private theorem dispatchBase (closed : Calm s mail) {n : Nat} {action : Fleet.Action} {next : Fleet.State}
     (move : Fleet.Step (fleet (atClock s n)) .dispatch action next) (selected : dispatchTimed (.base action)) : False := by
   cases action <;> try simp at selected
   case admission action =>
@@ -237,7 +252,7 @@ private theorem dispatchFleetSelected {e : TimedFleet.Event} (selected : dispatc
     exact Or.inr trivial
   · exact impossible.elim
 
-private theorem closedSender {n p action next} (closed : Settled s mail)
+private theorem closedSender {n p action next} (closed : Calm s mail)
     (move : SenderStep (atClock s n) mail p action next) : ¬ senderSelected action := by
   intro selected
   cases move <;> try cases selected
@@ -256,7 +271,8 @@ private theorem closedSender {n p action next} (closed : Settled s mail)
     cases expired
 
 inductive Profile where
-  | original | undelivered | olderCheck | undrainedRelease | readyPriority | unreservedTurn | staleRelease | oversubscribed | staleGrant
+  | original | undelivered | olderCheck | undrainedRelease | readyPriority | unreservedTurn | staleRelease
+  | oversubscribed | staleGrant | exhaustedArchitect
 
 def Profile.rules (profile : Profile) : Rules :=
   { fleet := match profile with
@@ -267,6 +283,7 @@ def Profile.rules (profile : Profile) : Rules :=
     | .readyPriority => .ignoresReadyPriority
     | .staleRelease => .staleReleaseCompletion
     | .oversubscribed => .oversubscribes
+    | .exhaustedArchitect => .skipsArchitectRecovery
     admission := match profile with
       | .unreservedTurn => .startsWithoutReservation
       | .staleGrant => .ignoresGrantRevision
@@ -292,11 +309,11 @@ private theorem observedIsTimed {s t : TimedFleet.State} {e}
   · exact Or.inl (.base _ _ _ _ (.admission _ _ _ _ (.eligibility _ _ _ true (by assumption))
       trivial trivial) trivial trivial)
 
-private theorem auditIsTimed (closed : Settled s mail) {profile : Profile} {n p e t}
+private theorem auditIsTimed (closed : Calm s mail) {profile : Profile} {n p e t}
     (move : Audit.MoveWith profile.rules.fleet (atClock s n).fleet p e t) :
-    TimedFleet.Step (atClock s n).fleet p e t ∨ (∃ episode, e = .beginRelease episode) := by
+    (∃ actual, TimedFleet.Step (atClock s n).fleet p e actual) ∨ (∃ episode, e = .beginRelease episode) := by
   cases move with
-  | native actual => exact .inl actual
+  | native actual => exact .inl ⟨_, actual⟩
   | acceptsWrongCloseEvidence =>
     exact (closed.terminalAnswered _ _ (by assumption) (by assumption)).elim
   | skipsReleaseDrain => exact .inr ⟨_, rfl⟩
@@ -308,12 +325,13 @@ private theorem auditIsTimed (closed : Settled s mail) {profile : Profile} {n p 
     cases release
   | oversubscribes =>
     exact (closed.noCandidates _ _ _ (by assumption)).elim
+  | skipsArchitectRecovery => exact .inl ⟨_, by assumption⟩
   | _ => cases profile <;> contradiction
 
-private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {n p e t}
+private theorem nativeFleetTrace (closed : Calm s mail) {profile : Profile} {n p e t}
     (unreserved : UnreservedClosed profile s)
     (move : RuleRunner.Step profile.rules (atClock s n) p (.fleet e) t) :
-    TimedFleet.Step (atClock s n).fleet p e t.fleet ∨ e = .base (.admission .external) ∨
+    (∃ actual, TimedFleet.Step (atClock s n).fleet p e actual) ∨ e = .base (.admission .external) ∨
       (∃ episode, e = .beginRelease episode) := by
   cases move with
   | fleet move _ _ _ _ _ _ =>
@@ -322,10 +340,10 @@ private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {
     · exact .inr (.inr pause)
   | admission move _ _ _ _ _ _ =>
     cases move with
-    | native step => exact Or.inl step
+    | native step => exact Or.inl ⟨_, step⟩
     | observed step =>
       rcases observedIsTimed step with actual | external
-      · exact .inl actual
+      · exact .inl ⟨_, actual⟩
       · exact .inr (.inl external)
     | startsWithoutReservation =>
       have fault : profile.rules.admission = .startsWithoutReservation := by assumption
@@ -336,24 +354,26 @@ private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {
     | _ => cases profile <;> contradiction
   | parent move _ _ _ _ _ =>
     cases move with
-    | native step _ => exact Or.inl step
+    | native step _ => exact Or.inl ⟨_, step⟩
     | observed step =>
       rcases observedIsTimed step with actual | external
-      · exact .inl actual
+      · exact .inl ⟨_, actual⟩
       · exact .inr (.inl external)
     | dropsOverdueChildDuty => contradiction
   | dropChildFailureDuty =>
     have fault := (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
     cases profile <;> cases fault
 
-private theorem daemonQuiet (closed : Settled s mail) {profile : Profile} {n : Nat} {e t}
+private theorem daemonQuiet (closed : Calm s mail) (slots : SlotGuards s) {profile : Profile} {n : Nat} {e t}
     (unreserved : UnreservedClosed profile s)
+    (notStart : ∀ key id, timedEvent e = some (.start key id) → ¬ (fleet s).hasAdmittedSlot key)
     (move : RuleRunner.Step profile.rules (atClock s n) .daemon e t) : ¬ daemonSelected e := by
   intro selected
   by_cases raw : ∃ timed, e = .fleet timed
   · obtain ⟨timed, rfl⟩ := raw
-    rcases nativeFleetTrace closed unreserved move with timedMove | rfl | ⟨_, rfl⟩
-    · exact noDaemonTimed closed timedMove (daemonFleetSelected selected)
+    rcases nativeFleetTrace closed unreserved move with ⟨_, timedMove⟩ | rfl | ⟨_, rfl⟩
+    · exact noDaemonTimed closed slots (fun key id eq => notStart key id (congrArg some eq)) timedMove
+        (daemonFleetSelected selected)
     · exact (daemonFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
     · exact (daemonFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
   cases move
@@ -397,19 +417,19 @@ private theorem daemonQuiet (closed : Settled s mail) {profile : Profile} {n : N
     cases ‹NativeDrain.Step _ _ .daemon (.cancelStart _ _) _ _›
     exact noPending closed n _ _ (by assumption)
 
-private theorem noDispatchTimed (closed : Settled s mail) {n : Nat} {e : TimedFleet.Event}
+private theorem noDispatchTimed (closed : Calm s mail) {n : Nat} {e : TimedFleet.Event}
     {t : TimedFleet.State} (move : TimedFleet.Step (atClock s n).fleet .dispatch e t)
     (selected : dispatchTimed e) : False := by
   cases move
   exact dispatchBase closed (by assumption) selected
 
-private theorem dispatchQuiet (closed : Settled s mail) {profile : Profile} {n : Nat} {e t}
+private theorem dispatchQuiet (closed : Calm s mail) (slots : SlotGuards s) {profile : Profile} {n : Nat} {e t}
     (unreserved : UnreservedClosed profile s)
     (move : RuleRunner.Step profile.rules (atClock s n) .dispatch e t) : ¬ dispatchSelected e := by
   intro selected
   by_cases raw : ∃ timed, e = .fleet timed
   · obtain ⟨timed, rfl⟩ := raw
-    rcases nativeFleetTrace closed unreserved move with timedMove | rfl | ⟨_, rfl⟩
+    rcases nativeFleetTrace closed unreserved move with ⟨_, timedMove⟩ | rfl | ⟨_, rfl⟩
     · exact noDispatchTimed closed timedMove (dispatchFleetSelected selected)
     · exact (dispatchFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
     · exact (dispatchFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
@@ -463,17 +483,13 @@ private theorem dispatchQuiet (closed : Settled s mail) {profile : Profile} {n :
       cases ‹NativeDrain.Step _ _ .dispatch (.abortSwitch _ _) _ _›
       exact (defaultLedgerIsLive (sc := atClock s n) (closed.drainControlEmpty _)).2 _ _ (by assumption)
   case openChoice =>
-    expose_names
-    obtain ⟨reservation, held, _⟩ := idle.2.1
-    change reservation ∈ (fleet s).occupied at held
-    rw [closed.noSlots] at held
-    cases held
+    exact slots.noChoice _ _ _ (by assumption) (by assumption)
   case creditWrongDelivery =>
     expose_names
     cases profile <;> simp [Profile.rules, RuleRunner.Rules.creditsWrongDelivery] at fault
   case dropFinalization => cases profile <;> contradiction
 
-private theorem noScopedDispatch (closed : Settled s mail) (n : Nat) (e : RuleRunner.Event) :
+private theorem noScopedDispatch (closed : Calm s mail) (n : Nat) (e : RuleRunner.Event) :
     ¬ scopedDispatchSelected (atClock s n) e := by
   rintro (⟨i, _, _, _, ⟨old, target, phase⟩, _⟩ |
     ⟨i, _, _, attached, _⟩ | ⟨i, _, _, _, _, due⟩ | ⟨obligation, _, guard, _⟩)
@@ -487,9 +503,16 @@ private theorem noScopedDispatch (closed : Settled s mail) (n : Nat) (e : RuleRu
 
 theorem quietAt (closed : Settled s mail) (profile : Profile) (n : Nat)
     (unreserved : UnreservedClosed profile s := by intro impossible; cases impossible) :
-    QuietAt profile.rules (atClock s n) mail :=
-  ⟨fun _ _ step => daemonQuiet closed unreserved step, fun _ _ step => dispatchQuiet closed unreserved step,
-    fun _ _ _ step => closedSender closed step, noDuty closed n, fun e _ _ => noScopedDispatch closed n e⟩
+    QuietAt profile.rules (atClock s n) mail := by
+  have slots := emptySlotGuards closed
+  refine ⟨fun _ _ step => daemonQuiet closed.toCalm slots unreserved ?_ step,
+    fun _ _ step => dispatchQuiet closed.toCalm slots unreserved step,
+    fun _ _ _ step => closedSender closed.toCalm step, noDuty closed.toCalm n,
+    fun e _ _ => noScopedDispatch closed.toCalm n e⟩
+  intro key id seen
+  rintro ⟨r, member, _⟩
+  rw [closed.noSlots] at member
+  cases member
 
 def quietRun (closed : Settled s mail) (profile : Profile) : Runner profile.rules where
   state n := atClock s (s.fleet.now + n)
@@ -502,7 +525,7 @@ def quietRun (closed : Settled s mail) (profile : Profile) : Runner profile.rule
     refine ⟨?_, rfl, ?_⟩
     · simpa only [Nat.add_assoc] using settledClockStep (rules := profile.rules) s (s.fleet.now + n)
         closed.unattached closed.ungapped closed.unbuffered closed.unqueued
-        (fun id key => noRunning closed _ id key .worker)
+        (fun id key => noRunning closed.toCalm _ id key .worker)
     · unfold RuleRunner.NativeUrgency.permits
       split <;> exact .inr (.inl (by simp [atClock, RuleRunner.Rules.allowsNormal, closed.unbuffered]))
 
@@ -518,6 +541,150 @@ theorem quietRunTemporal (closed : Settled s mail) (profile : Profile)
     change (fleet s).release = .active episode at active
     rw [ready] at active
     cases active
+
+/-- A retained sole slot may still owe a retry. All other handler
+families are checked against the exact retained state, not a slotless copy. -/
+theorem temporalWithOneStart (closed : Calm s mail) (slots : SlotGuards s)
+    (profile : Profile) (unreserved : UnreservedClosed profile s) (key : EscalationKey)
+    (sole : ∀ other, (fleet s).hasAdmittedSlot other → other = key)
+    (r : Runner profile.rules) (uniform : r.originalUntil = 0)
+    (states : ∀ n, ∃ time, r.state n = atClock s time)
+    (sender : ∀ n, r.sender n = mail)
+    (starts : Services r .daemon (fun event => ∃ id, timedEvent event = some (.start key id)))
+    (clock : ClockRuns r) : Temporal r := by
+  have policy (n : Nat) : r.policy n = profile.rules := by simp [Runner.policy, uniform]
+  have detached (n : Nat) : (r.state n).modeIssue = none := by
+    obtain ⟨time, state⟩ := states n
+    rw [state]
+    exact closed.unattached
+  have daemon {selects : RuleRunner.Event → Prop}
+      (chosen : ∀ e, selects e → daemonSelected e)
+      (other : ∀ e id, selects e → timedEvent e ≠ some (.start key id)) : Services r .daemon selects := by
+    intro n recurs
+    obtain ⟨m, _, e, t, hit, move, _⟩ := recurs n (Nat.le_refl _)
+    obtain ⟨time, state⟩ := states m
+    rw [state, policy] at move
+    apply (daemonQuiet closed slots unreserved ?_ move (chosen e hit)).elim
+    intro subject id seen held
+    rw [sole subject held] at seen
+    exact other e id hit seen
+  have dispatch {selects : RuleRunner.Event → Prop}
+      (chosen : ∀ e, selects e → dispatchSelected e) : Services r .dispatch selects := by
+    intro n recurs
+    obtain ⟨m, _, e, t, hit, move, _⟩ := recurs n (Nat.le_refl _)
+    obtain ⟨time, state⟩ := states m
+    rw [state, policy] at move
+    exact (dispatchQuiet closed slots unreserved move (chosen e hit)).elim
+  have scoped {selects : RuleRunner.State → RuleRunner.Event → Prop}
+      (chosen : ∀ s e, selects s e → scopedDispatchSelected s e) : ServicesAt r .dispatch selects := by
+    intro n recurs
+    obtain ⟨m, _, e, _, hit, _, _⟩ := recurs n (Nat.le_refl _)
+    obtain ⟨time, state⟩ := states m
+    rw [state] at hit
+    exact (noScopedDispatch closed time e (chosen _ _ hit)).elim
+  have transport (part) (action : RuleRunner.SenderAction) (chosen : senderSelected action) :
+      SenderService r part action := by
+    intro n recurs
+    obtain ⟨m, _, next, move, _⟩ := recurs n (Nat.le_refl _)
+    obtain ⟨time, state⟩ := states m
+    rw [state, sender] at move
+    exact (closedSender closed move chosen).elim
+  have duty (kind : NativeDuties.Duty) (attempt : SessionId) : DutyService r kind attempt := by
+    intro n recurs
+    obtain ⟨m, _, ⟨⟨next, fleet, finalization, read, _⟩, _⟩⟩ := recurs n (Nat.le_refl _)
+    obtain ⟨time, state⟩ := states m
+    rw [state] at read
+    exact (noDuty closed time kind attempt next fleet finalization read).elim
+  refine ⟨?_, ?_, ?_, clock, ?_⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro event handler
+      apply daemon (fun _ hit => Or.inl ⟨event, hit, handler⟩)
+      intro e id got other
+      have same := Option.some.inj (got.symm.trans other)
+      subst event
+      cases handler
+    · intro subject
+      by_cases same : subject = key
+      · subst subject; exact starts
+      · apply daemon (fun _ ⟨id, hit⟩ => Or.inr (Or.inl ⟨subject, id, hit⟩))
+        intro e id ⟨j, hit⟩ other
+        have eq := Option.some.inj (hit.symm.trans other)
+        cases eq
+        contradiction
+    · intro id
+      exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)
+    · intro id
+      exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)
+    · intro req; exact transport _ (.retry req) trivial
+    · intro id
+      exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)
+    · intro id since
+      exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)
+    · intro id
+      exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)
+    · intro owed attempt
+      exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)
+    · intro id attempt; exact duty (.work id) attempt
+    · intro id attempt; exact duty (.refusal id) attempt
+    · intro work
+      apply daemon (fun _ ⟨id, hit⟩ => Or.inr (Or.inr (Or.inl ⟨id, work, hit⟩)))
+      rintro _ _ ⟨_, hit⟩ other
+      cases Option.some.inj (hit.symm.trans other)
+    · intro key attempt; exact duty (.parent key) attempt
+    · intro issue attempt
+      exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)
+    · intro attempt
+      exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)
+    · intro attempt
+      exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)
+    · intro attempt
+      exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro event handler; exact dispatch (fun _ hit => Or.inl ⟨event, hit, handler⟩)
+    · intro id; exact dispatch (fun _ hit => Or.inr (Or.inl ⟨id, hit⟩))
+    · intro attempt sequence; exact dispatch (fun _ ⟨_, hit⟩ => hit.symm ▸ Or.inr (Or.inr trivial))
+    · intro attempt since; exact dispatch (fun _ ⟨_, hit⟩ => hit.symm ▸ Or.inr (Or.inr trivial))
+    · intro key outcome; exact dispatch (fun _ ⟨_, hit⟩ => hit.symm ▸ Or.inr (Or.inr trivial))
+    · intro key outcome; exact dispatch (fun _ hit => hit.symm ▸ Or.inr (Or.inr trivial))
+    · intro issue; exact dispatch (fun _ hit => hit.symm ▸ Or.inr (Or.inr trivial))
+    · intro _ attached; rw [detached] at attached; cases attached
+    · intro key; exact dispatch (fun _ ⟨_, hit⟩ => hit.symm ▸ Or.inr (Or.inr trivial))
+    · intro issue attempt; exact dispatch (fun _ hit => hit.symm ▸ Or.inr (Or.inr trivial))
+    · intro issue epoch
+      apply dispatch
+      intro _ choice
+      rcases choice with ⟨_, rfl⟩ | rfl | ⟨attached, _⟩
+      · exact Or.inr (Or.inr trivial)
+      · exact Or.inr (Or.inr trivial)
+      · rw [detached] at attached; cases attached
+    · refine ⟨?_, ?_, ?_⟩
+      · intro issue epoch address source
+        exact scoped (fun _ _ h => Or.inl ⟨issue, epoch, address, source, h⟩)
+      · intro issue epoch source
+        exact scoped (fun _ _ h => Or.inr (Or.inl ⟨issue, epoch, source, h⟩))
+      · intro issue epoch kind
+        exact scoped (fun _ _ h => Or.inr (Or.inr (Or.inl ⟨issue, epoch, kind, h⟩)))
+    · intro obligation decision
+      exact scoped (fun _ _ h => Or.inr (Or.inr (Or.inr ⟨obligation, decision, h⟩)))
+  · refine ⟨?_, ?_, ?_, ?_⟩
+    · intro id
+      exact daemon (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial))) (by rintro _ _ rfl h; cases h)
+    · intro id; exact dispatch (fun _ hit => hit.symm ▸ Or.inr (Or.inr trivial))
+    · exact daemon (fun _ ⟨_, hit⟩ => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+        (by rintro _ _ ⟨_, rfl⟩ h; cases h)
+    · intro req
+      exact ⟨transport _ (.offer req) trivial, transport _ (.arrive req) trivial, transport _ (.receive req) trivial⟩
+  · intro n episode active _
+    obtain ⟨time, state⟩ := states n
+    rw [state] at active
+    obtain ⟨last, ready⟩ := closed.ready
+    change (fleet s).release = .active episode at active
+    rw [ready] at active
+    cases active
+
+#print axioms Calm
+#print axioms SlotGuards
+#print axioms temporalWithOneStart
 
 #print axioms quietAt
 #print axioms quietRun

@@ -353,8 +353,7 @@ private theorem grantRecorded {s : RuleRunner.State} {r : Admission.Reservation}
       put (world s).dispatch.issues r.key.issue (some { x with row := nextRow }) := by
   have current : (fleet s).admission.world.dispatch.issues r.key.issue = some x := h.issue
   have basis : (fleet s).admission.eligibility r.key.issue = some ⟨x.row.basis, true⟩ := h.eligible
-  rw [Admission.State.answer, current, if_pos basis, commit]
-  exact ⟨rfl, rfl⟩
+  simp [Admission.State.answer, current, basis, commit]
 
 theorem configuredGrantAnswer {rules : Rules} {s : RuleRunner.State} {r : Admission.Reservation} {x : Issue}
     {nextRow : V3.IssueRow} {grant : V3.Grant}

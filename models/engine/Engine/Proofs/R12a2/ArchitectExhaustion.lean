@@ -4,6 +4,7 @@ import Engine.Proofs.R12a2.Effects
 import Engine.Proofs.R12a2.GrantMailbox
 import Engine.Proofs.R12a2.ReleaseRetry
 import Engine.Proofs.R12a2.RetryLoop
+import Engine.Proofs.R12a2.SettledTail
 import Engine.Proofs.FairContinuation.Prefix
 import Engine.Proofs.FairContinuation.Script
 import Engine.Proofs.R12b.Quiet
@@ -505,6 +506,312 @@ private theorem exhaustionSplice (merge : OpaqueMerge.State) (bad : Bool) :
 def exhaustionArm (merge : OpaqueMerge.State) (bad : Bool) : Runner (exhaustionPolicy bad) :=
   let splice := exhaustionSplice merge bad
   (exhaustionPrefix merge bad).join (exhaustionArmTail merge bad) splice.1 splice.2.1 splice.2.2
+
+private theorem exhaustionBefore (merge : OpaqueMerge.State) (bad : Bool) :
+    (∀ n ≤ 12, (exhaustionArm merge bad).state n = exhaustionTape merge n ∧
+      (exhaustionArm merge bad).sender n = exhaustionTapeSender n) ∧
+    (∀ n < 12, (exhaustionArm merge bad).owner n = exhaustionTapeOwner n ∧
+      (exhaustionArm merge bad).event n = exhaustionTapeEvent n ∧
+      (exhaustionArm merge bad).senderEvent n = exhaustionTapeWire n) :=
+  let splice := exhaustionSplice merge bad
+  (exhaustionPrefix merge bad).joinBefore (exhaustionArmTail merge bad) splice.1 splice.2.1 splice.2.2
+
+private theorem exhaustionAfter (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (later : 12 ≤ n) :
+    let r := exhaustionArm merge bad
+    r.owner n = .daemon ∧ r.senderEvent n = none ∧
+    (r.event n = .fleet .tick ∨ (∃ id, r.event n = .fleet (.start key id)) ∨
+      (∃ id, r.event n = .fleet (.send id)) ∨ (∃ id, r.event n = .fleet (.timeout id))) := by
+  let p := exhaustionPrefix merge bad
+  let tail := exhaustionArmTail merge bad
+  let z := exhaustionSplice merge bad
+  let j := n - 12
+  have sample : n = 12 + j := by dsimp [j]; omega
+  dsimp only
+  rw [sample, p.joinOwnerAtTail tail z.1 z.2.1 z.2.2 j,
+    p.joinSenderEventAtTail tail z.1 z.2.1 z.2.2 j, p.joinEventAtTail tail z.1 z.2.1 z.2.2 j]
+  cases bad
+  · exact ⟨rfl, rfl, RetryLoop.runEvents (exhaustionGoodSeed merge) launchMail j⟩
+  · refine ⟨rfl, rfl, ?_⟩
+    change (if j % 2 = 0 then .fleet (.start key 4) else .fleet .tick) = .fleet .tick ∨ _
+    by_cases even : j % 2 = 0
+    · exact .inr (.inl ⟨4, if_pos even⟩)
+    · exact .inl (if_neg even)
+
+private def exhaustionScript : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility grantLaunchVerdict)
+  | 7 => some (.senderAccepted (.grant 3))
+  | _ => none
+
+private def exhaustionInputs : InputTrace := FairContinuation.sampleScript exhaustionScript (fun _ => true) {}
+
+@[local simp] private theorem exhaustionInputAt (n : Nat) : exhaustionInputs.at n = exhaustionScript n := by
+  simp [exhaustionInputs]
+
+attribute [local simp] exhaustionTapeEvent exhaustionTapeOwner exhaustionTapeWire exhaustionScript
+attribute [local simp] timedEvent RuleRunner.Event.capturedFleet NativeDuties.Event.timedEvent
+attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand Seen Nat.add_assoc RuleRunner.EligibilityVerdict.event
+
+@[local simp] private theorem launchCreateEvent : grantLaunchEvent 0 = .fleet (.base (.engine (.engine (.create 0)))) := rfl
+@[local simp] private theorem launchVerdictEvent : grantLaunchEvent 1 = .eligibility grantLaunchVerdict := rfl
+@[local simp] private theorem launchReserveEvent : grantLaunchEvent 2 = .fleet (.base (.admission (.reserve 3))) := rfl
+@[local simp] private theorem launchCommitEvent : grantLaunchEvent 3 = .fleet (.base (.admission (.reply 3))) := rfl
+@[local simp] private theorem launchStartEvent : grantLaunchEvent 4 = .fleet (.start key 3) := rfl
+@[local simp] private theorem launchSendEvent : grantLaunchEvent 5 = .fleet (.send 3) := rfl
+@[local simp] private theorem launchOwners : grantLaunchOwner 0 = .dispatch ∧ grantLaunchOwner 1 = .dispatch ∧
+    grantLaunchOwner 2 = .daemon ∧ grantLaunchOwner 3 = .dispatch ∧ grantLaunchOwner 4 = .daemon ∧
+    grantLaunchOwner 5 = .daemon := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+local macro "exhaustion_indices " n:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | tail)
+
+private theorem exhaustionPastCommands (n : Nat) (later : 12 ≤ n) : exhaustionScript n = none := by
+  exhaustion_indices n <;> first | omega | rfl
+
+local macro "exhaustion_samples " n:ident "," merge:ident "," bad:ident : tactic =>
+  `(tactic|
+    (by_cases early : $n < 12
+     · obtain ⟨owner, event, wire⟩ := (exhaustionBefore $merge $bad).2 $n early
+       simp only [owner, event, wire]
+       exhaustion_indices $n <;> first | omega | simp
+     · obtain ⟨owner, wire, taken⟩ := exhaustionAfter $merge $bad $n (by omega)
+       rcases taken with event | ⟨_, event⟩ | ⟨_, event⟩ | ⟨_, event⟩ <;>
+         simp [owner, wire, event, exhaustionPastCommands $n (by omega)]))
+
+private theorem exhaustionFits (merge : OpaqueMerge.State) (bad : Bool) :
+    FitsInputs (exhaustionArm merge bad) exhaustionInputs := by
+  unfold FitsInputs NativeInputsFit
+  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    FairContinuation.sampleScriptDelivers (fun _ _ _ _ => rfl), FairContinuation.sampleScriptListed,
+    FairContinuation.sampleScriptOrdered, ?_⟩
+  · intro n entry; exhaustion_samples n, merge, bad
+  · intro n entry; exhaustion_samples n, merge, bad <;> (intro _ seen; cases seen <;> simp_all)
+  · intro n id; exhaustion_samples n, merge, bad
+  · intro n stop; exhaustion_samples n, merge, bad
+  · intro n id; exhaustion_samples n, merge, bad
+  · intro n ask; exhaustion_samples n, merge, bad
+  · intro n ep; exhaustion_samples n, merge, bad
+  · intro n ep; exhaustion_samples n, merge, bad
+  · intro n id; exhaustion_samples n, merge, bad
+  · intro n; exhaustion_samples n, merge, bad
+  · intro n e; exhaustion_samples n, merge, bad
+  · intro n req; exhaustion_samples n, merge, bad
+  · intro n req; exhaustion_samples n, merge, bad
+  · intro n req; exhaustion_samples n, merge, bad
+  · intro n e; exhaustion_samples n, merge, bad
+  · intro n e; exhaustion_samples n, merge, bad <;> (intro seen; cases seen; trivial)
+  · rw [((exhaustionBefore merge bad).1 0 (by decide)).1]
+    rfl
+
+theorem exhaustionArmsCausal (merge : OpaqueMerge.State) (bad : Bool) :
+    CausalInputs (exhaustionArm merge bad) exhaustionInputs := by
+  refine ⟨exhaustionFits merge bad, ?_, ?_, ?_⟩
+  · intro n id; exhaustion_samples n, merge, bad
+  · intro n stop; exhaustion_samples n, merge, bad
+  · intro n req
+    by_cases early : n < 12
+    · exhaustion_indices n <;> try omega
+      all_goals simp
+      intro same
+      subst req
+      refine ⟨7, Nat.le_refl _, ?_⟩
+      rw [((exhaustionBefore merge bad).1 7 (by decide)).1]
+      intro impossible
+      cases impossible
+    · simp only [exhaustionInputAt, exhaustionPastCommands n (by omega), reduceCtorEq, false_implies]
+
+theorem exhaustionArmsBoot (merge : OpaqueMerge.State) (bad : Bool) :
+    Boots (exhaustionArm merge bad) := by
+  obtain ⟨state, sender⟩ := (exhaustionBefore merge bad).1 0 (by decide)
+  unfold Boots
+  dsimp only
+  rw [state, sender]
+  exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ impossible; cases impossible),
+    (by intro _ impossible; cases impossible), rfl, rfl⟩
+
+private theorem exhaustionAtCut (merge : OpaqueMerge.State) (bad : Bool) :
+    (exhaustionArm merge bad).state 12 = retryDue merge :=
+  ((exhaustionBefore merge bad).1 12 (by decide)).1
+
+theorem exhaustionOriginalSends (merge : OpaqueMerge.State) (b : Boundary) :
+    SentArchitect (exhaustionArm merge false) b 12 key := by
+  let p := exhaustionPrefix merge false
+  let tail := exhaustionArmTail merge false
+  let z := exhaustionSplice merge false
+  have allocated : (exhaustionArm merge false).state 13 = RetryLoop.allocated (retryDue merge) 4 :=
+    p.joinStateAtTail tail z.1 z.2.1 z.2.2 1
+  have sent : (exhaustionArm merge false).state 14 = RetryLoop.sent (retryDue merge) 4 :=
+    p.joinStateAtTail tail z.1 z.2.1 z.2.2 2
+  have send : (exhaustionArm merge false).event 13 = .fleet (.send 4) :=
+    p.joinEventAtTail tail z.1 z.2.1 z.2.2 1
+  refine ⟨12, Nat.le_refl _, 4, ReleaseRetry.startTicket (retryDue merge) key, rfl, rfl, ?_, 13, by decide, ?_⟩
+  · refine ⟨?_, .inl ⟨rfl, (configuredExhaustionTrigger merge _ b 12 (exhaustionAtCut merge false)).1⟩⟩
+    unfold StartWritten
+    rw [exhaustionAtCut, allocated]
+    exact ⟨rfl, rfl, rfl⟩
+  · unfold StartSent Seen
+    rw [send, sent]
+    exact ⟨rfl, rfl, rfl⟩
+
+theorem exhaustionMutantMisses (merge : OpaqueMerge.State) (b : Boundary) :
+    MissedOwedStart (exhaustionArm merge true) b 12 key := by
+  let p := exhaustionPrefix merge true
+  let tail := exhaustionArmTail merge true
+  let z := exhaustionSplice merge true
+  have same (m : Nat) (after : 12 ≤ m) :
+      (exhaustionArm merge true).state m = (exhaustionTail merge).state (m - 12) := by
+    let j := m - 12
+    have idx : m = 12 + j := by dsimp [j]; omega
+    conv_lhs => rw [idx]
+    exact p.joinStateAtTail tail z.1 z.2.1 z.2.2 j
+  refine ⟨(configuredExhaustionTrigger merge _ b 12 (exhaustionAtCut merge true)).1, ?_⟩
+  intro m after
+  obtain ⟨ready, current, wait, mode, finish⟩ := (exhaustedMutantKeepsOwedStart merge b).2
+    (m - 12) (Nat.zero_le _)
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · rw [same m after]; exact ready
+  · rw [show IssueReplaced (exhaustionArm merge true) m key ↔ IssueReplaced (exhaustionTail merge) (m - 12) key from by
+      unfold IssueReplaced; rw [same m after]]
+    exact current
+  · unfold CurrentWait
+    rw [same m after]
+    exact wait
+  · intro x y before afterRow
+    rw [exhaustionAtCut] at before
+    rw [same m after] at afterRow
+    exact mode x y before afterRow
+  · rintro ⟨id, ticket, _, _, changeAt, _⟩
+    obtain ⟨missing, written, _⟩ := changeAt
+    rw [same m after] at missing
+    rw [same (m + 1) (by omega)] at written
+    have immutable : (timed ((exhaustionTail merge).state (m + 1 - 12))).starts id =
+        (timed ((exhaustionTail merge).state (m - 12))).starts id := rfl
+    rw [immutable, missing] at written
+    cases written
+private theorem exhaustionRecordedAttempt (merge : OpaqueMerge.State) {id : SessionId} {a : Attempt}
+    (found : (world (retryDue merge)).daemon.attempts id = some a) : id = 3 ∧ a = ⟨key, .architect, .ended⟩ := by
+  change put (put (fun _ : SessionId => none) 3 (some ⟨key, .architect, .pending⟩))
+    3 (some ⟨key, .architect, .ended⟩) id = some a at found
+  by_cases initial : id = 3
+  · subst id
+    exact ⟨rfl, (Option.some.inj found).symm⟩
+  · simp [put, initial] at found
+
+private theorem onlyExhaustionRow (merge : OpaqueMerge.State) {i : IssueId} {x : Issue}
+    (present : (world (retryDue merge)).dispatch.issues i = some x) : i = 0 ∧ x = row := by
+  by_cases here : i = 0
+  · subst i
+    exact ⟨rfl, (Option.some.inj present).symm⟩
+  · change put (put (fun _ : IssueId => none) 0 (some _)) 0 (some row) i = some x at present
+    simp [put, here] at present
+
+private theorem exhaustionOnlySlot (merge : OpaqueMerge.State) (subject : EscalationKey)
+    (held : (fleet (retryDue merge)).hasAdmittedSlot subject) : subject = key := by
+  obtain ⟨r, member, same, _⟩ := held
+  have fixed : r = ⟨3, key, ⟨1, 0⟩, .needsGrant⟩ := List.mem_singleton.mp member
+  subst r
+  exact same.symm
+
+private theorem exhaustionNoChoice (merge : OpaqueMerge.State) (subject : EscalationKey) (since : Nat) :
+    ¬ (retryDue merge).native.choice.candidate subject since := by
+  have noReady (sample : Nat) (early : sample ≤ 4) : ¬ NativeChoice.ready (grantLaunchState merge sample).fleet subject := by
+    rintro ⟨_, id, _, live⟩
+    rcases sample with _ | _ | _ | _ | _ | sample <;> first | omega | cases live
+  have erase {s : NativeChoice.State} {before after : TimedFleet.State}
+      (unoffered : ¬ s.candidate subject since) (unready : ¬ NativeChoice.ready after subject) :
+      ¬ (s.capture before after).candidate subject since := by
+    rintro (⟨old, _⟩ | ⟨now, _⟩)
+    · exact unoffered old
+    · exact unready now
+  have at0 : ¬ (grantLaunchState merge 0).native.choice.candidate subject since := by intro impossible; cases impossible
+  have at1 : ¬ (grantLaunchState merge 1).native.choice.candidate subject since := erase at0 (noReady 1 (by decide))
+  have at2 : ¬ (grantLaunchState merge 2).native.choice.candidate subject since := erase at1 (noReady 2 (by decide))
+  have at3 : ¬ (grantLaunchState merge 3).native.choice.candidate subject since := erase at2 (noReady 3 (by decide))
+  have at4 : ¬ (grantLaunchState merge 4).native.choice.candidate subject since := erase at3 (noReady 4 (by decide))
+  exact at4
+
+private theorem exhaustionSlotGuards (merge : OpaqueMerge.State) : SettledTail.SlotGuards (retryDue merge) := by
+  refine ⟨?_, ?_, fun _ subject since candidate _ => exhaustionNoChoice merge subject since candidate⟩
+  · intro r held reason
+    have fixed : r = ⟨3, key, ⟨1, 0⟩, .needsGrant⟩ := List.mem_singleton.mp held
+    subst r
+    rcases reason with ⟨why, refused⟩ | ⟨issue, present, stale | done | backlog | icebox | triage⟩
+    · cases refused
+    · have same := (onlyExhaustionRow merge present).2
+      subst issue
+      exact stale rfl
+    all_goals
+      have same := (onlyExhaustionRow merge present).2
+      subst issue
+      contradiction
+  · intro subject id next move
+    cases move
+    cases ‹V7.Step _ _ (.workerIntent _ _) _›
+    expose_names
+    cases ‹(world (retryDue merge)).dispatch.work _ _ = some _›
+
+private theorem exhaustionCalm (merge : OpaqueMerge.State) :
+    SettledTail.Calm (retryDue merge) launchMail := by
+  refine {
+    unattached := rfl, ungapped := rfl, untracked := rfl, unbuffered := rfl, unqueued := rfl,
+    noReleaseActor := rfl, noSavedReady := (fun _ => rfl), ready := ⟨0, rfl⟩,
+    attemptsEnded := (fun _ _ hit => congrArg Attempt.phase (exhaustionRecordedAttempt merge hit).2),
+    noCandidates := ?_, noEligibleAge := (fun _ => rfl), noRetry := ?_,
+    noPersonWait := (fun _ => rfl), noAskIntent := (fun _ => rfl), noReport := (fun _ => rfl),
+    noWorkChoice := (fun _ => rfl), noWorkRequests := (fun _ => rfl),
+    noParentPending := (fun _ => rfl), noParentOwed := (fun _ => rfl), noParentChoice := (fun _ => rfl),
+    noParentDecision := (fun _ => rfl), noWorkerFailure := (fun _ => rfl), noWorkerDue := (fun _ _ => rfl),
+    finalizationRecorded := (by intro _ _ h; cases h), finalizationPublished := (by intro _ _ h; cases h),
+    drainControlEmpty := (fun _ => rfl), grantAnswered := ?_,
+    terminalAnswered := (by intro _ _ h; cases h), mailReceived := ?_,
+    mailNotOffered := ?_, mailNotExpired := (fun _ => rfl) }
+  · rintro i x route ⟨⟨found, _⟩, _, candidate⟩
+    obtain ⟨rfl, _⟩ := onlyExhaustionRow merge found
+    exact candidate _ (List.mem_cons_self ..) rfl
+  · intro child
+    right
+    intro current
+    have link := current.1
+    change put (fun _ : IssueId => none) 0 none child.child.issue = some child.parent.issue at link
+    by_cases root : child.child.issue = 0 <;> simp [put, root] at link
+  · intro id res held _ unanswered
+    by_cases exactId : id = 3
+    · subst id; cases unanswered
+    · change put (fun _ : Nat => none) 3 (some _) id = some res at held
+      simp [put, exactId] at held
+  · intro req answer
+    cases req with
+    | work id => exact (answer rfl).elim
+    | terminal id => exact (answer rfl).elim
+    | grant id =>
+      by_cases exactId : id = 3
+      · subst id
+        intro absent
+        cases absent
+      · change (put (fun _ : Nat => none) 3 (some (.committed ⟨0, 2⟩ : Admission.Reply)) id).map _ ≠ none at answer
+        exact (answer (by simp [put, exactId])).elim
+  · intro req
+    cases req with
+    | work | terminal => rfl
+    | grant id =>
+      by_cases exactId : id = 3
+      · subst id; rfl
+      · simp [launchMail, GrantMailbox.received, GrantMailbox.offered, put, exactId]
+
+theorem exhaustedMutantTemporal (merge : OpaqueMerge.State) : Temporal (exhaustionTail merge) :=
+  SettledTail.temporalWithOneStart (exhaustionCalm merge) (exhaustionSlotGuards merge)
+    .exhaustedArchitect (by intro impossible; cases impossible) key (exhaustionOnlySlot merge)
+    (exhaustionTail merge) rfl (fun n => ⟨2 + n / 2, rfl⟩) (fun _ => rfl)
+    (exhaustedMutantActuallyServesStart merge) (exhaustedMutantClockRuns merge)
+
+#print axioms exhaustedMutantTemporal
+
+
+#print axioms exhaustionArmsBoot
+#print axioms exhaustionArmsCausal
+#print axioms exhaustionOriginalSends
+#print axioms exhaustionMutantMisses
 
 #print axioms exhaustionArm
 

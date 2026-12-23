@@ -65,7 +65,7 @@ private theorem afterHistory {s : RuleRunner.State} {id j : Nat} {a : Attempt} (
     exact ⟨Nat.lt_succ_self _, (congrArg Attempt.phase eq).symm⟩
   · rw [put, ite_eq_right same] at hit
     obtain ⟨before, ended⟩ := f.attempts j a hit
-    exact ⟨by omega, ended⟩
+    exact ⟨Nat.lt_trans before (Nat.lt_succ_self id), ended⟩
 
 private theorem noWorkerSent {s : RuleRunner.State} {id : Nat} (f : Frame s id) :
     ∀ j subject, (world (sent s id)).daemon.attempts j ≠ some ⟨subject, .worker, .running⟩ := by
@@ -73,7 +73,8 @@ private theorem noWorkerSent {s : RuleRunner.State} {id : Nat} (f : Frame s id) 
   rw [sentAttemptFrame] at hit
   by_cases same : j = id
   · subst j
-    have eq := Option.some.inj (show some (⟨key, .architect, .pending⟩ : Attempt) = some _ from hit)
+    have eq : (⟨key, .architect, .pending⟩ : Attempt) = ⟨subject, .worker, .running⟩ :=
+      Option.some.inj (by simpa [put] using hit)
     cases congrArg Attempt.role eq
   · rw [put, ite_eq_right same] at hit
     cases (f.attempts j _ hit).2
@@ -93,6 +94,7 @@ theorem cycle {s : RuleRunner.State} {id : Nat} (f : Frame s id) :
   have due : (ReleaseRetry.startTicket s key).dueAt ≤ (ticked s id).fleet.now := by
     change s.fleet.now + s.fleet.startLimit ≤ s.fleet.now + 1
     rw [f.startLimit]
+    exact Nat.le_refl _
   have fail := ReleaseRetry.timeout (s := ticked s id) (ticket := ReleaseRetry.startTicket s key)
     ⟨c.configured, c.quiet, c.ungapped, c.unattached, inFlight.1, inFlight.2,
       State.noProtectedReady (f.noSavedReady id), due⟩
@@ -123,7 +125,7 @@ private theorem nextFresh {s : RuleRunner.State} {id : Nat} (f : Frame s id) :
     ((advanced s id).native.drain.rows 0).dispositions (.start, j) = none := by
   intro j later
   have other : j ≠ id := by omega
-  obtain ⟨ticket, result, effect, grant, receipt, disposition⟩ := f.fresh j (by omega)
+  obtain ⟨ticket, result, effect, grant, receipt, disposition⟩ := f.fresh j (Nat.le_trans (Nat.le_succ id) later)
   have startFrame := nextOtherAddress (s := s) other .start
   have grantFrame := nextOtherAddress (s := s) other .executionGrant
   refine ⟨?_, ?_, startFrame.1.trans effect, grantFrame.1.trans grant, startFrame.2.1.trans receipt,
@@ -270,6 +272,28 @@ theorem runServesStart {s : RuleRunner.State} {first : Nat} (init : Frame s firs
   have phase : (5 * n) % 5 = 0 := by omega
   rw [quotient, phase]
   rfl
+
+theorem runEvents {s : RuleRunner.State} {first : Nat} (init : Frame s first) (mail : SenderState) (n : Nat) :
+    (run init mail).event n = .fleet .tick ∨
+    (∃ id, (run init mail).event n = .fleet (.start key id)) ∨
+    (∃ id, (run init mail).event n = .fleet (.send id)) ∨
+    (∃ id, (run init mail).event n = .fleet (.timeout id)) := by
+  let id := first + n / 5
+  let phase := n % 5
+  have within : phase < 5 := Nat.mod_lt _ (by decide)
+  change phaseEvent id phase = .fleet .tick ∨
+    (∃ j, phaseEvent id phase = .fleet (.start key j)) ∨
+    (∃ j, phaseEvent id phase = .fleet (.send j)) ∨
+    (∃ j, phaseEvent id phase = .fleet (.timeout j))
+  rcases phase with _ | _ | _ | _ | _ | phase
+  · exact .inr (.inl ⟨id, rfl⟩)
+  · exact .inr (.inr (.inl ⟨id, rfl⟩))
+  · exact .inl rfl
+  · exact .inr (.inr (.inr ⟨id, rfl⟩))
+  · exact .inl rfl
+  · omega
+
+#print axioms runEvents
 
 #print axioms run
 #print axioms runClock
