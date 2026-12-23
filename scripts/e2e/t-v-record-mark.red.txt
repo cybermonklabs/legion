@@ -26,6 +26,7 @@ go packages/envoy/internal/cistore ^TestTheReconcileWriterMarksANewVerificationR
 go packages/envoy/internal/cistore ^TestTheReconcileWriterKeepsTheMarkOnASameIDWrite$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestTheReconcileWriterFirstMarksNoOtherCheck$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestTheReconcileWriterWithNoAppKeepsTodaysBehaviour$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestReplayingAnUnstampedVerificationRunDoesNotRearmCI$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestALegionMergeOrderRunOfTheWindowsAppIsMarked$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAMarkedVerificationRunLeavesTheSnapshotAlone$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAMarkedVerificationFailureIsInNoGroup$ packages/envoy/internal/cistore/verification_run_test.go

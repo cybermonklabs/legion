@@ -539,6 +539,51 @@ func TestTheReconcileWriterWithNoAppKeepsTodaysBehaviour(t *testing.T) {
 	}
 }
 
+func TestReplayingAnUnstampedVerificationRunDoesNotRearmCI(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, conn, WithVerify(true))
+	run := verificationObservation(2, "completed", "success", "2026-11-22T00:06:00Z", windowApp)
+	for _, observation := range []contracts.CIObservation{
+		recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"), run,
+	} {
+		if err := store.Record(t.Context(), observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The previous release persisted ordinary runs without an update stamp.
+	if _, err := store.update(t.Context(), run.Owner, run.Repo, run.Number, run.SHA, "", func(st *State) bool {
+		check := st.Checks[verificationName]
+		check.VerificationUpdatedAt = 0
+		st.Checks[verificationName] = check
+		st.SettledEmitted, st.SettledHash = true, st.Hash()
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, revision := recordRunsStored(t, store)
+	if before.SettledHash == "" || !before.SettledEmitted {
+		t.Fatalf("want a settled snapshot before replay: %+v", before)
+	}
+	if err := store.Record(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	after, written := recordRunsStored(t, store)
+	if written != revision || !after.SettledEmitted || after.Generation != before.Generation ||
+		after.SettledHash != before.SettledHash || after.Checks[verificationName].VerificationUpdatedAt != 0 {
+		t.Fatalf("unchanged legacy run re-armed CI: revision %d→%d, generation %d→%d, settled=%t, stamp=%d",
+			revision, written, before.Generation, after.Generation, after.SettledEmitted, after.Checks[verificationName].VerificationUpdatedAt)
+	}
+	run.Conclusion = "failure"
+	if err := store.Record(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	after, _ = recordRunsStored(t, store)
+	if got := after.Checks[verificationName]; got.Conclusion != "failure" || got.Verification || got.VerificationUpdatedAt == 0 {
+		t.Fatalf("changed ordinary result = %+v, want a failure with its first order stamp", got)
+	}
+}
+
 func recordVerificationWriterRuns(t *testing.T, writer *Writer, runs ...contracts.CIObservation) {
 	t.Helper()
 	if changed, err := writer.RecordRuns(t.Context(), runs); err != nil || !changed {
