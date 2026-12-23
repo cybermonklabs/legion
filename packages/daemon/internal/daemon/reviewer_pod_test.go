@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// setPodUpdatePhase stands the rig's issue at at through the one seed of an issue at a phase
-// (seedIssueAt), so its task and the open run of at's role are where a delivery's check of its
-// step (workflowRuntime.stepStands) reads them.
 func setPodUpdatePhase(t *testing.T, rig *podUpdateRig, at phase.Phase) {
 	t.Helper()
 	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -46,9 +43,6 @@ func setPodUpdatePhase(t *testing.T, rig *podUpdateRig, at phase.Phase) {
 	}
 }
 
-// A reviewer receives its task and held message while replacement of a drifted pod is paced.
-// Neither floor drift nor an image mismatch adds a reviewer-only delivery hold or bypasses the
-// project's opening limits.
 func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []runtime.DriftKind{runtime.DriftImage, runtime.DriftFloor} {
@@ -95,16 +89,10 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 	}
 }
 
-// madePods is the runtime whose issue pods' role-init records its maker as made says, read by the
-// rule the Sandbox runtime reads (podRolesRuntime.PodLacksReviewCommits).
 func madePods(made sandbox.PodContract) podRolesRuntime {
 	return podRolesRuntime{podFacts: podFacts{made: made}}
 }
 
-// A review role an issue's plan defines waits for a pod whose role-init prepares its recorded
-// review commits (the joined-step-reports contract entry), above an unchanged general floor; the
-// built-in reviewer and every other role wait on nothing, and no role waits once the pod records
-// the capability.
 func TestCustomReviewPodWaitsAreTargetedToTheReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
 	commits := roleCommits(planRolesFixture(podUpdateIssue,
@@ -127,12 +115,6 @@ func TestCustomReviewPodWaitsAreTargetedToTheReviewCommitsCapability(t *testing.
 	}
 }
 
-// A role of type review an issue's plan defines waits for a pod whose role-init prepares its
-// recorded review commits, on that issue alone: the same name on an issue whose plan defines none
-// waits on nothing, and the plan's role of type testing waits on nothing. Each claim's answer is
-// the daemon's reader's for its issue (roleCommits), which the caller reads and hands the wait, so
-// the wait reads no role's definition itself; a review role in a pod at the capability waits on
-// nothing.
 func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 	t.Parallel()
 	const other = "LEGION-999"
@@ -163,7 +145,6 @@ func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 	}
 }
 
-// Decisions for another role must not erase an issue's recorded review-role wait.
 func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T) {
 	t.Parallel()
 	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
@@ -204,8 +185,6 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	}
 }
 
-// reviewStepRunner is runnerIn at the step of role, of the type review: the test issue's plan holds that
-// one step (seedRoleStep), which the issue's seed then places (runnerOn).
 func reviewStepRunner(t *testing.T, role claim.Role, publisher outboxNotices) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
@@ -214,10 +193,6 @@ func reviewStepRunner(t *testing.T, role claim.Role, publisher outboxNotices) (*
 	return runner, sup, pool
 }
 
-// A message the daemon holds for a review role an issue's plan defines, here a merge forward's
-// landed message, waits, published nowhere, while the role's pod lacks the role-init that prepares
-// its recorded review commits, and is published once, to the role at its recorded head, once the
-// pod that replaces it records the capability.
 func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
@@ -260,11 +235,6 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 	}
 }
 
-// A held row ends its own hold when it ends undelivered, here because its claim has retired
-// (deliverHeld, releaseReviewHold), and the claim's machine's hold of its pending task stands.
-//
-// The fault it guards: an end that dropped every hold of the claim, or none, left the walk dating
-// and naming the claim's wait from a delivery no longer held, or dropped the date of one still held.
 func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	t.Parallel()
 	runner, sup, _ := reviewStepRunner(t, "critic", &holderPublisher{})
@@ -280,7 +250,6 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	landed := record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 		Base: "main", Phase: phase.Step, PullRequest: 86}
 	row := mustOutboxRow(t, retired.Issue, landed, time.Now())
-	// The row and the claim's task were each held while the claim still ran.
 	running := retired
 	running.State = supervise.StateIdle
 	for _, source := range []string{outboxHoldSource(row.ID), supervise.PendingTaskHold} {
@@ -305,24 +274,6 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	}
 }
 
-// A conflict notice addressed to a numbered agent of a review role is held by the claim's role, as
-// every message to a review role is (deliverHeld). On the issue's plan `critic critic`, of the
-// plan's critic of type review, the running step 2 is the second agent's of the role,
-// critic-2 (record.NameAgents), which works it on a claim of its own, and the record owes that
-// claim the notice of the conflict of the pull request's head sha-2 (workflow.ConflictNoticeAt).
-// The notice is judged by the claim's role, critic, as the claim's machine and the pod-update sweep
-// judge it (outbox.recipientRole), and each attempt is the outbox's own run of the row (execute,
-// then settle):
-//   - while the issue's pod lacks the role-init that prepares a review role's recorded review
-//     commits, the row waits for the pod's replacement, publishing nothing and starting nothing;
-//   - once the pod has it, the row tells nothing to the critic's process, launched at sha-1, and
-//     waits while the critic is started again at sha-2;
-//   - once that process is ready, the notice is published once, to critic-2's topic, and the row
-//     ends.
-//
-// The fault it guards: the notice judged its recipient by its slot's name, critic-2, which names
-// no role, so it reviewed nothing, and the first attempt published the notice into the old pod, to
-// the process at the old head.
 func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecordedHead(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -338,7 +289,6 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	}
 	numbered := mustClaimToken(t, key, claim.Role(steps[1].Agent))
 	architect := mustClaimToken(t, key, claim.RoleArchitect)
-	// The issue's seed places the plan's task at its first step, the first critic's.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: time.Now().UTC()}
@@ -359,7 +309,6 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		HeadSHA: "sha-2", HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}, ConflictingHead: "sha-2",
 		ConflictNotice: &record.ConflictNoticeState{Head: "sha-2", Generation: 1, Phase: phase.Step, Owner: numbered}}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		// The first critic's step passed: its run ends as the task moves on to critic-2's step.
 		open, err := runner.records.OpenRuns(ctx, tx, []string{key})
 		if err != nil {
 			return err
@@ -410,9 +359,6 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		Conflict: &record.ConflictDelivery{Generation: 1, Phase: phase.Step, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA}}, time.Now().Add(-time.Minute)))
 	id := noticeRowID(t, pool)
 	at := time.Now()
-	// attempt is one run of the row as a lane runs it, its clock two minutes past the attempt
-	// before, so past that attempt's backoff (record.RetryBackoff, never above 64 s), and it waits
-	// for the machine's decisions it raised.
 	attempt := func() error {
 		t.Helper()
 		at = at.Add(2 * time.Minute)
@@ -474,12 +420,6 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	}
 }
 
-// A delivery that no longer waits because its role stopped being a review role (a later version of
-// the plan changed its type) ends its own hold, as a delivery whose pod became capable does: a hold
-// the walk no longer reads a wait for must not date or name the claim's wait later.
-//
-// The fault it guards: waits returned before it released when the role was no review role, so the
-// hold stood until the claim retired and dated a later wait of the claim from its moment.
 func TestADeliveryWhoseRoleStoppedReviewingEndsItsHold(t *testing.T) {
 	t.Parallel()
 	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
@@ -495,15 +435,6 @@ func TestADeliveryWhoseRoleStoppedReviewingEndsItsHold(t *testing.T) {
 	}
 }
 
-// A conflict notice the workflow no longer owes, and a merge-forward message it no longer
-// delivers, each end their own row's review hold when the outbox finishes them undelivered
-// (conflictRoleMessage, mergeForwardMessage, releaseReviewHold), and the claim's machine's hold of
-// its pending task stands. Each row was held while the critic's pod lacked its recorded review
-// commits; then the workflow stopped owing it (the notice names another generation of the issue;
-// the record holds no pull request for the merge forward).
-//
-// The fault it guards: a finished row that did not release left its hold dating and naming the
-// critic's wait in the pod-update walk after nothing of it was held any more.
 func TestARowTheWorkflowNoLongerOwesEndsItsOwnHold(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

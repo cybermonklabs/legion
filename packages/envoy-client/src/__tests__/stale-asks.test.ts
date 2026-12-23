@@ -169,6 +169,7 @@ describe("sanitizeAskQuestionHead", () => {
 });
 
 describe("which asks are due", () => {
+  // If this test fails because it is brittle, delete it.
   test("a question 25 hours old with no stamp is named with its age and id", () => {
     const old = ask(1, 25);
     const result = evaluateStaleAsks(snapshot([old]), EMPTY, options());
@@ -279,6 +280,7 @@ describe("the instructions follow each due ask's case", () => {
     });
   }
 
+  // If this test fails because it is brittle, delete it.
   test("a person's reply to a question is answered in its thread first", () => {
     const prompt = promptOf([ask(1, 25, personReplied)]);
     expect(prompt).toContain("[REPLY, QUESTION]");
@@ -300,6 +302,14 @@ describe("the instructions follow each due ask's case", () => {
     expect(prompt).toContain(askId(2));
     expect(prompt).not.toContain("[APPROVAL]");
     expect(prompt).not.toContain("[MOVED]");
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("the prompt reports the configured threshold and the session's own asks", () => {
+    const prompt = promptOf([ask(1, 3)], { thresholdSeconds: 2 * HOUR_SECONDS });
+    expect(prompt).toContain("Of the 1 open ask this session authored");
+    expect(prompt).toContain("at least 2h old");
+    expect(prompt).toContain("due again after the interval set by `ENVOY_STALE_ASK_HOURS`");
   });
 });
 

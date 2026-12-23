@@ -29,7 +29,7 @@
 
 - **Targeted runs.** Take turns with subagents on targeted checks. Use separate test databases and ports. Keep tests and migrations off the database named by `OMP_SESSION_SQL_DSN_FILE`.
 - **CI.** Run only needed CI jobs by hand. Speed up slow checks without dropping them or moving them.
-- **Base merge.** A conflict stops pull-request CI. Merge the base into the working branch only for a conflict or an up-to-date rule. Record the results. Do not restart a phase just because the base merged. Remove a queue entry only to close the pull request or just before a push the queue blocks.
+- **Base merge.** A conflict stops pull-request CI. Merge the base into the working branch only for a conflict or an up-to-date rule. Do not restart a phase just because the base merged. Remove a queue entry only to close the pull request or just before a push the queue blocks.
 - **One push per round.** Push nothing just to restart CI. Use the remerge diff to see what you changed in a base merge. Skip local pre-push checks when your edits are all ordinary comments or prose. Directives, executable examples, generated files, code, config, test data and prose a build or test reads do not qualify. Otherwise pass affected checks locally, except checks the pod cannot run or that fail only there. List those exceptions in the pull request body.
 
 ### Working with Legion

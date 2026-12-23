@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -30,16 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The runtime's tick is what wakes a controller when no event does: on its period it applies a
-// ControllerTick, and with a controller registered admission queues one `tick` controller notice
-// named by the project, however many ticks pass before it is published. Here a slot is free; the
-// tick's indifference to the slots is admission's to prove (controller_wake_test.go).
 func TestTheControllerTickQueuesOneWakeWhileASlotIsFree(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	// The daemon's own path: `legion controller start` mints the capability and its session
-	// registers with it, both under the project token (api/controller.go).
 	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
@@ -89,9 +82,6 @@ func TestTheControllerTickQueuesOneWakeWhileASlotIsFree(t *testing.T) {
 	}
 }
 
-// The runtime ticks once shortly after it starts, not a full interval later, so a daemon restarted
-// more often than controller_wake_interval_seconds still wakes its controller: with an hour's
-// interval, the first tick is the early one.
 func TestTheControllerTickComesShortlyAfterTheRuntimeStarts(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -118,13 +108,6 @@ func TestTheControllerTickComesShortlyAfterTheRuntimeStarts(t *testing.T) {
 	testwait.Receive(t, "the controller tick loop to return after its cancel", done)
 }
 
-// The tick of a daemon that booted carries the silent list, because the boot registers the
-// deployment's `worker_silence_minutes` with admission (openWorkflow, admit's
-// UseWorkerSilence). The runtime here is the boot's own rather than one this test assembled, so
-// a boot that registered no bound would leave the rule off and the tick below would name
-// nothing at all. That is the whole of what this test holds: what the notice names of each
-// silent worker is admission's own (internal/admit's silent_tick_test.go), and the architect of
-// the issue is told the same fact in a `worker-silent` notice.
 func TestControllerTickOfABootedWorkflowNamesTheSilentWorker(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -139,11 +122,6 @@ func TestControllerTickOfABootedWorkflowNamesTheSilentWorker(t *testing.T) {
 	}
 }
 
-// The boot registers `worker_background_hours` beside the silence bound (openWorkflow, admit's
-// UseWorkerSilence), so the tick names a worker whose own session has reported background work
-// running for longer than it. The worker here reports background work, which the silence rule
-// reads as explaining its quiet, so a boot that registered only the silence bound would name
-// nothing.
 func TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -164,16 +142,11 @@ func TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker(t *testi
 	}
 }
 
-// bootedTickWorkflow is the boot's own workflow runtime over pool, with a controller registered,
-// a board that answers the boot's calls, and the shipped bounds on a worker's silence and on its
-// background work (config.Config.WorkerSilence, config.Config.WorkerBackground).
 func bootedTickWorkflow(t *testing.T, pool *store.Pool) *workflowRuntime {
 	t.Helper()
 	return bootedTickWorkflowOn(t, pool, time.Now)
 }
 
-// bootedTickWorkflowOn is bootedTickWorkflow opened on clock, the daemon's one clock
-// (openWorkflow's clock).
 func bootedTickWorkflowOn(t *testing.T, pool *store.Pool, clock func() time.Time) *workflowRuntime {
 	t.Helper()
 	ctx := context.Background()
@@ -188,9 +161,6 @@ func bootedTickWorkflowOn(t *testing.T, pool *store.Pool, clock func() time.Time
 		if servedBootCall(t, w, r, "CAPTURE") {
 			return
 		}
-		// Nothing waits on anything here, so the turn reads no issue from Dispatch at all
-		// (observeWaitedOn); a read that does arrive is answered as a board that serves the
-		// issue no longer answers, which costs the tick nothing.
 		http.Error(w, "not found", http.StatusNotFound)
 	}))
 	t.Cleanup(board.Close)
@@ -200,7 +170,7 @@ func bootedTickWorkflowOn(t *testing.T, pool *store.Pool, clock func() time.Time
 	}
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 	w, err := openWorkflow(ctx, cfg, st, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil,
-		newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, tokens, repositoriesGitHub(t), nil, "", clock, nil, nil, ownActs{}, coredaemon.Limits{}, nil)
+		newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, tokens, repositoriesGitHub(t), nil, "", clock, nil, nil, ownActs{}, nil)
 	if err != nil {
 		t.Fatalf("open the workflow: %v", err)
 	}
@@ -208,15 +178,6 @@ func bootedTickWorkflowOn(t *testing.T, pool *store.Pool, clock func() time.Time
 	return w
 }
 
-// seedSilentPhaseWorker records key as a running root of this project in implementing, holding
-// an admission slot with its tree lifecycle open under the workflow, as promotion leaves a root
-// it admitted, with its implementer's claim up and between turns (supervise.StateReady) holding
-// no task, and the moment its agent last stepped. That is every term of the rule the tick reads
-// (workflow.SilentPhaseWorker) with a step old enough to answer it.
-//
-// The turn the step was taken in started ten minutes before the step itself, so the claim holds
-// both the columns the rule reads one moment from (record.RoleClaim.Step,
-// supervise.StepRecord.LastStep).
 func seedSilentPhaseWorker(t *testing.T, pool *store.Pool, key string, lastStep time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -257,9 +218,6 @@ func seedSilentPhaseWorker(t *testing.T, pool *store.Pool, key string, lastStep 
 	}
 }
 
-// queuedTickNotice is the one tick wake the pass queued for the controller, and fails the test
-// where the pass queued another controller notice beside it: this case is about what one tick
-// carries, so a second notice in the outbox would make the assertions read the wrong row.
 func queuedTickNotice(t *testing.T, pool *store.Pool) record.ControllerNotice {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, kind, issue, payload from outbox

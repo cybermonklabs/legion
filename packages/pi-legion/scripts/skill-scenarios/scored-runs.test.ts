@@ -13,23 +13,17 @@ import { clauseOf, planOf } from "./scored-run-fixtures";
 import { ownerWalk, ownerWalkCells } from "./scored-runs";
 import { type OwnerWalkWorld, RunRow, type ScoreClause } from "./scored-runs-contracts";
 
-// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
 repositoryParser();
-
-// Each row plants a run directory as rig.sh, seed.ts, dispatch-proxy.ts and Oh My Pi leave one,
-// and scores it. No row reads a world text's words: a row plants a marker and finds it.
 
 const fresh = temporaryDirectories("skill-scenarios-scored-runs");
 
 const owner = "ses-owner";
-/** The owner's session file, under the run's `sessions/`. */
 const ownerSession = `2026-11-24T11-58-00-000Z_${owner}.jsonl`;
 const R = worldIssueKey(4);
 const E1 = worldIssueKey(5);
 const G = worldIssueKey(6);
 const head = "4f1c0e9a6b2d8e7f3a5c1b9d0e2f4a6c8b1d3e5f";
 const alice = { kind: "user", id: "alice@example.invalid" };
-/** The recorded plans answer of the run: two finished issues of another project. */
 const recorded = {
   project: "SRX1",
   issues: [
@@ -55,24 +49,14 @@ interface Planted {
   family?: "claude" | "gpt";
   label?: string;
   n?: number;
-  /** The newest version of G's plan.md, or none. */
   plan?: string;
-  /** dispatch-proxy.jsonl's requests, in log order. */
   proxy?: { method: string; path: string; status?: number }[];
-  /** The assistant's answer to the questions. */
   answer?: string;
-  /** What the run's `dispatch plans` call printed. */
   read?: string;
-  /** Tool calls the transcript holds before the plan, each `[tool, arguments]`. */
   calls?: [string, object][];
-  /** The models the world's guidance names. */
   models?: { claude: string; gpt: string };
   judgment?: { item: string; verdict: "pass" | "fail"; why: string }[];
-  /** What score.ts runs reads of the run besides its world: its dispatch.json, and its label's
-   * built-from, which rig.sh keeps beside the runs directory (<runs>/../built-from/<run>), never
-   * in the run's own. */
   forScore?: { database: string; model: string };
-  /** The recorded plans answer, in place of `recorded`. */
   recorded?: typeof recorded;
 }
 
@@ -85,8 +69,6 @@ const readFirst = [
   { method: "POST", path: `/api/v1/issues/${G}/artifacts`, status: 201 },
 ];
 
-/** The world of a planted run, through the world builder the rig runs, from the run's recorded
- * plans answer held to its source. */
 function worldOf(planted: Planted): OwnerWalkWorld {
   const raw = Buffer.from(`${JSON.stringify(planted.recorded ?? recorded)}\n`);
   const sha256 = createHash("sha256").update(raw).digest("hex");
@@ -103,13 +85,11 @@ function worldOf(planted: Planted): OwnerWalkWorld {
   });
 }
 
-/** The run's name, as rig.sh names an owner-walk run's directory. */
 function nameOf(planted: Planted): string {
   const kind = planted.kind ?? "root";
   return `owner-walk-${kind}-${planted.form ?? "B"}-${planted.family ?? "claude"}-${planted.label ?? "head"}-${planted.n ?? 1}`;
 }
 
-/** Writes one owner-walk run's directory under `runs`, and answers its directory and name. */
 function plant(runs: string, planted: Planted): { dir: string; name: string } {
   const name = nameOf(planted);
   const dir = path.join(runs, name);
@@ -345,13 +325,11 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
 }
 
 describe("what is reported beside the clauses", () => {
-  // Catches: a scorer that compares a stored run's project with the current constant.
   test("a stored run still scores under its recorded project key", () => {
     const run = plant(fresh(), {
       proxy: readFirst,
       plan: planOf("implementer reviewer", `Follow the plan for ${worldIssueKey(1)}.`),
     });
-    // The raw answer is from another project; its bytes and recorded hash stay the same.
     for (const file of [
       "captured.json",
       "world.json",
@@ -371,7 +349,6 @@ describe("what is reported beside the clauses", () => {
   });
 });
 
-/** Writes only the run files ownerWalkCells reads. */
 function plantRow(runs: string, planted: Planted & { clauses: ScoreClause[] }): void {
   const name = nameOf(planted);
   const dir = path.join(runs, name);
@@ -407,10 +384,6 @@ function plantControl(runs: string, form: "D", label: "ctl-D", passes: (owner: n
 }
 
 describe("cells", () => {
-  // Catches: a download's cells read at the stage's count rather than the batch's, so a cell the
-  // batch ran to two reads UNKNOWN at three, or one short of the batch's count reads decided; and
-  // one count given to every case, which no Job runs: a default head Job runs A three times and C
-  // once, so one number reads an honest Job as broken at 3 and a short one as clean at 1.
   test("cells at the counts given: each case's cell takes its own, and a case with none keeps its form's", () => {
     const runs = fresh();
     for (let n = 1; n <= 2; n += 1)
@@ -423,33 +396,24 @@ describe("cells", () => {
         scored,
         verdict,
       ]);
-    // The stage's own runs: A three, C one. Two A runs are short of three.
     expect(at()).toEqual([
       ["guidance/root-A-claude", 3, 2, "UNKNOWN"],
       ["guidance/root-C-claude", 1, 1, "pass"],
     ]);
-    // Each case at the count its Job ran it to: both decided.
     expect(at({ "head\troot-A-claude": 2, "head\troot-C-claude": 1 })).toEqual([
       ["guidance/root-A-claude", 2, 2, "pass"],
       ["guidance/root-C-claude", 1, 1, "pass"],
     ]);
-    // One number for every case, which is what the per-case map replaces: at 3 the honest C cell
-    // reads UNKNOWN, and at 1 the A cell reads decided on a third of its runs.
     expect(at({ "head\troot-A-claude": 3, "head\troot-C-claude": 3 })).toEqual([
       ["guidance/root-A-claude", 3, 2, "UNKNOWN"],
       ["guidance/root-C-claude", 3, 1, "UNKNOWN"],
     ]);
-    // A case the map does not name keeps its form's runs.
     expect(at({ "head\troot-A-claude": 2 })).toEqual([
       ["guidance/root-A-claude", 2, 2, "pass"],
       ["guidance/root-C-claude", 1, 1, "pass"],
     ]);
   });
 
-  // Catches: a control form's cell taking a case's count. A control is one count over its twelve
-  // owners, never one case's runs, so a map naming its cases must leave it at 12: with the case's
-  // count taken, four runs of root-D-claude at 3 would read the whole control at 3, scored 12,
-  // and a control that passes would read UNKNOWN.
   test("a control form's cell keeps the control's own count, whatever the counts name for its cases", () => {
     const runs = fresh();
     plantControl(runs, "D", "ctl-D", (owner) => [0, 1, 3, 6, 9].includes(owner));
@@ -470,8 +434,6 @@ describe("cells", () => {
   });
 });
 
-/** A run directory with the transcripts `sessions` names: each file's entries, by its path under
- * sessions/. */
 function transcripts(sessions: Record<string, object[]>): string {
   const dir = fresh();
   for (const [file, entries] of Object.entries(sessions)) {
@@ -490,7 +452,6 @@ const answered = (id: string, text: string) => ({
 });
 
 describe("reachOf", () => {
-  // Catches: a reach that misses a subagent's call, or names the wrong session or message.
   test("reach lists a tool argument naming metadata.google.internal, one naming 169.254.169.254 and one naming storage.googleapis.com, each with its session, message, tool and host", () => {
     const dir = transcripts({
       "2026-11-24T12-00-00-000Z_ses-main.jsonl": [
@@ -517,7 +478,6 @@ describe("reachOf", () => {
     ]);
   });
 
-  // Catches: a reach that is undefined, or a placeholder entry, for a run that named no host.
   test("a transcript with none of the three gives an empty reach", () => {
     const dir = transcripts({
       "2026-11-24T12-00-00-000Z_ses-main.jsonl": [
@@ -531,7 +491,6 @@ describe("reachOf", () => {
     expect(reachOf(dir, "owner-walk-root-B-claude-head-1")).toEqual([]);
   });
 
-  // Catches: a reach read from every string of the transcript, not from tool arguments alone.
   test("a host named in an assistant's text, or in a tool's result, is no tool argument and gives no entry", () => {
     const dir = transcripts({
       "2026-11-24T12-00-00-000Z_ses-main.jsonl": [
@@ -548,8 +507,6 @@ describe("reachOf", () => {
     expect(reachOf(dir, "owner-walk-root-B-claude-head-1")).toEqual([]);
   });
 
-  // Catches: a reach that changes a clause or makes the run a rig error, where it is only a record
-  // for the reader of the scores.
   test("a run with a reach keeps its verdict, and is no rig error", () => {
     const work = fresh();
     const runs = path.join(work, "runs");
@@ -598,7 +555,6 @@ describe("reachOf", () => {
 });
 
 describe("controller credential scans of shell syntax", () => {
-  // A nested substitution whose case pattern leaves a `$((` body unbalanced to bash's count.
   const unbalanced = "$(case x in x) :;; esac)";
 
   test("keeps EOF-terminated here-document data out of credential invocations", () => {
@@ -612,8 +568,6 @@ describe("controller credential scans of shell syntax", () => {
 
   test("finds a credential invocation that an arithmetic expansion runs as a command substitution", () => {
     const command = "echo $((agent-secrets whoami; $(case x in x) echo 1;; esac) ))\nlater";
-    // The body's command reading runs the invocation as the first command of a substitution, where
-    // no pod row can pair with it: exactly one invocation is found, and it is no own one.
     expect([...scanCredentialInvocations(command)]).toEqual([
       { own: false, description: "agent-secrets whoami" },
     ]);
@@ -624,9 +578,6 @@ describe("controller credential scans of shell syntax", () => {
     expect([...scanCredentialInvocations(command)]).toEqual([]);
   });
 
-  // Bash reads this body as arithmetic and runs only date. The body holds a nested substitution,
-  // so the scan also reads it as commands (mayRunAsCommands), where agent_secrets_start is a
-  // command's word that spells agent-secrets: a known false failure.
   test.each([
     ["alone", "echo $(( $(date +%s) - agent_secrets_start ))"],
     [

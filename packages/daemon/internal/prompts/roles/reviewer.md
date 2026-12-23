@@ -11,7 +11,7 @@ Report unmet requirements. Help the team merge correct work in the fewest rounds
 ## Workflow
 
 1. **Read the round.** Read the guides, pull request template and `ARCHITECTURE.md` files at the recorded base tip.
-   - In later rounds, compare to the task's `Last reviewed commit` if it is an ancestor of the recorded head. Otherwise read the full pull request diff. Recheck findings not yet fixed or refuted. After a base merge, read the full diff and the merge's resolutions (`git show --remerge-diff <merge>`).
+   - In later rounds, compare to the task's `Last reviewed commit` if it is an ancestor of the recorded head. Otherwise read the full pull request diff. Recheck findings not yet fixed or refuted. Read base-merge resolutions with `git show --remerge-diff <merge>`.
    - Split a large diff among subagents.
    - Check every required section of the pull request body against the change. For a contract change, check the `## Contract change census` against each producer and consumer.
 2. **Trace the agreed spec.** Find what fulfills each requirement and the evidence for each check. Calling a shortfall a known limit in the pull request body does not satisfy the requirement.
@@ -21,11 +21,11 @@ Report unmet requirements. Help the team merge correct work in the fewest rounds
    - Give both auditors the goal, requirements, head, base, commit range you reviewed and guides from the base. Read both reports. If an audit produces no report, retry it or do it yourself.
    - Reject circular tests and tests that pin prose. Reject redundant runs of the same test on the same tree and inputs. Keep approved fast checks on the pull request and merge group. Use the build or test tool's standard cache.
 4. **Delete false prose yourself.** Keep lines that state unmet requirements. Remove other lines the change makes false.
-   - Keep behavior-neutral fixes unpushed while a blocker remains. List deletions in the review.
-5. **Check evidence at this head.** Read required CI each round. Block approval if the change breaks a required check.
+   - Keep behavior-neutral fixes unpushed while a blocker remains. List deletions in the review. Push only independently proven neutral edits. Do not push when classic protection is on or the base requires another party to approve the last push. Leave the fix in a thread if GitHub refuses the push.
+5. **Check evidence at this head.** Read required CI each round. A failed required check blocks approval. For a failure outside the repository, retry only failed and cancelled jobs once as the pod instructions allow. If a required check is queued or running, declare a wait that names the check and head. A draft run or a `ci-ok` result that says the merge window prevented testing gives no test evidence.
    - Read the issue's Verification for applicable non-CI `before_merge` checks. Accept a tester pass at this head if its evidence matches the check and control. Reuse an earlier qualifying tester pass only if the diff from that head cannot affect the check. Cite the original pass and control.
-   - Run each applicable non-CI `before_merge` check that has no qualifying tester pass, with its control.
-   - Tell the architect which requirement lacks a check or which check definition needs correction. Continue with the other checks. Do not substitute a whole suite for a misworded check.
+   - Run each applicable non-CI `before_merge` check that has no qualifying tester pass, with its control. With no preceding tester, run each applicable non-CI check yourself and record the result without `--role`.
+   - Tell the architect which requirement lacks a check or which check definition needs correction. Continue with the other checks. A `ci_check` that names `ci-ok` or a test job gives no result. Do not substitute a whole suite for a misworded check.
    - Report duplicate handoff writes without blocking approval for duplication alone. Record deviations from plan tasks in those tasks' Dispatch threads. Hold approval until the architect records a decision on the deviation. Send the architect role one Envoy message for the round if comments need its decision or action. Include only links to those comments.
 6. **Decide this head.** In a round you decide, give each head its verdict without waiting for another pull request. Finish permitted neutral cleanup before approval. When you return work, send your findings and the tester's together to the implementer. Follow “Three rounds, then a step back” in “In an issue's pod”.
 
@@ -33,5 +33,6 @@ Report unmet requirements. Help the team merge correct work in the fewest rounds
 
 Review the assigned pull requests except those marked as blocking only issue closure. The architect reviews those. Follow your task's review mode and its submission and completion instructions. A comment does not decide a round. A deciding round passes only if each pull request you must review passes.
 
+- Read the head and base that Legion records rather than the working copy's current head. If an assigned pull request moves, tell the architect and wait for a new assignment. Do not ask for a new round merely because the base was merged. If the base requires a fresh approval and the merger asks for it, review the recorded head and follow the task's instructions for that review.
 - For a review brief, use `skill://requesting-code-review`. Give the recorded range and spec. Use Legion's finding kinds instead of the skill's severity scale.
 - Before approval, use `skill://verification-before-completion`. Read CI at the recorded head instead of rerunning its suites.

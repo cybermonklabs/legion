@@ -1,5 +1,3 @@
-// Package prompts composes the role instructions the daemon gives an OMP pane, from the role
-// prompts it embeds.
 package prompts
 
 import (
@@ -17,42 +15,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
-// roleParts are the role prompt parts, Markdown files under roles/. No line is in two parts: a
-// role's text is the parts its composition joins, in order.
-//
 //go:embed roles/*.md
 var roleParts embed.FS
 
-// partsDir is the directory of roleParts, and the name of the snapshot directory New writes.
 const partsDir = "roles"
 
-// The parts more than one composition joins.
 const (
 	// commonPart is the guidance shared by roles that work inside issues.
 	commonPart = "common.md"
-	// podPart is every role's that works in an issue: every role but the controller.
-	podPart = "pod.md"
+	podPart    = "pod.md"
 	// architectPart is shared by the root and child architects.
 	architectPart           = "architect.md"
 	architectOperationsPart = "architect-operations.md"
-	// controllerPart is the controller's own, before the part of how it was launched.
-	controllerPart = "controller.md"
+	controllerPart          = "controller.md"
 )
 
-// Parts is the ordered role-prompt files a launch concatenates before its addressing and
-// deployment-instruction fragments (runtime.ComposePrompt). The whole text rides one file that one
-// --append-system-prompt names, because OMP applies only the final occurrence of that flag.
 type Parts struct {
 	RolePromptPaths []string
 }
 
-// Composer keeps the state-local prompt snapshots under dir: each part (Part), and each
-// composition's text, its parts joined whole, at the path its parts name (composedPath).
 type Composer struct {
 	dir string
 }
 
-// eachPart calls visit with every role prompt part, by its path under roles/, in lexical order.
 func eachPart(visit func(name string, body []byte) error) error {
 	return fs.WalkDir(roleParts, partsDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -66,9 +51,6 @@ func eachPart(visit func(name string, body []byte) error) error {
 	})
 }
 
-// RoleReferences are the task agents and skills the shared role prompts name, each file named
-// `roles/<file>`: the daemon hands these prompts to every worker, so a gate or an image probe
-// resolves what they name beside the plugin's own.
 func RoleReferences() promptrefs.Names {
 	names := promptrefs.New()
 	if err := eachPart(func(name string, body []byte) error {
@@ -80,32 +62,20 @@ func RoleReferences() promptrefs.Names {
 	return names
 }
 
-// Review is the review the reviewer of the daemon's project submits on GitHub, as the project's
-// `review_on_github` names it (config.Project.CommentReviews). The reviewer's and the merger's
-// texts differ by it: a line of a part that ends with `<!-- review_on_github: <review> -->`, after
-// one space, is in that Review's texts alone.
 type Review string
 
 const (
-	// ReviewApprove is the reviewer's APPROVE or REQUEST_CHANGES deciding its round.
 	ReviewApprove Review = "approve"
-	// ReviewComment is the reviewer's COMMENT, which decides nothing, beside the verdict its
-	// completion carries.
 	ReviewComment Review = "comment"
 )
 
-// reviews are the Reviews a line of a part can be marked for.
 var reviews = []Review{ReviewApprove, ReviewComment}
 
-// The two ends of a Review's marker, an HTML comment, so that a part reads as Markdown where it is
-// shown whole.
 var (
 	reviewMarkerStart = []byte(" <!-- review_on_github: ")
 	reviewMarkerEnd   = []byte(" -->")
 )
 
-// forReview is body with each line marked for review kept without its marker, and each line
-// marked for another Review left out.
 func forReview(body []byte, review Review) []byte {
 	if !bytes.Contains(body, reviewMarkerStart) {
 		return body
@@ -128,8 +98,6 @@ func forReview(body []byte, review Review) []byte {
 	return out.Bytes()
 }
 
-// markedFor is line without the Review's marker that ends it, and that Review; ok is false where
-// no Review's marker ends it.
 func markedFor(line []byte) (unmarked []byte, review Review, ok bool) {
 	rest, closed := bytes.CutSuffix(line, reviewMarkerEnd)
 	at := bytes.LastIndex(rest, reviewMarkerStart)
@@ -145,18 +113,10 @@ func markedFor(line []byte) (unmarked []byte, review Review, ok bool) {
 	return nil, "", false
 }
 
-// New is NewForReview for ReviewApprove, the texts of a project whose reviewer approves on GitHub,
-// for a caller whose roles' texts no project's `review_on_github` sets: the controller's, and a
-// test's.
 func New(stateDir string) (*Composer, error) {
 	return NewForReview(stateDir, ReviewApprove)
 }
 
-// NewForReview snapshots the role catalog for every launch, each part as review reads it
-// (forReview). The daemon owns these files; an operator's own texts are the deployment
-// `instructions`, for every agent, and `plan_guidance`, for an owner alone. A file already holding
-// the current content is left as it is, so an ordinary restart changes nothing, and one an older
-// daemon wrote, or one written for another Review, is rewritten.
 func NewForReview(stateDir string, review Review) (*Composer, error) {
 	source := make(map[string][]byte)
 	if err := eachPart(func(name string, body []byte) error {
@@ -168,10 +128,6 @@ func NewForReview(stateDir string, review Review) (*Composer, error) {
 	return newComposer(filepath.Join(stateDir, "prompts", partsDir), source, review)
 }
 
-// newComposer snapshots source, the role prompt parts by their path under roles/, as review reads
-// them (forReview), into dir, each part's file in lexical order of the paths (syncPrompt), and
-// assembles each composition from them (assemblePrompts). NewForReview gives it the embedded parts;
-// a test gives it stand-ins. A Review no marker can name is refused.
 func newComposer(dir string, source map[string][]byte, review Review) (*Composer, error) {
 	if !slices.Contains(reviews, review) {
 		return nil, fmt.Errorf("compose role prompts: review mode %q is invalid (use %s or %s)", review, ReviewApprove, ReviewComment)
@@ -209,10 +165,6 @@ func syncPrompt(path string, body []byte) error {
 	return nil
 }
 
-// assemblePrompts writes the text of every composition a Composer method gives, its parts joined
-// whole (joinParts), at the path that method returns for those parts (composedPath). Each method
-// builds its parts with the functions this one calls, so every path a method returns names a file
-// written here.
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
 	every := [][]string{replacedParts(), architectReplacedParts()}
 	for _, role := range ComposedRoles() {
@@ -240,9 +192,6 @@ func (c *Composer) composed(parts []string) Parts {
 	return Parts{RolePromptPaths: []string{c.composedPath(parts)}}
 }
 
-// joinParts is the text of a composition: each of its parts' files whole, in the order of parts,
-// with one newline between two of them. Every part ends with one newline, so two parts meet at one
-// blank line. No heading of a part is read.
 func joinParts(parts []string, source map[string][]byte) []byte {
 	texts := make([][]byte, len(parts))
 	for i, part := range parts {
@@ -263,9 +212,6 @@ func composedName(parts []string) string {
 	return name.String()
 }
 
-// ControllerPromptPaths returns the assembled file for the selected controller launch.
-// The daemon supervises a headless pod or tmux pane. An operator starts an interactive
-// controller in their terminal with `legion controller start`.
 func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
@@ -273,7 +219,6 @@ func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	return c.composed(controllerParts(headless)).RolePromptPaths, nil
 }
 
-// ControllerReplacedPromptPaths keeps only the part for how the controller runs.
 func (c *Composer) ControllerReplacedPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
@@ -296,7 +241,6 @@ func controllerLaunchPart(headless bool) string {
 	return "controller-interactive.md"
 }
 
-// Part returns a snapshot path for an extra backend instruction file.
 func (c *Composer) Part(name string) string {
 	return filepath.Join(c.dir, name)
 }
@@ -318,7 +262,6 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleMerger:      ownPart(claim.RoleMerger),
 }
 
-// issueParts are the parts every role in an issue joins after its own: pod guidance, then shared
 // guidance.
 var issueParts = []string{podPart, commonPart}
 
@@ -327,14 +270,10 @@ func ownPart(role claim.Role) func(bool) []string {
 	return func(bool) []string { return []string{own} }
 }
 
-// ComposedRoles are the roles Compose takes, in lexical order.
 func ComposedRoles() []claim.Role {
 	return slices.Sorted(maps.Keys(compositions))
 }
 
-// Compose returns the assembled prompt for the role. An owner's composition is the compositions
-// row of claim.RoleArchitect, the role claim.OwnsPlan names. The runtime appends addressing, an
-// owner's plan guidance and the deployment instructions.
 func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
@@ -345,8 +284,6 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	return c.composed(composeParts(role, isRoot)), nil
 }
 
-// ComposeReplaced keeps shared issue guidance and the architects' root goal-check instructions.
-// The daemon supplies instructions for the current step in its task.
 func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
@@ -364,9 +301,6 @@ func composeParts(role claim.Role, isRoot bool) []string {
 	return slices.Concat(compositions[role](isRoot), issueParts)
 }
 
-// replacedParts is the parts ComposeReplaced joins and assemblePrompts writes. It stays a function
-// of its own because its one return line is what role-profile-tmux.sh's
-// replace-drops-the-shared-parts control rewrites (scripts/e2e/lib/role-profile-controls.sh).
 func replacedParts() []string {
 	return issueParts
 }
@@ -375,9 +309,6 @@ func architectReplacedParts() []string {
 	return slices.Concat([]string{architectOperationsPart}, replacedParts())
 }
 
-// ComposeStep puts the prompt of a role the issue's plan defines between the shared pod and common
-// guidance.
-// The runtime adds addressing and deployment instructions.
 func (c *Composer) ComposeStep(promptFile string) Parts {
 	return Parts{RolePromptPaths: []string{c.Part(podPart), promptFile, c.Part(commonPart)}}
 }

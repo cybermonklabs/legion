@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The tester's session holds its role when the conflict of its pull request is confirmed, and the
-// conflict notice's row reaches it. While the row's end holds the fact lock, the start of the
-// implementer comes: supervisor.Create takes the supervisor's lock and waits in Store.AdmitClaim
-// for the fact lock. The end reads the tester's claim under the fact lock without the
-// supervisor's lock (heldClaim), so it commits within rowEndBound with no SQLSTATE 25P03,
-// the Create then admits the implementer's claim (createDuringEnd), and the tester is told the
-// conflict once. An end that read the claim through the supervisor's lock would leave the row
-// queued to tell the tester a second time.
 func TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

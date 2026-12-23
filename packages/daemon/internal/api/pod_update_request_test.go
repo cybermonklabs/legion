@@ -18,18 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// podUpdateAnswer is the round the stand-in daemon of these tests answers a request it takes.
 var podUpdateAnswer = PodUpdateResponse{
 	Round:   "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
 	Reasons: "the project's controller asked for the replacement of this pod",
 	Opened:  true,
 }
 
-// podUpdateHarness is newHarness's daemon serving the pod update with the daemon's own opening of
-// the round (the daemon's requestPodUpdate, which this package has none of) stood in for by open,
-// and the deployment's Dispatch project set to LEGION, so an issue of another project is one the
-// route can tell by its key. asked is each request the stand-in was given, in order: its issue,
-// and ` by ` and the architect's claim where an architect asked. logs is what the server logged.
 func podUpdateHarness(t *testing.T, open func(issue string) (PodUpdateResponse, error)) (*harness, *[]string, *bytes.Buffer) {
 	t.Helper()
 	h := newHarness(t)
@@ -50,22 +44,13 @@ func podUpdateHarness(t *testing.T, open func(issue string) (PodUpdateResponse, 
 	return h, asked, logs
 }
 
-// askPodUpdate posts the controller's pod update of issue under grant.
 func askPodUpdate(h *harness, grant, issue string) *httptest.ResponseRecorder {
 	h.t.Helper()
 	return h.request(http.MethodPost, "/legion/v1/issues/pod-update", PodUpdateRequest{GrantID: grant, Issue: issue}, nil)
 }
 
-// The route takes the controller's grant or the grant of the architect that owns the issue, a
-// Dispatch issue key, and an issue of the daemon's own project, and each refusal is made before
-// the daemon is asked anything: a phase worker's grant is 403 CONTROLLER_OR_ARCHITECT_REQUIRED, a
-// key that is no issue key 400 INVALID_ISSUE, and an issue of another project 404 NO_CLAIM, the
-// code the agent actions give the one form another project's claim takes there, a claim this
-// daemon does not supervise.
-//
-// The negative control is any of the three checks undone: the stand-in daemon is then asked, and
-// answers the round with 200.
 func TestThePodUpdateNeedsAControllerOrOwnerGrantAnIssueKeyAndAnIssueOfTheDaemonsProject(t *testing.T) {
+	t.Parallel()
 	h, asked, _ := podUpdateHarness(t, func(string) (PodUpdateResponse, error) { return podUpdateAnswer, nil })
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	registered := h.registered(h.bootToken(token), "ses_implementer")
@@ -86,8 +71,6 @@ func TestThePodUpdateNeedsAControllerOrOwnerGrantAnIssueKeyAndAnIssueOfTheDaemon
 		t.Fatalf("the daemon was asked to open a round over the pods of %v, want no request of the three to reach it", *asked)
 	}
 
-	// The same controller grant over an issue of the daemon's own project is
-	// the daemon's to answer.
 	if recorder := askPodUpdate(h, controller, "LEGION-209"); recorder.Code != http.StatusOK {
 		t.Fatalf("the controller's pod update of LEGION-209 = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
@@ -132,9 +115,6 @@ func TestThePodUpdateTakesTheGrantOfTheArchitectThatOwnsTheIssue(t *testing.T) {
 		t.Fatalf("the daemon was asked for %v, want %v: LEGION-208 and LEGION-209, each by its owner", *asked, bySelf)
 	}
 
-	// An operator's suspension of a claim in a turn waits for that turn to end (202, suspension
-	// held), and the claim holds its role until then, so the child's architect ends the turn
-	// newLiveClaim started first.
 	machine, supervised := h.supervisor.Machine(child.token)
 	if !supervised {
 		t.Fatalf("no machine for %s", child.token)
@@ -153,15 +133,8 @@ func TestThePodUpdateTakesTheGrantOfTheArchitectThatOwnsTheIssue(t *testing.T) {
 	}
 }
 
-// What the daemon answers is the route's answer: the round with 200, and one log line naming the
-// caller, the issue and the round; each refusal with its own status and code and the daemon's
-// sentence unchanged, since that sentence names the issue, the pod or the limit, and a Retry-After
-// in whole seconds where the refusal names a wait and none where it names none; and a failure of
-// the daemon's own read with 500 POD_UPDATE_FAILED.
-//
-// The negative control is the refusals answered as one failure (every one 500): each row of the
-// table below names the code it reads.
 func TestThePodUpdateAnswersTheDaemonsRoundOrItsRefusal(t *testing.T) {
+	t.Parallel()
 	refusals := map[string]struct {
 		refused    *PodUpdateRefused
 		status     int

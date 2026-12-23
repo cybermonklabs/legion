@@ -1,31 +1,5 @@
 //go:build e2e
 
-// The role-profile live proofs' reads of a repository's own role files and skills
-// (role_profile_live_test.go):
-//
-//   - the scratch repository: the issues' repository as the stand-in GitHub serves it to the
-//     daemon, from a store of git's own objects (roleProfileScratch), which holds a
-//     `.legion/roles/<role>.md` with a marker of its own for every role, and a skill
-//     with a marker and a reference file under each of `.omp/skills/` and `.claude/skills/`. The
-//     workspaces are git's own clones of the public repository, which holds none of these: the
-//     daemon reads them through GitHub's API alone, at the commit the default branch stands at.
-//     Each leg is served one copy (roleProfileLegSpec.copy): the files with no front matter, the
-//     same files under front matter that says `mode: replace` or `mode: overlay`, no role file
-//     and no skill at all, or this checkout's own `.legion/roles/*.md` as Legion's repository
-//     holds them.
-//   - where the files reach each first request: after Legion's role text and before the
-//     addressing, under the daemon's line that says the file applies except for the task, the
-//     handoff and the `legion` operations; under `mode: replace` in place of Legion's role text but
-//     the parts the role shares; under `mode: overlay` as with no front matter; and nowhere
-//     where the copy holds no file for the role.
-//   - the controller of the project whose default repository it is, which is offered both skills
-//     and reads each one's reference file.
-//   - the run's deployment files and settings, none of which names `.legion/roles`.
-//
-// Each expected text is the driver's own: the files it serves, the parts a role shares that it
-// joins from the snapshot's parts itself (replacedText), and the check's words for the
-// precedence line (roleProfilePrecedence), so a daemon that reads, places or words any of them
-// otherwise fails the read rather than agreeing with itself.
 package daemon
 
 import (
@@ -48,36 +22,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 )
 
-// ---- the scratch repository -------------------------------------------------------------------------
-
 var roleProfileRepoRoles = []claim.Role{
 	claim.RoleController, claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer,
 	claim.RoleTester, claim.RoleReviewer, claim.RoleMerger,
 }
 
-// roleProfileRoleFiles is where a repository keeps its role files (R14), in the proof's own words.
 const roleProfileRoleFiles = ".legion/roles"
 
-// roleProfileCopy is one copy of the scratch repository, which the stand-in GitHub serves a leg.
 type roleProfileCopy string
 
 const (
-	// roleProfileCopyPlain holds each role file with no front matter.
-	roleProfileCopyPlain roleProfileCopy = "plain"
-	// roleProfileCopyReplace and roleProfileCopyOverlay hold the same files under front matter
-	// that names that mode.
+	roleProfileCopyPlain   roleProfileCopy = "plain"
 	roleProfileCopyReplace roleProfileCopy = "replace"
 	roleProfileCopyOverlay roleProfileCopy = "overlay"
-	// roleProfileCopyNoFiles holds no role file and no skill: a repository without them.
 	roleProfileCopyNoFiles roleProfileCopy = "no-role-files"
-	// roleProfileCopyLegion holds this checkout's own `.legion/roles/*.md`, as Legion's own
-	// repository holds them, and no skill.
-	roleProfileCopyLegion roleProfileCopy = "legion-own"
+	roleProfileCopyLegion  roleProfileCopy = "legion-own"
 )
 
 var roleProfileCopies = []roleProfileCopy{roleProfileCopyPlain, roleProfileCopyReplace, roleProfileCopyOverlay, roleProfileCopyNoFiles, roleProfileCopyLegion}
 
-// frontMatter is the front matter each role file of the copy opens with, "" for none.
 func (served roleProfileCopy) frontMatter() string {
 	if served == roleProfileCopyReplace || served == roleProfileCopyOverlay {
 		return "---\nmode: " + string(served) + "\n---\n"
@@ -85,15 +48,11 @@ func (served roleProfileCopy) frontMatter() string {
 	return ""
 }
 
-// roleProfileCopyTree is one copy as the stand-in serves it: each file by its path, and the id of
-// its root tree.
 type roleProfileCopyTree struct {
 	files map[string]string
 	root  string
 }
 
-// repoRole is the text of the repository's .legion/roles/<role>.md after its front matter, what a
-// launch composes of it, and false where no copy holds one.
 func (r *roleProfileRun) repoRole(role claim.Role) (string, bool) {
 	if !slices.Contains(roleProfileRepoRoles, role) {
 		return "", false
@@ -118,7 +77,6 @@ func (r *roleProfileRun) checkRepositoryLayerIsolation(onBoot, onOverlay *rolePr
 	if !supplied || strings.Count(fixture, repositoryLayerMarker) != 1 {
 		r.t.Fatal("the scratch repository did not supply exactly one independent marker")
 	}
-	// Separate the complete body sent by GitHub's stand-in from the prompt around it.
 	prefix, rest, hasFixture := strings.Cut(with.req.systemText(), strings.TrimSpace(onOverlay.sent(fixture)))
 	r.check("repository-layer-overlay-keeps-fixture", func(c *roleProfileCheck) {
 		if !hasFixture {
@@ -151,25 +109,18 @@ func (r *roleProfileRun) checkRepositoryLayerIsolation(onBoot, onOverlay *rolePr
 	})
 }
 
-// repoRoleMarker is the line that tells role's file from every other text a request carries.
 func (r *roleProfileRun) repoRoleMarker(role claim.Role) string {
 	return "role-profile-repo-role " + string(role) + " " + r.repoSuffix
 }
 
-// roleProfileSkillDirs are the directories under whose `skills/` a harness finds a repository's
-// skills (R14): Oh My Pi's and Claude Code's.
 var roleProfileSkillDirs = []string{".omp", ".claude"}
 
-// roleProfileSkillReference is each skill's reference file, below the skill's directory.
 const roleProfileSkillReference = "references/marker.md"
 
-// roleProfileRepoSkill is one skill of the scratch repository: the harness directory it is under,
-// its name, the marker its description carries and the one its reference file holds.
 type roleProfileRepoSkill struct {
 	dir, name, marker, reference string
 }
 
-// newRepoSkills is the scratch repository's skill under each of roleProfileSkillDirs.
 func (r *roleProfileRun) newRepoSkills() []roleProfileRepoSkill {
 	skills := make([]roleProfileRepoSkill, 0, len(roleProfileSkillDirs))
 	for _, dir := range roleProfileSkillDirs {
@@ -182,27 +133,21 @@ func (r *roleProfileRun) newRepoSkills() []roleProfileRepoSkill {
 	return skills
 }
 
-// path is the skill's directory in the repository.
 func (s roleProfileRepoSkill) path() string { return s.dir + "/skills/" + s.name }
 
-// url is the address the controller's read names the skill's reference file by.
 func (s roleProfileRepoSkill) url() string {
 	return "skill://" + s.name + "/" + roleProfileSkillReference
 }
 
-// file is the skill's SKILL.md: its name and its marked description, then a body that names its
-// reference file.
 func (s roleProfileRepoSkill) file() string {
 	return "---\nname: " + s.name + "\ndescription: \"" + s.marker + " is the scratch repository's own skill under " + s.dir +
 		"/skills, which the role-profile proof offers the controller\"\n---\n# " + s.name + "\n\nIts reference file is `" + s.url() + "`.\n"
 }
 
-// referenceFile is the skill's reference file.
 func (s roleProfileRepoSkill) referenceFile() string {
 	return "# The reference of " + s.name + "\n\n" + s.reference + "\n"
 }
 
-// skillNames is the name of each skill of the scratch repository.
 func (r *roleProfileRun) skillNames() []string {
 	names := make([]string, 0, len(r.skills))
 	for _, skill := range r.skills {
@@ -211,10 +156,6 @@ func (r *roleProfileRun) skillNames() []string {
 	return names
 }
 
-// copyFiles is every file of the copy served, by its path: a README; under roleProfileCopyLegion
-// each of this checkout's own role files; and under every other copy but roleProfileCopyNoFiles
-// each role file under the copy's front matter and each skill's SKILL.md with its reference file,
-// which the negative control skill-without-reference leaves out.
 func (r *roleProfileRun) copyFiles(served roleProfileCopy) map[string]string {
 	files := map[string]string{"README.md": "# The role-profile proof's scratch repository\n"}
 	switch {
@@ -248,8 +189,6 @@ func (r *roleProfileRun) copyFiles(served roleProfileCopy) map[string]string {
 	return files
 }
 
-// buildScratch stores every copy of the scratch repository, writes each file to
-// scratch-repository/<copy>/ of the evidence, and serves the plain copy until a leg names another.
 func (r *roleProfileRun) buildScratch() {
 	t := r.t
 	r.skills = r.newRepoSkills()
@@ -273,8 +212,6 @@ func (r *roleProfileRun) buildScratch() {
 	}
 }
 
-// serve makes served the copy the stand-in GitHub answers for the repository, and answers its
-// root tree's id.
 func (r *roleProfileRun) serve(served roleProfileCopy) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -282,21 +219,15 @@ func (r *roleProfileRun) serve(served roleProfileCopy) string {
 	return r.copies[served].root
 }
 
-// roleProfileScratch is the scratch repository's objects as git stores them, by their ids: each
-// tree's entries, and each blob's bytes. It is built before the stand-in serves it and only read
-// after.
 type roleProfileScratch struct {
 	trees map[string][]roleProfileTreeEntry
 	blobs map[string][]byte
 }
 
-// roleProfileTreeEntry is one entry of a tree: its name, its mode and type as git lists them
-// (`100644 blob`, `040000 tree`) and its object's id.
 type roleProfileTreeEntry struct {
 	name, mode, kind, sha string
 }
 
-// roleProfileGitID is the id git gives an object of kind ("blob" or "tree") whose bytes are body.
 func roleProfileGitID(kind string, body []byte) string {
 	sum := sha1.New()
 	fmt.Fprintf(sum, "%s %d\x00", kind, len(body))
@@ -304,8 +235,6 @@ func roleProfileGitID(kind string, body []byte) string {
 	return hex.EncodeToString(sum.Sum(nil))
 }
 
-// add stores files, each path's content, as the trees and blobs of one commit's tree, and answers
-// the root tree's id.
 func (s *roleProfileScratch) add(files map[string]string) string {
 	below := map[string]map[string]string{}
 	var entries []roleProfileTreeEntry
@@ -324,7 +253,6 @@ func (s *roleProfileScratch) add(files map[string]string) string {
 	for name, nested := range below {
 		entries = append(entries, roleProfileTreeEntry{name: name, mode: "040000", kind: "tree", sha: s.add(nested)})
 	}
-	// git orders a tree's entries by name, a tree's name as if it ended with a slash.
 	sortName := func(e roleProfileTreeEntry) string {
 		if e.kind == "tree" {
 			return e.name + "/"
@@ -343,10 +271,6 @@ func (s *roleProfileScratch) add(files map[string]string) string {
 	return sha
 }
 
-// listing is the tree sha as GitHub's /git/trees/<sha> lists it, and as githubtest.GitRepo lists
-// it from `git ls-tree`: each entry's path, mode, type and sha, and with recursive every entry
-// below it, a tree before what it holds (`ls-tree -r -t`). It is false for a sha the store holds
-// no tree of.
 func (s *roleProfileScratch) listing(sha string, recursive bool) ([]map[string]string, bool) {
 	entries, held := s.trees[sha]
 	if !held {
@@ -366,19 +290,12 @@ func (s *roleProfileScratch) listing(sha string, recursive bool) ([]map[string]s
 	return list, true
 }
 
-// ---- what the stand-in GitHub serves of the scratch repository ----------------------------------------
-
-// serveRepoRole answers GitHub's contents API for the repository's .legion/roles/<file> in the
-// copy served: the file's raw bytes where the request asks for the raw media type, its JSON with
-// the bytes in base64 otherwise, and 404 for a file the copy does not hold or a ref other than the
-// default branch's resolved head commit SHA. Each read is recorded.
 func (r *roleProfileRun) serveRepoRole(w http.ResponseWriter, req *http.Request, file string) {
 	ref := req.URL.Query().Get("ref")
 	r.mu.Lock()
 	served := r.serving
 	body, held := r.copies[served].files[roleProfileRoleFiles+"/"+file]
 	held = held && ref == r.head
-	// Keep the expected files intact so omission cannot change both the launch and its oracle.
 	if served == roleProfileCopyLegion && r.control == "legion-role-file-omitted" {
 		held = false
 	}
@@ -400,10 +317,6 @@ func (r *roleProfileRun) serveRepoRole(w http.ResponseWriter, req *http.Request,
 	})
 }
 
-// serveTree answers GET /git/trees/<sha>[?recursive=1] as GitHub answers it (listing): the served
-// copy's root tree for the default branch's head, the commit every read of the repository is
-// pinned to, and any other tree the scratch repository holds by its own id; 404 for any other sha.
-// Each read is recorded.
 func (r *roleProfileRun) serveTree(w http.ResponseWriter, req *http.Request, sha string) {
 	recursive := req.URL.Query().Get("recursive") != ""
 	r.mu.Lock()
@@ -422,8 +335,6 @@ func (r *roleProfileRun) serveTree(w http.ResponseWriter, req *http.Request, sha
 	_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha, "tree": listing, "truncated": false})
 }
 
-// serveBlob answers GET /git/blobs/<sha> in the blob's own bytes, as GitHub's raw media type
-// answers them; 404 for a sha the scratch repository holds no blob of. Each read is recorded.
 func (r *roleProfileRun) serveBlob(w http.ResponseWriter, sha string) {
 	body, held := r.scratch.blobs[sha]
 	r.mu.Lock()
@@ -438,17 +349,11 @@ func (r *roleProfileRun) serveBlob(w http.ResponseWriter, sha string) {
 	_, _ = w.Write(body)
 }
 
-// ---- where the role files reach each first request -----------------------------------------------------
-
-// roleFile is what a launch of the leg composes of role's file in the copy the leg is served: its
-// text after the front matter the copy gives it, and false where the copy holds none. Legion's own
-// files carry no front matter.
 func (l *roleProfileLeg) roleFile(role claim.Role) (string, bool) {
 	text, held := l.run.copies[l.spec.copy].files[roleProfileRoleFiles+"/"+string(role)+".md"]
 	return strings.TrimPrefix(text, l.spec.copy.frontMatter()), held
 }
 
-// replaces is whether w's launch reads a file that says `mode: replace`.
 func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 	_, held := l.roleFile(w.role)
 	return held && l.spec.copy == roleProfileCopyReplace
@@ -466,11 +371,6 @@ func roleProfileSharedParts(role claim.Role) []string {
 	return []string{"pod.md", "common.md"}
 }
 
-// replacedText is what a launch of role keeps of Legion's role text under its file's
-// `mode: replace`: the snapshot's parts role shares (roleProfileSharedParts), each whole, with one
-// blank line between two of them, as a composed file holds them. The driver joins the parts itself
-// rather than read the composer's own replaced composition (prompts.Composer.ComposeReplaced), so a
-// composer that drops a shared part fails the read.
 func replacedText(composer *prompts.Composer, role claim.Role) (string, error) {
 	var texts []string
 	for _, part := range roleProfileSharedParts(role) {
@@ -506,8 +406,6 @@ func (l *roleProfileLeg) launchPaths(w *roleProfileClaim) []string {
 	return append(replaced, paths[1:]...)
 }
 
-// checkRepositoryRoles verifies each role file, without front matter, between Legion's role
-// text and addressing. A role whose repository holds no file receives no repository part.
 func (l *roleProfileLeg) checkRepositoryRoles(c *roleProfileCheck) {
 	r := l.run
 	for _, w := range l.claims {
@@ -534,7 +432,6 @@ func (l *roleProfileLeg) checkRepositoryRoles(c *roleProfileCheck) {
 		}
 		switch {
 		case owned:
-			// The daemon's preamble, which says what the file does not change, then the file.
 			want := w.sent(runtime.RepositoryRolePreamble + "\n\n" + strings.TrimRight(body, "\n"))
 			if repository != want {
 				c.failFor(w, "%s's prompt holds %s between Legion's %s text and its addressing, where the daemon's preamble and the repository's .legion/roles/%s.md go (%s)",
@@ -555,21 +452,11 @@ func (l *roleProfileLeg) checkRepositoryRoles(c *roleProfileCheck) {
 	c.note("the daemon's reads of the repository's role files so far (%d): %s", len(served), strings.Join(served, "; "))
 }
 
-// roleProfilePrecedence is what the line before a repository's role file says, in the check's own
-// words (c-repo-roles: "the line that says the file applies except for the task, the handoff and
-// the legion operations"): the text below it applies over the text above it, except for the
-// role's task, its handoff and its `legion` operations. The driver holds the line to these words
-// rather than to runtime.RepositoryRolePreamble, so a daemon whose line gives another precedence
-// fails the read.
 var roleProfilePrecedence = struct {
 	below, over string
 	except      []string
 }{below: "the text below", over: "applies over the text above", except: []string{"task", "handoff", "`legion` operations"}}
 
-// checkPrecedence holds the line that stands before each repository role file a launch holds: the
-// section between Legion's text and the addressing is a heading, one line that says the file
-// applies over Legion's text except for the task, the handoff and the `legion` operations
-// (roleProfilePrecedence), and then the file.
 func (l *roleProfileLeg) checkPrecedence(c *roleProfileCheck) {
 	words := roleProfilePrecedence
 	for _, w := range l.claims {
@@ -608,11 +495,6 @@ func (l *roleProfileLeg) checkPrecedence(c *roleProfileCheck) {
 	}
 }
 
-// replaceHoldsItsFile holds each first request of the leg whose files say `mode: replace`: a launch
-// whose role has a file holds the parts of Legion's role text its role shares, which tell the role
-// its task rules, its handoff and its `legion` operations, and not Legion's whole role text, with
-// the file's marker after them; its first message is its task; and it offers the same tools as the
-// launch with no front matter (plain), whose operations its role text does not change.
 func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain *roleProfileLeg) {
 	if replace == nil || plain == nil {
 		c.fail("the run has no rebuilt-replace or no rebuilt leg to read")
@@ -666,10 +548,6 @@ func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain
 	}
 }
 
-// overlayIsPlain holds each first request of the leg whose files say `mode: overlay` to the same
-// launch with no front matter (plain): the daemon's text of the plain launch, its names spelled as
-// the overlay leg's, stands whole in the overlay launch's system prompt, and both offer the same
-// tools and list the same skills.
 func (r *roleProfileRun) overlayIsPlain(c *roleProfileCheck, overlay, plain *roleProfileLeg) {
 	if overlay == nil || plain == nil {
 		c.fail("the run has no rebuilt-overlay or no rebuilt leg to read")
@@ -705,13 +583,6 @@ func (r *roleProfileRun) overlayIsPlain(c *roleProfileCheck, overlay, plain *rol
 	}
 }
 
-// ---- the controller's repository skills ---------------------------------------------------------------
-
-// controllerSkills holds the controller's repository skills: its first request lists each skill
-// of the scratch repository, by its name and its marked description, the one under `.omp/skills/`
-// and the one under `.claude/skills/`, and each of its next requests carries the result of its own
-// `read` of one skill's reference file, which the stand-in answered the turn before with
-// (roleProfileRun.scripted), holding that file's marker.
 func (l *roleProfileLeg) controllerSkills(c *roleProfileCheck) {
 	r := l.run
 	controller := l.claim("controller")
@@ -755,17 +626,8 @@ func (l *roleProfileLeg) controllerSkills(c *roleProfileCheck) {
 	controller.result.RepositorySkills = result
 }
 
-// ---- the deployment's files and settings ---------------------------------------------------------------
-
-// roleProfileSource is one file or setting of the run's deployment the search reads: its name and
-// its text.
 type roleProfileSource struct{ name, text string }
 
-// deploymentSources is every file and setting the run's deployment gives the daemon and its
-// launches: each leg's legion.yaml, the deployment's instructions and each leg's copy of them, the
-// daemon's environment (each leg's under tmux, the driver's own, which the daemon runs in), and under
-// tmux the Oh My Pi profile's files and each Claude Code launch's settings, or under kubernetes the
-// pods' model route and their providers' Secret.
 func (r *roleProfileRun) deploymentSources(legs []*roleProfileLeg) []roleProfileSource {
 	t := r.t
 	read := func(path string) roleProfileSource {
@@ -801,7 +663,6 @@ func (r *roleProfileRun) deploymentSources(legs []*roleProfileLeg) []roleProfile
 	return sources
 }
 
-// roleProfilePointers is the name of each source that names the repository role files' directory.
 func roleProfilePointers(sources []roleProfileSource) []string {
 	var named []string
 	for _, source := range sources {
@@ -812,10 +673,6 @@ func roleProfilePointers(sources []roleProfileSource) []string {
 	return named
 }
 
-// noDeploymentPointer searches every file and setting of the run's deployment (deploymentSources)
-// for `.legion/roles`, which no deployment names for a launch to load its repository's role files
-// (R14), and holds the search to a planted copy of the instructions that names it, which it must
-// report.
 func (r *roleProfileRun) noDeploymentPointer(c *roleProfileCheck, legs []*roleProfileLeg) {
 	sources := r.deploymentSources(legs)
 	if named := roleProfilePointers(sources); len(named) > 0 {

@@ -10,7 +10,6 @@ import type { DispatchToolSpec } from "../dispatch-tools";
 import { ISSUE_STATUSES } from "../dispatch-tools-constants";
 import type { SchemaApi, SchemaNode } from "../tool-schema";
 
-// Keep these definitions in the shared catalogue and preserve its declaration order.
 export const issueFieldWrites = ({
   ISSUE_REFERENCE,
   BOARD_NEIGHBOUR_REFUSAL,
@@ -130,8 +129,6 @@ export const issueFieldWrites = ({
             "Target repository as owner/name. If omitted, use the nearest same-project ancestor's repository or the project's default."
           )
           .optional(),
-        // Describes last, after `.nullable().optional()`, for the reason `priority` of
-        // dispatch_issue_update does.
         due_date: z
           .string()
           .nullable()
@@ -216,10 +213,6 @@ export const issueFieldWrites = ({
               "The issue's own imported repository label is exempt from the held count."
           )
           .optional(),
-        // `.describe()` comes last here, unlike every other field. On the OMP host's Zod facade a
-        // description attached between `.nullable()` and `.optional()` is lost entirely — the
-        // emitted property carries no description key at all — and describing last is the order
-        // that puts it on the field.
         priority: z
           .number({ int: true, min: 0, max: 3 })
           .nullable()

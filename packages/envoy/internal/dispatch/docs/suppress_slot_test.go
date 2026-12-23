@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Two writers queue suppression slots in one order, and their updates reach the room's worker in
-// the other: a published write and a settlement's repair each prepare a slot before their
-// transaction, and the document's lock can take the second one's first. Each update takes its own
-// writer's slot, wherever that slot stands, and no slot is left queued
-// (consumeSuppressedPersistence). Paired with the first slot instead, the update handed on first
-// went by as no slot's and left its own slot queued.
 func TestEachUpdateTakesItsOwnWritersSuppressionSlot(t *testing.T) {
 	t.Parallel()
 	published, repaired := []byte("a published write's update"), []byte("a repair's update")
@@ -56,14 +50,6 @@ func TestEachUpdateTakesItsOwnWritersSuppressionSlot(t *testing.T) {
 	}
 }
 
-// A repair's update that reaches the room's worker while another writer's slot stands first, and
-// before the repair's own writer has stored it, waits for that writer: the worker removes the
-// repair's queued class (finishUpdateClass) only once the repair is stored (storeRepair), so the
-// class is still there for it. Taken by the first slot, the update went by at once, and the worker
-// removed the class the repair's writer had yet to read (errUnclassifiedRepair). The test sees the
-// worker's call parked on a slot before it finishes the repair's slot, so a call that waits for
-// nothing fails it.
-//
 //nolint:paralleltest // it reads every goroutine's stack in the process (goroutinesIn), where another test's goroutines would count as its own.
 func TestARepairsUpdateWaitsForItsOwnWriterBehindAnotherWritersSlot(t *testing.T) {
 	service := &Service{}
@@ -82,11 +68,6 @@ func TestARepairsUpdateWaitsForItsOwnWriterBehindAnotherWritersSlot(t *testing.T
 	requireSlotsQueued(t, service, "room", 0)
 }
 
-// An update that is no writer's - a browser's - waits on the first slot queued, not on another,
-// until that slot's writer has finished, and then goes by as no slot's, taking neither slot. Two
-// writers' slots stand queued, neither finished: finishing the second leaves the call waiting, and
-// finishing the first lets it go by with both slots still queued for their own writers' updates.
-//
 //nolint:paralleltest // it reads every goroutine's stack in the process (goroutinesIn), where another test's goroutines would count as its own.
 func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
 	service := &Service{}
@@ -129,22 +110,6 @@ func startParkedConsume(t *testing.T, service *Service, update []byte, what stri
 	return consumed
 }
 
-// A settlement's block-id stamp is stored after two writers' updates reached the room in the
-// other order than they queued their slots, as a published write's and a repair's do when the
-// document's lock takes their transactions in the other order. Each update takes its own writer's
-// slot, so none is left queued, and the stamp's update keeps its class until the settlement has
-// stored the stamp. Paired with the first slot, the second writer's slot stayed queued, the stamp's
-// update met it first and went by as no slot's, and the worker removed the stamp's class before
-// the settlement read it: the room failed with "store document identity update: the room recorded
-// no class for a repair written into it" (TestStoredOrderSoak, job 140488601479).
-//
-// The two writers' updates are applied as a publish applies a committed live write's
-// (publishLiveUpdate), with slots queued ahead of their Applies. The store holds neither, and no
-// open live write stands for them: what this test pins is the worker's pairing, which reads
-// neither, their classes being queued stored. It is no test of a published write's durability.
-// The block the settlement stamps is written before them, so it builds only on stored history and
-// a load of the store holds it: the store check reads that block before the settlement, without
-// an id, and after it, with one.
 func TestAStampIsStoredAfterTwoWritersCommittedOutOfTheirSlotsOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

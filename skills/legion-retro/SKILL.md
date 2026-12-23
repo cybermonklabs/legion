@@ -58,8 +58,8 @@ For read failures or refused Dispatch or GitHub writes, follow [When the retro s
    Use `wait` to collect its answer and the goal check's answer if you started it.
    Drop every point it shows to be wrong or true only here.
 
-6. **Report each defect.** Use `report_defect` on open issues, including after merge, unless the next line applies.
-   If the issue is closed or its pull request merged into another issue's branch, use the root architect's topic named in the task.
+6. **Report each defect.** Use `report_defect` on open issues, including after merge.
+   If the issue is closed, use the root architect's topic named in the task instead.
    That architect puts an unmet requirement to the person as one decision.
 
    | What you found | What to do |

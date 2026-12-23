@@ -15,7 +15,7 @@ Get feedback in minutes, not hours, from the smallest case that shows whether th
 
 When planning, classify the edits the plan calls for. For a push, use the combined diff of the commits it adds.
 When you merge the base into your branch, use the remerge diff (`git show --remerge-diff <merge>`) for that merge.
-A comment-or-prose-only change has a nonempty diff limited to comments or prose, with the exceptions below.
+A comment-or-prose-only change has a diff limited to comments or prose, with the exceptions below. An empty remerge diff has no resolution edits to check locally.
 For that change, use pull-request CI alone. Skip the steps below and run no local build, test, type check or lint.
 
 Use the steps below for every other change, including edits to code, config, test data, shebangs or directive comments.

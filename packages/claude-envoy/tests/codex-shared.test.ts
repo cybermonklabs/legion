@@ -59,7 +59,7 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
-  useRowGuard(60_000)
+  useRowGuard(ROW_TIMEOUT_MS)
   for (const stop of stops.splice(0).reverse()) await stop()
 })
 

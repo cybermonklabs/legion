@@ -25,9 +25,8 @@ Rules that require `merge-bot` skip this case regardless of the role. The merge 
 - If Envoy last saw the holder over an hour ago or the lookup fails, take no queue step. Send the architect the lookup result once.
 
 1. **Read the head.** On each wake, read the pull request's state, head, queue status, stack and base rules. Follow the checks and holds specified in the task.
-2. **Send an accepted head.** The issue's architect must record acceptance for the exact head in Dispatch, as the issue's checks require. Use `envoy_send` to send the holder just this line: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`. Send it once per head. Send it again for that head only when the role names another holder.
-   - If Dispatch does not record acceptance for that head, for example after your base merge, ask the architect once to accept it and record the acceptance. Send the holder nothing until the architect does.
-3. **Declare the wait.** After you send the line or request acceptance, call the `legion` tool's `declare_wait` once. Name the train and head in `waiting_on`. Set `wake_at` for the next read of the issue's comments. End the turn.
+2. **Send the head of an accepted pull request.** Use the architect's acceptance recorded in Dispatch, as the issue's checks require. Use `envoy_send` to send the holder just this line: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`. Send it once per head. Send it again for that head only when the role names another holder.
+3. **Declare the wait.** After you send the line, call the `legion` tool's `declare_wait` once. Name the train and head in `waiting_on`. Set `wake_at` for the next read of the issue's comments. End the turn.
 4. **Confirm the merge.** The train posts the merge commit on the issue. At each end of the wait, reread the issue's comments for that commit.
    - The train can merge `main` into the submitted head before it merges the pull request. The new commit's first parent is the submitted head and its message starts `Merge main into`. That new head needs no new acceptance or line to the holder. Confirm on GitHub that the pull request merged with that new commit as its head.
    - When GitHub confirms the merge, report it with `handoff_complete`.
@@ -35,7 +34,7 @@ Rules that require `merge-bot` skip this case regardless of the role. The merge 
 
 After you send a head, push nothing to it, not even a merge of `main`. Push again only after the train or a comment names a conflict or failed check for that head. The train merges the tested members and removes a member from the group if you move its head.
 
-Resolve a confirmed conflict by merging the base. For a failed check, read its log at the failing commit and the same check on the base. Rerun none of the train's jobs. Send a new head only after the architect accepts it.
+Resolve a confirmed conflict by merging the base. For a failed check, read its log at the failing commit and the same check on the base. Rerun none of the train's jobs. If you push a fix, send the new head.
 
 If the change did not cause the failure, tell the architect once with the train's comment or message. Then declare the wait above.
 

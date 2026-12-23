@@ -1,11 +1,5 @@
 #!/usr/bin/env bun
-// Writes <content dir>/dispatch/reference/tools.md: one section per Dispatch spec
-// (packages/contracts/src/dispatch-tools.ts), each the command's description, its flags and its
-// example as a command line, all from packages/envoy-client/src/dispatch-command.ts, the code
-// `dispatch <command> --help` prints them with, so the page and the help cannot drift. Then one
-// section for each command no spec defines (`COMMANDS_OUTSIDE_THE_SPECS` in dispatch-command.ts:
 // `dispatch proxy`, `dispatch login` and `dispatch envoy-credential`): its shell help.
-// Contract: scripts/generate.ts.
 import { dispatchToolSpecs } from "../../../packages/contracts/src/dispatch-tools.ts";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,

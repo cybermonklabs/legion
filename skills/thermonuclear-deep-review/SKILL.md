@@ -63,6 +63,8 @@ Answer each row the change affects, even if it leaves the affected control uncha
 | `agent-def` | an agent definition, skill, role prompt, `.omp/` config, or `AGENTS.md` | whether this diff can steer its own reviewers, and, if so, what a reviewer must check by hand |
 | `transport` | TLS or certificate verification, a signature, an HMAC, a randomness source, or a read or write that untrusted input sizes with no bound | what changed, the check or bound it relies on, and the applicable ASVS identifier, if any |
 
+- If input safety depends on another program escaping it, rate the finding as if that program did not escape it.
+
 - Cite an OWASP ASVS v5.0.0 identifier where one applies (`v5.0.0-1.2.5` style).
 
 - A security concern with no stated exploit path is Minor hardening, not a traced security defect.

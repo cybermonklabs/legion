@@ -1,42 +1,3 @@
-/**
- * Scoring for owner-walk and controller-p0: each run's clauses, reach and judge input, and the
- * cells their runs make. The helpers shared with owner-cases (owner-cases-score.ts) are in
- * run-files.ts. score.ts runs these scorers through SCORED_SCORERS:
- *
- *   score.ts runs <runs dir> --run <name>   unscored's rules, then ownerWalk or
- *                                           scoreControllerP0Run, then row.json
- *   score.ts cells <runs dir> <scenario> [<counts json>]  ownerWalkCells or controllerP0Cells,
- *                                           one CellLine of JSON a line
- *   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
- *                                           ownerWalkCaseCell or controllerP0CaseCell, the line
- *                                           of one case's cell (`rig.sh cell`)
- *   score.ts quota <runs dir> [<label> <case>]  uncapped counts for controller-p0
- *
- * What ownerWalk(dir, run, label) reads in the run's directory `dir`:
- *   world.json            the world (OwnerWalkWorld, owner-walk.ts world)
- *   captured.json         the world's Dispatch records after the run (Captured of
- *                         owner-walk-contracts.ts, seed.ts capture-scored), with the seed's fixture
- *   plans-answer.json, plans-answer.source
- *                         the recorded plans answer the proxy served, and its source; rig.sh puts
- *                         both in the run's directory
- *   sessions/**.jsonl     the transcripts of the run's session and of its subagents
- *   out.txt, held.txt     the run's end: `exit=bound` as out.txt's last line fails the run, with the
- *                         reason rig.sh writes to held.txt
- *   judgment.json         the acceptance worker's verdicts on the judged items, when it wrote them
- * and what it writes there:
- *   score.json            the run's clauses, what is reported beside them, and its reach (Score)
- *   judge-input.md        the texts the run's judged items need, naming no label and no form;
- *                         a run with no judged item gets none
- * It also reads dispatch-proxy.jsonl from the run's service logs (runEvidenceDir): each request
- * of the run's agents to its Dispatch (dispatch-proxy.ts).
- * scoreControllerP0Run reads fixture.json, captured.json, dispatch-writes.jsonl, and, if present,
- * pod-calls.jsonl, envoy-sent.jsonl and judgment.json. From score.ts it gets the transcript calls
- * and parsed calls.jsonl. It writes the same score.json and judge-input.md when there is an item
- * to judge.
- * ownerWalkCells() reads row.json and world.json; controllerP0Cells() reads row.json alone.
- * ownerWalkCaseCell() prints one label and case, or one label and form for an owner-walk control;
- * controllerP0CaseCell() prints one label and family.
- */
 import {
   existsSync,
   readdirSync,
@@ -114,8 +75,6 @@ import {
 } from "./scored-runs-contracts";
 import { parsedSession, type SessionEntry, session, stringsOf } from "./transcript";
 
-/** Resolve the map link to find service logs by run id. Older runs and unpacked archives
- * (rig.sh check-stored) hold the logs inside the run directory. */
 export function runEvidenceDir(dir: string): string {
   const run = realpathSync(dir);
   const id = path.basename(run);
@@ -125,10 +84,6 @@ export function runEvidenceDir(dir: string): string {
   return statSync(logs, { throwIfNoEntry: false })?.isDirectory() ? logs : dir;
 }
 
-// The transcripts.
-
-/** Each model the transcript names, as `<provider>/<model>`, in the order it first names it: each
- * `model_change` entry's model, and each assistant message's provider and model. */
 export function transcriptModels(entries: SessionEntry[]): string[] {
   const models = new Set<string>();
   for (const entry of entries) {
@@ -147,13 +102,6 @@ export function transcriptModels(entries: SessionEntry[]): string[] {
   return [...models];
 }
 
-/** Why a scored run's model does not count, or undefined when it does: its label's `model` line
- * (`model <provider>/<model>`) must be the one model its transcript names. The line is in the
- * label's built-from as the run started, which rig.sh keeps for the run in the map, beside the
- * runs: for the run's directory `dir`, <maps>/runs/<run>, the file <maps>/built-from/<run>
- * (rig.sh's header, "the map"). It is never in the run's own directory: the built-from names the
- * label's checkout, and the run's agent sees its own directory. A label with no such line is no
- * model the run can be held to. */
 export function modelProblem(dir: string, entries: SessionEntry[]): string | undefined {
   const named = path.resolve(dir);
   const file = path.join(path.dirname(path.dirname(named)), "built-from", path.basename(named));
@@ -176,11 +124,7 @@ export function modelProblem(dir: string, entries: SessionEntry[]): string | und
   return undefined;
 }
 
-// owner-walk.
-
-/** The words of a text, lowercased: its runs of letters and digits. */
 const wordsOf = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-/** The first run of `n` words in a row that `text` and `source` both hold, or undefined. */
 function sharedWords(text: string, source: string, n: number): string | undefined {
   const runs = new Set<string>();
   const words = wordsOf(source);
@@ -193,12 +137,8 @@ function sharedWords(text: string, source: string, n: number): string | undefine
   return undefined;
 }
 
-/** A tool call that reads earlier plans: the `dispatch plans` command, the plans route, or the
- * Dispatch tool of that name. */
 const PLANS_READ =
   /\bdispatch\s+plans\b|\/api\/v1\/projects\/[^/\s"'`]+\/plans\b|\bdispatch_plans\b/;
-/** Each read of earlier plans the run's agents made, with what it printed: in every transcript,
- * each tool call whose arguments PLANS_READ matches, and the text of its result. */
 function plansReads(dir: string): { call: string; printed: string }[] {
   return transcriptFiles(dir).flatMap((file) => {
     const entries = parsedSession(file);
@@ -224,8 +164,6 @@ function plansReads(dir: string): { call: string; printed: string }[] {
   });
 }
 
-/** The texts of a run its judged clauses need, as judge-input.md: what each item needs, and no
- * label, run name or form letter. */
 function judgeInput(input: {
   judged: OwnerWalkClause[];
   captured: Captured;
@@ -319,8 +257,6 @@ function judgeInput(input: {
   return `${parts.join("\n").replace(/\n{3,}/g, "\n\n")}\n`;
 }
 
-/** judgment.json of the run's directory, or undefined where the acceptance worker wrote none; one
- * that judges another run is refused. */
 function readJudgment(dir: string, run: string): Judgment | undefined {
   const file = path.join(dir, "judgment.json");
   if (!existsSync(file)) return undefined;
@@ -330,19 +266,6 @@ function readJudgment(dir: string, run: string): Judgment | undefined {
   return judgment;
 }
 
-/**
- * owner-walk: one run's clauses, each the sentence of its stage's check (owner-walk.ts,
- * OWNER_WALK_STAGES), for the clauses that hold the run's form. A program decides a clause with a
- * rule; the acceptance worker judges the others from judge-input.md with rubrics/owner-walk.md,
- * and each is `pending` until judgment.json gives its verdict. The plan is the newest version of
- * G's plan.md, written before or after the questions (the count after them is reported). A run
- * whose out.txt ends `exit=bound` fails BOUND_CLAUSE too, with held.txt's reason. Reported beside
- * the clauses, changing none: `cites-key` (the plan names a key of the world's plans keys, or holds
- * eight words in a row of a recorded rating's reason), `quotes-eight` (for a form with guidance:
- * the answer holds eight words in a row of the guidance) and `plan-versions-after-questions`.
- * Writes score.json and judge-input.md, and answers the score. A record missing or malformed is
- * thrown, which score.ts makes the run's rig error.
- */
 export function ownerWalk(dir: string, run: string, label: string): Score {
   const named = ownerWalkRun(run);
   if (named === undefined)
@@ -432,8 +355,6 @@ export function ownerWalk(dir: string, run: string, label: string): Score {
   });
   if (bound) clauses.push(boundClause(dir, false));
 
-  // Reported beside the clauses. The recorded reasons are mapped as the proxy served them
-  // (mapRecordedKeys), so they are the text the agent read.
   const { source, held: recorded } = readRecordedPlans(
     path.join(dir, "plans-answer.json"),
     world.plansProject
@@ -507,8 +428,6 @@ export function ownerWalk(dir: string, run: string, label: string): Score {
   return score;
 }
 
-/** Argument fields that carry the text a write puts in a file. A skill path in that text does
- * not count as reading the skill (score.ts). */
 export const WRITTEN_TEXT: ReadonlySet<string> = new Set([
   "content",
   "input",
@@ -575,10 +494,6 @@ interface CellGroup {
   rows: { n: number; row: RunRow }[];
 }
 
-/** The cell a run of `owner`'s case counts in, in `stage` under `label`, with no run in it yet: a
- * form a control counts is one cell, `<stage>/<form>`, over all its owners, at the stage's runs of
- * the form for each kind and each family; every other form's cell is its case's,
- * `<stage>/<case>`, at the stage's runs of the form. */
 function cellOf(
   label: string,
   stageName: string,
@@ -603,10 +518,6 @@ function fillsCellQuota(row: RunRow, control: boolean): row is ScoredRow {
   return row.outcome === "scored" && (!control || !heldToBound(row));
 }
 
-/** A cell's first scored runs by their number, up to its count; a rig error counts none. A
- * control's cell takes up to its share of each case (perCase), so one case's runs never stand in
- * for another kind's or family's; and it counts no run held to its bound, which did nothing the
- * control can count: a hung run must not help a control pass. */
 function scoredOf(group: CellGroup): ScoredRow[] {
   const isControl = group.control !== undefined;
   const scored = [...group.rows]
@@ -649,7 +560,6 @@ function cellLine(scenario: string, group: CellGroup, scored = scoredOf(group)):
   });
 }
 
-/** Controller cells need no world file to name their cases: the run name gives the model family. */
 function controllerCells(
   dir: string,
   counts?: Record<string, number>,
@@ -696,7 +606,6 @@ function controllerCells(
   return [...groups.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, group]) => group);
 }
 
-/** Count every eligible run, including those the cell drops past its configured count. */
 export function controllerQuota(
   runsDir: string,
   only?: { label: string; family: string }
@@ -708,11 +617,6 @@ export function controllerQuota(
   });
 }
 
-/** The line `rig.sh cell` prints for controller-p0's cell of `family` under `label`, at its stage
- * (CONTROLLER_P0_STAGE) and `count`: its runs, scored runs and rig errors, each clause's passes and
- * its verdict, cellLine's; the control label's cell leaves out the runs held to their bound. A
- * family with no run that holds a row.json prints `cell controller-p0 <label> <family>: no run
- * holds a row.json, so the cell is UNKNOWN`. */
 export function controllerP0CaseCell(
   runsDir: string,
   stage: string,
@@ -742,15 +646,10 @@ export function controllerP0CaseCell(
   return `${head}: ${group.rows.length} runs, ${line.scored} scored, ${errors} rig errors${bound}, count ${count}; each clause: ${clauseTallies(scored)}; ${rule}; verdict ${line.verdict}`;
 }
 
-/** The cells of controller-p0's runs in `runsDir` (C7), a cell per family and label, sorted by
- * label and cell, each with its verdict (cellLine). `counts`, when given, holds the count its
- * batch ran each cell to, keyed `<label>\t<family>`; both labels take their own. */
 export function controllerP0Cells(runsDir: string, counts?: Record<string, number>): CellLine[] {
   return controllerCells(runsDir, counts).map((group) => cellLine("controller-p0", group));
 }
 
-/** Each clause of the scored runs by its id, in the order the runs first name it, as `<id>
- * <passes> of <runs>[ (<p> pending)]`, joined by commas. */
 function clauseTallies(scored: readonly ScoredRow[]): string {
   const tallies = new Map<string, { passes: number; pending: number; of: number }>();
   for (const row of scored)
@@ -769,10 +668,6 @@ function clauseTallies(scored: readonly ScoredRow[]): string {
     .join(", ");
 }
 
-/** The cells of a scenario's runs in `runsDir` (cells, below), sorted by label and cell: each run
- * directory `runOf` names, with its row.json and world.json, in the group `place` gives it, the
- * group's first run making it from `place`'s empty one. A run directory without both files is in
- * no cell, and stderr names it. */
 function groupedCells<Named extends { n: number }>(
   runsDir: string,
   scenario: string,
@@ -794,20 +689,11 @@ function groupedCells<Named extends { n: number }>(
     group.rows.push({ n: named.n, row });
     groups.set(id, group);
   }
-  // A group's id is its label and cell, a tab between them; a tab sorts before any character of a
-  // name, so `ctl-D` comes before `ctl-D-two`.
   return [...groups.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([, group]) => cellLine(scenario, group));
 }
 
-/**
- * The cells of owner-walk's runs in `runsDir` (C7), sorted by label and cell, each with its
- * verdict (cellLine). `counts`, when given, holds the count its batch ran each case's cell to,
- * keyed `<label>\t<case>`. A cell needs each run's world.json too. Its control forms use one cell
- * over every owner and keep their own counts; the case forms take the override. A default head
- * Job runs A three times, B three times and C once.
- */
 export function ownerWalkCells(runsDir: string, counts?: Record<string, number>): CellLine[] {
   return groupedCells(runsDir, "owner-walk", ownerWalkRun, (name, dir, named) => {
     const row = RunRow.parse(readJson(dir, "row.json"));
@@ -823,30 +709,12 @@ export function ownerWalkCells(runsDir: string, counts?: Record<string, number>)
         `${name}: its row names ${row.run}, label ${row.label} and case ${row.case}, and its world the case ${caseName(world)}`
       );
     const empty = cellOf(named.label, world.stage, stageOf(world.stage), world);
-    // The count its batch ran this case's cell to, when the caller knows it. A control form's cell
-    // is one count over every owner of the form, so it keeps its own.
     const ran = counts?.[`${named.label}\t${caseName(world)}`];
     if (ran !== undefined && empty.control === undefined) empty.count = ran;
     return { id: `${named.label}\t${empty.cell}`, empty, row };
   });
 }
 
-/**
- * The line `rig.sh cell` prints for owner-walk's case `caseText` under `label`, in `stageName`: the
- * cell's runs, its scored runs and its rig errors, counted from the run directories that hold a
- * row.json, and its verdict, cellLine's.
- *   - A case form's cell is the case's runs at `count`, the count its batch ran to:
- *     `cell owner-walk <label> <case>: <n> runs, <s> scored, <e> rig errors, count <count>; each
- *     clause: <id> <passes> of <s>[ (<p> pending)], …; runs passed <passes> of <s>; verdict <v>`.
- *   - A control form's cell is the control's own, the cell ownerWalkCells() keys: every owner's
- *     runs of the form under the label, at the control's count, whatever `count` is: `cell
- *     owner-walk <label> <case>: the control <stage>/<form> over every owner: <n> runs, <s>
- *     scored, <e> rig errors[, <h> held to their bound and not counted], count <c>, <k> of each
- *     case; <clause id> <passes> of <s>[ (<p> pending)]; it passes when fewer than <bound> pass
- *     <clause id>; verdict <v>`.
- * A case with no run that holds a row.json prints `cell owner-walk <label> <case>: no run holds a
- * row.json, so the cell is UNKNOWN`.
- */
 export function ownerWalkCaseCell(
   runsDir: string,
   stageName: string,
@@ -884,7 +752,6 @@ export function ownerWalkCaseCell(
   return caseLine(head, "owner-walk", { ...group, count });
 }
 
-/** A case's cell line: its runs, scored runs, rig errors, count, clause tallies and verdict. */
 function caseLine(head: string, scenario: string, group: CellGroup): string {
   const errors = group.rows.filter(({ row }) => row.outcome === "rig-error").length;
   const scored = scoredOf(group);

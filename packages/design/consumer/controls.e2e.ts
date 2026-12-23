@@ -9,17 +9,10 @@ import {
   seriousAxeFindings,
 } from "./rows";
 
-// The package's controls on the consumer page (pages/controls.tsx): their size, corner and focus
-// ring, the coarse pointer's targets, how a choice changes, a refused button, the tooltip and its
-// boundary, axe, focus and state under forced colours, and the narrow layout.
-
-/** Every row of the page: the control rows and the labels, which hold no control. */
 const ROWS = [...CONTROL_ROWS, "labels"] as const;
 
-/** The face's height at a viewport width: 28 px from 768 px up, 36 px below. */
 const faceAt = (width: number) => (width >= 768 ? 28 : 36);
 
-/** An item of a row: its name, height, gap to the item before it, and its right edge. */
 interface Item {
   readonly name: string;
   readonly height: number;
@@ -28,8 +21,6 @@ interface Item {
   readonly frameRight: number;
 }
 
-/** Each row's items, in their order; null for a row the page does not draw. An item that wraps a
- *  control, as the Collapsible's root wraps its trigger, is read by that control's box. */
 function rowItems(page: Page, rows: readonly string[]): Promise<Record<string, Item[] | null>> {
   return page.evaluate((names) => {
     const nameOf = (element: Element) =>
@@ -69,7 +60,6 @@ function rowItems(page: Page, rows: readonly string[]): Promise<Record<string, I
   }, rows);
 }
 
-/** The text fields of the page, by their label, with each one's height and corner. */
 function fields(page: Page) {
   return page.evaluate(() =>
     [
@@ -96,8 +86,6 @@ interface Ring {
   readonly color: string;
 }
 
-/** Each control of the page's main region that Tab reaches, in order, with the outline it draws
- *  while it holds the focus. */
 async function tabRings(page: Page): Promise<Ring[]> {
   const rings: Ring[] = [];
   let entered = false;
@@ -130,7 +118,6 @@ async function tabRings(page: Page): Promise<Ring[]> {
   return rings;
 }
 
-/** Puts the focus on `control` with the keyboard: from the control before it, by Tab. */
 async function focusByKeyboard(page: Page, control: Locator): Promise<void> {
   await control.focus();
   await page.keyboard.press("Shift+Tab");
@@ -140,7 +127,6 @@ async function focusByKeyboard(page: Page, control: Locator): Promise<void> {
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The controls row 8 reads, each by the name Tab finds it under. */
 const FOCUSABLE = [
   "Accept",
   "Edit",
@@ -295,8 +281,6 @@ test("the tooltip has its role and description link on hover and on keyboard foc
     ["Assign", "Assign", "A"],
   ] as const) {
     const trigger = area.getByRole("button", { name, exact: true });
-    // The trigger's own tooltip, by its name: the keyboard reaches Assign from Order, whose
-    // tooltip opens on that focus and may still be closing when Assign's opens.
     const tooltip = page.getByRole("tooltip", { name: label });
     for (const opening of ["hover", "keyboard focus"] as const) {
       if (opening === "hover") await trigger.hover();
@@ -317,7 +301,6 @@ test("the tooltip has its role and description link on hover and on keyboard foc
   }
 });
 
-/** Measure CSS paint colours in sRGB, compositing transparent layers over the page. */
 function renderedContrast(target: Locator, paint: "text" | "border"): Promise<number> {
   return target.evaluate((node, kind) => {
     const canvas = document.createElement("canvas");
@@ -425,7 +408,6 @@ for (const scheme of SCHEMES) {
   });
 }
 
-/** Turns forced colours on, and fails as UNKNOWN unless the page reads them. */
 async function forceColours(page: Page): Promise<void> {
   await page.emulateMedia({ colorScheme: "light", forcedColors: "active" });
   const forced = await page.evaluate(() => matchMedia("(forced-colors: active)").matches);
@@ -448,8 +430,6 @@ test("a radio and a switch show their state under forced colours", async ({
   page,
   browserName,
 }) => {
-  // WebKit matches (forced-colors: active) under Playwright's emulation but paints the author's
-  // colours: its run of this row failed the paint check below (the primary fill stayed the role's).
   test.skip(
     browserName !== "chromium",
     "WebKit reports forced colours to the page and paints the author's colours"
@@ -463,8 +443,6 @@ test("a radio and a switch show their state under forced colours", async ({
     await accept.evaluate((node) => getComputedStyle(node).backgroundColor),
     "UNKNOWN: forced colours do not reach the page's paint"
   ).not.toBe(primary);
-  /** The control's background and its mark's: the radio's ring and dot, the switch's track and
-   *  thumb. */
   const colours = (control: Locator) =>
     control.evaluate((outer) => {
       const mark = outer.firstElementChild;

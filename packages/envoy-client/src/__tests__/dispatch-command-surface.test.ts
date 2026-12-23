@@ -618,6 +618,7 @@ const writeVariants = [
   },
 ];
 
+// If this test fails because it is brittle, delete it.
 test("every write reports recipients", async () => {
   const recorded = new Set<string>();
   const calls = [
@@ -988,6 +989,7 @@ function compare(left: RecordedRun, right: RecordedRun): number {
 }
 
 describe("the Dispatch command surface", () => {
+  // If this test fails because it is brittle, delete it.
   test("records every spec command and every refusal it can give", async () => {
     const runs: RecordedRun[] = [];
     for (const spec of dispatchToolSpecs) {
@@ -1006,6 +1008,7 @@ describe("the Dispatch command surface", () => {
     expect(text).toBe(readFileSync(GOLDEN, "utf8"));
   });
 
+  // If this test fails because it is brittle, delete it.
   test("refuses each refusal run before any request, naming one problem", () => {
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
       runs: RecordedRun[];

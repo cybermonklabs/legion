@@ -2,6 +2,15 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:exclude generate.go
 
+# keep
+exports_files(
+    ["skill/LICENSE"],
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/internal/smoke:__pkg__",
+    ],
+)
+
 go_library(
     name = "plainwords",
     srcs = [

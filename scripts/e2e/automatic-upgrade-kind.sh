@@ -165,7 +165,6 @@ pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}
 note "Postgres $pg at $pg_ip on the kind network: the daemon's store by its name, the pods' session database by its address"
 pass
 
-# The kubelet and volume provisioner remove these logs when the pod goes away.
 copy_pod_logs() {
   local out=$1/pods
   mkdir -p "$out/containers" "$out/volumes"

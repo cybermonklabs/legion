@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// A role file's front matter says how it applies: no front matter, or none that names a mode, is
-// overlay, as is `mode: overlay`, and `mode: replace` is replace. The front matter is no part of
-// the text a launch composes, nor are the blank lines after it, and a file kept with Windows line
-// ends reads the same. A mode of any other value, front matter no line closes and front matter
-// that is no mapping are refused, naming what is wrong.
 func TestARepositoryRoleFilesFrontMatterSaysHowItApplies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -58,15 +53,6 @@ func TestARepositoryRoleFilesFrontMatterSaysHowItApplies(t *testing.T) {
 	}
 }
 
-// A role file for a name none of Legion's defines that role, as a plan_role block does: its front
-// matter names the role's type, a word of the role grammar, and may name its model, and the text
-// after the front matter, with the blank lines it opens with dropped, is the role's prompt. A type
-// is a label, so any word of that grammar is taken, as for a block. A file of MostRoleFileBytes is
-// taken. Each file that defines no role is refused, naming what is wrong: a file of more than
-// MostRoleFileBytes, text that is not UTF-8 or holds a NUL byte, no front matter, front matter no
-// line closes or that is no mapping, a mode, which says how a file applies to one of Legion's
-// roles, a type that is missing, empty, outside the role grammar or no string, a model that is no
-// string, and no prompt.
 func TestARoleFileForANameOfItsOwnDefinesThatRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -124,8 +110,6 @@ func TestARoleFileForANameOfItsOwnDefinesThatRole(t *testing.T) {
 	}
 }
 
-// Replace keeps the shared issue parts, plus operations for architects. The controller keeps
-// only its launch part. Each role drops its own text.
 func TestAReplacedLaunchKeepsOnlyTheSharedParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)

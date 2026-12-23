@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -158,6 +159,7 @@ type batchEvent struct {
 	resolveErr     error
 	resolveLost    bool
 	mentionPending bool
+	directRefusals map[string]struct{}
 	// incomplete is that the list ends at a recipient read that failed (unansweredRecipients): the
 	// sessions that read would add are unknown, so the event holds its owner's later events back
 	// from every session key its list neither names nor it already reached or had refused
@@ -945,9 +947,6 @@ const standInPayloadFieldBytes = 256
 //     with the document's name, not with the comment's body: a new document's slug may run to
 //     maxNewArtifactKeyBytes (api/artifacts.go) and an older one's has no bound.
 //   - named_targets, on an ask.answered, is each agent and role the answer's text names: the
-//     outbox sends the answer to each of them (addAnswerParties), so a reader learns from it whom
-//     the answer is addressed to. It grows by one route with each party the text names, not with
-//     the answer's text, and eight session routes are already past standInPayloadFieldBytes.
 var standInWholeFields = map[string]bool{
 	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true,
 }

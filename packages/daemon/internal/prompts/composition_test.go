@@ -11,11 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// partSections are the headings each stand-in part holds (syntheticParts): the headings the role
-// files hold, which no composition reads.
 var partSections = []string{"Principles", "Workflow", "Working with Legion"}
 
-// composeRow is the parts Compose joins for a role, in the order its text joins them.
 type composeRow struct {
 	name   string
 	role   claim.Role
@@ -23,8 +20,6 @@ type composeRow struct {
 	parts  []string
 }
 
-// composeRows are the texts Compose makes: each role's own parts, then the parts of a role in an
-// issue, the pod part and the common part. An architect, an owner, opens with the architect's part,
 // then the part for its place in the tree and the architect operations.
 var composeRows = []composeRow{
 	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "architect-operations.md", "pod.md", "common.md"}},
@@ -46,12 +41,6 @@ var controllerRows = []struct {
 	{"launched by the daemon", true, []string{"controller.md", "controller-headless.md"}},
 }
 
-// syntheticParts stands in for each embedded role prompt part, under its name: the part's title,
-// then each of partSections under a heading, holding one line that names the part and the section.
-// The pod part and the common part head their sections one level down, as the embedded ones do. The
-// stand-ins hold none of Legion's words, so a test of a composition reads which parts it joins and
-// in what order, and nothing of what a part says; and they hold headings, so a composition that
-// read one and moved a line fails.
 func syntheticParts(t *testing.T) map[string][]byte {
 	t.Helper()
 	source := make(map[string][]byte)
@@ -73,8 +62,6 @@ func syntheticParts(t *testing.T) map[string][]byte {
 	return source
 }
 
-// syntheticComposer snapshots the stand-ins and assembles them as New assembles the embedded parts
-// (newComposer).
 func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	t.Helper()
 	source := syntheticParts(t)
@@ -85,9 +72,6 @@ func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	return composer, source
 }
 
-// checkJoins fails t unless paths names one text, made from source (syntheticParts), that is each of
-// parts whole, in the order of parts, with one blank line between two of them and one newline at
-// its end.
 func checkJoins(t *testing.T, source map[string][]byte, paths []string, err error, parts []string) {
 	t.Helper()
 	if err != nil || len(paths) != 1 {
@@ -106,8 +90,6 @@ func checkJoins(t *testing.T, source map[string][]byte, paths []string, err erro
 	}
 }
 
-// A step of a role the issue's plan defines reads pod guidance, its prompt file, then common
-// guidance.
 func TestAPlanRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
@@ -127,10 +109,6 @@ func TestAPlanRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testing.T) 
 	}
 }
 
-// Each role's text Compose gives is the parts its row of composeRows names, each whole and in that
-// order, so a part dropped, added, repeated or moved, or an architect's part for the other place in
-// the tree, fails the row. Every role Compose takes has a row, an architect one at a root and one
-// at a child, so a role added to Compose with no row fails by its name.
 func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
@@ -153,7 +131,6 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	}
 }
 
-// Neither controller launch joins the guidance for roles that work inside issues.
 func TestTheControllerJoinsOnlyItsRoleAndLaunchParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
@@ -165,17 +142,10 @@ func TestTheControllerJoinsOnlyItsRoleAndLaunchParts(t *testing.T) {
 	}
 }
 
-// reviewMarker is the marker that ends a line of a part that is in review's texts alone (Review).
 func reviewMarker(review Review) string {
 	return string(reviewMarkerStart) + string(review) + string(reviewMarkerEnd)
 }
 
-// A line of a part that ends with a Review's marker (reviewMarker) is in that Review's texts alone,
-// without its marker, and every other line is in each Review's: in the whole text Compose gives, in
-// a sub-owner's text, in the text a `mode: replace` launch keeps (ComposeReplaced) and in the
-// snapshot of the pod part a deployment role's step reads (ComposeStep). The stand-ins mark one line
-// of the reviewer's own part, one of the merger's and one of the pod part for each Review, in two
-// sections; nothing of Legion's words is read. A Review no marker can name is refused.
 func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 	t.Parallel()
 	source := syntheticParts(t)
@@ -237,8 +207,6 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 	}
 }
 
-// A Review's marker ends its line and names a Review: forReview reads a marker at a line's end
-// alone, so one anywhere else would reach the agent unread.
 func TestAReviewsMarkerEndsItsLine(t *testing.T) {
 	t.Parallel()
 	if err := eachPart(func(name string, body []byte) error {

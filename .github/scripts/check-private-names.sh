@@ -17,7 +17,6 @@
 #      hostnames included); and its first word capitalized or in capitals, as a whole word or
 #      before a "_", which is the company's proper noun or a constant named after it wherever it
 #      stands, at the start of a sentence or a heading too. The lowercase English word names nothing
-#      and passes. The proper noun passes in two audited files of the compound-engineering
 #      package that the Pi Legion plugin bundles, and nowhere else: at each file's path below
 #      packages/pi-legion/node_modules/compound-engineering from the scan root, and while the
 #      file's whole bytes are the ones audited (the SHA-256 of each is listed below), only the
@@ -224,7 +223,6 @@ vendored_property='this[.]internal[.][[:alnum:]_]+'
 namespace_host='[^[:alnum:]]?[[:alnum:]-]*[[:upper:]][[:alnum:]-]*[.]Internal[.]'
 lean_option='Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?'
 
-# The two audited files in the filtered compound-engineering package the Pi Legion plugin bundles,
 # EveryInc/compound-engineering-plugin holds them at bea80fcea450cae35de947d0e35494c80a62d81d:
 # each one's path below that package, from the scan root, and the SHA-256 of its whole raw bytes.
 # While a file's bytes are those, the whole matches of the proper-noun rule listed for its lines

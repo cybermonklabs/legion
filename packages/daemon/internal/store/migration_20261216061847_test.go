@@ -16,16 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// podNoticesToArchitectVersion is the version of the migration this file tests.
 const podNoticesToArchitectVersion = 20261216061847
 
-// podNoticesToArchitectRelease names the release whose way back the migration's header carries, as
-// a failure to read that block names it.
 const podNoticesToArchitectRelease = "the release that tells the architect of its pod's update rounds"
 
-// The last error of a start that waits on its pod once its notice is queued: in this release's
-// words, which name the issue's architect, and in the words of the release before, which name the
-// controller. The way back writes the first as the second.
 const (
 	startWaitToldArchitect  = pods.StartWaitsForPodPrefix + "the issue's architect is told: "
 	startWaitToldController = pods.StartWaitsForPodPrefix + "the controller is told: "
@@ -109,9 +103,7 @@ func TestPodNoticesToArchitectMigrationWayBack(t *testing.T) {
 	for _, payload := range []record.OutboxPayload{
 		record.Notice{Kind: record.UpdateStalledNotice, Role: claim.RoleArchitect, Reason: stalledWords, Update: &stalled},
 		record.Notice{Kind: record.PodWaitHeldNotice, Role: claim.RoleImplementer, Reason: heldWords},
-		// A re-held copy of an architect's notice, which carries the architect's delivery records.
 		record.Notice{Kind: record.PodWaitHeldNotice, Role: claim.RoleTester, Reason: resentWords, Resends: 1, ResendOf: 2},
-		// Controller notices an earlier release queued, and an architect's notice of another kind.
 		record.ControllerNotice{Kind: record.UpdateStalledNotice, Reason: stalledWords, Update: &stalled},
 		record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: claim.RoleImplementer, Reason: heldWords},
 		record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect, Reason: "The daemon keeps the pod."},
@@ -157,8 +149,6 @@ func TestPodNoticesToArchitectMigrationWayBack(t *testing.T) {
 		t.Fatalf("the outbox before the way back holds %v architect's update-stalled and pod-wait-held notices, want the three the release before fails on", got)
 	}
 
-	// The controller notices as the release before writes them, in the order of their rows: the
-	// three the way back makes of the architect's notices, then the two an earlier release queued.
 	wantControllerNotices := []record.OutboxPayload{
 		record.ControllerNotice{Kind: record.UpdateStalledNotice, Reason: stalledWords, Update: &stalled},
 		record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: claim.RoleImplementer, Reason: heldWords},
@@ -217,7 +207,6 @@ func TestPodNoticesToArchitectMigrationWayBack(t *testing.T) {
 			t.Fatalf("the store after run %d of the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", run, extra, missing)
 		}
 	}
-	// A row queued after the way back takes the outbox's next id, which the observation's id is not.
 	execAll(t, store, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		values ('notice', 'LEGION-208', '{"kind": "workspace-kept", "role": "architect", "reason": "The daemon keeps the pod."}', 0, now(), '')`)
 	const rowsNamed = `select count(*)::text from outbox o join workspace_no_reader_observations w on o.id = w.controller_outbox_id where w.pod_uid = 'pod-a'`
@@ -247,8 +236,6 @@ func TestPodNoticesToArchitectMigrationWayBack(t *testing.T) {
 	}
 }
 
-// controllerNoticesOf is each controller notice row of store's outbox, in the order of its rows, as
-// the daemon decodes it (record.DecodeOutboxPayload), which refuses a field it does not know.
 func controllerNoticesOf(t *testing.T, store *Store) []record.OutboxPayload {
 	t.Helper()
 	rows, err := store.Pool().Query(t.Context(), `select id, kind, issue, payload from outbox where kind = 'controller_notice' order by id`)

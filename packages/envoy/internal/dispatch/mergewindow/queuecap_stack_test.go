@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// A layer of a GitHub stack enters the merge queue only once every layer below it has landed:
-// GitHub's merge queue admits no pull request in a stack, and the merger lands a stack
-// bottom first, taking it apart once no layer below its own is open. A ready upper layer lends its
-// rank to the layers below it, so a two-layer stack's layers stand at one effective rank. With
-// one free place, the place must go to the bottom layer, which can use it: a success on the top
-// layer while the bottom waits for the cap lets neither in, and every pull request below them
-// waits on a place no one takes.
 func TestQueueCapGivesAFreePlaceToTheStackLayerThatCanEnter(t *testing.T) {
 	t.Parallel()
 	approvedFirst, approvedLater := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
