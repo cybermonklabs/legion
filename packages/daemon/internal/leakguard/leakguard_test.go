@@ -987,19 +987,20 @@ func TestTheManifestDigestIsWhatSha256sumPrintsOfTheCheck(t *testing.T) {
 	dir := t.TempDir()
 	check := leakguardtest.Write(t, dir, leakguardtest.Passes)
 	leakguardtest.Companions(t, dir, leakguardtest.Program)
-	oracle := sha256sumLineDigest(t, dir, ManifestFiles)
+	files := ManifestFiles(theTag)
+	oracle := sha256sumLineDigest(t, dir, files)
 	got, err := manifestSHA256(check)
 	if err != nil || got != oracle {
 		t.Fatalf("manifestSHA256 = %q, %v; want %q, what sha256sum prints", got, err, oracle)
 	}
-	if !slices.Equal(ManifestFiles, []string{"public-leak-check.sh", "public_leak_check.py", "README.md", "must-pass-lines.txt"}) {
-		t.Fatalf("ManifestFiles = %q, want the install procedure's home set in its order", ManifestFiles)
+	if !slices.Equal(files, []string{"public-leak-check.sh", "public_leak_check.py", "README.md", "must-pass-lines.txt"}) {
+		t.Fatalf("ManifestFiles = %q, want the install procedure's home set in its order", files)
 	}
-	reordered := []string{ManifestFiles[1], ManifestFiles[0], ManifestFiles[2], ManifestFiles[3]}
+	reordered := []string{files[1], files[0], files[2], files[3]}
 	if other := sha256sumLineDigest(t, dir, reordered); other == oracle {
 		t.Fatalf("the reordered sha256sum lines digest to %s, want a digest other than %s", other, oracle)
 	}
-	for _, name := range ManifestFiles {
+	for _, name := range files {
 		t.Run("an edit of "+name, func(t *testing.T) {
 			edited := t.TempDir()
 			leakguardtest.Write(t, edited, leakguardtest.Passes)
@@ -1019,7 +1020,7 @@ func TestTheManifestDigestIsWhatSha256sumPrintsOfTheCheck(t *testing.T) {
 			}
 		})
 	}
-	if err := os.Remove(filepath.Join(dir, ManifestFiles[len(ManifestFiles)-1])); err != nil {
+	if err := os.Remove(filepath.Join(dir, files[len(files)-1])); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := manifestSHA256(check); err == nil {
@@ -1047,7 +1048,7 @@ func sha256sumLineDigest(t *testing.T, dir string, files []string) string {
 // manifestSHA256 is the manifest digest (Manifest) of the check that runs at check: of the four
 // files in its directory (runningCheckDir), each read as readManifestFile reads it.
 func manifestSHA256(check string) (string, error) {
-	held, err := readHeldCheck(check)
+	held, err := readHeldCheck(check, "")
 	return held.digest, err
 }
 

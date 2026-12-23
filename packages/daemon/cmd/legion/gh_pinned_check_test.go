@@ -10,20 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// ghCheckReadingLikeThePinnedCheck is a stand-in shared check for the call args, which does with
-// it what the pinned check does, by ghroutetest.PinnedCheckReads, decided here for the call the
-// test runs: for a call that check reads as a read, nothing; for any other, what that check does
-// for one whose text matched a rule other than a credential's on a repository it must look up (a
-// call that begins with an option it refuses instead, and no test gives this one such a call). It
-// reads the target's visibility, through gh, in the argv and under the variable that check's
-// vis_of uses, and records `lookup <slug>` in its own record before the read and what the read
-// did after it: its exit status, when it started and ended, and what it printed (ghCheckReadOf).
-// The target is LEAK_CHECK_STANDIN_TARGET, which stands for the slug the check's own targets
-// would find. Either way it then clears the call, as that check clears such a call to a private
-// repository, and it records each run, as leakguardtest.Recording does, so a test reads that it
-// was handed args. `legion gh` answers its visibility read itself (answerVisibilityRead), by the
-// guard's REST read, so it reaches the stand-in gh as ghGuardLookup, as the guard's own read does:
-// the record is what tells the two apart.
+// ghCheckReadingLikeThePinnedCheck stands in for the pinned check's visibility decision.
+// It allows reads without a lookup. For other calls it models the case where a rule matched
+// non-credential text and the check must ask for the target's visibility. `legion gh` answers
+// the check's callback by running the guard's REST visibility read. The stand-in records its
+// own lookup separately, so the test can distinguish it from the wrapper's independent guard.
 func ghCheckReadingLikeThePinnedCheck(args []string) string {
 	script := "cat >/dev/null 2>&1\n"
 	if !ghroutetest.PinnedCheckReads(args) {
@@ -98,21 +89,11 @@ const ghGuardLookup = "visibility api --hostname github.com repos/acme/widgets -
 // check reads as a read too, over generated spellings and without a process, is ghroute's
 // TestGhReadsOnlyWhatTheSharedCheckReadsAsARead.
 //
-// And end to end, against ghCheckReadingLikeThePinnedCheck, a call outside the read grammar is
-// guarded whole. Where the check reads it as no read — a listed leaf by its alias `pr ls`, a gh
-// api endpoint written as a whole URL, GitHub's GraphQL endpoint with a query or a fragment after
-// it (`graphql?x=1`, `/graphql#x`), `-i=` with a false value, which collect reads as `-f`, `--`
-// before a word collect reads as a method, an empty value before a second option collect then
-// takes as that value, so that the word after it is the method or the endpoint, a method other
-// than GET, a field and an input — the check looks up its target's visibility, and the guard reads
-// it too where the call names acme/widgets, so it costs what it cost on main and no less. Where
-// the check reads it as a read — `--` before an endpoint, an empty value before a method, which
-// collect takes as that value while gh sends the method, a value after `=` or joined to its short
-// option (`--method=GET`, `-XGET`), an empty header and one beginning with `-`, and a listed leaf
-// given a value after `=` — it costs the guard's read alone. The shared check's lookup reaches gh
-// as the guard's REST read, which `legion gh` answers it with, and the check records it. A lookup
-// that did not answer public fails as what it was, stopped by visibilityAnswerBound after so many
-// seconds or ending with its own status and words, and not as a read missing from gh's count.
+// End to end, the call stays guarded whole even if the pinned check classifies it as a read.
+// The literal counts below check the two decisions separately: the shared check's visibility
+// callback and the wrapper's independent visibility read. A batch in xcheck4069 checks the
+// former classification against the real Python check; this test checks what the resulting
+// calls do through `legion gh`.
 func TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead(t *testing.T) {
 	t.Parallel()
 	// The guard's own lookup is a whole guard's, which reads the visibility only where the
@@ -123,19 +104,19 @@ func TestLegionGhReadsOnlyWhatTheSharedCheckReadsAsARead(t *testing.T) {
 		checkLooks, guardLooks bool
 	}{
 		{[]string{"pr", "ls", "-R", "acme/widgets"}, true, true},
-		{[]string{"api", "https://api.github.com/repos/acme/widgets/pulls"}, true, true},
-		{[]string{"api", "graphql?x=1"}, true, false},
-		{[]string{"api", "/graphql#x"}, true, false},
-		{[]string{"api", "-i=false", "repos/acme/widgets/pulls"}, true, true},
-		{[]string{"api", "repos/acme/widgets/pulls", "-i=f"}, true, true},
-		{[]string{"api", "-i=F", "repos/acme/widgets/pulls"}, true, true},
-		{[]string{"api", "-i=FALSE", "repos/acme/widgets/pulls"}, true, true},
-		{[]string{"api", "-i=False", "repos/acme/widgets/pulls"}, true, true},
-		{[]string{"api", "--", "-XPOST"}, true, false},
+		{[]string{"api", "https://api.github.com/repos/acme/widgets/pulls"}, false, true},
+		{[]string{"api", "graphql?x=1"}, false, false},
+		{[]string{"api", "/graphql#x"}, false, false},
+		{[]string{"api", "-i=false", "repos/acme/widgets/pulls"}, false, true},
+		{[]string{"api", "repos/acme/widgets/pulls", "-i=f"}, false, true},
+		{[]string{"api", "-i=F", "repos/acme/widgets/pulls"}, false, true},
+		{[]string{"api", "-i=FALSE", "repos/acme/widgets/pulls"}, false, true},
+		{[]string{"api", "-i=False", "repos/acme/widgets/pulls"}, false, true},
+		{[]string{"api", "--", "-XPOST"}, false, false},
 		{[]string{"api", "--", "repos/acme/widgets/pulls"}, false, true},
-		{[]string{"api", "-q", "", "-q", "-XPOST", "repos/acme/widgets/pulls"}, true, true},
-		{[]string{"api", "--jq", "", "--jq", "graphql", "repos/acme/widgets/pulls"}, true, true},
-		{[]string{"api", "repos/acme/widgets/pulls", "--jq", "", "-XPOST"}, false, true},
+		{[]string{"api", "-q", "", "-q", "-XPOST", "repos/acme/widgets/pulls"}, false, true},
+		{[]string{"api", "--jq", "", "--jq", "graphql", "repos/acme/widgets/pulls"}, false, true},
+		{[]string{"api", "repos/acme/widgets/pulls", "--jq", "", "-XPOST"}, true, true},
 		{[]string{"api", "--jq=.x", "repos/acme/widgets/pulls"}, false, true},
 		{[]string{"api", "-q.x", "repos/acme/widgets/pulls"}, false, true},
 		{[]string{"api", "-H", "", "repos/acme/widgets/pulls"}, false, true},

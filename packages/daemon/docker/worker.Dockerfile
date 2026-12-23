@@ -261,7 +261,11 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v65
+ARG LEAK_CHECK_TAG=leak-check-v69
+# The checker uses the image's gitleaks instead of downloading it at runtime.
+# The version and linux_x64 archive digest match the check's release pins.
+ARG GITLEAKS_VERSION=8.30.1
+ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -692,6 +696,8 @@ ARG JJ_SHA256
 ARG GH_SHA256
 ARG GH_STACK_SHA256
 ARG WATCHMAN_SHA256
+ARG GITLEAKS_VERSION
+ARG GITLEAKS_SHA256
 RUN set -eu; \
     omp_pin="$(cat /omp-pin)"; \
     part() { case "$1" in "" | *[!A-Za-z0-9._-]* | *..*) return 1 ;; esac; }; \
@@ -726,14 +732,18 @@ RUN set -eu; \
     fetch gh GH_SHA256 "$GH_SHA256" "$(asset cli/cli "v${gh_version}" "gh_${gh_version}_linux_amd64.tar.gz")" "$t/gh.tar.gz"; \
     fetch gh-stack GH_STACK_SHA256 "$GH_STACK_SHA256" "$(asset "$stack_repo" "v${stack_version}" linux-amd64)" "$t/gh-stack"; \
     fetch watchman WATCHMAN_SHA256 "$WATCHMAN_SHA256" "$(asset "$watchman_repo" "$watchman_tag" "watchman-${watchman_tag}-linux.zip")" "$t/watchman.zip"; \
+    fetch gitleaks GITLEAKS_SHA256 "$GITLEAKS_SHA256" "$(asset gitleaks/gitleaks "v${GITLEAKS_VERSION}" "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz")" "$t/gitleaks.tar.gz"; \
     tar -xzf "$t/omp.tar.gz" -C /opt/omp --strip-components=1 --no-same-owner; \
     tar -xzf "$t/jj.tar.gz" -C "$t" --no-same-owner ./jj; \
     tar -xzf "$t/gh.tar.gz" -C "$t" --no-same-owner "gh_${gh_version}_linux_amd64/bin/gh"; \
     unzip -q "$t/watchman.zip" "watchman-${watchman_tag}-linux/bin/watchman" -d "$t"; \
+    tar -xzf "$t/gitleaks.tar.gz" -C "$t" --no-same-owner gitleaks LICENSE; \
     install -m 0755 "$t/jj" /opt/tools/jj; \
     install -m 0755 "$t/gh_${gh_version}_linux_amd64/bin/gh" /opt/tools/gh; \
     install -D -m 0755 "$t/gh-stack" /opt/tools/gh-extensions/gh-stack/gh-stack; \
     install -m 0755 "$t/watchman-${watchman_tag}-linux/bin/watchman" /opt/tools/watchman; \
+    install -m 0755 "$t/gitleaks" /opt/tools/gitleaks; \
+    install -m 0644 "$t/LICENSE" /opt/tools/gitleaks-LICENSE; \
     rm -rf "$t"; \
     /opt/omp/bin/omp --version; /opt/tools/jj --version; /opt/tools/gh --version; \
     stack="$(/opt/tools/gh-extensions/gh-stack/gh-stack --version)"; echo "tools: gh-stack: $stack"; \
@@ -1961,6 +1971,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "watchman, /usr/local/bin/watchman: LICENSE of github.com/${watchman_repo} at ${watchman_tag}" /in/watchman-LICENSE \
       "watchman: the libraries it links" /in/watchman-libraries \
       "GitHub CLI, /usr/local/bin/gh: LICENSE of github.com/cli/cli at ${gh_tag}" /in/gh-LICENSE \
+      "gitleaks ${GITLEAKS_VERSION}, /usr/local/bin/gitleaks: LICENSE from its release archive" /opt/tools/gitleaks-LICENSE \
       "gh-stack, the gh stack extension, /opt/legion/gh-extensions/gh-stack: LICENSE of github.com/${stack_repo} at ${stack_tag}" /in/gh-stack-LICENSE \
       "gh-stack: the Go modules it links" /in/gh-stack-modules \
       "mise ${MISE_VERSION}, /usr/local/bin/mise: LICENSE of github.com/jdx/mise at ${MISE_VERSION}" /in/mise-LICENSE \
@@ -2183,6 +2194,9 @@ RUN ln -s bun /usr/local/bin/bunx
 COPY --from=tools /opt/tools/jj /usr/local/bin/jj
 COPY --from=tools /opt/tools/watchman /usr/local/bin/watchman
 COPY --from=tools /opt/tools/gh /usr/local/libexec/gh-real
+COPY --from=tools /opt/tools/gitleaks /usr/local/bin/gitleaks
+ARG GITLEAKS_VERSION
+ENV PUBLIC_LEAK_CHECK_GITLEAKS=/usr/local/bin/gitleaks
 COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /usr/local/bin/gh
 # gh's extensions, root's like the rest of /opt/legion, so no role changes the copy its siblings
 # run: gh-stack, the `gh stack` extension ARG GH_STACK_TOOL pins. gh reads an extension only from
@@ -2321,6 +2335,7 @@ WORKDIR /home/legion
 # OMP_SESSION_EXCLUSIVE relies on, which come with 18.18.6-sami.20261118-101239.
 RUN set -eu; \
     bun --version; omp --version; omp --help | grep -q -e '--session-id'; jj --version; watchman --version; gh --version; git --version; codegraph --version; \
+    test "$("$PUBLIC_LEAK_CHECK_GITLEAKS" version)" = "$GITLEAKS_VERSION"; \
     scratch="$(mktemp -d)"; \
     MISE_CACHE_DIR="$scratch/mise-cache" MISE_DATA_DIR="$scratch/mise-data" mise --version; \
     git init --quiet --bare "$scratch/origin.git"; \

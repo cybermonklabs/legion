@@ -71,7 +71,7 @@ func swapInstall(t *testing.T, launcher, program string) (string, string) {
 			t.Fatal(err)
 		}
 	}
-	digest, err := Manifest(func(name string) ([]byte, error) { return []byte(files[name]), nil })
+	digest, err := Manifest(theTag, func(name string) ([]byte, error) { return []byte(files[name]), nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 				t.Errorf("the check ran from %s, want a directory of its own under %s, not the install %s", copied, base, filepath.Dir(check))
 			}
 			want := map[string]string{copied: "700", filepath.Join(copied, checkName): "500"}
-			for _, name := range ManifestFiles[1:] {
+			for _, name := range ManifestFiles(theTag)[1:] {
 				want[filepath.Join(copied, name)] = "400"
 			}
 			for path, mode := range want {

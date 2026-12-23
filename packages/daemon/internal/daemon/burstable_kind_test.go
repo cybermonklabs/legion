@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -197,6 +198,7 @@ func liveLeakCheckMembers() map[string]leakguardtest.Member {
 		leakguardtest.ProgramName:  {Body: leakguardtest.Program, Mode: 0o644},
 		leakguardtest.ReadmeName:   {Body: leakguardtest.Readme, Mode: 0o644},
 		leakguardtest.MustPassName: {Body: leakguardtest.MustPass, Mode: 0o644},
+		"gitleaks.toml":            {Body: "# stand-in scanner config\n", Mode: 0o644},
 	}
 }
 
@@ -206,7 +208,7 @@ func liveLeakCheckMembers() map[string]leakguardtest.Member {
 // check its pod was told (leakguard.Installed).
 func liveLeakCheckSetting() (leakguard.Setting, error) {
 	members := liveLeakCheckMembers()
-	digest, err := leakguard.Manifest(func(name string) ([]byte, error) {
+	digest, err := leakguard.Manifest(ghroute.ReadsProvenCheckTag, func(name string) ([]byte, error) {
 		member, ok := members[name]
 		if !ok {
 			return nil, os.ErrNotExist
@@ -406,8 +408,8 @@ func (publicCloneTokens) Token(context.Context, ghrepo.Repository) (string, erro
 
 // requireLiveLeakCheckInstalls holds reader, a kind proof's runtime's reader of the shared public
 // leak check, to the check a pod's launcher installs: reader answers the check at the image's pin
-// (leakCheckTag), the launcher's own install (leakguard.InstallServed: the unpack, the tag and the
-// --help verification) takes what it served, and a role told the proofs' manifest digest
+// (ghroute.ReadsProvenCheckTag), the launcher's own install verifies and unpacks what it served,
+// and a role told the proofs' manifest digest
 // (liveLeakCheckSetting, under leakguard.CheckerVar) finds that install as its check
 // (leakguard.Installed). A runtime with no reader, or a change to the read, the install or the
 // digest that the stand-in check no longer meets, fails on every `go test`, not the next time a
@@ -422,7 +424,7 @@ func requireLiveLeakCheckInstalls(t *testing.T, reader sandbox.LeakCheckReader) 
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	served, err := reader.Get(ctx, leakCheckTag)
+	served, err := reader.Get(ctx, ghroute.ReadsProvenCheckTag)
 	if err != nil {
 		t.Fatalf("the runtime's read of the stand-in check: %v", err)
 	}
@@ -432,8 +434,8 @@ func requireLiveLeakCheckInstalls(t *testing.T, reader sandbox.LeakCheckReader) 
 	if _, err := leakguard.InstallServed(ctx, leakguard.ServedInstall{Dir: dir, BuildDir: t.TempDir(), Tag: served.Tag, Body: served.Body, Start: procgroup.NoReaper}); err != nil {
 		t.Fatalf("the launcher's install of the stand-in check: %v", err)
 	}
-	env := []string{leakguard.TagVariable + "=" + leakCheckTag, leakguard.CheckerVar + "=" + setting.ManifestSHA256}
+	env := []string{leakguard.TagVariable + "=" + ghroute.ReadsProvenCheckTag, leakguard.CheckerVar + "=" + setting.ManifestSHA256}
 	if installed, err := leakguard.Installed(env, dir); err != nil || installed == "" {
-		t.Fatalf("the install at %s reads back as %q, %v; want the check at %s under the manifest digest %s", dir, installed, err, leakCheckTag, setting.ManifestSHA256)
+		t.Fatalf("the install at %s reads back as %q, %v; want the check at %s under the manifest digest %s", dir, installed, err, ghroute.ReadsProvenCheckTag, setting.ManifestSHA256)
 	}
 }

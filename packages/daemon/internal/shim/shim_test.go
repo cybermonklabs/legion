@@ -1129,7 +1129,7 @@ var installedFiles = map[string]string{
 }
 
 var theChecker = leakguard.CheckerVar + "=" + func() string {
-	digest, err := leakguard.Manifest(func(name string) ([]byte, error) { return []byte(installedFiles[name]), nil })
+	digest, err := leakguard.Manifest(theTag, func(name string) ([]byte, error) { return []byte(installedFiles[name]), nil })
 	if err != nil {
 		panic(err)
 	}
@@ -1150,7 +1150,7 @@ func installedCheck(t *testing.T, tag string) string {
 		members[name] = leakguardtest.Member{Body: body, Mode: mode}
 	}
 	raw := leakguardtest.GitHubTarball(t, members)
-	body, _, err := leakguard.PackTarballManifest(bytes.NewReader(raw))
+	body, _, err := leakguard.PackTarballManifest(tag, bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
