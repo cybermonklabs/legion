@@ -180,11 +180,10 @@ func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall,
 	if err != nil {
 		return grantCall{}, err
 	}
-	ctx, grant, err := brokertokens.Call(ctx, w.grants, w.client, profile)
+	ctx, grant, err := brokertokens.Call(ctx, w.grants, w.client, owner, profile)
 	if err != nil {
 		return grantCall{}, err
 	}
-	w.client.SeeInstallation(brokertokens.WriterAppID, brokertokens.WriterInstallationID, owner)
 	return grantCall{ctx: ctx, owner: owner, name: name, grant: grant}, nil
 }
 

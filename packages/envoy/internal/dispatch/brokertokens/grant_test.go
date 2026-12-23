@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -22,26 +23,33 @@ func (g *grantsOf) Grant(_ context.Context, profile string) (Grant, error) {
 	return g.grant, g.err
 }
 
-// registrations records each token registered as an installation's.
+// registrations records each token registered as an installation's, and each installation the
+// rate counter is told of.
 type registrations struct {
 	tokens        []string
 	installations []int64
 	expires       []time.Time
+	seen          []string
 }
 
 func (r *registrations) RegisterInstallationToken(token string, installation int64, expires time.Time) {
 	r.tokens, r.installations, r.expires = append(r.tokens, token), append(r.installations, installation), append(r.expires, expires)
 }
 
+func (r *registrations) SeeInstallation(app, installation int64, account string) {
+	r.seen = append(r.seen, fmt.Sprintf("%d/%d/%s", app, installation, account))
+}
+
 // Call takes the profile's grant, registers its placeholder as a token of the writer App's
-// installation until the grant ends, and answers a context that carries the grant; a refused
-// grant registers nothing.
+// installation until the grant ends, tells the rate counter of that installation on the write's
+// owner, and answers a context that carries the grant; a refused grant registers nothing and
+// tells nothing.
 func TestCallRegistersThePlaceholderAndCarriesTheGrant(t *testing.T) {
 	t.Parallel()
 	ends := time.Date(2026, 12, 20, 13, 0, 0, 0, time.UTC)
 	grants := &grantsOf{grant: Grant{Placeholder: "placeholder-1", ExpiresAt: ends}}
 	registered := &registrations{}
-	ctx, grant, err := Call(t.Context(), grants, registered, GITHUB_MERGE_WINDOW_LABEL)
+	ctx, grant, err := Call(t.Context(), grants, registered, "acme", GITHUB_MERGE_WINDOW_LABEL)
 	if err != nil {
 		t.Fatalf("Call: %v", err)
 	}
@@ -54,10 +62,13 @@ func TestCallRegistersThePlaceholderAndCarriesTheGrant(t *testing.T) {
 	if len(registered.tokens) != 1 || registered.tokens[0] != "placeholder-1" || registered.installations[0] != WriterInstallationID || !registered.expires[0].Equal(ends) {
 		t.Fatalf("Call registered %v of %v until %v; want placeholder-1 of %d until %s", registered.tokens, registered.installations, registered.expires, WriterInstallationID, ends)
 	}
+	if want := fmt.Sprintf("%d/%d/acme", WriterAppID, WriterInstallationID); len(registered.seen) != 1 || registered.seen[0] != want {
+		t.Fatalf("Call told the rate counter of %v; want %s once", registered.seen, want)
+	}
 	refused := &grantsOf{err: errors.New("the broker refused the grant")}
 	none := &registrations{}
-	if _, _, err := Call(t.Context(), refused, none, GITHUB_MERGE_WINDOW_LABEL); err == nil || len(none.tokens) != 0 {
-		t.Fatalf("Call with a refused grant = %v after %d registrations; want the refusal and none", err, len(none.tokens))
+	if _, _, err := Call(t.Context(), refused, none, "acme", GITHUB_MERGE_WINDOW_LABEL); err == nil || len(none.tokens) != 0 || len(none.seen) != 0 {
+		t.Fatalf("Call with a refused grant = %v after %d registrations and %d installations told; want the refusal and none", err, len(none.tokens), len(none.seen))
 	}
 }
 

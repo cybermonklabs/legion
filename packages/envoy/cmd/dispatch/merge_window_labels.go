@@ -86,7 +86,7 @@ func (l *mergeWindowLabels) write(ctx context.Context, repo string, call func(ct
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", mergewindow.ErrHeldLabelNotWritten, err)
 	}
-	ctx, grant, err := brokertokens.Call(ctx, l.broker, l.gitHub, brokertokens.GITHUB_MERGE_WINDOW_LABEL)
+	ctx, grant, err := brokertokens.Call(ctx, l.broker, l.gitHub, owner, brokertokens.GITHUB_MERGE_WINDOW_LABEL)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", mergewindow.ErrHeldLabelNotWritten, err)
 	}
