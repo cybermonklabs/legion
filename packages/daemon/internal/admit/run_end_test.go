@@ -375,6 +375,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	for _, kind := range kinds {
 		for _, tc := range moves[kind] {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 				pool, admission, engine := seedFinishingTree(t)
 				tc.arrange(t, pool, admission, engine)
 				var before, kept, risen record.Issue
@@ -433,6 +434,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		}
 	}
 	t.Run("a way out neither the workflow nor admission knows", func(t *testing.T) {
+		t.Parallel()
 		pool, admission, engine := seedFinishingTree(t)
 		if _, err := applyRankedFact(t, context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
 			t.Fatalf("apply the unknown way out: %v", err)

@@ -57,15 +57,15 @@ func TestMainWithoutTheSQLKindCatalogTakesTaskAndWaitKinds(t *testing.T) {
 	}
 	feature := []int{20261128145835, 20261128145838, 20261204062900, 20261204104442,
 		20261204140411, 20261204223521, 20261205170634, 20261206214137, 20261207052831}
-	applied := 0
+	baseline := make([]migrations.Migration, 0, len(all))
 	for _, migration := range all {
-		if migration.Version > dropOutboxKindsVersion || slices.Contains(feature, migration.Version) {
-			continue
+		if migration.Version <= dropOutboxKindsVersion && !slices.Contains(feature, migration.Version) {
+			baseline = append(baseline, migration)
 		}
-		if _, err := st.apply(ctx, migration); err != nil {
-			t.Fatalf("apply main's baseline migration %s: %v", migration.Name, err)
-		}
-		applied++
+	}
+	applied, err := st.migrate(ctx, baseline)
+	if err != nil {
+		t.Fatalf("migrate main's baseline: %v", err)
 	}
 	if tableExists(t, st, "outbox_kinds") || timesRecorded(t, st, dropOutboxKindsVersion) != 1 {
 		t.Fatal("the baseline must hold main's recorded catalog drop and no outbox_kinds table")

@@ -460,6 +460,7 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	services := c.informers.kube.CoreV1().Services(r.namespace)
 	r.sandboxFeed.resource, r.podFeed.resource, r.serviceFeed.resource = "Sandbox", "pod", "Service"
 	project := labelProject + "=" + r.project
+	failed := make(chan struct{}, 1)
 	r.sandboxes = r.informer(&r.sandboxFeed, c.informers.dyn, &unstructured.Unstructured{}, project,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return sandboxes.List(ctx, o)
@@ -478,6 +479,15 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 			return services.Watch(ctx, o)
 		})
 	for _, informer := range []cache.SharedIndexInformer{r.sandboxes, r.pods, r.services} {
+		if err := informer.SetWatchErrorHandlerWithContext(func(ctx context.Context, reflector *cache.Reflector, err error) {
+			cache.DefaultWatchErrorHandler(ctx, reflector, err)
+			select {
+			case failed <- struct{}{}:
+			default:
+			}
+		}); err != nil {
+			return fmt.Errorf("sandbox runtime: %w", err)
+		}
 		if _, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 			AddFunc:    func(obj any) { r.notify(obj, false) },
 			UpdateFunc: func(_, obj any) { r.notify(obj, false) },
@@ -490,18 +500,27 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	go r.sandboxes.RunWithContext(running)
 	go r.pods.RunWithContext(running)
 	go r.services.RunWithContext(running)
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
-	for !r.synced() {
+	sandboxesSynced := r.sandboxes.HasSyncedChecker().Done()
+	podsSynced := r.pods.HasSyncedChecker().Done()
+	servicesSynced := r.services.HasSyncedChecker().Done()
+	for sandboxesSynced != nil || podsSynced != nil || servicesSynced != nil {
 		select {
+		case <-sandboxesSynced:
+			sandboxesSynced = nil
+		case <-podsSynced:
+			podsSynced = nil
+		case <-servicesSynced:
+			servicesSynced = nil
 		case <-ctx.Done():
 			stop()
 			return fmt.Errorf("sandbox runtime: the informers did not sync: %w", ctx.Err())
-		case <-tick.C:
-			if err := errors.Join(r.sandboxFeed.check(), r.podFeed.check(), r.serviceFeed.check()); err != nil {
-				stop()
-				return fmt.Errorf("sandbox runtime: listing the namespace %s's Sandboxes, pods and Services failed before the stores synced: %w",
-					r.namespace, err)
+		case <-failed:
+			if !r.synced() {
+				if err := errors.Join(r.sandboxFeed.check(), r.podFeed.check(), r.serviceFeed.check()); err != nil {
+					stop()
+					return fmt.Errorf("sandbox runtime: listing the namespace %s's Sandboxes, pods and Services failed before the stores synced: %w",
+						r.namespace, err)
+				}
 			}
 		}
 	}
@@ -509,8 +528,8 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	return nil
 }
 
-func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selector string, list cache.ListWithContextFunc,
-	watchFn cache.WatchFuncWithContext,
+func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selector string,
+	list cache.ListWithContextFunc, watchFn cache.WatchFuncWithContext,
 ) cache.SharedIndexInformer {
 	selected := func(o metav1.ListOptions) metav1.ListOptions {
 		o.LabelSelector = selector

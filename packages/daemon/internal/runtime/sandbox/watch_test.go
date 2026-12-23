@@ -1,15 +1,19 @@
 package sandbox
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -75,6 +79,27 @@ func runningPod(token claim.Token, uid string, role claim.Role) *corev1.Pod {
 
 func runningSandbox(t *testing.T, token claim.Token, role claim.Role) k8sruntime.Object {
 	return sandboxObject(t, SandboxName(token), "uid-sandbox-"+string(role), modeRunning, claimLabels(role))
+}
+
+func TestStartupReportsAnInitialInformerFailureWithoutWaitingForAPoll(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		kube := kubefake.NewClientset()
+		kube.PrependReactor("list", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			return true, nil, errors.New("the pod list was refused")
+		})
+		clients := kubeClients{dyn: newDynamic(t), kube: kube}
+		r, err := configure(testOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		err = r.startInformers(ctx, runtimeClients{informers: clients, requests: clients})
+		if err == nil || !strings.Contains(err.Error(), "failed before the stores synced") || !strings.Contains(err.Error(), "the pod list was refused") {
+			t.Fatalf("starting the informers = %v, want the initial pod list failure before the startup deadline", err)
+		}
+	})
 }
 
 func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
