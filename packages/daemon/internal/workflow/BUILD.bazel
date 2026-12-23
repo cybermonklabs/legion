@@ -279,6 +279,7 @@ go_test(
         "first_start_test.go",
         "first_step_test.go",
         "flow_delivery_test.go",
+        "flow_legacy_restart_test.go",
         "flow_restart_test.go",
         "followed_wake_test.go",
         "forward_read_test.go",

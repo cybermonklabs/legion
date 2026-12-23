@@ -13,7 +13,8 @@ func (s *Postgres) OpenFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at t
 	begun := holdsSlot || issue.ReleasedForWaitAt != nil || issue.CarriesRun()
 	tag, err := tx.Exec(ctx, `insert into flow_runs (project, issue, began_at, began_by)
 		select $1, $2, $3, $4
-		where exists (select 1 from flow_runs where project=$1 and issue=$2 and ended_at is not null)
+		where $4='resume'
+		   or exists (select 1 from flow_runs where project=$1 and issue=$2 and ended_at is not null)
 		   or (not $5 and not exists (select 1 from run_retros where issue=$2 and generation=$6))
 		on conflict (project, issue) where ended_at is null do nothing`,
 		issue.Project, issue.Key, at, by, begun, int64(issue.Generation))
