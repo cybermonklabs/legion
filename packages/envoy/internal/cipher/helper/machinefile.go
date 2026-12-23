@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/helper/machinefile.go
-
 package helper
 
 import (
@@ -108,7 +106,6 @@ func LoadMachineFile(path string) (*MachineFile, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	var raw machineFileJSON
 	if err := dec.Decode(&raw); err != nil {
-		// The decoder's words quote what it could not read (a time error, the whole value).
 		return nil, fmt.Errorf("%s is not a machine login: it does not read as one JSON object of the login's fields", MachineFileNamed)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
