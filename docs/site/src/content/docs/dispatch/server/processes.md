@@ -558,13 +558,16 @@ So for each surface the two builds share, this is what build N+1 may change whil
   - Reader-first, by the schema manifest (`internal/dispatch/pmdoc/schema/blocks.json`).
     Every node, mark, typed block, attribute and enum value carries `since`, the schema version from which a build reads it, and `creatable_since`, the version from which a build creates it;
     both are 1 where the manifest names neither.
+    A node type may also carry `content_versions`, the wider content rules a block of it may hold, each keyed by its rule with its own `since` and a required `creatable_since`, which is null while no build may create the shape, whatever the manifest's version: no default reads a missing one, and an entry without it is refused.
+    Such an entry's element, a content element, counts in the version a document needs a build to read (`pmdoc.DocumentSince`) only for a block whose children break the type's own rule and keep the wider one, so a paragraph-only requirement still counts the type's own `since`.
     A new element is readable one release before it is creatable, unless the page admission below gates it: `legion-envoy-v29.1.0` first declares `requirement`, `plan_task` and `check`, at manifest version 3, and this build gives them `since` 3 and `creatable_since` 3 (Generations and holds, below).
+    The content element of `requirement`, `plan_task`, `check` and `reading` is read and created from one version, so the page admission below gates it (Content shapes, below).
     A server-side write (an agent's edit, a settlement, an import) is bound by this build's manifest alone, so one can still add such an element during a roll; a build of this manifest at an earlier version then answers `409 DOC_NEWER_CONTENT` for that document (the release before the manifest: Generations and holds, below).
     Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
 
   - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
     This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-    This build serves manifest version 22.
+    This build serves manifest version 23.
 
   - Task attributes.
     Block schema version 16 reads three optional `plan_task` values: `skills` and `docs`, each a list of strings, which it creates, and `size`, the task's estimate, a whole number of minutes from 1 to 10000.
@@ -583,12 +586,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
     An omitted `size` stays absent; an empty list records no extra skills or documents.
     Version 20 reads a task's optional `pull_request`, a string such as `acme/widgets#41`.
     Version 20 also reads `attests`, references to `plan_task` blocks in the same plan.
-    Versions 20 to 22 preserve both attributes on an edit and refuse to introduce them; creation of `pull_request` is staged for version 23, and of `attests` for version 24, provisionally, until the daemon release that reads it.
+    Versions 20 to 23 preserve both attributes on an edit and refuse to introduce them; creation of `pull_request` and of `attests` is staged for version 24, of `attests` provisionally, until the daemon release that reads it.
 
   - Where a task works.
     Version 22 reads a task's optional `workspace`, where the task works: `issue`, its issue's working copy, which its steps share; `worktree`, a working copy of its own; or `pod`, a pod of its own.
     The manifest gives it no default: an omitted `workspace` stays absent, and means `issue`.
-    Version 22 keeps a `workspace` a document holds on every edit, and refuses a write that introduces it into a document that holds none; creation is staged for version 24, provisionally: it moves to the writer raise that lands with the daemon release that places a task by it.
+    Versions 22 and 23 keep a `workspace` a document holds on every edit, and refuse a write that introduces it into a document that holds none; creation is staged for version 24, provisionally: it moves to the writer raise that lands with the daemon release that places a task by it.
     No build creates it before every Legion daemon that reads plans from this Dispatch places a task by it: an older daemon reads no `workspace`, so it would put a task that asks for a working copy or a pod of its own in the copy it chooses itself.
 
   - The roll from 15 to 16.
@@ -622,8 +625,19 @@ So for each surface the two builds share, this is what build N+1 may change whil
     [Migration `20261222142100`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261222142100_graph_supertags_plan_task_workspace.up.sql) follows the raises to 20 (`20261222135642`) and 21 (`20261222135742`): it adds `plan_task`'s `workspace`, read from 22, moves every block type from 21 to 22, and moves the creation those raises staged at 22: `pull_request` to 23, and `attests`, `workspace` and the issue-tree form of `needs` to 24.
     The three at 24 are provisional: each moves to the writer raise that lands with the daemon release that reads it, and a later unrelated raise moves each still-staged element's creation to its own version plus one.
     The way back is the migration's down file, which leaves the schema a reader reads as `20261222135742` left it, appending tuples and deleting no node or tuple, run with a delete of version `20261222142100` from `schema_migrations` in one transaction.
-    A rollback of the image alone also serves: a build of 19, 20 or 21 installs the store's schema at its own version, without what it does not read, reads and writes every document that holds none of that, and answers `409 DOC_NEWER_CONTENT` for a document that holds it; no build before 23 creates `pull_request`, and none before 24 creates `attests`, `workspace` or an issue-tree need, outside a test process, so no document a deployment serves holds one before then.
+    A rollback of the image alone also serves: a build of 19, 20 or 21 installs the store's schema at its own version, without what it does not read, reads and writes every document that holds none of that, and answers `409 DOC_NEWER_CONTENT` for a document that holds it; no build before 24 creates `pull_request`, `attests`, `workspace` or an issue-tree need, outside a test process, so no document a deployment serves holds one before then.
     The roll from 21 to 22 makes no page read-only: a process of 22 registers 22/18, since it creates no element that 21 does not, and a process of 21 registers 21/18.
+
+  - Content shapes.
+    Version 23 reads and creates a requirement, plan task, check or reading whose children keep `block+` and break the type's own `paragraph+`, a list among them: each type's `content_versions` entry `block+` has `since` 23 and `creatable_since` 23 ([migration `20261222210100`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261222210100_content_versions_creatable.up.sql)), and the type's own rule stays `paragraph+`.
+    [Migration `20261222210000`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261222210000_graph_supertags_content_versions.up.sql) moves every block type from 22 to 23 and, since this release is not `pull_request`'s writer, moves its creation from 23 to 24.
+    A build of an earlier version reads the store's type nodes without the entries, since it skips a key it does not declare in a store above its own version, so it keeps the four types at `paragraph+`, goes on refusing a list in any of them, and reads a document that holds one as outside its schema.
+    So while the release rolls, a write that puts a list in one of the four types is refused whenever it reaches a process of 22, and a document that holds one answers `409 DOC_SCHEMA` there, and its document socket closes with `4409`.
+    The roll from 22 to 23 makes every page read-only, as the roll from 15 to 16 does: a process of 23 registers 23/23 and a process of 22 registers 22/18, so while both are live a page of 23, whose R is 23, is above the V of the process of 22, and a page of 22, whose V is 22, is below the R of the process of 23 (Stored documents: the document socket, below).
+    Every page of every document is read-only on every process until the last process of 22 stops; a page of 23 is writable again then, and a page of 22 once it reloads.
+    After a rollback to 22, a page of 23 stays read-only until it reloads, and a repair or a rebuild asked of a build of 22 would rewrite a document that holds a list without its lists.
+    A list dropped so stays in each version that held it, and after the roll forward a person inserts that block from the older version into the current document, which keeps the edits made since ([Rolling back lists in typed blocks](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/sections/rolling-back-lists-in-typed-blocks.md)).
+    The block index of a comment or message body (`comment_blocks`, `message_blocks`), which every build serving the database writes, cuts a body whose parse holds such a block as it cuts a body the parser refuses, at blank lines into blocks of type `text` (`itemblocks.Split`), so a build of an earlier version, which refuses the body, and this build write the same rows for it.
 
   - An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
     A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (`contracts.DocumentNewerContentCloseCode`; `DocNewerContent` in the [API error codes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go)).
@@ -819,6 +833,10 @@ The test ages the build's departure time, and its publish before it, past the ho
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and `packages/envoy/scripts/dispatch-build-prepare.sh` fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT` of `dispatch-build-pins.txt`).
 The browser target `//packages/dispatch:e2e_cross_build_previous` runs the browser suite's `cross-build.multiprocess` beside the previous release, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 
+The content-versions migration row (`TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityCreatable`) also takes an optional `DISPATCH_RELEASE_BEFORE_BUILD`, a directory `build-dispatch-build.sh --previous-release` wrote, for a run whose `DISPATCH_PREVIOUS_BUILD` is a build of main.
+That build migrates the row's fresh database first and stops before this build boots on it; unset, the previous build migrates it first.
+A directory that lacks a part of a build fails the row, naming the parts it lacks.
+
 Every healthy Dispatch-server launch records that instance's `/healthz` commit with the SHA-256 of its executable, read through `/proc/<pid>/exe` on Linux and checked against the launch input's file identity.
 Ordinary current-side servers carry the checkout's actual commit; the forward-repair registry control and the same-source control keep their deliberate empty stamps and are identified as controls.
 When the earlier build is this checkout's commit, as in `dispatch_twobuild_same_test`, this checkout's server runs unstamped as the same-source control, and its records name that control, `same-source-pair` (`newTwoBuildsOf` in `twobuild_harness_test.go`): stamped, both servers would register one commit, each would count the other as its own build, and the pair would run none of the paths only a roll reaches.
@@ -875,13 +893,12 @@ Until every process of such a build is gone, leave such a document to a process 
 Version 4 adds one element, the `check` block's `ci_check` attribute (main's #3972), and it ships the same way: from `legion-envoy-v30.12.0`, the first release carrying it, every release reads and creates it at manifest version 4.
 A release before it, such as `legion-envoy-v30.11.0` at version 3, does not declare it and has no newer-content answer either, so it reads a check carrying `ci_check` as outside the schema, and a repair or a rebuild asked of it would drop the attribute.
 Until every process of such a build is gone, leave such a document to a process of a build at version 4.
-This release's own document change is the page admission over the fleet (Stored documents, above), and it binds the same way.
-A server of any build before this one knows no fleet: it compares the page's `schema_version` with its own manifest version exactly (`schemaReadOnly` in that build) and holds a page of any other version read-only, which is what `legion-envoy-v29.0.0` at version 2 does with every page of version 3, and what `legion-envoy-v29.2.0` at version 3 does with a page of any other version.
+The release that added the page admission over the fleet (Stored documents, above) binds the same way.
+A server of any build before that release knows no fleet: it compares the page's `schema_version` with its own manifest version exactly (`schemaReadOnly` in that build) and holds a page of any other version read-only, which is what `legion-envoy-v29.0.0` at version 2 does with every page of version 3, and what `legion-envoy-v29.2.0` at version 3 does with a page of any other version.
 A process of such a build registers no schema numbers either, so while one is live this build reads the fleet's lowest version as 0 and holds every page it serves read-only, whichever build's page it is.
-So during the first rollout onto this release every page is read-only on this build's processes, and a page is writable on a process of the older build only where its version is that build's own.
 That lasts until every process of the older build is gone: a process stopped as a deploy stops it deletes its row at the end of its HTTP drain and leaves the fleet then, and one killed without deregistering leaves it up to the [registry's live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) after its last heartbeat.
 Each page is writable again on the socket it opens after that, which is the socket a reload opens: a socket already admitted read-only stays open and read-only, since the re-check closes writable sockets alone.
-In that first overlap, a take-over that creates the durable (`delivery/held_durable_takeover.go`, `heldDurable.finishTakeOver`) first deletes any durable it found, all under the durable's consumer lease, and tries a failed create again within its own bounds (`heldDurable.retryHeld`); one that keeps the durable never leaves it absent.
+While a process of such a build is live, a take-over that creates the durable (`delivery/held_durable_takeover.go`, `heldDurable.finishTakeOver`) first deletes any durable it found, all under the durable's consumer lease, and tries a failed create again within its own bounds (`heldDurable.retryHeld`); one that keeps the durable never leaves it absent.
 The build before holds reconciles the durable under that same lease every 30 seconds and does not read the start the take-over recorded.
 So one case is left: a process of the new build killed between the delete and the create (or one that loses its hold, or fails every try, first) gives up the lease with the durable absent.
 A process of the build before holds that takes the lease next creates the durable with its own config:

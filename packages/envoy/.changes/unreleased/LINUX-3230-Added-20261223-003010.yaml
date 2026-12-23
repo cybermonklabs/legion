@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `envoy-dispatch widened-losses --since <RFC 3339 time>` lists, one line each, the blocks that a
+  version written since that time held with widened content and the document's current version lacks
+  or holds without it: the document's id and key, the block's id and the newest version that holds
+  it. It also names each version it cannot read and each document that owes a settlement, reads
+  `DATABASE_URL`, writes nothing and migrates nothing.
+time: 2026-12-23T00:30:10Z
+custom:
+  Issue: LINUX-3230
