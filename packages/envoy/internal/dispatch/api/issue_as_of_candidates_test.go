@@ -736,8 +736,6 @@ func (r *boundedRig) measure(step boundedStep) {
 	for _, form := range r.forms() {
 		answered[form] = map[string][][]any{}
 		for _, read := range form.reads {
-			// The result read is also the warm-up on this connection. Measure the same
-			// statement once afterward, without sampling per-node clocks.
 			answered[form][read.name] = cutRowsOn(t, tx, read.text, r.subject)
 			var raw []byte
 			if err := tx.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+read.text, r.subject).Scan(&raw); err != nil {

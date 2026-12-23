@@ -322,12 +322,9 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterO
 	holdCutScenario(t, true, 2)
 }
 
-// Each scenario and change rate has its own top-level test, so the shard that
-// builds its fixture does not also have to run all the other change rates.
 func holdCutScenario(t *testing.T, crossing bool, every int) {
 	t.Helper()
 	t.Run(cutScenarioName(crossing), func(t *testing.T) {
-		// The scenario's cut and embeddings do not change across the database copies.
 		rawByProject := make(map[string]map[string]map[string]int, 2)
 		for _, c := range cutReadsCasesOf(every) {
 			t.Run(c.name(), func(t *testing.T) {
@@ -462,8 +459,6 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 
 func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	counts := cutReadsCounts
-	// Keep every text kind and both busy-project post walks over their window limit.
-	// Only the separate scaling and present-time plan tests need the full issue and document tables.
 	counts.issues, counts.issueWindows = 700, 700
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
