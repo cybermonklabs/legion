@@ -72,7 +72,8 @@ theorem leavingUnsentQueueYieldsDispositionAndSettlement (r : Runner Original) (
       | some token => cases token; rfl
     obtain ⟨k, prior, stored, launched⟩ := startSendOrigin r boot (m+1) id ticket nextSent next.1
     have equal : k = m := by
-      by_contra other
+      apply Classical.byContradiction
+      intro other
       have tooSoon : k+1 ≤ m := by omega
       have already := sentBitPersists r (k+1) id launched.2.1 m tooSoon
       cases before.2.1.symm.trans already
