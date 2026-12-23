@@ -20,8 +20,9 @@ import (
 func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	t.Parallel()
 	poolType := reflect.TypeFor[*pgxpool.Pool]()
-	// The health retirement row holds no pool: its Field is empty.
-	var wantFields = map[string]int{"registry": 1, "hnswFreeze": 1, "": 1}
+	// The health retirement row holds no pool: its Field is empty. The delivery relay's pool is
+	// read without the pool's lock (Pool.relay, an atomic pointer), so its field is no *pgxpool.Pool.
+	var wantFields = map[string]int{"registry": 1, "hnswFreeze": 1, "": 1, "relay": 1}
 	for field := range reflect.TypeFor[Pool]().Fields() {
 		if field.Type == poolType {
 			wantFields[field.Name] = 1
@@ -51,10 +52,10 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"display tree fill": "DISPATCH_POOL_SIZE_TEXT_TREES",
 		"lease":             "DISPATCH_POOL_SIZE_LEASES",
 	}
-	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize}
+	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize}
 	rows := PoolTable()
-	if len(rows) != 19 {
-		t.Errorf("pool inventory has %d rows, want 19", len(rows))
+	if len(rows) != 20 {
+		t.Errorf("pool inventory has %d rows, want 20", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
