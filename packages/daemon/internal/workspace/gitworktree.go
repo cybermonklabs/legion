@@ -22,17 +22,13 @@ import (
 // or may run one without asking (stock jj 0.45.1's `jj workspace forget` prunes the whole clone).
 const gitWorktreeLockReason = "legion workspace: its directory may be invisible to other processes sharing this clone"
 
-// rootCommitID is jj's sentinel commit id for the root commit: every workspace's history ends
-// there, and it has no git tree because it isn't a real git commit (`git cat-file` reports no such
-// object). A workspace whose working copy has no real parent yet -- its `@-` is the root -- prints
-// this as restoreGitWorktree's head, and `git read-tree` on it fails ("failed to unpack tree object
-// HEAD"); jj's own colocated `workspace add` writes HEAD as the unborn ref below and an empty
-// index for exactly this case, which restoreGitWorktree matches instead of failing to restore a
-// workspace that has never had a git-visible commit.
-const rootCommitID = "0000000000000000000000000000000000000000"
-
 // rootHeadRef is the unborn ref jj's own colocated `workspace add` writes to HEAD when a
-// workspace's working copy has no real parent yet (verified against jj 0.46.0-sami).
+// workspace's working copy has no real parent yet (verified against jj 0.46.0-sami): its `@-` is
+// jj's root commit, every workspace's history's end, whose id is all zeros in the clone's object
+// format (commitid.Zero) and which has no git tree, since it isn't a real git commit (`git
+// cat-file` reports no such object), so `git read-tree` on it fails ("failed to unpack tree object
+// HEAD"). jj writes this ref and an empty index for exactly that case, which restoreGitWorktree
+// matches instead of failing to restore a workspace that has never had a git-visible commit.
 const rootHeadRef = "ref: refs/jj/root"
 
 // gitWorktreeEntries is the admin directories of the shared clone's git worktrees registered at
@@ -513,7 +509,7 @@ func restoreGitWorktree(ctx context.Context, run Runner, workspace Workspace, lo
 		return fmt.Errorf("restore git worktree %s: %w", target, err)
 	}
 	headContent, readTreeArg, where := head, "HEAD", "at "+head
-	if head == rootCommitID {
+	if commitid.Zero(head) {
 		headContent, readTreeArg, where = rootHeadRef, "--empty", "fresh, with no real commit yet"
 	}
 	readTree := []string{"git", "--git-dir=" + tmp, "--work-tree=" + dir, "read-tree", readTreeArg}
