@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -339,6 +340,32 @@ func TestRegisterRefusesWithNoHelperSocket(t *testing.T) {
 	}
 }
 
+func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
+	sock, reqs := fakeHelper(t, helper.Response{OK: true, RuntimeID: "rt", EnrollmentID: "e", State: "enrolled"})
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
+	longest := strconv.FormatInt(helper.MaxWaitSeconds, 10)
+	for _, wait := range []string{strconv.FormatInt(1<<62, 10), "9223372027", strconv.FormatInt(helper.MaxWaitSeconds+1, 10), "-1", "-11"} {
+		var stdout, stderr bytes.Buffer
+		code := cmdRegister([]string{"--wait", wait}, &stdout, &stderr)
+		line := stderr.String()
+		if code != exitUsageError || strings.Count(line, "\n") != 1 || !strings.Contains(line, "--wait") || !strings.Contains(line, "0 to "+longest) ||
+			!strings.Contains(line, valueNotPrinted) || strings.Contains(line, wait) {
+			t.Errorf("register --wait %s: exit %d, stderr %q; want %d and one line naming --wait and the range 0 to %s, and not the value", wait, code, line, exitUsageError, longest)
+		}
+		if len(reqs) != 0 {
+			t.Errorf("register --wait %s sent the helper %+v; want nothing", wait, <-reqs)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmdRegister([]string{"--wait", longest}, &stdout, &stderr)
+	req, ok := testwait.Received(t, reqs)
+	if !ok {
+		t.Fatalf("register --wait %s sent the helper nothing, %s before the test binary's deadline; stderr %q", longest, waitMargin, stderr.String())
+	}
+	if int64(req.WaitSeconds) != helper.MaxWaitSeconds {
+		t.Fatalf("register --wait %s sent wait_seconds %d; want it unchanged", longest, req.WaitSeconds)
+	}
+}
 func TestRegisterExecWarnsWhenWaitedButNotEnrolled(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
