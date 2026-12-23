@@ -192,9 +192,8 @@ private theorem noDispatchBase {f : TimedFleet.State} {frame : Prop} {dialogue :
       cases move
       cases ‹V7.Step _ _ _ _›
       cases ‹Move _ _ _ _›
-      obtain ⟨_, _, found⟩ : ∃ id ask, f.fleet.engine.world.agents.personAskIntents id = some ask :=
-        ⟨_, _, by assumption⟩
-      exact dialog.noCommit _ _ found (by assumption)
+      expose_names
+      exact dialog.noCommit _ _ authored fresh
     all_goals
       cases move
       cases ‹V7.Step _ _ _ _› <;> expose_names <;> first
