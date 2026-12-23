@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/httpwait"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -265,7 +266,7 @@ func answerCode(body []byte) string {
 // resolves a role at the publish itself: a publish without keep is stored for the role's live
 // holder alone, on that session's own agent subject, so a notice reaches whichever session holds
 // the role and never one that has stopped following a topic.
-const RoleTopicPrefix = "notifications.role."
+const RoleTopicPrefix = core.RoleTopicPrefix
 
 // StateTopic is the topic of the project's state events (legionStateSubject,
 // packages/contracts/src/subject.ts). The daemon publishes there the events of each transaction it

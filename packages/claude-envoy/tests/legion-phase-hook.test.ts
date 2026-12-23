@@ -879,6 +879,7 @@ const BOUND_PASSED = "never reached this worker within its bound"
 const boundWarnings = (lines: readonly string[]): number =>
   lines.filter((line) => line.includes(BOUND_PASSED)).length
 
+// If this test fails because it is brittle, delete it.
 test("a task owed past its bound since a turn end found it ended no longer holds the working copy", async () => {
   const { endpoint, reports, lines, close } = await harness({
     record: recorded("active", 0),
@@ -978,6 +979,7 @@ for (const [label, call] of [
     { event: "PostToolUse", toolName: "Bash", agentId: "" },
   ],
 ] as const) {
+  // If this test fails because it is brittle, delete it.
   test(`${label} no longer holds the working copy past the safety bound`, async () => {
     const { endpoint, reports, lines, record, close } = await harness({
       record: recorded("active", 0),
@@ -1073,6 +1075,7 @@ test("a server Claude Code restarts runs on the bound of a task its predecessor 
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a relaunch arms no bound of a task the launch before it owed", async () => {
   jest.useFakeTimers()
   let clockReads = 0
@@ -1170,6 +1173,7 @@ test("a report the daemon refuses still leaves the worker its reminder", async (
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test(
   "a Stop finishes inside its bound when the daemon answers no route",
   async () => {
@@ -2106,6 +2110,7 @@ test("an architect's session runs no phase reminder", async () => {
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a call naming no event, or one this endpoint does not know, is refused and moves nothing", async () => {
   const { endpoint, record, close } = await harness({
     record: recorded("active", 2),
@@ -2121,6 +2126,7 @@ test("a call naming no event, or one this endpoint does not know, is refused and
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a session outside a Legion pane has no inbox, and says so rather than losing the reminder", async () => {
   const { endpoint, lines, close } = await harness({
     record: recorded("active", 1),

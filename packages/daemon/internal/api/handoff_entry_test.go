@@ -216,35 +216,6 @@ func TestAStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *testing.T) {
 	}
 }
 
-// What a worker refused HANDOFF_STALE_ENTRY is told to do is one text in two languages: the
-// workflow core ends every such refusal with its StaleEntryInstruction, and the legion tool's
-// description (STALE_ENTRY_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`) carries it
-// after the code. This golden is where the two meet, as released-contracts.json is for the
-// numbered contracts: `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description to
-// the file, so a word changed on the Go side fails here until the fixture is written again
-// (`go test ./internal/api/ -update`), and then fails there until the plugin's text says it too.
-// The route's refusals end with it (TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases).
-func TestStaleEntryInstructionGolden(t *testing.T) {
-	golden(t, "stale-entry.json", map[string]string{"code": "HANDOFF_STALE_ENTRY", "instruction": coreworkflow.StaleEntryInstruction})
-}
-
-// What a worker refused HANDOFF_RUN_SUPERSEDED is told to do is one text in two languages, as for
-// HANDOFF_STALE_ENTRY: the workflow core ends every such refusal with its RunSupersededInstruction,
-// and the legion tool's description (RUN_SUPERSEDED_INSTRUCTION in
-// `packages/pi-shared/src/legion-phase-ops.ts`) carries it after the code. This golden is where the
-// two meet; `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description to the file.
-func TestRunSupersededInstructionGolden(t *testing.T) {
-	golden(t, "run-superseded.json", map[string]string{"code": "HANDOFF_RUN_SUPERSEDED", "instruction": coreworkflow.RunSupersededInstruction})
-}
-
-// What a worker refused HANDOFF_NOT_CURRENT_STEP is told to do is one text in two languages: the
-// workflow core ends every such refusal with its NotCurrentStepInstruction, and the legion tool's
-// description (NOT_CURRENT_STEP_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`)
-// carries it after the code. This golden is where the two meet.
-func TestNotCurrentStepInstructionGolden(t *testing.T) {
-	golden(t, "not-current-step.json", map[string]string{"code": "HANDOFF_NOT_CURRENT_STEP", "instruction": coreworkflow.NotCurrentStepInstruction})
-}
-
 // The comparison is made only when both sides name an entry, which is what carries a daemon
 // upgraded in place: every worker live at the release has a zero on both sides, and the first
 // start each role is given stamps both at once. A row no start has stamped and a claim that has

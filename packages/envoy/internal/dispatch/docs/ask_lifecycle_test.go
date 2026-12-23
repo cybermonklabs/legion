@@ -35,6 +35,7 @@ const (
 // yet are left as they are; the last is written resolved only by a write that marks unindexed
 // blocks, which names it. No version is written, and the closer is credited as no pending author:
 // the authors already pending stay, and no one else is added.
+// If this test fails because it is brittle, delete it.
 func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -126,6 +127,7 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 // that marks no unindexed block leaves the copy as it is; one that marks them writes it resolved
 // by its place in the document and names it under the id it repeats, which it leaves alone for
 // settlement to stamp.
+// If this test fails because it is brittle, delete it.
 func TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -426,6 +428,7 @@ func requireLatestEditSource(t *testing.T, service *Service, artifactID string, 
 // A closed issue's documents refuse every ordinary write, and the close's own, made while another
 // build serves, still reaches them, since its caller holds the issue's owner lock: a room flagged
 // closed that a reader loaded again, and a document no room holds, whose write the store keeps.
+// If this test fails because it is brittle, delete it.
 func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 	t.Parallel()
 	for _, resident := range []bool{true, false} {

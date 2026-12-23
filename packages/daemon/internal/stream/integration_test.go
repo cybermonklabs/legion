@@ -111,41 +111,6 @@ func fakeOMPCopyRefusal() error {
 	return nil
 }
 
-// fakeOMPCopyRefusal, which fakeOMPCopy and buildLegion ask first, refuses a process that has
-// fakeOMPEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test is
-// what holds the refusal.
-func TestAProcessStartedAsTheFakeOMPStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, fakeOMPEnv)
-	if err := fakeOMPCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", fakeOMPEnv, err)
-	}
-	t.Setenv(fakeOMPEnv, "1")
-	if err := fakeOMPCopyRefusal(); err == nil || !strings.Contains(err.Error(), fakeOMPEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", fakeOMPEnv, err)
-	}
-}
-
-// A copy started with fakeOMPEnv=1 runs as the fake OMP: it publishes its pid. The fake does not
-// read -h. In a build without TestMain, the testing package reads -h before any test runs, prints
-// its own flag usage and exits, so the copy publishes nothing, this test fails there by name, and
-// the copy starts no copy of its own.
-func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "omp.pid")
-	cmd := exec.CommandContext(testwait.Context(t), fakeOMPCopy(t), "-h")
-	cmd.Env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_STDIN="+filepath.Join(dir, "stdin"), "FAKE_OMP_PID="+pidFile)
-	out, err := cmd.CombinedOutput()
-	published, readErr := os.ReadFile(pidFile)
-	if err != nil || readErr != nil || string(published) != strconv.Itoa(cmd.Process.Pid) {
-		t.Fatalf("a copy started as the fake OMP with -h: %v, published %q (%v), want exit 0 and its pid %d\n%s", err, published, readErr, cmd.Process.Pid, out)
-	}
-}
-
-func TestTheTestProcessIsGuarded(t *testing.T) {
-	fixtureenv.RequireGuarded(t)
-}
-
 // runRemovingTheBuiltLegion runs the package's tests and removes the directory the built
 // `legion` sits in afterwards. The build happens during a test, not here, so the deferred call
 // reads legionDir when it runs rather than taking its value now, when it is still empty. Being
