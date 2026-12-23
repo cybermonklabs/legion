@@ -1288,11 +1288,33 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
-	engineEvents, err := s.queueIssueEngineEvents(ledger, call.writer, before, after, changedFields, call.writeID)
-	if err != nil {
+	engineController := statusAuthority.controller
+	if statusChanged && !engineController && !s.deps.ParentStatusRule.holds(before.Project) &&
+		!personOrStatusRepair(call.writer) && !call.writer.provesProjectDaemon(before.Project) {
+		engineController, err = lockProjectStatusControllerMatch(ctx, tx, call.writer, before.Project)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if len(above.moves) > 0 {
+		projects := []string{after.Project}
+		for _, move := range above.moves {
+			projects = append(projects, move.before.Project)
+		}
+		slices.Sort(projects)
+		projects = slices.Compact(projects)
+		if len(projects) > 1 {
+			// The engine trigger otherwise takes these project counters in traversal order.
+			if _, err := tx.Exec(ctx, `insert into project_event_seq (project,last)
+				select project, 0 from unnest($1::text[]) project order by project
+				on conflict (project) do update set last=project_event_seq.last`, projects); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+	}
+	if err := queueIssueEngineEvents(ledger, call.writer, engineController, before, after, changedFields, call.writeID); err != nil {
 		return issueWriteResult{}, err
 	}
-	appended = append(appended, engineEvents...)
 	if previousClaim != nil {
 		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
 		if err != nil {

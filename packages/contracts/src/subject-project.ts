@@ -117,6 +117,10 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.dispatch.record.>",
     read: (rest) => ({ project: projectOfToken(rest[0]) }),
   },
+  {
+    family: "notifications.dispatch.engine.>",
+    read: (rest) => ({ project: projectOfToken(rest[0]) }),
+  },
   { family: "notifications.dispatch.server.>", read: none },
   // One session's messages: the new form names a project, the old form none.
   {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -519,12 +520,16 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		if send.standIn != nil {
 			routed = *send.standIn
 		} else if contracts.IsDispatchEngineTopic(send.dest.subject) {
-			if payload, ok := send.event.event.Engine.(json.RawMessage); ok {
-				routed = contracts.Envelope{
-					EventID: routed.EventID, Source: routed.Source, SourceEventID: routed.SourceEventID,
-					DedupeKey: routed.DedupeKey, IssuedAt: routed.IssuedAt, TraceID: routed.TraceID,
-					Payload: string(payload),
-				}
+			payload, ok := send.event.event.Engine.(json.RawMessage)
+			if !ok || len(payload) == 0 {
+				send.answer = failedAnswer(fmt.Errorf("%w: engine projection is missing", bus.ErrRefused))
+				inflight = append(inflight, c)
+				return
+			}
+			routed = contracts.Envelope{
+				EventID: routed.EventID, Source: routed.Source, SourceEventID: routed.SourceEventID,
+				DedupeKey: routed.DedupeKey, IssuedAt: routed.IssuedAt, TraceID: routed.TraceID,
+				Payload: string(payload),
 			}
 		}
 		routed.Topic = send.dest.subject
@@ -598,6 +603,12 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			}
 			deps.countPublishFailure("refused")
 			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
+			// Engine subscribers recover a refused projection from the replay endpoint.
+			// An ordinary stand-in would publish a different wire format on the engine topic.
+			if contracts.IsDispatchEngineTopic(send.dest.subject) {
+				send.state = refused
+				break
+			}
 			// An event whose payload NATS will not take still has readers waiting on it, so the
 			// same event goes out once more with that payload left out (standInEnvelope): the
 			// reader learns which event it is and reads the item itself. A stand-in refused in
