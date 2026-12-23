@@ -1,62 +1,3 @@
-/**
- * `bun scope.ts --nats <url> --listener <bin> --project <KEY>[,<KEY>...] --topic <pattern>
- *  [--topic <pattern>...] --out <jsonl> [--seconds <n>] [--control-project <KEY>[,<KEY>...]]
- *  [--publish <subject>...] [--ready <file>] [--fixturebuckets <bin>]`
- *
- * Which Dispatch frames a session scoped to some projects receives at the edge: a real
- * `cmd/listener` in edge mode (ENVOY_EDGE_PROJECTS) between the NATS server at --nats and agent
- * sessions that reach it as an outside agent does: over HTTP, with a DPoP-bound broker token, and
- * through the relay socket (`GET /v1/sessions/<session>/relay`, subprotocol envoy-relay.v1). It
- * prints every frame each session receives, as JSON lines, to --out and to stdout.
- *
- * What it starts, all of it stopped before it exits:
- *   - a stand-in for the secrets broker on 127.0.0.1: its introspection route
- *     (`POST /v1/oauth/introspect`) answers each session's token as a live `person` token of that
- *     session's projects, bound to the session's own key, and its repositories route answers every
- *     project with none, so the edge follows no GitHub topic;
- *   - fixturebuckets (beside --listener unless --fixturebuckets names it) on --nats, which creates
- *     the buckets a listener copies and no listener creates; the server must already hold the
- *     ENVOY_NOTIFICATIONS stream (natsd -envoy-stream provisions it);
- *   - the listener, as an edge listener serving every session's projects, with a HOME, a TMPDIR
- *     and a log of its own in a directory beside --out.
- *
- * The sessions: s1 holds --project's projects; with --control-project, s2 holds those. Each
- * registers its own agent subject and every --topic, as a session plugin does: a 403 that names
- * refused topics is written as a `registration` line, and the session registers again without
- * them. The edge takes a topic only when contracts.SubjectProject gives it one of the session's
- * projects, so a pattern whose project is a wildcard (notifications.dispatch.record.>) and a family
- * with no subject-project row are refused at this step, before any frame. Each session then opens
- * its relay socket, holds its relay subject there, and answers every frame `done`.
- *
- * Once every session is held, the `ready` line is written, and --ready's file when given; a caller
- * that drives Dispatch writes starts them then. Each session then sends itself one message through
- * the edge (`POST /v1/messages/send`), its probe: the same consumer, relay and socket carry it, so
- * a session that got its probe could have got any frame of its topics. Each --publish subject gets
- * one Dispatch-shaped envelope, published to JetStream: `issue.updated` on the issue family
- * (notifications.dispatch.issue.<PROJECT>.<KEY>.issue.updated, the shape of a captured outbox
- * envelope, packages/daemon/internal/intake/testdata/dispatch-readback/issue-updated.envelope.json)
- * or `step.recorded` on the record family
- * (notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, the event a step write records,
- * which no issue owns, so its seq is 0, and which is quiet). It collects for --seconds (20 by
- * default) after that.
- *
- * Lines (each has `kind` and `at`): `start`; `fixturebuckets`; `listener` (its URL and log);
- * `registration` (one per attempt: status, topics asked, topics refused with the reason, topics
- * kept); `ready`; `probe-sent`; `published` (subject, event id, stream sequence); `frame` (session,
- * the relay's Envoy-Subject, the envelope's topic, event id, the event's type, issue_key and
- * project, whether it is the session's probe or a frame seen before, and the whole envelope);
- * `socket-error`, and `socket-closed` for a close the harness did not make; `withheld`
- * (envoy_edge_github_withheld_total by reason, and the listener's log lines naming a withheld
- * frame); `end` (each session's frame count, probes left out, and the verdict); `error` when the
- * harness could not run.
- *
- * Exit status: 0 when every session got its probe and its socket stayed open, so a count of zero
- * is a frame that did not come; 3 when a session's probe never came or its socket closed, so its
- * counts are UNKNOWN (the `end` line says `unknown` and names why); 2 when the harness could not
- * run (bad arguments, a listener that did not start, a registration answered neither 2xx nor a
- * 403 naming refused topics, a socket that did not open or did not hold its subject, a probe the
- * edge did not take, or a socket that closed before the probes went).
- */
 import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
@@ -72,18 +13,13 @@ import type { Server, Subprocess } from "bun";
 import { connect, type NatsConnection } from "nats";
 import { type DpopKey, newDpopKey } from "../../../packages/cipher-client/src/dpop.ts";
 
-/** contracts.ProjectKeyPattern: a project key Dispatch, the broker and the edge all accept. */
 const projectKey = /^[A-Z][A-Z0-9]{1,9}$/;
-/** bus.DeliverSubjectPrefix: a session's relay subject is this and its id. */
 const deliverPrefix = "notifications.envoy.deliver.";
-/** A subject no socket carries: its refusal comes only after every frame sent before it is handled. */
 const neverCarried = "agentstream.scope.frames";
 const relaySubprotocol = "envoy-relay.v1";
-/** oauthwire.ExchangeClientID: the client every session token is issued to. */
 const exchangeClientId = "dispatch-token-exchange";
 const callMs = 15_000;
 
-// Bun's WebSocket takes request headers and a subprotocol; the DOM type does not.
 const BunWebSocket = WebSocket as unknown as new (
   url: string,
   options: { readonly headers: Record<string, string>; readonly protocols: string }
@@ -182,13 +118,10 @@ function emit(kind: string, fields: Record<string, unknown>): void {
 
 const hex = (bytes: number): string => randomBytes(bytes).toString("hex");
 
-/** The RFC 7638 thumbprint of an EC public key: what the broker binds a token to (`jkt`). */
 function thumbprint(key: DpopKey): string {
   const { crv, kty, x, y } = key.publicJwk;
   return createHash("sha256").update(JSON.stringify({ crv, kty, x, y })).digest("base64url");
 }
-
-// --- Dispatch-shaped envelopes ------------------------------------------------------------------
 
 function issueEvent(id: number, project: string, key: string, at: string): Record<string, unknown> {
   const actor = { kind: "user", id: "smoke", proven: true };
@@ -302,7 +235,6 @@ function stepRecordedEvent(
   };
 }
 
-/** The envelope Dispatch's outbox would publish on subject, as event id. */
 function envelopeFor(subject: string, id: number): Record<string, unknown> {
   const tokens = subject.split(".");
   const [notifications, dispatch, family, project = "", key = "", ...typeTokens] = tokens;
@@ -338,8 +270,6 @@ function envelopeFor(subject: string, id: number): Record<string, unknown> {
   };
 }
 
-// --- The broker stand-in -------------------------------------------------------------------------
-
 interface Introspection {
   readonly active: true;
   readonly session: string;
@@ -369,8 +299,6 @@ function startBroker(answers: ReadonlyMap<string, Introspection>): Server<undefi
     },
   });
 }
-
-// --- The listener --------------------------------------------------------------------------------
 
 function freePort(): number {
   const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -411,8 +339,6 @@ async function waitHealthy(origin: string, proc: Subprocess, log: string): Promi
   );
 }
 
-// --- Sessions ------------------------------------------------------------------------------------
-
 interface Session {
   readonly name: string;
   readonly id: string;
@@ -422,7 +348,6 @@ interface Session {
   readonly probe: string;
   socket?: WebSocket;
   closed?: { code: number; reason: string };
-  /** Set once the harness closes the socket itself, whose close is then no event of the run. */
   closing?: boolean;
   probed: boolean;
   frames: number;
@@ -452,17 +377,13 @@ async function call(
   let parsed: unknown = text;
   try {
     parsed = JSON.parse(text);
-  } catch {
-    // A body that is no JSON is kept as its text.
-  }
+  } catch {}
   return { status: response.status, body: parsed };
 }
 
 const field = (value: unknown, name: string): unknown =>
   typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
 
-/** Registers session with its agent subject and topics, dropping each topic a 403 refuses and
- *  registering again with the rest, as a session plugin does. */
 async function register(origin: string, session: Session, topics: readonly string[], dir: string) {
   let asked = [`notifications.agent.${session.id}`, ...topics];
   const delivery = { consumer: true, epoch: hex(8) };
@@ -540,8 +461,6 @@ function decodeEnvelope(data: string | undefined): Record<string, unknown> | und
   }
 }
 
-/** The Dispatch event an envelope's payload carries: the payload itself, or a targeted frame's
- *  `event`. */
 function eventOf(
   envelope: Record<string, unknown> | undefined
 ): Record<string, unknown> | undefined {
@@ -616,7 +535,6 @@ async function openRelay(origin: string, session: Session): Promise<void> {
   session.socket = socket;
   const opened = Promise.withResolvers<void>();
   const held = Promise.withResolvers<void>();
-  // A close after the open failed rejects a promise no one awaits any longer.
   opened.promise.catch(() => {});
   held.promise.catch(() => {});
   socket.addEventListener("open", () => opened.resolve());
@@ -667,8 +585,6 @@ async function openRelay(origin: string, session: Session): Promise<void> {
     clearTimeout(timer);
   }
 }
-
-// --- The run -------------------------------------------------------------------------------------
 
 async function withheld(origin: string, log: string): Promise<void> {
   let counts: Record<string, number> | string = {};

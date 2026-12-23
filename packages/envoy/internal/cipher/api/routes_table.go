@@ -874,7 +874,9 @@ func routes() []apiRoute {
 		{http.MethodGet, "/approve/assets/approve.css", public((*server).approvalStylesheet)},
 		// Report whether the broker can reach its database, and, where it runs the proxy, whether
 		// the proxy holds an intermediate to sign with: 503 NO_INTERMEDIATE while it does not
-		// (Deps.ProxyReady). From SIGTERM onward it answers 503 SHUTTING_DOWN instead
+		// (Deps.ProxyReady); and 503 POLICY_STALE once the committed policy head is one this process
+		// cannot reach, whose every decision it would refuse (Deps.PolicyReady). From SIGTERM
+		// onward it answers 503 SHUTTING_DOWN instead
 		// (Deps.Draining) while the process goes on serving every other route, which is what takes
 		// a stopping pod out of its Service's endpoints before it stops accepting connections. So
 		// this is a readiness probe and must never be used as a liveness probe: a liveness probe on
