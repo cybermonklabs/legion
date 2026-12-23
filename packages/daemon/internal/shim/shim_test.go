@@ -219,6 +219,10 @@ func fakeOMP() int {
 			default:
 				emit(`{"type":"agent_end"}`)
 			}
+		case "handoff":
+			emit(`{"type":"fake_handoff_started"}`)
+		case "fake_finish_handoff":
+			emit(fmt.Sprintf(`{"type":"response","id":%q,"command":"handoff","success":true}`, frame.ID))
 		case "fake_end_turn":
 			emit(`{"type":"agent_end"}`)
 		case "fake_end_turn_chunked":

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -345,11 +346,16 @@ type RoleInitConfig struct {
 	// namespace of its own (roleNamespaceAttr), keeps the container's /proc, and puts its home
 	// layer on a memory filesystem of its own (privateHome). Unset, role-init is a gVisor pod's.
 	MicroVM bool `json:"microVM"`
+	Actor   bool `json:"actor,omitempty"`
 	// Stdout and Stderr are the launcher's own, which the shim inherits, so one container's log
 	// carries every role's output behind its own prefix.
 	Stdout io.Writer `json:"-"`
 	Stderr io.Writer `json:"-"`
 }
+
+const ActorFlag = "actor"
+
+const actorAdmissionRoleFD = roleStatusFD + 1
 
 // MicroVMFlag is the flag `legion launcher` itself, `legion launcher role-init`, `legion launcher
 // volume-trim-delete`, `legion launcher workspace-read`, `legion launcher pack-refs` and `legion
@@ -619,6 +625,9 @@ var roleInitLaunch = func(cfg RoleInitConfig) (argv, env []string, err error) {
 	if cfg.MicroVM {
 		argv = append(argv, "--"+MicroVMFlag)
 	}
+	if cfg.Actor {
+		argv = append(argv, "--"+ActorFlag)
+	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),
 		"--status-fd", strconv.Itoa(cfg.StatusFD), "--",
@@ -649,10 +658,14 @@ const RoleInitSubcommand = "role-init"
 // new namespaces, the pipe it writes the shim's own wait status to, and, in an issue pod's
 // container, the prefixed writers of the generation's own output, which its wait flushes.
 type roleProcess struct {
-	cmd    *exec.Cmd
-	status *os.File
-	write  *os.File
-	output []io.Writer
+	cmd       *exec.Cmd
+	status    *os.File
+	write     *os.File
+	output    []io.Writer
+	group     *roleCgroup
+	groupFD   *os.File
+	admission *admissionLink
+	shimFD    *os.File
 }
 
 // newRoleProcess builds a generation's role-init over cfg, with env the generation's environment
@@ -662,9 +675,12 @@ type roleProcess struct {
 // stderr, and the launcher's sweep that ends such a process runs once that wait has returned
 // (manager.wait).
 func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) (*roleProcess, error) {
-	attr, err := roleNamespaceAttr(cfg.MicroVM)
+	attr, err := roleNamespaceAttr(cfg.MicroVM && !cfg.Actor)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Actor {
+		actorRoleNamespace(attr)
 	}
 	cfg.StatusFD = roleStatusFD
 	argv, extra, err := roleInitLaunch(cfg)
@@ -690,11 +706,58 @@ func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) 
 // ends as soon as role-init is gone.
 func (p *roleProcess) start() error {
 	err := p.cmd.Start()
+	if p.groupFD != nil {
+		_ = p.groupFD.Close()
+		p.groupFD = nil
+	}
+	if p.shimFD != nil {
+		_ = p.shimFD.Close()
+		p.shimFD = nil
+	}
 	_ = p.write.Close()
 	if err != nil {
 		_ = p.status.Close()
 	}
 	return err
+}
+
+func (p *roleProcess) contain(root string) error {
+	var err error
+	p.group, err = newRoleCgroup(root)
+	if err != nil {
+		return err
+	}
+	p.groupFD, err = p.group.attach(p.cmd.SysProcAttr)
+	if err != nil {
+		return err
+	}
+	launcher, child, err := admissionPair()
+	if err != nil {
+		return err
+	}
+	defer launcher.Close()
+	p.shimFD = child
+	conn, err := net.FileConn(launcher)
+	if err != nil {
+		return err
+	}
+	p.admission = newAdmissionLink(conn)
+	p.cmd.ExtraFiles = append(p.cmd.ExtraFiles, child)
+	return nil
+}
+
+func (p *roleProcess) closeUnstarted() {
+	for _, file := range []*os.File{p.status, p.write, p.groupFD, p.shimFD} {
+		if file != nil {
+			_ = file.Close()
+		}
+	}
+	if p.admission != nil {
+		_ = p.admission.Close()
+	}
+	if p.group != nil {
+		_ = p.group.remove()
+	}
 }
 
 // RoleNamespaceAttr is the clone a gVisor pod's launcher starts each generation's role-init with

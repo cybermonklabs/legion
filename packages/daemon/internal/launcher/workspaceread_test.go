@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
+
+func TestActorLauncherRefusesWorkspaceHelpers(t *testing.T) {
+	t.Parallel()
+	m := &manager{cfg: Config{Actor: true}}
+	for _, all := range []bool{false, true} {
+		var body bytes.Buffer
+		request := shimwire.WorkspaceWork{ID: "read", Issue: "LEGION-208", TimeoutMs: 100, AllHeads: all}
+		m.readWorkspace(t.Context(), shimwire.NewWriter(&body), request)
+		frame, err := readFrame(shimwire.NewReader(&body))
+		reply, ok := frame.(shimwire.WorkspaceWorkResult)
+		if err != nil || !ok || reply.ID != request.ID || reply.OK || !strings.Contains(reply.Error, "workspace-work not yet available in actor mode") {
+			t.Fatalf("workspace-work allHeads=%t: got %#v (%v), want actor-mode refusal", all, frame, err)
+		}
+	}
+}
 
 // workspaceReadEnv carries TestWorkspaceReadHelper's plan, and marks the helper child TestMain runs
 // with no guard of its own (helperChildVariables, main_test.go).

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -97,6 +98,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
 	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
+	flags.Int("admission-fd", 0, "the actor launcher's inherited admission socket")
 	cmd.RunE = runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})
@@ -144,6 +146,20 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 	if err != nil {
 		printRefusal(stderr, "legion worker-shim", err)
 		return 1
+	}
+	if fd, _ := cmd.Flags().GetInt("admission-fd"); fd != 0 {
+		file := os.NewFile(uintptr(fd), "launcher-admission")
+		if fd < 3 || file == nil {
+			printRefusal(stderr, "legion worker-shim", errors.New("invalid admission socket descriptor"))
+			return 1
+		}
+		cfg.Admission, err = net.FileConn(file)
+		_ = file.Close()
+		if err != nil {
+			printRefusal(stderr, "legion worker-shim", fmt.Errorf("open admission socket: %w", err))
+			return 1
+		}
+		defer cfg.Admission.Close()
 	}
 	cfg.Log = redact.Writer(stdout)
 	code, err := shim.Run(ctx, cfg)

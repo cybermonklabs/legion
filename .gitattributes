@@ -6,6 +6,7 @@ packages/envoy/internal/dispatch/tables/lint-packages/** quality-class=generated
 packages/envoy/internal/dispatch/api/no_database_tests/* quality-class=config
 
 *.go           quality-class=go
+packages/daemon/internal/launcher/*.s quality-class=go
 go.mod         quality-class=go-module
 go.sum         quality-class=go-module
 go.work        quality-class=go-module

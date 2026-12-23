@@ -69,6 +69,12 @@ func roleNamespaceAttr(microVM bool) (*syscall.SysProcAttr, error) {
 	return attr, nil
 }
 
+func actorRoleNamespace(attr *syscall.SysProcAttr) {
+	// Make the namespace after clone3 has placed the role in its own cgroup.
+	// CLONE_NEWCGROUP on clone3 itself would root it at the parent's cgroup.
+	attr.Unshareflags |= syscall.CLONE_NEWCGROUP
+}
+
 // roleInit is `legion launcher role-init`'s body: the namespaces' setup, then the shim as this
 // process's child until it ends. Run anywhere but where the launcher clones it, it refuses before
 // it mounts anything or starts any process (requireLaunched).
@@ -83,10 +89,10 @@ func roleNamespaceAttr(microVM bool) (*syscall.SysProcAttr, error) {
 // a gVisor pod may not have the role's own /proc yet, by which the teardown finds the role's
 // processes, so that error is returned as it is.
 func roleInit(stop context.Context, cfg RoleInitConfig) error {
-	if err := requireLaunched("role-init", cfg.MicroVM); err != nil {
+	if err := requireLaunched("role-init", cfg.MicroVM && !cfg.Actor); err != nil {
 		return err
 	}
-	if cfg.MicroVM {
+	if cfg.MicroVM && !cfg.Actor {
 		// With no PID namespace of the role's own, an orphan of the role would go to the
 		// container's PID 1, the launcher, and out of role-init's subtree. As the child subreaper
 		// role-init is handed every orphan of the role instead, before it starts the shim, so every
@@ -116,6 +122,12 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	defer signal.Stop(exits)
 	// The shim never inherits the launcher's status pipe: role-init alone reports the role's exit.
 	syscall.CloseOnExec(cfg.StatusFD)
+	if cfg.Actor {
+		syscall.CloseOnExec(actorAdmissionRoleFD)
+		if err := mountTmpfs(cgroupMount, "size=4k,mode=0555"); err != nil {
+			return fmt.Errorf("role-init: hide the launcher cgroup mount: %w", err)
+		}
+	}
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
@@ -254,7 +266,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 	// directories with it.
 	layer := homeLayer{upper: filepath.Join(homes, "upper"), work: filepath.Join(works, shimwire.GenerationDir(cfg.Generation))}
 	dirs := []string{layer.upper, layer.work, stage}
-	if cfg.MicroVM {
+	if cfg.MicroVM || cfg.Actor {
 		memory := filepath.Join(homes, homeLayerDir)
 		layer = homeLayer{upper: filepath.Join(memory, "upper"), work: filepath.Join(memory, "work"), memory: memory}
 		dirs = []string{memory, stage}
@@ -377,7 +389,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 			// namespace: the guest kernel refuses a new procfs while the container's has masked
 			// paths. What it opens there of another role's processes or the launcher's is what its
 			// user namespace lets it open (roleNamespaceAttr).
-			if cfg.MicroVM {
+			if cfg.MicroVM && !cfg.Actor {
 				return nil
 			}
 			if err := mountProc(path); err != nil {
@@ -802,7 +814,20 @@ func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 // one goes back to its default there. Every other signal the Go runtime takes no action on. Oh My
 // Pi sends no signal to its own group in its normal run (its embedded shell refuses kill 0).
 func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
-	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
+	argv := cfg.Argv
+	var admission *os.File
+	if cfg.Actor {
+		if len(argv) < 2 || argv[1] != shimArgument {
+			return errors.New("role-init: an actor role must run legion worker-shim")
+		}
+		admission = os.NewFile(actorAdmissionRoleFD, "shim-admission")
+		defer admission.Close()
+		argv = slices.Concat(argv[:2], []string{"--admission-fd=3"}, argv[2:])
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	if admission != nil {
+		cmd.ExtraFiles = []*os.File{admission}
+	}
 	cmd.Env = os.Environ()
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
@@ -812,6 +837,9 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	defer signal.Stop(dropped)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("role-init: start the role's shim: %w", err)
+	}
+	if admission != nil {
+		_ = admission.Close()
 	}
 	// The reap at each SIGCHLD below is reapNamespace's in both sandboxes: it waits on every pid
 	// of /proc with WNOHANG, which reaps this process's own exited children alone, leaves the shim
@@ -863,7 +891,7 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 // role-init, one in a session of its own included; a microVM role-init sends it to each of its
 // descendants through a pidfd (signalDescendants).
 func terminateRole(cfg RoleInitConfig) error {
-	if cfg.MicroVM {
+	if cfg.MicroVM && !cfg.Actor {
 		return signalDescendants(os.Getpid(), syscall.SIGTERM)
 	}
 	return signalGeneration(os.Getpid(), syscall.SIGTERM)
@@ -892,7 +920,7 @@ func terminateRole(cfg RoleInitConfig) error {
 func endRoleProcesses(cfg RoleInitConfig, terminated bool) {
 	self := os.Getpid()
 	drain := func() (bool, error) { return reapNamespace() }
-	if cfg.MicroVM {
+	if cfg.MicroVM && !cfg.Actor {
 		drain = func() (bool, error) { return reapDescendants(self) }
 	}
 	if !terminated {
@@ -920,7 +948,7 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) {
 		}
 		ticks.Stop()
 	}
-	if cfg.MicroVM {
+	if cfg.MicroVM && !cfg.Actor {
 		killDescendants(cfg, self)
 		return
 	}
@@ -963,7 +991,7 @@ func endFailedSetup(cfg RoleInitConfig, err error) error {
 // one, and in a microVM pod this process's descendants (roleDescendants).
 func runningRoleProcesses(cfg RoleInitConfig) (int, error) {
 	self, running := os.Getpid(), 0
-	if cfg.MicroVM {
+	if cfg.MicroVM && !cfg.Actor {
 		listed, err := roleDescendants(self)
 		if err != nil {
 			return 0, err

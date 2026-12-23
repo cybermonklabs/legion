@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -50,12 +52,19 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	testPostgres := flags.Bool("test-postgres", false, "serve the pod's own PostgreSQL for tests from the worker image's legion-testpg, before any role starts and again whenever its postmaster exits (an issue pod's container, with --roles-dir)")
 	testPostgresDisk := flags.Bool("test-postgres-disk", false, "the test database's directory is a disk of its own (runtime.kubernetes.test_postgres_disk), whose free bytes are the cluster's alone; given only with --test-postgres")
 	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	actor := flags.Bool(launcher.ActorFlag, false, "run as the actor's init with a delegated child cgroup for each role")
 	metadataPool := flags.String("metadata-workload-pool", "", "serve the pod-local metadata endpoint of a microVM pod's container, with --microvm, for this Workload Identity pool, <project>.svc.id.goog, given with --metadata-identity-provider")
 	metadataProvider := flags.String("metadata-identity-provider", "", "the cluster's identity provider the metadata endpoint exchanges the pod's ServiceAccount token with: https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+		if !*actor {
+			var stop context.CancelFunc
+			ctx, stop = signal.NotifyContext(ctx, syscall.SIGTERM)
+			defer stop()
+		}
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
 			Stdout: stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace,
+			Actor: *actor,
 			// Set in either form, so a disk given without the test database is refused rather
 			// than dropped.
 			TestPostgresDisk: *testPostgresDisk,
@@ -129,6 +138,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	// so neither command can be given a directory the other is not.
 	cover := launcher.RoleCoverFlags(flags)
 	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	actor := flags.Bool(launcher.ActorFlag, false, "run in the actor role's cgroup and PID namespace")
 	role := flags.String("role", "", "the role whose namespaces this process is the init of")
 	generation := flags.Uint64("generation", 0, "the generation this role-init runs, which names its own overlay work directory")
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report the shim's own wait status on")
@@ -149,7 +159,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 		}
 		if err := roleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
-			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
+			Argv: argv, MicroVM: *microVM, Actor: *actor, Stdout: stdout, Stderr: stderr,
 		}); err != nil {
 			fmt.Fprintln(own, err)
 			return launcher.RoleInitSetupFailedExit

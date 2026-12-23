@@ -128,6 +128,7 @@ func (realClock) WithTimeout(ctx context.Context, d time.Duration) (context.Cont
 type Config struct {
 	// Network and Address are the daemon's worker stream, as ParseAddress returns them.
 	Network, Address string
+	Admission        net.Conn
 	// BootToken is the pane's boot token, the hello's only field.
 	BootToken string
 	// SessionEvidenceID is set only by a launch that opts in with its exact native session ID.
@@ -273,6 +274,18 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer s.renewers.Wait()
 	defer s.drainCommands()
 	defer s.stop()
+	if cfg.Admission != nil {
+		s.dedupe.EnableAdmissionTracking()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.serveAdmission(cfg.Admission)
+		}()
+		defer func() {
+			_ = cfg.Admission.Close()
+			<-done
+		}()
+	}
 	go s.watch(ctx)
 	return s.run()
 }
@@ -298,7 +311,8 @@ type shim struct {
 	// order makes a dedupe decision and the daemon-bound frames it implies one step, as they are
 	// in the single-threaded shim this is ported from: a start replayed for a retried delivery
 	// never overtakes OMP's own start on its way to the daemon.
-	order sync.Mutex
+	order     sync.Mutex
+	admission turnAdmission
 
 	// children is the guard every child the shim starts and waits for itself starts through: Oh
 	// My Pi (spawnOnce), the secrets keygen and renewer (identity, startRenewer), every command the
@@ -498,6 +512,10 @@ func (s *shim) connect() (acked bool, err error) {
 // fromDaemon routes one daemon frame: those the shim acts on or answers itself, a delivery the
 // dedupe answers, and everything else to OMP unchanged (createShimBridge's onLine, worker-shim.ts).
 func (s *shim) fromDaemon(line []byte) {
+	if s.cfg.Admission != nil {
+		s.admission.input.Lock()
+		defer s.admission.input.Unlock()
+	}
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
@@ -508,6 +526,12 @@ func (s *shim) fromDaemon(line []byte) {
 		}
 		s.toChild(line)
 		return
+	}
+	if s.cfg.Admission != nil && s.admission.closed != "" {
+		if shimwire.StartsTurn(frame) {
+			s.admission.held = append(s.admission.held, bytes.Clone(line))
+			return
+		}
 	}
 	switch f := frame.(type) {
 	case shimwire.Shutdown:
@@ -529,6 +553,10 @@ func (s *shim) fromDaemon(line []byte) {
 		s.readTotals(f)
 		return
 	}
+	s.forwardDaemon(frame, line)
+}
+
+func (s *shim) forwardDaemon(frame shimwire.Frame, line []byte) {
 	s.order.Lock()
 	forward, replies := s.dedupe.DaemonFrame(frame)
 	for _, reply := range replies {
@@ -790,6 +818,9 @@ func (s *shim) pump(stdout *os.File, done chan<- struct{}) {
 				s.log.Printf("[worker-shim] reading the wrapped process's stdout: %v", err)
 			}
 			return
+		}
+		if s.cfg.Admission != nil {
+			s.admission.capture.Do(s.captureIdleProcesses)
 		}
 		s.warmed.Do(s.warmCodegraph)
 		s.harnessLine(&frames, bytes.Clone(line), original)

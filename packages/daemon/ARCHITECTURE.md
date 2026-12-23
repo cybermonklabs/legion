@@ -184,6 +184,12 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The pod's volume holds the clones, workspaces, `$TMPDIR` and caches; home and `/tmp` go with the pod.
   The pod's launcher runs watchman as jj's file monitor for the issue's workspace, for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 
+- In an Agent Substrate microVM, the launcher runs with a delegated cgroup v2 subtree and a `/proc` from which a role can mount its own process view.
+  Each role's processes start in their own control group, so changing process groups or starting a new session does not escape a freeze.
+  The launcher stays outside these groups, handles freeze requests on its owner connection, and keeps the owner's nonce in memory so a cold boot cannot answer with an old value.
+  A drain signal from outside the actor reports to the owner without ending the launcher.
+  Actor mode does not start Kubernetes workspace helpers outside the role groups or serve owner workspace reads.
+
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
   This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.

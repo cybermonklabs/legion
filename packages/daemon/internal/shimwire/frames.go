@@ -60,6 +60,14 @@ const (
 	TypeLauncherStartResult          = "launcher_start_result"
 	TypeLauncherStop                 = "launcher_stop"
 	TypeLauncherStopResult           = "launcher_stop_result"
+	TypeLauncherAdmission            = "launcher_admission"
+	TypeLauncherAdmissionResult      = "launcher_admission_result"
+	TypeLauncherFreeze               = "launcher_freeze"
+	TypeLauncherThaw                 = "launcher_thaw"
+	TypeLauncherRestart              = "launcher_restart"
+	TypeLauncherTransitionResult     = "launcher_transition_result"
+	TypeLauncherNonce                = "launcher_nonce"
+	TypeLauncherNonceResult          = "launcher_nonce_result"
 	// The report an earlier launcher sends, unasked, after it restored a released pod's saved work
 	// into the pod that replaced it. This daemon saves and restores no work: it decodes the frame
 	// only so that such a launcher's connection stays open, and drops it (LauncherRestored).
@@ -226,6 +234,7 @@ type LauncherHello struct {
 	// no member, and the daemon sends it an issue pod's act share for a guard that reads nothing
 	// after a give-up (MemoryGuardIssueEarlierActDefault) where the deployment sets none.
 	ActsAfterGiveUp bool `json:"actsAfterGiveUp,omitempty"`
+	Freezes         bool `json:"freezes,omitempty"`
 }
 
 // LauncherHelloAck admits a launcher to receive child process commands, and hands it the
@@ -682,8 +691,113 @@ const LauncherExitSetupFailed = -2
 
 // LauncherState is the launcher's actual child state at hello and after every child transition.
 type LauncherState struct {
-	Child    *LauncherChild `json:"child,omitempty"`
-	LastExit *LauncherExit  `json:"lastExit,omitempty"`
+	Child    *LauncherChild  `json:"child,omitempty"`
+	LastExit *LauncherExit   `json:"lastExit,omitempty"`
+	Health   *LauncherHealth `json:"health,omitempty"`
+}
+
+type LauncherHealth struct {
+	TransitionID string `json:"transitionId,omitempty"`
+	Frozen       bool   `json:"frozen,omitempty"`
+	Drains       uint64 `json:"drains,omitempty"`
+}
+
+type LauncherAdmission struct {
+	TransitionID string `json:"transitionId"`
+	Closed       bool   `json:"closed"`
+}
+
+type LauncherAdmissionResult struct {
+	TransitionID string `json:"transitionId"`
+	Closed       bool   `json:"closed"`
+	Turn         bool   `json:"turn"`
+	Background   bool   `json:"background"`
+	Error        string `json:"error,omitempty"`
+}
+
+// WorkerAdmission and WorkerAdmissionResult are only exchanged on the
+// inherited launcher–worker socket, never on the daemon connection.
+type WorkerAdmission struct {
+	Sequence uint64            `json:"sequence"`
+	Request  LauncherAdmission `json:"request"`
+}
+
+type WorkerAdmissionResult struct {
+	Sequence  uint64                  `json:"sequence"`
+	Result    LauncherAdmissionResult `json:"result"`
+	IdleProcs map[int]uint64          `json:"idleProcs,omitempty"`
+}
+
+type LauncherFreeze struct {
+	TransitionID string `json:"transitionId"`
+}
+
+type LauncherThaw struct {
+	TransitionID string `json:"transitionId"`
+}
+
+type LauncherRestart struct {
+	TransitionID string `json:"transitionId"`
+}
+
+type LauncherTransitionResult struct {
+	TransitionID string `json:"transitionId"`
+	Command      string `json:"command"`
+	Error        string `json:"error,omitempty"`
+}
+
+// A nil nonce reads the current value. It is never written to disk.
+type LauncherNonce struct {
+	ID    string  `json:"id"`
+	Value *string `json:"value,omitempty"`
+}
+
+type LauncherNonceResult struct {
+	ID    string `json:"id"`
+	Value string `json:"value,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+func (LauncherAdmission) FrameType() string        { return TypeLauncherAdmission }
+func (LauncherAdmissionResult) FrameType() string  { return TypeLauncherAdmissionResult }
+func (LauncherFreeze) FrameType() string           { return TypeLauncherFreeze }
+func (LauncherThaw) FrameType() string             { return TypeLauncherThaw }
+func (LauncherRestart) FrameType() string          { return TypeLauncherRestart }
+func (LauncherTransitionResult) FrameType() string { return TypeLauncherTransitionResult }
+func (LauncherNonce) FrameType() string            { return TypeLauncherNonce }
+func (LauncherNonceResult) FrameType() string      { return TypeLauncherNonceResult }
+
+func (f LauncherAdmission) MarshalJSON() ([]byte, error) {
+	type plain LauncherAdmission
+	return marshalFrame(f.FrameType(), plain(f))
+}
+func (f LauncherAdmissionResult) MarshalJSON() ([]byte, error) {
+	type plain LauncherAdmissionResult
+	return marshalFrame(f.FrameType(), plain(f))
+}
+func (f LauncherFreeze) MarshalJSON() ([]byte, error) {
+	type plain LauncherFreeze
+	return marshalFrame(f.FrameType(), plain(f))
+}
+func (f LauncherThaw) MarshalJSON() ([]byte, error) {
+	type plain LauncherThaw
+	return marshalFrame(f.FrameType(), plain(f))
+}
+func (f LauncherRestart) MarshalJSON() ([]byte, error) {
+	type plain LauncherRestart
+	return marshalFrame(f.FrameType(), plain(f))
+}
+func (f LauncherTransitionResult) MarshalJSON() ([]byte, error) {
+	type plain LauncherTransitionResult
+	return marshalFrame(f.FrameType(), plain(f))
+}
+func (f LauncherNonce) MarshalJSON() ([]byte, error) {
+	type plain LauncherNonce
+	return marshalFrame(f.FrameType(), plain(f))
+}
+func (f LauncherNonceResult) MarshalJSON() ([]byte, error) {
+	type plain LauncherNonceResult
+	return marshalFrame(f.FrameType(), plain(f))
 }
 
 // LauncherStart starts one worker-shim child. The daemon owns the generation and request ID; a
@@ -1926,6 +2040,22 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherStop](trimmed)
 	case TypeLauncherStopResult:
 		return decodeInto[LauncherStopResult](trimmed)
+	case TypeLauncherAdmission:
+		return decodeInto[LauncherAdmission](trimmed)
+	case TypeLauncherAdmissionResult:
+		return decodeInto[LauncherAdmissionResult](trimmed)
+	case TypeLauncherFreeze:
+		return decodeInto[LauncherFreeze](trimmed)
+	case TypeLauncherThaw:
+		return decodeInto[LauncherThaw](trimmed)
+	case TypeLauncherRestart:
+		return decodeInto[LauncherRestart](trimmed)
+	case TypeLauncherTransitionResult:
+		return decodeInto[LauncherTransitionResult](trimmed)
+	case TypeLauncherNonce:
+		return decodeInto[LauncherNonce](trimmed)
+	case TypeLauncherNonceResult:
+		return decodeInto[LauncherNonceResult](trimmed)
 	case TypeWorkspaceWork:
 		return decodeInto[WorkspaceWork](trimmed)
 	case TypeWorkspaceWorkResult:

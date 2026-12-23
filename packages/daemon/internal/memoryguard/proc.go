@@ -94,6 +94,50 @@ func (t *Table) Get(pid int) (*Process, bool) {
 // child that is a shim" is the first that matches.
 func (t *Table) Children(pid int) []*Process { return t.children[pid] }
 
+// VisitHarnessProcesses visits the known harness runtime, not startup work
+// it happens to have launched. Unknown tool servers are not exempted.
+func (t *Table) VisitHarnessProcesses(harness *Process, visit func(*Process)) {
+	const (
+		claudeBridge = "claude-bridge"
+		claudeMCP    = "/claude-envoy/dist/envoy-channel.js"
+		ompHelper    = "__omp_worker_"
+		ompEval      = "__omp_worker_js_eval_process"
+	)
+	firstArg := func(p *Process) string {
+		if len(p.Args) > 1 {
+			return p.Args[1]
+		}
+		return ""
+	}
+	visit(harness)
+	if firstArg(harness) == claudeBridge {
+		for _, claude := range t.Children(harness.PID) {
+			visit(claude)
+			for _, server := range t.Children(claude.PID) {
+				if strings.HasSuffix(firstArg(server), claudeMCP) {
+					visit(server)
+				}
+			}
+		}
+		return
+	}
+	// A reuse of a PID between proc reads can make the parent links a loop.
+	seen := map[int]bool{harness.PID: true}
+	parents := []int{harness.PID}
+	for len(parents) > 0 {
+		parent := parents[0]
+		parents = parents[1:]
+		for _, p := range t.Children(parent) {
+			arg := firstArg(p)
+			if !seen[p.PID] && p.Exe != "" && p.Exe == harness.Exe && strings.HasPrefix(arg, ompHelper) && arg != ompEval {
+				seen[p.PID] = true
+				visit(p)
+				parents = append(parents, p.PID)
+			}
+		}
+	}
+}
+
 // Processes are every process of the table, by pid.
 func (t *Table) Processes() []*Process {
 	out := make([]*Process, 0, len(t.byPID))

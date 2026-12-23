@@ -8,6 +8,7 @@ go_library(
         "dedupe.go",
         "env.go",
         "frames.go",
+        "procstat.go",
         "reader.go",
         "shimargv.go",
         "totals.go",

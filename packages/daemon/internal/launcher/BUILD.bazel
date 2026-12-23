@@ -5,6 +5,13 @@ go_library(
     name = "launcher",
     srcs = [
         "claude.go",
+        "drainsignal_linux.go",
+        "drainsignal_linux_amd64.s",
+        "drainsignal_linux_arm64.s",
+        "drainsignal_other.go",
+        "freeze.go",
+        "freezer_linux.go",
+        "freezer_other.go",
         "gitlocks.go",
         "gitpack.go",
         "launcher.go",
@@ -89,6 +96,8 @@ go_test(
         "daemonend_stray_test.go",
         "daemonend_test.go",
         "drain_running_held_test.go",
+        "drainsignal_linux_test.go",
+        "freeze_linux_test.go",
         "gitlocks_jj_test.go",
         "gitlocks_test.go",
         "gitpack_test.go",
@@ -151,6 +160,10 @@ go_test(
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(["TestRoleFreezerHoldsDetachedWriter"]),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         ":postgres_locale",
         "//packages/daemon:docker/legion-testpg",  # keep
@@ -250,6 +263,26 @@ go_test_part(
     tools = [
         "go",
         "source_tree",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "launcher_freezer_test",
+    size = "medium",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(["TestRoleFreezerHoldsDetachedWriter"]),
+    ],
+    data = [],
+    deadline = 120,
+    env_inherit = ["LEGION_TEST_FREEZER_CGROUP"],
+    services = [],
+    tags = [
+        "no-test-services",
+        "requires-userns",
+        "x86_64",
     ],
 )
 

@@ -17,6 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const (
+	ompEvalKernel         = "__omp_worker_js_eval_process"
+	claudeBridgeArgument  = "claude-bridge"
+	claudeMCPServerSuffix = "/claude-envoy/dist/envoy-channel.js"
+)
+
 // The launcher's part of the guard's end of a role's grown agent: which process is each role's
 // agent (podClassifier, memoryguard.Class.Agent), how each role's acknowledgement reaches the guard
 // (Guard.Apply), and which connection a report of an agent the guard ended goes on

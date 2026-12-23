@@ -2139,7 +2139,11 @@ func environmentOf(environ []string) map[string]string {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if len(os.Args) > 2 && os.Args[1] == "launcher" && strings.HasPrefix(os.Args[2], "--") {
+		signals = signals[:1] // The launcher selects its own SIGTERM policy.
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))
 }
