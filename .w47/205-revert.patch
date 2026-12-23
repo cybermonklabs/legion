@@ -1,0 +1,59 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 6a878330598cc2228acf454f9e30bf38e017e513..9d8088fafc3567c32349193c01fbc6c461c1c14b 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -2,7 +2,6 @@ import { foldAnchor } from "@legion/proof-editor/fold-anchor";
+ import { queryOptions, useQuery } from "@tanstack/react-query";
+ import {
+   createContext,
+-  memo,
+   type ReactNode,
+   type RefObject,
+   useCallback,
+@@ -594,29 +593,10 @@ export function DocumentOwner({ children }: { children: ReactNode }): ReactNode
+   );
+ }
+ 
+-function sameFields(left: object, right: object): boolean {
+-  const ours: readonly (readonly [string, unknown])[] = Object.entries(left);
+-  const theirs = new Map<string, unknown>(Object.entries(right));
+-  if (ours.length !== theirs.size) return false;
+-  return ours.every(([key, was]) => theirs.has(key) && Object.is(was, theirs.get(key)));
+-}
+-
+ export function DocumentPane(pane: DocumentPaneProps): ReactNode {
+   const hand = useContext(DocumentOwnerContext);
+-  const answered = useRef(pane.onAskAnswered);
+-  answered.current = pane.onAskAnswered;
+-  const onAskAnswered = useCallback<AskAnswered>((askId) => answered.current?.(askId), []);
+-  const next: DocumentPaneProps = {
+-    ...pane,
+-    onAskAnswered: pane.onAskAnswered === undefined ? undefined : onAskAnswered,
+-  };
+-  const handed = useRef(next);
+-  if (!sameFields(handed.current, next)) {
+-    handed.current = next;
+-  }
+-  const kept = handed.current;
+-  useLayoutEffect(() => hand?.(kept), [hand, kept]);
+-  return hand === undefined ? <DocumentPaneBody {...kept} /> : null;
++  useLayoutEffect(() => hand?.(pane), [hand, pane]);
++  return hand === undefined ? <DocumentPaneBody {...pane} /> : null;
+ }
+ 
+ const STATE_ORDER: Record<Ask["state"], number> = { open: 0, answered: 1, resolved: 2 };
+@@ -634,7 +614,7 @@ export function askRowAsNew(row: Ask, read: Ask): boolean {
+   );
+ }
+ 
+-const DocumentPaneBody = memo(function DocumentPaneBody({
++function DocumentPaneBody({
+   after,
+   artifactId,
+   blockId,
+@@ -1203,4 +1183,4 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+       {after}
+     </PaneFrame>
+   );
+-});
++}

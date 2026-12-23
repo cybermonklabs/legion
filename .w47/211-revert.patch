@@ -1,0 +1,58 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index 15a3761df3bdc35a3aca458e8775a9ad0c474ecd..548fd1d681d5aa5628e1c0c6868ed6c08452aa50 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -5,7 +5,6 @@ import {
+ import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+ import {
+   type QueryClient,
+-  type QueryKey,
+   type QueryObserverResult,
+   useQuery,
+   useQueryClient,
+@@ -92,7 +91,6 @@ import { WHOLE_TEXT } from "../refs/task-comments";
+ import { textSourceOf } from "../refs/text-references";
+ import { WorkspaceLink } from "../refs/WorkspaceLink";
+ import { type DwellRef, useDwell } from "../shell/useDwell";
+-import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
+ import { EarlierReplies } from "../threads/EarlierReplies";
+ import { quoteInto } from "../threads/quote-reply";
+ import { QuotableText } from "../threads/SelectedWordsBar";
+@@ -1023,29 +1021,12 @@ export interface ThreadBodyProps {
+   thread: MyReplyRow;
+ }
+ 
+-function ownReads(row: MyReplyThreadRow | MyReplyAgentRow): readonly QueryKey[] {
+-  if (row.kind === "agent") {
+-    return [
+-      inboxAgentQuery(row.session.id).queryKey,
+-      agentConversationQuery(row.session.id, row.thread_id).queryKey,
+-    ];
+-  }
+-  if (row.kind === "ask") return [];
+-  if (row.kind === "message") {
+-    return row.issue === undefined
+-      ? []
+-      : [inboxMessageQuery(row.issue.key, row.thread_id).queryKey];
+-  }
+-  return [inboxCommentQuery(row.thread_id).queryKey];
+-}
+-
+ export function ThreadBody({
+   openAtFirstUnread = false,
+   quote = false,
+   thread,
+ }: ThreadBodyProps): ReactNode {
+   const row = inboxThreadRow(thread);
+-  const [, ownReadsRef] = useQueriesOnScreen(ownReads(row));
+   const document = row.kind === "agent" ? undefined : row.document;
+   const anchor = row.kind === "agent" ? undefined : row.anchor;
+   const artifact = useProjectArtifact(
+@@ -1092,7 +1073,6 @@ export function ThreadBody({
+   };
+   return (
+     <div
+-      ref={ownReadsRef}
+       className={`border-t pt-2 ${borderDefault}`}
+       data-inbox-thread-body={thread.kind}
+       data-testid={`inbox-thread-${thread.kind}`}
