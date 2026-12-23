@@ -575,7 +575,9 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 // ACME's access list names (access.PersonClause); a session that acted in the private project PRIV
 // for alice, who reads PRIV, and for neither bob nor carol (access.SessionClause); and a role of
 // PRIV that no session holds for alice alone, since bob does not read PRIV and carol, who is not
-// open, reads a role only through a session that holds it (access.RoleClause).
+// open, reads a role only through a session that holds it (access.RoleClause). The whole read
+// answers no restricted member, and it lists each of these sources for every reader it answers, so
+// carol's rows are the rows it answers alice, less those carol may not read.
 func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -612,11 +614,14 @@ func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *test
 			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at)
 			values ($1, $2, 'issue', $3, 'mentions', now() + make_interval(secs => $4))`, source.kind, source.id, issue, index)
 	}
-	for _, reader := range []referenceRowsReader{
-		referenceRowsPerson(handler, "alice", true), referenceRowsPerson(handler, "bob", false), referenceRowsPerson(handler, carol, false),
-	} {
+	alice := referenceRowsPerson(handler, "alice", true)
+	aliceNode, aliceWhole := referenceRowsWhole(t, alice, reference)
+	for _, reader := range []referenceRowsReader{alice, referenceRowsPerson(handler, "bob", false), referenceRowsPerson(handler, carol, false)} {
 		t.Run(reader.name, func(t *testing.T) {
-			node, whole := referenceRowsWhole(t, reader, reference)
+			node, whole := aliceNode, aliceWhole
+			if reader.name != carol {
+				node, whole = referenceRowsWhole(t, reader, reference)
+			}
 			cites := func(kind, id string) func(referenceRowsEdge) bool {
 				return func(edge referenceRowsEdge) bool { return edge.Node.Kind == kind && edge.Node.ID == id }
 			}
