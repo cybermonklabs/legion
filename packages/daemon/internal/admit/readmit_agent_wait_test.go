@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// An orphan admitted again carries its run to its new generation (record.Store.CarryPlan,
-// carried), and a task of that run whose step waited for its agent still starts, once, telling its
-// worker what its start kept: b's tester step waited for its agent at generation 1, keeping a's
-// report (record.WaitedStart), and the hand-over that admits the orphan again leaves no step of the
-// new generation on that agent. After the hand-over and the admission pass it owes, b's tester has
-// started once at generation 2, and its task carries the report b's start kept.
 func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -34,8 +28,6 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child, repo, artifact = "LEGION-208", "LEGION-209", "acme/widgets", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
 	const kept = "The widget builds at 5c0ffee5 and its unit tests pass; the tester should run the integration suite."
-	// The hand-over row stands only once the root's linger has ended: the linger's expiry writes it
-	// (workflow's lingerExpired).
 	until := fixedNow.Add(-time.Minute)
 	parent := root
 	version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,

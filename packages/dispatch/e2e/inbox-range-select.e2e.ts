@@ -38,24 +38,10 @@ import { READING_PANE_WIDTH } from "./reading-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * The range starts at the last row toggled without Shift, even if that toggle unmarked it.
- * A bulk action that removes rows focuses the next item and scrolls only enough to show it.
- * Otherwise, the bar returns focus to the last row the reader marked.
- *
- * Shift-click and the keyboard must use the same order: the rows as drawn, not the seed order.
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- */
-
-/** The route one press of Dismiss or of Move to Inbox posts to. */
 const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 
-/** The route one ask's snooze is written to. */
 const SNOOZE_PATH = /^\/api\/v1\/me\/asks\/([^/]+)\/snooze$/;
 
-/** The Inbox, 900 pixels tall, by default at a width that draws the reading column. */
 async function inboxPage(
   context: BrowserContext,
   address = "/",
@@ -67,7 +53,6 @@ async function inboxPage(
   return page;
 }
 
-/** The logical order comes from the page the browser loaded, not from its drawn window. */
 async function dismissedPage(
   context: BrowserContext,
   count: number,
@@ -83,7 +68,6 @@ async function dismissedPage(
   return { loaded, page };
 }
 
-/** Picks a loaded target even when scrolling it into view leaves the old selection undrawn. */
 async function pickLoadedRow(page: Page, loaded: readonly string[], id: string): Promise<void> {
   await showLoadedRow(page, loaded, id);
   await expect(inboxPane(page)).toBeVisible();
@@ -92,22 +76,18 @@ async function pickLoadedRow(page: Page, loaded: readonly string[], id: string):
   await page.mouse.move(0, 0);
 }
 
-/** Every row the list draws. */
 function rows(within: Page | Locator): Locator {
   return inboxList(within).locator("[data-inbox-row]");
 }
 
-/** One row, by the id its `data-inbox-row` names. */
 function row(page: Page, id: string): Locator {
   return inboxList(page).locator(`[data-inbox-row="${id}"]`);
 }
 
-/** A row's own checkbox. */
 function mark(page: Page, id: string): Locator {
   return row(page, id).getByRole("checkbox");
 }
 
-/** The ids of the drawn rows whose checkbox is ticked, in the order the list draws them. */
 function markedIds(within: Page | Locator): Promise<string[]> {
   return rows(within).evaluateAll((nodes) =>
     nodes
@@ -116,17 +96,14 @@ function markedIds(within: Page | Locator): Promise<string[]> {
   );
 }
 
-/** The selection bar. */
 function bar(page: Page): Locator {
   return page.getByRole("toolbar", { name: "Selected rows" });
 }
 
-/** Reads the bar counting `count` rows, in its own words. */
 async function expectCount(page: Page, count: number): Promise<void> {
   await expect(bar(page).getByText(`${count} selected`, { exact: true })).toBeVisible();
 }
 
-/** The number the bar counts, read off its own words, or null while it draws no bar. */
 async function barCount(page: Page): Promise<number | null> {
   // Its one caller is an `expect.poll`, which reads again while the bar is not drawn yet.
   if ((await bar(page).count()) === 0) return null;
@@ -135,7 +112,6 @@ async function barCount(page: Page): Promise<number | null> {
   return counted === null ? null : Number(counted[1]);
 }
 
-/** Every `POST` to the dismiss route the page makes from here on. */
 function watchDismisses(page: Page): Request[] {
   const posted: Request[] = [];
   page.on("request", (request) => {
@@ -146,26 +122,21 @@ function watchDismisses(page: Page): Request[] {
   return posted;
 }
 
-/** The thread ids the next press of Dismiss or of Move to Inbox names, once it is sent. */
 async function namedByPress(page: Page, press: () => Promise<void>): Promise<string[]> {
   const sent = page.waitForRequest(
     (request) => request.method() === "POST" && new URL(request.url()).pathname === DISMISS_PATH
   );
   await press();
   const request = await sent;
-  // The answer is read before the next step, so the list has taken the press's write.
   await (await request.response())?.finished();
   const body: { threads?: string[] } = request.postDataJSON();
   return body.threads ?? [];
 }
 
-/** The window's scroll position and the list column's, which scrolls in itself beside the
- *  reading column. */
 function scrollPositions(page: Page): Promise<{ list: number; window: number }> {
   return inboxList(page).evaluate((list) => ({ list: list.scrollTop, window: window.scrollY }));
 }
 
-/** Whether row `id`'s checkbox lies wholly inside the list column's visible box. */
 function markInSight(page: Page, id: string): Promise<boolean> {
   return mark(page, id).evaluate((box) => {
     const list = box.closest('[data-testid="inbox-list"]');
@@ -176,8 +147,6 @@ function markInSight(page: Page, id: string): Promise<boolean> {
   });
 }
 
-/** The id of the first drawn row whose checkbox, the box the bar's return judges rather than the
- *  row's, lies wholly inside the list column's visible box; undefined while no row's does. */
 function firstMarkInSight(page: Page): Promise<string | undefined> {
   return inboxList(page).evaluate((list) => {
     const seen = list.getBoundingClientRect();
@@ -188,46 +157,24 @@ function firstMarkInSight(page: Page): Promise<string | undefined> {
   });
 }
 
-/** How far a landing row stands cut by the edge of the list's visible box before a press. */
 const CUT_PX = 4;
 
-/** The slack of every read here of an edge or of a scroll: a layout in fractions of a pixel
- *  scrolls by whole ones. */
 const EDGE_SLACK_PX = 1;
 
-/** The scroll padding the page keeps at its foot below 1280 px (`styles.css`, 5rem), which
- *  `scrollIntoView` keeps clear of what it shows and the bar's return does not. */
 const FOOT_PADDING_PX = 80;
 
-/** What a read of where something stands reads: a row's checkbox, which the bar's return judges
- *  and shows after a press that takes no row away, or the row itself, which takes the focus after
- *  a press that takes rows away. */
 type SightPart = "checkbox" | "row";
 
-/** Where a row, or its checkbox, stands against the list column's visible box, the list's own box
- *  cut to the window's, in viewport pixels. */
 interface Sight {
-  /** Its bottom edge. */
   readonly bottom: number;
-  /** How far its top edge stands above the visible box's top edge: the least scroll up that shows
-   *  that edge; 0 where it does not stand above it. */
   readonly cutAbove: number;
-  /** How far its bottom edge stands below the visible box's bottom edge: the least scroll down
-   *  that shows that edge; 0 where it does not stand below it. */
   readonly cutBelow: number;
-  /** What was read. */
   readonly part: SightPart;
-  /** The visible box's bottom edge. */
   readonly seenBottom: number;
-  /** The visible box's top edge. */
   readonly seenTop: number;
-  /** Its top edge. */
   readonly top: number;
 }
 
-/** Where row `id`'s checkbox, or the row itself, stands against the list column's visible box,
- *  or, with `up`, where it will stand once its row has moved up by that much: once the rows a
- *  press takes away above it have gone. */
 async function sightOf(page: Page, id: string, part: SightPart, up = 0): Promise<Sight> {
   const read = part === "row" ? row(page, id) : mark(page, id);
   const { bottom, seenBottom, seenTop, top } = await read.evaluate((box, by) => {
@@ -253,18 +200,14 @@ async function sightOf(page: Page, id: string, part: SightPart, up = 0): Promise
   };
 }
 
-/** Whether what `sight` reads stands whole in the list column's visible box. */
 function wholeInSight(sight: Sight): boolean {
   return sight.cutAbove <= EDGE_SLACK_PX && sight.cutBelow <= EDGE_SLACK_PX;
 }
 
-/** What `sight` read, in words, for a failure. */
 function sightWords(sight: Sight): string {
   return `the ${sight.part} stands from ${sight.top} to ${sight.bottom} px in the list's visible box from ${sight.seenTop} to ${sight.seenBottom} px, cut by ${sight.cutAbove} px at the top and by ${sight.cutBelow} px at the bottom`;
 }
 
-/** The ids of the drawn rows that stand wholly below the list column's visible box, in the order
- *  the list draws them. */
 function rowsBelowSight(page: Page): Promise<string[]> {
   return inboxList(page).evaluate((list) => {
     const bottom = Math.min(list.getBoundingClientRect().bottom, window.innerHeight);
@@ -274,9 +217,6 @@ function rowsBelowSight(page: Page): Promise<string[]> {
   });
 }
 
-/** How far the rows from `first` to the row before `after` let the rows below them move up once
- *  they have gone: from the first one's top to the top of `after`, the gaps between them
- *  included, as the list's anchor frees it (`spaceTaken`, `ViewportAnchor.tsx`). */
 function spaceOf(page: Page, first: string, after: string): Promise<number> {
   return inboxList(page).evaluate(
     (list, ids) => {
@@ -288,7 +228,6 @@ function spaceOf(page: Page, first: string, after: string): Promise<number> {
   );
 }
 
-/** How far the list column is scrolled from its top, and how much further down it can scroll. */
 function listRoom(page: Page): Promise<{ above: number; below: number }> {
   return inboxList(page).evaluate((list) => ({
     above: list.scrollTop,
@@ -296,7 +235,6 @@ function listRoom(page: Page): Promise<{ above: number; below: number }> {
   }));
 }
 
-/** Moves the selection to the row at `to` among `ids` with `j` and `k`, from the row it is on. */
 async function selectWithKeys(page: Page, ids: readonly string[], to: number): Promise<void> {
   // Each caller reads this once the selection stands on one row, and nothing moves it before
   // the keys below.
@@ -307,13 +245,8 @@ async function selectWithKeys(page: Page, ids: readonly string[], to: number): P
   await expect(row(page, ids[to] ?? "")).toHaveAttribute("data-inbox-selected", "true");
 }
 
-/** What holds the focus, as the Inbox's landings tell it apart. */
 type FocusKind = "body" | "checkbox" | "empty" | "other" | "row" | "stop";
 
-/** The element holding the focus, in words for a failure: which of the Inbox's landings it is -
- *  a row itself, a row's checkbox, the list's empty message or the list's own stop - and, where
- *  `order` holds its row, that row's place in it, counted from 1, then `describeFocus`'s words,
- *  which name a checkbox as they name any other input. */
 async function focusWords(page: Page, order: readonly string[] = []): Promise<string> {
   // Words for a failure message, read once where the caller has already settled the focus.
   const { inRow, kind } = await page.evaluate((): { inRow: string | null; kind: FocusKind } => {
@@ -343,22 +276,14 @@ async function focusWords(page: Page, order: readonly string[] = []): Promise<st
   return `${words[kind]} (${await describeFocus(page)})`;
 }
 
-/** The full subject in a seeded thread's checkbox name. Read the name rather than the row's
- *  combined text, which can join the subject's last digit to the next cell's age. */
 const ROOT_WORDS = /^Select (Mirror root \d+)$/;
 
-/** The root's words a seeded thread's row draws, read off its checkbox's name. `what` names the
- *  row for a failure. */
 async function rootWords(page: Page, id: string, what: string): Promise<string> {
   const words = ROOT_WORDS.exec((await mark(page, id).getAttribute("aria-label")) ?? "")?.[1] ?? "";
   expect(words, `${what} draws its thread's root`).not.toBe("");
   return words;
 }
 
-/** Reads row `id` as the item in hand where the reading pane is shown: the one row the list draws
- *  that reads `aria-current`, and the pane showing its thread, whose subject line is the root's
- *  words the row draws. `what` names the row for a failure. The mark is read once, as the landing
- *  left it; the pane's subject, which is no part of the landing, is waited for. */
 async function expectSelected(page: Page, id: string, what: string): Promise<void> {
   const current = await inboxList(page)
     .locator('[data-inbox-row][aria-current="true"]')
@@ -373,8 +298,6 @@ async function expectSelected(page: Page, id: string, what: string): Promise<voi
   ).toHaveText(words);
 }
 
-/** What each press `watchDismisses` recorded asked for: whether it put its threads back in the
- *  Inbox (`restore`, which Move to Inbox sends), and the threads it named, sorted. */
 function pressesOf(posted: readonly Request[]): { restore: boolean; threads: string[] }[] {
   return posted.map((request) => {
     const body: { restore?: boolean; threads?: string[] } = request.postDataJSON();
@@ -382,8 +305,6 @@ function pressesOf(posted: readonly Request[]): { restore: boolean; threads: str
   });
 }
 
-/** Marks the last three loaded Done rows, in reverse pointer order, and hands back their
- *  logical order and the preceding row. The window need not draw every loaded row. */
 async function markListEnd(
   page: Page,
   loaded: string[]
@@ -410,7 +331,6 @@ async function markListEnd(
 }
 
 // SLOW(>=2s): a Dismiss, three snoozes and a Move to Inbox over ten seeded rows, then 300
-// dismissed threads seeded and Done scrolled to its 150th row.
 test("a shift-click selects the drawn rows between two checkboxes", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -418,11 +338,8 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
   await patchIssue(lease.key, { priority: 1 });
   const mirror = await createIssue({ project: "CORE", title: "Mirror retries" });
   await patchIssue(mirror.key, { priority: 2 });
-  // The two bands' threads interleave in time, so the order the list draws them in, band by
-  // band, is not the order of the rows sorted by their last reply.
   await seedBulkReplyThreads({ count: 3, issueKey: lease.key, prefix: "Lease" });
   await seedBulkReplyThreads({ count: 3, issueKey: mirror.key, olderThan: 1, prefix: "Mirror" });
-  // Three asks with one thread row among them, in a third band.
   const canary = await createIssue({ project: "CORE", title: "Canary rollout" });
   await patchIssue(canary.key, { priority: 3 });
   const asks = [
@@ -440,17 +357,13 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     expect(await bandHeadings(page)).toEqual(["P1 (3)", "P2 (3)", "P3 (4)"]);
     const drawn = await drawnIds(inboxList(page));
 
-    // From the second row of the first band to the second row of the second band: the run is
-    // the rows the list draws between them, in its order.
     const run = drawn.slice(1, 5);
     await mark(page, drawn[1] ?? "").click();
     await expectCount(page, 1);
     await mark(page, drawn[4] ?? "").click({ modifiers: ["Shift"] });
-    // The selection's ids come before the count, so a wrong run fails printing both lists.
     await expect.poll(() => markedIds(page)).toEqual(run);
     await expectCount(page, run.length);
 
-    // One press of Dismiss is one request naming exactly the run, and the run leaves the list.
     const named = await namedByPress(page, () =>
       bar(page).getByRole("button", { name: "Dismiss selected threads" }).click()
     );
@@ -459,8 +372,6 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     await expect(rows(page)).toHaveCount(drawn.length - run.length);
     expect(await drawnIds(inboxList(page))).toEqual(drawn.filter((id) => !run.includes(id)));
 
-    // Over the third band's asks and the thread among them, one press of Snooze writes one
-    // snooze for each ask of the run, and none for the thread.
     const band = drawn.slice(6);
     expect(band).toEqual([asks[2], asks[1], amid, asks[0]]);
     const snoozed: string[] = [];
@@ -473,16 +384,12 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     await expectCount(page, band.length);
     expect(await markedIds(page)).toEqual(band);
     await pickFromList(listTrigger(bar(page), "Snooze selected asks"), "Tomorrow");
-    // The asks move into the folded Snoozed band once their writes land, and the thread, which
-    // no snooze took, stays marked.
     for (const ask of asks) await expect(row(page, ask)).toHaveCount(0);
     await expectCount(page, 1);
     expect([...snoozed].sort()).toEqual([...asks].sort());
     expect(dismisses).toHaveLength(1);
     await bar(page).getByRole("button", { name: "Clear selection" }).click();
 
-    // In Done a range runs over the rows it has loaded, and one press of Move to Inbox names
-    // exactly those, which leave the view and stand in the Inbox again.
     await pressDone(page, "done");
     await expect(page).toHaveURL(/[?&]show=done(&|$)/);
     await expect(rows(page)).toHaveCount(run.length);
@@ -501,9 +408,6 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     await pressDone(page, "inbox");
     for (const id of back) await expect(row(page, id)).toBeVisible();
 
-    // The range covers loaded rows even after its anchor has left the drawn window.
-    // Of 300 dismissed threads, the first page loads 200 and the range takes its first 150.
-    // The old ?show=dismissed address opens Done and is written back as ?show=done.
     const drill = await createIssue({ project: "CORE", title: "Dismissed drill" });
     await seedDismissedThreads({ count: 300, issueKey: drill.key, prefix: "Drill" });
     const firstPage = page.waitForResponse((response) => isDismissedPage(response));
@@ -518,7 +422,6 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     await expect(row(page, spanFirst)).toBeVisible();
     await mark(page, spanFirst).click();
     await expectCount(page, 1);
-    // Down the list column until the 150th row is in sight and the first row is out of sight.
     await showLoadedRow(page, loadedIds, spanLast);
     await expect(row(page, spanLast)).toBeInViewport();
     await expect(row(page, spanFirst), "the range anchor is no longer drawn").toHaveCount(0);
@@ -541,7 +444,6 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
 });
 
 // SLOW(>=2s): fourteen seeded rows ranged by thirteen shift-clicks, a filter set and cleared, a
-// live arrival waited on, a Dismiss, and a second page that dismisses a held row.
 test("the anchor of a range is the row marked last without the shift key", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -561,13 +463,10 @@ test("the anchor of a range is the row marked last without the shift key", async
     await page.goto("/");
     await expect(rows(page)).toHaveCount(14);
     const drawn = await drawnIds(inboxList(page));
-    /** Row `n` of the list, counted from 1. */
     const at = (n: number) => drawn[n - 1] ?? "";
     const rowsFrom = (first: number, last: number) => drawn.slice(first - 1, last);
     const clear = () => bar(page).getByRole("button", { name: "Clear selection" }).click();
 
-    // First pass, with no other row marked: from an anchor on row 2, a shift-click on row 9 and
-    // then one on row 5. The second gives the range of its own click alone.
     await mark(page, at(2)).click();
     await mark(page, at(9)).click({ modifiers: ["Shift"] });
     await expectCount(page, 8);
@@ -576,8 +475,6 @@ test("the anchor of a range is the row marked last without the shift key", async
     expect(await markedIds(page)).toEqual(rowsFrom(2, 5));
     await clear();
 
-    // Second pass: row 12 marked with `x` before the anchor is set on row 2. It is outside both
-    // runs, so it stays selected.
     await selectRow(page, at(12));
     await page.mouse.move(0, 0);
     await page.keyboard.press("x");
@@ -589,35 +486,27 @@ test("the anchor of a range is the row marked last without the shift key", async
     await expectCount(page, 5);
     expect(await markedIds(page)).toEqual([...rowsFrom(2, 5), at(12)]);
 
-    // A shift-click on a selected row takes the whole run out of the selection: row 12 was
-    // marked at the anchor, so the run from row 2 to it is unmarked.
     await mark(page, at(12)).click({ modifiers: ["Shift"] });
     await expect(bar(page)).toHaveCount(0);
     expect(await markedIds(page)).toEqual([]);
 
-    // A row marked with `x` is the anchor of the shift-click that follows.
     await selectRow(page, at(6));
     await page.mouse.move(0, 0);
     await page.keyboard.press("x");
     await mark(page, at(8)).click({ modifiers: ["Shift"] });
     await expectCount(page, 3);
     expect(await markedIds(page)).toEqual(rowsFrom(6, 8));
-    // So is a row unmarked with its checkbox: from row 7, the run to row 4 is marked, and row 8,
-    // marked at that anchor, stays.
     await mark(page, at(7)).click();
     await expectCount(page, 2);
     await mark(page, at(4)).click({ modifiers: ["Shift"] });
     await expectCount(page, 5);
     expect(await markedIds(page)).toEqual(rowsFrom(4, 8));
 
-    // After Clear selection the first shift-click marks its own row alone.
     await clear();
     await mark(page, at(9)).click({ modifiers: ["Shift"] });
     await expectCount(page, 1);
     expect(await markedIds(page)).toEqual([at(9)]);
 
-    // After Select all the first shift-click unmarks its own row alone, and that row is the next
-    // anchor: from it, the run to row 6, marked at that anchor, is unmarked.
     await bar(page).getByRole("button", { name: "Select all" }).click();
     await page.mouse.move(0, 0);
     await expect(bar(page)).toContainText("Every row selected");
@@ -630,8 +519,6 @@ test("the anchor of a range is the row marked last without the shift key", async
     expect(await markedIds(page)).toEqual(drawn.filter((id) => !rowsFrom(3, 6).includes(id)));
     await clear();
 
-    // A filter that hides the anchor: a shift-click then marks its own row alone, which is the
-    // next anchor, and the page shows no error.
     const alerts = page.getByRole("alert");
     const plantedAlert = await page.evaluateHandle(() => {
       const element = document.createElement("div");
@@ -668,8 +555,6 @@ test("the anchor of a range is the row marked last without the shift key", async
     await expect(rows(page)).toHaveCount(drawn.length);
     await clear();
 
-    // A thread arrives between a click and a shift-click. It is the newest of the second band,
-    // so the list draws it inside the run, and the run takes it.
     await mark(page, at(7)).click();
     const arrived = replyRowId(
       await seedCommentThread(backup.key, "Backup root new", "Backup reply new")
@@ -687,8 +572,6 @@ test("the anchor of a range is the row marked last without the shift key", async
     expect([...named].sort()).toEqual([...counted].sort());
     await expect(rows(page)).toHaveCount(withArrival.length - counted.length);
 
-    // A row the list holds in place under the pointer after the server dropped it: another tab
-    // dismisses it. It is drawn, and the range from the anchor to the row in hand leaves it out.
     const left = await drawnIds(inboxList(page));
     const [anchor, , held, , hand] = left;
     if (anchor === undefined || held === undefined || hand === undefined) {
@@ -699,7 +582,6 @@ test("the anchor of a range is the row marked last without the shift key", async
     await expectCount(page, 2);
     await selectRow(page, hand);
     await page.mouse.move(0, 0);
-    // Escape takes the focus off the row, so the hand the list holds a row under is the pointer.
     await page.keyboard.press("Escape");
     await expect(page.locator("body")).toBeFocused();
     await row(page, held).locator("time").first().hover();
@@ -708,7 +590,6 @@ test("the anchor of a range is the row marked last without the shift key", async
     await other.locator(`[data-inbox-dismiss="${held}"]`).first().click();
     await expect(row(other, held)).toHaveCount(0);
     await other.close();
-    // The page has read the list again once the held row's own mark has gone from the bar.
     await expectCount(page, 1);
     await expect(row(page, held)).toBeVisible();
     await page.keyboard.press("Shift+X");
@@ -723,7 +604,6 @@ test("the anchor of a range is the row marked last without the shift key", async
 });
 
 // SLOW(>=2s): 300 threads seeded in one statement and drawn by five presses of Show more, then
-// three more bands seeded and read again, one of them closed over an ask whose snooze is held.
 test("one Dismiss over a range of 300 rows is one request", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -753,8 +633,6 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
     await expect(rows(page)).toHaveCount(0);
     expect(dismisses).toHaveLength(1);
 
-    // Three bands: one wider than a page, one closed over an ask whose snooze is in flight, and
-    // one drawn whole. A run across them counts the rows the list draws and no other.
     const lease = await createIssue({ project: "CORE", title: "Lease handover" });
     await patchIssue(lease.key, { priority: 1 });
     await seedBulkReplyThreads({ count: 60, issueKey: lease.key, prefix: "Lease" });
@@ -765,7 +643,6 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
     await seedBulkReplyThreads({ count: 4, issueKey: backup.key, prefix: "Backup" });
     await page.reload();
     await expect(rows(page)).toHaveCount(50 + 4 + 4);
-    // The ask's snooze is held for the rest of the test, so it stays in flight.
     await page.route("**/api/v1/me/asks/*/snooze", () => undefined);
     await selectRow(page, ask);
     await pickFromList(page.locator("[data-inbox-snooze]").first(), "Tomorrow");
@@ -781,8 +658,6 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
     await expectCount(page, across.length);
     expect(await markedIds(page)).toEqual(across);
     expect(across).toContain(ask);
-    // The rows the run did not draw were not taken into it: the ten behind P1's Show more and
-    // the three the closed P2 band hid are drawn unticked once shown, and the bar's count holds.
     await page.locator('[data-inbox-show-more="P1"]').click();
     await expect(rows(page)).toHaveCount(across.length + 10);
     await inboxList(page)
@@ -797,7 +672,6 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
 });
 
 // SLOW(>=2s): ten seeded rows ranged from the keyboard in four ways, and the help and the palette
-// each opened and read for the three range keys.
 test("the keyboard makes the same range from the anchor", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -811,16 +685,13 @@ test("the keyboard makes the same range from the anchor", async ({ browser }) =>
     await expect(rows(page)).toHaveCount(10);
     const drawn = await drawnIds(inboxList(page));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", drawn[0] ?? "");
-    // The spoken count is in the page before the first mark.
     const spoken = page.locator("[data-inbox-selection-count]");
     await expect(spoken).toHaveCount(1);
     await expect(spoken).toHaveAttribute("role", "status");
     await expect(spoken).toHaveText("");
-    // The pointer leaves the list, and the keymap takes the keys from the body.
     await page.mouse.move(0, 0);
     await page.locator("body").focus();
 
-    // `x` on the second row and `Shift+X` on the seventh: the run between them.
     await selectWithKeys(page, drawn, 1);
     await page.keyboard.press("x");
     await selectWithKeys(page, drawn, 6);
@@ -830,8 +701,6 @@ test("the keyboard makes the same range from the anchor", async ({ browser }) =>
     await expect(spoken).toHaveText("6 rows selected");
     await expect(page.getByText("6 selected", { exact: true })).toHaveCount(1);
 
-    // From the same anchor, `Shift+J` three times takes the run to the fourth row with the row in
-    // hand, and `Shift+K` once back to the third.
     await selectWithKeys(page, drawn, 1);
     for (let pressed = 0; pressed < 3; pressed += 1) await page.keyboard.press("Shift+J");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", drawn[4] ?? "");
@@ -843,8 +712,6 @@ test("the keyboard makes the same range from the anchor", async ({ browser }) =>
     expect(await markedIds(page)).toEqual(drawn.slice(1, 4));
     await expect(spoken).toHaveText("3 rows selected");
 
-    // The help lists the three keys, and the palette offers none of them, as it does not offer
-    // `x`, while it does offer the Inbox's `f`.
     await page.locator("body").focus();
     await page.keyboard.press("?");
     const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -883,8 +750,6 @@ test("the keyboard makes the same range from the anchor", async ({ browser }) =>
     await page.mouse.move(0, 0);
     await expect(spoken).toHaveText("");
 
-    // With no anchor, as after Clear selection, `Shift+J` only moves the row in hand: it ticks no
-    // row and sets no anchor, so the shift-click after it ticks its own row alone.
     await page.locator("body").focus();
     await page.keyboard.press("Shift+J");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", drawn[4] ?? "");
@@ -897,8 +762,6 @@ test("the keyboard makes the same range from the anchor", async ({ browser }) =>
     await page.mouse.move(0, 0);
     await expect(bar(page)).toHaveCount(0);
 
-    // This engine passes the shift key to the click the space bar makes: the space bar on one
-    // checkbox and the shift key with it on a later one make the same run.
     await mark(page, drawn[1] ?? "").focus();
     await page.keyboard.press("Space");
     await expectCount(page, 1);
@@ -911,10 +774,6 @@ test("the keyboard makes the same range from the anchor", async ({ browser }) =>
   }
 });
 // SLOW(>=2s): six seeded reply threads, two runs marked and moved by key, and one Clear between.
-// The shift key with the movement keys extends the run as the hand moves, the way every list
-// does: a run carried back onto its anchor is the
-// anchor alone, as the reader marked it, and a key whose hand cannot move, at the list's top,
-// changes no mark.
 test("Shift+K back onto the anchor, or at the list's top, keeps the anchor's own mark", async ({
   browser,
 }) => {
@@ -933,8 +792,6 @@ test("Shift+K back onto the anchor, or at the list's top, keeps the anchor's own
     await page.mouse.move(0, 0);
     await page.locator("body").focus();
 
-    // `x` on the second row is the anchor; `Shift+J` takes the run to the third, and `Shift+K`
-    // carries it back onto the anchor, which stays marked alone.
     await selectWithKeys(page, drawn, 1);
     await page.keyboard.press("x");
     await expectCount(page, 1);
@@ -950,7 +807,6 @@ test("Shift+K back onto the anchor, or at the list's top, keeps the anchor's own
     await page.mouse.move(0, 0);
     await expect(bar(page)).toHaveCount(0);
 
-    // At the list's top `k` moves the hand nowhere, so `Shift+K` there changes no mark.
     await page.locator("body").focus();
     await selectWithKeys(page, drawn, 0);
     await page.keyboard.press("x");
@@ -965,7 +821,6 @@ test("Shift+K back onto the anchor, or at the list's top, keeps the anchor's own
 });
 
 // SLOW(>=2s): twelve seeded rows drawn as cards in the drawer, a shift-click ten rows down, then a
-// scroll back and a five-step pointer drag across one row's words.
 test("a shift-click selects no text and keeps the focus on its checkbox", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -975,8 +830,6 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
 
   const alice = await asUser(browser, "alice");
   try {
-    // Drag a drawer card's title to select text. The Inbox page uses links for row titles,
-    // so dragging there would drag the link instead.
     const page = await inboxPage(alice, "/agents", READING_PANE_WIDTH - 256);
     await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
@@ -986,15 +839,10 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
     const drawn = await drawnIds(inboxList(page));
     const selectedText = () => page.evaluate(() => window.getSelection()?.toString() ?? "");
 
-    // The third row's quoted words: the root's words the card quotes.
     const words = row(page, drawn[2] ?? "")
       .getByRole("paragraph")
       .filter({ hasText: /^Mirror root \d+$/ });
 
-    // A click, a click in the third row's quoted words, and a shift-click ten rows from the
-    // first: both checkbox presses landed, and no text is selected. The click in the words puts
-    // the caret in text, as a reader's earlier click does, so the read below sees any text a
-    // shift-click selects from that caret to the checkbox.
     await mark(page, drawn[0] ?? "").click();
     await words.click();
     const caretInWords = await words.evaluate((element) => {
@@ -1015,10 +863,6 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
       `the shift-clicked checkbox holds the focus; the focus is on ${await describeFocus(page)}`
     ).toBe(true);
 
-    // A drag across one row's text still selects it, and only it: the third row's quoted words.
-    // The shift-click scrolled the eleventh row into view, so the words stand above the window:
-    // a drag must start where the pointer can reach them, as Firefox finds nothing to select
-    // outside the window and Chromium selects everything from the page's top.
     await words.scrollIntoViewIfNeeded();
     // The count of eleven above waited for the list's rows, and nothing moves this card between
     // the scroll and the drag.
@@ -1037,7 +881,6 @@ test("a shift-click selects no text and keeps the focus on its checkbox", async 
 });
 
 // SLOW(>=2s): twelve seeded rows, a range of six made and dismissed from the keyboard, then a
-// second Inbox page opened to dismiss a marked row and its live update waited on.
 test("a range Dismiss hands the focus to a row that stays", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -1055,8 +898,6 @@ test("a range Dismiss hands the focus to a row that stays", async ({ browser }) 
     await page.mouse.move(0, 0);
     await page.locator("body").focus();
 
-    // The keyboard alone: `x` on row 3, `Shift+X` on row 8, the focus into the bar, and Enter
-    // on Dismiss.
     await selectWithKeys(page, drawn, 2);
     await page.keyboard.press("x");
     await selectWithKeys(page, drawn, 7);
@@ -1065,8 +906,6 @@ test("a range Dismiss hands the focus to a row that stays", async ({ browser }) 
     expect(await markedIds(page), "the range is rows 3 to 8").toEqual(drawn.slice(2, 8));
     const dismiss = bar(page).getByRole("button", { name: "Dismiss selected threads" });
     await tabTo(page, dismiss, "the bar's Dismiss", 80);
-    // Row 9, the item after the six, moves up by the space they take once they have gone, and
-    // stands whole in the list's visible box there, so its landing has nothing to scroll.
     const place = drawn[8] ?? "";
     const space = await spaceOf(page, drawn[2] ?? "", place);
     const coming = await sightOf(page, place, "row", space);
@@ -1078,8 +917,6 @@ test("a range Dismiss hands the focus to a row that stays", async ({ browser }) 
     await page.keyboard.press("Enter");
     for (const id of drawn.slice(2, 8)) await expect(row(page, id)).toHaveCount(0);
 
-    // Row 9 is selected and its own row, not its checkbox, holds the focus. It stood in sight, so
-    // nothing scrolled.
     await frameAndTask(page);
     expect(await drawnIds(inboxList(page))).toEqual([...drawn.slice(0, 2), ...drawn.slice(8)]);
     expect(
@@ -1092,10 +929,6 @@ test("a range Dismiss hands the focus to a row that stays", async ({ browser }) 
       "the list's and the window's scroll, which a landing on row 9 in sight leaves as they were"
     ).toEqual(before);
 
-    // Two rows marked, and a second tab dismisses one of them while the focus is on its
-    // checkbox. The person did not cause that loss: the bar's count drops by one, the row stays
-    // drawn in its place, held under the person's hand, with the focus still on its checkbox,
-    // and nothing scrolls.
     const [kept, gone] = [drawn[9] ?? "", drawn[10] ?? ""];
     await mark(page, kept).click();
     await mark(page, gone).click();
@@ -1122,7 +955,6 @@ test("a range Dismiss hands the focus to a row that stays", async ({ browser }) 
 });
 
 // SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, a range of four
-// marked, the list scrolled and one Move to Inbox pressed.
 test("a range action whose rows stood above the view hands the focus to the row after them and shows it whole", async ({
   browser,
 }) => {
@@ -1138,8 +970,6 @@ test("a range action whose rows stood above the view hands the focus to the row 
     const dismisses = watchDismisses(page);
     const box = inboxList(page);
     expect(drawn.length, "the Dismissed list loads at least ten rows").toBeGreaterThanOrEqual(10);
-    // The four rows that stand first, the row the reading pane shows among them, and the row after
-    // them, which the press hands the person to.
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", drawn[0] ?? "");
     const range = drawn.slice(0, 4);
     const landing = drawn[4] ?? "";
@@ -1153,13 +983,6 @@ test("a range action whose rows stood above the view hands the focus to the row 
       "Done's bar offers Move to Inbox"
     ).toHaveCount(1);
 
-    // The list is scrolled until the four stand wholly above the view and the row after them
-    // stands cut by the list's top edge by 4 px, the rest of it in sight. Once the four have gone
-    // that row moves up by the whole space they take, the part above the view included (the list
-    // anchor's `leaving`), so there it stands wholly above the view: its cut there, those 4 px and
-    // that space, is the least scroll that shows it whole, and is read here. The list's scroll
-    // range still holds the scroll once the four have gone, and the list is scrolled further
-    // than that cut.
     const space = await spaceOf(page, range[0] ?? "", landing);
     expect(space, `the four take ${space} px of the list`).toBeGreaterThan(0);
     const placing = await sightOf(page, landing, "row");
@@ -1205,8 +1028,6 @@ test("a range action whose rows stood above the view hands the focus to the row 
     for (const id of range) await expect(row(page, id)).toHaveCount(0);
     await frameAndTask(page);
 
-    // The row after the four is selected and holds the focus, shown whole with its top edge at
-    // the view's top edge: the list scrolled up by the cut and no more, and the window not at all.
     expect(
       await holdsFocus(row(page, landing)),
       `the focus is on the row after the four (${landing}); it is on ${await focusWords(page, drawn)}`
@@ -1240,7 +1061,6 @@ test("a range action whose rows stood above the view hands the focus to the row 
 });
 
 // SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, its last three
-// rows marked, the list scrolled and one Move to Inbox pressed.
 test("a range action on the list's last rows hands the focus to the row before them and shows it whole", async ({
   browser,
 }) => {
@@ -1256,11 +1076,6 @@ test("a range action on the list's last rows hands the focus to the row before t
     const dismisses = watchDismisses(page);
     const { landing, range } = await markListEnd(page, loaded);
 
-    // No row comes after the three, so the row before them lands. The list is scrolled back up
-    // until that row stands cut by the list's bottom edge by 4 px, the rest of it in sight, and
-    // the three stand wholly below the view. Nothing above it goes, so it stands there once they
-    // have gone too; it still reaches below the view then, so the list's scroll range still holds
-    // the scroll, with room to scroll down by the cut.
     const placing = await sightOf(page, landing, "row");
     await inboxList(page).evaluate(
       (list, by) => {
@@ -1289,9 +1104,6 @@ test("a range action on the list's last rows hands the focus to the row before t
     for (const id of range) await expect(row(page, id)).toHaveCount(0);
     await frameAndTask(page);
 
-    // The row before the three is selected and holds the focus, shown whole with its bottom edge
-    // at the view's bottom edge: the list scrolled down by the cut and no more, and the window not
-    // at all.
     expect(
       await holdsFocus(row(page, landing)),
       `the focus is on the row before the three (${landing}); it is on ${await focusWords(page)}`
@@ -1325,7 +1137,6 @@ test("a range action on the list's last rows hands the focus to the row before t
 });
 
 // SLOW(>=2s): forty seeded rows, one marked, the list scrolled back to its top and Clear
-// selection pressed.
 test("the return to the row marked last takes the least scroll to its checkbox", async ({
   browser,
 }) => {
@@ -1340,11 +1151,8 @@ test("the return to the row marked last takes the least scroll to its checkbox",
   try {
     const page = await inboxPage(alice);
     await expect(rows(page)).toHaveCount(count);
-    // The count above waited for every row, and nothing moves them before the mark does.
     const drawn = await drawnIds(inboxList(page));
 
-    // A mark on row 21, then the list scrolled back to its top: row 21 stands wholly below the
-    // view, with the list's last rows below it.
     const marked = drawn[20] ?? "";
     await mark(page, marked).click();
     await page.mouse.move(0, 0);
@@ -1359,10 +1167,6 @@ test("the return to the row marked last takes the least scroll to its checkbox",
       "row 21 and every row after it stand wholly below the view; these do not"
     ).toEqual([]);
 
-    // The press is Clear selection, which takes no row away. The bar goes with the focus in it,
-    // and its return puts the focus on row 21's checkbox, the row marked last, which the list
-    // still draws, and shows it whole with the least scroll: its bottom edge at the view's bottom
-    // edge, the nearest. A browser that centres the focused control puts it far from that edge.
     const standing = await drawnIds(inboxList(page));
     const before = await scrollPositions(page);
     await bar(page).getByRole("button", { name: "Clear selection" }).click();
@@ -1392,8 +1196,6 @@ test("the return to the row marked last takes the least scroll to its checkbox",
 });
 
 // SLOW(>=2s): thirty-two dismissed threads seeded and Done loaded, its last three
-// rows marked, the list scrolled to leave the row before them wholly below the view, and one Move
-// to Inbox pressed.
 test("a range action whose next row stands wholly out of sight lands on that row and shows it whole", async ({
   browser,
 }) => {
@@ -1410,11 +1212,6 @@ test("a range action whose next row stands wholly out of sight lands on that row
     const { drawn, landing, range } = await markListEnd(page, loaded);
     const previous = drawn.at(-5) ?? "";
 
-    // The seed and the press are the third test's, but the list is scrolled back up until the
-    // row before the three, which lands, stands wholly below the view, its top edge more than its
-    // own height below the view's bottom edge. The row before it stands partly in sight, so a
-    // landing that passes over a row out of sight lands on a row in sight. Once the three have
-    // gone, the landing row is the list's last, and the list can still scroll down by its cut.
     const placing = await sightOf(page, landing, "row");
     const height = placing.bottom - placing.top;
     await inboxList(page).evaluate(
@@ -1449,8 +1246,6 @@ test("a range action whose next row stands wholly out of sight lands on that row
     for (const id of range) await expect(row(page, id)).toHaveCount(0);
     await frameAndTask(page);
 
-    // The row before the three is selected and holds the focus, not a row in sight, and is shown
-    // whole with its bottom edge at the view's bottom edge, with the window not scrolled.
     expect(
       await holdsFocus(row(page, landing)),
       `the focus is on the row before the three (${landing}), which stood wholly out of sight, and not on a row in sight such as ${previous}; it is on ${await focusWords(page)}`
@@ -1480,7 +1275,6 @@ test("a range action whose next row stands wholly out of sight lands on that row
 });
 
 // SLOW(>=2s): sixteen seeded short rows at 390x664, two marked, the window scrolled, one Dismiss
-// pressed and the row it lands on marked with `x`.
 test("at 390 px a landing the press leaves cut at the window's foot scrolls by the cut alone", async ({
   browser,
 }) => {
@@ -1493,24 +1287,17 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
 
   const alice = await asUser(browser, "alice");
   try {
-    // At this width the window scrolls the short-row list. Its bottom padding lets the test
-    // distinguish a scroll to the visible edge from one that also clears the padding.
     const phone = { height: 664, width: 390 };
     const page = await alice.newPage();
     await page.setViewportSize(phone);
     await page.goto("/");
     await expect(rows(page)).toHaveCount(count);
-    // The count above waited for every row, and nothing moves them before the marks do.
     const drawn = await drawnIds(inboxList(page));
     expect(
       await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingBottom),
       "the page's scroll padding at its foot"
     ).toBe(`${FOOT_PADDING_PX}px`);
 
-    // The first row marked with its checkbox, then row 11 with `x` on the focused row, as the
-    // keys act below the reading column's width. Once both have gone, row 12 stands at row 11's
-    // place, moved up by the space the two take, each from its own top to the top of the row
-    // after it.
     const above = drawn[0] ?? "";
     const last = drawn[10] ?? "";
     const landing = drawn[11] ?? "";
@@ -1524,12 +1311,6 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     const up = (await spaceOf(page, above, drawn[1] ?? "")) + (await spaceOf(page, last, landing));
     expect(up, `the two marks take ${up} px of the page`).toBeGreaterThan(0);
 
-    // The window is scrolled until, once both have gone, row 12 stands cut by the window's bottom
-    // edge by a pixel more than CUT_PX, so a scroll by whole pixels still cuts it by at least
-    // CUT_PX, with the rest of it in sight. The first row then stands wholly above the window, and
-    // row 11 just below it, the first row wholly below it. Below the window the page holds room to
-    // scroll by the cut and by the foot padding too, so neither scroll is held at the page's end,
-    // and the window's scroll tells the one from the other.
     const placing = await sightOf(page, landing, "row", up);
     const scroll = placing.bottom - (phone.height + CUT_PX + EDGE_SLACK_PX);
     await page.evaluate((by) => window.scrollBy(0, by), scroll);
@@ -1569,9 +1350,6 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     for (const id of [above, last]) await expect(row(page, id)).toHaveCount(0);
     await frameAndTask(page);
 
-    // Row 12's own row holds the focus, and is shown whole with its bottom edge at the window's:
-    // the window scrolled down by the cut alone. A scroll that kept the foot padding would leave
-    // that edge about the padding above the window's.
     expect(
       await drawnIds(inboxList(page)),
       "the press took the two marks away and no other row"
@@ -1595,8 +1373,6 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
       `row 12 stands with its bottom edge at the window's bottom edge; ${sightWords(shown)}`
     ).toBeLessThanOrEqual(EDGE_SLACK_PX);
 
-    // At this width no row is drawn as selected, so no row carries `aria-current`: the row that
-    // holds the focus is the item in hand, so `x` marks it, and no other row.
     await expect(
       inboxList(page).locator("[data-inbox-row][aria-current]"),
       "a row carries aria-current at 390 px, where no row is drawn as selected"
@@ -1613,7 +1389,6 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
 });
 
 // SLOW(>=2s): twelve seeded rows, rows 10 and 12 marked around an unmarked row 11, and one
-// Dismiss pressed.
 test("a range action with an unmarked row between its last rows hands the focus to that row", async ({
   browser,
 }) => {
@@ -1627,13 +1402,8 @@ test("a range action with an unmarked row between its last rows hands the focus 
   try {
     const page = await inboxPage(alice);
     await expect(rows(page)).toHaveCount(12);
-    // The count above waited for all twelve rows, and nothing moves them before the marks do.
     const drawn = await drawnIds(inboxList(page));
 
-    // Rows 10 and 12, the list's last row, are marked, and row 11 between them is not. No row
-    // comes after row 12, so the nearest row before it that the press does not act on is row 11;
-    // the row before the first row it acts on is row 9. The reading pane shows row 1, which the
-    // press does not act on.
     const [tenth, eleventh, twelfth] = [drawn[9] ?? "", drawn[10] ?? "", drawn[11] ?? ""];
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", drawn[0] ?? "");
     await mark(page, tenth).click();
@@ -1647,7 +1417,6 @@ test("a range action with an unmarked row between its last rows hands the focus 
     for (const id of [tenth, twelfth]) await expect(row(page, id)).toHaveCount(0);
     await frameAndTask(page);
 
-    // Row 11 is selected and its own row holds the focus.
     expect(
       await drawnIds(inboxList(page)),
       "the press took rows 10 and 12 away and no other row"
@@ -1663,7 +1432,6 @@ test("a range action with an unmarked row between its last rows hands the focus 
 });
 
 // SLOW(>=2s): three dismissed threads seeded and Done loaded, all three marked, one
-// Move to Inbox pressed and the shortcut help opened.
 test("a range action that leaves no row hands the focus to the list's empty message", async ({
   browser,
 }) => {
@@ -1677,7 +1445,6 @@ test("a range action that leaves no row hands the focus to the list's empty mess
   try {
     const page = await inboxPage(alice, DONE);
     await expect(rows(page)).toHaveCount(count);
-    // The count above waited for every row, and nothing moves them before the marks do.
     const drawn = await drawnIds(inboxList(page));
     const empty = inboxList(page).locator("[data-inbox-empty]");
     const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -1691,8 +1458,6 @@ test("a range action that leaves no row hands the focus to the list's empty mess
     await expect(rows(page)).toHaveCount(0);
     await frameAndTask(page);
 
-    // No row is left: the view's empty message, drawn by the commit that took the last rows away,
-    // holds the focus, and the Inbox's keys still work from there.
     expect(await empty.allTextContents(), "the view draws its one empty message").toEqual([
       "Nothing here yet. The threads you dismiss and the asks you answer come here.",
     ]);
@@ -1712,7 +1477,6 @@ test("a range action that leaves no row hands the focus to the list's empty mess
 });
 
 // SLOW(>=2s): four seeded rows at 390x664, row 2's reading view opened, marked and dismissed, then
-// a second person's page with its one seeded row opened, marked and dismissed.
 test("at 390 px a range action that takes the row the reading view shows hands the focus to the view of the next item", async ({
   browser,
 }) => {
@@ -1722,11 +1486,8 @@ test("at 390 px a range action that takes the row the reading view shows hands t
   await patchIssue(mirror.key, { priority: 2 });
   const count = 4;
   await seedBulkReplyThreads({ count, issueKey: mirror.key, prefix: "Mirror" });
-  // Bob's one thread, on an issue of its own. Its other writer is the session, so it lands in his
-  // Inbox and in no one else's, and his Inbox holds nothing else: a press on it leaves no row.
   const lease = await createIssue({ project: "CORE", title: "Lease handover" });
   await seedBulkReplyThreads({ count: 1, issueKey: lease.key, login: "bob", prefix: "Lease" });
-  // The phone reading view hides the list without unmounting it.
   const phone = { height: 664, width: 390 };
 
   const alice = await asUser(browser, "alice");
@@ -1735,14 +1496,10 @@ test("at 390 px a range action that takes the row the reading view shows hands t
     await page.setViewportSize(phone);
     await page.goto("/");
     await expect(rows(page)).toHaveCount(count);
-    // The count above waited for every row, and nothing moves them before the press does.
     const drawn = await drawnIds(inboxList(page));
     const [second, third] = [drawn[1] ?? "", drawn[2] ?? ""];
-    // Row 3's root, read off its checkbox's name while the list is in sight: the view hides the
-    // list, which takes its checkboxes out of the accessibility tree.
     const thirdWords = await rootWords(page, third, "row 3");
 
-    // Row 2 opened as the pointer opens it, then marked with x.
     await selectRow(page, second);
     await page.mouse.move(0, 0);
     await expect(inboxList(page), "the list is hidden under the reading view").toBeHidden();
@@ -1757,8 +1514,6 @@ test("at 390 px a range action that takes the row the reading view shows hands t
     await expect(row(page, second)).toHaveCount(0);
     await frameAndTask(page);
 
-    // The view reads row 3, the row after row 2, and its scroll area holds the focus: the list
-    // under the view is hidden, so a focus given to a row there falls to the page's body.
     expect(await drawnIds(inboxList(page)), "the press took row 2 away and no other row").toEqual(
       drawn.filter((id) => id !== second)
     );
@@ -1786,11 +1541,9 @@ test("at 390 px a range action that takes the row the reading view shows hands t
     await page.setViewportSize(phone);
     await page.goto("/");
     await expect(rows(page), "bob's Inbox lists his one thread and nothing else").toHaveCount(1);
-    // The count above waited for the row, and nothing moves it before the press does.
     const only = (await drawnIds(inboxList(page)))[0] ?? "";
     const empty = inboxList(page).locator("[data-inbox-empty]");
 
-    // The one row opened, marked with x and dismissed.
     await selectRow(page, only);
     await page.mouse.move(0, 0);
     await page.keyboard.press("x");
@@ -1804,9 +1557,6 @@ test("at 390 px a range action that takes the row the reading view shows hands t
     await expect(row(page, only)).toHaveCount(0);
     await frameAndTask(page);
 
-    // No row is left: the view gives way to the list, and the list's empty message holds the
-    // focus. The page draws no reading view, and the address, which the hand-off moves back to
-    // the list's, names no item.
     await expect(readingView(page), "the page draws a reading view with no item left").toHaveCount(
       0
     );
@@ -1824,7 +1574,6 @@ test("at 390 px a range action that takes the row the reading view shows hands t
 });
 
 // SLOW(>=2s): eight seeded rows, the Agents page loaded and the drawer opened over it, then one
-// range made by click and another by key.
 test("the drawer makes the same range by click and by key", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -1847,7 +1596,6 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
     const box = (id: string) => peek.locator(`[data-inbox-row="${id}"]`).getByRole("checkbox");
     const peekBar = peek.getByRole("toolbar", { name: "Selected rows" });
 
-    // By click: the second row, then the fifth with the shift key.
     await box(drawn[1] ?? "").click();
     await box(drawn[4] ?? "").click({ modifiers: ["Shift"] });
     await expect(peekBar.getByText("4 selected", { exact: true })).toBeVisible();
@@ -1856,8 +1604,6 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
     await page.mouse.move(0, 0);
     await expect(peekBar).toHaveCount(0);
 
-    // By key, on the focused row, as the drawer's keys act: `x` on the second row, `Shift+X` on
-    // the fourth, then `Shift+J` to the fifth.
     await peek.locator(`[data-inbox-row="${drawn[1]}"]`).focus();
     await page.keyboard.press("x");
     await page.keyboard.press("j");
@@ -1891,8 +1637,6 @@ test("the bar's return keeps the row marked last, or takes the first row in sigh
     const drawn = await drawnIds(inboxList(page));
     const list = inboxList(page);
 
-    // A mark on row 2, then a range taken to row 30 far below it: Clear selection hands the
-    // focus to row 2's checkbox, the row marked last, and brings it into view.
     await mark(page, drawn[1] ?? "").click();
     await mark(page, drawn[29] ?? "").click({ modifiers: ["Shift"] });
     await expectCount(page, 29);
@@ -1906,7 +1650,6 @@ test("the bar's return keeps the row marked last, or takes the first row in sigh
     ).toBe(true);
     expect(await markInSight(page, drawn[1] ?? ""), "row 2 is in sight").toBe(true);
 
-    // Clear left no anchor. A shift-click marks row 5 on its own, so Clear returns to it.
     const anchorless = drawn[4] ?? "";
     const clear = bar(page).getByRole("button", { name: "Clear selection" });
     await mark(page, anchorless).click({ modifiers: ["Shift"] });
@@ -1915,8 +1658,6 @@ test("the bar's return keeps the row marked last, or takes the first row in sigh
     await expect(bar(page)).toHaveCount(0);
     await expect(mark(page, anchorless)).toBeFocused();
 
-    // Select all does not record a mark of its own. Move focus off the last marked row so a
-    // dismissal in another tab can remove it while the other rows stay marked.
     await mark(page, anchorless).click({ modifiers: ["Shift"] });
     await expectCount(page, 1);
     await bar(page).getByRole("button", { name: "Select all" }).click();
@@ -1931,8 +1672,6 @@ test("the bar's return keeps the row marked last, or takes the first row in sigh
     await other.close();
     await expect(row(page, anchorless)).toHaveCount(0);
 
-    // Scroll past the removed mark's place. Clear now returns to the first visible checkbox
-    // without moving the list.
     const placing = await sightOf(page, drawn[19] ?? "", "row");
     await list.evaluate((node, by) => {
       node.scrollTop += by;
@@ -1982,7 +1721,6 @@ test("beside the reading column, j from the focused selected row that the Dismis
   expect(
     (await dismissInbox({ dismiss_through: new Date().toISOString(), issue: issue.key })).dismissed
   ).toBe(1);
-  // Newer ordinary threads put the anchored row inside the loaded list, not at either end.
   await Promise.all(
     Array.from({ length: 40 }, (_, at) =>
       seedCommentThread(bulk.key, `Recent window ${at + 1}`, "The lease is kept.")
@@ -2000,7 +1738,6 @@ test("beside the reading column, j from the focused selected row that the Dismis
     expect(anchoredAt).toBeGreaterThan(25);
     expect(anchoredAt).toBeLessThan(loaded.length - 1);
     const list = inboxList(page);
-    // Measure the rows around both boundaries before restoring the first screen.
     await showLoadedRow(page, loaded, loaded[anchoredAt + 12] ?? "");
     await list.evaluate((node) => {
       node.scrollTop = 0;
@@ -2037,7 +1774,6 @@ test("beside the reading column, j from the focused selected row that the Dismis
     expect(after.window).toBe(before.window);
     expect(after.list).toBeGreaterThan(before.list);
 
-    // Repeat from the document column; the next plain thread replaces its actual scroller.
     await pickLoadedRow(page, loaded, anchoredId);
     const anchorView = inboxPane(page).locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchorView).toBeVisible();

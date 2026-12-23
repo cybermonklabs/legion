@@ -8,26 +8,17 @@ import (
 
 const markAge = 30 * 24 * time.Hour
 
-// Commit is one first-parent commit of the default branch.
 type Commit struct {
 	SHA         string
-	CommittedAt time.Time // committer time
+	CommittedAt time.Time
 }
 
-// Input is the replay range in first-parent chain order. Track holds the indexes into Chain of the
-// commits to measure, in increasing order. Patch(i) is called exactly once per index, in order
-// 0..len(Chain)-1, and returns commit i's file diffs; Measure keeps no patch after it asks for the
-// next, so the caller can release each as Measure takes it.
 type Input struct {
 	Chain []Commit
 	Track []int
 	Patch func(i int) ([]FileDiff, error)
 }
 
-// Result is one tracked commit's reading. Added is the lines its own first-parent diff added;
-// Standing is Added minus every line a later commit with CommittedAt <= Mark(tracked) removed;
-// Removals is one entry per such commit, in chain order. A commit's committer time decides, not
-// its place in the chain, since a commit can be dated before the one the chain holds before it.
 type Result struct {
 	Index    int
 	Added    int
@@ -35,17 +26,13 @@ type Result struct {
 	Removals []Removal
 }
 
-// Removal is the lines of a tracked commit that the commit at index By of Chain removed.
 type Removal struct {
 	By    int
 	Lines int
 }
 
-// Mark is the moment a commit committed at committedAt is read: 30 days after it.
 func Mark(committedAt time.Time) time.Time { return committedAt.Add(markAge) }
 
-// Measure replays every commit of in.Chain in order, carrying the lines of the commits in.Track
-// names, and reads each tracked commit at its mark. Its results are in the order of in.Track.
 func Measure(in Input) ([]Result, error) {
 	if in.Patch == nil {
 		return nil, errors.New("codesurvival: no patch to read")
@@ -85,8 +72,6 @@ func Measure(in Input) ([]Result, error) {
 	return results, nil
 }
 
-// applyPatch reads and applies one commit's patch in a frame of its own, so that the patch is
-// unreachable from Measure once it returns.
 func applyPatch(replay *replay, in Input, index int) error {
 	files, err := in.Patch(index)
 	if err != nil {
