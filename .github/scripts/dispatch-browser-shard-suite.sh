@@ -122,6 +122,11 @@ done
 
 if [ "$stack" = real ]; then
   : "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
+  if [ -n "${TEST_WORKSPACE:-}" ]; then
+    export DISPATCH_E2E_PG_BIN="${PGBIN:?Bazel must supply the postgresql_server tool}"
+  else
+    : "${DISPATCH_E2E_PG_BIN:?a direct browser run must name its PostgreSQL binaries}"
+  fi
 fi
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the cached outputs directory}
 # Keep socket paths short enough for the harness's Postgres Unix sockets. The runner's
@@ -313,9 +318,6 @@ trap 'on_signal 143' TERM
 mkdir -p "$RUNNER_TEMP/leg-report/rows" "$RUNNER_TEMP/dispatch-e2e-record" "$outputs"
 setsid "$scripts/dispatch-browser-samples.sh" sample "$RUNNER_TEMP/dispatch-e2e-record" &
 sampler=$!
-if [ "$stack" = real ]; then
-  export DISPATCH_E2E_PG_BIN="${PGBIN:?Bazel must supply the postgresql_server tool}"
-fi
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"

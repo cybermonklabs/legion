@@ -20,8 +20,9 @@ const OWNED_VARIABLE = "DISPATCH_E2E_CHROMIUM_NETLINK_OWNED";
 function runLibrary(): string {
   const named = process.env[LIBRARY_VARIABLE];
   if (named !== undefined && named !== "") return named;
-  if (process.env.TEST_SRCDIR) {
-    return join(process.env.TEST_SRCDIR, "_main/packages/dispatch/e2e/chromium-netlink.so");
+  const { TEST_SRCDIR, TEST_WORKSPACE } = process.env;
+  if (TEST_SRCDIR && TEST_WORKSPACE) {
+    return join(TEST_SRCDIR, TEST_WORKSPACE, "packages/dispatch/e2e/chromium-netlink.so");
   }
   const path = join(
     tmpdir(),
