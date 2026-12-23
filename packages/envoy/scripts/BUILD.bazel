@@ -655,10 +655,8 @@ exports_files(
 
 # The forced-order runs copy nats-server from the Go module cache, patch it with
 # internal/testnats/testdata/hooked and run `go test -tags odatrace -race` against the copy.
-# The intake and linked runs use declared Go and jq tools, a declared module proxy, and a copy
-# of their declared sources; of this directory they hold forced-order.sh alone, so a change to
-# another script here leaves their cached results. The daemon and v2.10.29 runs use the host Go
-# and the checkout.
+# The intake and linked runs copy only their declared sources, so each sourced helper must be
+# declared too. The daemon and v2.10.29 runs use the host Go and the checkout.
 # Each target holds what its go test compiles (go_srcs, and the packages' own files, whose odatrace
 # files no default build compiles) and the hooks. A package whose forced-order tests all skip fails.
 # A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
@@ -730,6 +728,7 @@ with_tools_test(
     ],
     data = [
         "forced-order.sh",
+        "forced-order-prepare.sh",
         ":forced_order_intake_go_srcs",
         "//:go_work",
         "//packages/daemon/internal/intake:all_files",
@@ -776,6 +775,7 @@ with_tools_test(
     ],
     data = [
         "forced-order.sh",
+        "forced-order-prepare.sh",
         ":forced_order_go_srcs",
         ":forced_order_linked_go_srcs",
         "//:go_work",

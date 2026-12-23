@@ -58,6 +58,7 @@ func TestStreamStatusCombinesOnlyPagesOfOneStream(t *testing.T) {
 // of one message, whether it refuses a purge and whether it allows a per-message TTL, each as the
 // answer says it.
 func TestStreamStatusDecodesDenyDeleteAndAllowMsgTTL(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, config                    string
 		denyDelete, denyPurge, allowTTL bool

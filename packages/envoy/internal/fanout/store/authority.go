@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -1112,10 +1113,6 @@ func (a *AuthorityWriter) readVisibility(ctx context.Context, project string) pr
 	return visibility
 }
 
-// read asks Cipher for project's repositories, bounded by the writer's ReadTimeout, and answers
-// them where Cipher gave a whole answer about project: a 200 whose body is at most
-// cipherAnswerMaxBytes and decodes as wire.ProjectRepositoriesResponse with that project and a
-// list. Every other outcome is its error.
 func (a *AuthorityWriter) read(ctx context.Context, project string) ([]string, error) {
 	bearer, err := a.cfg.CipherAccount.Read()
 	if err != nil {
@@ -1128,31 +1125,42 @@ func (a *AuthorityWriter) read(ctx context.Context, project string) ([]string, e
 		return nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+bearer)
-	response, err := a.client.Do(request)
-	if err != nil {
-		return nil, fmt.Errorf("ask Cipher: %w", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, cipherAnswerMaxBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read Cipher's answer: %w", err)
-	}
-	if response.StatusCode != http.StatusOK {
-		excerpt := bytes.TrimSpace(body)
-		if len(excerpt) > cipherErrorExcerpt {
-			excerpt = excerpt[:cipherErrorExcerpt]
+	for {
+		response, err := a.client.Do(request)
+		if err != nil {
+			return nil, fmt.Errorf("ask Cipher: %w", err)
 		}
-		return nil, fmt.Errorf("Cipher answered %d: %s", response.StatusCode, excerpt)
+		body, err := io.ReadAll(io.LimitReader(response.Body, cipherAnswerMaxBytes+1))
+		response.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("read Cipher's answer: %w", err)
+		}
+		if response.StatusCode != http.StatusOK {
+			excerpt := bytes.TrimSpace(body)
+			if len(excerpt) > cipherErrorExcerpt {
+				excerpt = excerpt[:cipherErrorExcerpt]
+			}
+			refused := fmt.Errorf("Cipher answered %d: %s", response.StatusCode, excerpt)
+			if response.StatusCode == http.StatusServiceUnavailable {
+				if wait, _ := serverwait.Read(response.Header, a.owner.clock.Now()); wait > 0 {
+					if err := a.owner.clock.Sleep(ctx, wait); err != nil {
+						return nil, fmt.Errorf("%w; waiting to ask Cipher again: %w", refused, err)
+					}
+					continue
+				}
+			}
+			return nil, refused
+		}
+		if len(body) > cipherAnswerMaxBytes {
+			return nil, fmt.Errorf("Cipher's answer is longer than %d bytes", cipherAnswerMaxBytes)
+		}
+		var answer wire.ProjectRepositoriesResponse
+		if err := json.Unmarshal(body, &answer); err != nil {
+			return nil, fmt.Errorf("decode Cipher's answer: %w", err)
+		}
+		if answer.Project != project || answer.Repositories == nil {
+			return nil, fmt.Errorf("Cipher answered for project %q with repositories %v, not a list for %s", answer.Project, answer.Repositories, project)
+		}
+		return answer.Repositories, nil
 	}
-	if len(body) > cipherAnswerMaxBytes {
-		return nil, fmt.Errorf("Cipher's answer is longer than %d bytes", cipherAnswerMaxBytes)
-	}
-	var answer wire.ProjectRepositoriesResponse
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return nil, fmt.Errorf("decode Cipher's answer: %w", err)
-	}
-	if answer.Project != project || answer.Repositories == nil {
-		return nil, fmt.Errorf("Cipher answered for project %q with repositories %v, not a list for %s", answer.Project, answer.Repositories, project)
-	}
-	return answer.Repositories, nil
 }

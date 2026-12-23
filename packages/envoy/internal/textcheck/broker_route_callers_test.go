@@ -162,6 +162,17 @@ var routeCallers = []callerRow{
 		why: "client: the edge listener's read of its projects' repositories",
 	},
 	{
+		files: []string{"packages/envoy/internal/fanout/store/authority.go"},
+		tests: []namedTest{
+			goTest("packages/envoy/internal/fanout/store", "TestAnAuthorityReadWaitsOutA503sRetryAfter"),
+			goTest("packages/envoy/internal/fanout/store", "TestAnAuthorityReadKeepsItsOriginalBoundAcrossRetries"),
+			goTest("packages/envoy/internal/fanout/store", "TestAnAuthorityReadEndsItsRetryWaitWithItsContext"),
+			goTest("packages/envoy/internal/fanout/store", "TestAnAuthorityReadRetriesOnlyA503WithAPositiveWait"),
+			goTest("packages/envoy/internal/fanout/store", "TestAnAuthorityPassRetriesCipherWithinItsBoundAndFailsOnlyTheUnreadableProject"),
+		},
+		why: "client: partition 0's bounded read of each project's repository authority",
+	},
+	{
 		files: []string{"packages/cipher-client/src/wire.ts"},
 		tests: []namedTest{
 			tsTest("packages/cipher-client/src/__tests__/retry-loop.test.ts", "Retry-After: a trade answered 503 asking 45 s trades again no sooner than 45 s"),

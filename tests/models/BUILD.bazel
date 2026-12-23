@@ -183,6 +183,7 @@ filegroup(
     srcs = ["manifest.json"] + glob([
         "delivery-promise/**",
         "fixture/**",
+        "role-epoch/**",
         "stall-notice-envoy/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],

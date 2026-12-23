@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Fan-out's repository-authority reader honors a broker 503's Retry-After
+  without extending the project's read deadline. A project that remains
+  unreadable keeps its last successful authority while other projects update.
+  Native-delivery checks include their model and forced-order preparation inputs.
+time: 2026-12-23T17:35:00Z
+custom:
+  Issue: INFRA-8633

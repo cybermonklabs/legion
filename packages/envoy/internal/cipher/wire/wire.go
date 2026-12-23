@@ -468,6 +468,7 @@ type MachineLookupRequest struct {
 // ProjectRepositoriesResponse keeps the broker's relayed Dispatch answer and its readers on one
 // declaration.
 type ProjectRepositoriesResponse struct {
+	// The Dispatch project key whose resolved issue repositories this answer lists.
 	Project string `json:"project"`
 	// Each repository, as owner/name, that an issue of the project resolves to, as Dispatch lists
 	// them: sorted, each once, and [] for none.
