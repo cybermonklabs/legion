@@ -35,6 +35,7 @@ inductive NativeNeed : Part → (RuleRunner.Event → Prop) → Prop where
   | retire attempt : NativeNeed .daemon (· = .retireOlder attempt)
   | recoverReady attempt : NativeNeed .daemon (· = .recoverReady attempt)
   | retireReady attempt : NativeNeed .daemon (· = .retireReady attempt)
+  | carriedWorkerNudge attempt owed : NativeNeed .daemon (· = .applyCarriedWorkerNudge attempt owed)
   | commitAsk id : NativeNeed .dispatch (fun label => timedEvent label = some (.base (.engine (.engine (.commitAsk id)))))
   | session attempt seq : NativeNeed .dispatch (fun label => ∃ owed, label = .duties (.session attempt seq owed))
   | workerSource attempt since : NativeNeed .dispatch (fun label => ∃ owed, label = .workerDueSource (.commit attempt since owed))
@@ -57,6 +58,7 @@ inductive ScopedNeed : (RuleRunner.State → RuleRunner.Event → Prop) → Prop
   | nativeDisposition issue epoch address source : ScopedNeed (NativeDispositionSelects issue epoch address source)
   | attachedDisposition issue epoch source : ScopedNeed (AttachedDispositionSelects issue epoch source)
   | dutyDisposition issue epoch duty : ScopedNeed (DutyDispositionSelects issue epoch duty)
+  | preTicketCancellation issue attempt source : ScopedNeed (PreTicketCancellationSelects issue attempt source)
   | rejectDecision obligation decision : ScopedNeed (DecisionRejectionSelects obligation decision)
 
 inductive SenderNeed : Part → SenderAction → Prop where
@@ -135,7 +137,8 @@ theorem temporalOfServices {rules : Rules} {r : Runner rules}
       fun id attempt => duty (.work id) attempt, fun id attempt => duty (.refusal id) attempt,
       fun d => native (.enqueue d), fun key attempt => duty (.parent key) attempt,
       fun issue attempt => native (.cancel issue attempt), fun id => native (.retire id),
-      fun attempt => native (.recoverReady attempt), fun attempt => native (.retireReady attempt)⟩
+      fun attempt => native (.recoverReady attempt), fun attempt => native (.retireReady attempt),
+      fun attempt owed => native (.carriedWorkerNudge attempt owed)⟩
   · refine ⟨fun e h => native (.dispatchTimed e h), fun id => native (.commitAsk id),
       fun attempt seq => native (.session attempt seq), fun attempt since => native (.workerSource attempt since),
       fun key outcome => native (.finalized key outcome), fun key outcome => native (.publishFinal key outcome),
@@ -143,7 +146,8 @@ theorem temporalOfServices {rules : Rules} {r : Runner rules}
       fun i a => native (.authorizeCancel i a), ?_,
       ⟨fun i ep addr effect => stateService (.nativeDisposition i ep addr effect),
        fun i ep effect => stateService (.attachedDisposition i ep effect),
-       fun i ep duty => stateService (.dutyDisposition i ep duty)⟩,
+       fun i ep duty => stateService (.dutyDisposition i ep duty),
+       fun i attempt source => stateService (.preTicketCancellation i attempt source)⟩,
       fun obligation decision => stateService (.rejectDecision obligation decision)⟩
     intro issue epoch
     simpa only [ServicesAt, Services, conclusionSelects, attachment] using stateService (.conclusion issue epoch)

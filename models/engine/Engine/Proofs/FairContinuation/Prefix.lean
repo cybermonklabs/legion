@@ -179,7 +179,7 @@ theorem Prefix.temporalJoin (p : Prefix rules cut) (tail : Runner rules) (unifor
     rw [(beforeCut.1 0 (Nat.zero_le _)).1, state, p.attachmentFixed cut (Nat.le_refl _)]
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · rcases daemon with ⟨handler, start, obsolete, retry, retrySender, expiry, due, exhausted, silent,
-      work, refusal, enqueue, parent, cancel, retire, ready, staleReady⟩
+      work, refusal, enqueue, parent, cancel, retire, ready, staleReady, carriedWorkerNudge⟩
     exact ⟨fun e h => liftNative (handler e h), fun key => liftNative (start key),
       fun id => liftNative (obsolete id), fun id => liftNative (retry id), fun id => liftSender (retrySender id),
       fun id => liftNative (expiry id), fun id since => liftNative (due id since), fun id => liftNative (exhausted id),
@@ -187,15 +187,15 @@ theorem Prefix.temporalJoin (p : Prefix rules cut) (tail : Runner rules) (unifor
       fun id attempt => liftDuty (refusal id attempt), fun duty => liftNative (enqueue duty),
       fun key attempt => liftDuty (parent key attempt), fun issue attempt => liftNative (cancel issue attempt),
       fun attempt => liftNative (retire attempt), fun attempt => liftNative (ready attempt),
-      fun attempt => liftNative (staleReady attempt)⟩
+      fun attempt => liftNative (staleReady attempt), fun attempt owed => liftNative (carriedWorkerNudge attempt owed)⟩
   · rcases dispatch with ⟨handler, ask, session, worker, finalize, publish, boot, attached, choice, cancel,
       conclude, dispositions, reject⟩
-    rcases dispositions with ⟨nativeDisposition, attachedDisposition, dutyDisposition⟩
+    rcases dispositions with ⟨nativeDisposition, attachedDisposition, dutyDisposition, preTicketCancellation⟩
     refine ⟨fun e h => liftNative (handler e h), fun id => liftNative (ask id),
       fun id sequence => liftNative (session id sequence), fun id since => liftNative (worker id since),
       fun key outcome => liftNative (finalize key outcome), fun key outcome => liftNative (publish key outcome),
       fun issue => liftNative (boot issue), ?_, fun key => liftNative (choice key),
-      fun issue attempt => liftNative (cancel issue attempt), ?_, ⟨?_, ?_, ?_⟩, ?_⟩
+      fun issue attempt => liftNative (cancel issue attempt), ?_, ⟨?_, ?_, ?_, ?_⟩, ?_⟩
     · intro issue fixed
       exact liftNative (attached issue (attachment.symm.trans fixed))
     · intro issue epoch
@@ -208,6 +208,8 @@ theorem Prefix.temporalJoin (p : Prefix rules cut) (tail : Runner rules) (unifor
       exact joinServicesAt p tail uniform state sender (attachedDisposition issue epoch source)
     · intro issue epoch duty
       exact joinServicesAt p tail uniform state sender (dutyDisposition issue epoch duty)
+    · intro issue attempt source
+      exact joinServicesAt p tail uniform state sender (preTicketCancellation issue attempt source)
     · intro obligation decision
       exact joinServicesAt p tail uniform state sender (reject obligation decision)
   · rcases envoy with ⟨receive, publish, reconnect, send⟩
