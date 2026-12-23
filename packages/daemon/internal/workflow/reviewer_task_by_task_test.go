@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// taskRecords holds the report snapshot under test and a transaction that minted its runs, with
-// the runner's context of that transaction (scoped: its commit scope and its held record of the
-// project barrier, runnerTx).
 type taskRecords struct {
 	record.Store
 	tx     pgx.Tx
@@ -86,12 +83,8 @@ func (s taskRecords) Runs(ctx context.Context, _ pgx.Tx, issues []string) ([]rec
 	return s.Store.Runs(ctx, s.tx, issues)
 }
 
-// roundKey is the issue of the tests of a review round read by task.
 const roundKey = "LEGION-208"
 
-// roundSteps is the steps of task of roundKey, an implementer's, a tester's and a reviewer's at
-// places 1 to 3, each worked by its role's n-th agent: the role's own name for n 1, else its
-// numbered name (`reviewer-2`).
 func roundSteps(task string, n int) []record.PlanStep {
 	name := func(role string) claim.Agent {
 		if n == 1 {
@@ -106,11 +99,6 @@ func roundSteps(task string, n int) []record.PlanStep {
 	}
 }
 
-// roundIssue is roundKey with a plan of three tasks (roundSteps): a, whose steps are each role's
-// first agent's, running at the step at place aAt, b, whose steps are each role's second agent's,
-// at the step at place bAt, each on a branch of its own, and c, which needs both and waits.
-// The record stands at the phase its tasks derive (issuePhaseOfTasks), with a's and b's steps as
-// its running steps (record.RunningOf).
 func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 	t.Helper()
 	stored := &record.StoredPlan{

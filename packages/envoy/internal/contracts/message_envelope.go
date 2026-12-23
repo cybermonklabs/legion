@@ -6,23 +6,15 @@ import "github.com/sjawhar/envoy/internal/id"
 // dedupe key it goes under, which the route sending it decides (MessageEnvelope,
 // AgentSendEnvelope), and the ids and the time the envelope is given as it is built.
 type Message struct {
-	// Source names who sent it; empty is "agent", a session's own message.
 	Source        string
 	SourceSession string
-	// Text is the message. Its first non-empty line, cut to 160 runes (OneLineSummary), is the
-	// envelope's payload summary.
-	Text string
-	// Payload, when set, is the envelope's payload as given, an empty one included. Unset, the
-	// payload is Text whole where the summary is not all of it (a longer or many-line message),
-	// and empty where it is.
-	Payload    *string
-	InReplyTo  string
-	Supersedes string
-	// Urgency and ExpectsReply left empty are absent from the envelope, as a sender that names
-	// neither left them.
-	Urgency      string
-	ExpectsReply ExpectsReply
-	ExpiresAt    *int64
+	Text          string
+	Payload       *string
+	InReplyTo     string
+	Supersedes    string
+	Urgency       string
+	ExpectsReply  ExpectsReply
+	ExpiresAt     *int64
 }
 
 // MessageEnvelope is the envelope m goes on the bus as under topic and dedupeKey: a fresh event

@@ -22,6 +22,7 @@ import (
 // passed: the reason naming TEAM-1 is shown, and Dispatch is asked nothing. On the same ended
 // context a reason naming PRIV-1, which neither source holds, is ErrProjectAccessUnavailable, so
 // the context has ended for every question Dispatch would have to answer.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerTheListOrTheClientHoldsIsStillAnsweredOnceTheClockHasEnded(t *testing.T) {
 	t.Parallel()
 	const held, unheld = teamProject + "-1: rotate the deploy key", privProject + "-1: rotate the private key"

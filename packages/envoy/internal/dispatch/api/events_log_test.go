@@ -35,9 +35,6 @@ func readEventLogPage(t *testing.T, handler http.Handler, query string) ([]event
 	return rows, byID
 }
 
-// readEventLogBehindHorizon reads the event log's first page until holds accepts it: the log
-// answers only the events at or below the server's safe horizon (sinceHorizon), which an event
-// write of the server's database keeps back for as long as it stays open (awaitHorizonRead).
 func readEventLogBehindHorizon(t *testing.T, handler http.Handler, database *store.Store, what string, holds func([]eventLogRow) bool) ([]eventLogRow, map[int64]json.RawMessage) {
 	t.Helper()
 	type page struct {
@@ -124,8 +121,6 @@ func TestEventLogPagesByAfterWithoutGapOrRepeat(t *testing.T) {
 	}
 	createProjectDocument(t, handler, "CORE", "Paged notes", "# Paged notes\n")
 
-	// Once one page holds them, the horizon stands above every event written so far, so the pages
-	// below read the same log.
 	whole, _ := readEventLogBehindHorizon(t, handler, database, "the event log, at least 5 events to page", func(rows []eventLogRow) bool {
 		return len(rows) >= 5
 	})

@@ -1,13 +1,5 @@
 package workflow
 
-// Every role of an issue works in one workspace, so while one role merges the base forward there
-// the worker of the phase the issue stands in is told to stop writing it (record.MergeForwardHold),
-// and told the new head once the merge lands (record.MergeForwardLanded). A worker that starts in a
-// phase while another role's merge forward of the current head is still open is told the same:
-// whatever move started it, forward or back, and wherever its task's steps put its phase, save a
-// move into the tester's or the reviewer's round, which withdraws the implementer's ask instead
-// and holds nobody (mergeForwardOnEntry).
-
 import (
 	"context"
 	"reflect"
@@ -25,23 +17,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// heldIn is the hold of the merge forward of conflictHead onto main to role, the worker of at, for
-// why: the message that tells role to stop writing the workspace while another role merges.
 func heldIn(role claim.Role, at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: role, Step: record.MergeForwardHold, Head: conflictHead, Base: "main", Phase: at,
 		Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
-// withdrawnIn is the implementer's withdrawal of the merge forward of conflictHead onto main, told
-// while the issue stands at at, for why: the message that the merge is no longer its work.
 func withdrawnIn(at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardWithdrawn, Head: conflictHead, Base: "main",
 		Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
-// queuedWithdrawalLeft is why the daemon's executor ends undelivered a queued withdrawal to role of
-// the merge forward of conflictHead on #42 of key, judged now as an attempt judges it
-// (MergeForwardAt), and "" where the attempt delivers it.
 func queuedWithdrawalLeft(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) string {
 	t.Helper()
 	var left string
@@ -54,31 +39,22 @@ func queuedWithdrawalLeft(t *testing.T, pool *pgxpool.Pool, key string, role cla
 	return left
 }
 
-// mergerAsked is the merger's ask of the merge forward of conflictHead onto main in merging, where
-// the merge comes next.
 func mergerAsked() record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
 		Phase: phase.Merging, Repo: "sjawhar/legion", PullRequest: 42, Why: record.ConflictMergeNext}
 }
 
-// approvesConflictHead is the reviewer's approval of conflictHead, a minute before the first read
-// of the merge state that finds it conflicting.
 func approvesConflictHead(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), 1, conflictHead, firstConflictRead.Add(-time.Minute))
 }
 
-// waitingOnTheMergeState is a pull request whose CI settled green on conflictHead and whose merge
-// state GitHub has not answered yet, so an approval of that head waits on the answer
-// (classify.RoundWaitsOnMergeState) and the reads that find the head conflicting decide the round.
 func waitingOnTheMergeState() record.PullRequest {
 	pr := settledGreen("ci")
 	pr.MergeState = record.MergeStateUnknown
 	return pr
 }
 
-// requiresCurrent is a base whose ruleset requires a pull request to be current with it before it
-// merges, with every check it requires green on the head.
 var requiresCurrent = &record.BaseRules{Required: []string{"ci"}, Strict: true}
 
 // The plan `implementer reviewer tester`: the reviewer approves the head, and a push to the base
@@ -244,11 +220,10 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
 	for _, tc := range []struct {
-		name  string
-		from  phase.Phase
-		start intake.Fact
-		to    phase.Phase
-		// started is what the start queued after the ask and its hold.
+		name    string
+		from    phase.Phase
+		start   intake.Fact
+		to      phase.Phase
 		started record.MergeForwardMessage
 	}{
 		{name: "the move into reviewing after the tester's completion withdraws the ask", from: phase.Testing,
@@ -360,17 +335,11 @@ func TestAWorkerRelaunchedWhileTheMergeIsOpenIsHeldAtItsReady(t *testing.T) {
 	}
 }
 
-// testerHeldWhileTheImplementerMerges is LEGION-208 on the default steps in testing, whose head
-// GitHub confirms conflicting with a base that requires a current head, where a daemon before this
-// one asked the implementer to merge the base forward and held the tester (legacyRoundAsk). It
-// fails the test unless those are the two merge-forward messages written.
 func testerHeldWhileTheImplementerMerges(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	return testerHeldOn(t, seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint")))
 }
 
-// testerHeldOn is testerHeldWhileTheImplementerMerges on pool, where seedConflictIssue left
-// its issue in testing and the test seeded what else it stands on (its plan and its runs).
 func testerHeldOn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	t.Helper()
 	why := record.ConflictRequiresCurrent
@@ -417,7 +386,6 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				// The run of the tester's entry where its task stands (entryRunOn).
 				entry, err := engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
 				if err != nil {
 					return err
@@ -453,13 +421,6 @@ func TestAPlannerHeldAtItsStartIsRefusedAtTheReplacedHead(t *testing.T) {
 	}
 }
 
-// plannerStartedWhileTheSecondMergeIsAsked is the issue of
-// TestAPlannerHeldAtItsStartIsRefusedAtTheReplacedHead on the steps implementer, reviewer,
-// planner: a first merge forward asked in reviewing landed, the head it left conflicts in its turn
-// and a second merge forward of that head is asked in reviewing, both by a daemon before this one
-// (legacyRoundAsk), and the reviewer's approval of that head started the planner, in planning,
-// while the second merge has not landed. It fails the test unless the issue stands in planning and
-// the record holds that second ask.
 func plannerStartedWhileTheSecondMergeIsAsked(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -577,13 +538,12 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 func TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		steps []string // none: today's plan, which the seed at at writes (seedConflictIssue)
-		at    phase.Phase
-		pr    record.PullRequest
-		ask   []string
-		land  []string
-		// legacy is whether the ask was recorded before the daemon stopped interrupting rounds.
+		name   string
+		steps  []string
+		at     phase.Phase
+		pr     record.PullRequest
+		ask    []string
+		land   []string
 		legacy bool
 	}{
 		{name: "the default steps, implementing", at: phase.Implementing, pr: settledGreen("lint"),

@@ -56,7 +56,6 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 		return nil
 	})
 	standAsRows(t, pool, issue.Key)
-	// Each task's step started, and its start wrote the run its worker runs (startStep).
 	seedRun(t, pool, issue.Key, 1, "a", 1, agentClaim(t, issue.Key, "implementer"), true)
 	seedRun(t, pool, issue.Key, 1, "b", 1, agentClaim(t, issue.Key, "reviewer"), true)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -147,13 +146,9 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				{id: "b", steps: steps, agents: agents, state: record.TaskWaiting},
 			}
 			if kind == "hand-on" {
-				// h's step holds the reviewer while b's start is handed to the workflow core, which
-				// holds b on its one wait for that agent (coreWait).
 				tasks = append(tasks, planTask{id: "h", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning,
 					place: stepPlace(1)})
 			}
-			// z, needing every other task and never started, is the plan's one task that no task
-			// needs, as intake requires (record.HoldPlanSinks).
 			var sinks []string
 			for _, task := range tasks {
 				sinks = append(sinks, task.id)
@@ -182,8 +177,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 			})
 			standAsRows(t, pool, key)
 			if kind == "hand-on" {
-				// b waits for the reviewer on the core's wait, and h's step leaves the reviewer with no
-				// fact of the issue to settle it.
 				coreWait(t, pool, engine, key, "b", stepPlace(position), role)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, "h"), stepPlace(1), record.TaskDone)
@@ -212,9 +205,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "task joined":
-				// The join of b ended: b's step, at its first place, waited for it. The end names the
-				// attempt, branch and needs that wait recorded, and is applied raw (joinEnds), so no
-				// other end of the join starts the step.
 				joinWaits(t, pool, key, 1, "b")
 				joinEnds(t, pool, engine, key, "b")
 			default:
@@ -223,7 +213,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					case "first start":
 						return engine.startReady(ctx, tx, issue, s.plan, TriggerImplementationReady, "")
 					case "hand-on":
-						// Name the issue for settlement to hand the free reviewer to b.
 						return engine.store.DeleteHandover(ctx, tx, key)
 					case "restart", "retry":
 						return engine.restart(ctx, tx, s, role, taskPull{}, func(at Standing) string {
@@ -247,7 +236,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				})
 			}
 			if kind == "first start" {
-				// The first start of b queued its join and started nothing: b's start is the one its join's end makes.
 				joinEnds(t, pool, engine, key, "b")
 			}
 			for _, got := range superviseRowsOf(t, pool, key, "start") {

@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// listReviews is every review of a document, newest first, as the review list route serves them.
 func listReviews(t *testing.T, handler http.Handler, artifactID string) []model.ArtifactReview {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/reviews", nil, "alice")
@@ -17,7 +16,6 @@ func listReviews(t *testing.T, handler http.Handler, artifactID string) []model.
 	return decodeBody[[]model.ArtifactReview](t, response)
 }
 
-// approvalRequestAsk is what the approval request route answers, with the documents its ask names.
 type approvalRequestAsk struct {
 	Ask *struct {
 		ID       string `json:"id"`
@@ -58,7 +56,6 @@ func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
 		request.Ask.Approval.Documents[1].ArtifactID != verification.Artifact.ID {
 		t.Fatalf("documents = %#v, want the spec then the Verification document", request.Ask.Approval.Documents)
 	}
-	// Either document finds the request, and each read names both.
 	for _, artifactID := range []string{issue.PrimaryArtifactID, verification.Artifact.ID} {
 		read := readApproval(t, handler, artifactID)
 		if read.Approval == nil || read.Approval.State != "awaiting" || read.Approval.AskID == nil || *read.Approval.AskID != request.Ask.ID {
@@ -166,7 +163,6 @@ func TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpe
 		}
 	}
 
-	// Without the flag the Verification document is requested on its own, as it always was.
 	requested := sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+verification.Artifact.ID+"/approval-requests", map[string]any{"actor": sessionActor()})
 	if requested.Code != http.StatusCreated {

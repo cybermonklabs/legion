@@ -10,6 +10,8 @@
 // nats.go's reconnect resumes a subscription with no word of what it missed. So a source says
 // when its connection is lost (Source.Disconnected), and the relay ends every view that was open
 // then rather than stitching the gap into it (api/live_agent.go).
+//
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package agentstream
 
 import (

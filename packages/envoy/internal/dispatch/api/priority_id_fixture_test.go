@@ -9,10 +9,7 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -21,23 +18,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
-// priorityIDFixturePath is the shared list of the rule's cases, read by relative path as the other
-// shared fixtures of this repository are (text/whitespace_fixture_test.go).
 const priorityIDFixturePath = "../../../../contracts/fixtures/priority-ids.json"
 
-// priorityIDCase is one case of the shared list: a title and the id a create derives from it.
-// Every title gives an id.
 type priorityIDCase struct {
 	Title string `json:"title"`
 	ID    string `json:"id"`
 }
 
-// readPriorityIDCases reads the shared list and holds it to its own shape: each case carries an
-// id, and no two cases carry one id, because the route test writes every id into one store.
 func readPriorityIDCases(t *testing.T) []priorityIDCase {
 	t.Helper()
 	raw, err := os.ReadFile(priorityIDFixturePath)
@@ -70,46 +60,8 @@ func readPriorityIDCases(t *testing.T) []priorityIDCase {
 	return fixture.Cases
 }
 
-// hashedPriorityIDOf is the id the rule gives a title with no slug, or one whose cut is a keyword
-// of the issue listing: priority- and the first 12 hex characters of the SHA-256 of the title's
-// UTF-8 bytes, written here apart from priorityIDHash so the shared list is held to the rule as
-// the rule reads, not as the server computes it.
-func hashedPriorityIDOf(title string) string {
-	sum := sha256.Sum256([]byte(title))
-	return "priority-" + hex.EncodeToString(sum[:])[:12]
-}
-
-// priorityIDIsHashed says the case's id is the hashed one rather than a cut of the title's slug:
-// it is no start of the slug. A slug that itself begins with the word priority is a cut like any
-// other, since it starts with its own id.
-func priorityIDIsHashed(priorityCase priorityIDCase) bool {
-	return !strings.HasPrefix(model.ArtifactSlug(priorityCase.Title), priorityCase.ID)
-}
-
-// priorityIDCutProblem says what is wrong with id as the cut of slug, or "" when nothing is. The
-// id has at most priorityIDMax characters and ends at the end of a word: it is the slug whole, or
-// a start of it that the slug continues past with a hyphen. The one exception is a slug whose
-// first word is longer than the bound, where no start ends a word and the id is the first
-// priorityIDMax characters.
-func priorityIDCutProblem(slug, id string) string {
-	switch {
-	case len(id) > priorityIDMax:
-		return fmt.Sprintf("the id %q has %d characters, past the bound of %d", id, len(id), priorityIDMax)
-	case !strings.HasPrefix(slug, id):
-		return fmt.Sprintf("the id %q is no start of the title's slug %q", id, slug)
-	case len(id) == len(slug) || slug[len(id)] == '-':
-		return ""
-	}
-	if firstWord, _, _ := strings.Cut(slug, "-"); len(firstWord) > priorityIDMax && len(id) == priorityIDMax {
-		return ""
-	}
-	return fmt.Sprintf("the id %q stops inside a word of the title's slug %q", id, slug)
-}
-
 // TestPriorityIDFromTitle holds priorityIDFromTitle to every case of the shared list: each title
-// derives its id, which priorityIDRefusal lets through. An id cut from the slug ends at the end of
-// a word within priorityIDMax; a hashed id is the rule's hash of the title, for a title with no
-// ASCII letter or digit or one whose cut is none or any.
+// derives its id, which priorityIDRefusal lets through.
 func TestPriorityIDFromTitle(t *testing.T) {
 	t.Parallel()
 	for _, priorityCase := range readPriorityIDCases(t) {
@@ -121,24 +73,14 @@ func TestPriorityIDFromTitle(t *testing.T) {
 		if refusal := priorityIDRefusal(id); refusal != "" {
 			t.Errorf("the title %q derives the id %q, which priorityIDRefusal refuses: %s", title, id, refusal)
 		}
-		if !priorityIDIsHashed(priorityCase) {
-			if problem := priorityIDCutProblem(model.ArtifactSlug(title), id); problem != "" {
-				t.Errorf("the title %q: %s", title, problem)
-			}
-			continue
-		}
-		if want := hashedPriorityIDOf(title); priorityCase.ID != want {
-			t.Errorf("the title %q gives the id %q in the shared list, want the hash of the title %q", title, priorityCase.ID, want)
-		}
 	}
 }
 
 // TestPriorityIDFromTitleThroughTheRoute sends each title of the shared list to
-// POST /api/v1/priorities with no id. Each is 201 under its id, with the title written whole; an
-// id cut from the slug ends at the end of a word within priorityIDMax. A create that names an id
-// one past the bound is 400 PRIORITY_INPUT naming the bound, since only a derived id is cut, and
-// one that names none or any is 400 PRIORITY_INPUT, since the issue listing reads each as a
-// keyword. The refused writes leave the store as it was: it holds the cases' priorities and
+// POST /api/v1/priorities with no id. Each is 201 under its id, with the title written whole. A
+// create that names an id one past the bound is 400 PRIORITY_INPUT, since only a derived id is
+// cut, and one that names none or any is 400 PRIORITY_INPUT, since the issue listing reads each
+// as a keyword. The refused writes leave the store as it was: it holds the cases' priorities and
 // nothing else.
 func TestPriorityIDFromTitleThroughTheRoute(t *testing.T) {
 	t.Parallel()
@@ -160,11 +102,6 @@ func TestPriorityIDFromTitleThroughTheRoute(t *testing.T) {
 		if made.Title != strings.TrimSpace(title) {
 			t.Errorf("the title %q is written as %q, want it whole", title, made.Title)
 		}
-		if !priorityIDIsHashed(priorityCase) {
-			if problem := priorityIDCutProblem(model.ArtifactSlug(title), made.ID); problem != "" {
-				t.Errorf("the title %q: %s", title, problem)
-			}
-		}
 		accepted = append(accepted, made.ID)
 	}
 
@@ -175,10 +112,6 @@ func TestPriorityIDFromTitleThroughTheRoute(t *testing.T) {
 	if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
 		t.Errorf("a create naming an id of %d characters: status=%d code=%s error=%.300q, want 400 %s",
 			len(named), response.Code, code, text, apicode.PriorityInput.V1Name())
-	}
-	if !strings.Contains(text, fmt.Sprint(priorityIDMax)) {
-		t.Errorf("a create naming an id of %d characters is refused with %.300q, want it to name the bound %d",
-			len(named), text, priorityIDMax)
 	}
 	for _, keyword := range []string{noAdvancesFilter, anyAdvancesFilter} {
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",

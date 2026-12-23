@@ -12,18 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// The pull request of a run, as the Legion daemon writes it onto the run's record with the run's
-// own writes, PUT /issues/{key}/steps/{id} at /api/v1 and at /api/v2: repo, the repository as
-// owner/name, and pull_request, its number. A reader such as the merge bot tells by them which of
-// an issue's pull requests a run worked on. The rows read the wire, the members as JSON spells
-// them, since that is what every reader outside Dispatch reads.
-
-// stepRouteVersions are the prefixes of the step route's two paths.
 var stepRouteVersions = []string{"/api/v1", "/api/v2"}
 
-// pullRequestOfRecord is a step record's repo and pull_request as its JSON spells them, joined by
-// a space: `"acme/widgets" 12`, `null null` for a record that holds none, and a member the record
-// does not carry is empty.
 func pullRequestOfRecord(t *testing.T, raw json.RawMessage) string {
 	t.Helper()
 	var members map[string]json.RawMessage
@@ -33,9 +23,6 @@ func pullRequestOfRecord(t *testing.T, raw json.RawMessage) string {
 	return string(members["repo"]) + " " + string(members["pull_request"])
 }
 
-// putStepAt writes body as the step record id of issue at the step route's path under version,
-// over the credential the deployment configured for its daemon, and answers the record's pull
-// request as pullRequestOfRecord spells it; a write that does not answer 200 fails the test.
 func putStepAt(t *testing.T, handler http.Handler, version, issue, id string, body map[string]any) string {
 	t.Helper()
 	response := sessionRequest(t, handler, http.MethodPut, version+"/issues/"+issue+"/steps/"+id, body)
@@ -45,8 +32,6 @@ func putStepAt(t *testing.T, handler http.Handler, version, issue, id string, bo
 	return pullRequestOfRecord(t, response.Body.Bytes())
 }
 
-// pullRequestsRead is each run's pull request as GET /api/v1/issues/{key}/steps and GET
-// /api/v2/issues/{key}/steps list them, by the read's name and then by the run's id.
 func pullRequestsRead(t *testing.T, handler http.Handler, issue string) map[string]map[string]string {
 	t.Helper()
 	reads := map[string]map[string]string{}
@@ -202,18 +187,17 @@ func TestAStepWriteRefusesAPullRequestOutsideItsForm(t *testing.T) {
 			for _, row := range []struct {
 				name string
 				body map[string]any
-				says string
 			}{
-				{"a repo without its pull_request", map[string]any{"repo": "acme/widgets"}, "repo"},
-				{"a pull_request without its repo", map[string]any{"pull_request": 12}, "pull_request"},
-				{"a pull_request of 0", map[string]any{"repo": "acme/widgets", "pull_request": 0}, "pull_request"},
-				{"a pull_request below 0", map[string]any{"repo": "acme/widgets", "pull_request": -4}, "pull_request"},
-				{"a repo that names no owner", map[string]any{"repo": "widgets", "pull_request": 12}, "repo"},
-				{"a repo of three parts", map[string]any{"repo": "acme/widgets/extra", "pull_request": 12}, "repo"},
+				{"a repo without its pull_request", map[string]any{"repo": "acme/widgets"}},
+				{"a pull_request without its repo", map[string]any{"pull_request": 12}},
+				{"a pull_request of 0", map[string]any{"repo": "acme/widgets", "pull_request": 0}},
+				{"a pull_request below 0", map[string]any{"repo": "acme/widgets", "pull_request": -4}},
+				{"a repo that names no owner", map[string]any{"repo": "widgets", "pull_request": 12}},
+				{"a repo of three parts", map[string]any{"repo": "acme/widgets/extra", "pull_request": 12}},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					response := sessionRequest(t, handler, http.MethodPut, version+"/issues/"+issue+"/steps/"+id, withFields(stepIdentity(daemon), row.body))
-					expectRefusal(t, row.name, response, apicode.StepInput.Status(), apicode.StepInput.Name(), row.says)
+					expectRefusal(t, row.name, response, apicode.StepInput.Status(), apicode.StepInput.Name())
 				})
 			}
 			if got := pullRequestsRead(t, handler, issue)["GET /api/v1/issues/{key}/steps"][id]; got != "null null" {

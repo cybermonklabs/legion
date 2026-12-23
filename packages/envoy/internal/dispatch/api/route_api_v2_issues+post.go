@@ -64,15 +64,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
-		// A new child is checked against its parent's status under the same lock as /api/v1.
 		Handler:  s.createIssueV2,
 		Resource: "issues", Kind: kindCollection, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: createIssueInput{}},
 		Shape: routeShape{
 			Status: http.StatusCreated, Response: model.Issue{}, Advice: writeAdvice{},
 			OtherAdvice: []any{suggestionsOnlyAdvice{}},
-			// An import whose reference already has an issue answers that issue with the advice
-			// and suggestions a create writes (issue_create.go, the existing-issue arm).
 			Also: []routeAnswer{{
 				Status: http.StatusOK, Body: model.Issue{},
 				Advice: writeAdvice{}, OtherAdvice: []any{suggestionsOnlyAdvice{}},
@@ -83,7 +80,6 @@ var _ = declareRow(func(s *server) routeRow {
 			},
 		},
 		Scope: scopeProjectInBody,
-		// The spec is seeded straight into the store (docs.SeedText), which opens no room.
 		Refusals: issueFieldRefusals(markdownWriteRefusals(
 			dependencyLoopRefusal, issueRefInvalidRefusal,
 			parentStatusConflictRefusal,
