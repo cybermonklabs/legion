@@ -51,11 +51,11 @@ var touchedTablePatterns = []struct {
 }
 
 // rowWritingPatterns are the statement forms that write a table's rows and that
-// touchedTablePatterns does not read, since no migration of the repository uses one: merge into,
-// copy … from, and a table created from a query (create table … as, with any of its column names,
-// access method, storage parameters, on commit action and tablespace, and select … into). The
-// create table … as form takes its statement whole, so that noData can leave out one that writes
-// no row.
+// touchedTablePatterns leaves out: a table created from a query (create table … as, with any of
+// its column names, access method, storage parameters, on commit action and tablespace, and
+// select … into) is a new table, so its creation locks no table a migration waits on, and no
+// migration of the repository runs a merge into or a copy … from. The create table … as form
+// takes its statement whole, so that noData can leave out one that writes no row.
 var rowWritingPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)\bmerge\s+into\s+(?:only\s+)?([\w."]+)`),
 	regexp.MustCompile(`(?is)\bcopy\s+([\w."]+)(?:\s*\([\w\s,"]*\))?\s+from\b`),
@@ -90,12 +90,15 @@ func TouchedTables(sql string) []string {
 
 // RowWrittenTables names, sorted and once each, the tables whose rows a statement of the migration
 // writes: the targets of insert into, update and delete from (TouchedTables' writes), and of the
-// forms that touchedTablePatterns does not read (rowWritingPatterns): merge into, copy … from, and a
-// table created from a query, by create table … as (but one created with no data) or select … into. It reads the migration as
-// TouchedTables does, so a write in a function's body or in dynamic SQL is not named, and in a do
-// block select … into names the variable it fills.
+// forms that touchedTablePatterns leaves out (rowWritingPatterns): merge into, copy … from, and a
+// table created from a query, by create table … as (but one created with no data) or
+// select … into. It reads the migration as TouchedTables does: a write in a function's body
+// quoted as a literal ($$ … $$ or '…') or in dynamic SQL is not named, the statements of an
+// SQL-standard body (begin atomic … end) are read as the migration's own, the stricter reading,
+// and in a do block select … into names the variable it fills.
 func RowWrittenTables(sql string) []string {
-	return tableNames(sql, func(t touch) bool { return t.writes == writesRows }, rowWritingPatterns)
+	writes := func(t touch) bool { return t.writes == writesRows }
+	return tableNames(sql, writes, rowWritingPatterns)
 }
 
 // tableNames names, sorted and once each, the tables of the touches keep keeps among the statements
