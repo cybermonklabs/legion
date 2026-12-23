@@ -67,13 +67,10 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoesAndAPrivateIssuesAskA
 	`, issue, brokerTestPerson).Scan(&conversation); err != nil {
 		t.Fatalf("send the session a message on the issue: %v", err)
 	}
-	// A cut after every thread above was written, by the database's own clock, which stamps them.
 	var cut time.Time
 	if err := rig.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&cut); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
 	}
-	// The document comment's body changes after the cut, so a read at the cut shows whether it
-	// read the row as the cut holds it or as it stands today.
 	const bodyAtCut, bodyAfterCut = "Use Plan.", "Use Plan, edited after the cut."
 	if edit := rig.asPerson(t, http.MethodPatch, "/api/v1/comments/"+documentComment, map[string]any{"body": bodyAfterCut}); edit.Code != http.StatusOK {
 		t.Fatalf("edit the document comment after the cut: status=%d body=%s", edit.Code, edit.Body.String())
@@ -81,17 +78,10 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoesAndAPrivateIssuesAskA
 
 	type focusedRead struct {
 		name, owner, focused, missing string
-		// as reads the focused route's answer for the missing id as its answer for the thread's.
-		as *strings.Replacer
-		// holds is what the focused answer carries when it serves the thread.
-		holds string
-		// hidden says that the thread lives on the private project's document, which a reader that
-		// cannot see the project is refused once it is private.
-		hidden bool
-		// byID says that the thread is an issue's ask, whose read by its id answers a reader that
-		// cannot see the private project as an id no ask holds, whatever the issue's ask list
-		// answers.
-		byID bool
+		as                            *strings.Replacer
+		holds                         string
+		hidden                        bool
+		byID                          bool
 	}
 	unheld := uuid.NewString()
 	read := func(name, owner, focused, id, missing, holds string, hidden bool) focusedRead {
@@ -113,9 +103,8 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoesAndAPrivateIssuesAskA
 	}, documentThreads...)
 
 	type reader struct {
-		name string
-		send func(path string) *httptest.ResponseRecorder
-		// readsPrivate is whether access.Resolve lets it read the private project once it is private.
+		name         string
+		send         func(path string) *httptest.ResponseRecorder
 		readsPrivate bool
 	}
 	browser := func(login string) reader {
@@ -204,9 +193,6 @@ func TestAFocusedThreadReadAnswersAReaderAsItsOwnerListDoesAndAPrivateIssuesAskA
 	check("public", unlistedPerson)
 	rig.makePrivate(t)
 	check("private", brokerTestPerson, listedPerson, unlistedPerson)
-	// At that cut the focused read takes the thread's document from its row as the cut holds it,
-	// and its caller as today's (viewerOf): a reader who cannot see the project now gets the answer
-	// of an id no row holds at the same cut, and one who can gets the thread.
 	atCut := "?as_of=" + cut.UTC().Format(time.RFC3339Nano)
 	for _, who := range []reader{browser(unlistedPerson), browser(listedPerson)} {
 		for _, pair := range documentThreads {

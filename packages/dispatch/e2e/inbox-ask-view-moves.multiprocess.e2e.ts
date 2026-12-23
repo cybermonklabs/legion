@@ -1,29 +1,6 @@
 /** @stack real its claim is what a reader sees and holds while moving through long Inbox
  *  threads at the page's own open mark in the built web app against the real server, whose RUM
  *  mark only a two-process stack serves */
-/*
- * An answered ask, a comment thread and an Agent conversation, each with 335 replies,
- * beside the Inbox list at 1440 px, moved at the page's own `dispatch.inbox.open` mark by End
- * and PageDown in the pane and one wheel turn over it, each from a fresh open in a context of its
- * own. A staged thread draws its first replies and the rest in the frames after; each move is made
- * while some are still undrawn, which the row requires (`judgeMove`).
- *
- * The page's first script wraps the RUM SDK's `addAction`, as `inbox-open-press` does, and reads
- * the thread at the mark in that same task (`drawnThread`, `inbox-open-press-record.ts`). From the
- * mark it holds every animation-frame callback the page asks for, so no staged frame draws more
- * replies before the move; the driver writes a draft into that thread's own composer, as its input
- * event does, puts the focus on the pane, and makes the move. A listener of the row's own, which
- * runs before any of the page's, reads the thread and lets the held frames go as the input reaches
- * the page, and the row reads the thread and what the reader holds at every frame after it until
- * the pane has stood still for `STILL_FRAMES` frames. The page's thread read mark is answered 204
- * without reaching the server, so the reader's row stays as the seed left it for the next move.
- *
- * It runs only where `INBOX_ASK_MOVES` says how: `on` runs the page as built, and `no-view-flush`,
- * the negative control, drops the listeners a staged thread draws every reply from at a reader's
- * view input (`VIEW_FLUSH_LISTENERS`) before the page's own scripts run. The control must break
- * the completed thread's navigation or show deferred content in view; merely missing the staged
- * interval proves neither. Each move's record is `<move>.json` under the row's output directory.
- */
 
 import { writeFileSync } from "node:fs";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
@@ -84,14 +61,11 @@ if (setting !== undefined && setting !== "on" && setting !== "no-view-flush") {
 const control = setting === "no-view-flush";
 
 const PROJECT = "MOVES";
-/** How long the page must have sent no read before the press. */
 const QUIET_MS = 1_500;
-/** How many frames the pane must stand still for, and the most frames a move is followed for. */
 const STILL_FRAMES = 20;
 const MOST_FRAMES = 600;
 const DRAFT = "A reply the reader keeps while the thread moves.";
 
-/** What the page's first script keeps of a move (`instrument`). */
 interface MovesState {
   target: string | null;
   composer: string;
@@ -124,7 +98,6 @@ declare global {
   }
 }
 
-/** The page's own record of a move, from its first script on. */
 function instrument({
   control,
   composer,
@@ -191,8 +164,6 @@ function instrument({
   };
   window.__moves = state;
 
-  // Every frame callback the page asks for runs through here, so the mark can hold those not yet
-  // run until the reader's input: no staged frame draws more replies between the mark and the move.
   const waiting = new Map<number, number>();
   const held = new Map<number, FrameRequestCallback>();
   let next = 0;
@@ -224,9 +195,6 @@ function instrument({
     }
   }).observe({ buffered: true, type: "resource" });
 
-  // The RUM SDK sets `window.DD_RUM` once it loads; its `addAction` is the call every mark of the
-  // page makes (`rumMark`, `lib/rum.ts`). The press's own mark is the first for an open that
-  // started at or after the press (`markPressedSince`).
   let api: DatadogRum | undefined;
   Object.defineProperty(window, "DD_RUM", {
     configurable: true,
@@ -294,11 +262,6 @@ function instrument({
   addListener.call(window, "wheel", moved, { capture: true, passive: true });
 
   if (!control) return;
-  // Staging registers capture listeners for a press, a touch and a wheel on the scroller in this
-  // order, the touch and wheel blocking, then one for keys on the window, then a scroll listener
-  // on the scroller. The opening hold takes passive capture listeners for a press, a wheel, a
-  // touch and a key, in another order, so a run is held back until its order and options show
-  // whose it is, and given back when it is not staging's.
   const stagingRun = ["pointerdown", "touchstart", "wheel"];
   let pending: { target: EventTarget; args: Parameters<EventTarget["addEventListener"]> }[] = [];
   let awaiting: "run" | "keydown" | "scroll" = "run";
@@ -355,7 +318,6 @@ function instrument({
   };
 }
 
-/** A reply of the long thread: a first line that names it, two paragraphs of words and a list. */
 function replyBody(number: number): string {
   const words = ["ledger", "mirror", "window", "replay", "lease", "clock", "batch", "shard"];
   const paragraph = (part: number) =>
@@ -415,7 +377,6 @@ async function seedLongThread(kind: MoveKind): Promise<LongThread> {
   } else {
     thread = await seedAgentThread({
       body: replyBody(0),
-      // A short final reply fits whole above the tall Agent composer, so End proves a live dwell mark.
       replies: Array.from({ length: 335 }, (_, index) =>
         index === 334
           ? "Reply 335 of the long thread: short enough to dwell above the Agent composer."
@@ -531,7 +492,6 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
       );
     }
   });
-  // The marks the page writes from the press on: the decoy it opened at is marked before.
   const readMarks: MoveRecord["readMarks"][number][] = [];
   let clickedAt = Number.POSITIVE_INFINITY;
   await page.route("**/api/v1/me/threads/*/read", async (route) => {
@@ -584,11 +544,7 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
         () => false
       );
     if (marked) {
-      // One staged batch React was already rendering at the mark still lands; the move follows it.
       await page.evaluate(() => window.__moves.whenHeld());
-      // The draft is written as the box's own input event writes it, with no key: a key reaches
-      // the staging's listener, and typing scrolls the box into view, either of which would draw
-      // the rest of the thread before the move.
       await page.evaluate(
         ({ drawn, draft, composer }: { drawn: string; draft: string; composer: string }) => {
           const boxes = document
@@ -605,7 +561,6 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
         },
         { composer: seed.composer, draft: DRAFT, drawn: seed.drawn }
       );
-      // The held frames keep this layout until the input, so one read aims it.
       const aim = await page.evaluate(
         ({ drawn, standIn }: { drawn: string; standIn: string }) => {
           const state = window.__moves;
@@ -618,7 +573,6 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
           state.before = state.readState();
           state.armedInput = true;
           const box = scroller.getBoundingClientRect();
-          // One wheel turn that brings the first undrawn reply's place to the middle of the pane.
           const place = result?.querySelector(standIn)?.getBoundingClientRect();
           return {
             delta: (place?.top ?? box.bottom) - box.top + box.height / 2,
@@ -634,14 +588,12 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
         await page.mouse.move(aim.x, aim.y);
         await page.mouse.wheel(0, aim.delta);
       }
-      // A move whose input never reached the page leaves `input` null, which its judgement names.
       await page
         .waitForFunction(() => window.__moves.done, undefined, { polling: 100, timeout: 30_000 })
         .catch(() => undefined);
     }
     await drainResponseBodies(reads);
     const threadRow = rows.filter((read) => read.at < clickedAt).at(-1)?.row ?? null;
-    // The move ended above, so this one read returns its finished, final record.
     const seen = await page.evaluate(() => {
       const {
         atInput,
@@ -681,7 +633,6 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
       (performance.now() - readStarted < minimum ||
         (owesMark && readMarks.length === 0 && performance.now() < deadline))
     ) {
-      // An absence must be observed through the same full second as the page's dwell.
       await pause(100);
     }
     await drainResponseBodies(reads);
@@ -738,8 +689,6 @@ for (const kind of ["answered-ask", "issue-comment", "agent"] as const) {
       }
     }
     if (control) {
-      // The control passes only where dropping the view flush breaks End, which shows the row
-      // can see what that flush keeps.
       expect(
         problems.End?.some(
           (problem) =>

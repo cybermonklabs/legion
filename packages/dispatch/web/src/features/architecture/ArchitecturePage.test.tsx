@@ -218,7 +218,6 @@ function renderPane(
 
 const rowFor = (title: string) => screen.getByRole("article", { name: new RegExp(`^${title},`) });
 
-// If this test fails because it is brittle, delete it.
 test("the header reads the source and scope, and root rows carry bars, counts, and the external badge", async () => {
   const pane = renderPane(fixture());
   try {
@@ -413,7 +412,6 @@ test("a component without prose shows the empty description", async () => {
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a work row's chevron expands the issue's children in place, dimming those counted elsewhere", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?component=web");
@@ -538,7 +536,6 @@ test("Refresh keeps the focus while the refresh runs", async () => {
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a refused Refresh goes to the shell's pending writes, and the button is ready again", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture());
@@ -669,7 +666,6 @@ test("?component= naming a component the model no longer has says so above the r
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a failed import shows the banner with the last model's commit and hatches every row; a stale source hatches too", async () => {
   const failed = renderPane(
     fixture({
@@ -760,7 +756,6 @@ test("the header has one line per source, each with its own commit, check time a
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a failed source hatches only its own rows and names its error and commit on its line; the healthy source's rows stay plain", async () => {
   const pane = renderPane(
     twoSources({ last_error: 'component id "docs" is already a component of CORE' })
@@ -1201,7 +1196,6 @@ const DETAILS_TOP = 900;
 const DETAILS_HEIGHT = 200;
 const WINDOW_HEIGHT = 800;
 
-// If this test fails because it is brittle, delete it.
 test("the opened component's details being brought into view is the page's own move", async () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const innerHeight = window.innerHeight;

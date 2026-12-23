@@ -1,15 +1,3 @@
-/** The judge of the thread comparison's launch (`inbox-open-press.md`, "The two-build rule").
- *  Each pair's state, read from its record (`pairState`), and the pairing it ran in name one cell
- *  of the scoring table (`SCORING`): later or not later in its pairing's frame count, left out of
- *  it, a failure of the candidate's kind, or a run that does not count, and whether the pair
- *  counts toward the caps. For each update kind of the fixed list
- *  (`inbox-thread-parity-launch.json`), a one-sided Fisher exact test compares the candidate/base
- *  count of later pairs with the base/base count of the same launch, with Holm's correction
- *  across the list at the fixed family level, and the same test must fail both controls' kinds.
- *  A second family of the same tests compares how often each pairing's pages drew different
- *  content in the frame both had painted in (the witness safeguard); a kind whose candidate/base
- *  or base/base pairs never recorded that frame is one the safeguard cannot decide. The verdict
- *  is that of the first step of `VERDICT_STEPS` with a finding. */
 import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -31,7 +19,6 @@ import {
   SEAT_CHECK,
 } from "./inbox-thread-parity-compare";
 
-/** The pairings a launch counts, each with its own fixed pair count. */
 export const PAIRING_KEYS = [
   "candidate/base",
   "base/base",
@@ -41,10 +28,6 @@ export const PAIRING_KEYS = [
 ] as const;
 export type PairingKey = (typeof PAIRING_KEYS)[number];
 
-/** The positive control: the candidate's web app built to draw the refresh update one frame late
- *  in the one pair of each `1 / rate` that `seed` picks (`web/src/lib/seeded-delay.ts`). At least
- *  `exactLagShare` of those chosen pairs must paint exactly one frame later than their partner,
- *  or the hook did not produce the lag it claims. */
 export interface PositiveControl {
   form: "seeded-refresh-delay";
   kind: string;
@@ -54,34 +37,23 @@ export interface PositiveControl {
   exactLagShare: number;
 }
 
-/** The inputs fixed before a launch, as `inbox-thread-parity-launch.json` holds them. */
 export interface ParityLaunchConfig {
   kinds: string[];
   pairs: Record<PairingKey, number>;
   familyLevel: number;
-  /** The witness safeguard's own Holm family level, apart from the frame tests' `familyLevel`. */
   witnessFamilyLevel: number;
-  /** The share of any pairing's pairs, over the run (`pairing`) and in any one kind (`kind`),
-   *  that may be unavailable; more makes the run no pass. */
   unavailableCaps: { pairing: number; kind: number };
   delayControl: { kind: string; event: string };
   positiveControl: PositiveControl;
 }
 
 export const ARMS = ["candidate", "delay-control", "positive-control"] as const;
-/** Which build A is in a block: the candidate itself, the candidate's web app built with one
- *  frame of delay on the delay control's event, or the positive control's build. */
 export type Arm = (typeof ARMS)[number];
-/** The selected page's build, then its partner's: `a` is the arm's A and `b` the frozen base. */
 export type Pairing = "ab" | "bb" | "aa";
-/** The rows a block runs: the selected-conversation row and every reply-pair row, or the
- *  selected-conversation row alone. */
 export type Rows = "all" | "selected-conversation";
 
 const SELECTED_CONVERSATION = "selected-conversation/";
 
-/** Each arm's rows and pairings. Base/base and candidate/candidate run in the candidate's arm
- *  only: a control is judged against the candidate arm's base/base pairs. */
 export const ARM_PLAN: Record<Arm, { rows: Rows; pairings: readonly Pairing[] }> = {
   candidate: { rows: "all", pairings: ["ab", "bb", "aa"] },
   "delay-control": { rows: "selected-conversation", pairings: ["ab"] },
@@ -110,34 +82,18 @@ export interface PlannedBlock {
   round: number;
   runs: number;
   rows: Rows;
-  /** The pairing's index of the block's first pair; its runs take the indices after it. */
   offset: number;
 }
 
-/** A block as its Job starts it, stored before the block runs, so the judge tells a block whose
- *  `pairs.json` was lost apart from one that never ran. */
 export interface StartedBlock extends PlannedBlock {
   job: number;
   configSha256: string;
 }
 
-/** A block as its Job ran it, written beside the block's Playwright output. */
 export interface BlockRecord extends StartedBlock {
   exit: number;
 }
 
-/** One pair as its run recorded it, or one run that recorded no pair of its kind: its pairing's
- *  index where known, its first paint frames from the release (null where a page's paint was not
- *  captured), the hook's own count of the draws it held on the selected page and on its partner,
- *  where the pages' drawn states read once their reads settled differ (`content`, from
- *  `*ContentDifferences` in `inbox-thread-parity-compare.ts`, with its row's own drawn
- *  differences), whether the reads did not settle within `SETTLE_BOUND_MS` or a retention page
- *  applied no registry answer requested after the release before its content was read
- *  (`unsettled`), where the pages drew different content in the frame both had painted in
- *  (`witness`, null where the pair recorded no such frame), why the frozen oracle's read holds
- *  nothing to compare
- *  (`oracle`), the error of a step after the drawn state was read, and the pair's failed checks,
- *  with its row's own. */
 export interface PairSummary {
   kind: string;
   run: string;
@@ -154,17 +110,12 @@ export interface PairSummary {
   checks: string[];
 }
 
-/** A block's pairs, or why its records could not be summarized (`refused`): a block whose drawn
- *  states were read but whose records the summary refused is no block that never ran. */
 export interface BlockPairs {
   block: BlockRecord;
   pairs: PairSummary[];
   refused?: string;
 }
 
-/** The pairings a pair can run in: the scoring table's columns. The seeded positive control's
- *  pairs split by its seed: `seeded chosen` is a pair of the control's kind whose index the seed
- *  chose, and `seeded unchosen` every other pair of that control. */
 export const COLUMNS = [
   "candidate/base",
   "base/base",
@@ -175,9 +126,6 @@ export const COLUMNS = [
 ] as const;
 export type Column = (typeof COLUMNS)[number];
 
-/** The states a pair's record can show, in the order `pairState` tests them: a pair is in the
- *  first state that holds. Content is judged wherever the settled drawn state was read, so the
- *  content states come before every state with no usable answer. */
 export const PAIR_STATES = [
   "no record",
   "hook count wrong",
@@ -194,7 +142,6 @@ export const PAIR_STATES = [
 ] as const;
 export type PairState = (typeof PAIR_STATES)[number];
 
-/** Each state as the report words it, after a count of pairs. */
 export const STATE_PHRASES: Record<PairState, string> = {
   "no record": "with no record: a crash or error before the drawn state was read, or no run",
   "hook count wrong": "whose hook count the build and the seed do not explain",
@@ -211,13 +158,6 @@ export const STATE_PHRASES: Record<PairState, string> = {
   "not later": "painted in the partner's frame or earlier",
 };
 
-/** The verdict's steps in order: the first step with a finding decides the verdict, and the
- *  report lists every finding of every step. `harness` is a fault of the harness or the builds,
- *  `content` content the candidate drew unlike its partner's, `instrument` a launch whose pair
- *  counts, controls, caps or witness frames cannot show what it claims, `frames` a kind the
- *  candidate paints later than base/base beyond chance, `witness` a kind whose candidate/base
- *  pages drew different content in the frame both had painted in more often than base/base's
- *  beyond chance, and `seats` pairs not balanced by seat. */
 const VERDICT_STEPS = [
   { step: "harness", verdict: "no pass" },
   { step: "content", verdict: "fail" },
@@ -228,10 +168,6 @@ const VERDICT_STEPS = [
 ] as const;
 type VerdictStep = (typeof VERDICT_STEPS)[number]["step"];
 
-/** What one pair counts as: later or not later in its pairing's frame count, left out of it, a
- *  failure of the candidate's kind (at the `content` step), or a run that does not count at the
- *  step named. `cap` counts the pair toward its pairing's caps. `lag` marks a chosen seeded pair
- *  that counts toward the exact-lag share (`exact`), or toward the record-only count beside it. */
 type Cell =
   | { outcome: "later" | "not later"; cap: boolean; lag?: "exact" | "two or more" }
   | { outcome: "excluded"; cap: boolean }
@@ -255,16 +191,6 @@ function row(...cells: [Cell, Cell, Cell, Cell, Cell, Cell]): Record<Column, Cel
   >;
 }
 
-/** The scoring table (`inbox-open-press.md`, "Scoring each pair"): each state's cell in each
- *  pairing, in `COLUMNS` order. A pair with no usable answer counts as later in candidate/base,
- *  so a candidate that never paints cannot drop out, and leaves the count elsewhere, so base/base
- *  cannot raise the bar and a control fails only on frames it drew later; it counts toward the
- *  caps in every pairing. Content that differs fails the candidate's kind in its pairings, is the
- *  harness's fault in base/base, and leaves a control's count as a pair with no usable answer
- *  does. A chosen seeded pair is the control's evidence of power, so one that is not a clean
- *  frame measurement ends the run. A hook count the build
- *  does not explain is a build fault in the candidate's pairings and a control that does not do
- *  what it claims in the controls'. */
 const SCORING: Record<PairState, Record<Column, Cell>> = {
   "no record": row(LATER_CAPPED, EXCLUDED, EXCLUDED, EXCLUDED, INSTRUMENT, EXCLUDED),
   "hook count wrong": row(HARNESS, HARNESS, HARNESS, INSTRUMENT, INSTRUMENT, INSTRUMENT),
@@ -280,7 +206,6 @@ const SCORING: Record<PairState, Record<Column, Cell>> = {
   "not later": row(NOT_LATER, NOT_LATER, NOT_LATER, NOT_LATER, NOT_LATER, NOT_LATER),
 };
 
-/** What the launcher records of a launch, beside its blocks' pairs. */
 export interface LaunchRecord {
   schema: 1;
   id: string;
@@ -291,9 +216,6 @@ export interface LaunchRecord {
   configText: string;
 }
 
-/** The strings the delay controls' hook (`web/src/lib/e2e-delay.ts`) puts in a bundle, and the
- *  ones each build must hold: none in the candidate's, and each control's own, which shows the
- *  check can see them. */
 export const HOOK_MARKERS = ["__dispatchE2EDelays", "__dispatchE2EPairIndex"] as const;
 const REQUIRED_MARKERS: Record<Arm, readonly string[]> = {
   candidate: [],
@@ -301,30 +223,22 @@ const REQUIRED_MARKERS: Record<Arm, readonly string[]> = {
   "positive-control": HOOK_MARKERS,
 };
 
-/** What one Job built, as its `builds.json` records it. */
 export interface JobBuilds {
   job: number;
   ref: string;
-  /** Each web bundle's digest: the sha256 of its files' sorted `sha256sum` lines. */
   web: Record<Arm | "base", string>;
-  /** The frozen base's server binary's sha256. */
   baseServer: string;
-  /** Each control's hook: the commit whose source holds it, those sources' blob ids, and the
-   *  build settings that turn it on in that control's bundle alone. */
   hooks: Record<
     "delay-control" | "positive-control",
     { commit: string; sources: Record<string, string>; env: Record<string, string> }
   >;
-  /** The `HOOK_MARKERS` each build's bundle holds. */
   markers: Record<Arm, string[]>;
 }
 
-/** The seeded positive control's `1 / rate`: one delayed pair in each run of that many. */
 function seededOneIn(control: PositiveControl): number {
   return Math.round(1 / control.rate);
 }
 
-/** The indices, of `pairs` positive-control pairs, whose refresh the seed chooses to delay. */
 export function chosenPairs(control: PositiveControl, pairs: number): number[] {
   const oneIn = seededOneIn(control);
   return Array.from({ length: pairs }, (_, index) => index).filter((index) =>
@@ -377,17 +291,12 @@ export function validateConfig(config: ParityLaunchConfig): void {
     throw new Error("the positive control's exact-lag share is not in (0, 1]");
 }
 
-/** The kinds a block of `rows` measures, in the fixed list's order. */
 export function rowKinds(config: ParityLaunchConfig, rows: Rows): string[] {
   return rows === "all"
     ? config.kinds
     : config.kinds.filter((kind) => kind.startsWith(SELECTED_CONVERSATION));
 }
 
-/** Job `job`'s blocks of a launch of `pairs` pairs for each pairing over `jobs` Jobs of `rounds`
- *  rounds. Every Job runs every arm, pairing and first page in each round, in an order that
- *  turns by one each round and each Job, so no arm runs at one end of every Job. Each pairing's
- *  pairs are indexed in Job, round and first-page order. */
 export function planJob(
   job: number,
   launch: { jobs: number; rounds: number; pairs: Record<PairingKey, number> }
@@ -425,9 +334,6 @@ export function planJob(
   }).flat();
 }
 
-/** The pairs of one block: every pair its `parity.json` snapshots hold, with the facts the
- *  scoring table reads, and one unrecorded pair for each run that recorded none of a kind, at
- *  that run's index where the block's pairs carry theirs. */
 export function summarizeBlock(
   config: ParityLaunchConfig,
   block: BlockRecord,
@@ -549,8 +455,6 @@ export function summarizeBlock(
   return pairs;
 }
 
-/** A block's `pairs.json`: its pairs, or, where its records cannot be read or summarized, why,
- *  so the judge tells a block whose drawn states were read apart from one that never ran. */
 export async function blockPairsOf(
   config: ParityLaunchConfig,
   block: BlockRecord,
@@ -579,9 +483,6 @@ function checkCount(count: number, of: number): void {
     throw new Error(`${count} of ${of} is not a count of pairs`);
 }
 
-/** The one-sided Fisher exact test of a first pairing's `later1` of `n1` against a second's
- *  `later2` of `n2`: the chance, with the two pairings' later pairs pooled, that the first holds
- *  `later1` or more of them. */
 export function fisherOneSided(later1: number, n1: number, later2: number, n2: number): number {
   checkCount(later1, n1);
   checkCount(later2, n2);
@@ -595,7 +496,6 @@ export function fisherOneSided(later1: number, n1: number, later2: number, n2: n
   return Math.min(1, p);
 }
 
-/** The two-sided exact binomial test of `k` of `n` at even odds. */
 export function binomialTwoSided(k: number, n: number): number {
   checkCount(k, n);
   let tail = 0;
@@ -610,9 +510,6 @@ export interface HolmStep {
   rejected: boolean;
 }
 
-/** Holm's step-down correction of `pValues` at family level `level`: the k-th smallest p meets
- *  `level / (m - k + 1)`, and the hypotheses are rejected in that order until one is not. Equal
- *  p values keep the list's order. */
 export function holm(pValues: readonly number[], level: number): HolmStep[] {
   const order = pValues
     .map((p, index) => ({ p, index }))
@@ -627,31 +524,21 @@ export function holm(pValues: readonly number[], level: number): HolmStep[] {
   return steps;
 }
 
-/** One pairing's pairs of one kind, by what the scoring table counts each as. */
 export interface PairingCounts {
   declared: number;
-  /** The pairs counted later and not later in the pairing's frame count, those left out of it,
-   *  those that fail the candidate's kind, and those that make the run no pass. */
   later: number;
   notLater: number;
   excluded: number;
   failing: number;
   noPass: number;
-  /** Of the pairs not later, those whose selected page painted in an earlier frame. */
   earlier: number;
-  /** The pairs that count toward the caps. */
   capped: number;
-  /** Pairs with the selected page in the first browser, and with its partner there. */
   selectedFirst: number;
   controlFirst: number;
-  /** Measured pairs in which the first browser's page painted later, and the second's. */
   firstLater: number;
   secondLater: number;
-  /** Pairs whose frame both pages had painted in was recorded, and of them those whose pages
-   *  drew different content in it, whatever the pair's state. */
   witnessRead: number;
   witnessDiffers: number;
-  /** The pairs in each state with no usable answer (`UNAVAILABLE_STATES`). */
   unavailable: Partial<Record<PairState, number>>;
 }
 
@@ -662,15 +549,10 @@ function allPairs(counts: PairingCounts): number {
 interface KindJudgement {
   kind: string;
   pairings: Partial<Record<Pairing, PairingCounts>>;
-  /** The test of the arm's `ab` later count against the candidate arm's base/base count; null
-   *  where the arm runs no row of the kind, which then enters Holm's correction at p = 1. */
   p: number | null;
   rank: number;
   threshold: number;
-  /** Holm's correction rejects the kind: its selected page paints later than chance allows. */
   later: boolean;
-  /** The same test and correction, in a family of their own, of the arm's `ab` count of pairs
-   *  whose pages drew different content in the frame both had painted in, against base/base's. */
   witness: { p: number | null; rank: number; threshold: number; differs: boolean };
 }
 
@@ -684,12 +566,10 @@ interface PositionJudgement {
   balanced: boolean;
 }
 
-/** A pair in a state the frame count does not measure, with what its record gives as reasons. */
 interface ListedPair {
   arm: Arm;
   pairing: Pairing;
   column: Column;
-  /** Null for runs the launch holds no block of, whose first page is not known. */
   first: PairSeats["first"] | null;
   kind: string;
   run: string;
@@ -707,11 +587,8 @@ interface Finding {
 export interface JudgeReport {
   schema: 2;
   verdict: "pass" | "fail" | "no pass";
-  /** Every finding's reason, in the order of `VERDICT_STEPS`. */
   reasons: string[];
   findings: Finding[];
-  /** The reasons of the steps whose verdict is no pass, and of those whose verdict is fail,
-   *  whichever step decided the verdict. */
   noPassCauses: string[];
   failCauses: string[];
   fixed: ParityLaunchConfig;
@@ -719,12 +596,7 @@ export interface JudgeReport {
   launch: Omit<LaunchRecord, "configText">;
   arms: { arm: Arm; kinds: KindJudgement[] }[];
   position: PositionJudgement[];
-  /** How many pairs of each pairing were in each state. */
   states: Record<Column, Partial<Record<PairState, number>>>;
-  /** The seeded positive control: each pair its seed chose, with the hook's own count of the
-   *  draws it held there, the pair's first paint frames and its state; how many chosen pairs
-   *  painted exactly one frame later than their partner, and how many two or more frames later,
-   *  a count that decides nothing; and the unchosen pairs the hook delayed. */
   seeded: {
     seed: number;
     oneIn: number;
@@ -741,7 +613,6 @@ export interface JudgeReport {
   };
   builds: JobBuilds[];
   outsideKinds: string[];
-  /** The pairings whose pairs went past either cap. */
   capsExceeded: string[];
   unmeasured: ListedPair[];
 }
@@ -750,7 +621,6 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-/** Each column as the report names it. */
 export const COLUMN_NAMES: Record<Column, string> = {
   "candidate/base": "candidate/base",
   "base/base": "base/base",
@@ -760,11 +630,6 @@ export const COLUMN_NAMES: Record<Column, string> = {
   "seeded unchosen": "the positive control's unchosen pairs",
 };
 
-/** What the hook's own count on the selected page must show for a pair of `kind` in `column`: a
- *  held draw (`some`) or none (`none`). The candidate and the base hold no hook; the delay
- *  control's hook holds each draw its event brings, and the seeded control's the chosen pairs'
- *  draws of its kind. The harness sets each page's count to 0 before each update, so the count
- *  is that update's own, and the partner page, the base's or the candidate's, holds none. */
 export function expectedHook(
   config: ParityLaunchConfig,
   column: Column,
@@ -784,7 +649,6 @@ export function expectedHook(
   }
 }
 
-/** The state a pair's record shows: the first of `PAIR_STATES` that holds. */
 export function pairState(pair: PairSummary, hook: "some" | "none"): PairState {
   if (!pair.recorded) return "no record";
   const held = pair.hookDelays ?? 0;
@@ -801,7 +665,6 @@ export function pairState(pair: PairSummary, hook: "some" | "none"): PairState {
   return lag === 1 ? "later by one frame" : lag > 1 ? "later by two or more frames" : "not later";
 }
 
-/** The column of a pair of `kind` and `index` that ran in `arm`'s `pairing`. */
 export function columnOf(
   config: ParityLaunchConfig,
   chosen: ReadonlySet<number>,
@@ -828,7 +691,6 @@ const MEASURED_STATES: readonly PairState[] = [
   "not later",
 ];
 
-/** The states with no usable answer, which count toward the caps in every pairing. */
 const UNAVAILABLE_STATES: readonly PairState[] = [
   "no record",
   "unsettled",
@@ -838,7 +700,6 @@ const UNAVAILABLE_STATES: readonly PairState[] = [
   "check failed",
 ];
 
-/** Where a no-pass run's excess toward the caps lies, as `judge.md` says it. */
 export function capsExcessLine(exceeded: readonly string[]): string {
   const candidate = exceeded.includes("candidate/base");
   const base = exceeded.includes("base/base");
@@ -879,9 +740,6 @@ function blockName(block: PlannedBlock & { job: number }): string {
   return `Job ${block.job}'s ${block.arm} ${block.pairing} ${block.first}-first round ${block.round} block`;
 }
 
-/** Judges a launch from its record, every block's pairs, every Job's builds and every block its
- *  Job marked started: each pair by its cell of `SCORING`, then the launch's own rules, then the
- *  verdict by `VERDICT_STEPS`. */
 export function judgeLaunch(
   launch: LaunchRecord,
   blocks: readonly BlockPairs[],
@@ -1058,7 +916,6 @@ export function judgeLaunch(
         pair
       )
     );
-    // A failed block whose pairs all measured has a failure no pair records, so no cell judged it.
     if (
       refused === undefined &&
       block.exit !== 0 &&
@@ -1090,8 +947,6 @@ export function judgeLaunch(
     for (let run = 0; run < block.runs; run += 1) indices.add(block.offset + run);
     lost.set(`${block.arm} ${block.pairing}`, indices);
   }
-  // A Job that recorded its builds and then stopped, as it does when it cannot store a block's
-  // started.json, leaves the blocks it never began; a Job with no builds is a harness finding.
   const begun = new Set([...stored, ...started.map(blockName)]);
   const unstarted = new Map<string, Set<number>>();
   for (const job of new Set(builds.map((entry) => entry.job).filter((job) => job <= launch.jobs)))
@@ -1168,7 +1023,6 @@ export function judgeLaunch(
         pairings: Object.fromEntries(
           (arm === "candidate" ? ARM_PLAN.candidate.pairings : (["ab", "bb"] as const)).flatMap(
             (pairing) => {
-              // A control's reference is the candidate arm's base/base, beside the control's own.
               const counted = counts.get(key(pairing === "ab" ? arm : "candidate", pairing, kind));
               return counted === undefined ? [] : [[pairing, counted]];
             }
@@ -1284,8 +1138,6 @@ export function judgeLaunch(
       step: "instrument",
       reason: `the positive control's hook did not produce the claimed lag: ${exactLag} of ${chosen.length} chosen pairs (${(exactLag / chosen.length).toFixed(3)}) painted exactly one frame later than the base, fewer than ${positive.exactLagShare}`,
     });
-  // The caps make a run no pass before its frame verdict: past them a broken instrument, not
-  // the builds, would decide. They hold for every pairing, candidate/candidate included.
   const overCaps = new Set<string>();
   for (const arm of ARMS)
     for (const pairing of ARM_PLAN[arm].pairings) {
@@ -1402,8 +1254,6 @@ const ARM_TITLES: Record<Arm, string> = {
   "positive-control": "The positive control",
 };
 
-/** The report for a person: the verdict and its reasons, the fixed inputs, and per kind the
- *  counts of every pairing, p, Holm's threshold and the verdict. */
 export function judgeMarkdown(report: JudgeReport): string {
   const { fixed, launch } = report;
   const lines = [
@@ -1592,7 +1442,6 @@ async function readJson<T>(path: string): Promise<T> {
   return JSON.parse(await readFile(path, "utf8")) as T;
 }
 
-/** The fixed pair counts, or `override` pairs for every pairing in a smoke launch. */
 function smokePairs(
   config: ParityLaunchConfig,
   override: string | undefined

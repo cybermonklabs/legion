@@ -450,7 +450,6 @@ test("a comment card's title reads each dispatch:// reference in it as its short
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("an ask part's card links the key after the byte order mark its text opens with, and a comment block's card of the same text links nothing", async () => {
   const ask = "22222222-2222-4222-8222-222222222222";
   const comment = "11111111-1111-4111-8111-111111111111";
@@ -693,7 +692,6 @@ test("Unfurl shows no card, and asks nothing, for a body with prose beside its r
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test(`Unfurl reads ${DISPATCH_BLOCK_UNITS}-character bodies of repeated schemes in one pass`, () => {
   const start = performance.now();
   const views = [];
@@ -714,7 +712,6 @@ test(`Unfurl reads ${DISPATCH_BLOCK_UNITS}-character bodies of repeated schemes 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("Unfurl reads a GitHub link trailed by a long closing run in one pass", () => {
   const githubRest = spyOn(api, "githubRest");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -832,7 +829,6 @@ test("a reference inside code shows no card", async () => {
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a card for a target with no title shows the reference as written and parses nothing", async () => {
   await warmMarkdownRenderer();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);

@@ -392,7 +392,6 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
             issue = text(actual[i]?.toUpperCase(), issuePattern);
             if (issue === undefined) return;
           } else if (segment === "{block_id}") {
-            // The dashboard escapes a block id whole, so `/` and `@` in one stay in its segment.
             if (decodeBlockId(actual[i] ?? "") === undefined) return;
           } else if (segment === "{session_id}") {
             if (!requestSession(actual[i])) return;
@@ -677,10 +676,7 @@ export interface Mark {
   estimate?: number | undefined;
   elementTiming?: "supported" | "unsupported" | "unknown" | undefined;
   browser?: string | undefined;
-  // Only an Inbox open's frame estimate whose page did not measure Element Timing as unsupported.
   missedPaint?: InboxOpenMissedPaint;
-  // Only an Inbox open's element end: the elements it credited, or `out of shape` where its page's
-  // record of them is, which cannot be told from a direct end.
   movedIntoView?: MovedIntoView | "out of shape";
   assetIdentityUnknown?: true;
   action: string | undefined;

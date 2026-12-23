@@ -1,10 +1,3 @@
-/**
- * What the rows of the Markdown painter's Inbox paint read of a body, task by task: which text
- * holders carry an `elementtiming`, whether an attached element was tagged, retagged or untagged
- * where it stood, and whether a holder that demands an entry showed all its words at every task
- * end after it reached the page; and the timed Inbox opens those rows run against.
- */
-
 import { spyOn } from "bun:test";
 import { act } from "@testing-library/react";
 
@@ -28,13 +21,8 @@ import {
   type MermaidRequest,
 } from "./mermaid-render.worker";
 
-/** What the fake add-on worker's answers wait for (`AddOnWorker`): a row that holds an add-on's
- *  answer sets its promise before the body asks. */
 export const addOnAnswers = { colours: Promise.resolve(), drawings: Promise.resolve() };
 
-/** The worker both drawing add-ons create, faked on the test's thread: a code block's colours,
- *  one colour over its whole text, once `addOnAnswers.colours` lets them come, and a diagram,
- *  drawn by the worker module itself, once `addOnAnswers.drawings` lets it. */
 export class AddOnWorker {
   private readonly listeners: ((event: { data: HighlightReply | MermaidReply }) => void)[] = [];
 
@@ -70,8 +58,6 @@ export class AddOnWorker {
   }
 }
 
-/** The elements that lay out as blocks of their own in a painted body: words inside one of these
- *  are its words, not the words of the element around it. */
 const BLOCKS = new Set([
   "blockquote",
   "details",
@@ -101,9 +87,6 @@ const BLOCKS = new Set([
   "ul",
 ]);
 
-/** Whether `node`'s own inline content holds words: words in it or in an inline element of it,
- *  and not words in a block inside it, in a drawing (`svg`), or in an owner's text box, which
- *  lays out as a box of its own (`INBOX_OPEN_TEXT_BOX_ATTRIBUTE`). */
 function holdsOwnWords(node: Node): boolean {
   for (const child of node.childNodes) {
     if (child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim() !== "") return true;
@@ -120,14 +103,10 @@ function holdsOwnWords(node: Node): boolean {
   return false;
 }
 
-/** Whether the open demands an entry of `holder`: an image, or an element whose own inline
- *  content holds words, as a loose list item's words, which sit in its paragraph, are not. */
 export function demandsWords(holder: Element): boolean {
   return holder.localName === "img" || holdsOwnWords(holder);
 }
 
-/** The elements of `root` the open demands an entry of that a reader is shown: each block, owner's
- *  text box and image that demands one (`demandsWords`), but none a closed disclosure hides. */
 export function shownDemands(root: Element): Element[] {
   return [...root.querySelectorAll("*")].filter(
     (element) =>
@@ -139,38 +118,27 @@ export function shownDemands(root: Element): Element[] {
   );
 }
 
-/** Every element of `root` the painter tags as it builds it (`INBOX_OPEN_PAINTED_HOLDERS`). */
 export function paintedHolders(root: Element): Element[] {
   return [...root.querySelectorAll(INBOX_OPEN_PAINTED_HOLDERS)];
 }
 
-/** A short name of `element` for a failure message: its tag and the start of its words. */
 export function described(element: Node): string {
   const words = (element.textContent ?? "").trim().slice(0, 40);
   return `${element.nodeName}${words === "" ? "" : ` "${words}"`}`;
 }
 
 export interface PaintWatch {
-  /** Reads the page as it stands at the end of a task, before React renders what the task
-   *  scheduled, which a browser does in a later task. */
   readonly taskEnded: () => void;
-  /** Each attached element whose `elementtiming` changed where it stood. */
   readonly retagged: () => readonly string[];
-  /** Each holder that demands an entry and showed different words at two task ends while it was
-   *  on the page: one attached before all its words were. */
   readonly partial: () => readonly string[];
   readonly stop: () => void;
 }
 
-/** The mutations under a node, from now on (`recordMutations`). */
 export interface MutationRecorder {
-  /** Every record since the last `take`: those the observer has handed its callback, as it does
-   *  at any microtask, and those it still holds. */
   readonly take: () => MutationRecord[];
   readonly stop: () => void;
 }
 
-/** Records the mutations `options` names under `root` (`MutationRecorder`). */
 export function recordMutations(root: Node, options: MutationObserverInit): MutationRecorder {
   const delivered: MutationRecord[] = [];
   const observer = new MutationObserver((records) => delivered.push(...records));
@@ -181,7 +149,6 @@ export function recordMutations(root: Node, options: MutationObserverInit): Muta
   };
 }
 
-/** Watches `root` from now on (`PaintWatch`). */
 export function watchPaint(root: HTMLElement): PaintWatch {
   const observer = recordMutations(root, {
     attributeFilter: ["elementtiming"],
@@ -218,24 +185,14 @@ export function watchPaint(root: HTMLElement): PaintWatch {
   };
 }
 
-/** The page's zero-delay tasks, held for a row to run one at a time (`pageTasks`). */
 export interface PageTasks {
-  /** Runs `task` as the browser runs a task, and reads the page at its end. */
   readonly run: (task: () => void) => void;
-  /** Runs one held task, if any, and answers whether it ran one. */
   readonly step: () => boolean;
-  /** Runs held tasks until `done` holds, at most `limit` of them. */
   readonly until: (done: () => boolean, limit?: number) => void;
   readonly pending: () => number;
   readonly restore: () => void;
 }
 
-/**
- * Holds the page's zero-delay tasks, as `stepPageTasks` does, and runs them one at a time, each
- * inside its own `act`, calling `ended` at the end of each task inside that act: before React
- * renders what the task scheduled, which a browser does in a later task. A paint the task made
- * React commit itself (`flushSync`) is on the page by then. Call `restore` in a `finally`.
- */
 export function pageTasks(ended: () => void): PageTasks {
   const tasks = new Map<number, () => void>();
   let nextId = -1;
@@ -288,16 +245,8 @@ export function pageTasks(ended: () => void): PageTasks {
   };
 }
 
-/** Where a timed open's result is: the thread `thread-1` in the page's main content. */
 const TIMED_RESULT = '#main-content [data-inbox-thread="thread-1"]';
 
-/**
- * Timed Inbox opens of the thread `thread-1` on a shown page whose main content is `main`, under
- * a stand-in for Chromium's Element Timing observer that delivers only the entries `paint` gives,
- * so an open waits for its paint until then or until `restore`. `open` presses and watches the
- * result as the Inbox does, with the selected result's identifier prefix. Call `restore` in a
- * `finally`.
- */
 export function timedInboxOpens(main: HTMLElement) {
   const rum = spyOnRum("changed");
   const timing = elementTimingObserver();
@@ -325,8 +274,6 @@ export function timedInboxOpens(main: HTMLElement) {
       if (stop === undefined) throw new Error("The open's result is not watched.");
       stops.push(stop);
     },
-    /** Has Chromium paint, at `renderTime`, every element of the main content that carries an
-     *  `elementtiming`, was not painted here before and `paints` takes. */
     paint(renderTime: number, paints: (element: Element) => boolean = () => true): void {
       const fresh = [...main.querySelectorAll("[elementtiming]")].filter(
         (element) => !painted.has(element) && paints(element)
@@ -334,7 +281,6 @@ export function timedInboxOpens(main: HTMLElement) {
       for (const element of fresh) painted.add(element);
       timing.emit(fresh.map((element) => elementPaint(element, renderTime)));
     },
-    /** The context of each open mark sent so far. */
     marks(): unknown[] {
       return rum.mark.mock.calls
         .filter(([name]) => name === "dispatch.inbox.open")

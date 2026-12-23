@@ -1,58 +1,18 @@
-/**
- * The run terms' check of the records of the issue's Jobs (inbox-open-press.md, "The timing
- * launch path"). Each record is a file that holds the Job's `placement` as `timing-placement.sh`
- * writes it: `run.json` of a c-open Job, `builds.json` of a two-build Job, `placement.json` of any
- * Job, the one a partial launch keeps among them.
- * A timed record passes when its placement names the issue's timing label (the value committed in
- * `timing-label`), a CPU request of 6 CPU (6000m), the machine type committed in
- * `timing-instance-type`, a processor model that every other timed record names too (the pod
- * cannot read its node's type, so the model is what it observed of the machine), the fixed CPU
- * work unit's duration before its browser started and after its last press
- * (`timing-calibration.mjs`), each inside the bound the terms post where they post one, a start
- * after the posted moment, a command that ended, the commit its side builds (the posted head or a
- * posted control on the candidate side, the frozen base on the base side) and a node that no other
- * Job of the record set held in an overlapping window. A record whose calibration falls outside
- * the bound is never judged: its Job is launched once more at the same head and terms. Every pair
- * of records with a node and a start is compared, whatever label each carries. A partial launch's
- * placement whose command never ended ends where the manager's record of the Job ended it (its
- * `endedFrom` names which time); one with no end at all, a Job the manager never showed, holds its
- * node from its start on. An untimed record is never of record: it is held to the label and the
- * commit, and shares no node with a timed one, but takes no CPU, machine, calibration or start
- * rule. Two records of one run must hold one placement.
- *
- *   bun e2e/acceptance/timing-record-check.ts --head <40-hex> [--base <40-hex>] \
- *     [--control <40-hex>]... [--after <RFC 3339>] [--calibration-bound <low ms>,<high ms>] \
- *     <record.json>...
- *
- * `--after` names the moment after which a timed Job must start, `TIMED_RUNS_AFTER` or later, and
- * `--calibration-bound` the bound the terms post for both calibration durations. It prints
- * `pass <file>`, `untimed <file>: never of record` or `fail <file>: <reasons>` for each record, and
- * `fail: no record is timed` where none is. It exits 0 when no record fails and one is timed, 1
- * when one fails or none is timed, and 2 when it cannot read its arguments or a file.
- */
-
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-/** The key of the one label every Job of the issue carries (`timing-job-launch.sh`). */
 export const TIMING_LABEL_KEY = "theorem.dev/timing-set";
-/** Its one value, committed beside the launch script, which takes no other. */
 export const TIMING_LABEL_VALUE = readFileSync(
   new URL("timing-label", import.meta.url),
   "utf8"
 ).trim();
-/** The CPU request, in thousandths of a CPU, that a timed Job's record must show. */
 const TIMING_CPU_REQUEST_MILLIS = 6000;
-/** The one machine type a timed Job runs on, committed beside the launch script, which pins it. */
 export const TIMING_INSTANCE_TYPE = readFileSync(
   new URL("timing-instance-type", import.meta.url),
   "utf8"
 ).trim();
-/** No timed run that started before the build cluster kept held requests counts. */
 const TIMED_RUNS_AFTER = "2026-12-16T04:14:04Z";
 
-/** Where and with what one Job ran, as `timing-placement.sh` writes it; `endedFrom` names the
- *  manager's time that `timing-job-launch.sh` took as the end of a command that never ended. */
 export interface Placement {
   readonly job: string;
   readonly runId: string;
@@ -74,15 +34,12 @@ export interface Placement {
   readonly pressure: unknown;
 }
 
-/** One run of `timing-calibration.mjs`: the median of its runs, each run, and the work's result. */
 export interface CalibrationUnit {
   readonly ms: number;
   readonly runs: readonly number[];
   readonly check: number;
 }
 
-/** The posted terms a record is held to; `after` is `TIMED_RUNS_AFTER` where unset, and with no
- *  `calibration` bound a timed record need only hold both calibration durations. */
 export interface RunTerms {
   readonly head: string;
   readonly base?: string;
@@ -91,13 +48,11 @@ export interface RunTerms {
   readonly calibration?: { readonly low: number; readonly high: number };
 }
 
-/** One record file: its name, for the verdict, and its parsed contents. */
 export interface StoredRecord {
   readonly name: string;
   readonly record: unknown;
 }
 
-/** A record's problems, and whether its Job was timed: an untimed record never counts. */
 export interface RecordVerdict {
   readonly name: string;
   readonly timed: boolean;
@@ -115,18 +70,15 @@ function text(value: unknown): value is string {
   return typeof value === "string" && value !== "";
 }
 
-/** The record's placement, typed only once each field is checked below. */
 function placementOf(record: unknown): Placement | undefined {
   if (typeof record !== "object" || record === null || !("placement" in record)) return undefined;
   const placement = record.placement;
   return typeof placement === "object" && placement !== null ? (placement as Placement) : undefined;
 }
 
-/** The problems of each record's placement, alone and against every other record's. */
 export function checkRecords(records: readonly StoredRecord[], terms: RunTerms): RecordVerdict[] {
   const after = terms.after ?? TIMED_RUNS_AFTER;
   const placements = records.map(({ record }) => placementOf(record));
-  // A run with no end at all, which the manager never showed, holds its node from its start on.
   const windows = placements.map((placement) => {
     const start = moment(placement?.startedAt);
     return start === undefined

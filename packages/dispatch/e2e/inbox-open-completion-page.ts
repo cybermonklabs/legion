@@ -1,12 +1,3 @@
-/** What `inbox-open-completion.e2e.ts` puts on a page and reads back from it: a record, kept from
- *  the page's first script on, of every Element Timing entry, every insertion into the page,
- *  every write of an `elementtiming` value to an element in the page, the reader's inputs and
- *  every Inbox open mark, with the open's result read in the call that makes its mark, and, for
- *  each open, the frames and entering transitions of the elements Chromium painted out of view
- *  (`watchMoves`); the judge that reads that record with the shared end rule
- *  (`web/src/lib/inbox-open-end.ts`), every input of the rule taken from the record and none from
- *  the application's watch, and that checks each element the mark credits from the record alone
- *  (`creditProblem`); and the seeds, holds and samplers its rows share. */
 import { writeFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
 import { DISPATCH_TIMING_HEADER } from "@legion/contracts/dispatch-api-limits";
@@ -47,19 +38,11 @@ import { isLiveSocketUrl } from "./live-socket-watch";
 import { settledState } from "./settled";
 import { expect, test } from "./test";
 
-/** How far apart the mark's end and the end rule's may be. Both are `renderTime`s of one entry;
- *  the mark takes its press from the event's own time, and the record reads the same event. */
 const END_TOLERANCE_MS = 1;
-/** How far a credited element's entering record may stand from where its mark's times put it:
- *  the mark gives ms from the press, and the press is read back from the credited paint. */
 const CREDIT_TOLERANCE_MS = 1;
-/** How long past the press's bound the row waits for the page's own mark. */
 const MARK_GRACE_MS = 3_000;
-/** How many frames after a mark the record is read, so a slice attached after the mark would be
- *  in it. */
 const FRAMES_AFTER_MARK = 10;
 
-/** A rectangle in the window's coordinates, as Chromium measured it. */
 interface Rect {
   readonly x: number;
   readonly y: number;
@@ -67,13 +50,10 @@ interface Rect {
   readonly height: number;
 }
 
-/** Where an element painted with no area stood when its entry arrived (`SeenEntry.clip`). */
 interface Clip {
   readonly element: Rect;
   readonly scroller: (Rect & { readonly top: number }) | null;
   readonly window: { readonly width: number; readonly height: number };
-  /** The first box around the element whose scrollport it stood wholly outside, and that box's
-   *  own scroll; null where none did. */
   readonly by: {
     readonly name: string;
     readonly box: Rect;
@@ -82,66 +62,43 @@ interface Clip {
   } | null;
 }
 
-/** A scroll of the pane's scroller: when, to where, and how tall its scrollport stood. */
 interface Scroll {
   readonly at: number;
   readonly top: number;
   readonly height: number;
 }
 
-/** One Element Timing entry as the page's own observer received it. */
 interface SeenEntry {
   readonly identifier: string;
-  /** The record's number for the entry's element (`CompletionState.elements`), null where
-   *  Chromium named none. */
   readonly element: number | null;
   readonly tag: string | null;
   readonly renderTime: number;
   readonly paintTime: number | null;
   readonly rect: Rect | null;
-  /** For an Inbox open's entry painted with no area, where its element stood when the entry
-   *  arrived: its box, the pane's scroller, and the first box around it that cut it off. */
   readonly clip?: Clip;
-  /** When the page received it. */
   readonly arrival: number;
 }
 
-/** An element of the open's result that the record found in view and demanded at the mark. */
 export interface ShownElement {
   readonly element: number;
   readonly identifier: string;
   readonly tag: string;
   readonly textBox: boolean;
   readonly words: string;
-  /** The latest time it, or an element around it, was put into the page, by the record's own
-   *  mutation records (`inboxOpenLatestInsertion`). */
   readonly inserted: number | null;
-  /** The names of the row's `OpenTarget.kinds` whose selector matches it or an element around it. */
   readonly kinds: readonly string[];
-  /** Whether it held, when it last went into the page, the words it holds at the mark: a holder
-   *  attached whole, whose one entry shows all its words. */
   readonly whole: boolean;
-  /** The part of the application's holder kinds (`INBOX_OPEN_HOLDER_KINDS`) whose candidate
-   *  selector it matches, the list that says what the application times; null for an element no
-   *  kind names, such as a thread's or the pane's header. */
   readonly holder: string | null;
 }
 
-/** The open's result as the record read it inside the call that made the open's mark. */
 export interface Decision {
   readonly moment: number;
-  /** `inbox-open:<newest generation>:<thread>:`, or null where no element carried the thread's
-   *  identifier at all. */
   readonly prefix: string | null;
   readonly shown: readonly ShownElement[];
-  /** Whether the result still held a body that formats later, or a byline still naming. */
   readonly pending: boolean;
   readonly naming: boolean;
   readonly active: number | null;
   readonly scrollTop: number | null;
-  /** The table cells of the result, and the elements inside them, that stood wholly outside their
-   *  table's scrollport on its sideways axis, by the record's own box arithmetic rather than the
-   *  end rule's in-view test. */
   readonly sidewaysOut: readonly number[];
 }
 
@@ -155,11 +112,9 @@ interface SeenMark {
 interface SeenInput {
   readonly type: string;
   readonly at: number;
-  /** A key's name, for a `keydown`. */
   readonly key?: string;
 }
 
-/** A write of an `elementtiming` value to an element that was in the page. */
 interface TagWrite {
   readonly at: number;
   readonly element: number;
@@ -167,8 +122,6 @@ interface TagWrite {
   readonly value: string | null;
 }
 
-/** An element of `OpenTarget.firstWords` as it stood when the record saw it put into the page,
- *  before the paint that showed it, and as it stands when the record is read. */
 interface Words {
   readonly element: number;
   readonly first: string;
@@ -185,19 +138,14 @@ interface CompletionState {
   readonly scrolls: Scroll[];
   readonly words: Map<number, string>;
   readonly elements: Element[];
-  /** The watch of the aimed open's elements painted out of view (`watchMoves`). */
   moves: MoveWatch | null;
-  /** Starts a watch for the next open, stopping the last one's. */
   watchMoves: () => void;
   idOf: (element: Element) => number;
   insertedAt: (node: Node) => number | undefined;
-  /** The latest time `node` or a node around it was put into the page. */
   latestOf: (node: Node) => number | undefined;
   inView: (element: Element) => boolean;
   flush: () => void;
   decide: () => Decision | null;
-  /** The mark of the open a row aimed the record at (`from`) on `row`: the first since the aim
-   *  whose own press stands at or after the aim (`markPressedSince`). */
   aimedMark: (marks: readonly SeenMark[], from: Aim, row: string) => SeenMark | undefined;
 }
 
@@ -207,40 +155,28 @@ declare global {
   }
 }
 
-/** What the record reads an open by: the row the press opens, the thread or ask its identifiers
- *  name, and the result's own elements. `kinds` names selectors a row asks about each shown
- *  element; `firstWords` selects elements whose words the record keeps as they were put in. */
 export interface OpenTarget {
   readonly row: string;
   readonly threadId: string;
   readonly scope: string;
   readonly kinds?: Readonly<Record<string, string>>;
   readonly firstWords?: string;
-  /** The body whose slices the record counts (`OpenEvidence.insertionMoments`); the whole result
-   *  where not given. */
   readonly slices?: string;
 }
 
-/** Everything the record holds of one open, read some frames after its mark. */
 export interface OpenEvidence {
   readonly target: OpenTarget;
   readonly mark: SeenMark | null;
   readonly inputs: readonly SeenInput[];
   readonly entries: readonly SeenEntry[];
   readonly tagWrites: readonly TagWrite[];
-  /** Tagged elements of `OpenTarget.slices` put into the page after the mark, read
-   *  `FRAMES_AFTER_MARK` frames later: a slice that attached after the open was marked. */
   readonly insertedAfterMark: number;
-  /** How many distinct moments put the tagged elements of `OpenTarget.slices` into the page. */
   readonly insertionMoments: number;
   readonly words: readonly Words[];
   readonly scrolls: readonly Scroll[];
-  /** What the open's watch saw of its elements painted out of view; null where none ran, and
-   *  absent from a record made before the record kept it. */
   readonly moves?: MovesSeen | null;
 }
 
-/** Where the record stood when a row aimed it at an open. */
 export interface Aim {
   readonly marks: number;
   readonly inputs: number;
@@ -260,7 +196,6 @@ export function threadTarget(
   };
 }
 
-/** The conversation of an Agent row, which the one-off message `root` alice sent starts. */
 export function agentTarget(root: string, extra: Pick<OpenTarget, "kinds"> = {}): OpenTarget {
   return {
     row: agentRowId(root),
@@ -270,8 +205,6 @@ export function agentTarget(root: string, extra: Pick<OpenTarget, "kinds"> = {})
   };
 }
 
-/** An ask's result, opened from its question row, the bare ask id, unless `extra` names another
- *  row: a decision's Reply row (`replyRowId`). */
 export function askTarget(
   ask: string,
   extra: Pick<OpenTarget, "kinds"> & { readonly row?: string } = {}
@@ -284,13 +217,6 @@ export function askTarget(
   };
 }
 
-/**
- * Before the page's first navigation, puts the record on it. It reads the shared end rule's
- * in-view and demanded tests, its insertion walk and the read-only move watch (`watchMoves`) from
- * their source text, so the page judges with the shared module rather than a copy, and names
- * each shown element's holder kind by the shared list's own candidate selectors. It takes the
- * aimed open's mark by the harnesses' shared rule (`MARK_PRESSED_SINCE_SCRIPT`).
- */
 export async function instrument(page: Page): Promise<void> {
   await page.addInitScript({ content: MARK_PRESSED_SINCE_SCRIPT });
   await page.addInitScript(
@@ -316,8 +242,6 @@ export async function instrument(page: Page): Promise<void> {
         return elements.length - 1;
       };
       const insertions = new WeakMap<Node, number>();
-      /** Each tagged element's words as they stood when it, or an element around it, last went
-       *  into the page, read before the paint that follows. */
       const insertedWords = new WeakMap<Element, string>();
       const allWordsOf = (element: Element) => (element.textContent ?? "").replace(/\s+/g, " ");
       const timingOf = (element: Element) =>
@@ -420,7 +344,6 @@ export async function instrument(page: Page): Promise<void> {
           { capture: true, passive: true }
         );
       }
-      // The page cannot resize the window: a resize is the reader's.
       addEventListener("resize", (event) =>
         state.inputs.push({ at: event.timeStamp, type: "resize" })
       );
@@ -555,8 +478,6 @@ export async function instrument(page: Page): Promise<void> {
             })),
         };
       };
-      // The RUM SDK sets `window.DD_RUM` once it loads; its `addAction` is the call every mark of
-      // the page makes (`rumMark`, `lib/rum.ts`), so the result is read in the call that marks.
       let rum: unknown;
       Object.defineProperty(window, "DD_RUM", {
         configurable: true,
@@ -592,7 +513,6 @@ export async function instrument(page: Page): Promise<void> {
   );
 }
 
-/** Points the record at `target`, the open the next press makes. */
 export async function aim(page: Page, target: OpenTarget): Promise<Aim> {
   await page.waitForFunction(() => window.DD_RUM !== undefined, undefined, { timeout: 30_000 });
   return page.evaluate((target) => {
@@ -610,9 +530,6 @@ export async function aim(page: Page, target: OpenTarget): Promise<Aim> {
   }, target);
 }
 
-/** Waits for the mark of the open `aim` pointed the record at (`CompletionState.aimedMark`), and
- *  reads the record `FRAMES_AFTER_MARK` frames later. A press that gives no mark within its bound
- *  and the grace after it answers a record with no mark. */
 export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Promise<OpenEvidence> {
   await page
     .waitForFunction(
@@ -677,8 +594,6 @@ export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Prom
     },
     { frames: FRAMES_AFTER_MARK, from, target }
   );
-  // Every open's record goes with the row, whatever its checks find, so a failure can be read
-  // element by element rather than from the mark's summary alone.
   const info = test.info();
   const path = info.outputPath(`open-${opens.next++}-${target.threadId}.json`);
   await writeFile(path, JSON.stringify(evidence));
@@ -686,11 +601,8 @@ export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Prom
   return evidence;
 }
 
-/** How many opens this worker has recorded, which names each record's file uniquely. */
 const opens = { next: 1 };
 
-/** Moves the column's selection off `row` where it stands on it, by a press on another row, since
- *  a press on the row already selected opens nothing. */
 export async function leaveRow(page: Page, row: string): Promise<void> {
   const where = await settledState(`the selection before ${row} is pressed`, [
     ["on the row", page.locator(`[data-inbox-row="${row}"][data-inbox-selected="true"]`)],
@@ -703,7 +615,6 @@ export async function leaveRow(page: Page, row: string): Promise<void> {
   }
 }
 
-/** Presses `target`'s row with the pointer and answers the record of the open it makes. */
 export async function openRow(page: Page, target: OpenTarget): Promise<OpenEvidence> {
   await leaveRow(page, target.row);
   const from = await aim(page, target);
@@ -711,9 +622,6 @@ export async function openRow(page: Page, target: OpenTarget): Promise<OpenEvide
   return awaitMark(page, from, target);
 }
 
-/** The first Inbox page of a row: alice's Inbox, opened at row `item` where given, so that no
- *  press lands on a row the page opened with or read before it; else once the column has selected
- *  a row by itself. */
 export async function openInbox(page: Page, item?: string): Promise<void> {
   if (item === undefined) {
     await page.goto("/?assignee=everyone");
@@ -728,7 +636,6 @@ export async function openInbox(page: Page, item?: string): Promise<void> {
   );
 }
 
-/** The end rule's entry for each of the record's entries. */
 function ruleEntries(entries: readonly SeenEntry[], moment: number): InboxOpenEntry<number>[] {
   return entries
     .filter((entry) => entry.arrival <= moment)
@@ -741,31 +648,18 @@ function ruleEntries(entries: readonly SeenEntry[], moment: number): InboxOpenEn
     }));
 }
 
-/** What the record says of one open, read with the shared end rule. */
 export interface Judgement {
   readonly renderSource: unknown;
   readonly missedPaint: unknown;
-  /** The press: the latest click or key the record saw at or before the time the mark's own
-   *  `press_to_mark_ms` points at. */
   readonly press: number | null;
-  /** The mark's end: its press and its `duration_ms`. */
   readonly markEnd: number | null;
-  /** The end rule over the record: the demanded elements in view at the mark, their entries the
-   *  page had by then, their insertions, and the frames, entering records and reader's acts that
-   *  credit an element the page's layout moved into view. */
   readonly rule: InboxOpenEnd<number> | null;
-  /** The end rule over each shown element alone: its own latest valid entry, or why it has none. */
   readonly own: Readonly<Record<number, InboxOpenEnd<number>>>;
   readonly shown: readonly ShownElement[];
-  /** The shown elements whose own latest valid entry is the rule's end. */
   readonly endedOn: readonly ShownElement[];
-  /** Why the record, read without the end rule, refutes an element the mark credits
-   *  (`creditProblem`), or names one the rule credits and the mark does not: empty where the
-   *  record bears out every credit. */
   readonly creditProblems: readonly string[];
 }
 
-/** One element an Inbox open's mark credits (`moved_into_view`), its times in ms from the press. */
 interface MovedIntoView {
   readonly id: string;
   readonly entered_ms: number;
@@ -773,15 +667,6 @@ interface MovedIntoView {
   readonly render_ms: number;
 }
 
-/**
- * Why the record refutes `item`, an element the mark credits, read from the record alone and not
- * through the end rule, or null where the record bears it out: an element in view at the mark
- * that carries the credited identifier under `prefix` was painted out of view after its latest
- * insertion (`p`); the record's own watch saw it enter view at `t`, its first entering record after
- * `p`, at or before the mark's `moment`; none of `readerActs` came in `(p, t]`; an entry of
- * `paint_id` was painted at or after the frame sample before `t` and at or before `t`; and `t` and
- * that entry's `renderTime` stand where the mark's `entered_ms` and `render_ms` put them.
- */
 function creditProblem(
   evidence: OpenEvidence,
   shown: readonly ShownElement[],
@@ -864,7 +749,6 @@ export function endOf(result: InboxOpenEnd<number> | null | undefined): number {
   return result !== null && result !== undefined && "end" in result ? result.end : Number.NaN;
 }
 
-/** The inputs an Inbox open's press starts from (`beginNamedPress`): a click on a row, or a key. */
 const PRESS_INPUTS = ["click", "keydown"];
 
 export function judge(evidence: OpenEvidence): Judgement {
@@ -873,9 +757,6 @@ export function judge(evidence: OpenEvidence): Judgement {
   const decision = mark?.decision ?? null;
   const pressToMark = context.press_to_mark_ms;
   const derived = mark !== null && typeof pressToMark === "number" ? mark.at - pressToMark : null;
-  // The page reads its clock for `press_to_mark_ms`, then in the same task calls the SDK whose
-  // `addAction` the record stamps as `mark.at`: the press stands at or before `derived`, by
-  // whatever ran or paused between the two reads. The tolerance covers the subtraction's rounding.
   const pressed =
     derived === null
       ? []
@@ -952,11 +833,6 @@ export function judge(evidence: OpenEvidence): Judgement {
   };
 }
 
-/** Holds the open to the end the shared rule gives over the record: an element mark, its end at
- *  the rule's end, every element the mark credits borne out by the record read without the rule
- *  (`creditProblem`), and every element the rule counts one the application times, so a mark timed
- *  on a header, which no holder kind names, fails. Answers the judgement for the row's own
- *  checks. */
 export function expectElementEnd(evidence: OpenEvidence, what: string): Judgement {
   const judged = judge(evidence);
   const words = new Map(judged.shown.map((element) => [element.element, element.words]));
@@ -989,15 +865,12 @@ export function expectElementEnd(evidence: OpenEvidence, what: string): Judgemen
   return judged;
 }
 
-/** The shown elements of `kind`, each with its own latest valid entry. */
 export function shownOf(judged: Judgement, kind: string): { element: ShownElement; end: number }[] {
   return judged.shown
     .filter((element) => element.kinds.includes(kind))
     .map((element) => ({ element, end: endOf(judged.own[element.element]) }));
 }
 
-/** Holds that an element of `kind` was in view at the mark with a valid entry of its own, counted
- *  in the end, which is no earlier than that entry. */
 export function expectCounted(judged: Judgement, kind: string, what: string): number {
   const found = shownOf(judged, kind);
   expect(found.length, `${what}: an element of ${kind} in view at the mark`).toBeGreaterThan(0);
@@ -1012,12 +885,6 @@ export function expectCounted(judged: Judgement, kind: string, what: string): nu
   return Math.max(...ends);
 }
 
-/** Holds every shown element of `kind` to all its words at its first paint. Each held, when it
- *  last went into the page, the words it holds at the mark, so its one entry shows all of them;
- *  and each that holds words holds at the mark the whole of one of `texts`, the words the row
- *  seeded for the holders of `kind` as the page draws them. A holder that went in with part of
- *  its words and gets the rest only after the mark holds that part at both reads, so only
- *  `texts` refutes its first paint. */
 export function expectWholeHolders(
   judged: Judgement,
   kind: string,
@@ -1040,7 +907,6 @@ export function expectWholeHolders(
   ).toEqual([]);
 }
 
-/** Holds that the open ended on the paint of an element of `kind`. */
 export function expectEndedOn(judged: Judgement, kind: string, what: string): void {
   expect(
     judged.endedOn.some((element) => element.kinds.includes(kind)),
@@ -1048,8 +914,6 @@ export function expectEndedOn(judged: Judgement, kind: string, what: string): vo
   ).toBe(true);
 }
 
-/** Holds the mark's end, its press and `duration_ms`, to no earlier than `paint`: the
- *  `renderTime` of a paint the row read from the page's own entries, not through the end rule. */
 export function expectEndNoEarlierThan(judged: Judgement, paint: number, what: string): void {
   expect(
     judged.markEnd ?? Number.NaN,
@@ -1057,14 +921,8 @@ export function expectEndNoEarlierThan(judged: Judgement, paint: number, what: s
   ).toBeGreaterThanOrEqual(paint - END_TOLERANCE_MS);
 }
 
-/** How long after the press the mark's own clock read may stand: what ran between the page's read
- *  of its clock for `press_to_mark_ms` and the record's stamp of the mark, a task's tail. A clock
- *  started again at a later moment, such as a read's answer, stands that much after the press. */
 const PRESS_READ_TOLERANCE_MS = 50;
 
-/** Holds the mark to the original press, the row's first click after `aim`: the judge's press is
- *  that click, and the mark's own press, `press_to_mark_ms` back from the mark, stands at it.
- *  Answers the click's time. */
 export function expectTimedFromPress(evidence: OpenEvidence, what: string): number {
   const click = evidence.inputs.find((input) => input.type === "click")?.at;
   expect(click, `cannot decide: ${what}: the record saw no click on the row`).toBeDefined();
@@ -1083,15 +941,12 @@ export function expectTimedFromPress(evidence: OpenEvidence, what: string): numb
   return click ?? Number.NaN;
 }
 
-/** The application writes each `elementtiming` value as it builds the element, off the page: no
- *  write reaches an element that is in the page. */
 export function expectTagsWrittenAtBuild(evidence: OpenEvidence, what: string): void {
   expect(evidence.tagWrites, `${what}: writes of elementtiming to elements in the page`).toEqual(
     []
   );
 }
 
-/** One issue of project DONE, with `spec` as its spec where given, and the session live. */
 export async function seedIssue(spec?: string): Promise<string> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "DONE", name: "Inbox open completion" });
@@ -1108,12 +963,9 @@ export type Author = "session" | "other" | "bob";
 export interface SeededThread {
   readonly root: string;
   readonly replies: readonly string[];
-  /** The id of the document the root's anchor stands in, for a thread anchored in the spec. */
   readonly artifact: string | null;
 }
 
-/** A thread alice roots on `issue`, anchored to `quote` of its spec where given, with `replies`
- *  written by the session unless each says another author. */
 export async function seedThread(
   issue: string,
   root: string,
@@ -1133,8 +985,6 @@ export async function seedThread(
   return { artifact: head.anchor?.artifact_id ?? null, replies: ids, root: head.id };
 }
 
-/** Waits for alice's Inbox to list each thread of `roots`, as Reply rows or, where `kind` says,
- *  Agent rows. */
 export async function awaitListed(
   roots: readonly string[],
   kind: "agent" | "reply" = "reply"
@@ -1150,7 +1000,6 @@ export async function awaitListed(
     .toEqual([]);
 }
 
-/** A cyclic redundancy check of PNG's chunks (ISO 3309), by its table. */
 const CRC_TABLE = Array.from({ length: 256 }, (_, byte) => {
   let crc = byte;
   for (let bit = 0; bit < 8; bit += 1) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
@@ -1168,7 +1017,6 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return Buffer.concat([length, body, check]);
 }
 
-/** A PNG of one colour, `width` by `height`: a picture Chromium paints at a size of its own. */
 function solidPng(width: number, height: number): Uint8Array<ArrayBuffer> {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
@@ -1189,14 +1037,11 @@ function solidPng(width: number, height: number): Uint8Array<ArrayBuffer> {
 }
 
 export interface SeededPicture {
-  /** The Markdown that embeds it at version 1. */
   readonly markdown: string;
-  /** The path its bytes are read from. */
   readonly bytes: string;
   readonly slug: string;
 }
 
-/** Uploads a picture of `width` by `height` to `issue` as `name`. */
 export async function seedPicture(
   issue: string,
   name: string,
@@ -1216,14 +1061,10 @@ export async function seedPicture(
   };
 }
 
-/** The public repository and commit a snippet's line link names, answered by the fake GitHub. */
 const SNIPPET_REPO = "acme/inbox-completion";
 const SNIPPET_COMMIT = "3826c0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7";
 const SNIPPET_PATH = "src/first.go";
 
-/** Seeds the fake GitHub with a file whose lines a link names, and a project that names its
- *  repository, since the snippet route answers lines only to a reader who sees such a project.
- *  Answers the link to lines `from` to `to`. */
 export async function seedSnippet(from: number, to: number): Promise<string> {
   await seedFakeGithub({
     [SNIPPET_REPO]: {
@@ -1240,8 +1081,6 @@ export async function seedSnippet(from: number, to: number): Promise<string> {
   return `https://github.com/${SNIPPET_REPO}/blob/${SNIPPET_COMMIT}/${SNIPPET_PATH}#L${from}-L${to}`;
 }
 
-/** The words a snippet of `seedSnippet(from, to)`'s link draws in its holders: its header's
- *  repository and path, its lines and its commit, and the lines themselves. */
 export function snippetWords(from: number, to: number): string[] {
   return [
     `${SNIPPET_REPO}/${SNIPPET_PATH}`,
@@ -1251,8 +1090,6 @@ export function snippetWords(from: number, to: number): string[] {
   ];
 }
 
-/** A gate on every `GET` whose path is `path`: each waits until `release`, then goes on. `seen`
- *  counts the requests the gate holds or held. */
 export async function holdGets(
   page: Page,
   matches: (url: URL) => boolean
@@ -1268,10 +1105,6 @@ export async function holdGets(
   return { release: gate.resolve, seen: () => seen };
 }
 
-/** Watches every `GET` `matches` takes: the `n`th, from 0, is refused with status `refuse(n)` in
- *  the body shape of Dispatch's refusals where that gives one, and goes on otherwise. `timed`
- *  answers, for each request so far, whether it asked for a timing ID (`Dispatch-Timing: 1`), as
- *  an attempt the page times for a press does. */
 export async function watchGets(
   page: Page,
   matches: (url: URL) => boolean,
@@ -1289,10 +1122,6 @@ export async function watchGets(
   return { timed: () => [...timed] };
 }
 
-/** Hides the page from the reader, or shows it again, as the browser does when its tab goes to
- *  the back or comes forward: `document.hidden`, `document.visibilityState` and the
- *  `visibilitychange` after them. Playwright has no way to hide a page, so the row writes what a
- *  hidden tab reads, as `web/src/__tests__/page-visibility.ts` does for the unit tests. */
 export async function setPageHidden(page: Page, hidden: boolean): Promise<void> {
   await page.evaluate((hidden) => {
     if (hidden) {
@@ -1309,9 +1138,6 @@ export async function setPageHidden(page: Page, hidden: boolean): Promise<void> 
   }, hidden);
 }
 
-/** A gate on the picture another website serves at `url`: each request for it waits until
- *  `release`, then is answered with a PNG of `width` by `height`. `seen` counts the requests the
- *  gate holds or held. */
 export async function holdExternalPicture(
   page: Page,
   url: string,
@@ -1328,22 +1154,14 @@ export async function holdExternalPicture(
   return { release: gate.resolve, seen: () => seen };
 }
 
-/** Holds the Markdown engine's serializer chunk (`markdown-engine.ts`'s `loadEngine`, which every
- *  page warms at boot) until `release`: every body the page draws until then is still parsing,
- *  and each paints from a task of its own once the engine lands, as on a cold page. */
 export function holdMarkdownEngine(page: Page) {
   return holdGets(page, (url) => /^\/assets\/markdown-serializer-[^/]+\.js$/.test(url.pathname));
 }
 
-/** Holds the parse worker's chunk (`markdown-engine.ts`'s `newParseWorker`) until `release`: a body
- *  the worker parses holds its raw text until then. The worker's time limit runs only once its
- *  chunk has loaded, so the held body is never parsed on the page instead. */
 export function holdParseWorker(page: Page) {
   return holdGets(page, (url) => /\/markdown-parse\.worker[^/]*\.js$/.test(url.pathname));
 }
 
-/** Serves every JSON read of the API with comment `id`'s stored tree taken off, so the page
- *  parses that body itself, as it does a body read by a server of an earlier build. */
 export async function withoutStoredTree(page: Page, id: string): Promise<void> {
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
@@ -1365,8 +1183,6 @@ export async function withoutStoredTree(page: Page, id: string): Promise<void> {
   );
 }
 
-/** Holds the agent registry's read of `session` until `release`, so a byline naming it stays
- *  unsettled. */
 export function holdRegistry(page: Page, session: string) {
   return holdGets(
     page,
@@ -1375,10 +1191,6 @@ export function holdRegistry(page: Page, session: string) {
   );
 }
 
-/** Taps the page's live socket, passing every frame through, so a row can hand the page an event
- *  of its own: the page's withdrawal of every snippet it drew, as a GitHub authority event's
- *  `github_repository.invalidated` makes it, which a stack without the GitHub event intake cannot
- *  publish. */
 export async function tapLiveSocket(page: Page): Promise<{ withdrawSnippets: () => void }> {
   let events: { socket: WebSocketRoute; sub: unknown } | undefined;
   await page.routeWebSocket(isLiveSocketUrl, (socket) => {
@@ -1421,8 +1233,6 @@ export async function tapLiveSocket(page: Page): Promise<{ withdrawSnippets: () 
   };
 }
 
-/** Takes every `elementtiming` value the application writes off the page's elements before
- *  they paint, as the build with the application's tags removed draws: the negative control. */
 export async function withoutApplicationTags(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const setAttribute = Element.prototype.setAttribute;
@@ -1451,8 +1261,6 @@ export async function withoutApplicationTags(page: Page): Promise<void> {
   });
 }
 
-/** One checkpoint of guard (c)'s script: the pane as drawn, the identities of its text holders,
- *  the mutation records inside the threads since the checkpoint before, and the reader's place. */
 export interface Checkpoint {
   readonly name: string;
   readonly dom: string;
@@ -1463,9 +1271,6 @@ export interface Checkpoint {
   readonly scroll: readonly number[];
 }
 
-/** Before the page's first navigation, starts guard (c)'s record of the mutations inside every
- *  thread the pane draws. Each record is named by what it touched, never by a position, so two
- *  runs whose tasks fall in different batches still name the same records. */
 export async function recordDraws(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const named = (node: Node): string => {
@@ -1513,7 +1318,6 @@ export async function recordDraws(page: Page): Promise<void> {
   });
 }
 
-/** Takes one checkpoint of guard (c)'s script and starts the next record. */
 export function checkpoint(page: Page, name: string): Promise<Checkpoint> {
   return page.evaluate((name) => {
     const pane = document.querySelector('[data-testid="inbox-pane"]');
@@ -1584,19 +1388,10 @@ export function checkpoint(page: Page, name: string): Promise<Checkpoint> {
   }, name);
 }
 
-/** React's `useId` tokens (`_r_1f_`, and the older `«r1f»` and `:r1f:`), whose counter follows the
- *  order components mount in: a read that lands earlier in one run mounts a stand-in the other run
- *  never mounts, and every later token shifts. */
 const USE_ID = /_r_[0-9a-z]+_|«r[0-9a-z]+»|:r[0-9a-z]+:/g;
 
-/** What a `recordDraws` record of a write to an element's `style` attribute holds. */
 const STYLE_RECORD = '"attribute":"style"';
 
-/** `point` with each `useId` token named by its order of first appearance in the checkpoint: the
- *  DOM, the focus, the holders and the selection first, then the records in the order of their
- *  words with every token masked, so neither the order components mounted in nor the order the
- *  records arrived in names a token. An identifier keeps its prefix, its generation and its thread
- *  as they are. */
 function withIdsInOrder(point: Checkpoint): Checkpoint {
   const order = new Map<string, string>();
   const rename = (text: string) =>
@@ -1618,18 +1413,12 @@ function withIdsInOrder(point: Checkpoint): Checkpoint {
     .sort((one, other) => (one.masked < other.masked ? -1 : one.masked > other.masked ? 1 : 0))
     .map(({ record }) => rename(record))
     .sort()
-    // A style write is layout work, a table cell's line width or a scroller's, and how many of
-    // them a reselection's swap makes on one element follows how its changes fall into frames, so
-    // two unarmed runs of one script can differ in that count: equal style records count once. A
-    // tag or a draw is a node or another attribute, and each of those still counts.
     .filter(
       (record, index, sorted) => !(record.includes(STYLE_RECORD) && record === sorted[index - 1])
     );
   return { dom, focus, holders, name: point.name, records, scroll: point.scroll, selection };
 }
 
-/** Where two runs of guard (c)'s script part: each checkpoint's part that differs, with the first
- *  place it differs, once each run's `useId` tokens are named by their order of appearance. */
 export function checkpointDifferences(
   firstRun: readonly Checkpoint[],
   secondRun: readonly Checkpoint[]

@@ -1141,7 +1141,6 @@ async function refusedReadStarts(
   return starts.map((start) => start - (starts[0] ?? start));
 }
 
-// If this test fails because it is brittle, delete it.
 test("a read refused with Retry-After: 2 is retried no sooner than 2 s later and before 4 s", async () => {
   for (const draw of [0, 0.9999]) {
     const random = spyOn(Math, "random").mockReturnValue(draw);

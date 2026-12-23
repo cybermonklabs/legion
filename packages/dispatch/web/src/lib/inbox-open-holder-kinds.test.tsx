@@ -44,11 +44,6 @@ import {
 } from "./inbox-open-end";
 import { InboxOpenGenerationContext, InboxOpenPaintScope } from "./inbox-open-paint";
 
-// The lab's insertion probe tags, on the candidate, the elements the shared list's candidate
-// selectors name (`INBOX_OPEN_HOLDER_KINDS`). These rows draw real owners as the selected Inbox
-// result's and hold that set equal to the one the application tagged with the open's identifier,
-// so the list cannot name more, or less, than the application times.
-
 beforeAll(warmMarkdownRenderer);
 installAskCardApiMocks();
 
@@ -71,7 +66,6 @@ const planner: Agent = {
   title: "Planner",
 };
 
-/** The agent registry's answer for `planner`. */
 function registry(): void {
   spies.push(
     spyOn(api, "listAgents").mockResolvedValue([planner]),
@@ -87,15 +81,12 @@ function client(): QueryClient {
   return made;
 }
 
-/** The elements of `result` named by what they are and the words they hold. */
 const named = (elements: Iterable<Element>) =>
   [...elements].map(
     (element) =>
       `${element.localName}${element.hasAttribute(INBOX_OPEN_TEXT_BOX_ATTRIBUTE) ? " (text box)" : ""}: ${(element.textContent ?? "").trim().slice(0, 40)}`
   );
 
-/** Draws `pane`, which holds the Inbox's pane (`#inbox-pane`), under an open's generation, runs
- *  `open` on that pane, and unmounts it. */
 async function drawPane(
   queries: QueryClient,
   pane: ReactNode,
@@ -118,9 +109,6 @@ async function drawPane(
   }
 }
 
-/** Waits until `drawn` holds in `result`, with no Markdown still parsing, and holds that the
- *  elements the application tagged with an open's identifier are the elements the shared list's
- *  candidate selectors name in the result. */
 async function listedAsTagged(
   result: HTMLElement,
   drawn: (result: HTMLElement) => void
@@ -139,9 +127,6 @@ async function listedAsTagged(
   expect(named(listed)).toEqual(named(tagged));
 }
 
-/** Draws `owner` in the selected result's scope, as the Inbox's column draws an owner that draws
- *  no scope of its own, and holds, once `drawn` holds, that the list names what the application
- *  tags there (`listedAsTagged`). */
 function listsWhatTheApplicationTags(
   queries: QueryClient,
   owner: ReactNode,
@@ -228,7 +213,6 @@ test("a comment thread's turns, bodies, a link to a deleted post, deleted line a
       }),
     ],
   });
-  // The root's reference reads the comment it names, which bob deleted.
   queries.setQueryData(["comment", "comment-0"], {
     comment: comment("comment-0", "", {
       created_at: "2026-10-11T00:00:00Z",
@@ -260,8 +244,6 @@ test("a comment thread's turns, bodies, a link to a deleted post, deleted line a
   );
 });
 
-/** A client holding the comment thread's reads: its issue, open, and its root with one reply of
- *  the Planner's reading `reply`. */
 function threadReads(reply: string): QueryClient {
   spies.push(spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as IssueDetails));
   const queries = client();
@@ -317,8 +299,6 @@ for (const [outcome, fails, drawn] of [
             return found;
           });
           spies.push(
-            // The summary lists no document, so the fallback's link asks the names read, which
-            // finds nothing at the address.
             spyOn(api, "getIssueSummary").mockResolvedValue({
               documents: [],
               key: "CORE-1",
@@ -330,7 +310,6 @@ for (const [outcome, fails, drawn] of [
               targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
             }))
           );
-          // A failed load is the browser's own event, which no reader action stands for.
           act(() => {
             image.dispatchEvent(new Event("error"));
           });
@@ -388,10 +367,8 @@ test("a resolved decision's card with its reason: the list names what the applic
   );
 });
 
-/** The decision block `ship_it` as its document holds it. */
 const SHIP_IT_BLOCK = ":::ask{#ship_it}\nShip behind a flag?\n\n- Ship: Release it\n- Hold\n:::\n";
 
-/** The Inbox row of the decision `SHIP_IT_BLOCK` asks, in the issue's spec. */
 const shipIt = issueAsk({
   author: { id: "planner", kind: "session" },
   block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
@@ -413,7 +390,6 @@ test("a decision's early form, its question and its card with their option rows 
   spies.push(
     spyOn(api, "blockReadiness").mockResolvedValue(readiness),
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as IssueDetails),
-    // The document is never read, so the decision stands in its early form for the whole row.
     spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {})),
     spyOn(api, "getArtifactText").mockImplementation(() => new Promise(() => {}))
   );
@@ -456,7 +432,6 @@ test("a decision's early form, its question and its card with their option rows 
 
 const SPEC = { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 };
 
-/** The issue's spec, which the approval requests and the anchored thread is anchored in. */
 const specDocument: Artifact = {
   created_at: "2026-10-01T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
@@ -666,8 +641,6 @@ test("a body that is one Dispatch reference, one that is a reference to a delete
   );
 });
 
-/** Draws the thread's block, `budget`, as the editor draws the block a thread is anchored to: its
- *  node view, holding the slot the thread is placed in. */
 function drawAnchoredBlock(inner: CreateEditor): CreateEditor {
   return async (root, options) => {
     const handle = await inner(root, options);
@@ -701,8 +674,6 @@ test("a comment thread alone in its early stage, then moved by its document unde
     })
   );
   const queries = threadReads("Agreed, raise it.");
-  // The document's reads of its blocks and its issue's asks, answered under the document page's
-  // keys.
   queries.setQueryData(["artifact", "artifact-1", "blocks"], []);
   queries.setQueryData(["asks", "CORE-1"], []);
   const documents = fakeDocumentRuntime();

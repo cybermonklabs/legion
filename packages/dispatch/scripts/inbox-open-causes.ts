@@ -1,50 +1,4 @@
 #!/usr/bin/env bun
-/**
- * The tables of the Inbox open's cause record, which names what makes an open slow: each kind's
- * path from the press to the open's mark, per build, from the stored records of the Inbox open
- * press's gate and profile Jobs (`e2e/acceptance/inbox-open-press.sh`).
- *
- *   bun scripts/inbox-open-causes.ts <press directory>...
- *
- * Each argument is one Job's `out/press` directory: its `run.json` names the build, the run and
- * the mode, its `report.json` the figure of each press (and, in profile mode, each press's
- * attribution, which the report writes when it is given the build), its `server.log` the access
- * log, and `<layout>/<kind>/<sequence>-<n>.json` the press's own record.
- *
- * A gate directory gives one table for each build and sequence, with a row for each layout and
- * kind, of medians over its presses that have a figure:
- *
- * - n: the presses with a figure (`report.json`'s `ms`, from the judge's end rule);
- * - at bound, no figure: the presses that ended at the open's bound, and those the judge gives no
- *   figure with its reason (a kind the build cannot complete);
- * - reads, two reads: of the presses with a figure, those whose own read was found, and those
- *   where two requests could each be it, which are counted here and left out of the medians;
- * - before read: the press to the start of the open's own read, the request on the route the
- *   mark names (`request_route`): where the mark gives its start (`request_start_ms`), the one
- *   request on that route that starts within `START_WINDOW_MS` after it, and else the one request
- *   on that route after the press; a dash where the mark names no read;
- * - read: that request's start to the end of its response;
- * - decoded bytes: its decoded body;
- * - read to mark: the end of its response to the end of the figure;
- * - mark: the figure;
- * - source: the mark's `render_source` most presses carry.
- *
- * It also gives, for each build and sequence, the layouts and kinds whose presses have frame
- * estimates (marks whose `render_source` is `frame_bound`), each counted by the support its page
- * wrote in `element_timing`: supported, unknown, missing (none written), invalid (any other value,
- * such as `false` or a word the page never writes) and unsupported. Each supported, unknown,
- * missing or invalid one is a missing observation, and only an unsupported one an unsupported
- * estimate.
- *
- * A profile directory gives, for each build and sequence, a table of each layout and kind's
- * attribution parts, as the report's attribution names them (the median over the profiled
- * presses, by the report's own rank): press and native paint, the own read the report found, then
- * before request, request, server, database time and calls, database wait (the access log's
- * `db_wait_ms`), network, transfer, body read, parse, draw, and the own read's decoded and wire
- * (encoded) bytes. A layout and kind none of whose presses has an own read gets one row per read
- * its presses waited on, by route: its start and end from the press, its bytes, its server time
- * and its database wait.
- */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -77,7 +31,6 @@ interface PressRecord {
   readonly resources?: readonly Resource[];
 }
 
-/** A profile press's record, which also gives what joins its reads to the access log. */
 type ProfileRecord = PressRecord & PressReads<Resource>;
 
 export interface ReportPress {
@@ -90,15 +43,12 @@ export interface ReportPress {
   readonly outcome: string;
 }
 
-/** A cell the judge gave figures and gates (`report.json`'s `sequences`). */
 export interface JudgedCell {
   readonly layout: string;
   readonly kind: string;
   readonly sequence: string;
   readonly p50?: number | string | null;
   readonly p90?: number | string | null;
-  /** The 90th percentile with each open of unknown time taken as 0 and as over the bound, an
-   *  infinite figure written as its word. */
   readonly p90Range?: readonly (number | string | null)[] | null;
   readonly gates?: Readonly<Record<string, string>>;
   readonly counts?: Readonly<Record<string, number>>;
@@ -110,15 +60,12 @@ export interface Placement {
   readonly runId: string;
 }
 
-/** The support a frame estimate's page wrote in `element_timing`: `missing` where it wrote none,
- *  and `invalid` where it wrote anything but `supported`, `unknown` or `unsupported`. */
 export type EstimateSupport = "supported" | "unknown" | "missing" | "invalid" | "unsupported";
 
 export interface Row {
   readonly ending: "figure" | "bound" | "none";
   readonly mark?: number;
   readonly source: string;
-  /** Only on a press whose mark is a frame estimate. */
   readonly support?: EstimateSupport;
   readonly twoReads: boolean;
   readonly read?: {
@@ -129,8 +76,6 @@ export interface Row {
   };
 }
 
-/** The attribution of one profiled press, as the report wrote it, with what the access log and
- *  the press's record add: its own read's route, wire bytes and database wait, and each read's. */
 export interface ProfilePress {
   readonly layout: string;
   readonly kind: string;
@@ -179,9 +124,6 @@ export type Run =
 
 const usage = "usage: bun scripts/inbox-open-causes.ts <press directory>...";
 
-/** The mark's request start is the client's own, taken before the browser starts the fetch, so a
- *  press's own read starts up to this much after it (a few milliseconds in the gate records) and
- *  never more than `START_TOLERANCE_MS` before it. */
 const START_WINDOW_MS = 5;
 const START_TOLERANCE_MS = 1;
 
@@ -189,7 +131,6 @@ function readJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, "utf8")) as T;
 }
 
-/** The path pattern of a route such as `/api/v1/comments/{id}`, one segment for each name. */
 function routePattern(route: string): RegExp {
   const escaped = route.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\?\{[^}]+\\?\}/g, "[^/]+");
   return new RegExp(`^${escaped}$`);
@@ -203,9 +144,6 @@ function pathOf(url: string): string {
   }
 }
 
-/** The open's own read in `record`: the one request on the mark's route within the window after
- *  the start the mark gives, or where it gives none the one such request after the press;
- *  `"two reads"` where more than one could be it. */
 function ownRead(record: PressRecord): Resource | "two reads" | undefined {
   const context = record.mark?.context;
   const route = context?.request_route;
@@ -232,7 +170,6 @@ function median(values: readonly number[]): number | undefined {
   return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-/** The median by rank the report's attribution prints, so a profile figure here is the report's. */
 function rankMedian(values: readonly (number | null)[]): number | null {
   const sorted = values
     .filter((value): value is number => value !== null)
@@ -259,7 +196,6 @@ export function cell(value: number | undefined): string {
   return value === undefined ? "-" : String(Math.round(value));
 }
 
-/** A profile figure as the report prints it, in whole milliseconds or bytes. */
 export function shown(value: number | null): string {
   if (value === null) return "-";
   const text = value.toFixed(0);
@@ -401,7 +337,6 @@ function gatePresses(directory: string, presses: readonly ReportPress[]) {
   });
 }
 
-/** One Job's stored `out/press` directory, a gate run's or a profile run's. */
 export function readRun(directory: string): Run {
   const run = readJson<{ mode?: string; placement?: Partial<Placement> }>(
     join(directory, "run.json")
@@ -444,7 +379,6 @@ export interface GateStats {
   readonly source: string;
 }
 
-/** The figures of one layout and kind of a gate table, over `rows`. */
 export function gateStats(rows: readonly Row[]): GateStats {
   const figures = rows.filter((row) => row.ending === "figure");
   const count = (ending: Row["ending"]) => rows.filter((row) => row.ending === ending).length;
@@ -485,7 +419,6 @@ export interface ProfileStats {
   readonly wireBytes: number | null;
 }
 
-/** The attribution parts of one layout, kind and sequence of a profile table, over `presses`. */
 export function profileStats(presses: readonly ProfilePress[]): ProfileStats {
   const pick = (key: keyof ProfilePress) =>
     rankMedian(presses.map((press) => press[key] as number | null));
@@ -523,7 +456,6 @@ export interface ReadStats {
   readonly dbWait: number | null;
 }
 
-/** One row per route of the reads `presses` waited on. */
 export function readStats(presses: readonly ProfilePress[]): ReadStats[] {
   const byRoute = new Map<string, ProfilePress["reads"][number][]>();
   for (const read of presses.flatMap((press) => press.reads)) {
@@ -543,7 +475,6 @@ export function readStats(presses: readonly ProfilePress[]): ReadStats[] {
     }));
 }
 
-/** `items` grouped by build, then sequence, then `layout kind`. */
 function grouped<T>(
   entries: readonly { build: string; sequence: string; layout: string; kind: string; item: T }[]
 ): Map<string, Map<string, Map<string, T[]>>> {
@@ -590,12 +521,10 @@ function tableLines<T>(
   return lines;
 }
 
-/** The tables, in Markdown, of the press directories `directories`. */
 export function causeTables(directories: readonly string[]): string {
   return runTables(directories.map(readRun));
 }
 
-/** The tables, in Markdown, of the stored runs `runs`. */
 export function runTables(runs: readonly Run[]): string {
   const runIds = (mode: Run["mode"]) => {
     const ids = new Map<string, Set<string>>();

@@ -483,8 +483,6 @@ for (const [order, title] of [
   });
 }
 
-/** The selection generation the column's result for `askId` is tagged under, read from the tags
- *  its owners build (`inbox-open:<generation>:<thread>:<part>`). */
 function shownGeneration(askId: string): Promise<string> {
   return waitFor(() => {
     const tag = document
@@ -495,8 +493,6 @@ function shownGeneration(askId: string): Promise<string> {
   });
 }
 
-// A result selected again is a selection of its own: its owners build its words again under the
-// new generation, so an open of it is timed by elements built for that open.
 test("selecting A, then B, then A again draws each under a generation of its own", async () => {
   const inbox = inboxAt(["/?assignee=everyone"]);
   try {
@@ -514,7 +510,6 @@ test("selecting A, then B, then A again draws each under a generation of its own
   }
 });
 
-// The generation follows the selection, however it changes: no press of a row is needed.
 test("a selection the address, Back and a key step change, with no press of a row, takes a new generation each time", async () => {
   const inbox = inboxAt(["/?item=ask-b&assignee=everyone", "/?item=ask-a&assignee=everyone"]);
   try {
@@ -544,7 +539,6 @@ test("the column's own pick of its first row takes a new generation, and the nex
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     expect(pickedBy()).toBe("column");
     const picked = await shownGeneration("ask-a");
-    // The column under no selection is in the first generation; its own pick is a change.
     expect(picked).not.toBe("0");
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
@@ -554,17 +548,10 @@ test("the column's own pick of its first row takes a new generation, and the nex
   }
 });
 
-/** The tagged holders the column draws for `askId`'s result. */
 function holdersOf(askId: string): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(`#inbox-pane [elementtiming*=":${askId}:"]`)];
 }
 
-// A key moves the highlight at once and the column's pane only when its posted task runs
-// (`PaneSelection.paneId`). The generation follows the pane, so the pane the key leaves keeps the
-// holders it built, with their tags, and the pane it lands on draws under a new generation.
-//
-// Control: the generation minted on the selection (`id`) in place of `paneId` builds ask-a's
-// holders again under a new tag at the key, and the row fails on the holders it left.
 test("a key builds no tagged holder of the pane it leaves, and the pane it lands on draws under a new generation", async () => {
   const inbox = inboxAt(["/?item=ask-a&assignee=everyone"]);
   const savedScheduler = Object.getOwnPropertyDescriptor(window, "scheduler");

@@ -25,9 +25,7 @@ afterEach(() => {
   globalThis.Worker = pageWorker;
 });
 
-/** A body that is one diagram and nothing else, which happy-dom can draw without a layout. */
 const DIAGRAM = "```mermaid\nsequenceDiagram\n  Alice->>Bob: Hi\n```";
-/** A body that is one diagram the renderer refuses, which shows its source open. */
 const REFUSED = "```mermaid\nthis is not a diagram\n```";
 
 function Selected({ children, generation }: { children: ReactNode; generation: string }) {
@@ -38,7 +36,6 @@ function Selected({ children, generation }: { children: ReactNode; generation: s
   );
 }
 
-/** What a reader is shown of `body` that the open demands an entry of, each with its tag. */
 function shownTags(body: Element): [string, string | null][] {
   return shownDemands(body).map((element) => [
     described(element),
@@ -68,7 +65,6 @@ test("a body holding only a Mermaid diagram has its source tagged until the diag
       return drawn;
     });
     expect(figure.querySelector("details")?.open).toBe(false);
-    // What the reader sees of the body is the diagram and its disclosure's summary.
     expect(shownTags(body)).toEqual([['SUMMARY "Mermaid source"', identifier as string]]);
     expect(figure.querySelector("details > pre") === source).toBe(true);
     expect(source?.getAttribute("elementtiming")).toBe(identifier as string);

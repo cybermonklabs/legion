@@ -1,127 +1,3 @@
-/*
- * The report of `inbox-open-press.multiprocess.e2e.ts`, and the gates of the Verification's check
- * `c-open` over its stored run:
- *
- *   bun e2e/acceptance/inbox-open-press-report.ts <out> [<dist>]
- *   bun e2e/acceptance/inbox-open-press-report.ts --compare-stored <out>
- *   bun e2e/acceptance/inbox-open-press-report.ts --eligibility <control out> <candidate out>
- *
- * <out> is the spec's output directory, whose files `inbox-open-press-record.ts` names, with
- * `server.log`, the access log of the stack the spec ran against. The report prints Markdown,
- * writes `<out>/report.json`, and exits 1 when a gate failed, otherwise 3 when a percentile gate was
- * not decided (never a pass), otherwise 0.
- * With `--compare-stored`, it prints JSON comparing the stored `report.json` with a fresh
- * judgement, writes no `report.json`, and exits 0 when unchanged or 1 when changed.
- * With `--eligibility`, it prints, cell by cell (layout, kind and sequence), the median and the
- * 90th percentile of the eligibility control's insertion-probe ends (a run with the application's
- * `elementtiming` removed and `PROBE=insertion`) beside the candidate gates' application ends
- * (a run without the probe), and names each cell whose 90th percentiles differ by more than
- * `LIKE_FOR_LIKE_MS` as base-against-candidate figures not like for like; a cell where the
- * control holds fewer presses than the candidate is not compared. It is a diagnostic: it exits 0.
- *
- * The gates (`judgeRun`) read the stored run alone, with no web build, for each case (layout and
- * kind) the run names or holds presses of, in each sequence:
- * - `marks`: the receiver took a copy of the page's own `dispatch.inbox.open` mark (same RUM
- *   session, the page's context, with the SDK's `web_build`). A copy the receiver never took
- *   fails, and so does a press the page made no mark for that is neither failed (its own read
- *   answered only errors) nor abandoned (the page was hidden after its input): an unexplained
- *   run. Each other open's mark in the press's interval is placed by its receiver copy against
- *   the press's first input (`passedOpens`); one no key of the press explains, or one the
- *   receiver never took, fails.
- * - `native`: a measured mark is Chromium's element paint of the whole result: at the mark the
- *   result was visible and held every turn of its thread, drawn or behind its fold. A staged
- *   thread is held, at the mark, to its own complete GET, the seed's IDs, and the base's fold for
- *   the reader's row as the driver last read it
- *   before the press (`expectedThread`, `threadViewProblems`): each reply drawn carries the read's
- *   ID and words at its place, the fold is the base's, every reply not drawn has a stand-in that
- *   is out of view and stands below the view, and no body in view waits on its Markdown or is
- *   drawn as raw Markdown. A missing read, row, seed or thread is a failure. The element that
- *   ended the mark (`endingOf`), the latest paint among the entries the page kept at the mark of
- *   the open's own generation, is one a holder kind names: a mark that ended on a header, or on
- *   any element no holder kind names, fails, and so does one whose page kept no such entry. A
- *   frame estimate, or a mark the production reader reads no timing from, has no element paint:
- *   a missing observation, counted with unknown time, never dropped. A mark whose end the page
- *   credited from the frame that moved an element painted out of view into view
- *   (`moved_into_view`) is held to the press's read-only record (`PressRecord.layoutMoves`,
- *   `creditOf`): each credited element painted out of view after its latest insertion, its first
- *   entering record after that paint at `entered_ms`, and `paint_id`'s entry painted in the frame
- *   of that record, between the frame's sample and the record, at `render_ms`. A credit the
- *   record refutes fails, and one it cannot check, as in a record made before the recorder kept
- *   it, leaves the press of unknown time, never a pass.
- * - `whole`: a native mark showed its data whole, by the rule of the completion rows'
- *   `expectWholeHolders` (`inbox-open-completion-page.ts`) over what the page kept at the mark
- *   (`ResultSnapshot.holders` and `.posts`) and the texts the seed wrote (`RecordedSeed.texts`), as
- *   `wholeOf` holds it: every element of the open in view held, when it last went into the page,
- *   the words it holds at the mark; each element in view of a post's body, or of the pressed ask's
- *   question or options, that holds words holds the whole of one block of that post's or that
- *   ask's text; and no post in view holds its byline alone where the seed wrote it words. A record
- *   that kept none of this, as one made before the recorder kept it, a seed that kept no texts, or
- *   a post or an ask whose text the seed did not keep, leaves the press of unknown time, never a
- *   pass.
- * - `membership`: a comment read that holds any comment of the selected thread holds no other,
- *   whether the page made it from the press's input or before it.
- * - `bound`: a run over the bound (a mark at the bound, or, with no copy the receiver took, the
- *   pane's state at the bound or a press that lasted the bound) is late content, a missing paint
- *   observation, or unknown from its evidence; an unknown one is unexplained and fails, and on
- *   the candidate so does late content with no recorded cause (`candidateBoundCause`), each
- *   naming the evidence it lacked (`boundOffence`). Late content ranks above every time; the
- *   others have unknown time.
- * - `coverage` (`coverageOf`), of a production seed alone: each list at production's figure in
- *   each unit, each kind's longest thread at its figure in replies, and the generated documents
- *   at the largest spec's and decision document's sections, wherever the figure is known; every
- *   figure carries its label and provenance, from a permitted read-only read in its own unit
- *   (`figureProblems`), and an unknown one gives its reason and is never a target or a maximum;
- *   the spec and the project document each hold an anchored row within `ANCHOR_REACH` sections of
- *   each end; and alice's read of her conversations with the session holds more roots than it
- *   keeps whatever their read state, her older unread conversation outside them.
- * - `driver`: the press selected the row it pressed. A press that did not is judged by this gate
- *   alone, with unknown time. A repeated sequence with enough samples must contain dispatched
- *   pointer and keyboard opens; a requested keyboard mode that fell back to clicks is insufficient.
- * - `scroll`: no missing observation's mark carries the reader's scroll before completion: the
- *   lab's driver never scrolls, so such a record is the lab's fault, not an observation.
- * - `p90`: the 90th percentile of the native times, a late-content run above every time, is at
- *   most `GATE_P90_MS`, decided only on the production seed with `REQUIRED_PRESSES` presses, and
- *   only where it holds whatever each open of unknown time took. A missing observation whose
- *   mark's lower bound passes `GATE_P90_MS` with the record that its hold kept that part of the
- *   view from being shown counts above the target here alone, never as a time; every other one
- *   has unknown time. A failed or abandoned attempt counts above the target too. Each sequence
- *   and the run count the opens counted by their lower bound.
- *
- * On the base (the run's placement names its side), with the probe or without it, no press of a
- * kind the base cannot complete at all (`BASE_CANNOT_COMPLETE`) has a figure, whatever the press
- * showed, though its run over the bound keeps the class its evidence gives; and a decision's run
- * over the bound whose evidence shows the view left at another
- * decision's card, with this one's card below the scroller's view, is late content with that
- * placement as its cause (`basePlacementCause`), though the block around the card reached into
- * the view.
- *
- * A run with the insertion probe (`PROBE=insertion`: the base's gates, the eligibility control's)
- * takes each press's time from the probe's record through the shared end rule
- * (`insertionProbeEnd`), with the same lower-bound rule and the rule's credit from what the probe
- * saw the page's layout move into view; a probe record made before the probe kept moves gives no
- * credit, so such an open is a missing observation of unknown time. Its own mark gives only the
- * moment the rule reads the view at, and a frame estimate there is not compared. The base records
- * no holds, so a missing observation there has no evidenced bound and keeps unknown time. Only a
- * repeated press whose view held nothing put in for its open (a card the base keeps mounted) has no
- * figure by the probe; every other press with no valid entry in view, one with no demanded element
- * in view (`nothing_in_view`) included, is a missing observation of unknown time and stays counted.
- * Such a run's percentiles are figures, never a verdict.
- *
- * <dist>, the web build the stack served with its source maps in `source-maps/`, adds the
- * attribution of each press that kept its CPU profile and trace (profile mode), from its input to
- * its probe's draw:
- * - `before_request`: from the input to the start of the row's own read (the read whose answer the
- *   result is drawn from, `OWN_READS`), or the whole press when it makes no such read;
- * - `request`: from the read's start to its first byte (Resource Timing), of which `server` is the
- *   handler's own time from the access log (`elapsed_ms`) and `network` the rest;
- * - `transfer`: from the first byte to the last;
- * - `parse`: the body's read and `JSON.parse` (the probe's wrapped `Response.prototype.json`);
- * - `draw`: from the parse's end to the draw.
- * Beside them: every other read the press waited on, the main thread's self time by trace event
- * in each phase of the press, and the CPU profile's self time in it by source module and
- * function, through the build's source maps.
- */
-
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -196,8 +72,6 @@ import {
 } from "../inbox-open-press-record";
 import type { Placement } from "./timing-record-check";
 
-// --- the gates ---------------------------------------------------------------------------------
-
 type GateName =
   | "marks"
   | "native"
@@ -209,18 +83,9 @@ type GateName =
   | "resize"
   | "ambiguous"
   | "p90";
-/** `not gating`: a profile run's percentile, which holds the profiler's and the trace's own work,
- *  or a probe run's, whose times are figures beside the candidate's; neither decides anything,
- *  and only a gate run's percentile without the probe is the qualifying one. */
 type Decision = "pass" | "fail" | "not decided" | "not gating";
 type BoundClass = "late content" | "missing paint observation" | "unknown";
-/** How the production reader reads the receiver's copy of a mark: `native` a duration to the
- *  result's element paint, `estimate` a duration to a frame estimate, `bound` a run over the
- *  bound, `invalid` no timing. */
 type MarkClass = "native" | "estimate" | "bound" | "invalid";
-/** A native mark's readiness: `ready`, or why not. A mark whose ending element (`endingOf`) no
- *  holder kind names ended on what the application never times, a header where it stands in one;
- *  one whose page kept no entry of its open at the mark shows no element that ended it. */
 type Readiness =
   | "ready"
   | "mark before the complete result"
@@ -234,109 +99,55 @@ interface PressJudgement {
   readonly kind: PressKind;
   readonly sequence: Sequence;
   readonly index: number;
-  /** `failed`: the page made no mark while the press's own read answered only errors;
-   *  `abandoned`: it made none and the page was hidden after the input. Both keep unknown time,
-   *  and the p90 gate places them over its target. A press that made no mark with neither
-   *  evidence is `no mark`, an unexplained run. */
   readonly outcome: "completed" | "bound" | "failed" | "abandoned" | "no mark" | "driver error";
-  /** What classes a failed or abandoned attempt: its own read's statuses, or when the page was
-   *  hidden. */
   readonly attemptEvidence: string | null;
-  /** The page's other marks in the press's interval (`PressRecord.passedMarks`), each placed. */
   readonly passed: readonly PassedOpen[];
   readonly landed: string | null;
   readonly mark: "delivered" | "undelivered" | "none";
   readonly markClass: MarkClass | null;
-  /** The judged time: a native duration (in a probe run, the probe's end), +Infinity for late
-   *  content, null where unknown or where the press has no figure. */
   readonly ms: number | null;
   readonly boundClass: BoundClass | null;
-  /** What the bound's evidence names as the cause of a run over the bound, where it names one:
-   *  on the base, the placement that left the view at another decision's card; on the candidate,
-   *  its own read still out at the bound, or the hidden part of the result (`candidateBoundCause`). */
   readonly boundCause: string | null;
-  /** Why the run over the bound fails the bound gate, naming the evidence it lacked
-   *  (`boundOffence`); null where it passes. */
   readonly boundOffence: string | null;
-  /** Why the press has no figure, where it has none: a kind the base cannot complete, or, in a
-   *  probe run, a repeated press that found nothing in view put in for its open. */
   readonly noFigure: string | null;
   readonly native: Readiness | null;
-  /** The element that ended a native mark, among the entries the page kept at it (`endingOf`):
-   *  one no holder kind names where such a one ended it; null where the page kept none, or the
-   *  mark is not native. */
   readonly endedOn: MarkEndEntry | null;
-  /** Why the thread is not proved complete at the mark; missing evidence is not an observation
-   *  of zero turns or pending bodies. */
   readonly completeness: readonly string[];
   readonly thread: {
     readonly read: number;
     readonly drawn: number;
     readonly folded: number;
   } | null;
-  /** A null foreign count with an error means the required body proof was unavailable. */
   readonly membership: readonly {
     readonly url: string;
     readonly foreign: number | null;
     readonly error?: string;
   }[];
-  /** A missing observation counted above `GATE_P90_MS` by its mark's lower bound: its hold kept
-   *  that part of the view from being shown until past the target. Its time stays unknown. */
   readonly byLowerBound: boolean;
-  /** The reader's scroll before completion that the press's mark records, ms from the press, and
-   *  whether the mark says it came before Chromium painted an element in view out of view. */
   readonly readerScroll: ReaderAct | null;
-  /** The reader's resize of the window before completion that the press's mark records, as
-   *  `readerScroll` gives it. */
   readonly readerResize: ReaderAct | null;
-  /** The scroll before completion that the press's mark records as one the page could not tell
-   *  from its own or the reader's, as `readerScroll` gives it, with the limit it hit; null where
-   *  the mark records none. */
   readonly ambiguousScroll: (ReaderAct & { readonly limit: string }) | null;
-  /** The completion check the page's watch last stopped at, for a missing observation whose mark
-   *  records why: `nothing_in_view` where no demanded element was in view at all. */
   readonly missedCheck: InboxOpenIncomplete | null;
-  /** A probe run's reading of the press; null in a run without the insertion probe. */
   readonly probe: ProbeJudgement | null;
-  /** How the native mark's credited end stands against the press's read-only record
-   *  (`creditOf`); null where the mark credits nothing. */
   readonly credit: CreditJudgement | null;
-  /** How the native mark's data stands against what the page kept at the mark and the seed's text
-   *  (`wholeOf`); null where the mark is not native. */
   readonly whole: WholeJudgement | null;
 }
 
-/** A credited end, against its press's read-only record: `borne out`; `not borne out`, which
- *  fails `native`, with why; or `unchecked`, where the record cannot tell, with why, which leaves
- *  the press of unknown time. */
 interface CreditJudgement {
   readonly verdict: "borne out" | "not borne out" | "unchecked";
   readonly why: string | null;
 }
 
-/** A native mark's data, against what its page kept at the mark: `whole`; `short`, which fails
- *  `whole`, with each part of the view short of its data; or `unchecked`, where the record cannot
- *  tell, with why, which leaves the press of unknown time. */
 interface WholeJudgement {
   readonly verdict: "whole" | "short" | "unchecked";
   readonly why: readonly string[];
 }
 
-/** An open of another row whose mark the page made in a press's interval, placed by its receiver
- *  copy's time against the press's first input (`clickedAt`, the driver's clock just before it):
- *  `driver move`, an open that started before the press, as the driver's move off the row;
- *  `abandoned`, one that started from a key of the press before its last, which the next key
- *  moved the selection on from; `unexplained`, one no key of the press explains; `undelivered`,
- *  one whose mark the receiver never took. None is a press of the case. */
 interface PassedOpen {
   readonly outcome: "driver move" | "abandoned" | "unexplained" | "undelivered";
-  /** From the press's first input to the open's start, ms; null where the receiver took no copy. */
   readonly startMs: number | null;
 }
 
-/** An act a press's mark records, ms from the press; `beforePaint` where the mark says it came
- *  before Chromium painted an element in view out of view. The lab's driver makes no reader's act,
- *  so either way the page recorded one that was not its own. */
 interface ReaderAct {
   readonly at: number;
   readonly beforePaint: boolean;
@@ -348,24 +159,15 @@ function readerAct({ at_ms, before_paint }: InboxOpenReaderAct): ReaderAct {
 
 const BEFORE_PAINT = ", before Chromium painted an element in view out of view";
 
-/** How a gate's detail and an attempt's line say that `act` came before the out-of-view paint. */
 function paintNote(act: ReaderAct): string {
   return act.beforePaint ? BEFORE_PAINT : "";
 }
 
-/** A press of a probe run, read from the insertion probe's record through the shared end rule. */
 interface ProbeJudgement {
-  /** The press to the probe's end, where the end rule gives one. */
   readonly ms: number | null;
-  /** The press to the page's own mark, the moment the end rule reads the view at: all that the
-   *  base's mark, a frame estimate, gives. */
   readonly decisionMs: number | null;
-  /** A repeated press found nothing in view put in for this open, so it has no figure. */
   readonly noFigure: boolean;
-  /** The probe tagged nothing anywhere in the press: on the base, a sign that the shared list's
-   *  entries miss `main`'s markup. It decides nothing. */
   readonly taggedNothing: boolean;
-  /** Why the press has no time, where it has none. */
   readonly cause: string | null;
 }
 
@@ -374,18 +176,14 @@ interface SequenceJudgement {
   readonly kind: PressKind;
   readonly sequence: Sequence;
   readonly n: number;
-  /** Over the judged times alone: native durations, and late content above every one. */
   readonly p50: number | null;
   readonly p90: number | null;
   readonly max: number | null;
-  /** The 90th percentile with each open of unknown time taken as 0 and as over the bound. */
   readonly p90Range: readonly [number, number] | null;
   readonly p90Note: string | null;
   readonly gates: Readonly<Record<GateName, Decision>>;
   readonly counts: {
     readonly noElementPaint: number;
-    /** Native marks whose record cannot tell whether they showed their data whole
-     *  (`WholeJudgement`), each of unknown time. */
     readonly wholeUnchecked: number;
     readonly lateContent: number;
     readonly missingPaint: number;
@@ -393,18 +191,13 @@ interface SequenceJudgement {
     readonly undelivered: number;
     readonly noMark: number;
     readonly driverErrors: number;
-    /** Failed and abandoned attempts, which the p90 gate places over its target. */
     readonly failed: number;
     readonly abandoned: number;
-    /** Missing observations counted above the target by their lower bound, never as a time;
-     *  `lateContent` counts the runs over the bound. */
     readonly byLowerBound: number;
     readonly readerScroll: number;
     readonly readerResize: number;
     readonly ambiguousScroll: number;
-    /** Presses with no figure (`PressJudgement.noFigure`). */
     readonly noFigure: number;
-    /** Presses of a probe run in which the probe tagged nothing (`ProbeJudgement.taggedNothing`). */
     readonly taggedNothing: number;
   };
 }
@@ -417,11 +210,6 @@ interface GateFailure {
   readonly detail: string;
 }
 
-/** Where a production seed fails coverage, in one unit of one list (`issueComments`), thread
- *  figure (`threads.<kind>`), document figure (`documents.<spec or decisions>`), document's
- *  anchors (`anchors.<document>`) or the agent read's shape (`agents`): a shortfall under its
- *  figure (`size` null where the seed measured none, since an unknown size never meets a figure),
- *  or a `problem`: a figure whose provenance cannot stand, or a shape the seed must have. */
 interface CoverageFailure {
   readonly list: string;
   readonly unit: SizingUnit;
@@ -434,24 +222,17 @@ export interface Judgement {
   readonly verdict: Decision;
   readonly exitCode: 0 | 1 | 3;
   readonly failures: readonly GateFailure[];
-  /** The `coverage` gate (`coverageOf`): a production seed at every known figure, each with its
-   *  provenance, and in the shapes the check names. A small seed is held to none. */
   readonly coverage: readonly CoverageFailure[];
   readonly sequences: readonly SequenceJudgement[];
   readonly presses: readonly PressJudgement[];
-  /** The opens of the run counted above the target by their lower bound. */
   readonly byLowerBound: number;
 }
 
-/** A seed recorded before the seed kept its thread and document figures, its anchors and the agent
- *  read's shape has none of them, which fails a production seed's coverage; one recorded before it
- *  kept its texts leaves every native mark's `whole` unchecked. */
 type JudgedSeed = Pick<PressSeed, "size" | "members" | "lists"> &
   Partial<Pick<PressSeed, "threads" | "documents" | "anchors" | "agentWindow">> &
   Partial<Pick<RecordedSeed, "askThreads" | "texts">>;
 
 export interface RunInput {
-  /** A run named without a mode is a gate run, and one named without a probe setting ran none. */
   readonly run: Pick<RunShape, "layouts" | "kinds"> &
     Partial<Pick<RunShape, "mode" | "probe">> &
     SideOf;
@@ -471,9 +252,6 @@ function quantile(values: readonly number[], q: number): number | null {
 const shown = (value: number | null) =>
   value === null ? "—" : value === Number.POSITIVE_INFINITY ? "over the bound" : value.toFixed(0);
 
-/** The index in `rum` of the receiver's copy of `mark`, a mark the page of the RUM session
- *  `session` made, which no earlier press took. The SDK adds `web_build` from its global context to
- *  the page's context. */
 function receiverCopy(
   mark: PressRecord["mark"],
   session: string | null,
@@ -497,9 +275,6 @@ function receiverCopy(
   return found;
 }
 
-/** The production reader's projection of a receiver copy, wrapped as the Datadog API event it
- *  reads: the SDK's event under `attributes.attributes`, beside its time and its env and version
- *  tags. */
 function projected(event: RumActionEvent, index: number): Mark | undefined {
   const build = String(event.context?.web_build);
   try {
@@ -516,7 +291,6 @@ function projected(event: RumActionEvent, index: number): Mark | undefined {
       { application: event.application.id, builds: [build], environment: RUM_ENVIRONMENT, site: "" }
     );
   } catch (error) {
-    // The reader refuses an action with no signed-in login, which gives the press no timing.
     if (error instanceof TimingError) return undefined;
     throw error;
   }
@@ -524,32 +298,14 @@ function projected(event: RumActionEvent, index: number): Mark | undefined {
 
 function markClassOf(mark: Mark | undefined): MarkClass {
   if (mark?.overBound === true) return "bound";
-  // A credit record out of its shape cannot be told from a direct end.
   if (mark?.movedIntoView === "out of shape") return "invalid";
   if (mark?.elapsed !== undefined && mark.render === RENDER_SOURCE.element) return "native";
   if (mark?.elapsed !== undefined && mark.render === RENDER_SOURCE.frameBound) return "estimate";
   return "invalid";
 }
 
-/** How far a credited element's times may stand from where its mark's times put them: the mark
- *  gives ms from the press to a tenth, and the press is read from the frame's entry. */
 const CREDIT_TOLERANCE_MS = 1;
 
-/**
- * How a native mark's credited end (`moved_into_view`) stands against its press's read-only
- * record (`PressRecord.layoutMoves`): null where the mark credits nothing; `unchecked` where the
- * press kept no such record, as one made before the recorder kept it, or the mark names only some
- * of its credited elements; `not borne out` where the mark's own times contradict a credit (its
- * frame presented at or before the press, or the open ending before the frame it credits) or the
- * record refutes one (`creditOf`'s per-element check); else `unchecked` where the record can only
- * bear a credit out by an entering record it set aside, and `borne out` where it bears out every
- * credited element.
- *
- * The end rule's fourth condition, no reader's act between the out-of-view paint and the entering
- * record, needs no check here: the lab's driver acts only at its input, before any paint of the
- * press, and a page records its reader's acts only on a missing observation's mark, never on a
- * credited native one, so no press record holds such an act.
- */
 function creditOf(press: PressRecord, mark: Mark | undefined): CreditJudgement | null {
   const credit = mark?.movedIntoView;
   if (credit === undefined || credit === "out of shape") return null;
@@ -582,7 +338,6 @@ function creditOf(press: PressRecord, mark: Mark | undefined): CreditJudgement |
       why: `the mark names ${named} of ${named + more} credited elements`,
     };
   }
-  // The press minted the newest generation the result carries (`openGeneration`).
   const own = record.entries.filter(({ identifier }) =>
     Number.isFinite(openGeneration(identifier))
   );
@@ -592,7 +347,6 @@ function creditOf(press: PressRecord, mark: Mark | undefined): CreditJudgement |
     ?.identifier.split(":")
     .slice(0, 3)
     .join(":");
-  // The end rule reads an element's latest insertion at its decision, which the mark follows.
   const moment = press.mark?.at ?? Number.POSITIVE_INFINITY;
   const judged = credit.moved_into_view.map((item) => {
     const judgement: CreditJudgement =
@@ -608,14 +362,6 @@ function creditOf(press: PressRecord, mark: Mark | undefined): CreditJudgement |
   return { verdict: "borne out", why: null };
 }
 
-/** How `record` stands to one credited element of a mark whose identifiers stand under `prefix`,
- *  decided at `moment` (page clock) on a press whose input came at `inputAt`: an element carrying
- *  the credited identifier, painted out of view after its latest insertion at `moment` (`p`),
- *  whose first entering record after `p` (`t`) stands where the mark's `entered_ms` puts it, and
- *  an entry of `paint_id` painted in the frame of `t`, at or after the frame's sample and at or
- *  before `t`, whose render time is the mark's `render_ms` after a press at or after the input.
- *  Only an entering record the record set aside for a layout change bearing it out leaves it
- *  unchecked. */
 function creditProblem(
   record: LayoutMoveRecord,
   prefix: string,
@@ -713,10 +459,6 @@ function creditProblem(
     : refuted(reasons[reached] ?? reasons[0] ?? "");
 }
 
-/** The times of the reader's acts a press's record names (page clock): a scroll key among the
- *  driver's keys, at its input, and each act the page's mark names that came after Chromium's
- *  out-of-view paint. The lab's driver scrolls nothing, so the end rule's credit is refused only
- *  for an act the record shows. */
 function readerActsOf(press: PressRecord, mark: Mark | undefined): number[] {
   const keyed =
     press.input.kind === "keys" &&
@@ -747,8 +489,6 @@ function boundClassOf({ atBound, inputAt, probe }: PressRecord): BoundClass {
   }
   if (atBound === null) return "unknown";
   const { scroller } = atBound;
-  // A result in the scroller's view at the bound may have painted with no observation of it:
-  // only profile mode's probe can tell.
   const inView = atBound.matches.some(
     ({ box, hiddenBy, visible }) =>
       visible &&
@@ -759,10 +499,6 @@ function boundClassOf({ atBound, inputAt, probe }: PressRecord): BoundClass {
   return inView ? "unknown" : "late content";
 }
 
-/** The element that ended a native mark: among the entries the page kept at it of the newest
- *  selection generation they carry, which the press minted (`openGeneration`), the latest paint,
- *  by the shared end rule; of several painted together, one no holder kind names. Null where the
- *  page kept no entry of an Inbox open. */
 function endingOf(atMark: ResultSnapshot): MarkEndEntry | null {
   const opens = (atMark.ending ?? []).filter(({ identifier }) =>
     Number.isFinite(openGeneration(identifier))
@@ -796,19 +532,8 @@ function readinessOf(
   return endedOn.header ? "mark ended on a header" : "mark ended on an untimed element";
 }
 
-/** How many characters of a holder's words a reason quotes. */
 const QUOTED_WORDS = 60;
 
-/**
- * Whether a native mark showed its data whole, by the rule of `expectWholeHolders`
- * (`inbox-open-completion-page.ts`) over what the page kept at the mark and the texts the seed
- * wrote (`RecordedSeed.texts`): every element of the open in view held, when it last went into the
- * page, the words it holds at the mark; each element in view of a post's body (`markdown`), or of
- * the pressed ask's question (`markdown`) or options (`option`) but the form's own Other row, that
- * holds words holds the whole of one block of that post's or that ask's text; and every post in
- * view whose text holds words holds more than its byline. A record that kept none of this, a seed
- * that kept no texts, or a post or an ask whose text the seed did not keep, cannot tell.
- */
 function wholeOf({ atMark, kind, row }: PressRecord, texts: JudgedSeed["texts"]): WholeJudgement {
   if (atMark?.holders === undefined || atMark.posts === undefined) {
     return { verdict: "unchecked", why: ["the record kept no holders at the mark"] };
@@ -835,7 +560,6 @@ function wholeOf({ atMark, kind, row }: PressRecord, texts: JudgedSeed["texts"])
     ...atMark.holders.flatMap((holder) => {
       const changed =
         holder.whole === false ? [`${quoted(holder)} changed after it went into the page`] : [];
-      // The Other row is the form's own word, which no seed writes (`AskBody`'s `OTHER_OPTION`).
       const formsOwn = holder.part === "option" && holder.words === ASK_FORM_WORDS.other;
       const key = formsOwn ? null : keyOf(holder);
       if (key === null || holder.words === "") return changed;
@@ -861,8 +585,6 @@ function wholeOf({ atMark, kind, row }: PressRecord, texts: JudgedSeed["texts"])
   return { verdict: "whole", why: [] };
 }
 
-/** A thread is complete at the mark by the seed-order path only where its view at the mark was
- *  read and observed no deferred or incomplete content; a record with no view is not complete. */
 function threadAtMark(
   press: PressRecord,
   seed: RunInput["seed"]
@@ -959,23 +681,16 @@ function membershipOf(
   );
 }
 
-/** Why a missing observation of the base has no evidenced bound: the base records no holds. */
 const ONE_SIDED =
   "the build recorded no hold, so its lower bound is one-sided and evidences nothing: its time is unknown";
 
-/** The run's side, as the placement `timing-placement.sh` adds to `run.json` records it; a run
- *  launched outside the launch path has none and is read as the candidate's. */
 type SideOf = { readonly placement?: Pick<Placement, "side"> };
 
-/** The kinds the frozen base cannot complete at all, with why. A press of one on the base has no
- *  figure, whatever its page did: neither its time nor its side of the target says anything of an
- *  open the base never makes. */
 const BASE_CANNOT_COMPLETE: Partial<Record<PressKind, string>> = {
   "retired-decision":
     "the base cannot complete this kind: its room is refused and it mounts no result (spec R4's retired-document correction)",
 };
 
-/** Why the probe found nothing in view put in for a press's open, by the reason its end gives. */
 const NOTHING_FRESH = {
   [INBOX_OPEN_MISSING.nothingInView]:
     "no demanded element carrying an identifier was in view at the decision, as where the shared list misses the words in view",
@@ -1027,8 +742,6 @@ function probeJudgementOf(
   }
   const nothingFresh = (why: keyof typeof NOTHING_FRESH) =>
     `nothing in view was put in for this open (${why}): ${NOTHING_FRESH[why]}`;
-  // Only a repeated press can find its result kept from an earlier press, which gives no figure;
-  // every other open with no native entry is a missing observation of unknown time.
   if ("noFreshElement" in end && press.sequence === "repeated") {
     return {
       cause: `no figure, ${nothingFresh(INBOX_OPEN_MISSING.otherSelection)}`,
@@ -1071,10 +784,6 @@ function probeJudgementOf(
   };
 }
 
-/** On the base, the placement that explains a decision's run over the bound, where the bound's
- *  evidence shows it: the view stood at another decision's card while this one's card stayed
- *  below the scroller's view, even where the block around the card reached into it. `main`'s own
- *  mark reads the card alone, so such a press never ends there. */
 function basePlacementCause({ atBound }: PressRecord): string | null {
   if (atBound === null || atBound.scroller === null) return null;
   const { cardInView, scroller } = atBound;
@@ -1087,9 +796,6 @@ function basePlacementCause({ atBound }: PressRecord): string | null {
     : null;
 }
 
-/** On the candidate, what records the cause of a run over the bound: its mark names its own read
- *  still out at the bound (`request_pending` with `request_route`), or the pane at the bound held
- *  a piece of the result in the page but hidden, which names the part that stalled. */
 function candidateBoundCause({ atBound }: PressRecord, mark: Mark | undefined): string | null {
   if (mark?.requestPending === true && mark.requestRoute !== undefined) {
     return `the press's own read ${mark.requestRoute} was still out at the bound`;
@@ -1100,10 +806,6 @@ function candidateBoundCause({ atBound }: PressRecord, mark: Mark | undefined): 
     : `the result stood in the page hidden by ${hiddenBy} at the bound`;
 }
 
-/** Why a run over the bound fails the bound gate, naming the evidence it lacked, so the cause
- *  record can name the telemetry work that would have decided it: an unknown class, or, on the
- *  candidate, late content with no recorded cause. The base's runs are figures, never a verdict,
- *  so its late content needs none. */
 function boundOffence(
   { atBound, inputAt, probe }: PressRecord,
   mark: Mark | undefined,
@@ -1131,8 +833,6 @@ function boundOffence(
   return `no recorded cause: ${missing.join(", and ")}`;
 }
 
-/** The responses to the reads the press sent from its input: each resource, those before the
- *  input first, takes the first untaken response of its URL, as `pressLines` pairs them. */
 function responsesFromInput({ prePress, resources, responses }: PressRecord): ResponseEntry[] {
   const left = [...responses];
   const take = (resource: ResourceEntry) => {
@@ -1143,9 +843,6 @@ function responsesFromInput({ prePress, resources, responses }: PressRecord): Re
   return resources.flatMap(take);
 }
 
-/** Why a press whose page made no mark is a failed or an abandoned attempt, where its record
- *  shows why: its own read (`OWN_READS`; every read it sent, for a kind drawn from the Inbox row)
- *  answered only errors, or the page was hidden after the input. */
 function unmarkedAttempt(
   press: PressRecord
 ): { readonly outcome: "failed" | "abandoned"; readonly evidence: string } | null {
@@ -1219,8 +916,6 @@ function judgePress(
   const boundRun =
     attempt === null &&
     (markClass === "bound" || (event === undefined && (press.atBound !== null || reachedBound)));
-  // A kind the base cannot complete keeps no figure, but each of its runs over the bound still
-  // takes the class its own evidence gives, never one the kind decides.
   const boundCause = !boundRun
     ? null
     : base
@@ -1407,7 +1102,6 @@ function judgeSequence(
     (press) =>
       (press.outcome === "failed" || press.outcome === "abandoned") && press.noFigure === null
   ).length;
-  // Above the target with no time: only its side of the target reaches the 90th percentile.
   const lowerBound = presses.filter((press) => press.byLowerBound).length;
   const above = lowerBound + attempts;
   const noFigure = counted.filter((press) => press.noFigure !== null).length;
@@ -1541,16 +1235,9 @@ function judgeSequence(
   };
 }
 
-/** Whether `value` is text with something in it. */
 const written = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "";
 
-/** Why a stored sizing figure in `unit` cannot stand as a coverage figure, each a problem; none
- *  where it can. Every figure, whatever its label, names its source and its provenance: the read
- *  that gave it, read-only, permitted (`SIZING_READS`) and with the reader's own access, in the
- *  figure's own unit, so no count or ratio is taken from another unit, and how that read ended,
- *  which a figure labelled measured needs complete, and the Dispatch comment that records it; an
- *  unknown figure holds no value and gives its reason. */
 function figureProblems(stored: unknown, unit: SizingUnit): string[] {
   if (stored === null || typeof stored !== "object") return ["no figure"];
   const { label, value, reason, source, record, time, encoding, scope, limits } =
@@ -1601,8 +1288,6 @@ function figureProblems(stored: unknown, unit: SizingUnit): string[] {
   return problems;
 }
 
-/** The coverage of one figure, `list` in `unit`: each provenance problem, else, for a known figure,
- *  a shortfall where the seed's size `measured` is under it or unknown. */
 function figureCoverage(
   list: string,
   unit: SizingUnit,
@@ -1619,22 +1304,12 @@ function figureCoverage(
   return measured < target ? [{ list, size: measured, target, unit }] : [];
 }
 
-/** The replies the seed recorded of a thread figure's row: its members past its root (a
- *  decision-reply's members are its ask's replies alone), or, for an ask's row with no members,
- *  the ask's replies `seed.json` holds; null where it recorded neither. */
 function recordedReplies(seed: JudgedSeed, kind: PressKind, row: string): number | null {
   const members = seed.members[row];
   if (members !== undefined) return members.length - (kind === "decision-reply" ? 0 : 1);
   return seed.askThreads?.[row]?.length ?? null;
 }
 
-/** The `coverage` gate over a production seed: each list at every known figure of its units, each
- *  kind's thread at its figure in replies, the generated documents at the largest spec and
- *  decision documents' sections, each figure with its provenance (`figureProblems`); an anchored
- *  row of the spec and of the project document within `ANCHOR_REACH` sections of each end; and
- *  alice's read of her conversations with the session holding more than `AGENT_READ_WINDOW` roots,
- *  her older unread conversation outside the newest of them, so that neither a display fold nor a
- *  read capped at that many covers the seed whole. */
 function coverageOf(seed: JudgedSeed): CoverageFailure[] {
   if (seed.size !== "production") return [];
   const failures: CoverageFailure[] = [];
@@ -1726,7 +1401,6 @@ function coverageOf(seed: JudgedSeed): CoverageFailure[] {
   return failures;
 }
 
-/** The gates of `c-open` over a stored run, for each case the run names or holds presses of. */
 export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
   const taken = new Set<number>();
   const probed = run.probe === "insertion";
@@ -1787,15 +1461,8 @@ export function judgeRun({ presses, rum, run, seed }: RunInput): Judgement {
   };
 }
 
-// --- where the run ran -------------------------------------------------------------------------
-
-/** A pressure file the run read: the node's, which every pod on the node adds to, or the run's own
- *  container's. */
 type PressureSource = "node io" | "node cpu" | "cgroup io" | "cgroup cpu";
 
-/** One line of one pressure file over the timed presses: the stall it counted between the reading
- *  before the first press and the one after the last, in microseconds and as a share of the time
- *  between them, and its 10 s and 60 s averages, in percent, at each end. */
 interface PressureSpan {
   readonly source: PressureSource;
   readonly line: "some" | "full";
@@ -1805,9 +1472,6 @@ interface PressureSpan {
   readonly end: { readonly avg10: number; readonly avg60: number };
 }
 
-/** The node and pod the run ran on and the pressure over its timed presses, so a stall another
- *  tenant of the node caused shows in the run's own record. `spans` is null for a run recorded
- *  before the spec read the pressure. */
 export interface TimedPhasePressure {
   readonly node: string | null;
   readonly pod: string | null;
@@ -1848,8 +1512,6 @@ export function timedPhasePressure(head: RunHead, run: RunShape): TimedPhasePres
   return { ...where, from: start.at, spans, to: end.at };
 }
 
-/** The report's verdict, with the node the run ran on and the pressure over its timed presses
- *  beside it. */
 export function verdictLines(judgement: Judgement, pressure: TimedPhasePressure): string[] {
   const named = (value: string | null) => (value === null ? "not recorded" : `\`${value}\``);
   const spans =
@@ -1871,8 +1533,6 @@ export function verdictLines(judgement: Judgement, pressure: TimedPhasePressure)
     ...spans,
   ];
 }
-
-// --- the stored run ----------------------------------------------------------------------------
 
 interface StoredRun {
   readonly head: RunHead;
@@ -1918,8 +1578,6 @@ function readRun(out: string): StoredRun {
   };
 }
 
-// --- the access log ----------------------------------------------------------------------------
-
 interface PressUsage {
   readonly layout: Layout;
   readonly kind: PressKind;
@@ -1928,14 +1586,10 @@ interface PressUsage {
   readonly requests: number;
   readonly encodedBytes: number;
   readonly decodedBytes: number;
-  /** The handler time of the requests joined to an access line, `joined` of `requests`; null
-   *  where a joined line gives none. */
   readonly handlerMs: number | null;
   readonly joined: number;
 }
 
-/** The requests `resources` of `press` came to: their count, their wire (encoded) and decoded body
- *  bytes, and the handler time of those the access log joins (`lines`). */
 function usageOf(
   press: PressRecord,
   resources: readonly ResourceEntry[],
@@ -1957,8 +1611,6 @@ function usageOf(
   };
 }
 
-// --- attribution: source maps ------------------------------------------------------------------
-
 interface ProfileNode {
   readonly id: number;
   readonly callFrame: {
@@ -1977,9 +1629,6 @@ type TraceMapping = {
   ) => { source: string | null; line: number | null; name: string | null };
 };
 
-/** The source-map reader Vite installs, found in Bun's store, since `@legion/dispatch` does not
- *  declare it and an isolated install links only declared packages (as
- *  `scripts/e2e/dispatch-browser-timing/placement-profile.mjs` finds it). */
 async function traceMapping(): Promise<TraceMapping> {
   const store = join(process.cwd(), "../../node_modules/.bun");
   const found = readdirSync(store)
@@ -1994,8 +1643,6 @@ async function traceMapping(): Promise<TraceMapping> {
 
 type PlaceOf = (frame: ProfileNode["callFrame"]) => { module: string; fn: string };
 
-/** A frame's place in the source: its module (a package, or a file of this repository) and its
- *  function, through the build's source map. */
 function sourcePlaces(mapping: TraceMapping, dist: string): PlaceOf {
   const maps = new Map<string, unknown>();
   const mapFor = (url: string): unknown => {
@@ -2030,8 +1677,6 @@ function sourcePlaces(mapping: TraceMapping, dist: string): PlaceOf {
   };
 }
 
-// --- attribution: the trace --------------------------------------------------------------------
-
 interface TraceEvent {
   readonly name: string;
   readonly ph: string;
@@ -2044,13 +1689,10 @@ interface TraceEvent {
 }
 
 interface Trace {
-  /** The renderer main thread's events. */
   readonly onMain: TraceEvent[];
-  /** The trace's time (microseconds) of the press's input event, where found. */
   readonly inputTs: number | undefined;
 }
 
-/** The trace of a press, whose input is its `pointerdown` or the last of its `keydown`s. */
 function loadTrace(path: string, input: PressRecord["input"]["kind"]): Trace {
   const parsed = JSON.parse(readFileSync(path, "utf8")) as
     | { traceEvents: TraceEvent[] }
@@ -2070,7 +1712,6 @@ function loadTrace(path: string, input: PressRecord["input"]["kind"]): Trace {
   return { inputTs: (input === "pointer" ? dispatched[0] : dispatched.at(-1))?.ts, onMain };
 }
 
-/** The main thread's self time by trace event name in [from, to] (trace microseconds), in ms. */
 function selfByName(trace: Trace, from: number, to: number): Record<string, number> {
   const selfMs = tally();
   const spans = trace.onMain
@@ -2101,7 +1742,6 @@ function selfByName(trace: Trace, from: number, to: number): Record<string, numb
   return selfMs;
 }
 
-/** The time in [from, to] (trace microseconds) the main thread ran a task, in ms. */
 function busyMs(trace: Trace, from: number, to: number): number {
   let total = 0;
   let reached = Number.NEGATIVE_INFINITY;
@@ -2120,8 +1760,6 @@ function busyMs(trace: Trace, from: number, to: number): number {
   }
   return total / 1000;
 }
-
-// --- attribution: the profile ------------------------------------------------------------------
 
 interface CpuProfile {
   readonly nodes: (ProfileNode & { children?: number[] })[];
@@ -2150,9 +1788,6 @@ function loadProfile(path: string): Profile {
   return { nodes: new Map(profile.nodes.map((node) => [node.id, node])), parents, samples };
 }
 
-/** The CPU profile's time in [from, to] (trace microseconds, the profile's own clock), by the
- *  function a sample was in (`byFunction`) and by the innermost function of this repository on
- *  its stack (`byOwn`), which names the component, hook or module the time was spent under. */
 function attribute(
   profile: Profile,
   placeOf: PlaceOf,
@@ -2183,10 +1818,6 @@ function attribute(
   return { byFunction, byOwn };
 }
 
-// --- attribution: one press --------------------------------------------------------------------
-
-/** The read each kind's result is drawn from: the owner's whole list, or the thread's own read. A
- *  kind with none is drawn from the Inbox row. */
 const OWN_READS: Record<PressKind, RegExp | undefined> = {
   agent: /\/api\/v1\/agents\/[^/]+\/messages(\?|$)/,
   "answered-ask": /\/api\/v1\/asks\/[^/?]+(\?|$)/,
@@ -2202,10 +1833,6 @@ const OWN_READS: Record<PressKind, RegExp | undefined> = {
   "unanchored-document-comment": /\/api\/v1\/(artifacts\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
 };
 
-/** One part of a press, from its input to its draw: `start` from the input to the first read the
- *  press sent (to the result, where it sent none), `reads` from there to the end of the last read
- *  the result waited on, `build` from there to the frame its result was found visible in, and
- *  `paint` from there to the draw. */
 interface Phase {
   readonly label: "start" | "reads" | "build" | "paint";
   readonly ms: number;
@@ -2215,7 +1842,6 @@ interface Phase {
   readonly byOwn: Record<string, number>;
 }
 
-/** A thread's read-mark write, which no press waits on. */
 const isMarkWrite = (path: string) =>
   /\/api\/v1\/me\/(threads|agents)\/[^/]+\/(read|state)$/.test(path);
 
@@ -2224,9 +1850,7 @@ interface PressParts {
   readonly kind: PressKind;
   readonly sequence: Sequence;
   readonly index: number;
-  /** From the input to the probe's draw. */
   readonly pressMs: number | null;
-  /** From the input to the result's first element paint, where Element Timing reported one. */
   readonly nativeMs: number | null;
   readonly ownRead: string | null;
   readonly beforeRequestMs: number | null;
@@ -2274,8 +1898,6 @@ function pressParts(
   const own =
     pattern === undefined ? undefined : waited.find((resource) => pattern.test(resource.name));
   const ownPath = own === undefined ? null : new URL(own.name).pathname;
-  // The client reads a body through a Response of its own, whose URL is empty: its parse is the
-  // one that starts after the read's first byte with as many characters as the read's bytes.
   const json =
     own === undefined
       ? undefined
@@ -2357,8 +1979,6 @@ function pressParts(
   };
 }
 
-/** The attribution of each press that kept its profile, its trace and its probe. Trace mapping
- *  loads only when one did. */
 async function attributePresses(
   out: string,
   dist: string,
@@ -2380,16 +2000,12 @@ async function attributePresses(
   return profiled.map(({ base, joined, press }) => pressParts(press, base, joined, placeOf));
 }
 
-// --- the report --------------------------------------------------------------------------------
-
 function median(values: readonly (number | null)[]): number | null {
   return quantile(
     values.filter((value): value is number => value !== null),
     0.5
   );
 }
-/** Totals keyed by a name a profile gives, such as a function's, which can be `constructor` or
- *  `toString`: an object with no prototype, so no such name reads an inherited member. */
 function tally(): Record<string, number> {
   return Object.create(null) as Record<string, number>;
 }
@@ -2421,28 +2037,20 @@ function headLines({ head, run, seed }: StoredRun): string[] {
   ];
 }
 
-/** The units of a list, in the order the report prints them. */
 const LIST_UNITS: readonly (keyof ListSize)[] = ["wire", "decoded", "plain", "items", "roots"];
 
-/** A figure as the report prints it beside a size: its value and its label, or, for an unknown
- *  one, its reason and what is then not proved (`unproved`), never a value. */
 function figureText(figure: SizingFigure | undefined, unproved: string): string {
   if (figure === undefined) return "no figure";
   if (figure.label === "unknown") return `unknown (${figure.reason ?? "no reason"}): ${unproved}`;
   return `${figure.value ?? "no value"} ${figure.label ?? "no label"}`;
 }
 
-/** A table cell of `value`, a dash where there is none. */
 function cell(value: unknown): string {
   return value === undefined || value === null || value === ""
     ? "—"
     : String(value).replaceAll("|", "\\|");
 }
 
-/** The seed's sizes beside production's figures: each list in each unit, each kind's longest
- *  thread, the generated documents, where the anchored rows stand and the shape of alice's read
- *  of her conversations, then each figure with its provenance. An unknown figure prints as
- *  unknown, with its reason and what it leaves unproved. */
 export function sizingLines(seed: JudgedSeed): string[] {
   const shown = (value: unknown) => (typeof value === "number" ? String(value) : "unknown");
   const lists = Object.entries(seed.lists).map(([list, { size, target }]) => {
@@ -2649,8 +2257,6 @@ function attemptLines(
   return lines;
 }
 
-/** What the insertion probe tagged in each case of a probe run, by each holder kind of the shared
- *  list, so an entry that tagged nothing in a case shows. */
 function probeLines(stored: StoredRun, judgement: Judgement): string[] {
   if (stored.run.probe !== "insertion") return [];
   const parts = INBOX_OPEN_HOLDER_KINDS.map(({ part }) => part);
@@ -2675,12 +2281,8 @@ function probeLines(stored: StoredRun, judgement: Judgement): string[] {
   return [...lines, ""];
 }
 
-/** How far apart the eligibility control's probe ends and the candidate gates' application ends
- *  may be at a cell's 90th percentile before the base-against-candidate figures are not like for
- *  like. */
 const LIKE_FOR_LIKE_MS = 5;
 
-/** One cell's figures: its presses, and the median and the 90th percentile of its times. */
 interface CellFigures {
   readonly n: number;
   readonly p50: number | null;
@@ -2691,17 +2293,11 @@ export interface LikeForLikeCell {
   readonly layout: Layout;
   readonly kind: PressKind;
   readonly sequence: Sequence;
-  /** The eligibility control's insertion-probe ends. */
   readonly probe: CellFigures;
-  /** The candidate gates' application ends. */
   readonly application: CellFigures;
-  /** Whether the 90th percentiles differ by more than `LIKE_FOR_LIKE_MS`; null where the control
-   *  holds fewer presses than the candidate, or either holds no time. */
   readonly differs: boolean | null;
 }
 
-/** The eligibility control's probe ends (`control`, a probe run) beside the candidate gates'
- *  application ends (`candidate`), for each cell both judged. */
 export function likeForLike(control: Judgement, candidate: Judgement): LikeForLikeCell[] {
   return candidate.sequences.flatMap(({ layout, kind, sequence }) => {
     const inCase = sameCase(layout, kind, sequence);
@@ -2749,10 +2345,6 @@ export function likeForLikeLines(cells: readonly LikeForLikeCell[]): string[] {
   ];
 }
 
-/** Every `/api/` read each press's page made before its input, since the press before it (or the
- *  page's start): their count, wire (encoded) and decoded body bytes and handler time, then each
- *  read's own, joined to the access log `log` as the press's own reads are (`pressLines`), so an
- *  owner-wide preload shows; `membership` holds the comments such a read answered to the thread. */
 export function prePressLines(presses: readonly PressRecord[], log: string): string[] {
   const access = accessLinesOf(log);
   const used = new Set<AccessLine>();

@@ -180,16 +180,10 @@ test("a body's watch lets go of a table taken out while it has no size, and keep
   });
 });
 
-// A body attached a batch at a time fills its table's rows over several frames. Each cell's
-// one-line width is its own words', so a batch of rows needs its own cells read, not the table's.
 test("a body's table filled in two batches reads each cell once, to the widths the table read whole gets", async () => {
   await withDomWindow(async (window) => {
-    /** How many times each cell's words were read, by the copy read in it. */
     const reads = new Map<unknown, number>();
     const frames: FrameRequestCallback[] = [];
-    // A copy reads 8 px a character on one line, and each cell has a box, as on a page.
-    // happy-dom shares its element classes across windows, and every file of the package runs in
-    // one process, so the box is put back for the rows after this one.
     const cellPrototype = window.HTMLTableCellElement.prototype;
     const ownBox = Object.getOwnPropertyDescriptor(cellPrototype, "getBoundingClientRect");
     Object.defineProperty(cellPrototype, "getBoundingClientRect", {
@@ -217,14 +211,11 @@ test("a body's table filled in two batches reads each cell once, to the widths t
       },
       requestAnimationFrame: (callback: FrameRequestCallback) => frames.push(callback),
     };
-    /** Runs the frame the watch asked for, which reads every cell waiting. */
     const frame = (): void => {
       for (const callback of frames.splice(0)) callback(0);
     };
     type Box = InstanceType<typeof window.Element>;
-    /** Makes `change` under `root` and waits until the root's observers are told of it. */
     const changed = async (root: Box, change: () => void): Promise<void> => {
-      // Made after the watch's own, so it is told of a change after the watch is.
       let delivered = false;
       const delivery = new window.MutationObserver(() => {
         delivered = true;
@@ -262,7 +253,6 @@ test("a body's table filled in two batches reads each cell once, to the widths t
           expect(first.map((cell) => reads.get(cell))).toEqual([1, 1, 1, 1, 1, 1]);
           const body = sliced.querySelector("tbody");
           if (body === null) throw new Error("expected the table's body");
-          // Rows are parsed in a table of their own: outside one, the parser drops their tags.
           const batch = window.document.createElement("table");
           batch.innerHTML = `<tbody>${rows(3, 6)}</tbody>`;
           await changed(sliced, () => body.append(...batch.querySelectorAll("tr")));

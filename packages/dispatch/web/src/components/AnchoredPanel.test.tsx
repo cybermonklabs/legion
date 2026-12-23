@@ -626,7 +626,6 @@ test("a panel opened in the commit that opens a dialog drawn inside the panel it
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a control a pointer press focuses in a panel scrolls nothing while the press is down, and a key's focus after it still shows its control whole", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -659,7 +658,6 @@ for (const [ending, end] of [
   // user-event has no form for the window losing the focus.
   ["the window's blur", () => fireEvent.blur(window)],
 ] as const) {
-  // If this test fails because it is brittle, delete it.
   test(`a pointer press in a panel that ends at ${ending} lets a key's focus after it show its control whole`, async () => {
     const user = userEvent.setup();
     const view = render(
@@ -682,7 +680,6 @@ for (const [ending, end] of [
   });
 }
 
-// If this test fails because it is brittle, delete it.
 test("a control in a scroll box of its own inside the panel: the panel scrolls the least that shows whole what that box shows of it, and nothing for one that box shows none of", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -730,7 +727,6 @@ test("a control in a scroll box of its own inside the panel: the panel scrolls t
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a control the focus reaches in a panel stands whole between the panel's sticky top and bottom children, and one inside such a child scrolls nothing", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -775,7 +771,6 @@ test("a control the focus reaches in a panel stands whole between the panel's st
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a control the focus reaches in a panel opened from inside a panel stands whole in its own panel's box, and the panel it was opened from scrolls nothing", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -936,7 +931,6 @@ async function openFloored(layout: WindowLayout, parts = true): Promise<[string,
   }
 }
 
-// If this test fails because it is brittle, delete it.
 test("a panel whose roomier side holds less than its text box, one row and its foot takes that side at that height, and the page scrolls the least that shows it", async () => {
   const placed = [
     await openFloored({ height: 360, pageEnd: 400, top: 158 }),
@@ -950,7 +944,6 @@ test("a panel whose roomier side holds less than its text box, one row and its f
   ]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a panel the page cannot scroll far enough to show at its least height is cut to the room it then has, never past the window's edge", async () => {
   const placed = [
     await openFloored({ height: 360, pageEnd: 0, top: 158 }),
@@ -962,7 +955,6 @@ test("a panel the page cannot scroll far enough to show at its least height is c
   ]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a scroll of the reader's that leaves an open panel less room than its least height cuts it to that room, and the page stays where the reader put it", async () => {
   const user = userEvent.setup();
   const view = render(<FlooredPanel parts />);

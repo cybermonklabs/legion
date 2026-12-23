@@ -40,22 +40,15 @@ import { AddOnWorker, addOnAnswers } from "./painted-holders-fixture";
 import { SessionAgentName } from "./SessionName";
 import { WHOLE_TEXT } from "./task-comments";
 
-// Each painter here is drawn in the Inbox and on the pages outside it. Outside an Inbox scope
-// (`useInboxOpenElementTiming` undefined) it draws none of the Inbox open's marks or boxes, so
-// each row draws one outside any scope and compares its settled DOM with the DOM `main` draws for
-// the same input.
-
 const NOW = Date.parse("2026-10-12T12:00:00Z");
 const AT = "2026-10-12T09:00:00Z";
 
-/** A `<time>`'s title: `at` in the machine's locale and zone. */
 function local(at: string): string {
   return new Date(at).toLocaleString();
 }
 
 const PLANNER_ID = "abcdef1234567890";
 const WORKER_ID = "fedcba9876543210";
-/** A session the listener does not list. */
 const GONE_ID = "0123456789abcdef";
 const PLANNER = {
   id: PLANNER_ID,
@@ -80,7 +73,6 @@ function listed(sessionId: string, title: string): Agent {
   };
 }
 
-/** The new issue page's surface (`NoTooltips`), each word its key. */
 const PAGE_WORDS = new Proxy(
   { authorText: { "data-author-text": "" }, pageChrome: { "data-page-chrome": "" } },
   {
@@ -105,7 +97,6 @@ afterEach(() => {
   setSystemTime();
 });
 
-/** A client whose reader is signed in, as each row's page holds. */
 function readerClient(): QueryClient {
   const client = new QueryClient({
     defaultOptions: {
@@ -129,11 +120,6 @@ function draw(node: ReactNode): HTMLElement {
   return render(onPage(node, readerClient())).container;
 }
 
-/**
- * `container`'s DOM once `settledWhen` holds, one element per line. React's ids count every id
- * the run has minted and the parser gives each block a random id, so each such value is numbered
- * by its first appearance.
- */
 async function settledDom(container: HTMLElement, settledWhen: () => boolean): Promise<string> {
   await waitFor(() => expect(settledWhen()).toBe(true));
   const minted = new Map<string, string>();
@@ -149,7 +135,6 @@ async function settledDom(container: HTMLElement, settledWhen: () => boolean): P
     .replaceAll("><", ">\n<");
 }
 
-/** Whether every byline drawn of each of `ids` shows the state the registry read answered. */
 function namesRead(container: HTMLElement, ids: Record<string, number>): () => boolean {
   return () =>
     Object.entries(ids).every(
@@ -160,7 +145,6 @@ function namesRead(container: HTMLElement, ids: Record<string, number>): () => b
     );
 }
 
-/** Whether every Markdown body has drawn its formatted words. */
 function formatted(container: HTMLElement): boolean {
   return container.querySelector("[data-markdown-pending], [data-markdown-source]") === null;
 }
@@ -381,8 +365,6 @@ test("the composer draws as main does outside the Inbox, idle and with a drafted
   const field = within(reply).getByLabelText<HTMLTextAreaElement>("Comment");
   await user.click(field);
   await user.paste("Status please");
-  // The composer reads the draft's parties once the draft has rested (`useSettled`), so the row
-  // waits until the reply draws as main's does.
   await waitFor(async () => {
     const replyDom = await settledDom(reply, () => field.value === "Status please");
     expect(replyDom).toBe(MAIN_DOM.MentionComposerReply);
@@ -440,8 +422,6 @@ test("an ask's thread draws as main does outside the Inbox, its replies and its 
   expect(dom).toBe(MAIN_DOM.AskThread);
 });
 
-// A diagram can stay owed for as long as its worker draws, so the body as it waits is a settled
-// DOM too.
 test("a body's diagram still to be drawn draws as main does outside the Inbox", async () => {
   const pageWorker = globalThis.Worker;
   globalThis.Worker = AddOnWorker as unknown as typeof Worker;
@@ -472,8 +452,6 @@ test("a body's diagram still to be drawn draws as main does outside the Inbox", 
 
 const SNIPPET_LINK = "https://github.com/acme/widgets/blob/main/notes.txt#L1-L2";
 
-// The reconciler keeps a drawn figure whose source a preserving repaint leaves unchanged, so the
-// snippet pass meets a figure already standing.
 test("a snippet's figure that a preserving repaint keeps is drawn again as main does outside the Inbox", async () => {
   const pageWorker = globalThis.Worker;
   globalThis.Worker = AddOnWorker as unknown as typeof Worker;
@@ -516,7 +494,6 @@ test("a snippet's figure that a preserving repaint keeps is drawn again as main 
   }
 });
 
-/** The DOM `main` draws for each row's input, as `settledDom` reads it. */
 const MAIN_DOM = {
   AgentName: `<span class="min-w-0 [overflow-wrap:anywhere]" data-agent-name="abcdef1234567890" data-agent-state="running">
 <span aria-label="Running" class="mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success" role="img" title="Running">

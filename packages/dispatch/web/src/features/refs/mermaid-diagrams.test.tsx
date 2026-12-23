@@ -548,7 +548,6 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a refused source draws open whatever the reader does, and takes no room from their openings", async () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();

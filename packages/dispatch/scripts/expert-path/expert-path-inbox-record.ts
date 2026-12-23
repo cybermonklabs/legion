@@ -57,11 +57,6 @@ const TARGET = STEPS["inbox-open"].target;
 
 const BEFORE_PAINT = "before Chromium painted an element in view out of view";
 
-/** A missing observation's page record, in one line: the check that kept its open from a native
- *  paint, the entries by the check each stopped at, its lower bound, the reader's scroll and
- *  resize, and a scroll the page could not tell from its own, each said to be no cause where it
- *  came before the out-of-view paint, whether its reader left it, and what the verdict does with
- *  it. */
 function missedPaintLine(event: InboxEvent, md: (text: string) => string): string[] {
   const missed = event.missedPaint;
   if (missed === undefined) return [];
@@ -337,13 +332,11 @@ export function readInboxRecord(
   for (const line of lowerBoundLines(report)) {
     const prefix = `${line.split(":")[0]}:`;
     const stated = lines.filter((each) => each.startsWith(prefix));
-    // A format 7 record can lack the line: its verdict lines carry the decision.
     if (stated.length > 1 || (stated.length === 1 && stated[0] !== line))
       fail("Inbox open lower bounds and view changes disagree with their joint event evidence.");
   }
   for (const cohort of COHORTS) {
     const row = report.cohorts[cohort];
-    // A record written before one of these lines lacks it, and has none of what it counts.
     for (const [line, count, what] of [
       [creditedLine(report, cohort), row.credited, "credited ends"],
       [leftLine(report, cohort), row.leftBeforeTarget, "opens left before the target"],

@@ -1,96 +1,24 @@
 #!/usr/bin/env bash
-# The one launch path of every Job of the Inbox open's issue (inbox-open-press.md, "The timing
-# launch path"): timed, the c-open gates, profiles and controls, the c-thread single builds, the
-# two-build Jobs and the app run; untimed, the functional, Go-test, smoke and packing Jobs. From a
-# dev box or an issue pod, in a checkout that holds --ref:
-#
-#   TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
-#     TIMING_NAMESPACE=<namespace> TIMING_CLASS=<compute class> TIMING_CLUSTER=<cluster> \
-#     packages/dispatch/e2e/acceptance/timing-job-launch.sh launch --ref <40-hex commit> \
-#     --side candidate|base (--held <reason> | --untimed) --record <path> --out <new dir> -- \
-#     <legion-remote-test.sh arguments> --sh <command>
-#   LEGION_REMOTE_TEST=<legion-remote-test.sh> TIMING_NAMESPACE=<namespace> \
-#     TIMING_CLASS=<compute class> TIMING_CLUSTER=<cluster> \
-#     packages/dispatch/e2e/acceptance/timing-job-launch.sh render <the arguments of launch>
-#   TIMING_KUBECONFIG=<manager kubeconfig> \
-#     packages/dispatch/e2e/acceptance/timing-job-launch.sh status <dir>
-#   TIMING_KUBECONFIG=<manager kubeconfig> \
-#     packages/dispatch/e2e/acceptance/timing-job-launch.sh wait <dir>...
-#
-# render writes to <dir>/runner.job.json the Job that legion-remote-test.sh --dry-run writes for
-# --ref, the namespace TIMING_NAMESPACE names, the compute class TIMING_CLASS names and the
-# runner's arguments, which end with --sh <command>, name an --artifacts directory and name none of
-# --ref, --namespace, --class, --out, --dry-run and --pr-base: the Job builds --ref as it is. The
-# command runs through timing-placement.sh, which writes the Job's placement. --record names the
-# Job's record by its path inside the --artifacts directory: press/run.json for a c-open Job,
-# builds.json for a two-build Job, placement.json for a Job with no record of its own; the runner
-# packs that directory by its own name, so the archive holds the record under <its name>/<path>.
-# legion-remote-test.sh has no option for where a pod may run, so render then writes
-# <dir>/launched.json, that Job with:
-# - the label theorem.dev/timing-set on its pod, whose one value for every Job of the issue is the
-#   committed one in timing-label beside this script; it takes no other;
-# - for a timed Job, a required pod anti-affinity on kubernetes.io/hostname against that label, so
-#   the scheduler places it on no node where another Job of the issue, timed or untimed, runs, and
-#   places no Job of the issue on its node while it runs (it reads existing pods' required
-#   anti-affinity too); a node selector on node.kubernetes.io/instance-type with the one machine
-#   type committed in timing-instance-type beside this script, and the annotation
-#   theorem.dev/cluster that gives the Job to the cluster TIMING_CLUSTER names alone, one whose
-#   build class takes that node selector, so every timed Job, base and candidate, runs on that
-#   type, and one with no such node free waits for one rather than running elsewhere; a wait for a
-#   node is a wait, not a failure; and the annotation size.theorem.dev/held, whose value is
-#   <reason>. An --untimed Job carries none of these and needs no TIMING_CLUSTER;
-# - on the test container, from the downward API, NODE_NAME (spec.nodeName),
-#   TIMING_CPU_REQUEST_MILLIS (requests.cpu, divisor 1m, so the request after the admission
-#   policy's change) and TIMING_LABEL_VALUE (the pod's own value of the label). The runner starts
-#   the command in an environment of its own (env -i), so the command's line exports them, through
-#   Kubernetes's $(NAME) expansion, with TIMING_LABEL_KEY, TIMING_SIDE, TIMING_TIMED (1 or 0),
-#   TIMING_INSTANCE_TYPE (the type its node selector names, empty for an --untimed Job),
-#   TIMING_RUN_ID and TIMING_PLACEMENT_FILE (placement.json in the --artifacts directory).
-# and <dir>/launch.json, the launch's terms and its run. It refuses a --ref of fewer than 40 hex
-# digits, and one that holds no timing-placement.sh, which the pod would then not find.
-#
-# launch renders and creates the Job on the manager that TIMING_KUBECONFIG names. As
-# legion-remote-test.sh does, it tries a create the manager refused with a Conflict, or one cut off
-# by the network, again, up to six times, and before each retry looks the Job up by its run label,
-# so a create cut off after the manager made the Job finds it. It then starts the launch's
-# follower, a durable runner: `timing-job-launch.sh follow <dir>`, which runs `wait <dir>` in a
-# session of its own (setsid), ignoring SIGHUP (nohup), reading /dev/null and writing only
-# <dir>/follower.log, with its pid in <dir>/follower.pid, so the end of the caller's shell, terminal
-# or process group does not end it. Nothing reads the follower's exit.
-#
-# status decides from the manager's record of the Job (its conditions, kept in <dir>/manager.json
-# at each read, so a Job gone from the manager is read as last seen) and from the run's store,
-# out/legion/<run>/ in the runner's bucket (pod.log, artifacts.tar.gz), and prints one line:
-#   0  collected       the Job ended or is gone, its stored pod log has the runner's
-#                      LEGION_REMOTE_TEST_EXIT line, which the line names, and its stored artifacts
-#                      hold the record with an ended placement
-#   1  partial         the Job ended or is gone, was admitted or stored something, and is not
-#                      collected
-#   5  never-admitted  the Job ended or is gone with no start on record and nothing stored
-#   3  waiting         the manager holds the Job and no worker has admitted it
-#   4  running         a worker admitted the Job and it has not ended
-#   75 unknown         the manager or the store did not answer; read again
-# wait reads each <dir>'s status every TIMING_POLL_SECONDS (60) until each launch is collected,
-# partial or never admitted, whatever any runner process did. At that end it keeps the stored pod
-# log in <dir>, and the last placement line of the log as <dir>/placement.json, deletes
-# the Job on the manager and writes the line to <dir>/outcome. A placement that never ended takes
-# the end of the manager's record of the Job there (a Failed condition's lastTransitionTime, the
-# completionTime, a Complete condition's lastTransitionTime, or the first read that found the Job
-# gone), named in its endedFrom; one the manager never showed keeps no end. It exits 0 when every
-# launch was collected and 1 otherwise, so a step run after `timing-job-launch.sh wait <dir>... &&`
-# starts only once each launch is collected.
+
+
+
+
+
+
+
+
+
+
+
+
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 self="$here/$(basename "$0")"
 repo=$(cd "$here/../../../.." && pwd)
 label_key=theorem.dev/timing-set
-# The one value every Job of the issue carries, which the record check reads too: a typo in one
-# launch would leave its Job unrepelled by the timed Jobs' anti-affinity.
 label=$(<"$here/timing-label") || exit 2
 instance_key=node.kubernetes.io/instance-type
-# The machine type every timed Job runs on, which the record check reads too: the open's time
-# depends on the processor, and the build class alone leaves the scheduler a choice of types.
 instance_type=$(<"$here/timing-instance-type") || exit 2
 wrapper=packages/dispatch/e2e/acceptance/timing-placement.sh
 poll=${TIMING_POLL_SECONDS:-60}
@@ -188,14 +116,11 @@ render() {
   [[ -n $artifacts ]] ||
     refuse "the runner's arguments name no --artifacts directory, which stores the Job's records and placement"
 
-  # Each literal value is quoted for the command's shell, and each $ in it doubled, since
-  # Kubernetes reads $$ as $ in an env value.
   local literal prefix
   literal=$(printf ' %s=%q' TIMING_LABEL_KEY "$label_key" TIMING_SIDE "$side" TIMING_TIMED "$timed" \
     TIMING_INSTANCE_TYPE "$pinned" TIMING_RUN_ID "$run" TIMING_PLACEMENT_FILE "$artifacts/placement.json")
   literal=${literal//\$/\$\$}
   prefix="export NODE_NAME=\"\$(NODE_NAME)\" TIMING_CPU_REQUEST_MILLIS=\"\$(TIMING_CPU_REQUEST_MILLIS)\" TIMING_LABEL_VALUE=\"\$(TIMING_LABEL_VALUE)\"$literal; "
-  # The downward-API values come first, since Kubernetes expands $(NAME) only from those above.
   jq --arg key "$label_key" --arg value "$label" --arg held "$held" --arg prefix "$prefix" \
     --arg timed "$timed" --arg typeKey "$instance_key" --arg type "$pinned" --arg cluster "${TIMING_CLUSTER:-}" '
     .spec.template.metadata.labels[$key] = $value
@@ -227,7 +152,6 @@ render() {
   launched=$out
 }
 
-# Sets run, namespace, bucket, artifacts, record and job from the launch in $1.
 read_launch() {
   [[ -f $1/launch.json ]] || refuse "$1 holds no launch.json"
   run=$(jq -r .run "$1/launch.json") && namespace=$(jq -r .namespace "$1/launch.json") &&
@@ -243,10 +167,6 @@ launch() {
   render "$@"
   local dir=$launched name="" try err=$launched/.create.$$
   read_launch "$dir"
-  # As legion-remote-test.sh's own create: the quota's admission refuses all but one of a burst
-  # with a Conflict and creates nothing, so such a create, and one cut off by the network, is tried
-  # again; before each retry the run's label finds a Job an earlier try did create, so no launch
-  # makes two.
   for try in 1 2 3 4 5 6; do
     name=$(manager create -f "$dir/launched.json" -o jsonpath='{.metadata.name}' 2>"$err") &&
       [[ -n $name ]] && break
@@ -268,17 +188,12 @@ launch() {
   echo "timing-job-launch: Job $namespace/$name, run $run, $(jq -r '"\(.side) at \(.ref)\(if .timed then "" else ", untimed" end)"' "$dir/launch.json"); follower log $dir/follower.log"
 }
 
-# Sets status_line for the launch in $1 and returns its code (the header's table). A launch's
-# follower and a caller's wait can read one launch at once, so each process keeps its error output
-# in a file of its own and replaces manager.json and pod.log whole.
 status_of() {
   status_read "$1"
   local code=$?
   rm -f "$1/.read.$$"
   return $code
 }
-# Copies the stored file $3 of the run under $2 into the launch $1 once, whole; on a failure the
-# store's answer is in $4.
 fetch() {
   [[ -s $1/$3 ]] && return 0
   gcloud storage cp "$2/$3" "$1/$3.$$" >/dev/null 2>"$4" && mv "$1/$3.$$" "$1/$3" || {
@@ -308,8 +223,6 @@ status_read() {
   if $gone; then
     if [[ -s $seen ]]; then
       said="gone, last seen $said"
-      # The first read that found the Job gone: the end of a Job the manager lost or someone
-      # deleted before it recorded one.
       [[ -s $dir/gone-at ]] || date -u +%Y-%m-%dT%H:%M:%SZ >"$dir/gone-at"
     else
       said="gone, never seen"
@@ -346,12 +259,7 @@ status_read() {
   else
     missing+=(pod.log)
   fi
-  # A command that ended before its record, as a build that failed or a spec that wrote no run.json,
-  # leaves a log and an archive too: only the record, with the placement it ended, is a measurement.
   if $stored; then
-    # The record is read from the stored archive as it streams, and the archive is never copied:
-    # a two-build Job's is gigabytes, and nothing after collection reads it here. The rest of the
-    # stream is drained once tar has the record, so the store's exit is the store's own answer.
     gcloud storage cat "$base/artifacts.tar.gz" 2>"$err" |
       { tar -xzOf - "${artifacts##*/}/$record" 2>/dev/null; cat >/dev/null; } |
       jq -e '.placement.endedAt | type == "string"' >/dev/null 2>&1
@@ -380,12 +288,6 @@ status_read() {
   return 5
 }
 
-# What wait does once the launch in $1 ended: delete the Job, keep the last placement its log
-# printed as <dir>/placement.json, so the record check reads the node and the window of a run that
-# never ended too, and keep the status line, $2. A placement with no end takes the end the
-# manager's record gives the Job, and says so in endedFrom: a Job killed at its deadline or taken
-# back with its Spot node held its node until then, not for ever. Only a launch the manager never
-# showed keeps no end.
 collect() {
   local dir=$1 line
   read_launch "$dir"

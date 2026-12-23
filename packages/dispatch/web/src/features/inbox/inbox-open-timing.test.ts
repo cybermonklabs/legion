@@ -6,8 +6,6 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-/** The reading column as it shows the approval request `askId`: its head, which holds Approve,
- *  above the scroller with the request's question and the document under it. */
 function approvalPane(askId: string) {
   document.body.innerHTML = `
     <main id="main-content">

@@ -1,48 +1,3 @@
-/*
- * The rows `inbox-open-press.multiprocess.e2e.ts` presses: one Inbox for alice that holds a row of
- * each kind the Inbox opens, on owners as large as the largest that production holds.
- *
- * Each list a press reads grows, through the API, until it is at least as large as production's
- * largest in each unit `SIZING` gives a figure for (`ListSize`): its bytes on the wire as the
- * browser reads it, the same body decoded, the body read with neither display trees nor gzip, and
- * the comments or messages and threads it holds. The issue's comment list and the project
- * document's, the issue's message list, alice's read of her conversations with the session, and
- * the thread of one answered ask grow so; the second row of each kind whose history is one thread
- * is as long as production's longest such thread, where `SIZING` knows it. Every figure carries
- * its provenance into `seed.json`, and a figure still to be measured stands there as unknown.
- * Every comment and message carries made-up words (`prose`), so that a list compresses on the
- * wire about as people's text does, and its size on the wire follows its size decoded. The
- * issue's spec, the project document and two decision documents, one later retired, are long
- * documents of generated sections, since an anchored thread and a decision block open inside their
- * document; the first anchored thread of the spec and of the project document stands near the
- * document's start and the second near its end.
- *
- * The kinds, each with two rows so that a context can press a second row of the same owner:
- * - `issue-comment`: a comment thread on the issue's Conversation;
- * - `spec-comment`: a comment thread anchored to text of the issue's spec;
- * - `document-comment`: a comment thread anchored to text of a project document;
- * - `unanchored-document-comment`: a comment thread on a project document with no anchor, which
- *   the pane draws once it has resolved the document (`ThreadBody.tsx`);
- * - `answered-ask`: the thread of an ask alice answered, with the session's replies;
- * - `issue-message`: an issue message conversation alice started;
- * - `agent`: a one-off message alice sent the session, with its replies;
- * - `open-ask`: an open question asked of alice, in no document;
- * - `approval`: an approval request of the issue's spec;
- * - `decision`: a decision block of a document on the issue;
- * - `retired-decision`: an ordinary decision question in an issue document retired by the
- *   server's pre-mortem conversion;
- * - `decision-reply`: the Reply row of a decision block alice answered, with the session's reply,
- *   which the pane draws through the block's document as the question row does.
- *
- * A small decoy thread is written last, on another issue: a context opens the Inbox at it, so
- * that the pressed row is never the one the page opened with.
- *
- * `small` writes every row on small owners, for loop runs that decide no percentile.
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- */
-
 import { request } from "node:http";
 import { gunzipSync } from "node:zlib";
 import { inboxThreadRow } from "@legion/contracts";
@@ -105,28 +60,19 @@ import { signIn } from "./users";
 
 const PROJECT = "PRESS";
 
-/** What one read gave its figures with: how it ended and what it read, the Dispatch comment that
- *  records it, when the figures stood, the body's encoding and display trees, the read's scope
- *  and the figures' limits. Each names no production identifier: this repository is public. */
 type Read = Required<Pick<SizingFigure, "time" | "encoding" | "scope" | "limits">> &
   Pick<SizingFigure, "record"> & {
     readonly source: Omit<SizingSource, "unit">;
   };
 
-/** The recorder's sizing table, which records each figure whose read names no record of its own. */
 const SIZING_TABLE = "dispatch://LINUX-3826/comment/4b751560-872d-4ed1-bd5c-33191808fe3a";
-/** The sizing of the kinds the table gave no figure, and of the largest documents' sections. */
 const KIND_SIZING = "dispatch://LINUX-3826/comment/9c498caa-41c6-4526-bbf5-b79a9ee6c597";
-/** The search of the request log's whole window for the lists, ask thread and issue thread that
- *  earlier reads sized from part of it. */
 const WINDOW_SIZING = "dispatch://LINUX-3826/comment/2850948e-8ef0-4c96-8670-3224c2d6e141";
 
-/** The figure `value` in `unit`, labelled `label`, as `read` gave it. */
 function from(read: Read, unit: SizingUnit, label: SizingLabel, value: number): SizingFigure {
   return { record: SIZING_TABLE, ...read, label, source: { ...read.source, unit }, value };
 }
 
-/** No figure in `unit`, for `reason`: `read`, made, gave none. */
 function unknownFrom(read: Read, unit: SizingUnit, reason: string): SizingFigure {
   return {
     record: SIZING_TABLE,
@@ -412,14 +358,6 @@ const ASK_WIRE: Read = {
   time: "2026-12-18T05:05:14.869Z",
 };
 
-/**
- * Production's figures, the one table the production seed grows to: each list in each unit, the
- * longest thread of each kind whose history is one thread, in replies, and the largest spec and
- * decision document, in sections and in text bytes, each with its provenance; one a read could not
- * give is unknown with that read and its reason, and is never a target. The seed writes each
- * kind's second row to its known figures, and its documents to the larger of 120 sections and
- * either document figure, each to its text figure in bytes.
- */
 const SIZING = {
   documents: {
     decisions: from(DECISION_DOCUMENTS, "sections", "measured", 22),
@@ -479,7 +417,6 @@ const SIZING = {
       "no decision among the 356 found is on a retired document, the window holds one retirement, of a document with no decision block, and a retirement before 2026-11-17 is outside the request log, so the read that would answer it is unavailable"
     ),
   },
-  /** The wire bytes of a kind's longest thread read, where production gives a figure for it. */
   threadWire: {
     approval: from(ANSWERED_ASKS_ON_THE_WIRE, "wire", "measured", 235_026),
     decision: from(ANSWERED_ASKS_ON_THE_WIRE, "wire", "measured", 447_305),
@@ -492,33 +429,20 @@ const SIZING = {
   readonly threadWire: Partial<Record<ThreadFigureKind, SizingFigure>>;
 };
 
-/** The larger of `otherwise`, what the seed writes with no figure, and `figure`'s value. */
 function atLeast(figure: SizingFigure | undefined, otherwise: number): number {
   return Math.max(otherwise, figure?.value ?? 0);
 }
 
 interface Shape {
-  /** The sections of each generated document: a heading, a paragraph and a three-item list. */
   readonly sections: number;
-  /** The issue's comment list. */
   readonly issueComments: ListTarget;
-  /** The project document's comment list, to production's largest document list. */
   readonly documentComments: ListTarget;
   readonly messages: ListTarget;
-  /** Alice's read of her conversations with the session. */
   readonly agents: ListTarget;
-  /** The session's earlier conversations with alice, each taken as a live turn and dismissed by
-   *  alice, so none is a row: more than the `AGENT_READ_WINDOW` that alice's read of them keeps
-   *  whatever their read state (`listAgentMessages`), so that one of her two threads is older than
-   *  all of them and the read holds it only while it is unread. */
   readonly earlierConversations: number;
-  /** The second answered ask's thread, as `GET /api/v1/asks/{id}` answers it. */
   readonly ask: ListTarget;
-  /** Each kind's figure of its longest thread, which its second row is written to. */
   readonly threads: Partial<Record<ThreadFigureKind, SizingFigure>>;
-  /** Each kind's figure of its longest thread read on the wire, where production gives one. */
   readonly threadWire: Partial<Record<ThreadFigureKind, SizingFigure>>;
-  /** The largest spec's and decision document's figures, in sections and in text bytes. */
   readonly documents: Partial<
     Record<"spec" | "decisions" | "specText" | "decisionsText", SizingFigure>
   >;
@@ -547,7 +471,6 @@ const SHAPES: Readonly<Record<SeedSize, Shape>> = {
   },
 };
 
-/** No list takes more rounds of filler than this to reach its target. */
 const ROUNDS = 60;
 
 const SENTENCES = [
@@ -567,7 +490,6 @@ function nth<T>(list: readonly T[], index: number): T {
   return entry;
 }
 
-/** 4,096 made-up words of two or three syllables. */
 const WORDS = Array.from({ length: 4_096 }, (_, index) => {
   const syllables = ["ba", "de", "ki", "lo", "mu", "na", "pe", "ri", "so", "tu", "va", "ze"];
   const word = [index % 12, Math.floor(index / 12) % 12, Math.floor(index / 144) % 12]
@@ -577,9 +499,6 @@ const WORDS = Array.from({ length: 4_096 }, (_, index) => {
   return `${word}${Math.floor(index / 1_728) || ""}`;
 });
 
-/** `count` made-up words drawn from `WORDS` by a generator seeded with `seed`, so every run writes
- *  the same text: text that compresses about as people's text does, where a few repeated sentences
- *  compress many times further. */
 function prose(seed: number, count: number): string {
   let state = (seed * 2_654_435_761) >>> 0 || 1;
   const words: string[] = [];
@@ -590,14 +509,10 @@ function prose(seed: number, count: number): string {
   return words.join(" ");
 }
 
-/** The sentence a comment anchors to in section `section` of the document tagged `tag`. */
 function anchorText(tag: string, section: number): string {
   return `Anchor ${section} of the ${tag} holds this line`;
 }
 
-/** A long document: `sections` sections of a heading, a paragraph that holds the section's anchor
- *  text, made-up words (`prose`) where the document must reach `bytes` of text, and a list with
- *  inline code, with `middle` (if given) after the middle section. */
 function longDocument(
   title: string,
   tag: string,
@@ -624,7 +539,6 @@ function longDocument(
   };
   let words = 0;
   let text = written(words);
-  // Each round adds about what is left, at a few bytes a made-up word, so it ends in a few rounds.
   while (Buffer.byteLength(text) < bytes) {
     words += Math.ceil((bytes - Buffer.byteLength(text)) / sections / 12) + 1;
     text = written(words);
@@ -632,8 +546,6 @@ function longDocument(
   return text;
 }
 
-/** A comment or message body: an opening sentence, `paragraphs` paragraphs of about 1,100
- *  characters of made-up words, a list and a closing sentence. */
 function commentBody(number: number, paragraphs = 2): string {
   const opening = `Note ${number}: ${nth(SENTENCES, number)}`;
   const list = [
@@ -645,8 +557,6 @@ function commentBody(number: number, paragraphs = 2): string {
   return `${opening}\n\n${text.join("\n\n")}\n\n${list}\n\n${nth(SENTENCES, number + 4)}\n`;
 }
 
-/** One GET of `path` as the cookie's person, with `headers`: its status, its body's bytes as they
- *  came, and their encoding. */
 function get(
   url: URL,
   headers: Record<string, string>
@@ -673,10 +583,8 @@ function get(
   return promise;
 }
 
-/** How a list counts what it holds. */
 type Counted = (body: unknown) => { items: number; roots: number };
 
-/** A flat comment list: each comment, and each that answers no comment and no ask. */
 const commentCount: Counted = (body) => {
   const comments = body as { reply_to?: string | null; ask_id?: string | null }[];
   return {
@@ -684,7 +592,6 @@ const commentCount: Counted = (body) => {
     roots: comments.filter((comment) => !comment.reply_to && !comment.ask_id).length,
   };
 };
-/** A message list, or alice's conversations: each root with its replies. */
 const threadCount: Counted = (body) => {
   const threads = body as { replies?: unknown[] }[];
   return {
@@ -692,13 +599,11 @@ const threadCount: Counted = (body) => {
     roots: threads.length,
   };
 };
-/** An ask's thread: its replies. */
 const askCount: Counted = (body) => ({
   items: (body as { replies?: unknown[] }).replies?.length ?? 0,
   roots: 1,
 });
 
-/** Reads `path` as the web app does and as a plain client does, and measures it (`ListSize`). */
 async function measure(
   path: string,
   cookie: string,
@@ -726,15 +631,12 @@ async function measure(
   };
 }
 
-/** The units in which `size` is under `target`'s known figure. */
 function short(size: ListSize, target: ListTarget): string[] {
   return (Object.keys(target) as (keyof ListSize)[]).filter(
     (unit) => size[unit] < (target[unit]?.value ?? 0)
   );
 }
 
-/** Writes `round` after round of filler until the list at `path` is at least `target`'s known
- *  figure in each unit, measuring it after each round (`prepare` runs before each measurement). */
 async function grow(
   path: string,
   cookie: string,
@@ -762,8 +664,6 @@ async function grow(
   return list;
 }
 
-/** Waits for alice's Inbox to list every row in `ids`: her questions from `GET /api/v1/inbox`, her
- *  thread rows from `GET /api/v1/me/replies`. */
 async function awaitRows(ids: readonly string[]): Promise<void> {
   const deadline = Date.now() + 60_000;
   for (;;) {
@@ -781,8 +681,6 @@ async function awaitRows(ids: readonly string[]): Promise<void> {
   }
 }
 
-/** Dismisses, as alice, each Agent row her Inbox lists whose root is in `roots`, carrying what
- *  each row answered, and returns how many it dismissed. */
 async function dismissAgentRows(roots: ReadonlySet<string>): Promise<number> {
   const rows = ((await listMyReplies({ kind: ["agent"], limit: 200, state: "inbox" })).rows ?? [])
     .map(inboxThreadRow)
@@ -803,9 +701,6 @@ async function dismissAgentRows(roots: ReadonlySet<string>): Promise<number> {
   return dismissed;
 }
 
-/** Waits for alice's Inbox page, opened as the press opens it, to draw each row in `ids`, and fails
- *  naming each it has not drawn after 60 s: the list draws a group's rows a page at a time, so a
- *  listed row (`awaitRows`) past its group's first page is one the press cannot click. */
 async function awaitDrawn(
   context: BrowserContext,
   baseURL: string,
@@ -813,7 +708,6 @@ async function awaitDrawn(
 ): Promise<void> {
   const page = await context.newPage();
   try {
-    // At a phone's width the page draws no reading pane, so it opens no row and marks none read.
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(new URL("/?assignee=everyone", baseURL).href);
     const deadline = Date.now() + 60_000;
@@ -857,8 +751,6 @@ type CommentInput = {
   anchor?: { artifact: string; quote: string };
 };
 
-/** A comment thread alice wrote (her root, optionally anchored) with the session's `replies`, one
- *  after another: every comment ID of it, root first. */
 async function aliceThread(
   write: (input: CommentInput, asAgent: boolean) => Promise<{ id: string }>,
   body: string,
@@ -871,8 +763,6 @@ async function aliceThread(
   return ids;
 }
 
-/** The ID of every message of alice's conversation with the session that `root` starts, root
- *  first, as `GET /api/v1/agents/{session}/messages` answers it. */
 async function agentThreadMembers(root: string): Promise<string[]> {
   const conversations = (await listAgentMessages(THREAD_SESSION.session_id)) as unknown as {
     message: { id: string };
@@ -912,8 +802,6 @@ export async function seedInboxOpenPress(
     spec: specText,
     title: "An issue as large as the largest pressed in production",
   });
-  /** Each kind's growth under its ask `id`: the session's replies, more at a time and longer than
-   *  a thread reply, until the ask's read holds `kind`'s figures in replies and on the wire. */
   const growAsk = (id: string, kind: ThreadFigureKind, base: number) =>
     grow(
       `/api/v1/asks/${id}`,
@@ -933,10 +821,8 @@ export async function seedInboxOpenPress(
   const key = issue.key;
   const onIssue = (input: CommentInput, asAgent: boolean) =>
     createComment(key, input, asAgent ? asSession() : {});
-  // The anchored threads of a document: one near its start, one near its end.
   const anchoredSections = [ANCHOR_REACH - 1, shape.sections - ANCHOR_REACH];
 
-  // Alice's own threads first, so the filler after them is newer, as a busy issue's is.
   const issueThreads = [
     await aliceThread(onIssue, commentBody(9_000), ["Reply 1 from the session."]),
     await aliceThread(
@@ -1024,10 +910,6 @@ export async function seedInboxOpenPress(
     })
   );
 
-  // Two of every five filler roots take a reply. An issue's filler comment is longer than a
-  // thread's, so that its list reaches production's largest in bytes near its count; a
-  // document's is a thread's length, since a document's margin holds at most 1 MiB of comment
-  // text, and its rounds are smaller, so that its list stops near its own targets.
   const commentRound =
     (
       write: (input: CommentInput) => Promise<{ id: string }>,
@@ -1052,7 +934,6 @@ export async function seedInboxOpenPress(
     commentRound((input) => createComment(key, input, asSession()), 100_000, 200, 6)
   );
 
-  // A project document with anchored threads and threads on no anchor.
   const document = await createProjectDocument(PROJECT, {
     content: longDocument("Press runbook", "runbook", shape.sections),
     name: "press-runbook.md",
@@ -1074,7 +955,6 @@ export async function seedInboxOpenPress(
       aliceThread(onDocument, commentBody(9_500 + index), [`Runbook note reply ${index + 1}.`])
     )
   );
-  // The document's filler, its roots anchored across its sections.
   let anchored = 0;
   const documentComments = await grow(
     `/api/v1/artifacts/${documentId}/comments`,
@@ -1102,9 +982,6 @@ export async function seedInboxOpenPress(
     )
   );
 
-  // Alice's older conversation with the session, then the session's earlier conversations, each
-  // moved after it and read by alice, until her read of them is as large as production's largest,
-  // then her newer conversation. Both of hers stay unread.
   const conversation = (index: number, replies: number) =>
     seedAgentThread({
       body: `Agent question ${index + 1}: ${nth(SENTENCES, index)}`,
@@ -1141,14 +1018,7 @@ export async function seedInboxOpenPress(
       }
     }
   );
-  // A reply to a send the session took as a turn is an Agent row of the sender's Inbox. These
-  // conversations stand for ones alice has handled and hold no pressed row, so she dismisses their
-  // rows: every pressed row stays in the first page of its group (`awaitDrawn` holds that), and her
-  // read of the conversations is as it was. It follows the last round, since a session reply
-  // brings a dismissed row back.
   await dismissAgentRows(earlierRoots);
-  // Her older conversation's place in that read, which orders its roots by their last activity:
-  // past the newest `AGENT_READ_WINDOW`, the read holds it only while it is unread.
   const olderAt = (agents.body as { message: { id: string } }[]).findIndex(
     (entry) => entry.message.id === olderConversation
   );
@@ -1158,22 +1028,16 @@ export async function seedInboxOpenPress(
   };
   const conversations = [await conversation(0, 2), olderConversation];
 
-  /** The session's `count` replies under the ask `id`, for a kind whose rows name no members:
-   *  `seed.json` holds such a row's replies as the API reads them (`askThreads`). */
   const repliesUnder = (id: string, count: number, base: number) =>
     tenAtATime(count, (index) =>
       createComment(key, { ask_id: id, body: commentBody(base + index) }, asSession())
     );
-  /** The wire bytes of each grown kind's second row's ask read, as the seed measured it. */
   const threadWire: Partial<Record<ThreadFigureKind, number>> = {};
 
-  // The approval request of the spec, and a decision block in a long document of the issue.
   const approval = withOpenedAsk(
     await requestApproval(issue.primary_artifact_id, { summary: "The press spec." }, asSession())
   ).ask.id;
   threadWire.approval = (await growAsk(approval, "approval", 92_000)).size.wire;
-  // Four decision blocks: the first two stay open as question rows; alice answers the last two,
-  // and the session's reply under each makes a Reply row on a decision-block ask.
   const decisions = ["press-first", "press-second", "press-reply-first", "press-reply-second"];
   const decisionsText = longDocument(
     "Press decisions",
@@ -1206,8 +1070,6 @@ export async function seedInboxOpenPress(
       decisionReplies.set(id, [reply.id]);
       continue;
     }
-    // The thread as its read answers it, oldest first, which replies written many at a time need
-    // for their order.
     const grown = await growAsk(id, "decision-reply", 94_000);
     threadWire["decision-reply"] = grown.size.wire;
     const read = grown.body as { replies?: { id: string }[] };
@@ -1216,15 +1078,11 @@ export async function seedInboxOpenPress(
       (read.replies ?? []).map((each) => each.id)
     );
   }
-  // The approval request of the spec makes a second approval-request row impossible on one
-  // document; the second row of the kind is the same row, pressed again after another.
   const approvalRows: readonly [PressRow, PressRow] = [
     { drawn: askDrawn(approval), row: approval },
     { drawn: askDrawn(approval), row: approval },
   ];
 
-  // The asks open before the retirement, since the block index writes nothing for a retired
-  // document.
   const retiredDecisions = ["press-retired-first", "press-retired-second"];
   const retiredText = longDocument(
     "Press retired decisions",
@@ -1271,8 +1129,6 @@ export async function seedInboxOpenPress(
     atLeast(shape.threads["retired-decision"], 0),
     96_000
   );
-  // Each decision's result by its own block, so the base's question is part of it from the
-  // block's insertion, before the card portals in.
   const blockOf = new Map([
     ...decisionAsks.map((ask, index) => [ask, nth(decisions, index)] as const),
     ...retiredDecisionAsks.map((ask, index) => [ask, nth(retiredDecisions, index)] as const),
@@ -1285,8 +1141,6 @@ export async function seedInboxOpenPress(
     ],
   };
   const conversionPath = routeUrl(conversionRoute, { key, slug: retiredDocument.artifact.slug });
-  // The pre-mortem conversion is the one route that retires a document, and `e2e/api.ts` holds
-  // no wrapper of it.
   const converted = await fetch(new URL(conversionPath, baseURL), {
     body: JSON.stringify(conversion),
     headers: {
@@ -1300,7 +1154,6 @@ export async function seedInboxOpenPress(
     throw new Error(`POST ${conversionPath} failed: ${converted.status} ${await converted.text()}`);
   }
 
-  // The decoy, written last.
   const decoyIssue = await createIssue({ project: PROJECT, title: "A small decoy" });
   const decoy = await aliceThread(
     (input, asAgent) => createComment(decoyIssue.key, input, asAgent ? asSession() : {}),
@@ -1311,8 +1164,6 @@ export async function seedInboxOpenPress(
   if (decoyRoot === undefined) throw new Error("the decoy has no root");
 
   const members: Record<string, readonly string[]> = {};
-  /** The two rows of a kind, each drawn as `drawn` of its first ID; a thread's IDs are its
-   *  members, root first. */
   const pair = (
     entries: readonly (readonly string[])[],
     toRow: (id: string) => string,
@@ -1332,7 +1183,6 @@ export async function seedInboxOpenPress(
   const conversationMembers = await Promise.all(conversations.map(agentThreadMembers));
   const rows: Record<PressKind, readonly [PressRow, PressRow]> = {
     agent: pair(conversationMembers, agentRowId, threadDrawn, true),
-    // `seedAskThread` answers the ask's ID alone, so an ask's thread names no members.
     "answered-ask": pair(
       answeredAsks.map((id) => [id]),
       replyRowId,
@@ -1370,7 +1220,6 @@ export async function seedInboxOpenPress(
     "spec-comment": pair(specThreads, replyRowId, threadDrawn, true),
     "unanchored-document-comment": pair(unanchoredThreads, replyRowId, threadDrawn, true),
   };
-  // A decision-reply's thread is its ask's replies, which have no root.
   for (const [ask, replies] of decisionReplies) members[replyRowId(ask)] = replies;
   members[replyRowId(decoyRoot)] = decoy;
   const pressed = Object.values(rows).flatMap((entries) => entries.map((entry) => entry.row));
@@ -1418,8 +1267,6 @@ export async function seedInboxOpenPress(
   };
 }
 
-/** Alice's read marks of her threads and of her conversations with the session, as they stand:
- *  each table's rows as one JSON array. */
 export interface ReaderMarks {
   readonly threads: string;
   readonly agents: string;
@@ -1441,9 +1288,6 @@ export async function readerMarks(): Promise<ReaderMarks> {
   return { agentReplies, agents, threads };
 }
 
-/** Puts alice's read marks back to `marks`, so each first open finds its thread as unread as the
- *  seed left it. Each table is written directly, since the routes only move a mark forward
- *  (`PUT /api/v1/me/threads/{id}/read`, `PUT /api/v1/me/agents/{session_id}/state`). */
 export async function restoreReaderMarks(marks: ReaderMarks): Promise<void> {
   await sql(
     `update user_threads set read_through = saved.read_through from jsonb_to_recordset(${sqlLiteral(marks.threads)}::jsonb) as saved(thread_id uuid, read_through timestamptz) where user_threads.login = 'alice' and user_threads.thread_id = saved.thread_id`,

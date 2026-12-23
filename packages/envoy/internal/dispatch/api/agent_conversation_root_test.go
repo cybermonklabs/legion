@@ -61,8 +61,6 @@ func TestAgentConversationRootOutsideTheWindowKeepsItsCurrentReaderState(t *test
 func TestAgentConversationRootMatchesTheListForEachActingReader(t *testing.T) {
 	t.Parallel()
 	handler, _, root, reply, _ := directConversationFrom(t, "alice")
-	// The sender's unread rests on the follow-up alone, so the focused read's walk must reach a
-	// reply below the first depth.
 	read := decodeBody[model.Message](t, reply("A reply its sender has read."))
 	reply("A follow-up under it, which only its sender has unread.")
 	if marked := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{

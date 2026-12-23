@@ -126,8 +126,6 @@ export function DispatchPicture({
     );
   }
   const key = tag === undefined ? undefined : `${tag}\0${src}`;
-  // The Inbox open's watch takes a broken picture as no longer loading and demands no entry of
-  // it, so a frame between the error and its fallback would end the open without the fallback.
   const failed = () => flushSync(() => setFailedSrc(src));
   return variant === "inline" ? (
     <>

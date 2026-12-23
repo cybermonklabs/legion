@@ -30,8 +30,6 @@ function event(
   } as DispatchEvent;
 }
 
-/** Which of two documents' decision block readiness reads `incoming` marks stale: the block's in
- *  `artifact-3`, the document each event below names, and the same block id's in `artifact-9`. */
 function staleReadiness(incoming: DispatchEvent): string[] {
   const client = new QueryClient();
   const reads = {
@@ -89,8 +87,6 @@ test("an answer of an ask on no block refreshes no decision block's readiness", 
   ).toEqual([]);
 });
 
-/** An `issue.*` payload of CORE-1 as the server writes it: the issue after the write, flat, with
- *  the fields the write moved. */
 function issueWrite(fields: Record<string, unknown>): Record<string, unknown> {
   return {
     assignee: "alice@example.com",
@@ -109,8 +105,6 @@ function issueWrite(fields: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-// A document's readiness answer is read-only while its issue is closed, and the read holds no
-// issue, so a close or a reopen of any issue reaches every decision block's readiness.
 test.each([
   [
     "a close of the issue",
@@ -228,8 +222,6 @@ for (const row of cases) {
   });
 }
 
-/** A reply in the thread of a comment on a project document, as Dispatch publishes it: the
- *  document owns the event, so it names no issue and reaches `documentTargets`. */
 const documentReply = {
   actor: { id: "bob", kind: "user" },
   artifact_id: "document-1",
@@ -286,8 +278,6 @@ test("a reply in a project document's thread refetches the open focused read and
   }
 });
 
-// The Inbox is on another page when the reply comes, so nothing renders the read: the event marks
-// it stale, and the thread opened again reads it rather than drawing the answer cached before.
 test("a reply in a project document's thread while its focused read is closed has it read again on reopening", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["comment", "root"], documentThread);

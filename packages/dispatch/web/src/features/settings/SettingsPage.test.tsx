@@ -48,7 +48,6 @@ function stubUnrelatedQueries() {
   };
 }
 
-// If this test fails because it is brittle, delete it.
 test("hides the Live grants section on a Dispatch with no secrets broker", async () => {
   const unrelated = stubUnrelatedQueries();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);

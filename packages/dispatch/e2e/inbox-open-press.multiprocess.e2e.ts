@@ -1,74 +1,6 @@
 /** @stack real its claim is the time the real server and the built web app take to answer a
  *  press of each kind of Inbox row over owners as large as production's largest, as the page's own
  *  `dispatch.inbox.open` mark reports it, which no recording can stand in for */
-/*
- * The Inbox open press, recorded for each kind of row the Inbox opens (`inbox-open-press-seed.ts`
- * lists them), in each layout the run names (`LAYOUTS`, `inbox-open-press-record.ts`). It is a
- * measurement, not a row of the browser lane: it runs only when `INBOX_OPEN_PRESS_OUT` names a
- * directory, in Chromium on one worker, and only `e2e/acceptance/inbox-open-press.sh` names it.
- * Its gates are the report's (`e2e/acceptance/inbox-open-press-report.ts`).
- *
- * It runs in two-process mode alone (DISPATCH_E2E_PROCESSES=2), since only that stack serves
- * browser RUM (`e2e/run-server.sh`): the page's own marks reach the round-robin proxy's receiver
- * through Dispatch's forward, as they reach Datadog in production, and the run reads them back
- * from `GET /_proxy/rum`.
- *
- * For each layout and kind it takes two sequences:
- * - `first`: `INBOX_OPEN_PRESS_SAMPLES` fresh browser contexts, one at a time, each with alice's
- *   read marks as the seed left them, each pressing one row of the kind (the two rows in turn)
- *   with a click on its age once the list has settled. Beside the column (desktop) the page opens
- *   at the seed's decoy row, so the pressed row is never the one the page opened with; below 1280
- *   px it opens the list with no row open.
- * - `repeated`: one context, pressing the kind's rows one after another, as many times, with the
- *   cache the earlier presses left: odd presses click the row's age, even ones are keys - `j` and
- *   `k` to the row, opening it as each step does beside the column and in a reading view, or
- *   moving the focus in the list and opening the focused row with Enter.
- * Before each first press of a comment or message kind, the session writes one more comment or
- * message on the owner, as on a busy issue, so the server builds the list again rather than
- * answering one it keeps.
- *
- * Each context's user agent is `inbox-open-press/<layout>/<kind>/first/<index>` or
- * `inbox-open-press/<layout>/<kind>/repeated`, so the server's access log lines of each press are
- * found by it. The page keeps, from its first script on, each trusted input's event time, every
- * `/api/` Resource Timing entry, its long tasks, every element entry Chromium reports, and each
- * `dispatch.inbox.open` mark the page makes, with what the selected result showed at that mark
- * (the RUM SDK's `addAction` is wrapped to note it, after the page computed the mark). What it
- * showed includes the element entries kept since navigation whose elements stood in view and
- * demanded there (`MARK_END_SCRIPT`), from which the report finds the element that ended the mark,
- * and every element of the open or of the result a holder kind names that stood in view and
- * demanded there, tagged or not, painted or not, with all its words, whether it held them when it
- * last went into the page, and the post it stands in, and each post of the result in view with how
- * much of it besides its byline is in the page (`MARK_HOLDERS_SCRIPT`).
- * Where the result holds a thread, what it showed includes each reply drawn outside the fold
- * with its ID and the start of its text, the fold, and the stand-ins, pending bodies and raw
- * Markdown in view (`drawnThread`, `inbox-open-press-record.ts`). The driver keeps the ID of
- * every comment each comment read answered, each read of a thread (an ask, a comment thread, an
- * issue message or an Agent conversation), and, from each `GET /api/v1/me/replies`, the reader's
- * row of each seeded thread; `seed.json` holds the reply IDs of each answered ask, and of each
- * thread figure's row that names no members, as the API read them once seeded, and the words of
- * each block of each post of each pressed row's thread and of each pressed ask's question and
- * options, as alice's reads with display trees answered them then (`seedTexts`). A press that
- * reaches the bound keeps the pane's state and a screenshot.
- *
- * Every run keeps, from before each press until its record is read, the read-only record of the
- * result (`LAYOUT_MOVE_SCRIPT`): its element paints, the insertions of their elements, and, for
- * each element Chromium painted out of view, the frames and the entering transitions that place
- * the page's own move of it into view, against which the report checks a mark whose end the
- * application credited from such a move. It writes nothing to the page.
- *
- * `INBOX_OPEN_PRESS_MODE=gate` adds nothing else to the page. `profile` adds a CPU profile and a
- * Chromium trace of each press, an Element Timing probe of the result (which tags its elements
- * with `elementtiming`, so it decides no gate), a timeline of what the result showed at each frame,
- * and the time each JSON body took to read and parse.
- *
- * `INBOX_OPEN_PRESS_PROBE=insertion`, in either mode, adds the insertion probe and no profiler or
- * trace (`insertionProbeScript`, `inbox-open-press-record.ts`): from before each press until a
- * second after its mark, it tags each untagged element the shared holder list names on the run's
- * build (`INBOX_OPEN_HOLDER_KINDS`, `TIMING_SIDE`) as it is put into the result, and records the
- * insertions, the element paints, and the demanded elements in view at the page's mark with that
- * mark's moment, from which the report computes the press's end with the shared end rule on either
- * build. The base's gates and the eligibility control run it; the candidate's gates do not.
- */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -189,9 +121,6 @@ if (!["gate", "profile"].includes(mode))
 if (!["off", "insertion"].includes(probeSetting)) {
   throw new Error(`INBOX_OPEN_PRESS_PROBE ${probeSetting} is not off or insertion`);
 }
-/** The build the insertion probe reads, as the launch path names the run's side (`TIMING_SIDE`,
- *  `timing-job-launch.sh`), which the run's placement records: it tags that build's elements
- *  alone. */
 const probeSide = ((): BuildSide | null => {
   if (probeSetting !== "insertion") return null;
   const side = process.env.TIMING_SIDE;
@@ -211,12 +140,9 @@ if (!Number.isInteger(samples) || samples < 1) {
 
 const AGENT = "inbox-open-press";
 const MARK = "dispatch.inbox.open";
-/** How long the page must have sent no read before a press. */
 const QUIET_MS = 1_500;
-/** How long past the bound the driver waits for the page's own mark of a press. */
 const MARK_GRACE_MS = 3_000;
 
-/** What the page records from its first script on (`instrument`). */
 interface PageState {
   readonly inputs: { type: string; t: number; key: string | null }[];
   readonly resources: ResourceEntry[];
@@ -224,7 +150,6 @@ interface PageState {
   readonly marks: { at: number; context: Record<string, unknown>; atMark: ResultSnapshot | null }[];
   readonly visibility: { at: number; state: string }[];
   readonly jsonReads: ProbeRecord["jsonReads"][number][];
-  /** The selected result's selector, which the mark's snapshot reads. */
   target: string | null;
   lastRequest: number;
 }
@@ -240,11 +165,8 @@ declare global {
       standIns: number;
       turns: string[];
     };
-    /** Installed by `MARK_END_SCRIPT`, from the page's navigation. */
     __markEnd: () => MarkEndEntry[];
-    /** Installed by `MARK_HOLDERS_SCRIPT`, from the page's navigation. */
     __markHolders: (target: string) => Pick<ResultSnapshot, "holders" | "posts">;
-    /** Installed by `LAYOUT_MOVE_SCRIPT`, in every run. */
     __layoutMoveRecord: LayoutMoveRecorder;
     __probe:
       | {
@@ -257,7 +179,6 @@ declare global {
         }
       | undefined;
     __probeElements: (Element | null)[];
-    /** Installed only where `INBOX_OPEN_PRESS_PROBE` is `insertion`. */
     __insertionProbe?: InsertionProbe;
     __afterEstimate:
       | {
@@ -271,7 +192,6 @@ declare global {
   }
 }
 
-/** The page's own record of a press's evidence, from its first script on. */
 function instrument(measureJson: boolean): void {
   const state: PageState = {
     inputs: [],
@@ -284,8 +204,6 @@ function instrument(measureJson: boolean): void {
     visibility: [],
   };
   window.__press = state;
-  // A hidden page abandons an open (`inbox-open-timing.ts`), so each change is an attempt's
-  // evidence.
   document.addEventListener("visibilitychange", () => {
     state.visibility.push({ at: performance.now(), state: document.visibilityState });
   });
@@ -324,8 +242,6 @@ function instrument(measureJson: boolean): void {
       state.longTasks.push({ duration: entry.duration, startTime: entry.startTime });
     }
   }).observe({ buffered: true, type: "longtask" });
-  // As the page's own mark reads visibility (`visible`, `lib/browser-timing-draws.ts`): not
-  // hidden, not pending its Markdown, and in the viewport and in the pane's scroller.
   const visible = (element: Element) => {
     if (element.closest("[hidden], [aria-hidden=true], [data-markdown-pending]") !== null)
       return false;
@@ -363,8 +279,6 @@ function instrument(measureJson: boolean): void {
     }
     return { ...snapshot, standIns, thread: null };
   };
-  // The RUM SDK sets `window.DD_RUM` once it loads (`defineGlobal`); its `addAction` is the call
-  // every mark of the page makes (`rumMark`, `lib/rum.ts`), on that same object.
   let api: Window["DD_RUM"];
   Object.defineProperty(window, "DD_RUM", {
     configurable: true,
@@ -374,7 +288,6 @@ function instrument(measureJson: boolean): void {
       value.addAction = (name, context) => {
         if (name === "dispatch.inbox.open") {
           const at = performance.now();
-          // The mark is the moment the end rule reads the view at, on either build.
           window.__insertionProbe?.decide(at);
           state.marks.push({
             at,
@@ -413,11 +326,6 @@ function instrument(measureJson: boolean): void {
   };
 }
 
-/** Arms profile mode's probe of `selector`: it tags every element of the result with
- *  `elementtiming` as it is added, but in the pane's head only the parts the application times
- *  there (`PANE_HEAD_TIMED`) and what they hold, so Element Timing reports the result's first
- *  paint, and notes the first frame in which the result is visible, the task after the next frame,
- *  and what the result shows at each frame until the driver stops it. */
 async function armProbe(page: Page, selector: string): Promise<void> {
   const scope = { head: PANE_HEAD, target: selector, timed: PANE_HEAD_TIMED };
   await page.evaluate(({ target, head, timed }) => {
@@ -431,8 +339,6 @@ async function armProbe(page: Page, selector: string): Promise<void> {
     } as NonNullable<Window["__probe"]>;
     window.__probe = probe;
     const marker = "inbox-open-press";
-    // The entries' elements, read again when the probe stops: an entry for an element the page
-    // has since replaced or detached cannot complete the result.
     const probeElements: (Element | null)[] = [];
     window.__probeElements = probeElements;
     new PerformanceObserver((list) => {
@@ -484,7 +390,6 @@ async function armProbe(page: Page, selector: string): Promise<void> {
   }, scope);
 }
 
-/** Waits until the page has finished every read for `QUIET_MS`. */
 async function quiet(page: Page): Promise<void> {
   await page.waitForFunction(
     (quietMs: number) => performance.now() - window.__press.lastRequest > quietMs,
@@ -493,7 +398,6 @@ async function quiet(page: Page): Promise<void> {
   );
 }
 
-/** The write a busy owner takes before a first press: one comment or message by the session. */
 async function busyWrite(kind: PressKind, seed: PressSeed, number: number): Promise<void> {
   const body = `A write on the owner before press ${number}.`;
   if (
@@ -510,7 +414,6 @@ async function busyWrite(kind: PressKind, seed: PressSeed, number: number): Prom
   }
 }
 
-/** The comment IDs a comment read answered: a list's rows, a page's threads, or one thread. */
 function commentIdsOf(body: unknown): string[] {
   const ids: string[] = [];
   const take = (comment: unknown) => {
@@ -535,7 +438,6 @@ function commentIdsOf(body: unknown): string[] {
   return ids;
 }
 
-/** One context of a sequence: its page, its RUM session, and every `/api/` response it got. */
 interface Session {
   readonly context: BrowserContext;
   readonly page: Page;
@@ -543,7 +445,6 @@ interface Session {
   readonly layout: Layout;
   readonly responses: ResponseEntry[];
   readonly pending: (() => Promise<void>)[];
-  /** Where each kept list starts for the next press. */
   readonly from: {
     resources: number;
     longTasks: number;
@@ -557,7 +458,6 @@ interface Session {
   readonly rows: Map<string, { readonly at: number; readonly row: ThreadRowSeen }[]>;
 }
 
-/** The prefix of an answered ask's Inbox row id, before the ask's own ID. */
 const REPLY_ROW = replyRowId("");
 
 async function openSession(
@@ -672,7 +572,6 @@ async function openSession(
       );
     }
   });
-  // Beside the column the page opens at the decoy; below it, at the list with no row open.
   if (layout === "desktop") {
     await page.goto(`/?assignee=everyone&item=${encodeURIComponent(seed.decoy.row)}`);
     await page.locator(seed.decoy.drawn).waitFor({ timeout: 60_000 });
@@ -690,11 +589,8 @@ async function openSession(
   return session;
 }
 
-/** Sends the page's RUM batch as the page going would, waits until the proxy's receiver holds
- *  each mark the page made, and closes the context. */
 async function closeSession(session: Session): Promise<void> {
   await drainResponseBodies(session.pending);
-  // The press is over, so the page makes no later mark: one count is all of them.
   const made = await session.page.evaluate(() => {
     dispatchEvent(new PageTransitionEvent("pagehide"));
     return window.__press.marks.length;
@@ -714,28 +610,21 @@ async function closeSession(session: Session): Promise<void> {
   await session.context.close();
 }
 
-/** The row the page shows: its address's `item`. */
 function selectedRow(page: Page): string | null {
   return new URL(page.url()).searchParams.get("item");
 }
 
-/** Whether the page shows a row's reading view below 1280 px. */
 function reading(session: Session): boolean {
   return session.layout !== "desktop" && selectedRow(session.page) !== null;
 }
 
-/** The keys that open `target` from where the page stands, or null where keys cannot reach it: `j`
- *  and `k` steps from the shown row (beside the column, or in a reading view), or from the focused
- *  row of the list followed by Enter. */
 async function keysTo(
   session: Session,
   order: readonly string[],
   target: string
 ): Promise<string[] | null> {
   const { page } = session;
-  // Each move before these keys was awaited to the address it set, so one read holds.
   const listMode = session.layout !== "desktop" && !reading(session);
-  // Nothing moves the focus between the last settled press and these keys, so one read holds.
   const focused = await page.evaluate(
     () =>
       document.activeElement?.closest("[data-inbox-row]")?.getAttribute("data-inbox-row") ?? null
@@ -749,8 +638,6 @@ async function keysTo(
   return listMode ? [...steps, "Enter"] : steps;
 }
 
-/** The pane's state at the bound, for a press with no measured mark: which piece of the result is
- *  the ask's card, and whose card stands in the scroller's view, if any. */
 async function boundEvidence(page: Page, selector: string): Promise<BoundEvidence> {
   return page.evaluate((target: string) => {
     const scroller = document.querySelector("[data-inbox-pane-scroller]");
@@ -782,9 +669,6 @@ async function boundEvidence(page: Page, selector: string): Promise<BoundEvidenc
   }, selector);
 }
 
-/** Presses `row` with `input` and returns what the press did; in profile mode it writes the press's
- *  CPU profile and trace beside its record. The insertion probe, where the run has it, is armed
- *  before profile mode's, so its observer tags first. */
 async function press(
   browser: Browser,
   session: Session,
@@ -794,7 +678,6 @@ async function press(
   base: string
 ): Promise<PressRecord> {
   const { page } = session;
-  // Bodies from the page load or the move between presses are read before this press is armed.
   await drainResponseBodies(session.pending);
   await page.evaluate((selector: string) => {
     window.__press.target = selector;
@@ -829,9 +712,6 @@ async function press(
   } else {
     for (const key of input.keys) await page.keyboard.press(key);
   }
-  // The press's own mark: the first the page made for an open that started at or after the
-  // press's last input (`markPressedSince`; a step the keys passed over may have marked an open of
-  // its own).
   const found = await page
     .waitForFunction(
       ({ inputsFrom, marksFrom }) => {
@@ -868,11 +748,9 @@ async function press(
   if (overBound) await page.screenshot({ path: `${base}.png` });
   let probe: ProbeRecord | null = null;
   if (cdp !== undefined) {
-    // Element Timing reports a paint after the frame it happened in.
     await page.waitForTimeout(1_000);
     const { profile } = await cdp.send("Profiler.stop");
     const trace = await browser.stopTracing();
-    // The probe stops in this read, so its one answer is the press's whole record.
     const seen = await page.evaluate((target: string) => {
       const value = window.__probe;
       if (value === undefined) return undefined;
@@ -950,7 +828,6 @@ async function press(
   }
   let insertionProbe: InsertionProbeRecord | null = null;
   if (probeSetting === "insertion") {
-    // Element Timing reports a paint after the frame it happened in; profile mode waited already.
     if (cdp === undefined) await page.waitForTimeout(1_000);
     insertionProbe = await page.evaluate(
       (moment: number | null) => window.__insertionProbe?.stop(moment) ?? null,
@@ -960,7 +837,6 @@ async function press(
   const layoutMoves: LayoutMoveRecord | null = await page.evaluate(() =>
     window.__layoutMoveRecord.stop()
   );
-  // CDP response-body reads must run after the mark or bound and after profile capture has stopped.
   await drainResponseBodies(session.pending);
   const inputAt =
     found?.inputAt ??
@@ -1022,10 +898,6 @@ async function press(
   return explained;
 }
 
-/** After a mark that ended at a frame estimate, and never before one, watches the page's element
- *  entries live, draws one frame outside every result and keeps watching for 3 s: an entry of the
- *  result's paint that arrives then was held until that frame. An entry delivered before this
- *  starts is not seen here. The wait delays the press after it by 3 s. */
 async function readAfterEstimate(page: Page): Promise<AfterEstimate> {
   await page.evaluate(() => {
     const entries: AfterEstimate["entries"][number][] = [];
@@ -1055,8 +927,6 @@ async function readAfterEstimate(page: Page): Promise<AfterEstimate> {
     document.body.append(frame);
     window.__afterEstimate = { entries, forcedAt: performance.now(), frame, observer };
   });
-  // The capture reads, for three seconds after its own frame, three times the open's own
-  // one-second wait for a native entry, any entry of the result that the page still receives.
   await page.waitForTimeout(3_000);
   return page.evaluate(() => {
     const { entries, forcedAt, frame, observer } = window.__afterEstimate as NonNullable<
@@ -1069,18 +939,14 @@ async function readAfterEstimate(page: Page): Promise<AfterEstimate> {
   });
 }
 
-/** Leaves a row's reading view for the list, below 1280 px, at the row the reader left. */
 async function backToList(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => new URL(location.href).searchParams.get("item") === null);
 }
 
-/** Moves the page off `target` where it shows it already, so the next press of `target` opens
- *  it: a second press on the shown row opens nothing. Beside the column it presses the decoy. */
 async function leave(session: Session, seed: PressSeed, target: string): Promise<void> {
   const { page } = session;
   if (selectedRow(page) !== target) return;
-  // The page load or press before this was awaited past its address change, so one read holds.
   if (reading(session)) {
     await backToList(page);
     return;
@@ -1089,12 +955,8 @@ async function leave(session: Session, seed: PressSeed, target: string): Promise
   await page.locator(seed.decoy.drawn).waitFor({ timeout: 60_000 });
 }
 
-/** What a read asks for to be answered as the page's reads are, with display trees. */
 const WITH_TREES = { headers: { "Dispatch-Trees": "1" } } as const;
 
-/** `RecordedSeed.texts` over the rows of `kinds`: each ask row's read, each comment thread's and
- *  issue message's own read by its root, and alice's conversations with the session, of which it
- *  keeps the Agent rows' messages alone, each read as alice with display trees (`seededTextsOf`). */
 async function seedTexts(
   seed: PressSeed,
   kinds: readonly PressKind[]
@@ -1128,8 +990,6 @@ async function seedTexts(
 test("the Inbox open press of each kind of row, recorded", async ({ browser }) => {
   test.skip(out === undefined, "only e2e/acceptance/inbox-open-press.sh runs this");
   if (out === undefined) return;
-  // Each press waits at most its bound and the grace for its mark, and each context its RUM
-  // flush; the rest is the seed and the page loads.
   test.setTimeout(
     1_800_000 + kinds.length * layouts.length * samples * 2 * (BOUND_MS + MARK_GRACE_MS + 10_000)
   );
@@ -1138,9 +998,6 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
   const seed = await seedInboxOpenPress(seedContext, baseUrl, seedSize);
   await seedContext.close();
   const marks: ReaderMarks = await readerMarks();
-  // Each answered ask's replies as the API reads them, which each press's own read of the ask is
-  // held to, and those of each row whose known thread figure the report counts by them, a row
-  // that names no members: the seed hands back an ask's ID alone (`seedAskThread`).
   const askRows = new Set([
     ...seed.rows["answered-ask"].map(({ row }) => row),
     ...THREAD_FIGURE_KINDS.flatMap((kind) => {
@@ -1170,11 +1027,6 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
   );
   await probe.close();
 
-  // The production seed writes enough WAL to request checkpoints while it loads, and the last one,
-  // paced against `checkpoint_timeout`, would write the seed's dirty buffers through the presses
-  // (e2e/harness-postgres.ts). One taken now, at once, hands them to the kernel before the presses;
-  // with fsync off the kernel writes them to disk on its own schedule, and the io pressure the run
-  // records over its timed phase shows any of that writeback.
   await sql("checkpoint");
   const pressureAtStart = readPressure();
   const armed = await fetch(new URL("/_proxy/bodies/arm", baseUrl), {
@@ -1221,8 +1073,6 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
         for (let index = 1; index <= samples; index += 1) {
           const row = index % 2 === 1 ? first : second;
           await leave(session, seed, row.row);
-          // `leave` and the press before it were each awaited to the address it set, so one read
-          // holds.
           const inReadingView = reading(session);
           let input: PressRecord["input"] = { kind: "pointer" };
           if (index % 2 === 0) {

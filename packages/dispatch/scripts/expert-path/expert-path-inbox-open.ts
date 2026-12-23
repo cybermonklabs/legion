@@ -67,8 +67,6 @@ export function exactBoundObservation(proof: BoundEvidence | undefined): boolean
 export function validInboxTiming(mark: Mark): boolean {
   const { elapsed, pressToMark, render, renderBound } = mark;
   if (!isInboxRumView(mark.view) || pressToMark === undefined) return false;
-  // A watch waiting for the native paint can decide its open after the bound: the end it sends
-  // counts where it came before the bound, whenever the mark went out.
   const draw =
     mark.overBound === true
       ? pressToMark >= PRESS_LIMIT_MS
@@ -134,16 +132,11 @@ export function inboxJudged(event: InboxEvent): boolean {
   );
 }
 
-/** Whether a missing observation's page recorded that a hold kept part of its result from being
- *  shown until past `target`: its open is then above the target, though its time stays unknown. */
 export function aboveByLowerBound(event: Pick<InboxEvent, "missedPaint">, target: number): boolean {
   const bound = event.missedPaint?.lower_bound;
   return bound?.kept_view === true && bound.ms > target;
 }
 
-/** Whether a missing observation's reader left it while a hold still held, at or before `target`
- *  after the press: they waited no longer than the target for a result not yet complete, so the
- *  open says nothing of the target either way and is no open of the population. */
 export function leftBeforeTarget(event: Pick<InboxEvent, "missedPaint">, target: number): boolean {
   const missed = event.missedPaint;
   return missed?.left?.holding === true && missed.lower_bound.ms <= target;
@@ -187,7 +180,6 @@ function thresholdExtremeP90(
   const values: number[] = [];
   for (const event of events) {
     if (event.provenance === "pre-repair") continue;
-    // Above the target with no time: only its side of the target reaches the p90.
     const value = aboveByLowerBound(event, target) ? Infinity : time(event, unknown);
     if (event.provenance === "repaired" || value <= target === favourable) values.push(value);
   }
@@ -220,7 +212,6 @@ function judgeInboxCohort(
       event.observation === "bound" &&
       !repair.bounds.some((proof) => proof.event === event.id && proof.classification !== "unknown")
   ).length;
-  // The mark names the route its press read, whether or not a log line joined it.
   const ownerListReads = eligible.filter((event) =>
     ["/api/v1/issues/{key}/comments", "/api/v1/artifacts/{id}/comments"].includes(
       event.serverPart?.replace("Server GET ", "") ?? ""
@@ -237,7 +228,6 @@ function judgeInboxCohort(
         : verdict;
   const count = (kind: InboxObservation) =>
     eligible.filter((event) => event.observation === kind).length;
-  // An act its page marked as made before the out-of-view paint brought nothing into view.
   const caused = (act: (missed: InboxOpenMissedPaint) => InboxOpenReaderAct | undefined) =>
     eligible.filter((event) => {
       const named = event.missedPaint === undefined ? undefined : act(event.missedPaint);

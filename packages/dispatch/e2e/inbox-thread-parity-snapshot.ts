@@ -78,40 +78,27 @@ import { hasReadingPane } from "./reading-pane";
 import { settledState, settledValue } from "./settled";
 import { expect } from "./test";
 
-/** Which build this run records. A base captures each open once, after its placement settles; a
- *  candidate also captures it at its completed-result mark (`inbox-thread-parity-stage-rules.ts`). */
 const build = process.env.DISPATCH_E2E_THREAD_PARITY_BUILD || "candidate";
 if (build !== "base" && build !== "candidate")
   throw new Error(`DISPATCH_E2E_THREAD_PARITY_BUILD must be base or candidate, not ${build}`);
 export const PARITY_BUILD: "base" | "candidate" = build;
 
-/** The app sends an over-bound mark at the press's bound, so a wait past it learns nothing more;
- *  the second beyond it covers the mark's own delivery. */
 const MARK_WAIT_MS = PRESS_LIMIT_MS + 1_000;
-/** The instrument's bound on a placement, which no product deadline sets: a placement still
- *  unsettled then is reported with what it was waiting on. */
 const PLACEMENT_WAIT_MS = 30_000;
-/** How many animation frames a settled result holds unchanged. */
 const SETTLED_FRAMES = 5;
 
 interface SnapshotWindow extends Window {
   DD_RUM?: DatadogRum;
-  /** The GET reads of `/api/` the page has started and not yet received whole, and how many it
-   *  has started since they were first watched. */
   __parityReads?: { out: number; started: number };
   __parityMarks?: true;
   __threadParity?: {
     selector: string;
-    /** The row whose press this watch is armed for. */
     row: string | null;
-    /** When the watch was armed, on the page's clock: the open it captures was pressed after. */
     armedAt: number;
-    /** How many reads the page had started when the watch was armed. */
     armedReads: number;
     captured: Surface | null;
     mark: { surface: Surface } | { refused: string } | null;
     placed: Surface | null;
-    /** Why the placement has not settled, at the last frame read. */
     waiting: string;
     read: () => Surface;
     onMark: (context: unknown) => void;
@@ -119,13 +106,6 @@ interface SnapshotWindow extends Window {
   };
 }
 
-/**
- * Before a page's first navigation, configures its RUM as production does: without RUM the app
- * times no press and makes no completed-result mark (`rumMark`, `web/src/lib/rum.ts`). The app
- * reads the configuration from the page before its module runs, and the document turns
- * `interactive` before deferred module scripts run. The page's batches are answered here, since
- * the server under test has no RUM intake.
- */
 export async function enableOpenMarks(page: Page): Promise<void> {
   await page.route(
     (url) => url.pathname === "/api/v2/rum/forward",
@@ -157,13 +137,6 @@ export async function enableOpenMarks(page: Page): Promise<void> {
   await page.addInitScript(MARK_PRESSED_SINCE_SCRIPT);
 }
 
-/**
- * Before a paired page's first navigation, takes out the RUM configuration its server wrote, at
- * the point `enableOpenMarks` puts one in, so the app loads no RUM SDK. In a two-process run only
- * this tree's Dispatch A writes one (`harness-listeners.ts`), and the SDK works on every read a
- * page makes: a candidate page served by A would carry that work while a base page served by B
- * does not. No row that measures a pair reads a RUM mark.
- */
 async function withoutRum(page: Page): Promise<void> {
   await page.addInitScript(() => {
     document.addEventListener("readystatechange", () => {
@@ -180,32 +153,6 @@ function readRumState(page: Page): Promise<PairRumState> {
   }));
 }
 
-/**
- * Watches the result `selector` names. With `stages`, the watch is armed for the press on
- * `stages.row`: `settle` captures the result once its placement settles, and with
- * `stages.marks` the result is captured where the page makes the completed-result mark of an open
- * pressed since the watch was armed. The open of the row pressed before it, whose watch took its
- * frame estimate, ends there when this press stops that watch, so its mark can come after this
- * press, under this row (`markPressedSince`).
- *
- * The capture at the mark is taken inside the page's own `addAction` call for the mark, in the
- * task that decided the open completed: an observer's callback runs later, by which time the
- * page may have drawn past that stage.
- *
- * Placement settles in the first frame that ends a run of `SETTLED_FRAMES` frames in which the
- * result is drawn whole (visible, every turn with text, no Markdown still parsing), the pane
- * shows no loading state (`aria-busy`) and no early stage before placement
- * (`data-inbox-pane-early`), every read of `/api/` the page started since the watch has
- * answered whole, and the surface did not change.
- *
- * With `stages.pane`, the press may end on an outcome that draws no result, as a failed read's
- * can: the pane settles once the row is selected, the page has read since the watch, no document
- * stands in it whose editor has not drawn it (its room's first sync comes over a socket, which no
- * read of `/api/` counts, and the document's own marks draw before it), and it draws the result,
- * a fall-back, a document or a body of its own words (a read's refusal), and the surface also
- * holds the fall-back's own words, whether a document is drawn, and the words of a body drawn in
- * place of all three.
- */
 async function watchThreadSurface(
   page: Page,
   seed: ParityAliases,
@@ -225,10 +172,6 @@ async function watchThreadSurface(
         for (const time of copy.querySelectorAll("time")) time.remove();
         return normalize(copy.textContent ?? "");
       };
-      // What the reader sees of `root`: its text that is drawn, outside `skip` and times. A
-      // decision's question is the editor's text in its block at the base and the pane's own text
-      // before placement, and the block's source list is drawn only where the block reads as
-      // malformed, so only drawn text compares.
       const shownText = (root: Element, skip: string): string => {
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         let text = "";
@@ -262,8 +205,6 @@ async function watchThreadSurface(
           for (const replies of root.querySelectorAll("[data-ask-thread]")) replies.remove();
           turns.unshift({ id: "question", text: textOf(root), unread: false });
         }
-        // A decision's header, malformed reason, question and footer, as its block or its early
-        // form draws them.
         const decision = bodies.find((body) =>
           body.matches("[data-inbox-decision], [data-dispatch-ask-block]")
         );
@@ -304,9 +245,6 @@ async function watchThreadSurface(
             }
           );
         }
-        // A control outside the result counts only in a header of the pane's own, its head, or
-        // in the header of the block or item that holds the result: the open's result is the
-        // selected item, so another block's or item's header in the drawn document is not.
         const items =
           '[data-dispatch-ask-block], [data-inbox-decision], [data-inbox-thread], [data-ask-card], [data-ask-record], [data-inbox-approval-question], [data-testid^="thread-"]';
         const counted = (node: Element): boolean => {
@@ -315,8 +253,6 @@ async function watchThreadSurface(
           if (holder === undefined) return false;
           return holder === null || owns(holder) || bodies.some((body) => holder.contains(body));
         };
-        // A decision's answer and reply boxes are part of its footer's census; a box anywhere
-        // else is a composer the buttons beside it already name.
         const controls = [
           ...pane.querySelectorAll(
             "button, [role=button], input[type=radio], input[type=checkbox], textarea"
@@ -376,7 +312,6 @@ async function watchThreadSurface(
               : {};
           if (!host.__markPressedSince(performance.now(), fields, state.armedAt)) return;
           const selected = document.querySelector('[data-inbox-selected="true"]');
-          // Another row's open can still complete after this watch is armed.
           if (selected?.getAttribute("data-inbox-row") !== state.row) return;
           const measured =
             context !== null &&
@@ -387,7 +322,6 @@ async function watchThreadSurface(
             state.mark = { refused: "the open's mark reports it over the press's bound" };
             return;
           }
-          // The capture runs inside the page's own call, which a throw would break.
           try {
             state.mark = { surface: read() };
           } catch (error) {
@@ -525,8 +459,6 @@ async function watchThreadSurface(
             open = false;
             reads.out -= 1;
           };
-          // A read answers whole when its body has arrived, which the page's own reader of the
-          // body waits for too; the copy is read before the page can read the original.
           answer.then((response) => response.clone().arrayBuffer().then(done, done), done);
           return answer;
         }, window.fetch);
@@ -605,18 +537,12 @@ async function firstThreadSurface(page: Page): Promise<Surface> {
   });
 }
 
-/** The result a parity capture reads: the thread's (`threadSelector`), and for a decision opened
- *  from its own row, the boundary each build draws it in: its block in the document
- *  (`data-dispatch-ask-block`, which the base's node view stamps before the block is put in) and
- *  the candidate's own early form (`data-inbox-decision`), as `pressBlockClause` reads it. */
 export function parityResultSelector(thread: ParityThread, id = thread.id): string {
   return thread.block === undefined || id !== thread.id
     ? threadSelector(thread, id)
     : `${threadSelector(thread, id)}, [data-inbox-decision="${id}"], [data-dispatch-ask-block="${thread.block}"]`;
 }
 
-/** A press on the row already selected opens nothing, so once the automatic selection has
- *  landed, any other settled listed row takes the selection off `row`. */
 async function leaveRow(page: Page, row: string): Promise<void> {
   await expect(selectedRow(page)).toHaveCount(1);
   const selection = await settledState(`the selection before an open of ${row}`, [
@@ -624,7 +550,6 @@ async function leaveRow(page: Page, row: string): Promise<void> {
     ["on another row", selectedRow(page)],
   ]);
   if (selection === "on another row") return;
-  // Any other listed row takes the selection off `row`, and this selector matches only rows that carry the attribute read.
   const other = await inboxList(page)
     .locator(`[data-inbox-row]:not([data-inbox-row="${row}"])`)
     .first()
@@ -633,19 +558,11 @@ async function leaveRow(page: Page, row: string): Promise<void> {
   await selectRow(page, other);
 }
 
-/** What a row does in a candidate's open between its press and its placement: before the
- *  completed-result mark, with the press made, and once the mark has been captured. */
 export interface StageHooks {
   beforeMark?: () => Promise<void>;
   afterMark?: () => Promise<void>;
 }
 
-/**
- * Opens `thread` by a press on its row (`target.row`, a legacy row naming the reply `target.id`
- * where given) and captures its result: at the completed-result mark in a candidate, and after
- * placement settles in both builds. A press on the row already selected opens nothing, so another
- * row is selected first. A candidate that misses either state answers with its failure.
- */
 export async function openThreadStages(
   page: Page,
   seed: ParityAliases,
@@ -674,7 +591,6 @@ export async function openThreadStages(
   await selectRow(page, target.row);
   if (!marks) return { placed: await placedThreadSurface(page) };
   await hooks.beforeMark?.();
-  // The page itself waits up to MARK_WAIT_MS for the mark, so this is that wait's outcome.
   const mark = await page.evaluate((limit) => {
     const state = (window as SnapshotWindow).__threadParity;
     if (state === undefined) throw new Error("thread observer not installed");
@@ -704,12 +620,6 @@ export async function openThreadStages(
   };
 }
 
-/**
- * Opens `thread` by a press on its row where a read its open needs fails, or what its row names
- * is missing, and answers what the pane settles on (`watchThreadSurface` with `pane`), by the
- * same rule in both builds: the base's outcome may draw no result at all, and an outcome that
- * stays unresolved never settles, so a candidate's answers with its failure.
- */
 export async function openFailureStage(
   page: Page,
   seed: ParityAliases,
@@ -726,13 +636,10 @@ export async function openFailureStage(
   return placedThreadSurface(page);
 }
 
-/** A decision block's readiness read, which only the candidate makes. */
 export function isReadinessRead(url: URL): boolean {
   return /^\/api\/v2\/artifacts\/[^/]+\/blocks\/[^/]+\/readiness$/.test(url.pathname);
 }
 
-/** Holds each GET `matches` takes until the returned `release`, as a slow server would; `seen`
- *  counts the reads held. */
 async function holdReads(
   page: Page,
   matches: (url: URL) => boolean
@@ -748,13 +655,6 @@ async function holdReads(
   return { release: gate.resolve, seen: () => seen };
 }
 
-/**
- * Holds, on a candidate's page before its load, a decision's readiness read and its document's
- * read, so its press runs through the three stages one at a time: with readiness held it draws no
- * early form and makes no mark (checked before the mark), with readiness let go and the document
- * held its early form ends the press (captured at the mark, its menu read once the mark is in),
- * and with the document let go it is placed. Answers the hooks and the early form's menu.
- */
 export async function holdDecisionStages(
   page: Page,
   thread: ParityThread,
@@ -797,8 +697,6 @@ export async function holdDecisionStages(
   };
 }
 
-/** The items of the menu the decision `scope` offers, opened and closed again; none where it
- *  offers no menu. */
 export async function readDecisionMenu(page: Page, scope: Locator): Promise<Json[]> {
   const trigger = scope.locator("[data-ask-menu-button]");
   if ((await settledValue("whether the decision offers a menu", () => trigger.count())) === 0)
@@ -806,9 +704,6 @@ export async function readDecisionMenu(page: Page, scope: Locator): Promise<Json
   return openedMenuItems(page, trigger.first());
 }
 
-/** Before the page's first navigation, raises the schema the page says it can create past the
- *  document's, on the live room's address (both builds) and the readiness read (the candidate's),
- *  so the decision's block reads as read-only on either build. */
 export async function raiseDecisionSchema(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const Native = window.WebSocket;
@@ -837,14 +732,7 @@ export async function raiseDecisionSchema(page: Page): Promise<void> {
   });
 }
 
-/**
- * The open result once its placement settles (`watchThreadSurface`), the same rule in both
- * builds, read again after each interaction with the result. A candidate whose placement never
- * settles answers with its failure and the last surface the pane drew; a base that never settles
- * has no completed result to hold a candidate to, and fails the row.
- */
 export async function placedThreadSurface(page: Page): Promise<StageCapture> {
-  // The page itself waits up to PLACEMENT_WAIT_MS for placement, so this is that wait's outcome.
   const settled = await page.evaluate((limit) => {
     const state = (window as SnapshotWindow).__threadParity;
     if (state === undefined) throw new Error("thread observer not installed");
@@ -875,12 +763,6 @@ export async function placedThreadSurface(page: Page): Promise<StageCapture> {
   return settled.last === null ? { failure } : { failure, surface: settled.last };
 }
 
-/**
- * Opens `thread` by a press on its row at the page's width and answers its result once its
- * placement settles (`placedThreadSurface`), with no completed-result mark, so a layout below the
- * column's width, where no row is selected by itself, opens it too. From the column's width the
- * selection is first moved off the row, as `openThreadStages` moves it.
- */
 export async function openPlacedThread(
   page: Page,
   seed: ParityAliases,
@@ -897,9 +779,6 @@ export async function openPlacedThread(
   return placedThreadSurface(page);
 }
 
-/** Measures where an anchored thread's open stands (`AnchoredOpenGeometry`), read in one frame:
- *  the pane's scroller, the comment's mark (the spans the document draws for `markId`), the root
- *  and the first reply drawn unread, each by its rectangle's top and bottom. */
 export async function anchoredOpenGeometry(
   page: Page,
   seed: ParitySeed,
@@ -909,7 +788,6 @@ export async function anchoredOpenGeometry(
 ): Promise<AnchoredOpenGeometry> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport to measure in");
-  // The open's placement has settled and no action has followed, so one frame is the state measured.
   const measured = await page.evaluate(
     ({ markId, root, selector }) => {
       const edges = (rects: DOMRect[]) =>
@@ -956,7 +834,6 @@ export async function anchoredOpenGeometry(
   return { layout, viewport, ...measured, firstUnread };
 }
 
-/** Run at the end of a row, so a candidate failure the row recorded also fails the row. */
 export function expectNoCandidateFailures(records: StagedParityRecord[]): void {
   expect(
     records.flatMap((record) => (record.failure === undefined ? [] : [record.key])),
@@ -985,19 +862,16 @@ export async function openPairedParityThreads(
       await watchThreadSurface(page, seed, threadSelector(thread));
       await expect(inboxPane(page)).toBeVisible();
       await expect(selectedRow(page)).toHaveCount(1);
-      // The automatic selection has landed; a press on it would open nothing, so it must differ.
       const selectedBefore = await selectedRow(page).getAttribute("data-inbox-row");
       if (selectedBefore === null || selectedBefore === thread.row)
         throw new Error("the paired press must open a different row from the automatic selection");
       const target = inboxRow(page, thread.row).locator("time").first();
       await target.click({ trial: true });
-      // The trial click waited for the row to be stable and actionable, so its box holds.
       const rect = await target.boundingBox();
       if (rect === null) throw new Error("the prepared row has no pointer target");
       const x = rect.x + rect.width / 2;
       const y = rect.y + rect.height / 2;
       await page.mouse.move(x, y);
-      // The setup is refused, not retried, when the stable row is not what the pointer would press.
       const hit = await page.evaluate(
         ({ x, y }) =>
           document
@@ -1044,8 +918,6 @@ export function waitForRegistryTitle(
   );
 }
 
-/** Opens the earlier-replies fold of the thread drawn as `id`, never that of another thread drawn
- *  in the same pane (a decisions document draws several), and answers what its reply list held. */
 export async function expandThread(
   page: Page,
   thread: ParityThread,
@@ -1069,7 +941,6 @@ export async function expandThread(
   return "opened";
 }
 
-/** Opens the selected conversation's fold, and answers for a pane that draws no conversation. */
 async function expandConversation(page: Page): Promise<void> {
   const pane = inboxPane(page);
   const fold = pane.getByRole("button", { name: /^Show \d+ earlier repl/ });
@@ -1098,18 +969,12 @@ export async function writeParity(
   await info.attach("Inbox thread parity", { path, contentType: "application/json" });
 }
 
-/** Writes `value` under the test's output directory and attaches that file: the run's artifacts
- *  keep a file attachment, and the run's reporter writes no JSON body attachment anywhere. */
 export async function attachJson(info: TestInfo, name: string, value: unknown): Promise<void> {
   const path = info.outputPath(`${name}.json`);
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
   await info.attach(name, { path, contentType: "application/json" });
 }
 
-/** Records on `page`, until the returned read, each pane mutation that adds, removes or sets an
- *  element carrying `elementtiming`, and the `elementtiming` elements inside `scope` (the changed
- *  turn or thread) at the read: whether the Inbox-open paint renewal ran on an update long after
- *  the open completed. Neither build's verdict reads it. */
 export async function installElementTimingCensus(
   page: Page,
   scope: string
@@ -1171,16 +1036,8 @@ export async function installElementTimingCensus(
   return () => page.evaluate(() => (Reflect.get(window, "__elementTimingCensus") as () => Json)());
 }
 
-/** The context the app gave an Inbox open's completed-result mark, as `watchOpenMarks` read it. */
 export type OpenMarkContext = { [key: string]: Json };
 
-/** Records the context of each Inbox open's completed-result mark (`TIMING_MARK.inboxOpen`)
- *  `page` makes from now on while `row` is selected, read inside the page's own `addAction` call
- *  as `watchThreadSurface` reads its capture. A change of the selected row starts the record
- *  over. The read answers only the marks of an open pressed since the thread's surface watch was
- *  armed (`__threadParity.armedAt`, after the stages left the row), by the press recorder's rule
- *  (`markPressedSince`): the open of the row pressed before, which can end at its estimate after
- *  `row` is selected, is left out. */
 export async function watchOpenMarks(
   page: Page,
   row: string
@@ -1254,7 +1111,6 @@ export async function readAskMenu(page: Page): Promise<Json[]> {
   return openedMenuItems(page, trigger);
 }
 
-/** The items of the ask menu `trigger` opens, opened and closed again. */
 async function openedMenuItems(page: Page, trigger: Locator): Promise<Json[]> {
   await trigger.click();
   const menu = page.locator("[data-ask-menu]");
@@ -1334,7 +1190,6 @@ export async function updateDelay(page: Page, answeredAt: number): Promise<numbe
   await page.waitForFunction(
     () => (window as Window & { __parityUpdate?: { at: number | null } }).__parityUpdate?.at != null
   );
-  // The observer stops after storing this timestamp, so the awaited value cannot change.
   const drawnAt = await page.evaluate(
     () => (window as Window & { __parityUpdate?: { at: number | null } }).__parityUpdate?.at
   );
@@ -1347,8 +1202,6 @@ interface OwnSendWindow extends Window {
   __bodyShownAt?: number | null;
 }
 
-/** Before the page's first navigation, logs each of its fetches: its method, path with query,
- *  when the app called it and when its answer came, on the page's clock. */
 export async function logFetches(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const host = window as OwnSendWindow;
@@ -1374,7 +1227,6 @@ export async function logFetches(page: Page): Promise<void> {
   });
 }
 
-/** From now, notes on the page's clock when a turn of the pane first shows `text`. */
 export async function watchBodyShown(page: Page, text: string): Promise<void> {
   await page.evaluate((text) => {
     const host = window as OwnSendWindow;
@@ -1394,8 +1246,6 @@ export async function watchBodyShown(page: Page, text: string): Promise<void> {
   }, text);
 }
 
-/** The page's own send of a reply (`POST` of `/comments` or `/messages`), the reads it made after
- *  that send was called, and when the sent body first showed (`watchBodyShown`). */
 export async function ownSendReads(page: Page): Promise<{
   send: { path: string; calledAt: number; answeredAt: number | null } | null;
   reads: { path: string; calledAt: number }[];
@@ -1421,8 +1271,6 @@ export async function ownSendReads(page: Page): Promise<{
   });
 }
 
-/** One entry of the page's query cache: its key, its data and when that data was written, on
- *  the wall clock. */
 export interface CacheEntry {
   key: Json[];
   data: Json;
@@ -1433,11 +1281,6 @@ interface QueryCacheWindow extends Window {
   __queryCache?: () => CacheEntry[];
 }
 
-/** Before the page's first navigation, installs a React DevTools hook
- *  (`__REACT_DEVTOOLS_GLOBAL_HOOK__`, which production React calls at each commit, as the reply
- *  pairs' commit census does) that keeps the page's last committed root, from which the query
- *  client its provider holds (`client`) is read. It only reads: it writes no query and the app
- *  carries no hook of its own for it. */
 export async function installQueryCacheReader(page: Page): Promise<void> {
   await page.addInitScript(() => {
     interface Fiber {
@@ -1512,7 +1355,6 @@ export async function installQueryCacheReader(page: Page): Promise<void> {
   });
 }
 
-/** The page's cached reads of comments by id (`["comment", id]`), each with its data. */
 export function cachedComments(page: Page): Promise<CacheEntry[]> {
   return page.evaluate(() => {
     const read = (window as QueryCacheWindow).__queryCache;
@@ -1521,8 +1363,6 @@ export function cachedComments(page: Page): Promise<CacheEntry[]> {
   });
 }
 
-/** Each reply `value` holds (a read's answer, as the page received or cached it) with the excerpt
- *  of the block it answers: every object that names an id and carries `reply_block`. */
 export function replyBlocks(value: unknown): { id: string; block: Json }[] {
   if (value === null || typeof value !== "object") return [];
   if (Array.isArray(value)) return value.flatMap(replyBlocks);
@@ -1565,17 +1405,11 @@ function readMessage(value: unknown): ReadMessage {
   };
 }
 
-/** `withdrawnFromSession`'s rule over the server's attempts: the latest one to the session. */
 function withdrawnFor(deliveries: unknown[], session: string): boolean {
   const latest = deliveries.filter((attempt) => field(attempt, "session_id") === session).at(-1);
   return text(field(latest, "withdrawn_at")) !== null;
 }
 
-/**
- * What the reader signed into `context` is owed for the conversation now: whether their own Inbox
- * lists its row, and the conversation read Dispatch answers them, each message with its unread
- * mark from that row.
- */
 export async function readAuthoritativeConversation(
   context: BrowserContext,
   reader: string,
@@ -1810,9 +1644,6 @@ export async function conversationObservation(page: Page): Promise<ConversationO
   });
 }
 
-/** The name the page draws for the selected conversation's session, "" where it draws none, with
- *  the paired page's API reads in flight, counted in the same evaluate. It does not add to the
- *  observer's list of observations, which other checks read. */
 export async function drawnConversationTitle(
   page: Page
 ): Promise<{ value: string; inFlight: number }> {
@@ -1837,14 +1668,11 @@ export async function conversationObservations(page: Page): Promise<Conversation
   });
 }
 
-/** The page's drawn conversation, with the paired page's API reads in flight counted in the same
- *  evaluate (null on a page with no pair observer). */
 async function readDrawnConversation(
   page: Page,
   thread: ParityThread,
   aliases: Record<string, string>
 ): Promise<{ drawn: ConversationStage["drawn"]; inFlight: number | null }> {
-  // Whether this page already watches the row is a fact of this instant, not a state that settles.
   const installed = await page.evaluate(
     (row) => (window as ConversationWindow).__selectedConversation?.row === row,
     thread.row
@@ -1861,11 +1689,6 @@ async function readDrawnConversation(
   return { drawn: aliasConversationDrawn(read.drawn, aliases), inFlight: read.inFlight };
 }
 
-/**
- * One stage of the named correction: the reader's authoritative read and the pane, read together
- * until they agree or the bound passes. The last pair is returned either way, with whether it
- * agreed, so the row writes the evidence of a stage that never agreed before it fails.
- */
 export async function recordConversationStage(
   key: string,
   page: Page,
@@ -1902,12 +1725,6 @@ export async function recordConversationStage(
   return { stage, agreed, inFlight };
 }
 
-/**
- * One check of the candidate's page against the build its API is pinned to: that build's
- * authoritative read, the pane, and whether the pane says a release is in progress, read together
- * until they meet `reversePinDifferences` or the bound passes. The last reading is returned with
- * whether it agreed, so the row writes the evidence before it fails.
- */
 export async function recordReversePinStage(
   key: string,
   page: Page,
@@ -2150,8 +1967,6 @@ export async function holdComputedConversationRead(
 export async function holdAgentReadMark(page: Page): Promise<{
   arrived: Promise<unknown>;
   release: () => Promise<number>;
-  /** Removes the hold's route. While any route is installed, Playwright pauses every request of
-   *  the page until the browser's UI thread hands it over, behind each frame capture. */
   stop: () => Promise<void>;
 }> {
   const ready = Promise.withResolvers<Route>();
@@ -2234,7 +2049,6 @@ export async function holdConversationEvents(page: Page): Promise<{
 }
 
 export async function conversationInteraction(page: Page): Promise<ConversationInteraction> {
-  // The observer records the interaction in the same read, so this one instant is the answer.
   const interaction = (await conversationObservation(page)).interaction;
   if (interaction === undefined) throw new Error("the conversation interaction was not recorded");
   return interaction;
@@ -2267,23 +2081,14 @@ export async function frozenRegistryTitle(
 }
 
 export const PAINT_FRAME_INTERVAL_MS = 1_000 / 60;
-// HeadlessExperimental.beginFrame needs --run-all-compositor-stages-before-draw. Under it Chromium's
-// headless renderer scheduler can hold a frame forever: a background-color or clip-path animation run
-// on the compositor (a native paint worklet) asks for an impl-side invalidation tree each commit, and
-// when that tree activates in the frame a main-frame commit lands in, the new tree waits for the
-// active tree's draw while the draw waits for the new tree. Those animations run on the main thread
-// instead, in both browsers alike, so no invalidation tree is made.
 export const PAINT_BROWSER_FLAGS = [
   "--run-all-compositor-stages-before-draw",
   "--disable-blink-features=CompositeBGColorAnimation,CompositeClipPathAnimation",
 ] as const;
 
-/** The pair's two browsers, the first launched first: the first seat's page is created in the
- *  first. */
 export async function launchPaintBrowsers(
   stages: PaintStages
 ): Promise<readonly [Browser, Browser]> {
-  // External BeginFrames from different targets overlap in a browser's shared GPU process.
   const first = await stages.run("first-browser/launch", () =>
     chromium.launch(chromiumLaunch({ args: [...PAINT_BROWSER_FLAGS] }))
   );
@@ -2371,7 +2176,6 @@ interface WitnessWindow extends Window {
       contentAt: number | null;
       observation: ConversationObservation;
       rect: { x: number; y: number; width: number; height: number } | null;
-      /** The page's turns as the comparison reads them, from a witness that reads them. */
       content?: Turn[];
     };
     stop: () => void;
@@ -2442,24 +2246,18 @@ function watchReadActivity(
 }
 
 export interface ControlledPaintPair {
-  /** The selected page, then the control page, whichever browser each is in. */
   pages: readonly [Page, Page];
   version: string;
   browserVersion: unknown;
   stages: PaintStages;
   pressSetup?: PairedPressSetup;
-  /** The pair's `[selected, control]` values in seat order: the order in which the pair commands
-   *  each frame, presses its rows and releases a held update, the first browser's page first. */
   seated: <T>(roles: readonly [T, T]) => readonly [T, T];
   pause: () => Promise<void>;
   resume: () => void;
   frame: () => Promise<[NativePaintResult, NativePaintResult]>;
   index: () => number;
   readActivity: () => readonly [ConversationReadActivity, ConversationReadActivity];
-  /** Runs a setup step that needs the setup frame pump, and fails it as soon as the pump fails:
-   *  a page waits for animation frames that no stalled pump commands. */
   whilePumping: <T>(operation: () => Promise<T>) => Promise<T>;
-  /** Traces each side's browser until `stopTrace` or `stop`, into `<name>-<side>.json.gz`. */
   startTrace: (info: TestInfo, name: string) => Promise<void>;
   stopTrace: () => Promise<void>;
   stop: () => Promise<void>;
@@ -2477,15 +2275,11 @@ const TRACE_CATEGORIES = [
   "input",
   "blink.user_timing",
   "renderer.scheduler",
-  // Sampled JavaScript stacks, which the build's source maps name by function and file.
   "disabled-by-default-v8.cpu_profiler",
 ];
-// Chromium stops recording when its buffer fills, so a stalled renderer cannot grow a trace past
-// what an artifact set and the Job reading it hold; the read limit only guards a larger stream.
 const TRACE_BUFFER_KB = 65_536;
 const TRACE_LIMIT_BYTES = 128 * 1024 * 1024;
 
-/** Ends `root`'s trace and writes its gzip stream to `path`. */
 async function endTrace(
   root: CDPSession,
   path: string
@@ -2519,8 +2313,6 @@ function isSelectedConversationRead(url: URL): boolean {
   return url.pathname === `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
 }
 
-/** Takes the selected page's context, then the control page's, each in its own browser; `first`
- *  names the page whose frame commands go first. */
 export async function controlledPaintPair(
   contexts: readonly [BrowserContext, BrowserContext],
   stages: PaintStages,
@@ -2941,13 +2733,6 @@ interface RegistryHoldWindow extends Window {
   };
 }
 
-/** Installs, before the page's first navigation and before `observePairPage` (so the observer's
- *  fetch callback is the page's receipt of a held answer), the registry hold `registryResponsePair`
- *  arms. Inside the page's own `fetch`, an armed hold lets each read of `session`'s registry row
- *  (`isThreadRegistryRead`) go to the network as usual and holds the first answers naming the
- *  expected title until the release; every other call goes to the browser untouched. A
- *  `page.route` would pause every request of the page in Playwright instead. The page cannot
- *  import the compare script, so the read and title tests are written here again. */
 export async function installRegistryHold(page: Page, session: string): Promise<void> {
   await page.addInitScript((session) => {
     let expected: string | null = null;
@@ -3012,7 +2797,6 @@ export async function installRegistryHold(page: Page, session: string): Promise<
                 if (signal?.aborted) return reject(signal.reason);
                 const entry = { record, deliver: () => resolve(response) };
                 held.push(entry);
-                // An answer the app gave up on is never handed over, so it leaves the hold.
                 signal?.addEventListener(
                   "abort",
                   () => {
@@ -3082,9 +2866,6 @@ function onRegistryHold<A extends keyof RegistryHold>(
   ) as Promise<ReturnType<RegistryHold[A]>>;
 }
 
-/** Arms both pages' registry holds (`installRegistryHold`) for `title`: each page's first
- *  answers naming it are held in the page until `release` hands them to both apps together, in
- *  the pair's seat order. */
 export async function registryResponsePair(
   pair: ControlledPaintPair,
   title: string
@@ -3123,10 +2904,6 @@ export async function registryResponsePair(
   };
 }
 
-/** The routes Playwright holds for `page`, read from its client's own lists (`_routes` and
- *  `_webSocketRoutes` of the page and its context, playwright-core 1.64.1): while either request
- *  list is nonempty, Playwright pauses every request of the page until its handler decides. A
- *  WebSocket route mocks the socket inside the page and pauses no request. */
 function routeCensus(page: Page): { page: number; context: number; webSockets: number } {
   const count = (owner: Page | BrowserContext, list: "_routes" | "_webSocketRoutes") => {
     const routes: unknown = Reflect.get(owner, list);
@@ -3140,7 +2917,6 @@ function routeCensus(page: Page): { page: number; context: number; webSockets: n
   };
 }
 
-/** Records each paired page's `routeCensus` under `key`. */
 export function observeRoutes(
   stages: PaintStages,
   key: string,
@@ -3169,7 +2945,6 @@ async function savePaintCrop(
 }
 
 async function settleConversationReads(pair: ControlledPaintPair, key: string): Promise<void> {
-  // Calibration setup must not decide which page is eligible to refetch.
   await pair.stages.run(`${key}/refetch-interval-ready`, async () => {
     for (;;) {
       const activity = pair.readActivity();
@@ -3185,13 +2960,6 @@ async function settleConversationReads(pair: ControlledPaintPair, key: string): 
   });
 }
 
-/** How a measured update's release treats the two pages' conversation reads. `quiescent`, the
- *  identical-build diagnostics' setup, waits until neither page has a read out or inside the app's
- *  refetch interval and refuses a pair whose reads restart before the release: their sequential
- *  opens are harness order, not product scheduling. `scheduled`, the candidate/base rows, releases
- *  on the row's own schedule, so a refetch interval that the product leaves running stays in the
- *  comparison; both record each side's reads at the release, and each page's RUM as the frame
- *  pump pauses for it. */
 export type ReadStart = ConversationReadSetup["readStart"];
 
 export async function measureNativePaint(

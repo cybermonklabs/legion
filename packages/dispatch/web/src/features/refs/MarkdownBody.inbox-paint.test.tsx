@@ -42,10 +42,8 @@ import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(warmMarkdownRenderer);
 afterEach(restoreParseWorker);
-// The page keeps each link's answer, so the next row's body would draw this one's at once.
 afterEach(() => invalidateGitHubSnippets());
 
-/** A result selected in generation `generation`, as the Inbox draws the selected thread. */
 function Selected({
   children,
   generation = "1",
@@ -74,8 +72,6 @@ function bodyOf(container: HTMLElement): HTMLElement {
   return body;
 }
 
-/** A painted body's words as markup, without what an Inbox scope adds to it: the tags, the
- *  generated block ids and the element the page marks a timed body with. */
 function canonical(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return JSON.stringify(node.nodeValue);
   if (!(node instanceof Element)) return "";
@@ -86,9 +82,6 @@ function canonical(node: Node): string {
   return `<${node.nodeName} ${attributes.join(" ")}>${Array.from(node.childNodes, canonical).join("")}</${node.nodeName}>`;
 }
 
-/** Every text holder of `body` carries one identifier, of the selected result's scope, that
- *  went onto the page with it: none was tagged where it stood, and each that demands an entry
- *  showed all its words at every task end. Answers that identifier. */
 function expectTaggedAtBuild(body: HTMLElement, watch: PaintWatch, prefix: string): string {
   const holders = paintedHolders(body);
   expect(holders.length).toBeGreaterThan(0);
@@ -110,13 +103,10 @@ const PREFIX = inboxOpenPrefix("1", "thread-1");
 const REF = "dispatch://CORE-1/ask/ask-1";
 const LINK = "https://github.com/acme/widgets/blob/main/notes.txt#L1-L2";
 
-/** The words of a table row wider than the column an Inbox body is drawn in. */
 const WIDE_ROW = "A row of words much wider than the column the body is drawn in";
 
-/** A code block's line, which an Inbox body wraps rather than scrolls. */
 const CODE_LINE = "const wide = 'a line wider than its block';";
 
-/** One of each kind of text holder the painter builds. */
 const HOLDERS = [
   "# A heading holding [a link](https://example.com/a)",
   "1. First\n2. Second\n   - Nested one\n   - Nested two",
@@ -128,7 +118,6 @@ const HOLDERS = [
   "- Loose item\n\n  Its second paragraph\n\n- Another",
 ].join("\n\n");
 
-/** The table of `body` drawing `WIDE_ROW`: an Inbox body's sideways scroller. */
 function wideTable(body: HTMLElement): HTMLTableElement {
   const table = [...body.querySelectorAll("table")].find((found) =>
     found.textContent?.includes(WIDE_ROW)
@@ -137,13 +126,10 @@ function wideTable(body: HTMLElement): HTMLTableElement {
   return table;
 }
 
-/** More nodes than one task attaches, so a body holding it is built and attached in slices. */
 const LONG_LIST = "- x\n".repeat(300);
 
-/** The same holders, past the parse worker's threshold and within one batch. */
 const PARSED_IN_THE_WORKER = `${HOLDERS}\n\n${"Filler words. ".repeat(160)}`;
 
-/** The body drawn outside any Inbox scope, for the markup an Inbox body must equal. */
 async function plainPaint(markdown: string, tree: DisplayTree | undefined): Promise<string> {
   const view = render(
     <MemoryRouter>
@@ -189,7 +175,6 @@ for (const { name, preserve, sliced } of PATHS) {
       watch.taskEnded();
       tasks.until(() => !body.hasAttribute("data-markdown-pending"));
       expectTaggedAtBuild(body, watch, PREFIX);
-      // The tags are all an Inbox scope adds: the cell keeps the renderer's own alignment.
       expect(Array.from(body.childNodes, canonical).join("")).toBe(want);
       view.unmount();
     } finally {
@@ -199,7 +184,6 @@ for (const { name, preserve, sliced } of PATHS) {
   });
 }
 
-// A preserving body is selected again too: an Inbox thread's replies keep their painted nodes.
 for (const { name, preserve, sliced } of PATHS) {
   test(`a result selected again in ${name} builds every text holder again tagged anew, keeps a wide table's sideways offset and draws its code block whole`, async () => {
     const markdown = sliced ? `${HOLDERS}\n\n${LONG_LIST}` : HOLDERS;
@@ -293,9 +277,6 @@ test("a preserving body selected again keeps the blocks it swapped in, and its r
 
 test("after a reselection, a preserving body's edit that unticks its task shows it unticked and keeps its snippet's figure", async () => {
   const route = spyOn(api, "getGitHubSnippet").mockResolvedValue(notes());
-  // A nested list larger than a batch, so the reselection fills the task item's own shell in place.
-  // Drawn from its Markdown, whose parses mint block ids the reconciler leaves out of its
-  // comparison, so a block the edit leaves alone compares equal.
   const nested = "  - x\n".repeat(300);
   const source = (box: " " | "x") => `- [${box}] Done\n\n${nested}\n[notes.txt](${LINK})`;
   const draw = (generation: string, box: " " | "x") => (
@@ -312,7 +293,6 @@ test("after a reselection, a preserving body's edit that unticks its task shows 
     const figure = () => body.querySelector("figure[data-github-snippet]");
     await waitFor(() => expect(figure()).not.toBeNull());
     view.rerender(draw("2", "x"));
-    // The item's own shell keeps its tag (`takeAttributes`); its paragraph is built anew.
     await waitFor(() =>
       expect(item()?.querySelector("p")?.getAttribute("elementtiming")).toStartWith(prefix)
     );
@@ -391,9 +371,6 @@ test("the painter tags every text holder of a body the parse worker formats as i
   }
 });
 
-// The open's watch credits a reply that a body's formatting moves into view only from an
-// intersection record with no mutation after it (`shownAsRecorded`): a frame between the formatted
-// content and the flag's removal would make the record the removal follows.
 test("a body the parse worker formats takes off its pending flag in the task that puts its formatted content in", async () => {
   const worker = installFakeParseWorker();
   const view = render(
@@ -404,8 +381,6 @@ test("a body the parse worker formats takes off its pending flag in the task tha
   try {
     const body = bodyOf(view.container);
     expect(body).toHaveAttribute("data-markdown-pending");
-    // One batch for each task that changed the body: an observer's records are handed over at the
-    // microtask checkpoint after the task that made them.
     const batches: { swapped: boolean; flagged: boolean }[] = [];
     const observer = new MutationObserver((records) =>
       batches.push({
@@ -484,9 +459,6 @@ test("an inline body's words in an Inbox scope carry no tag: the part around it 
   }
 });
 
-/** Holds every body's call on the Markdown engine, as a page holds it while the engine still
- *  loads, until `load`: then each call is answered as the loaded engine answers it, and each
- *  later one at once. */
 function holdTheEngine(): { readonly load: () => void; readonly restore: () => void } {
   const answer = markdownEngine.renderWithEngine;
   const waiting: (() => void)[] = [];
@@ -512,9 +484,6 @@ function holdTheEngine(): { readonly load: () => void; readonly restore: () => v
   };
 }
 
-// A body the engine has not answered for yet draws nothing of itself: inside an Inbox scope it is
-// marked pending, so the open waits for it as for a body still formatting; outside one it draws
-// as `main` draws it.
 test.each([
   { body: "a stored text", stored: true },
   { body: "a text short enough to parse on the page", stored: false },
@@ -591,7 +560,6 @@ test("a body outside Inbox scope keeps its existing DOM and timing behaviour", a
   }
 });
 
-/** Words of more nodes than one task attaches: three hundred emphasised words. */
 const MANY = "*a* ".repeat(300).trim();
 
 for (const preserve of [false, true]) {
@@ -599,7 +567,6 @@ for (const preserve of [false, true]) {
     const markdown = [MANY, `- ${MANY}`, `| Cell |\n|------|\n| ${MANY} |`].join("\n\n");
     const tree = displayTree(markdown);
     let watch: PaintWatch | undefined;
-    /** Each holder's words at the end of the task that first put it on the page. */
     const first = new Map<string, string>();
     const tasks = pageTasks(() => {
       watch?.taskEnded();
@@ -635,8 +602,6 @@ for (const preserve of [false, true]) {
   });
 }
 
-/** The words a reference link showed at the end of the task that put its paragraph on the page,
- *  read by `read` at each task end. */
 function linkAtAttach(container: () => HTMLElement | undefined) {
   let shown: string | undefined;
   return {
@@ -651,7 +616,6 @@ function linkAtAttach(container: () => HTMLElement | undefined) {
   };
 }
 
-/** The reference's link in `container` once its paragraph is drawn. */
 function referenceLink(container: HTMLElement): HTMLAnchorElement | null {
   const paragraph = [...container.querySelectorAll("p")].find((p) =>
     p.textContent?.includes("here.")
@@ -749,13 +713,11 @@ for (const target of ["unread", "named"] as const) {
 }
 
 const trees = new Map<string, DisplayTree | undefined>();
-/** One tree for each text, so a rerender hands a body the tree it already drew. */
 function displayTreeOnce(markdown: string): DisplayTree | undefined {
   if (!trees.has(markdown)) trees.set(markdown, displayTree(markdown));
   return trees.get(markdown);
 }
 
-/** The route's answer for the lines `LINK` names. */
 function notes(): GitHubSnippetRead {
   return {
     metadata: { deadline: Date.now() + 86_400_000, repositoryId: "3130" },
@@ -792,7 +754,6 @@ test("the holders the open demands no entry of are tagged too: a loose item, an 
       expect(holder === null || holder === undefined ? true : demandsWords(holder)).toBe(false);
     }
     expect(task?.querySelector("input[data-markdown-task-checkbox]")).not.toBeNull();
-    // The snippet's own parts take the tag of the item whose words they replace.
     const parts = [...(task?.querySelectorAll("[data-snippet-part], pre") ?? [])];
     expect(parts.length).toBe(4);
     for (const part of parts) expect(part.getAttribute("elementtiming")).toBe(identifier as string);
@@ -802,7 +763,6 @@ test("the holders the open demands no entry of are tagged too: a loose item, an 
   }
 });
 
-/** The session a byline names: the agent registry answers its title once its states are read. */
 const PLANNER_SESSION: Agent = {
   capabilities: ["steer", "btw"],
   dir: "/work",
@@ -819,8 +779,6 @@ const PLANNER_SESSION: Agent = {
 
 for (const preserve of [false, true]) {
   test(`a byline the registry names while a long ${preserve ? "preserving" : "replacing"} body still attaches draws none of the body again, and all its words land`, async () => {
-    // Both of the registry's reads, the sessions and their states, are held until the row
-    // settles them, so nothing of the registry changes before the body's first batch is in.
     const named = Promise.withResolvers<void>();
     const agents = spyOn(api, "listAgents").mockImplementation(async () => {
       await named.promise;
@@ -841,8 +799,6 @@ for (const preserve of [false, true]) {
     const markdown = `First paragraph.\n\n${"- x\n".repeat(600)}\nLast paragraph.`;
     const tree = displayTreeOnce(markdown);
     const tasks = pageTasks(() => {});
-    // Each paint the body completes: a preserving paint drawn again keeps every node it can, so
-    // a second paint shows here rather than in the page.
     let paints = 0;
     let view: RenderResult | undefined;
     try {
@@ -999,9 +955,6 @@ test("a live edit of one body draws nothing again in another, which keeps a focu
   }
 });
 
-/** A page whose main content holds the selected result, timed by `timedInboxOpens`, with every
- *  element of it laid out in view, so an open ends at the paint `opens.paint` gives. Call
- *  `restore` in a `finally`. */
 function timedPage() {
   const main = document.createElement("main");
   main.id = "main-content";
@@ -1080,7 +1033,6 @@ test("a live edit of a body while its open waits draws its new words in the edit
   }
 });
 
-/** Pictures are drawn from same-origin bytes routes, so the page has an origin. */
 function onDispatchPage(): () => void {
   const page = window as unknown as HappyDOMWindow;
   const originalURL = location.href;
@@ -1099,8 +1051,6 @@ test("a picture is tagged with its body's identifier by its owner, and one that 
     status: "in_progress",
     title: "Core one",
   });
-  // The summary leaves the picture's document out, so its link asks the names read whether a
-  // delete marked it; nothing answers to the address, so it is gone.
   const names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
     targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
   }));
@@ -1119,7 +1069,6 @@ test("a picture is tagged with its body's identifier by its owner, and one that 
     const identifier = image.getAttribute("elementtiming");
     expect(identifier).toStartWith(PREFIX);
     const watch = watchPaint(body);
-    // A load that fails is the browser's own event, which no reader action stands for.
     act(() => {
       image.dispatchEvent(new Event("error"));
     });
@@ -1133,7 +1082,6 @@ test("a picture is tagged with its body's identifier by its owner, and one that 
     expect(box.getAttribute("elementtiming")).toBe(identifier as string);
     expect(box.textContent?.trim()).not.toBe("");
     expect(box.closest("a")).not.toBeNull();
-    // The box is the one element of the body the open demands an entry of.
     expect(
       [...body.querySelectorAll("[elementtiming]")].filter(demandsWords).map(described)
     ).toEqual([described(box)]);
@@ -1147,14 +1095,10 @@ test("a picture is tagged with its body's identifier by its owner, and one that 
   }
 });
 
-/** `text` without the part id React's `useId` gives the body, which each root it draws in
- *  numbers anew, so two runs read the same. */
 function sameAcrossRoots(text: string): string {
   return text.replaceAll(/(inbox-open:1:thread-1:)[^"]*/g, "$1part");
 }
 
-/** A body holding each add-on: a code block's colours, a GitHub line link's snippet, a Mermaid
- *  diagram, a Dispatch picture and a reference link. */
 const ADD_ONS = [
   "```js\nconst coloured = 1;\n```",
   `[notes.txt](${LINK})`,
@@ -1163,10 +1107,8 @@ const ADD_ONS = [
   `See ${REF} here.`,
 ].join("\n\n");
 
-/** When a timed open starts, against the add-ons' own waits; undefined for no open at all. */
 type OpenMoment = "before" | "slicing" | "during" | "after" | undefined;
 
-/** Where `node` stands under `root`, as the child indices that reach it. */
 function placeOf(root: Node, node: Node): string {
   const steps: number[] = [];
   for (let at: Node | null = node; at !== null && at !== root; at = at.parentNode) {
@@ -1177,7 +1119,6 @@ function placeOf(root: Node, node: Node): string {
   return steps.join(".");
 }
 
-/** One mutation record as text: what changed where, with what it added and removed. */
 function recorded(root: Node, record: MutationRecord): string {
   const nodes = (list: NodeList): string =>
     Array.from(list, (node) =>
@@ -1194,14 +1135,6 @@ function recorded(root: Node, record: MutationRecord): string {
 
 const pageWorker = globalThis.Worker;
 
-/**
- * The painter's run of `ADD_ONS` in `path`, against a timed open that starts at `moment`, or
- * against none: every write to the page, task by task, and what the page shows at the end. On
- * the way it checks what an owner must hold whenever an open starts: every element carrying the
- * body's identifier went onto the page carrying it, so its owner tagged it in the task that built
- * it; each holder that demands an entry showed all its words at every task end; and every text
- * holder is tagged.
- */
 async function paintAgainstOpen(
   path: (typeof PATHS)[number],
   moment: OpenMoment
@@ -1216,7 +1149,6 @@ async function paintAgainstOpen(
   addOnAnswers.colours = colours.promise;
   addOnAnswers.drawings = drawings.promise;
   const route = spyOn(api, "getGitHubSnippet").mockReturnValue(snippet.promise);
-  // The reference's target is never read, so its link shows its words throughout.
   const read = spyOn(api, "getAsk").mockReturnValue(new Promise(() => {}));
   const leave = onDispatchPage();
   const main = document.createElement("main");
@@ -1226,7 +1158,6 @@ async function paintAgainstOpen(
   const startAt = (at: OpenMoment): void => {
     if (at === moment) opens?.open(PREFIX);
   };
-  // A list long enough that the body still draws across several tasks after its first batch.
   const markdown = path.sliced ? `${ADD_ONS}\n\n${"- x\n".repeat(900)}` : ADD_ONS;
   const tree = displayTreeOnce(markdown);
   const log: string[] = [];
@@ -1237,15 +1168,12 @@ async function paintAgainstOpen(
     subtree: true,
   });
   let watch: PaintWatch | undefined;
-  // A task that writes nothing is left out: the log is of what reaches the page.
   const ended = (): void => {
     watch?.taskEnded();
     const records = changes.take();
     if (records.length === 0) return;
     log.push(...records.map((record) => sameAcrossRoots(recorded(main, record))), "-- task end");
   };
-  // The clock stands still for the run, so a task's work ends only at a batch that reached the
-  // page, in every run alike, however fast the machine runs it.
   const clock = spyOn(performance, "now").mockReturnValue(performance.now());
   const tasks = pageTasks(ended);
   let view: RenderResult | undefined;
@@ -1335,23 +1263,15 @@ for (const path of PATHS) {
   });
 }
 
-/** The words of a body drawn with chips, holding one link to an issue and one other reference. */
 const CHIPPED =
   "Mapped in [DEMO-7](dispatch://DEMO-7), as [its spec](dispatch://DEMO-7/spec) says.";
 
-/** The body's settled markup, its chip's words drawn. */
 async function chippedBody(view: RenderResult): Promise<HTMLElement> {
   const chip = await view.findByTestId("item-chip");
   await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
   return bodyOf(view.container);
 }
 
-// #11478's chips drawn in the selected result: the body draws each link to an issue as its chip,
-// as it draws it outside any scope, and the scope adds only the painter's own marks: the open's
-// identifier on the body's text holders, never on the chip, which ItemChip draws after the paint.
-//
-// Control: no chips inside a scope (drawChips false where inboxOpenTiming is set) draws the link's
-// words in place of the chip, and the row finds no chip in the selected result.
 test("a body drawn with chips in the selected result draws the chip as outside a scope, and tags only its text holders", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],

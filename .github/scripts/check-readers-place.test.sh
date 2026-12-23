@@ -1,38 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `check-readers-place.sh`: a read of the window's scroll with no comment above it
-# fails and is named with a GitHub annotation; a direct write of a scroll in the other package
-# fails too, so both roots are really scanned; a reason on the line directly above passes, and
-# one two lines up does not, which is the whole of the one-line window, and a reason written as
-# a JSX comment passes on one line or over two; the shapes a reader could satisfy the check
-# with without writing a reason - an arithmetic `*` line, a `//` inside a string, a generator
-# method's `*rows() {`, and a comment with no word in it (an empty `//` or `/**/`, the ` */`,
-# ` **/` or JSX `*/}` that closes a comment about something else) - all fail;
-# a site named inside a comment is prose and is not counted, while a site on a generator
-# method's own line is code and is, and so is a site after a comment that closes on its line
-# (`/* fine */ window.scrollTo(` or a `*/` closing one opened above), a line that is no reason
-# for the one under it either; the module the rule exists for, and the suite's own test
-# files, are outside the reach; a read of a box's own `scrollTop`, or a comparison of it, is not
-# a reading of a reader's place while `documentElement.scrollTop` is, through `?.` too; every
-# write of `scrollTop` counts, by name or bracketed name and by `=`, any compound assignment,
-# `++` or `--` after it, or `++` or `--` before a receiver that is a name, a member chain or an
-# index of one, while `rows[++i].scrollTop` is a read; every call that moves a scroll counts,
-# by each of its spellings - `scrollTo(`, `scrollBy(`, `scrollIntoView(`,
-# `scrollIntoViewIfNeeded(`, the `.scroll(` alias, any of them by bracketed name
-# (`window["scrollTo"](`), written as an optional call or made through `.call(` or `.apply(`,
-# and a `.scrollTop =` whose value a formatter has put on the next line - and so does every
-# spelling of the reader's own place, `scrollY` destructured off the window and
-# `scrollingElement` included, while a bare `scroll(` counts too, since that is the window's own
-# alias and a local function of that name is renamed rather than excused;
-# and a tree missing one of the roots or the module fails and names what is missing, a tree the
-# script reads no file of fails too, and the real repository passes over a count of sites it
-# actually found, so a run that scanned nothing fails rather than reporting a clean scan.
-#
-# Each case builds a miniature tree under a temporary directory and symlinks the real script into
-# it, so the script under test is the file CI runs: it resolves its root from its own path, which
-# the symlink puts at the fixture root.
-#
-# Run from anywhere: .github/scripts/check-readers-place.test.sh
-# CI runs it as //.github/scripts:check_readers_place_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -44,9 +10,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree the script can scan, holding both of the roots it reads, the module's two
-# files it leaves out, and a file with no site in it, since the script refuses a tree that lacks a
-# root or a file of the module or gives it no file to read. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -62,12 +25,10 @@ fixture() {
   echo "$root"
 }
 
-# a surface of the Dispatch web app, written from this harness's stdin.
 surface() {
   cat > "$1/packages/dispatch/web/src/features/doc/Surface.tsx"
 }
 
-# a file of the Proof editor, the other root, written from this harness's stdin.
 editor() {
   cat > "$1/packages/proof-editor/src/editor.ts"
 }
@@ -578,8 +539,6 @@ check "fails" "$(is "$status" 1)"
 check "annotates the empty read" "$(contains "$out" '::error::read no .ts or .tsx file under packages/dispatch/web/src, packages/proof-editor/src')"
 check "reports no clean scan" "$(is "$(contains "$out" 'carries a reason')" false)"
 
-# The count matters as much as the exit status here: a script that resolved the wrong root would
-# scan nothing, find nothing bare, and print the same cheerful line.
 echo "case: the real repository passes, over sites it actually found"
 set +e
 out=$("$check_script" 2>&1)

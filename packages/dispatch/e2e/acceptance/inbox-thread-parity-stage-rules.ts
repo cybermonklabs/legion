@@ -1,29 +1,12 @@
-/**
- * The stage rules of the single-build Inbox thread comparison. The expected result is the base's
- * completed result: a base recording captures each open once, after its placement settles. A
- * candidate recording captures each open twice, at its completed-result mark (the stage that ends
- * the press) and after its placement settles, and both are held to that one base result. At the
- * mark, only a named document-context item may be absent; after placement, nothing may differ but
- * the corrections the comparison applies to the base for every stage.
- *
- * The rules read of a record only what `StageRecord` names and compare the rest of it whole:
- * `inbox-thread-parity-compare.ts` runs them, so they take no record type from it.
- */
-
 export type ParityStage = "mark" | "placed";
 
-/** The state a candidate never reached: its completed-result mark, or a settled placement. */
 export interface CandidateFailure {
   kind: "no-mark" | "no-placement";
   detail: string;
 }
 
-/** What a recording adds to a record it captures in stages. */
 export interface StageFields {
-  /** Where the surface was captured. A record with no stage holds evidence captured once, the
-   *  same way in both builds. */
   stage?: ParityStage;
-  /** The surface is an Inbox open press's result, which a candidate also captures at its mark. */
   press?: true;
   failure?: CandidateFailure;
 }
@@ -37,12 +20,8 @@ interface StagedRecording {
   records: StageRecord[];
 }
 
-/** A control both builds draw only while the open's document is shown, so it may be absent at the
- *  completed-result mark of a candidate that ends the press before the document places. */
 interface DocumentContextItem {
-  /** The parity kinds whose records may lack the item at the mark. */
   readonly kinds: readonly string[];
-  /** The control's name in a surface's actions. */
   readonly action: string;
   readonly sources: { readonly base: string; readonly candidate: string };
   readonly effect: string;
@@ -62,8 +41,6 @@ const DOCUMENT_CONTEXT_AT_MARK: readonly DocumentContextItem[] = [
   },
 ];
 
-/** A record's identity in a recording: an open's capture at its mark shares the key of its
- *  capture after placement. */
 export function stageKey(record: Pick<StageRecord, "key" | "stage">): string {
   return record.stage === "mark" ? `${record.key}@mark` : record.key;
 }
@@ -91,8 +68,6 @@ export function differences(base: unknown, candidate: unknown, path: string, out
   for (const key of keys) differences(left[key], right[key], `${path}.${key}`, out);
 }
 
-/** A base recording made as a candidate holds the base's intermediate stages, which are never
- *  the expected result. */
 export function assertBaseStages(snapshot: StagedRecording): void {
   for (const record of snapshot.records) {
     if (record.stage === "mark" || record.failure !== undefined)
@@ -116,12 +91,6 @@ function expectedAtMark(
   };
 }
 
-/**
- * Holds each staged candidate record to the base record of its key, `expected` being the base
- * with the comparison's corrections applied. A candidate's failure entry is reported as a
- * candidate failure, and a staged record with neither a capture nor a failure as a missing one.
- * The records it returns are those captured once, for the ordinary comparison.
- */
 export function compareStages<S extends StagedRecording>(
   expected: S,
   candidate: S,
@@ -172,8 +141,6 @@ export function compareStages<S extends StagedRecording>(
   return { failures, expected: once(expected), candidate: once(candidate) };
 }
 
-/** Control data derived from a base recording: each open's completed result also stands as its
- *  mark, so a control differs from the base only where the control names. */
 export function withMarkStages<S extends StagedRecording>(snapshot: S): S {
   return {
     ...snapshot,

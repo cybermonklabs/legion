@@ -279,9 +279,6 @@ function ConversationFixture({
   );
 }
 
-/** Session `session`'s live view on `queryClient`: beside the navigation when `sidebar`, with
- *  `SessionLinks` when `links`, with the event feed mounted when `events`, and inside `<main>`, as
- *  the shell draws the live views, when `inMain`. */
 function renderPage(
   queryClient: QueryClient,
   session: string,
@@ -347,7 +344,6 @@ function renderLiveView({
   agents?: Agent[] | Error;
   capabilities?: string[];
   events?: boolean;
-  /** The page inside `<main>`, as the shell draws the live views. */
   inMain?: boolean;
   messages: AgentConversationRead[] | Promise<AgentConversationRead[]>;
   other?: { replay?: AgentStreamFrame[] };
@@ -783,7 +779,6 @@ describe("Stop", () => {
     expect(next).not.toBe(key);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("Send again times its original press once and keeps the live-view source", async () => {
     const answer = Promise.withResolvers<Response>();
     const fetchSend = jest.fn((_input: RequestInfo | URL, _init?: RequestInit) => answer.promise);
@@ -841,9 +836,6 @@ describe("Stop", () => {
     }
   });
 
-  // Send again's send lands with Not run still drawn, and the conversation read its landing starts
-  // answers only a frame and tasks later, with the new attempt, which takes Not run away. Send
-  // again stays held until then.
   test("Send again hands the focus on once the read its send's landing starts draws the new attempt", async () => {
     const withdrawn = withdrawnRead("m1", "Queued for the session");
     const [first] = withdrawn.message.deliveries ?? [];
@@ -890,9 +882,6 @@ describe("Stop", () => {
     }
   });
 
-  // Send agains of two turns go out in press order on the session's queue, the second as the first
-  // lands, so the second lands while the read the first's landing starts is out. That read draws
-  // the first's new attempt only when it answers, and the first's Send again stays held until then.
   test("Send again stays held through its own landing's read while another turn's Send again lands", async () => {
     const withdrawn = [
       withdrawnRead("m1", "Queued for the session"),
@@ -924,7 +913,6 @@ describe("Stop", () => {
       expect(heldNotDisabled(secondAgain, "the second Send again")).toBe(true);
       expect(send).toHaveBeenCalledTimes(1);
 
-      // The second's landing reads again in place of the first's read, which answers as it does.
       const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
       const firstRead = Promise.withResolvers<AgentConversationRead[]>();
       read.mockReturnValue(firstRead.promise);
@@ -1064,7 +1052,6 @@ describe("Stop", () => {
     expect(interrupt).toHaveBeenCalledTimes(1);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a stop the reader stopped may have been made, and Stop again sends a new one", async () => {
     const interrupt = mockInterrupt().mockRejectedValue(
       new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
@@ -1224,8 +1211,6 @@ describe("Stop", () => {
     expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
   });
 
-  // Stop goes with the turn it stopped, and the stream can bring that turn's end before or after
-  // the stop's own answer.
   test.each([
     ["before its answer", true],
     ["after its answer", false],
@@ -1255,8 +1240,6 @@ describe("Stop", () => {
     }
   });
 
-  // An answer that leaves open whether the session stopped the turn holds Stop as `stopped` does:
-  // the turn can still end under that stop, and Stop with it.
   test.each([
     [
       "a landing with no answer",
@@ -5434,7 +5417,6 @@ test("a switch whose key has run out says so, and frees the pickers", async () =
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("a switch the reader stopped says picking again sends a new switch", async () => {
   const createAgentMessage = answerAgentMessages().mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
@@ -6063,7 +6045,6 @@ const COMMAND_LIST_TOP = 100;
 const COMMAND_LIST_HEIGHT = 120;
 const COMMAND_ROW_HEIGHT = 40;
 
-// If this test fails because it is brittle, delete it.
 test("the list keeping its highlighted command in view is the page's own move", async () => {
   const user = userEvent.setup();
   const input = await renderWithCommands(COMMANDS);

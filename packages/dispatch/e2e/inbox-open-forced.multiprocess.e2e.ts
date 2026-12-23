@@ -1,81 +1,6 @@
 /** @stack real its claim is which path of the built web app leaves a cached keyboard reopen of an
  *  Inbox thread without its native Element Timing mark, as the page's own `dispatch.inbox.open`
  *  mark names it in `missed_paint`, which only a two-process stack serves */
-/*
- * A diagnostic, not a row of the browser lane: it runs only where `INBOX_OPEN_FORCED=on`, in
- * two-process mode, against a built web app. Each row seeds alice's Inbox with two unanchored
- * document comment threads (a root and one reply each) and one long issue comment thread, and,
- * at 1024 x 768, `FORCED_ITERATIONS` times in a fresh context: opens thread A with a click, goes
- * back to the list, opens thread B with a click, and returns to A with `j`, A's read cached. One
- * forced sequence acts on that last open alone. Each row writes `<sequence>.json` under its output
- * directory, with every mark of the reopen and the entries a passive observer saw, and prints one
- * summary line that counts the paths the marks' `missed_paint` records name.
- *
- * Each forced sequence acts when the reopen's painter attaches the first holder it built, tagged,
- * in A's root body, and expects the outcome the end rule gives: the open ends at an element's paint
- * made after the element's latest insertion, and an element in view at completion with no such
- * paint makes it a missing observation, which ends at an estimate.
- * `scroll-clipped-at-delivery` scrolls the pane past its content after that holder's first paint
- * and before Chromium delivers it, and back 300 ms later: the paint came in view, so it ends the
- * open.
- * `replace-after-paint` replaces that holder, after its first paint, with a copy holding its words:
- * the copy is a later insertion that paints itself, so the open ends at the copy's paint.
- * `tagged-after-paint` takes the identifier off that holder for the frame that first paints it, so
- * Chromium makes no entry for it: a missing observation, never an early end.
- * `unloaded-picture-after-paint` does the same, so the watch saves a frame estimate of a result it
- * finds drawn and waits a second for that holder's entry; inside that second, at least
- * `PLANT_AFTER_MS` and `PLANT_AFTER_FRAMES` frames after the paint, it puts beside the holder a
- * picture tagged with the open's identifier, whose address the driver never answers. A result
- * still drawing at the open's bound ends over the bound, never at the estimate the watch saved,
- * which stands only for a completed result whose paint went unobserved.
- * `target-scrolled-out` scrolls the pane, before the frame that first paints that holder, just far
- * enough that it leaves the pane for good while the root's later words stay shown: out of view at
- * completion, it is not waited for, and the open ends at the paints in view.
- * The picture sequences reopen a root whose picture, which the driver answers with one pixel,
- * stands above its opening words; the B sequences reopen one of two paragraphs, holder A and the
- * later holder B. Each of them presses the middle of the column, off its scrollbar, before it
- * moves anything (`letTheColumnGo`), and its record notes that press as the driver's, with its
- * time from the reopen's press (`column-pressed`).
- * `visible-image-offscreen-text` stands the picture 600 x 1200 px at the pane's top, the root's
- * words below the fold: the loaded picture's paint in view ends the open, and the words out of
- * view are not waited for.
- * `visible-image-scroll-back` stands the picture so too, then scrolls the pane past its content
- * after the picture's first paint and before Chromium delivers it, and back 300 ms later: that
- * paint came in view, so it ends the open.
- * Each B sequence stands A out of view and what follows B below it, so B is the one holder of
- * the result in view once the sequence brings it in.
- * `visible-b-after-scroll` puts B below the pane, where Chromium paints it out of view, and
- * scrolls it in 250 ms later with no input the page hears: Chromium makes no later entry for B,
- * so the open is a missing observation, and a scroll the page did not write is the reader's, so
- * its record names that scroll and its time.
- * `visible-b-after-resize` hides A and puts B 100 px below the pane, where Chromium paints it out
- * of view, and 200 ms later the driver makes the window 300 px taller, which brings B into view
- * with no scroll: a missing observation whose record names the reader's resize and its time, and
- * no scroll, the reader's or an ambiguous one. It writes no scroll, since a scroll the page did
- * not write would be the reader's.
- * `visible-b-after-anchoring` reopens a root that parts A from B with a gap and follows B with
- * room, and holds the thread's reply unread, so the page's opening scroll brings that reply into
- * view below the root and leaves B painted out of view above the pane. It keeps the root out of
- * the browser's choice of an anchor and holds the open with a stand-in for content still to draw.
- * Once the press has let the column go, it inserts a block below B, above the view, which the
- * browser's scroll anchoring scrolls past, then removes that block and the room down to a
- * paragraph in view, which anchoring scrolls back past, bringing B into view, and takes the
- * stand-in away: a missing observation whose record names no reader's scroll and no ambiguous
- * one, since a scroll the browser makes because of the page is the page's. It writes no scroll,
- * and records every write of the column's scroll by a script.
- * `visible-b-after-fade` puts B in the pane at opacity 0 and fades it in 250 ms later: Chromium
- * times no paint made at opacity 0, and times B's first paint once the fade has made it visible,
- * so the open ends at that paint.
- * `no-target-b-after-scroll` takes the identifier off B, removes the root's tagged holders 120 ms
- * later and scrolls B in at 250 ms: a body in view with no element that carries the open's
- * identifier makes the open a missing observation.
- *
- * It asserts the harness's sanity, that every estimate mark of a supported browser carries a
- * `missed_paint` record and no native mark carries one, and each sequence's outcome on every
- * iteration, a native mark for the `none` control; for a picture or B sequence, also that its
- * force stood where it says and what its missed-paint record names, and for the unloaded picture,
- * that it went in before the mark and stood in view, unloaded, at it (`forcedProblems`).
- */
 
 import { writeFileSync } from "node:fs";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
@@ -110,8 +35,6 @@ import { tenAtATime } from "./scale-seed";
 import { expect, test } from "./test";
 import { signIn } from "./users";
 
-// The Inbox open's controls fail these rows on purpose, and a run of record keeps no credential,
-// while a failed row's trace records the session cookie its requests carry.
 test.use({ trace: "off" });
 
 const enabled = process.env.INBOX_OPEN_FORCED === "on";
@@ -120,8 +43,6 @@ if (!Number.isInteger(iterations) || iterations < 1) {
   throw new Error(`FORCED_ITERATIONS ${iterations} is not a whole number of iterations`);
 }
 
-/** Each forced sequence, and how its reopen ends: as the end rule gives it, or over the open's
- *  bound for a result still drawing there. */
 const SEQUENCES = {
   none: "native",
   "scroll-clipped-at-delivery": "native",
@@ -138,8 +59,6 @@ const SEQUENCES = {
   "no-target-b-after-scroll": "estimate",
 } as const;
 type Sequence = keyof typeof SEQUENCES;
-/** What a picture or B sequence moves: the picture its root holds above its opening words, or B,
- *  the later of its root's two paragraphs (`rootBody`). */
 const MOVED: Partial<Record<Sequence, "b" | "picture">> = {
   "no-target-b-after-scroll": "b",
   "visible-b-after-anchoring": "b",
@@ -149,36 +68,20 @@ const MOVED: Partial<Record<Sequence, "b" | "picture">> = {
   "visible-image-offscreen-text": "picture",
   "visible-image-scroll-back": "picture",
 };
-/** Where the picture sequences' picture is, which the driver answers itself. */
 const PICTURE_URL = "https://forced-picture.test/loop.png";
-/** Where the unloaded picture sequence's picture is, which the driver never answers. */
 const NEVER_PICTURE_URL = "https://forced-picture.test/never.png";
-/** How long, and how many frames, after the holder's first paint the unloaded picture sequence
- *  puts its picture in: after the watch's frame estimate, which two frames of a drawn result take,
- *  and well inside the second the watch then waits for a native entry. */
 const PLANT_AFTER_MS = 300;
 const PLANT_AFTER_FRAMES = 5;
-/** The words that open B. */
 const B_MARKER = "Paragraph B is the later holder.";
-/** The words that open each paragraph of the room below B in the anchoring sequence's root. */
 const ROOM_MARKER = "Room paragraph";
 
 const PROJECT = "FORCED";
-/** How long the page must have sent no read before a press. */
 const QUIET_MS = 1_500;
-/** How long past the press limit the driver waits for the page's own mark. */
 const MARK_GRACE_MS = 3_000;
-/** How long the driver keeps reading entries after a mark that was not an element's paint. */
 const AFTER_ESTIMATE_MS = 3_000;
-/** How long after the resize sequence has placed B the driver makes the window taller, and by how
- *  much. */
 const RESIZE_AFTER_MS = 200;
 const RESIZE_PX = 300;
 
-/** One Element Timing entry as a passive observer saw it: whether Chromium painted it in view (a
- *  non-empty intersection), when the paint was made (`paintTime`, null where the browser gives
- *  none) and when its frame was presented (`renderTime`), which can come after a task the page ran
- *  after that paint, and whether its element is the picture or B a sequence moved. */
 interface SeenEntry {
   readonly arrival: number;
   readonly connected: boolean | null;
@@ -195,16 +98,12 @@ interface SeenMark {
   readonly item: string | null;
 }
 
-/** What the driver did to the reopen, and when. */
 interface Note {
   readonly at: number;
   readonly event: string;
   readonly [field: string]: unknown;
 }
 
-/** Where one moved holder stands: whether the end rule's own test reads it in view
- *  (`inboxOpenInView`), its opacity, whether it carries the open's identifier and, for the
- *  picture, whether it has loaded. */
 interface Place {
   readonly loaded?: boolean;
   readonly opacity: string;
@@ -212,8 +111,6 @@ interface Place {
   readonly tagged: boolean;
 }
 
-/** Where a picture or B sequence's holders stand: A, B and the picture, each null where the root
- *  holds none or it has left the page, and the pane's scroll. */
 interface Places {
   readonly a: Place | null;
   readonly b: Place | null;
@@ -221,27 +118,16 @@ interface Places {
   readonly scrollTop: number;
 }
 
-/** What the page's first script keeps (`instrument`). */
 interface ForcedState {
   armed: boolean;
-  /** Whether the forced sequence acted on the reopen. */
   fired: boolean;
-  /** The reopened thread's result, a selector for its tagged elements in any selection
-   *  generation, and words of its root's body. */
   target: string | null;
   tagged: string;
   marker: string;
-  /** The reopened thread's tagged elements already on the page when the reopen was armed. */
   staleTags: WeakSet<Element>;
-  /** Each write of the reading column's scroll by a script in the anchoring sequence: an
-   *  assignment of its offset, a scroll call on it, a `scrollIntoView` of an element in it, or a
-   *  focus that may scroll it. */
   readonly columnWrites: { at: number; how: string }[];
   lastRequest: number;
-  /** The picture or B, once a picture or B sequence has found it. */
   moving: Element | null;
-  /** Where the moved holders stand now, once a picture or B sequence has moved them, and where
-   *  they stood at the reopen's mark. */
   places: (() => Places) | null;
   atMark: Places | null;
   readonly entries: SeenEntry[];
@@ -257,9 +143,6 @@ declare global {
   }
 }
 
-/** The page's first script: the marks, the inputs, the entries a passive observer sees, and the
- *  one forced sequence of this row. It reads the end rule's in-view test from its source text, so
- *  where it says a moved holder stands is where the result watch reads it. */
 function instrument({
   bMarker,
   inViewSource,
@@ -273,8 +156,6 @@ function instrument({
   inViewSource: string;
   laterAttribute: string;
   moved: "b" | "picture" | null;
-  /** Where the unloaded picture sequence's picture is, and how long and how many frames after the
-   *  holder's first paint it goes in. */
   neverPicture: { readonly url: string; readonly afterMs: number; readonly afterFrames: number };
   roomMarker: string;
   sequence: Sequence;
@@ -319,8 +200,6 @@ function instrument({
     );
   }
   if (sequence === "visible-b-after-anchoring") {
-    // Wrapped before the page's own script runs, so the record tells a scroll of the column that
-    // a script wrote from one the browser made by itself.
     const column = "[data-inbox-pane-scroller]";
     const wrote = (how: string) => state.columnWrites.push({ at: performance.now(), how });
     const offset = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
@@ -378,8 +257,6 @@ function instrument({
     }
   }).observe({ buffered: true, type: "element" });
 
-  // The RUM SDK sets `window.DD_RUM` once it loads; its `addAction` is the call every mark of the
-  // page makes (`rumMark`, `lib/rum.ts`), as the press driver reads it.
   let api: Window["DD_RUM"];
   Object.defineProperty(window, "DD_RUM", {
     configurable: true,
@@ -397,7 +274,6 @@ function instrument({
             context: copied,
             item: new URL(location.href).searchParams.get("item"),
           });
-          // An entry that Chromium holds until the page draws again arrives after this frame.
           if (state.armed && copied.render_source !== "element") {
             const frame = document.createElement("div");
             frame.style.cssText =
@@ -412,11 +288,6 @@ function instrument({
     },
   });
 
-  // The column keeps the reopened thread's first unread reply where the opening scroll put it
-  // while what stands above that reply draws (`keepTheirTurn`, `PaneDocument.tsx`), so it would
-  // put back what a picture or B sequence moves. A press in the column lets it go, as the reader's
-  // does; the open's own record takes a press for the reader's scroll only on a scrollbar, and
-  // this one lands in the middle of the column.
   const letTheColumnGo = (scroller: HTMLElement) => {
     const box = scroller.getBoundingClientRect();
     const x = scroller.clientLeft + scroller.clientWidth / 2;
@@ -436,8 +307,6 @@ function instrument({
       trusted: false,
     });
   };
-  /** The holders a picture or B sequence moves in the reopened root's body: A, the paragraph that
-   *  holds the root's opening words, and the picture or B; undefined until all are attached. */
   const holdersOf = (body: HTMLElement) => {
     const paragraphs = [...body.querySelectorAll<HTMLElement>(`p${state.tagged}`)];
     const a = paragraphs.find((holder) => holder.textContent?.includes(state.marker) === true);
@@ -449,7 +318,6 @@ function instrument({
     if (a === undefined || (moved === "b" ? b === undefined : picture === null)) return undefined;
     return { a, b: b ?? null, picture };
   };
-  /** Where A, B and the picture stand in the pane now. */
   const placesOf =
     (a: Element, picture: HTMLImageElement | null, scroller: HTMLElement) => (): Places => {
       const place = (element: Element | null): Place | null =>
@@ -460,8 +328,6 @@ function instrument({
               shown: inView(element),
               tagged: element.matches(state.tagged),
             };
-      // A note records where the picture stands at the instant it is taken; each later note
-      // takes its own, so no answer here decides what the sequence does next.
       const drawn = place(picture);
       return {
         a: place(a),
@@ -474,7 +340,6 @@ function instrument({
       };
     };
   const forcePicture = (a: HTMLElement, picture: HTMLImageElement, scroller: HTMLElement) => {
-    // Taller than the pane, at its top, the picture leaves the root's words below the fold.
     picture.style.cssText = "display:block;width:600px;height:1200px;max-height:none";
     scroller.scrollTop = 0;
     const places = placesOf(a, picture, scroller);
@@ -482,8 +347,6 @@ function instrument({
     state.places = places;
     note("picture-prepared", { places: places() });
     if (sequence !== "visible-image-scroll-back") return;
-    // The frame after the picture has loaded paints it first; a task its callback posts runs
-    // after that paint and before Chromium reports it.
     const clip = () =>
       requestAnimationFrame(() =>
         setTimeout(() => {
@@ -507,8 +370,6 @@ function instrument({
     if (picture.complete) clip();
     else picture.addEventListener("load", clip, { once: true });
   };
-  /** Puts beside `holder`, `afterFrames` frames and at least `afterMs` after its first paint, a
-   *  picture tagged with the open's identifier that never loads. */
   const plantUnloadedPicture = (
     holder: HTMLElement,
     identifier: string,
@@ -522,8 +383,6 @@ function instrument({
       }
       const picture = document.createElement("img");
       picture.alt = "";
-      // Sized, so that its box stands in view while it loads, which is where the watch reads a
-      // picture still loading.
       picture.style.cssText = "display:block;width:240px;height:160px";
       picture.setAttribute("elementtiming", `${identifier}-unloaded`);
       picture.src = neverPicture.url;
@@ -548,22 +407,14 @@ function instrument({
     state.moving = b;
     const places = placesOf(a, null, scroller);
     state.places = places;
-    // No scroll anchoring of the browser's own moves the pane when the force moves A and B.
     scroller.style.overflowAnchor = "none";
-    // B's margins stay inside the body, so the body stands in the pane with A gone as with A there.
     body.style.display = "flow-root";
-    // What follows B stays below the pane wherever the pane stands at B, and leaves the column room
-    // to scroll that far.
     b.style.marginBottom = "1500px";
     if (sequence === "visible-b-after-resize") {
-      // Hidden, A shows nothing, and the force writes no scroll: any scroll of the column the page
-      // did not write is the reader's.
       a.style.visibility = "hidden";
       const below = () =>
         b.getBoundingClientRect().top -
         (scroller.getBoundingClientRect().top + scroller.clientTop + scroller.clientHeight);
-      // B's top 100 px below the pane, inside the area Chromium paints around a scroller's view.
-      // Twice, since B's margin collapses with A's and moves B by its own size only past it.
       for (let pass = 0; pass < 2; pass += 1) {
         b.style.marginTop = `${Number.parseFloat(getComputedStyle(b).marginTop) + 100 - below()}px`;
       }
@@ -575,18 +426,13 @@ function instrument({
       note("b-prepared", { height: scroller.clientHeight, places: places() });
       return;
     }
-    // Room below, kept, so no scroll is clamped back. A box is never shorter than its own padding,
-    // so this makes the column 300vh tall, its foot below the window's: the resize sequence, whose
-    // column must end at the window's foot to grow with it, writes no scroll and so needs no room.
     scroller.style.paddingBottom = "300vh";
     if (fade) {
-      // B starts transparent with no transition, so it paints nothing before it fades in.
       const style = document.createElement("style");
       style.textContent =
         "[data-forced-fade]{opacity:0}[data-forced-fade][data-forced-shown]{opacity:1;transition:opacity 150ms linear}";
       document.head.append(style);
       b.setAttribute("data-forced-fade", "");
-      // The document's capture listener runs before the watch's own on the page's root.
       const faded = (event: Event) => {
         if (event.target !== b || !("propertyName" in event) || event.propertyName !== "opacity") {
           return;
@@ -597,10 +443,7 @@ function instrument({
       document.addEventListener("transitionend", faded, true);
     }
     if (untagged) b.removeAttribute("elementtiming");
-    // B lies in the pane for the fade, else below it, inside the area Chromium paints around a
-    // scroller's view, so Chromium paints it out of view.
     b.style.marginTop = fade ? "300px" : "1500px";
-    // The pane's top sits 100 px below A: the body is shown, and A is not.
     scroller.scrollTop +=
       a.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top + 100;
     note("b-prepared", { places: places() });
@@ -624,8 +467,6 @@ function instrument({
       }
       note("b-shown", { places: places(), scrollBefore });
       if (!fade) return;
-      // A frame callback reads the opacity its frame paints with, so the first that reads more
-      // than 0 comes before any paint of B made with B visible.
       const visible = () => {
         const { opacity } = getComputedStyle(b);
         if (opacity === "0") requestAnimationFrame(visible);
@@ -648,9 +489,6 @@ function instrument({
       note("no-turn");
       return;
     }
-    // The root's turn, at the level where the reply follows it, left out of the browser's choice
-    // of an anchor: the anchor is then the reply, which the page's opening scroll left in view
-    // below the root's room, so whatever goes into or out of the root above it moves the column.
     let root: HTMLElement = turn;
     while (
       root.nextElementSibling === null &&
@@ -662,13 +500,10 @@ function instrument({
     root.style.overflowAnchor = "none";
     const box = scroller.getBoundingClientRect();
     const top = box.top + scroller.clientTop;
-    // While it is in view the open is not complete; fixed, it moves nothing, and the browser never
-    // takes it for an anchor.
     const later = document.createElement("div");
     later.setAttribute(laterAttribute, "");
     later.style.cssText = `position:fixed;left:${box.left + scroller.clientLeft + 8}px;top:${top + 8}px;width:8px;height:8px;overflow-anchor:none;pointer-events:none`;
     body.append(later);
-    // A frame callback runs before its frame's paint, and a task it posts runs after that paint.
     const afterPaint = (step: () => void) => requestAnimationFrame(() => setTimeout(step, 0));
     afterPaint(() => {
       note("b-prepared", { places: places() });
@@ -677,9 +512,6 @@ function instrument({
         const inserted = document.createElement("div");
         inserted.style.height = "300px";
         const scrollBefore = scroller.scrollTop;
-        // How far down the column's content the paragraph after B stands: the block, with no
-        // margin of its own, also parts the margins B and that paragraph shared, so it pushes
-        // what follows it down by more than its own height.
         const next = b.nextElementSibling;
         const down = () =>
           next === null ? Number.NaN : next.getBoundingClientRect().top + scroller.scrollTop;
@@ -693,8 +525,6 @@ function instrument({
         });
         afterPaint(() => {
           note("anchored", { places: places() });
-          // The room from B down to its first paragraph that stands far enough into the pane that
-          // B, which comes down to that paragraph, shows whole.
           const rooms = [...body.querySelectorAll("p")].filter(
             (paragraph) => paragraph.textContent?.includes(roomMarker) === true
           );
@@ -718,13 +548,8 @@ function instrument({
     });
   };
   const acts = sequence !== "none";
-  // A mutation callback runs in a microtask of the task that changed the page, before the frame
-  // that first paints what the change attached.
   new MutationObserver(() => {
     if (!state.armed || state.fired || state.target === null || !acts) return;
-    // The first holder the reopen built, tagged, in A's root body. The root's own words pick the
-    // body, since the pane can keep an element of a thread shown before, and a tag already on the
-    // page when the reopen was armed is an earlier selection's.
     const tagged = [...document.querySelectorAll(state.target)]
       .flatMap((result) => [
         ...result.querySelectorAll<HTMLElement>(`[data-inbox-open-body] ${state.tagged}`),
@@ -752,7 +577,6 @@ function instrument({
         note("no-scroller");
         return;
       }
-      // The anchoring sequence lets the column go only once the page has kept the reply.
       if (sequence !== "visible-b-after-anchoring") letTheColumnGo(scroller);
       if (holders.picture !== null) forcePicture(holders.a, holders.picture, scroller);
       else if (holders.b === null) return;
@@ -766,8 +590,6 @@ function instrument({
         note("no-scroller");
         return;
       }
-      // Room below, kept, so the scroll is not clamped back; the move is the holder's slice in
-      // the pane and one pixel more, so the root's later lines stay in it.
       scroller.style.paddingBottom = "200vh";
       const top = scroller.getBoundingClientRect().top;
       const move = Math.max(0, Math.ceil(tagged.getBoundingClientRect().bottom - top) + 1);
@@ -779,9 +601,6 @@ function instrument({
         targetBottom: tagged.getBoundingClientRect().bottom - top,
       });
     } else if (sequence === "tagged-after-paint" || sequence === "unloaded-picture-after-paint") {
-      // Asked for after this round of mutation callbacks, the frame callback runs after any the
-      // page's watch asked for in it and before the frame's paint; a task it posts runs after the
-      // paint.
       queueMicrotask(() =>
         requestAnimationFrame(() => {
           tagged.removeAttribute("elementtiming");
@@ -800,8 +619,6 @@ function instrument({
         })
       );
     } else {
-      // The frame after the attachment paints the holder first; a task its callback posts runs
-      // after that paint and before Chromium reports it.
       requestAnimationFrame(() => {
         setTimeout(() => {
           if (!tagged.isConnected) {
@@ -847,15 +664,9 @@ function instrument({
 interface ForcedSeed {
   readonly document: string;
   readonly long: string;
-  /** Each unanchored thread's root, with the first sentence of the root's body. */
   readonly threads: readonly { readonly id: string; readonly opening: string }[];
 }
 
-/** The Markdown of an unanchored thread's root: for a picture sequence, the picture above its
- *  opening words; for a B sequence, holder A and the later holder B, which the anchoring sequence
- *  parts with a gap and follows with room, so the root overflows the pane and its first unread
- *  reply opens scrolled into view below them; else the words and list every other sequence
- *  reopens. */
 function rootBody(sequence: Sequence, opening: string): string {
   const moved = MOVED[sequence];
   if (moved === "picture") return [`![Loop picture](${PICTURE_URL})`, "", opening].join("\n");
@@ -885,8 +696,6 @@ function rootBody(sequence: Sequence, opening: string): string {
   ].join("\n");
 }
 
-/** Alice's Inbox: a long issue comment thread, then two unanchored comment threads on a project
- *  document, each her root (`rootBody`) and the session's reply. */
 async function seedInbox(sequence: Sequence): Promise<ForcedSeed> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: PROJECT, name: "Forced cached reopen" });
@@ -939,7 +748,6 @@ async function seedInbox(sequence: Sequence): Promise<ForcedSeed> {
   return { document: document.artifact.id, long, threads };
 }
 
-/** Waits until the page has finished every read for `QUIET_MS`. */
 async function quiet(page: Page): Promise<void> {
   await page.waitForFunction(
     (quietMs: number) => performance.now() - window.__inboxForced.lastRequest > quietMs,
@@ -948,8 +756,6 @@ async function quiet(page: Page): Promise<void> {
   );
 }
 
-/** The first mark from `from` on of an open of `item` that started at or after the last input
- *  (`markPressedSince`), or null once the press limit and its grace have passed without one. */
 async function markOf(page: Page, from: number, item: string): Promise<SeenMark | null> {
   return page
     .waitForFunction(
@@ -976,17 +782,12 @@ async function markOf(page: Page, from: number, item: string): Promise<SeenMark 
     });
 }
 
-/** How a mark ended: Chromium's paint of an element, an estimate, past the bound, or no mark. */
 function outcomeOf(mark: SeenMark | null): "native" | "estimate" | "overBound" | "noMark" {
   if (mark === null) return "noMark";
   if (typeof mark.context.over_bound_ms === "number") return "overBound";
   return mark.context.render_source === "element" ? "native" : "estimate";
 }
 
-/** The paths a mark's missed-paint record names: the completion check its last pass stopped at,
- *  the check of each of the open's own entries, the hold its lower bound ends at and whether that
- *  hold kept its part of the view from being shown, the reader's scroll, the reader's resize, and
- *  a scroll of the column the watch could not tell from the browser's anchoring, with its limit. */
 function pathsOf(mark: SeenMark | null): string[] {
   const missed = mark?.context.missed_paint;
   if (typeof missed !== "object" || missed === null) return [];
@@ -1014,11 +815,6 @@ function pathsOf(mark: SeenMark | null): string[] {
   ];
 }
 
-/** What one reopen of a picture or B sequence, or of the unloaded picture, shows beyond its
- *  outcome, each miss one problem: its press on the column and its force standing where the
- *  sequence says, by the force's notes and where the moved holders stood at the mark; Chromium's
- *  paints of the picture or of B; the column's scroll writes and the driver's inputs where the
- *  sequence must make none; and what the missed-paint record names. */
 function forcedProblems(
   sequence: Sequence,
   seen: {
@@ -1069,8 +865,6 @@ function forcedProblems(
       if (clipped?.delivered !== false) {
         problems.push("had the picture's paint delivered before it scrolled the picture out");
       }
-      // The paint's own time, as the end rule reads it: the frame that painted the picture can be
-      // presented after the task that scrolled it out, so its `renderTime` follows the scroll.
       if (
         clipped === undefined ||
         !seen.entries.some(
@@ -1096,8 +890,6 @@ function forcedProblems(
   const missed = mark?.context.missed_paint as
     | { readonly [field: string]: { readonly at_ms?: unknown } | undefined }
     | undefined;
-  /** Whether the missed-paint record names `field` at a time from the press no earlier than
-   *  `from` and no later than the mark. */
   const timed = (field: "reader_resize" | "reader_scroll", from: number | undefined) => {
     const at = missed?.[field]?.at_ms;
     return (
@@ -1249,9 +1041,6 @@ function forcedProblems(
   return problems;
 }
 
-/** What one reopen of the unloaded picture sequence shows beyond its outcome: the picture went in
- *  before the mark, in view, and still stood there unloaded at it, so the result was still drawing
- *  at the open's bound. */
 function unloadedPictureProblems(
   seen: { readonly atMark: Places | null; readonly notes: readonly Note[] },
   mark: SeenMark | null
@@ -1271,8 +1060,6 @@ function unloadedPictureProblems(
   return problems;
 }
 
-/** Makes the window `RESIZE_PX` taller `RESIZE_AFTER_MS` after the resize sequence has placed B,
- *  as a reader's resize of the window does; nothing where it never placed B. */
 async function resizeAfterB(page: Page, notes: number): Promise<void> {
   const placed = await page
     .waitForFunction(
@@ -1288,8 +1075,6 @@ async function resizeAfterB(page: Page, notes: number): Promise<void> {
       }
     );
   if (!placed) return;
-  // B must paint below the pane before the window grows, so Chromium's only entry for it is out
-  // of view when the resize brings it in; RESIZE_AFTER_MS spans several frames for that paint.
   await page.waitForTimeout(RESIZE_AFTER_MS);
   await page.setViewportSize({
     height: LAYOUTS.intermediate.height + RESIZE_PX,
@@ -1325,7 +1110,6 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
             );
           }
           if (sequence === "unloaded-picture-after-paint") {
-            // Never answered, so the picture is still loading at the open's bound.
             await context.route(NEVER_PICTURE_URL, () => new Promise<void>(() => {}));
           }
           await signIn(context, "alice");
@@ -1354,7 +1138,6 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
           const order = await page
             .locator("[data-inbox-row]")
             .evaluateAll((listed) => listed.map((row) => row.getAttribute("data-inbox-row") ?? ""));
-          // `j` from B's reading view opens the row below B.
           const [b, a] = seed.threads
             .map((thread) => ({ ...thread, at: order.indexOf(replyRowId(thread.id)) }))
             .sort((first, second) => first.at - second.at);
@@ -1380,8 +1163,6 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
           const openB = await markOf(page, beforeB, rowB);
           await quiet(page);
 
-          // The driver cannot know the selection generation the press will mint, so it matches
-          // the identifier's parts on either side of a stand-in generation.
           const [head, tail] = inboxOpenPrefix("\n", a.id).split("\n");
           const start = await page.evaluate(
             ({ marker, tagged, target }) => {
@@ -1412,11 +1193,8 @@ for (const sequence of Object.keys(SEQUENCES) as Sequence[]) {
           const mark = await markOf(page, start.marks, rowA);
           const outcome = outcomeOf(mark);
           if (outcome === "estimate" || outcome === "overBound") {
-            // Long enough for an entry the browser still delivers after the mark to be recorded.
             await page.waitForTimeout(AFTER_ESTIMATE_MS);
           }
-          // Read once after the mark and its wait: every list here only grows, so a later read
-          // could add entries but would not change which inputs, marks or sequence this row saw.
           const seen = await page.evaluate((from) => {
             const state = window.__inboxForced;
             return {

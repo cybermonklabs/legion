@@ -151,16 +151,12 @@ func TestTheAskReadPlansItsBatchGenericAndLogsNoWarning(t *testing.T) {
 	}
 }
 
-// readNotices are the notices a connection's server sent: each plan auto_explain reported, as its
-// statement's text and the planner settings it ran under, and every other notice as its severity
-// and message. A plan it cannot read is kept with the other notices.
 type readNotices struct {
 	mu     sync.Mutex
 	plans  []settingsPlan
 	others []string
 }
 
-// settingsPlan is one statement auto_explain reported with auto_explain.log_settings on.
 type settingsPlan struct {
 	text     string
 	settings map[string]string
@@ -182,7 +178,6 @@ func (r *readNotices) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
 	r.others = append(r.others, notice.Severity+": "+notice.Message)
 }
 
-// take answers the notices heard since the last take.
 func (r *readNotices) take() ([]settingsPlan, []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

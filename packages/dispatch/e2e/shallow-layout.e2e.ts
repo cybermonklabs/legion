@@ -215,7 +215,6 @@ async function checkLoad(
   side: "base" | "head",
   seen: Set<number>
 ): Promise<void> {
-  // The init script fixes this load-time record before page scripts; waiting cannot change it.
   const load = await page.evaluate(() => window.__dispatchShallowLoad);
   if (load === undefined) {
     reading.problems.push(`the ${side} has no load-time viewport record`);
@@ -426,8 +425,6 @@ async function readCorpus(
         viewport,
       }));
       readings.push(...windows.map(({ reading }) => reading));
-      // The nested ask is opened by document settlement, not the write that seeds the version.
-      // Seed its header data before either page loads so only their layout is under comparison.
       const seeded = await seedView("version", entry.markdown, entry.name, {
         waitForOpenAsk: entry.name === "task-before-ask-reconciliation-control",
       }).then(

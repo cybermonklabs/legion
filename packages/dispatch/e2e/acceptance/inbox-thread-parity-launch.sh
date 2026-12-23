@@ -1,43 +1,12 @@
 #!/usr/bin/env bash
-# Launches the thread comparison's run (inbox-open-press.md, "The two-build rule") from a dev box
-# or an issue pod, and judges it:
-#
-#   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --chosen --ref <40-hex commit> \
-#     --expect-sha256 <64-hex> --out <new file>
-#   DISPATCH_E2E_THREAD_BASE=<40-hex commit> TIMING_KUBECONFIG=<manager kubeconfig> \
-#     LEGION_REMOTE_TEST=<legion-remote-test.sh> TIMING_NAMESPACE=<namespace> \
-#     TIMING_CLASS=<compute class> TIMING_CLUSTER=<cluster> \
-#     packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --ref <40-hex commit> \
-#     --expect-sha256 <64-hex> --jobs <n> --rounds <r> --out <new dir> [--pairs <p>] \
-#     [--deadline <seconds>]
-#   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --gather <dir>
-#
-# Every form refuses to run unless this checkout's sources that decide the verdict (the judge,
-# the comparator and the modules of this package they import, the seeded-delay rule, the fixed
-# input file and the timing launch path) are the launch's ref's. The first two also refuse unless
-# the fixed input file as --ref holds it has the sha256 --expect-sha256 names, so a launch runs the
-# file that was posted before it.
-# The first form writes, and prints, the positive control's seed and the indices of the pairs it
-# chooses to delay, of the fixed input file's positive-control pair count.
-# The second writes <dir>/launch.json, with the fixed input file, and <dir>/chosen.json, then
-# starts <n> Jobs together in the namespace TIMING_NAMESPACE names, on the compute class
-# TIMING_CLASS names, each running inbox-thread-parity-job.sh at --ref with the launcher's own
-# DISPATCH_E2E_THREAD_BASE, build B's commit, the frozen base the run's refs name, set at the
-# front of its command: every Job runs every arm, pairing and first page in each of its <r>
-# rounds, so the launch's pairs are interleaved across Jobs and time. Each pairing's pair count
-# is the fixed input file's, and each count, halved, must split into <n> Jobs of <r> rounds;
-# --pairs <p> gives every pairing <p> for a smoke run, which the judge reports as no pass.
-# Each Job goes through timing-job-launch.sh launch, on the candidate's side, in <dir>/job-<j>,
-# with the issue's timing label. A decisive Job is timed: no two timing Jobs of the issue share a
-# node, so one node's load cannot shift one Job's pairs. A smoke's Jobs are --untimed, since a
-# smoke measures nothing of record. Each Job writes its node and CPU request into its builds.json.
-# The launcher then waits (timing-job-launch.sh wait) until every Job is collected, partial or
-# never admitted, as the Jobs' stores and the manager show it.
-# The third form gathers each Job's builds.json and each block's started.json and pairs.json from
-# the launch's store into <dir>/blocks and runs the judge, which writes <dir>/judge.json and
-# <dir>/judge.md and exits 0 on pass, 1 on fail, 3 on no pass and 2 on malformed input; the
-# second form does so once that wait ends. A block that started but stored no pairs.json is
-# a no-pass finding of its own, apart from a block that never ran.
+
+
+
+
+
+
+
+
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -121,7 +90,6 @@ if ! $chosen_only; then
     refuse "DISPATCH_E2E_THREAD_BASE names build B's 40-hex commit, the base the run's refs name; it is '${DISPATCH_E2E_THREAD_BASE:-}'"
   [[ -n ${TIMING_NAMESPACE:-} ]] || refuse "TIMING_NAMESPACE names the namespace the Jobs run in"
   [[ -n ${TIMING_CLASS:-} ]] || refuse "TIMING_CLASS names the compute class the Jobs run on"
-  # A smoke's Jobs run untimed, and only a timed Job is given to a cluster.
   [[ -n $pairs || -n ${TIMING_CLUSTER:-} ]] ||
     refuse "TIMING_CLUSTER names the cluster a decisive launch's timed Jobs run on"
 fi
@@ -150,10 +118,8 @@ if $chosen_only; then
   exit
 fi
 
-# The plan of Job 1 refuses counts that do not split into the Jobs and rounds.
 (cd "$dispatch" && bun "$judge" --plan --job 1 --jobs "$jobs" --rounds "$rounds" \
   ${pairs:+--pairs "$pairs"} >/dev/null) || exit 64
-# The fixed counts of each pairing, or <p> for every pairing of a smoke launch.
 counts=$(jq -c --arg pairs "$pairs" \
   'if $pairs == "" then .pairs else .pairs | map_values($pairs | tonumber) end' "$fixed") ||
   exit 64
@@ -170,15 +136,10 @@ jq -n --arg id "$id" --arg ref "$ref" --argjson jobs "$jobs" --argjson rounds "$
 echo "inbox-thread-parity-launch: the positive control's seed and chosen pairs, $out/chosen.json:"
 cat "$out/chosen.json"
 
-# A smoke measures nothing of record, so it asks about twice what smokes have used and runs
-# untimed. A decisive launch keeps the shape its controls were measured in, because a smaller
-# request admits neighbours whose load moves the frames it compares, and says why on its pods.
 if [[ -n "$pairs" ]]; then
   sizes=(--cpu-request 2 --mem-request 7680Mi --work-disk 14Gi)
   timing=(--untimed)
 else
-  # Named, not left to the runner's default, so a change of that default cannot change the shape
-  # of a series' Jobs.
   sizes=(--cpu-request 6 --mem-request 12Gi --work-disk 16Gi)
   timing=(--held "cpu, memory, ephemeral-storage: the thread comparison's decisive run keeps the shape (6 CPU, 12Gi, 16Gi work disk) its controls and earlier runs were measured in; frame timings moved with node load, so a smaller request that admits neighbours would change what it measures")
 fi

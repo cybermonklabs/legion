@@ -8,13 +8,10 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskBlockFooter, AskBlockHeaderContent } from "./AskBlockFooter";
 import type { AskBlockFacts } from "./typed-block-drawing";
 
-// The record's options draw through the shared renderer, whose Markdown engine loads lazily, and
-// the rows run in random order, so the file loads the engine before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The router and the reads a footer's references resolve through. */
 function Surface({ children }: { children: ReactNode }): ReactNode {
   return (
     <MemoryRouter>

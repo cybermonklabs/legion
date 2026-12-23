@@ -58,8 +58,6 @@ for (const next of ["second", undefined, "missing"] as const) {
   });
 }
 
-// The block that gains the slot takes it as it is drawn, so the move places the slot nowhere
-// again: placing it in the frame it already stands last in would change nothing on the page.
 test("a live editor's move places its anchored slot in the new block's frame once", async () => {
   await withMarksEditor("First block\n\nSecond block", ({ view }) => {
     const first = String(view.state.doc.child(0).attrs.blockId);

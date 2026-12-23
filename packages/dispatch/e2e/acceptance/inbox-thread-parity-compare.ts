@@ -19,9 +19,6 @@ import {
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-/** Build B's commit, the frozen base the run's refs name. A launch gives it, so the harness holds
- *  no commit of its own, and it is read where it is used, so a module that imports this one, or a
- *  listing of the specs, needs no such variable. */
 export function frozenThreadBase(): string {
   const base = process.env.DISPATCH_E2E_THREAD_BASE;
   if (base === undefined || !/^[0-9a-f]{40}$/.test(base))
@@ -167,10 +164,6 @@ export interface PairedPressSetup {
   }[];
 }
 
-/** One paired page's RUM at the release: whether the page holds the configuration its server
- *  writes (`dispatch-rum-config`) and whether the RUM SDK has loaded (`window.DD_RUM`). The SDK
- *  works on every read a page makes, so two pages that load it unequally do not get the same
- *  update under the same conditions. */
 export interface PairRumState {
   config: boolean;
   sdk: boolean;
@@ -241,19 +234,12 @@ export interface RegistrySideDelivery {
   pollIntervalAfterMs: number | null;
   reads: RegistryDeliveryRead[];
 }
-/** A pair page's build: `a` the candidate, this tree's, and `b` the frozen base. */
 export type PairBuild = "a" | "b";
-/** Which build each page of a pair runs, and which page took the first browser. `selected` is the
- *  page the pair judges and `control` its partner: in a candidate/base pair the candidate's page
- *  and the base's. The first browser is the one launched first; its page also gets each frame
- *  command, the paired press and the held update's release before the other page. */
 export interface PairSeats {
   selected: PairBuild;
   control: PairBuild;
   first: "selected" | "control";
 }
-/** One change delivered to a pair's two pages at one common release, with the first native frame
- *  each painted it in. */
 export interface PaintedPair {
   releasedAt: number;
   seats: PairSeats;
@@ -270,16 +256,8 @@ export interface PaintedPair {
     control: NativePaintEvidence;
   };
   readSetup?: ConversationReadSetup;
-  /** The pair's index in its pairing's launch (`DISPATCH_E2E_PAIR_OFFSET` plus the run's repeat
-   *  index), by which the seeded positive control's build picks the pairs it delays. */
   pairIndex?: number;
-  /** How many draws the delay controls' hook (`web/src/lib/e2e-delay.ts`) held one frame on the
-   *  selected page, then the control page, while this update landed: its own marker of the pairs
-   *  it delayed, 0 on a build without it. */
   hookDelays?: [number, number];
-  /** How long after the release both pages' reads settled (`readsSettled`) with none in flight
-   *  at the content read; null, missing or over `SETTLE_BOUND_MS` where they did not settle in
-   *  time, so the pair has no usable answer and its content is not judged. */
   settledMs?: number | null;
 }
 export interface RelativeConversationUpdate extends PaintedPair {
@@ -290,44 +268,24 @@ export interface RelativeConversationUpdate extends PaintedPair {
   controlContent: ConversationStage["authoritative"];
   selectedResponsePolicy: "unheld" | "held";
   controlResponsePolicy: "unheld" | "held";
-  /** The name each page drew for the renamed session once both pages' reads settled. */
   titles?: { expected: string; selected: string; control: string };
-  /** What each page drew, ids aliased, in the frame in which both pages had painted the change,
-   *  before they settled: what only the witness safeguard reads. */
   witness?: { selected: WitnessDrawn; control: WitnessDrawn };
-  /** Each page's last registry poll answer requested after the release that landed before its
-   *  content was read (`freshRegistryAnswer`), null where none did: the poll is the read that
-   *  carries a rename, so a page with none has no usable answer. */
   registryAnswers?: { selected: RegistryAnswer | null; control: RegistryAnswer | null };
   registryDelivery?: {
     selected: RegistrySideDelivery;
     control: RegistrySideDelivery;
   };
-  /** Where the selected page's conversation, as the retention proof's stage after this update
-   *  read it, differs from the frozen oracle (`stageContentDifferences`): the pair's content
-   *  result, recorded apart from a crash or a missing paint. */
   mismatch?: string[];
-  /** Where the stage after this update disagreed with the frozen oracle only because the
-   *  oracle's read holds nothing to compare the page with: refused, not admitted, failed, or for
-   *  another reader or conversation. The pair has no content result, and no usable answer. */
   oracleFailure?: string[];
-  /** Where the control page's conversation, as its own stage after this update read it, differs
-   *  from the frozen oracle: the control page's half of the pair's content result. */
   controlMismatch?: string[];
-  /** The error of the control page's stage read after the selected page's was read: the pair
-   *  keeps the selected page's content result. */
   crashedAfterRead?: string;
 }
 
-/** A page's conversation and session name as drawn in the frame both pages had painted in. */
 export interface WitnessDrawn {
   drawn: ConversationStage["drawn"];
   title: string | null;
 }
 
-/** Where the two pages of a retention pair drew different content in the frame in which both
- *  had painted the change, apart from ids, which differ between the two conversations; null
- *  where the pair recorded no such frame. Only the witness safeguard reads it. */
 export function relativeUpdateWitnessDifferences(
   update: RelativeConversationUpdate,
   at: string
@@ -355,10 +313,6 @@ export function relativeUpdateWitnessDifferences(
 }
 
 export type ReplyUpdate = "add" | "edit" | "delete";
-/** Every compared thread kind whose open Inbox thread takes another client's replies, with the
- *  updates those replies take: the single-build row's measured `<kind>/<update>` keys, and the
- *  early-stage kinds beside them. An agent conversation refuses an edit or a deletion of a reply
- *  (409 NOT_AN_ISSUE_MESSAGE), so it takes additions only. */
 export const REPLY_PAIR_UPDATES = {
   "issue-comment": ["add", "edit", "delete"],
   "spec-comment": ["add", "edit", "delete"],
@@ -383,9 +337,6 @@ export function replyPairKeys(): ReplyPairKey[] {
   );
 }
 
-/** Another client's reply change in one reader's open thread, drawn on a candidate page and a
- *  base page that hold the same stored thread. `text` is the words the change shows (add, edit)
- *  or removes (delete); `before` and `after` are each page's settled turns around the change. */
 export interface ReplyUpdatePair extends PaintedPair {
   thread: ReplyPairKind;
   update: ReplyUpdate;
@@ -396,21 +347,11 @@ export interface ReplyUpdatePair extends PaintedPair {
   answeredAt: number;
   arrivals: { selected: number[]; control: number[] };
   before: { selected: Turn[]; control: Turn[] };
-  /** Each page's turns once both pages' reads settled after the change: the content judged. */
   after: { selected: Turn[]; control: Turn[] };
-  /** Each page's turns in the frame in which both pages had painted the change, before they
-   *  settled: what only the witness safeguard reads. */
   witness?: { selected: Turn[]; control: Turn[] };
-  /** How long after the wait before the change began both pages' reads settled with none in
-   *  flight at the read of the turns before it; null, missing or over `SETTLE_BOUND_MS` where they
-   *  did not, so the pair has no usable answer. */
   beforeSettledMs?: number | null;
-  /** How many times each page's main frame navigated from the thread's open to the settle after
-   *  this change: a reload, or a navigation away and back, neither of which the change may need. */
   navigations?: { selected: number; control: number };
   retired?: RetiredTimingProof;
-  /** The error of a step after both pages' drawn turns were read (the retired oracle after the
-   *  change, the stored reply's check): the pair keeps its content result. */
   crashedAfterRead?: string;
 }
 
@@ -459,8 +400,6 @@ export interface RetiredQuestionStage {
   };
 }
 
-/** The retired-decision timing pair: the retired candidate against the frozen base's live control,
- *  or a pair of one build, both pages on the live control (B/B) or on the retired document (A/A). */
 export interface RetiredTimingProof {
   kind: "retired-versus-live" | "live-control-calibration" | "retired-calibration";
   selectedRoot: string;
@@ -517,10 +456,6 @@ export interface CalibrationSummary {
   comparativeProofAvailable: boolean;
   byKind: Record<string, CalibrationKindSummary>;
 }
-/** The forms of a selected conversation's current read that fail: its reads by root
- *  answered `503 ENVOY_UNAVAILABLE`; its root soft-deleted; the reader's Inbox admission of it
- *  removed, which leaves the read itself as it was; or its reads answered with the refusal the
- *  route writes for a reader it no longer knows (`401 NO_IDENTITY`). */
 export const SELECTED_FAILURES = [
   "unavailable",
   "deleted",
@@ -538,8 +473,6 @@ export interface SelectedConversationProof {
   updates?: RelativeConversationUpdate[];
   failure?: SelectedFailureResponse;
 }
-/** What a failure proof compares of a drawn conversation: whether it waits, whether it says the
- *  conversation could not be drawn, and how many messages it draws. */
 export interface ConversationFailureView {
   pending: boolean;
   unavailable: boolean;
@@ -550,11 +483,6 @@ export function conversationFailureView(
 ): ConversationFailureView {
   return { pending: drawn.pending, unavailable: drawn.unavailable, turns: drawn.turns.length };
 }
-/** One page's refresh of its conversation, held while the test read the server's whole answer:
- *  the proxy's id for the request and the process that answered it (its response attribution),
- *  the answer's status, when the test had that answer and when the page's response finished,
- *  and every other read of the same query the page sent from the hold to the end, each with when
- *  it was sent and the status it was answered with (null where it was not answered). */
 export interface HeldConversationRead {
   id: string;
   process: string | null;
@@ -564,49 +492,27 @@ export interface HeldConversationRead {
   deliveredAt: number;
   reads: { sentAt: number; status: number | null }[];
 }
-/** The selected conversation's read failing, in one of `SELECTED_FAILURES`, on the candidate's
- *  page and on a base page holding the same reader's control conversation. Each page's refresh
- *  is held while its older answer is computed, the failure is made current and a refresh is
- *  queued, and the older answer is then delivered last. Both builds' query client holds a refetch
- *  while a read of the same query is out (`DispatchQueryClient`, `web/src/api/query-client.ts`),
- *  so a page reads the failure only in the follow-up read that delivery lets go. */
 export interface SelectedFailureResponse {
-  /** Each page's drawn conversation and interaction while its read was held unanswered. */
   held: { selected: ConversationObservation; control: ConversationObservation };
   heldReads: { selected: HeldConversationRead; control: HeldConversationRead };
-  /** The selected page's last answer of the session's list before the failure was made current,
-   *  with when it came: the page draws the conversation from its read by root, which it reads
-   *  only while the list leaves the root out (`AgentThreadBody`'s `byRoot`). */
   listed: { at: number; roots: string[] };
-  /** The messages of the older answer each page's held read computed before the failure. */
   old: { selected: ConversationTurn[]; control: ConversationTurn[] };
-  /** The frozen oracle's read of each page's conversation once the failure was current. */
   oracle: {
     selected: ConversationStage["authoritative"];
     control: ConversationStage["authoritative"];
   };
-  /** What the frozen base answered the selected root's read by root once the failure was
-   *  current. */
   rootAnswer: { status: number; roots: string[] };
-  /** What each page drew once its follow-up reads of the failure were answered. */
   answered: { selected: ConversationFailureView; control: ConversationFailureView };
   changedAt: number;
-  /** When both pages had been handed the live event of the refresh queued behind the hold. */
   queuedAt: number;
   releasedAt: number;
   finishedAt: number;
-  /** Each page's draft, caret and focus once both pages drew the failure, and once each drew the
-   *  read after recovery. */
   interaction: {
     failed: { selected: ConversationInteraction; control: ConversationInteraction };
     recovered: { selected: ConversationInteraction; control: ConversationInteraction };
   };
-  /** Each page's observations from its held sample to the end. */
   observations: { selected: ConversationObservation[]; control: ConversationObservation[] };
 }
-/** A row's own failures after its pairs were measured, recorded on each of its records:
- *  `content` where a drawn state the row read differs, `oracle` where a stage's frozen oracle
- *  read holds no answer to compare the page with, `checks` where the instrument failed. */
 export interface RowResult {
   content: string[];
   oracle: string[];
@@ -666,7 +572,6 @@ const CONTROLS = [
   "proof-retired-empty-control",
 ] as const;
 export type Control = (typeof CONTROLS)[number];
-/** The controls that change one record, which a kind narrows to that kind's records. */
 const KIND_CONTROLS: readonly Control[] = [
   "missing-action",
   "forbidden-action",
@@ -779,7 +684,6 @@ export function expectedCandidate(base: ParitySnapshot): ParitySnapshot {
         ? [{ name: "Show fewer replies", expanded: true }]
         : [];
     }
-    // Only reply-block data may differ between the shared owner list and the acting reader.
     if (record.key.startsWith("reader/") && record.evidence?.focused !== undefined) {
       record.evidence.used = record.evidence.focused;
     }
@@ -846,31 +750,20 @@ export function conversationStageDifferences(
   return out;
 }
 
-/** Whether a settle time is one: recorded, and within `SETTLE_BOUND_MS`. */
 function settledInTime(ms: number | null | undefined): boolean {
   return typeof ms === "number" && ms <= SETTLE_BOUND_MS;
 }
 
-/** A pair whose pages did not settle within `SETTLE_BOUND_MS` of the release, a check. */
 function settleDifferences(pair: PaintedPair, at: string): string[] {
   return settledInTime(pair.settledMs)
     ? []
     : [`${at}: the pages' reads did not settle within ${SETTLE_BOUND_MS} ms of the release`];
 }
 
-/** Whether a reply pair's content can be judged: both pages' reads settled within
- *  `SETTLE_BOUND_MS` before the change, from the start of that wait, and after it, from the
- *  release. */
 export function replyPairSettled(pair: ReplyUpdatePair): boolean {
   return settledInTime(pair.beforeSettledMs) && settledInTime(pair.settledMs);
 }
 
-/** Whether the frozen oracle's read at `stage` holds an answer to compare the page with. The
- *  selecting reader's read must be admitted, answered and for this conversation, with its root
- *  first. The other reader is not admitted and its page draws nothing, so for it a refused or
- *  unadmitted read is the answer; its read holds none where it was answered for the selecting
- *  reader or another conversation, where a refusal exposes messages, or where an admitted read
- *  misses its root. */
 export function oracleHoldsAnswer(stage: ConversationStage, reader: string, root: string): boolean {
   const read = stage.authoritative;
   if (read.root !== root) return false;
@@ -884,11 +777,6 @@ export function oracleHoldsAnswer(stage: ConversationStage, reader: string, root
   );
 }
 
-/** The differences of `stage` in what the page drew of the conversation, against a frozen oracle
- *  read that holds an answer to compare it with (`oracleHoldsAnswer`): the content result a
- *  retention update records for its pair. An oracle read that holds none gives no content result:
- *  its pair has no usable answer. An oracle message with no rendered words is the oracle's fault,
- *  not the page's; every other difference is in what the page drew. */
 export function stageContentDifferences(
   stage: ConversationStage,
   reader: string,
@@ -912,10 +800,6 @@ export interface PaneEdges {
   bottom: number;
 }
 
-/** An anchored comment thread's open once its placement settles and before the reader acts, in
- *  one layout: the edges, in the page's pixels, of the pane's scroller, of the comment's mark in
- *  the document (the union of its drawn spans), of the thread's root, and of its first unread
- *  reply. */
 export interface AnchoredOpenGeometry {
   layout: "desktop" | "intermediate" | "phone";
   viewport: { width: number; height: number };
@@ -925,15 +809,8 @@ export interface AnchoredOpenGeometry {
   firstUnread: (PaneEdges & { id: string }) | null;
 }
 
-/** The column scrolls by whole pixels while the rectangles it holds stand at fractions of one. */
 const PANE_EDGE_PX = 1;
 
-/**
- * The placed stage of an anchored thread (the same thread at its anchor) shows the first unread
- * reply with its start inside the column, and, wherever the comment's mark and that start fit in
- * the column together, the mark in view as well; only where both cannot be in view does the reply
- * win.
- */
 export function anchoredOpenDifferences(
   geometry: AnchoredOpenGeometry | undefined,
   path: string
@@ -1196,10 +1073,6 @@ export function relativeUpdatePaintDifferences(update: PaintedPair, at: string):
   return out;
 }
 
-/** Each page's first paint frame, counted from the common release, or null where either page has
- *  no whole frame count. Whether a selected page paints later than its partner is judged over a
- *  launch of pairs against identical-build pairs (`inbox-thread-parity-judge.ts`), never by one
- *  pair: two identical builds paint an update a frame apart in some pairs. */
 export function paintFramesFromRelease(
   pair: PaintedPair
 ): { selected: number; control: number } | null {
@@ -1284,7 +1157,6 @@ export function retiredQuestionDifferences(stage: RetiredQuestionStage, at: stri
   return out;
 }
 
-/** Where the retired document the page drew differs from its independent oracle. */
 function retiredDrawnDifferences(stage: RetiredQuestionStage, at: string, out: string[]): void {
   const { retiredNotice, retiredContextDrawn, menu, ...drawn } = stage.drawn;
   const { menu: expectedMenu, ...expected } = stage.expected;
@@ -1294,21 +1166,12 @@ function retiredDrawnDifferences(stage: RetiredQuestionStage, at: string, out: s
   if (menu !== null) differences(expectedMenu, menu, `${at}.menu`, out);
 }
 
-/** One page's open thread of a retired question at one stage of a row, read as a parity capture
- *  reads a result: its turns, each reply with its New mark, and its folds. */
 export interface RetiredThreadStage {
   stage: string;
   turns: Turn[];
   folds: Surface["folds"];
 }
 
-/**
- * Where a retired question's open thread differs from the base's live control of the same thread,
- * stage by stage: its folds, and its replies with their New marks. The retired correction changes
- * how the question is presented, never the thread its open card draws, so at each stage the live
- * control's thread is the one the retired card must draw. A live control that draws no fold at
- * any stage would let any retired folds pass, so it fails too.
- */
 export function retiredThreadDifferences(
   retired: readonly RetiredThreadStage[],
   live: readonly RetiredThreadStage[],
@@ -1334,10 +1197,6 @@ export function retiredThreadDifferences(
   return out;
 }
 
-/** Where a reply pair's pages drew different content once their reads settled: the thread before
- *  and after the change, and a retired document against its independent oracle. These are the
- *  pair's content result, which no frame count judges (`inbox-thread-parity-judge.ts`). A pair
- *  whose pages did not settle has none. */
 export function replyPairContentDifferences(pair: ReplyUpdatePair, at: string): string[] {
   const out: string[] = [];
   if (!replyPairSettled(pair)) return out;
@@ -1359,9 +1218,6 @@ function pairTurnDifferences(pair: ReplyUpdatePair, at: string, out: string[]): 
   differences(pair.after.control, pair.after.selected, `${at}.after`, out);
 }
 
-/** Where a reply pair's pages drew different turns in the frame in which both had painted the
- *  change, before their reads settled; null where the pair recorded no such turns. Only the
- *  witness safeguard reads it. */
 export function replyPairWitnessDifferences(pair: ReplyUpdatePair, at: string): string[] | null {
   if (
     pair.witness === undefined ||
@@ -1374,9 +1230,6 @@ export function replyPairWitnessDifferences(pair: ReplyUpdatePair, at: string): 
   return out;
 }
 
-/** A reply pair's equal delivery, the same content on both pages before and after the change, a
- *  control page that shows the change, and each page's native paint evidence. `calibration` names
- *  a pair of one build, whose retired-decision pair cannot stand for the retired result. */
 export function replyPairDifferences(
   pair: ReplyUpdatePair,
   at: string,
@@ -1571,9 +1424,6 @@ function conversationReadDifferences(scope: ConversationReadScope): string[] {
   return out;
 }
 
-/** One measured selected-conversation update: both pages' frozen reads as `reader`, the same
- *  content on both pages, a nonempty control, equal delivery and each page's native paint
- *  evidence. */
 export function relativeUpdateDifferences(
   update: RelativeConversationUpdate,
   reader: string,
@@ -1618,9 +1468,6 @@ export function relativeUpdateDifferences(
   return out;
 }
 
-/** Whether a retention pair's content can be judged: its pages' reads settled within
- *  `SETTLE_BOUND_MS` of the release, and each page applied a registry poll answer requested after
- *  the release before its content was read; a missing record of either is no answer. */
 export function relativeUpdateSettled(update: RelativeConversationUpdate): boolean {
   return (
     settledInTime(update.settledMs) &&
@@ -1629,11 +1476,6 @@ export function relativeUpdateSettled(update: RelativeConversationUpdate): boole
   );
 }
 
-/** Where a selected-conversation update's pages drew different content: what each page drew
- *  after the update against the frozen oracle, as each page's stage recorded it (`mismatch` and
- *  `controlMismatch`), and the name each page drew for the renamed session. A page that drew no
- *  name records an empty name, which differs from a drawn one. This is the pair's content
- *  result, which no frame count judges (`inbox-thread-parity-judge.ts`). */
 export function relativeUpdateContentDifferences(
   update: RelativeConversationUpdate,
   at: string
@@ -1656,8 +1498,6 @@ const RETENTION_UPDATE_PATHS = [
   "selected-agent-current:replied",
 ];
 
-/** The retention proof's failures that belong to its row, not to one update's pair: each
- *  update's stage and checks are its pair's own result. */
 export function retentionRowFailures(proof: SelectedConversationProof): string[] {
   return selectedProofPartDifferences(proof).filter(
     (failure) =>
@@ -1667,10 +1507,6 @@ export function retentionRowFailures(proof: SelectedConversationProof): string[]
   );
 }
 
-/** Splits a row's failures by rule 1, each by the stage it names in `stages`. Where that stage's
- *  frozen oracle read holds no answer (`oracleHoldsAnswer`), its failures are the oracle's, and
- *  the pair has no usable answer. Otherwise a difference in what a page drew is content, and any
- *  other failure, the oracle's source included, is a check. */
 export function splitRowFailures(
   failures: readonly string[],
   stages: readonly ConversationStage[],
@@ -1693,13 +1529,8 @@ export function splitRowFailures(
   };
 }
 
-/** The start of every row check `seatDifferences` writes, which the judge reads. */
 export const SEAT_CHECK = "row: off its seat:";
 
-/** Where a read the row makes on the selected seat's `build` reached another build: `what`
- *  answered with `actual` (an entry chunk, a process) where that build's own is `expected`. Each
- *  pairing reads the other reader and the edit attempt on its own selected build, so another
- *  build's answer is a row check. */
 export function seatDifferences(
   what: string,
   build: PairBuild,
@@ -1711,32 +1542,16 @@ export function seatDifferences(
     : [`${SEAT_CHECK} ${what} ${actual ?? "nothing"}, not build ${build}'s ${expected}`];
 }
 
-/** The check every pair of a row whose record was written before the row finished carries, so
- *  a row cut off after its pairs were recorded leaves none of them measured. */
 export const ROW_UNFINISHED = "row: the row did not finish";
 
-/** The record of `row` as written before the row finished (`finished` false) or after. */
 export function rowRecord(row: RowResult, finished: boolean): RowResult {
   return finished ? row : { ...row, checks: [...row.checks, ROW_UNFINISHED] };
 }
 
-/** Records on `row` a failure after its pairs were recorded, so each of them carries it as a
- *  check and none is scored as measured. */
 export function failRow(row: RowResult, error: unknown): void {
   row.checks.push(`row: the row failed after its pairs were recorded: ${String(error)}`);
 }
 
-/** A failure proof's own rules: while each page's read was held, the candidate drew what the base
- *  control drew; once the read failed, both frozen oracle reads gave the same outcome, the form
- *  took (a root read as deleted, a reader no longer admitted), and the candidate drew what the
- *  control drew. The selected page's last list answer before the failure left the root out, so it
- *  drew the conversation from its read by root. Each page's older answer was computed before the
- *  failure and delivered after the refresh was queued, the page sent no other read of its
- *  conversation until that delivery, and then sent a follow-up read that was answered. From each
- *  page's first observation that draws its failure on, every observation draws that failure; the
- *  candidate's sequence of distinct views from its held sample on is the control's; and the
- *  candidate's draft, caret and focus are the control's while held, once failed and after
- *  recovery. The stage read after recovery is judged with every other stage. */
 function selectedFailureDifferences(
   proof: SelectedConversationProof,
   form: SelectedFailure,
@@ -1809,8 +1624,6 @@ function selectedFailureDifferences(
     if (read.id === "") out.push(`${path}.${side}: the held read has no proxy id`);
     if (read.reads.some((later) => later.sentAt < read.deliveredAt))
       out.push(`${path}.${side}: the page read its conversation again while its held read was out`);
-    // A dismissal leaves the conversation's read as it was, so a page owes no read
-    // of it after its held answer; the row records whether each sent one.
     if (form !== "admission-removed" && !read.reads.some((later) => later.status !== null))
       out.push(`${path}.${side}: no follow-up read was answered after the held answer`);
     const start = failure.held[side];
@@ -1834,8 +1647,6 @@ function selectedFailureDifferences(
     for (const view of new Set(views[side].slice(first === -1 ? views[side].length : first)))
       if (view !== failed) out.push(`${path}.${side}: ${view} drawn after the failure ${failed}`);
   }
-  // Admission-removed only: either build may drop the dismissed thread through a pending view of
-  // one frame or none, so such a view between two settled views the other side drew is no fault.
   if (form === "admission-removed")
     for (const [side, other] of [
       ["selected", "control"],
@@ -2044,10 +1855,6 @@ export function threadRegistryHasTitle(body: unknown, session: string, title: st
   );
 }
 
-/** One check of the candidate's page against the build before: which build the page's API was
- *  pinned to, the conversation read that build answered at the refresh the stage protects (null
- *  where the page made none there), and what the pane drew beside that build's authoritative read.
- */
 export interface ReversePinStage {
   key: string;
   upstream: "a" | "b";
@@ -2063,7 +1870,6 @@ export function reversePinDifferences(entry: ReversePinStage, root: string): str
     out.push(`${path}.answer: no observed base answer`);
   if (entry.answer !== null)
     differences(entry.upstream, entry.answer.upstream, `${path}.answer.upstream`, out);
-  // The build before ignores `root` and answers its window: an omission there is no absence.
   if (entry.upstream === "b" && entry.answer?.holdsRoot === false) {
     differences(true, entry.release, `${path}.release`, out);
     differences(true, entry.stage.drawn.selected, `${path}.drawn.selected`, out);
@@ -2125,8 +1931,6 @@ function selectedCorrectionDifferences(
     out.push("selected-agent-current:withdrawn: the recording deleted no message");
 }
 
-/** The differences of `candidate` from `base`; `kinds`, the kinds whose base completes an open,
- *  or those a narrow run recorded, are each held by one of the two recordings. */
 export function compareParity(
   base: ParitySnapshot,
   candidate: ParitySnapshot,
@@ -2145,11 +1949,8 @@ export function compareParity(
   const result = [...staged.failures];
   const actual = unique(staged.candidate.records, "records");
   for (const record of expected.records) {
-    // A selected conversation outside the list window needs its focused read as the oracle.
     if (mode === "selected-agent-current" && record.key === "agent/old-window")
       selectedCorrectionDifferences(record, actual.get(record.key), result);
-    // Where an anchored open stands is held to the placed stage's rule; the base's own offset is
-    // no oracle for it, since the base has no unread placement.
     else if (mode !== "base" && record.anchoredOpen !== undefined)
       result.push(...anchoredOpenDifferences(actual.get(record.key)?.anchoredOpen, record.key));
     else differences(record, actual.get(record.key), record.key, result);
@@ -2162,7 +1963,6 @@ export function compareParity(
     if (!updates.has(update.key)) result.push(`missing update ${update.key}`);
   for (const key of updates.keys())
     if (!base.updates.some((update) => update.key === key)) result.push(`unexpected update ${key}`);
-  // A kind the comparison needs that neither recording holds compared nothing of it.
   for (const kind of kinds)
     if (
       ![...base.records, ...candidate.records].some((record) => record.key.startsWith(`${kind}/`))
@@ -2171,9 +1971,6 @@ export function compareParity(
   return result;
 }
 
-/** Live update times from the two single-build recordings. They come from separate runs, so
- *  they are diagnostics: the equal-delivery reply pairs (`replyPairDifferences`) judge whether
- *  a candidate update paints later. */
 export function liveUpdateDiagnostics(base: ParitySnapshot, candidate: ParitySnapshot): string[] {
   const updates = unique(candidate.updates, "updates");
   return base.updates.flatMap((update) => {
@@ -2214,8 +2011,6 @@ export function compareFrozenParity(
   candidate: ParitySnapshot,
   kinds: readonly string[] = PARITY_KINDS
 ): string[] {
-  // Selected conversations and reply updates need the independent paired proof, not ordinary
-  // snapshot parity.
   const ordinary = (snapshot: ParitySnapshot): ParitySnapshot => ({
     ...snapshot,
     records: snapshot.records.filter(
@@ -2236,8 +2031,6 @@ export function compareFrozenParity(
   ];
 }
 
-/** The faulty candidate `control` makes of `snapshot`. A control that changes one record changes
- *  the first that fits it; given `kind`, the first of that kind's records (`KIND_CONTROLS`). */
 export function negativeControl(
   snapshot: ParitySnapshot,
   control: Control,

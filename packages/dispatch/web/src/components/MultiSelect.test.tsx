@@ -998,7 +998,6 @@ function keepRemovedFocus(): () => void {
   };
 }
 
-// If this test fails because it is brittle, delete it.
 test("where the engine still names a removed text box focused, Tab out of it puts the focus on the trigger and a press outside leaves it where it landed", async () => {
   const user = userEvent.setup();
   const restore = keepRemovedFocus();
@@ -1584,7 +1583,6 @@ function dropFocusOnMove(parent: HTMLElement): void {
   };
 }
 
-// If this test fails because it is brittle, delete it.
 test("a focused row that moves as the reader unpicks it keeps the focus", async () => {
   const user = userEvent.setup();
   const view = render(<OpenHost options={["api", "bug", "docs"]} pickedFirst />);
@@ -1643,7 +1641,6 @@ test("a focused row that its pick takes off the page gives the focus to the sear
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("where the engine still names a removed row focused, a focused row that its pick takes off the page gives the focus to the search box", async () => {
   const user = userEvent.setup();
   const restore = keepRemovedFocus();
