@@ -14,7 +14,8 @@ const OpenAPIV2Path = "/api/v2" + openAPIV2Pattern
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: openAPIV2Pattern, Auth: authPublic, Versions: onlyV2,
-		Read: readNoHistory, CallerIntrospection: true,
+		Sight: sightDeployment,
+		Read:  readNoHistory, CallerIntrospection: true,
 		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes, from the emitter that " +
 			"writes the committed entries: a server without test hooks lists none, and one with DISPATCH_TEST_HOOKS=1 " +
 			"answers the document its committed entries assemble to, byte for byte. " +

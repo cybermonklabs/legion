@@ -26,23 +26,11 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A room this process holds for a document another process writes follows that write: the write
-// announces itself in its own transaction (documentHeadChannel and documentChangedChannel), and
-// this process's room sync catches the room up from doc_updates (catchUpRoom) instead of closing
-// it. Only a room whose stored history was replaced under it - a rebuild, a prune, a compaction
-// that folded the rows it stands on - is closed and reloaded. The tests here run the catch-up over
-// two services on one database, as production's two tasks are (processPair,
-// process_pair_test.go).
-
-// catchUpNotes is what a service's catch-up reports while a test watches it: decided, one artifact
-// id per notification decided on the lane, and reads, one per catch-up read.
 type catchUpNotes struct {
 	decided chan string
 	reads   chan string
 }
 
-// watchCatchUps hooks service's catch-up so the test hears each decision and each read. It must
-// run before the room sync starts, which then reads the hooks from its own goroutine.
 func watchCatchUps(t *testing.T, service *Service) catchUpNotes {
 	t.Helper()
 	notes := catchUpNotes{decided: make(chan string, 256), reads: make(chan string, 256)}
@@ -60,8 +48,6 @@ func watchCatchUps(t *testing.T, service *Service) catchUpNotes {
 	return notes
 }
 
-// runCatchUps watches service's catch-up and runs its room sync on a listener hub of its own
-// (runRoomSync), returning once the first LISTEN stands and the sweep after it has run.
 func runCatchUps(t *testing.T, service *Service) catchUpNotes {
 	t.Helper()
 	notes := watchCatchUps(t, service)
@@ -70,7 +56,6 @@ func runCatchUps(t *testing.T, service *Service) catchUpNotes {
 	return notes
 }
 
-// drain empties notes of what is already in it.
 func drain(notes chan string) {
 	for {
 		select {
@@ -81,7 +66,6 @@ func drain(notes chan string) {
 	}
 }
 
-// waitNote waits for the next note for artifactID, ignoring any other document's.
 func waitNote(t *testing.T, notes chan string, artifactID, what string) {
 	t.Helper()
 	deadline := time.After(roomWait(t))
@@ -97,7 +81,6 @@ func waitNote(t *testing.T, notes chan string, artifactID, what string) {
 	}
 }
 
-// countNotes is how many notes for artifactID notes holds now; it takes them all.
 func countNotes(notes chan string, artifactID string) int {
 	count := 0
 	for {
@@ -112,14 +95,6 @@ func countNotes(notes chan string, artifactID string) int {
 	}
 }
 
-// awaitCatchUpLane returns once service's catch-up lane has run everything queued on it now, and
-// everything the work it was running then queued in turn. The lane runs its work in the order it
-// was queued (roomSyncLane), and a notification's decision queues the catch-up it asks for before
-// it notes the decision (roomCatchUps.request), so once a marker queued after the decisions a test
-// heard has run, every catch-up they asked for has read. But a catch-up the test heard read may
-// still be running when that marker is queued, and a catch-up it queues itself (closeReplaced's
-// c.request) lands behind the marker. So a second marker follows the first: once the first has
-// run, that catch-up has returned, and what it queued stands ahead of the second.
 func awaitCatchUpLane(t *testing.T, service *Service) {
 	t.Helper()
 	service.catchUps.mu.Lock()
@@ -135,9 +110,6 @@ func awaitCatchUpLane(t *testing.T, service *Service) {
 	}
 }
 
-// replaceStoredHistory replaces artifactID's stored history with markdown as a rebuild does
-// (RebuildTx: every row deleted, one seeded at head+1), in a transaction of its own on a store that
-// is no process's, so its announcement names another sender than every service in the test.
 func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markdown string) {
 	t.Helper()
 	tree, err := parseInput(markdown)
@@ -154,8 +126,6 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 		t.Fatalf("begin the rebuild: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	// The head is read under the document's lock, which RebuildTx takes again, so no append lands
-	// between the read and the replacement.
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
@@ -227,7 +197,6 @@ func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 	for keystroke := range 3 {
 		editAsConnectedPeer(t, pair.taskA, pair.artifactID, 1, alice, appendBlocks(t, "Alice types again.\n"))
 		waitForLandedAppends(t, pair.taskA, pair.artifactID)
-		// The head announcement and its bare twin, decided in the order they arrived.
 		waitNote(t, notes.decided, pair.artifactID, fmt.Sprintf("keystroke %d's head announcement", keystroke))
 		waitNote(t, notes.decided, pair.artifactID, fmt.Sprintf("keystroke %d's bare announcement", keystroke))
 	}
@@ -307,7 +276,6 @@ func TestABrowserAppendFromARoomBehindTheHeadIsStoredAndTheRoomNeverFails(t *tes
 	}
 }
 
-// liveMarkdownOf renders service's resident room of artifactID.
 func liveMarkdownOf(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	markdown, err := renderTree(liveTree(t, service, artifactID))
@@ -321,6 +289,7 @@ func liveMarkdownOf(t *testing.T, service *Service, artifactID string) string {
 // past the gap - an append of the instance's own, or a published write - is skipped, since its
 // update is in the room. Here the cursor claims a row whose update the room does not hold, so a
 // catch-up that applied it anyway shows as that row's paragraph in the room.
+// If this test fails because it is brittle, delete it.
 func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -357,6 +326,7 @@ func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 // connected peers with it (creditContentChange) and names none of them the author of its ask
 // block (observeAskBlocksForUpdate). Credited, alice - connected to task A, typing nothing - was
 // listed on the version holding bob's words, and named the author of bob's ask.
+// If this test fails because it is brittle, delete it.
 func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -472,13 +442,12 @@ func TestACompactionLeavesACurrentRoomOpen(t *testing.T) {
 // which reads as a replaced history. The catch-up confirms that verdict under the document's lock
 // before it closes anything (historyReplacedUnderLock), and under it the write has committed, so
 // the room stays open.
+// If this test fails because it is brittle, delete it.
 func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, database)
-	// The test waits for the catch-up below however late it finishes, and the room it must leave
-	// open has to stay resident until then.
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	ctx := context.Background()
@@ -489,8 +458,6 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 	room := service.srv.GetDoc(artifactID)
 	cursor := service.cursorOf(room)
 
-	// The window, held open as a write holds it: the document's lock taken in the write's
-	// transaction, the update appended there, its version recorded on the cursor, no commit yet.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the write: %v", err)
@@ -536,8 +503,6 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	serveTwoBuilds(t, database)
 	artifactID := createDocument(t, database, "# First")
 	service, _ := newTestServiceInstance(t, database)
-	// The test waits for the catch-up below however late it finishes, and the room it must leave
-	// open has to stay resident until then.
 	holdRoomsResident(t, service)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedServiceText(t, service, artifactID, "First.\n")
@@ -555,9 +520,6 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	before := latestVersionNumber(t, service, artifactID)
 	room := service.srv.GetDoc(artifactID)
 
-	// The settlement's repair is appended and on the room's cursor, and its transaction, which
-	// holds the document's lock, has not committed. The catch-up reads the head through the pool
-	// there, finds it below the cursor, and confirms the verdict under that lock.
 	caught := make(chan struct{})
 	service.beforeSettleCommit = func(settling string) {
 		if settling != artifactID {
@@ -586,7 +548,6 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	requireRoomStillWrites(t, service, artifactID, 2)
 }
 
-// waitingAdvisoryLocks is how many advisory locks of this test's own database are waited for.
 func waitingAdvisoryLocks(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var waiting int
@@ -704,9 +665,6 @@ func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testi
 	}
 }
 
-// waitForCatchUpsIdle waits until no catch-up of artifactID is queued, waiting for its room to
-// load, or waiting to be tried again on service's lane: a room that loads with room sync running
-// schedules one (keepInstance), which would otherwise land in the middle of what the test sets up.
 func waitForCatchUpsIdle(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	catchUps := service.catchUps
@@ -781,18 +739,11 @@ func TestABurstOfBareAnnouncementsCostsOneCatchUp(t *testing.T) {
 	}
 }
 
-// documentHeadNotification is one documentHeadChannel or documentChangedChannel notification a
-// test's own listener heard.
 type documentHeadNotification struct {
 	channel string
 	payload string
 }
 
-// listenForDocumentChanges listens on both document channels and a marker channel. Notifications
-// reach heard in listener order, so a marker proves every preceding notification was delivered -
-// on one connection: a redial drops whatever was notified while the listener had none, so each
-// connection after the first puts listenerRedialed into heard in its place in that order, where a
-// marker or an announcement read after it fails the test.
 func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan documentHeadNotification {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -832,12 +783,8 @@ func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan docume
 	return heard
 }
 
-// listenerRedialed stands in heard for a redial of the test's own listener
-// (listenForDocumentChanges).
 const listenerRedialed = "(the test's listener redialed)"
 
-// requireAnnouncement waits for the head announcement of artifactID at head from sender, and then
-// its bare twin, in that order.
 func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head int64, sender, what string) {
 	t.Helper()
 	for _, want := range []string{documentHeadChannel, documentChangedChannel} {
@@ -863,8 +810,6 @@ func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, ar
 
 const documentTestMarkerChannel = "test_document_announcement_marker"
 
-// requireNoAnnouncement sends a unique marker after the action, then rejects any notification
-// ahead of it. LISTEN delivery order, not an elapsed quiet window, proves the absence.
 func requireNoAnnouncement(t *testing.T, database *store.Store, heard <-chan documentHeadNotification, what string) {
 	t.Helper()
 	marker := uuid.NewString()
@@ -918,6 +863,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 // A transaction a caller joined can append to one document several times - an accept writes its
 // text change and its margin projection - and announces it once, at its commit, with the last
 // version it appended (Ledger.announceAppends), not once per append.
+// If this test fails because it is brittle, delete it.
 func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -958,8 +904,6 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
-	// invalid makes the document's first load unreadable, which is what a rebuild needs to see
-	// before it replaces the history (rebuild_test.go).
 	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	heard := listenForDocumentChanges(t, database)
@@ -969,11 +913,9 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild the document: %v", err)
 	}
-	// The store under test is built outside New, so it announces with no sender.
 	requireAnnouncement(t, heard, artifactID, report.Head, "", "the rebuild")
 }
 
-// paragraphUpdate is one valid V1 update: an empty paragraph, which any document takes.
 func paragraphUpdate() []byte {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)

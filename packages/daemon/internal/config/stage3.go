@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -191,26 +193,28 @@ const reviewCommentWaits = "the reviewer cannot yet send its verdict at its comp
 // the daemon holds no key and runs the command for every lease it needs (appauth's token mode), so
 // neither loader runs it.
 type GitHubApp struct {
-	AppID             string
-	PrivateKey        string
-	PrivateKeyCommand string
-	PrivateKeySecret  string
-	TokenCommand      string
-	Installations     map[string]string
+	AppID                  string
+	PrivateKey             string
+	PrivateKeyCommand      string
+	PrivateKeySecret       string
+	TokenCommand           string
+	AppOperationsURL       string
+	AppOperationsTokenFile string
+	Installations          map[string]string
 }
 
 // GitHubApps holds the App identities Legion's roles work as: the implement App acts for the
-// implementer, the merger, each role of the deployment whose github_app is implement and each role
-// of an issue's plan of the type implementation, the review App for every other role. With two
-// Apps, Legion's reviewer never reviews as the account that wrote the change.
+// implementer, the merger and each role of an issue's plan of the type implementation, the review
+// App for every other role. With two Apps, Legion's reviewer never reviews as the account that
+// wrote the change.
 type GitHubApps struct {
 	Implement GitHubApp
 	Review    GitHubApp
 	// OneAppForBothRoles is `github_apps.one_app_for_both_roles`, a project's switch to one App:
 	// Review is Implement, whole. The loader takes it only where the file leaves review out or
-	// names the implement App's app_id, credential and installations there. With a key each role's
-	// token holds its own permission set; an App on token_command gives every role what its
-	// command's profile releases, which the daemon does not narrow to the role's set. The boot
+	// names the implement App's id, credential, installations and App operations settings there.
+	// With a key each role's token holds its own permission set; an App on token_command gives
+	// every role what its command's profile releases, which the daemon does not narrow. The boot
 	// reads the App's login and installations once for both roles (daemon's appLoginsAtBoot and
 	// proveAppKeys). False, the default, changes nothing.
 	OneAppForBothRoles bool
@@ -429,9 +433,8 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 // a step goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word, so the
 // entry is never handed to it.
 // A step whose role and key fit the grammar fits the plan's word for each (plan's nameWord), so
-// the entry is the steps it names. It judges nothing else of the steps: the roles and types they
-// may name are the deployment's (`roles`, `role_types`), read in any order beside this key, so
-// checkDeploymentRoleKeys judges them, and their joins, once the whole file is read.
+// the entry is the steps it names. It judges nothing else of the steps: checkDeploymentRoleKeys
+// judges the roles they name, Legion's alone, and their joins, once the whole file is read.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -645,6 +648,10 @@ func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names a credential or installations %s.implement does not: the setting runs one App in both roles by the implement App's credential, so leave %s.review out",
 			key, key, key, key)
 	}
+	if review.AppOperationsURL != implement.AppOperationsURL || review.AppOperationsTokenFile != implement.AppOperationsTokenFile {
+		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names different App operations settings than %s.implement: leave %s.review out",
+			key, key, key, key)
+	}
 	return &GitHubApps{Implement: implement, Review: implement, OneAppForBothRoles: true}, nil
 }
 
@@ -691,6 +698,34 @@ func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
 	}
 	if app.TokenCommand != "" && len(app.Installations) > 0 {
 		return GitHubApp{}, fmt.Errorf("%s.installations cannot be set with token_command: the command's release names each installation", key)
+	}
+	if fields["app_operations_url"] != nil || fields["app_operations_token_file"] != nil {
+		if app.TokenCommand == "" {
+			return GitHubApp{}, fmt.Errorf("%s.app_operations_url requires token_command", key)
+		}
+		urlKey, tokenKey := key+".app_operations_url", key+".app_operations_token_file"
+		base, err := requiredString(fields["app_operations_url"], urlKey, "")
+		if err != nil {
+			return GitHubApp{}, err
+		}
+		u, err := url.Parse(base)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" ||
+			u.Fragment != "" || (u.EscapedPath() != "" && u.EscapedPath() != "/") {
+			return GitHubApp{}, fmt.Errorf("%s must be an absolute URL with no path, query, fragment or user", urlKey)
+		}
+		if err := refuseNonASCIIHost(urlKey+" host", u); err != nil {
+			return GitHubApp{}, err
+		}
+		if u.Scheme != "https" && !(u.Scheme == "http" && IsLoopbackHost(u.Hostname())) {
+			return GitHubApp{}, fmt.Errorf("%s must use https unless the host is a loopback address", urlKey)
+		}
+		app.AppOperationsURL = strings.TrimSuffix(base, "/")
+		if app.AppOperationsTokenFile, err = requiredString(fields["app_operations_token_file"], tokenKey, ""); err != nil {
+			return GitHubApp{}, err
+		}
+		if !path.IsAbs(app.AppOperationsTokenFile) {
+			return GitHubApp{}, fmt.Errorf("%s must be an absolute path", tokenKey)
+		}
 	}
 	if app.Installations == nil {
 		app.Installations = map[string]string{}

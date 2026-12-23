@@ -94,16 +94,23 @@ func SessionMailboxSubject(sid, ctx string) (string, error) {
 	return underContext(SessionMailboxPrefix, sid, ctx)
 }
 
-// RoleMailboxSubject is a role's mailbox in ENVOY_MAILBOXES, under its project as a token of its
-// own: a project key, or the project-less token for a role of no project.
-func RoleMailboxSubject(project, role string) (string, error) {
+// underRole is prefix followed by project and role, the two tokens a role's subjects end in, neither
+// changed: project a project key, or the project-less token for a role of no project, and role one
+// subject token. A subject past SubjectMaxBytes is refused.
+func underRole(prefix, project, role string) (string, error) {
 	if project != noProject && !projectKeyPattern.MatchString(project) {
 		return "", fmt.Errorf("native: %q is not a project key", project)
 	}
 	if !ValidSubjectToken(role) {
 		return "", fmt.Errorf("native: role %q is not one subject token", role)
 	}
-	return bounded(RoleMailboxPrefix + project + "." + role)
+	return bounded(prefix + project + "." + role)
+}
+
+// RoleMailboxSubject is a role's mailbox in ENVOY_MAILBOXES, under its project as a token of its
+// own.
+func RoleMailboxSubject(project, role string) (string, error) {
+	return underRole(RoleMailboxPrefix, project, role)
 }
 
 // SessionLiveSubject is the live subject a session context's copies are republished to.
@@ -175,11 +182,11 @@ func SessionServiceSubject(verb, sid, ctx string) (string, error) {
 }
 
 // RoleCatchupSubject is a session context's ordered role catch-up request,
-// envoy.catchup.v1.role.session.<sid>.<ctx>: the session service subject under RoleCatchupVerb of
-// the context that sends it, which may be any context of the session whose scope sees the role's
-// project.
+// envoy.roles.v1.catchup.session.<sid>.<ctx>: the role service's request subject under the verb
+// catchup for a session caller, of the context that sends it, which may be any context of the
+// session whose scope sees the role's project.
 func RoleCatchupSubject(sid, ctx string) (string, error) {
-	return SessionServiceSubject(RoleCatchupVerb, sid, ctx)
+	return underContext(RoleServicePrefix+"catchup.session.", sid, ctx)
 }
 
 // SessionReplyPrefix is the reply prefix of a session context's requests.
@@ -200,6 +207,16 @@ func MailboxFenceSubject(partition uint64) string {
 // DeadLetterSubject is a session context's dead letters.
 func DeadLetterSubject(sid, ctx string) (string, error) {
 	return underContext(DeadLetterPrefix, sid, ctx)
+}
+
+// RoleDeadLetterSubject is a role's dead letters, notifications.envoy.deadletter.r.<project>.<role>,
+// under RoleMailboxSubject's grammar. Its three tokens after DeadLetterPrefix, where
+// DeadLetterSubject makes two, keep notifications.envoy.deadletter.r.*.* and
+// notifications.envoy.deadletter.*.* from matching one subject, a session id r's included. Its
+// prefix is as long as RoleMailboxPrefix, so a role whose mailbox subject fits has a dead-letter
+// subject that fits.
+func RoleDeadLetterSubject(project, role string) (string, error) {
+	return underRole(RoleDeadLetterPrefix, project, role)
 }
 
 // keySubject is the subject of key in bucket, $KV.<bucket>.<key>, the one subject a write of the
@@ -294,9 +311,11 @@ func Families() []string {
 		ContextPrefix + ">",
 		AuthorityRecordPrefix + ">",
 		AuthorityPassSubject,
+		AuthorityIndexSubject,
 		CopyFencePrefix + ">",
 		DeadLetterPrefix + ">",
 		AgentInputCutSubject,
+		CatchupVisibilitySubject,
 		RetirePrefix + ">",
 	}
 }

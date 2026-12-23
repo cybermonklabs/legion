@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// An update of a consumer the stream does not hold is the server's refusal, and creates nothing:
-// the request carries action update, where nats.go's legacy UpdateConsumer, which sends no action,
-// creates the consumer at the config's start. Dispatch's take-over counts on that to leave a
-// durable lost before its update to the next take-over (keepDurable).
 func TestAnUpdateOfAConsumerTheStreamDoesNotHoldIsRefusedAndCreatesNothing(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
@@ -43,13 +39,6 @@ func TestAnUpdateOfAConsumerTheStreamDoesNotHoldIsRefusedAndCreatesNothing(t *te
 	}
 }
 
-// An update the connection's grant refuses ends at once with ErrPublishDenied, naming the refusal
-// of the consumer's create subject, rather than at the end of the request's own wait: the server
-// answers a refused request with nothing. The refusal is read from the publish's confirmation, so
-// the request never begins its wait for a reply (the client's replyWaitBegins seam). Dispatch's
-// take-over gives up a step the grant refuses as soon as it reads ErrPublishDenied (retryHeld), so
-// the durable's consumer lease is released then, rather than held while each try waits out its
-// bound.
 func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const stream, durable, filter = "ENVOY_DENIED_UPDATES", "denied", "denied.updates.>"
@@ -87,8 +76,6 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	}
 }
 
-// requireConsumerActions fails the test unless client's server reports version 2.10.0 or later
-// (natsServerMinVersion).
 func requireConsumerActions(t *testing.T, client *Client) {
 	t.Helper()
 	if version := client.Connection().ConnectedServerVersion(); !natsServerMinVersion(version, 2, 10, 0) {

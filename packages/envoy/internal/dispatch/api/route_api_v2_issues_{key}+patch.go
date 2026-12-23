@@ -11,6 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
@@ -83,7 +84,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless "+
 			"the written project's registered controller uses its own broker credential. Non-P0 means a resolved "+
 			"priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes "+
-			"P0. The controller's credential must prove the registered session. Without either authority, Dispatch "+
+			"P0. The controller's credential must prove the registered session, and Dispatch binds a controller for P0 "+
+			"only when its project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it. Without either authority, Dispatch "+
 			"refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED "+
 			"with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole "+
 			"chain above the issue as the write leaves it, its issues of projects the credential cannot see included. "+

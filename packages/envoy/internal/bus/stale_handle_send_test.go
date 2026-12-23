@@ -12,21 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A stored write whose send would go out on the JetStream context of a connection the client
-// replaced after the send read that context is not sent there: nats.go would refuse it on the
-// closed connection before writing anything, so nothing of that send can be in the stream. The
-// write is made on the replacement instead and stored there once (sendStored): a write sent once,
-// one under a precondition or with no message id, answers no ErrUnacknowledged; a write made under
-// a held lock (WithLockHeld) is made at once, the replacement being up; and no acknowledgement is
-// Resent, since no earlier send of the call can hold the copy a duplicate verdict names. Each row's
-// seam (withBeforeStoredSend) runs after the send has read its context and before it goes out,
-// closes the client's connection and has the client replace it, so the context the send read is
-// the closed connection's on every run.
-//
-// The control is sendStored at d49c3328, which made the send on that context and read nats.go's
-// nats.ErrConnectionClosed as a send the stream may hold: the cursor write and the write with no
-// message id answer ErrUnacknowledged with nothing stored, and the two writes it sent again on the
-// replacement answer Resent.
 func TestAStoredWriteOnAReplacedConnectionsContextIsMadeOnTheReplacement(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

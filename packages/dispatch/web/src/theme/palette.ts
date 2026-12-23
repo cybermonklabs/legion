@@ -1,4 +1,4 @@
-import type { Oklch } from "./contrast";
+import type { Oklch } from "@legion/design/checks/contrast";
 
 /**
  * Every colour this app renders, named. The Tailwind shades' OKLCH values are copied from

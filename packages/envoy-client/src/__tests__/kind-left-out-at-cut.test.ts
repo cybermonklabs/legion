@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runCapturedCli } from "../../test/kind-at-cut/cli-test";
-import { loadCapture, outputOf, READER_CASES, replay } from "../../test/kind-at-cut/recordings";
+import {
+  loadCapture,
+  outputOf,
+  READER_CASES,
+  type ReaderCase,
+  replay,
+} from "../../test/kind-at-cut/recordings";
 import { bearerCredential } from "../bearer";
 import { ReadCut } from "../dispatch-commands/as-of";
 import { DispatchClient } from "../dispatch-http";
@@ -11,8 +17,6 @@ const makeDirectory = temporaryDirectories("kind-at-cut-reader");
 const producer = loadCapture("producer");
 const base = loadCapture("base");
 
-// Every answer below is a whole response from a stamped real server. Missing captures fail with
-// the regeneration command. The ordinary file control is uploaded through that server's route.
 describe("a document whose kind Dispatch left out at the cut", () => {
   for (const shape of ["bytes", "picture"] as const) {
     test(`a ${shape} picture line names its kind left out in words, and a file's kind as before`, async () => {
@@ -59,8 +63,16 @@ describe("a document whose kind Dispatch left out at the cut", () => {
   });
 });
 
+const BASE_SERVED_CASES: readonly ReaderCase[] = READER_CASES.filter((name) => name !== "inbox");
+
 describe("the current server's answers keep the base reader's output", () => {
-  for (const name of READER_CASES) {
+  test("the base server's answers hold no GET /api/v2/me/inbox, the read dispatch inbox sends", () => {
+    expect(
+      base.exchanges.filter((exchange) => exchange.route.startsWith("/api/v2/me/inbox"))
+    ).toEqual([]);
+    expect(READER_CASES.filter((name) => !BASE_SERVED_CASES.includes(name))).toEqual(["inbox"]);
+  });
+  for (const name of BASE_SERVED_CASES) {
     test(`${name}: stdout, stderr and exit match the real base dispatch.js`, async () => {
       const result = await runCapturedCli(base, name, makeDirectory());
       const expected = base.runs[name];

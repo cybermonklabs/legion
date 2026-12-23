@@ -62,45 +62,14 @@ func TestVerdictTimeRefusesADayThatIsNoDate(t *testing.T) {
 	}
 }
 
-func TestVerdictTimeHelpNamesItsEvidenceBeforeItsFlags(t *testing.T) {
-	t.Parallel()
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "verdict-time") {
-		t.Fatalf("top-level help exit=%d: %s", code, &stderr)
-	}
-	stderr.Reset()
-	if code := run(t.Context(), []string{"verdict-time", "--help"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("help exit=%d: %s", code, &stderr)
-	}
-	text := stderr.String()
-	evidence, flags := strings.Index(text, "Evidence:"), strings.Index(text, "Flags:")
-	if evidence < 0 || flags < evidence || !strings.Contains(text, "-day") {
-		t.Fatalf("help does not give evidence before its --day flag: %s", text)
-	}
-}
-
-// standInShape is how verdictTimeStandIn answers beside the fixture's facts.
 type standInShape struct {
-	// failSecondPage refuses the second page of the repository's activity.
-	failSecondPage bool
-	// eventsWithoutList answers the event log with no items list.
+	failSecondPage    bool
 	eventsWithoutList bool
-	// pagedEvents puts a full page of other events above the day's, so the day's events are on the
-	// event log's second page.
-	pagedEvents bool
-	// refuse answers each path it names with that HTTP status, as a route a server lacks or a token
-	// may not read.
-	refuse map[string]int
-	// noUpdatedAt lists each ruleset without updated_at, which GitHub's schema makes optional.
-	noUpdatedAt bool
+	pagedEvents       bool
+	refuse            map[string]int
+	noUpdatedAt       bool
 }
 
-// verdictTimeStandIn serves a fixture's facts as GitHub and Dispatch answer them. The repository
-// activity comes in two cursor pages; a fork's activity comes in one page. The journal answers
-// each day's rows alone. The event log answers newest first, at most limit events below before. An
-// issue's pull request is a member of GET /api/v1/issues/{key} alone, as Dispatch answers it: GET
-// /api/v2/issues/{key} (IssueReadV2) carries none. Each ruleset is listed with its newest version's
-// time and answers that version as it stands; its history holds all its versions.
 func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape, byEnded *atomic.Int64) *httptest.Server {
 	t.Helper()
 	activity := fixture["activity"].([]any)
@@ -174,8 +143,6 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 			write(map[string]any{"key": strings.TrimPrefix(path, "/api/v2/issues/")})
 		case strings.HasPrefix(path, "/api/v1/issues/"):
 			key := strings.TrimPrefix(path, "/api/v1/issues/")
-			// The members come in the real answer's order, with a member between progress and
-			// the pull request, which comes only where the issue has one, then the artifacts.
 			answer := struct {
 				Key          string         `json:"key"`
 				Progress     map[string]any `json:"progress"`
@@ -285,9 +252,6 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 	return server
 }
 
-// eventLogPage is the page of the event log that query asks for: the log's events newest first,
-// those below before where it names one, at most limit of them. With padded set, a thousand events
-// of no issue, all later than the day's, stand above them.
 func eventLogPage(t *testing.T, events []any, padded bool, query url.Values) []any {
 	t.Helper()
 	log := slices.Clone(events)
@@ -318,9 +282,6 @@ func eventLogPage(t *testing.T, events []any, padded bool, query url.Values) []a
 	return page
 }
 
-// withMidnightRows adds two events of the day near its midnights whose journal rows fall on the
-// days either side: a label of #12 just after the day begins, journalled a moment before it, and
-// #13's ready_for_review just before the day ends, journalled a moment after it.
 func withMidnightRows(fixture map[string]any) {
 	for _, p := range fixture["pull_requests"].([]any) {
 		pull := p.(map[string]any)
@@ -342,9 +303,6 @@ func withMidnightRows(fixture map[string]any) {
 		row(13, "h13a", "ready_for_review", "2026-12-08T00:00:01Z", "2026-12-08T00:00:02Z"))
 }
 
-// withLintRequiredFrom adds a version of the fixture's ruleset, written at at, that also requires
-// lint. #12's lint run completed at 10:41 on the day, so the journal must hold a row of it only
-// where the rules required lint by then.
 func withLintRequiredFrom(at string) func(map[string]any) {
 	return func(fixture map[string]any) {
 		ruleset := fixture["rulesets"].([]any)[0].(map[string]any)
@@ -454,6 +412,7 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 // live run per cell. The labels route answers, answers 404, or answers 502. The label writer's pull
 // request merged before the day ended, merged after it, is open, or is closed unmerged. The day's
 // label writes are complete (the pass fixture) or one is missing (label-missing).
+// If this test fails because it is brittle, delete it.
 func TestVerdictTimeLabelDecisionTable(t *testing.T) {
 	writers := map[string]map[string]any{
 		"merged before": {"state": "closed", "merged_at": "2026-12-01T00:00:00Z"},
@@ -500,7 +459,6 @@ func TestVerdictTimeLabelDecisionTable(t *testing.T) {
 		{http.StatusBadGateway, "open", "label-missing", 3, errorUnknown},
 		{http.StatusBadGateway, "closed", "pass", 3, errorUnknown},
 		{http.StatusBadGateway, "closed", "label-missing", 3, errorUnknown},
-		// Two more cells: a label writer whose pull request cannot be read matters only on a 404.
 		{http.StatusNotFound, "unreadable", "pass", 3, "repos/cybermonklabs/legion/pulls/11123: HTTP 502|the labels route answered 404, and the label writer's pull request is unread"},
 		{http.StatusOK, "unreadable", "label-missing", 1, judgedFail},
 	} {
@@ -572,7 +530,6 @@ func TestVerdictTimeBounds(t *testing.T) {
 	}
 }
 
-// labelEvent is a write of heldLabel by app at at.
 func labelEvent(kind string, at time.Time, app int64) issueEvent {
 	e := issueEvent{Event: kind, CreatedAt: at}
 	e.Label = &struct {

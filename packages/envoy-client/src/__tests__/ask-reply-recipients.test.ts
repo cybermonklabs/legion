@@ -4,17 +4,6 @@ import { decode } from "@toon-format/toon";
 import { renderInbound } from "../delivery";
 import { sessionAnswerRelationPhrase } from "../session-answer-relations";
 
-/**
- * The report's case (dispatch://INFRA-4344) as a real outbox published it: a person's reply in
- * the thread of session A's ask, on an issue with no route and no claim, reaches A, which asked;
- * C, which follows the ask; B, which wrote a version of the issue's spec; and the issue's own
- * topic. packages/envoy's TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers drives the
- * case through the real API and outbox and writes each copy it was handed, with what the reader's
- * answers read calls the reply, into this fixture; that test's doc gives the fixture's shape. The
- * card is rendered here from those same bytes, and no session here starts or stops owning the ask
- * between a reply and those reads, so the card and the answers read agree. The fixture's
- * `stand_in` holds the same case for a reply too large for the bus, as the outbox's stand-ins.
- */
 interface AskReplyFixture {
   readonly issue_key: string;
   readonly ask_id: string;
@@ -31,17 +20,12 @@ interface AskReplyCopy {
   readonly envelope: unknown;
 }
 
-/** A person's reply too large for the bus, in the thread of an ask seven sessions own: the
- *  stand-in (`payload_omitted`) the outbox sent each owner and B in its place. */
 interface StandInCase {
   readonly ask_id: string;
-  /** The ask's `ask_sessions`: the asker, then each follower in the order it joined. */
   readonly owners: readonly string[];
   readonly copies: readonly StandInCopy[];
 }
 
-/** One stand-in, handed on the own topic of `reader`, a session id, with what that session's
- *  answers read calls the reply. */
 interface StandInCopy {
   readonly reader: string;
   readonly topic: string;
@@ -49,7 +33,6 @@ interface StandInCopy {
   readonly envelope: { readonly payload: string };
 }
 
-/** A copy handed on a session's own topic, with what that session's answers read calls it. */
 type RecordedCopy = AskReplyCopy & {
   readonly reader: NonNullable<AskReplyCopy["reader"]>;
   readonly relation: string;
@@ -65,23 +48,18 @@ const fixture = JSON.parse(
 ) as AskReplyFixture;
 
 const { A, B, C } = fixture.sessions;
-/** A session that subscribes to the issue and neither asked the ask nor follows it. */
 const E = "session-e";
 
-/** The copy of `reply` handed on `reader`'s own topic, or on the issue's topic for null. */
 function copyOf(reply: AskReplyCopy["reply"], reader: AskReplyCopy["reader"]): AskReplyCopy {
   const found = fixture.copies.find((copy) => copy.reply === reply && copy.reader === reader);
   if (found === undefined) throw new Error(`the fixture holds no ${reply} reply for ${reader}`);
   return found;
 }
 
-/** `copy` as the card `session` reads, from the topic it was handed on. */
 function cardOf(copy: AskReplyCopy, session: string): Card {
   return decode(renderInbound(JSON.stringify(copy.envelope), session, copy.topic).content) as Card;
 }
 
-/** The card of a reply on the reader's own ask, `askID` (A's unless named): the command that
- *  answers the ask, and whose turn it is. */
 function expectOwnersCard(card: Card, askID = fixture.ask_id): void {
   expect({
     relation: card.envoy.dispatch.relation,
@@ -96,8 +74,6 @@ function expectOwnersCard(card: Card, askID = fixture.ask_id): void {
   });
 }
 
-/** The card of a reply that reached a session whose ask it is not: why it has the reply, and no
- *  command that answers the ask and no turn. */
 function expectOthersCard(card: Card): void {
   expect({
     relation: card.envoy.dispatch.relation,
@@ -121,7 +97,6 @@ describe("a person's reply on A's ask, as each session's card reads the copy it 
     const card = cardOf(copy, B);
 
     expectOthersCard(card);
-    // Which ask the reply is on, and what it says, stay on the card.
     expect(card.envoy.re).toBe(`dispatch://${fixture.issue_key}/ask/${fixture.ask_id}`);
     expect(card.envoy.dispatch.question).toBe("Which database backs the queue?");
     expect(card.envoy.dispatch.reply).toBe("Which pool size do you need?");
@@ -155,18 +130,14 @@ describe("a person's reply on A's ask, as each session's card reads the copy it 
 
 describe("a reply too large for the bus, on an ask seven sessions own, as each session's card reads the stand-in it was handed", () => {
   const standIn = fixture.stand_in;
-  /** The reply's whole body, as a host reads it from the comment route once the stand-in named
-   *  the comment cut (`renderInbound`'s `cutItem`), and renders the stand-in again with it. */
   const wholeBody = "Ship to the region whose queue is nearest. ".repeat(150);
 
-  /** The stand-in handed on `reader`'s own topic. */
   function standInOf(reader: string): StandInCopy {
     const found = standIn.copies.find((copy) => copy.reader === reader);
     if (found === undefined) throw new Error(`the fixture holds no stand-in for ${reader}`);
     return found;
   }
 
-  /** `copy` as its reader's card: as it arrived, then rendered again with the body read whole. */
   function standInCards(copy: StandInCopy): [Card, Card] {
     const raw = JSON.stringify(copy.envelope);
     return [

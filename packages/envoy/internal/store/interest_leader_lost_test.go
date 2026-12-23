@@ -27,7 +27,11 @@ const lostReconnectWait = 20 * time.Millisecond
 func relayedRegistry(t *testing.T, subject string) (*testnats.UnansweredRelay, *natsgo.Conn, *Registry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
-	client := bustest.HeldClient(t, relay.URL(), bus.WithReconnectWait(lostReconnectWait), bus.WithRequestWait(untilGiveUp(t)))
+	requests := bus.WithRequestWait(untilGiveUp(t))
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		requests = bus.WithRequestWaitUntil(end)
+	}
+	client := bustest.HeldClient(t, relay.URL(), bus.WithReconnectWait(lostReconnectWait), requests)
 	conn := bustest.Fixture(client.Connection())
 	return relay, conn, openRegistry(t, conn, WithRequestWait(client.RequestWait()))
 }
@@ -53,7 +57,7 @@ func TestAnInterestDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *tes
 		role   = "reviewer"
 	)
 	relay, conn, registry := relayedRegistry(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.InterestBucket)
-	if _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("%s claims %s: %v", holder, role, err)
 	}
 	deregister := func(ctx context.Context) error {
@@ -93,7 +97,7 @@ func TestALaneHoldersReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *tes
 		t.Fatalf("%s names no controller notice lane", role)
 	}
 	relay, conn, registry := relayedRegistry(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket)
-	if _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("%s claims %s: %v", holder, role, err)
 	}
 

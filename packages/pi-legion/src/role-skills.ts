@@ -56,8 +56,8 @@ function legionOnly(legion: readonly string[]): RoleSkills {
 
 /**
  * Sessions get their role's row: the controller's in either launch form, the architect's for
- * either architect, and each phase worker's own role's. A deployment-defined role gets the generic
- * step's Legion skills and no community row. Other sessions get Legion skills only.
+ * either architect, and each phase worker's own role's. A role an issue's plan defines gets the
+ * generic step's Legion skills and no community row. Other sessions get Legion skills only.
  */
 export function sessionSkills(kind: LegionSessionKind): SessionSkills {
   switch (kind.kind) {
@@ -67,7 +67,7 @@ export function sessionSkills(kind: LegionSessionKind): SessionSkills {
       return { key: "architect", skills: roleSkills("architect") };
     case "phase-worker":
       if (isLegionRole(kind.role)) return { key: kind.role, skills: roleSkills(kind.role) };
-      // A deployment-defined role has no community row. Match Claude's generic step plugin.
+      // A role an issue's plan defines has no community row. Match Claude's generic step plugin.
       return { key: "deployment", skills: legionOnly(roleSkills("implementer").legion) };
     case "not-legion":
       return { key: "session", skills: legionOnly(everyRowSkills().legion) };

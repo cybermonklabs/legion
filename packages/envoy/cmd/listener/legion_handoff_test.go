@@ -768,31 +768,49 @@ func untilGiveUp(t testing.TB) time.Duration {
 	return end.Sub(testwait.Now())
 }
 
-// answeredRequests is bus.WithRequestWait(untilGiveUp(t)): the request wait of a bus client
-// (bus.WithRequestWait's doc names each wait it bounds) whose answers a row needs, the time left
-// to the shared give-up in place of the bus's own waits, which a loaded runner can pass, read once
-// as the client connects. A request the server answers late is
-// not ended early, and one it never answers ends no sooner than the give-up, where the row's own
-// wait fails naming what it waited for. A helper that connects a client puts it before its
-// caller's options, so a caller's own wait still wins: the options apply in order, each over the
-// ones before it.
+// answeredRequests is the request wait of a bus client (bus.WithRequestWait's doc names each wait it
+// bounds) whose answers a row needs, ending at the shared give-up (bus.WithRequestWaitUntil) in
+// place of the bus's own waits, which a loaded runner can pass: each wait takes the time left to
+// the give-up as the bus arms it, so a request sent long after the client connected still ends
+// there. A request the server answers late is not ended early, and one it never answers ends no
+// sooner than the give-up, where the row's own wait fails naming what it waited for. Under
+// -timeout 0 it is untilGiveUp's span. A helper that connects a client puts it before its caller's
+// options, so a caller's own wait still wins: the options apply in order, each over the ones before
+// it.
 func answeredRequests(t testing.TB) bus.ConnectOption {
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return bus.WithRequestWaitUntil(end)
+	}
 	return bus.WithRequestWait(untilGiveUp(t))
 }
 
-// startGuardAtGiveUp is bus.WithStartHangGuard(untilGiveUp(t)): the start's hang guard of a bus
-// client a row needs answered, the time left to the shared give-up in place of the bus's 36 s
-// (startHangGuard), a margin a loaded runner can pass. The guard bounds each step of a start that
-// waits on the cluster: the client's ensure of the stream, the open of each bucket on its
-// connection (bus.EnsureKeyValue) and each step of its keeper's passes. It runs on the client's
-// own clock, which the client keeps, so a start whose server never answers ends at the give-up with
-// the guard's error naming the request that drew no answer, and every other timer of the client
-// runs as the row set it. The span is read once, as the client connects, so a step armed later on
-// a clock that runs by itself can run past the give-up by that much, where the test binary's
-// -timeout still ends it; on a clock held to the give-up (heldToTheGiveUp, heldClient's), the
-// give-up's move ends it there.
+// startGuardAtGiveUp is the start's hang guard of a bus client a row needs answered, ending at the
+// shared give-up (bus.WithStartHangGuardUntil) in place of the bus's 36 s (startHangGuard), a
+// margin a loaded runner can pass. The guard bounds each step of a start that waits on the
+// cluster: the client's ensure of the stream, the open of each bucket on its connection
+// (bus.EnsureKeyValue) and each step of its keeper's passes. It runs on the client's own clock,
+// which the client keeps, so a start whose server never answers ends at the give-up with the
+// guard's error naming the request that drew no answer, and every other timer of the client runs
+// as the row set it. Each step takes the time left to the give-up as it starts, so on a clock that
+// runs by itself a step armed long after the client connected still ends at the give-up; on a
+// clock held to the give-up (heldToTheGiveUp, heldClient's), the give-up's move ends it there.
+// Under -timeout 0 it is untilGiveUp's span.
 func startGuardAtGiveUp(t testing.TB) bus.ConnectOption {
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return bus.WithStartHangGuardUntil(end)
+	}
 	return bus.WithStartHangGuard(untilGiveUp(t))
+}
+
+// bucketReadsAtGiveUp is the bound a bus client that keeps the real clock arms itself for each
+// bucket read whose caller holds no deadline of its own, ending at the shared give-up
+// (bus.WithBucketReadTimeoutUntil) in place of bus.RequestTimeout's 10 s, a margin a loaded runner
+// can pass. Under -timeout 0 it is untilGiveUp's span.
+func bucketReadsAtGiveUp(t testing.TB) bus.ConnectOption {
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return bus.WithBucketReadTimeoutUntil(end)
+	}
+	return bus.WithBucketReadTimeout(untilGiveUp(t))
 }
 
 // answeredSessionStores is setupSessionsTest with nothing seeded, for a row of this issue's files:

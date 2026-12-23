@@ -123,11 +123,6 @@ func unattesting() State {
 	})
 }
 
-// doneInputs is attesting with both of task c's inputs done.
-func doneInputs() State {
-	return with(attesting(), func(s *State) { s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone })
-}
-
 // reviewingFirst is task a of LEG-7 whose first step is the reviewer's, before its implementer: the
 // reviewer's row holds a request for changes of head h2.
 func reviewingFirst() State {

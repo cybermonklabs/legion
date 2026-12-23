@@ -152,8 +152,16 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 // claimDurableState is the daemon's one durable-state callback, because a supervisor keeps one
 // (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal), and
 // the same transitions measure a released pod's resume — its replacement pod is up at the first
-// ready, and the woken role took its work at the first turn (podResume).
+// ready, and the woken role took its work at the first turn (podResume). Two of the three states
+// it reports also end the wait a delivery makes for a claim a boot found stopped by a project
+// release (releaseStoppedClaims): working is a session that holds its role, and a failed claim
+// holds it no more. A ready ends no such wait: the plugin takes the role after the ready, at the
+// session's first turn or at the first-turn bound (supervise.SaidReady), and the set reads that
+// bound from the claim's own ready (releaseStoppedClaims.comingBack).
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
+	if state == supervise.StateWorking || state == supervise.StateFailed {
+		w.releaseStopped.settled(c.Token)
+	}
 	w.podResume(c, state)
 	if state == supervise.StateReady || state == supervise.StateFailed {
 		w.terminal(c, state)

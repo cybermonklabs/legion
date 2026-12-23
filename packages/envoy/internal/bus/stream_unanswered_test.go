@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// unansweredJetStream is a JetStream context that leaves a start's first stream reads and first
-// stream creates unanswered, as a server whose meta leader is changing leaves them: the request
-// never reaches the server and the caller is given the deadline its wait ran out with. Once the
-// unanswered sends are spent every later request reaches the real context, and the counts say how
-// many sends each request took. With refuseCreate set it answers every create with that error
-// instead, which is how a row tells a refusal from a lost request without asking a particular
-// server version to refuse anything.
 type unansweredJetStream struct {
 	nats.JetStreamContext
 	mu               sync.Mutex
@@ -31,8 +24,6 @@ type unansweredJetStream struct {
 	creates          int
 }
 
-// send records one send of a request and reports whether it reaches the server: it does not while
-// unanswered sends are left, and each such send spends one.
 func (js *unansweredJetStream) send(unanswered, sent *int) bool {
 	js.mu.Lock()
 	defer js.mu.Unlock()
@@ -61,23 +52,18 @@ func (js *unansweredJetStream) AddStream(cfg *nats.StreamConfig, opts ...nats.JS
 	return js.JetStreamContext.AddStream(cfg, opts...)
 }
 
-// refusal is the answer the context gives every create in place of the server's, or nil when the
-// server answers them.
 func (js *unansweredJetStream) refusal() error {
 	js.mu.Lock()
 	defer js.mu.Unlock()
 	return js.refuseCreate
 }
 
-// sent is how many stream reads and how many creates the start has sent through the context.
 func (js *unansweredJetStream) sent() (reads, creates int) {
 	js.mu.Lock()
 	defer js.mu.Unlock()
 	return js.reads, js.creates
 }
 
-// A start whose stream read draws no answer sends it again and goes on, rather than ending the
-// program with the bare deadline of the JetStream context's own wait.
 func TestAStreamReadTheServerLeavesUnansweredIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	js := streamTestJetStream(t)
@@ -96,9 +82,6 @@ func TestAStreamReadTheServerLeavesUnansweredIsSentAgainAndTheStartGoesOn(t *tes
 	}
 }
 
-// A start whose create draws no answer sends it again and goes on. Nothing reached the server the
-// first time, so the second send is the create that makes the stream, with its own configuration
-// and the id it writes.
 func TestACreateTheServerLeavesUnansweredIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	js := streamTestJetStream(t)
@@ -121,11 +104,6 @@ func TestACreateTheServerLeavesUnansweredIsSentAgainAndTheStartGoesOn(t *testing
 	}
 }
 
-// A create the server refuses is the server's answer, not a lost one, so the start returns it at
-// once and sends it no second time. The refusal is the context's own and not a particular
-// server's: which create a server refuses changes between versions (nats-server 2.10.29 refuses a
-// three-copy create on one server and 2.15.1 lands it), and what this row holds is that any
-// answer ends the sending.
 func TestARefusedCreateIsSentOnce(t *testing.T) {
 	t.Parallel()
 	js := streamTestJetStream(t)
@@ -143,21 +121,11 @@ func TestARefusedCreateIsSentOnce(t *testing.T) {
 	}
 }
 
-// A request the server never answers is given up on when the start's wait ends, and the start
-// ends with an error naming the request and that end rather than sending for ever while its port
-// answers /healthz "starting". The wait here is the caller's, a second; with none, it is the
-// start's hang guard (startHangGuard).
-//
-// The three rows above lose one send each and so pass however long the wait is. This row is the
-// one that holds the giving up itself: a start that kept sending past the end of its context never
-// returns, and one that sent once does not send again.
 func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	t.Parallel()
 	js := streamTestJetStream(t)
 	lost := &unansweredJetStream{JetStreamContext: js, unansweredReads: 1 << 30}
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
-	// A window, not a wait: the server never answers the read, and the start must give up when this
-	// second ends, with context.DeadlineExceeded.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 
@@ -173,12 +141,6 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	}
 }
 
-// A start that finds its bucket reads the bucket's stream for its copies, and that read is sent
-// again when the server leaves it unanswered, as the lookup before it is: a member that is not
-// the stream's leader leaves it unanswered while that leader is gone (sentAgain). Sent once, it
-// ended the start with the bare deadline of one wait. The context here drops the first read of
-// the stream the start makes itself (nats.go's lookup reads it through its own request, which
-// this context does not see), on a bucket that already has the deployment's three copies.
 func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -196,9 +158,6 @@ func TestAStartThatFindsItsBucketSendsTheStreamReadAgain(t *testing.T) {
 	}
 }
 
-// The session registry's start sets the bucket's maximum age right after it opens the bucket, and
-// fails if that call fails, so the call's read of the stream is sent again when the server leaves
-// it unanswered, as every read a start makes is.
 func TestTheMaxAgeReadTheServerLeavesUnansweredIsSentAgain(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))

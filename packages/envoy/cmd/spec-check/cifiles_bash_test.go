@@ -17,14 +17,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// workflowSteps is the YAML prefix for the Bash test's workflow run blocks.
 const workflowSteps = "jobs:\n  spec:\n    steps:\n"
 
-// The forms of the claim, from which the test builds its scripts: the command's name, the white
-// space between it and the subcommand, the subcommand (each quote form around it or inside it, a
-// $ quote, an escaped letter, and a backslash and a line break inside it), the text before the
-// command (a comment and a here-document whose bodies hold a quote and a backslash, a quote that an
-// earlier line opens), and a nested shell around the script.
 var (
 	bashNames    = []string{"spec-check", "'spec-check'", `spec"-"check`, "./bin/spec-check", "spec-\\\ncheck"}
 	bashBetween  = []string{" ", " \\\n", " \\\n  ", "\\\n  "}
@@ -41,11 +35,6 @@ var (
 		func(s string) string { return bashDouble(bashSingle(s)) }, func(s string) string { return bashDouble(bashDouble(s)) }}
 )
 
-// bashCommands is each command of bashNames, bashBetween and bashSubs, which
-// TestCIFilesThatCompareNamesEachComparisonThatBashRuns writes in each shape of bashShapeList. It
-// leaves out a command where a backslash and a line break right after the command's name, with
-// blanks after them, meet another backslash and line break in the name or in the subcommand: one
-// reading of the rule keeps the blanks and the other removes them, and neither reads both.
 func bashCommands() []string {
 	var commands []string
 	for _, name := range bashNames {
@@ -61,16 +50,11 @@ func bashCommands() []string {
 	return commands
 }
 
-// bashShape is a shape that TestCIFilesThatCompareNamesEachComparisonThatBashRuns writes each
-// command of bashCommands in: its name in plain words, and the script that it makes of a command.
 type bashShape struct {
 	name string
 	of   func(command string) string
 }
 
-// bashShapeList is each bashShape, in its order: after each of bashPrefixes, then after
-// each of bashNestedBy inside each of bashWrappings. The name of a wrapping shows it around an
-// ellipsis.
 func bashShapeList() []bashShape {
 	var shapes []bashShape
 	for _, prefix := range bashPrefixes {
@@ -149,13 +133,6 @@ func TestCIFilesThatCompareNamesEachComparisonThatBashRuns(t *testing.T) {
 	}
 }
 
-// bashEarlierParts, bashEarlierForms and bashEarlierWords are the pieces of the scripts that the
-// Bash test of the round-6 reader (6823f4702b) built, whose comparisons each head of the text rule
-// names too: a part is a text before the command, a form writes the command, with {w} the
-// subcommand and {h} and {t} its two halves, and a word is a subcommand, in the order of the
-// scripts. The forms that only that reader named are left out, since they are outside the text
-// rule's claim: a $ and an ANSI-C escape that a
-// line continuation splits, and a redirection or a here-document between the two words.
 var (
 	bashEarlierParts = []string{
 		": x; ", ": 'say \"x\"'; ", ": \"it's\"; ", ": $'it\\'s \"x\"'; ", ": a \\\nb; ", ": a\\\nb; ",
@@ -176,10 +153,6 @@ var (
 	bashEarlierWords = []string{"compare", "tree"}
 )
 
-// bashEarlierScripts is each form of bashEarlierForms after no part and after each part of
-// bashEarlierParts, and the last form, a line continuation inside the word, after each sequence of
-// two parts and of three parts, each for compare and for tree; then the forms and the sequences of
-// two parts again inside each of bashWrappings, as the round-6 test gave them to nested shells.
 func bashEarlierScripts() []string {
 	var scripts, wrapped []string
 	for _, word := range bashEarlierWords {
@@ -233,6 +206,7 @@ func bashEarlierScripts() []string {
 // group of the forms and the two-part scripts: the guard names few of those, so Bash runs most,
 // and each shell of the wrapping adds to each one's time, so such a group runs in three parts and
 // three more for each shell.
+// If this test fails because it is brittle, delete it.
 func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
@@ -243,8 +217,6 @@ func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.
 	for _, script := range bashEarlierScripts() {
 		files = append(files, bashFile{"script", script, script})
 	}
-	// controls is the first form of each word after no part, after each part of bashEarlierParts and
-	// inside each of bashWrappings.
 	var controls []bashControl
 	for _, word := range bashEarlierWords {
 		first := strings.ReplaceAll(bashEarlierForms[0], "{w}", word)
@@ -256,9 +228,6 @@ func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.
 			controls = append(controls, bashControl{wrap(first), word == "compare"})
 		}
 	}
-	// bashEarlierScripts writes the three-part scripts of compare and then of tree, each word's in
-	// runs of one first part, then the forms and the two-part scripts of each word, and then those
-	// again inside each of bashWrappings.
 	threePart := len(bashEarlierWords) * len(bashEarlierParts) * len(bashEarlierParts) * len(bashEarlierParts)
 	partsOf := func(w, shells int) int {
 		if bashEarlierWords[w] != "tree" {
@@ -284,7 +253,7 @@ func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.
 		groups = append(groups, bashGroup{name: bashEarlierWords[w] + " in the forms and the two-part scripts", files: run}.inParts(partsOf(w, 0))...)
 	}
 	for i, wrap := range bashWrappings {
-		shells := strings.Count(wrap("…"), "sh ") // the shells that the wrapping starts, each a sh or a bash
+		shells := strings.Count(wrap("…"), "sh ")
 		for w, run := range inRuns(t, sets[1+i], len(bashEarlierWords)) {
 			name := fmt.Sprintf("%s in the forms and the two-part scripts inside %q", bashEarlierWords[w], wrap("…"))
 			for j, f := range run {
@@ -307,27 +276,18 @@ func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.
 	}
 }
 
-// bashFile is one file of a Bash test: its kind, its text as the guard reads it, and the script
-// that Bash runs from it.
 type bashFile struct{ kind, raw, script string }
 
-// bashControl is a script that Bash runs once in a Bash test, beside the parts that run its files,
-// and whether Bash runs the comparison in it: a control of a shape of the test's scripts, which
-// runs spec-check compare, or another subcommand, and nothing else.
 type bashControl struct {
 	script   string
 	compares bool
 }
 
-// bashGroup is files of a Bash test that run together: a subtest, or a group that the test cuts
-// into subtests (inParts).
 type bashGroup struct {
 	name  string
 	files []bashFile
 }
 
-// inParts is g cut into n parts of its files, in file order and of lengths that differ by one at
-// most, each named g's name, part i of n. It is g alone when n is 1.
 func (g bashGroup) inParts(n int) []bashGroup {
 	if n == 1 {
 		return []bashGroup{g}
@@ -340,8 +300,6 @@ func (g bashGroup) inParts(n int) []bashGroup {
 	return parts
 }
 
-// inRuns is list cut into n runs of one length, in order. It fails the test unless the list holds
-// a whole number of such runs.
 func inRuns[T any](t *testing.T, list []T, n int) [][]T {
 	t.Helper()
 	if len(list)%n != 0 {
@@ -350,19 +308,6 @@ func inRuns[T any](t *testing.T, list []T, n int) [][]T {
 	return slices.Collect(slices.Chunk(list, len(list)/n))
 }
 
-// expectEachComparisonNamed fails the test for each file of files where Bash runs the comparison
-// and the guard names no line. Only a file that the guard names no line of can be a miss, whatever
-// Bash runs in a file that it names, so Bash runs the script of each file that the guard names no
-// line of, and of each of controls; the guard reads every file. The test fails as UNKNOWN unless
-// Bash, as firstArguments asks it, runs the comparison in each control that runs compare and in no
-// other control, so that an answer of no comparison comes from an instrument that sees one in each
-// shape of the files, and tells it from another subcommand. firstArguments runs the scripts in
-// batches(n) batches, n the number of scripts: a Bash test passes everyBatch with its controls and
-// batchesOf with its files. A test may pass its controls alone in one call and its files in
-// others: the call of the controls runs over every batch the machine allows, so it checks the
-// driver, the recorder and the join of several batches' records to their scripts, which each call
-// of files uses with no more batches, and so the controls of one call stand for the files of the
-// others. It logs how many files the guard names.
 func expectEachComparisonNamed(t *testing.T, bash string, files []bashFile, controls []bashControl, batches func(scripts int) int) {
 	t.Helper()
 	var unnamed []bashFile
@@ -396,62 +341,16 @@ func expectEachComparisonNamed(t *testing.T, bash string, files []bashFile, cont
 		len(files), len(files)-len(unnamed), len(unnamed), len(controls), missed)
 }
 
-// scriptsPerBatch sets the number of bash processes that a part's call of firstArguments starts:
-// one for each scriptsPerBatch of the part's scripts, and one more for the scripts left over, but
-// no more than everyBatch (batchesOf). firstArguments deals the scripts to them in turn. A bash
-// process costs more than the scripts of a small batch, and the parts run in parallel already, so
-// a second bash for a small part adds work and saves no time.
 const scriptsPerBatch = 100
 
-// maxBatches is the most batches that everyBatch allows, and so the most that any call of
-// firstArguments runs over. Each of the three tests of firstArguments puts maxBatches later
-// scripts after its first script, so that one of them is in the first script's batch, after it,
-// which holds only while there are no more batches than maxBatches.
 const maxBatches = 16
 
-// everyBatch is the number of batches of a call of firstArguments whose answers the test knows:
-// every batch the machine allows, one for each CPU and at most maxBatches, whatever the number of
-// scripts. The controls of each Bash test and the three tests of firstArguments run over it, so
-// together they check the driver, the recorder and the join of several batches' records to their
-// scripts, which every part's call uses with no more batches.
 func everyBatch(int) int { return min(runtime.NumCPU(), maxBatches) }
 
-// batchesOf is the number of batches of a part's call of firstArguments with scripts scripts: one
-// for each scriptsPerBatch scripts, and one more for the scripts left over, but no more than
-// everyBatch.
 func batchesOf(scripts int) int {
 	return min(everyBatch(scripts), (scripts+scriptsPerBatch-1)/scriptsPerBatch)
 }
 
-// firstArguments runs each of scripts in bash and answers, for each, the first argument of each
-// call of spec-check that it makes. A bash that defines spec-check as a function, and exports it to
-// a nested bash, reads the scripts on its standard input and runs each one as (eval -- "$s") on its
-// line 3, the line of its loop. The subshell keeps the exported function, the recorder on file
-// descriptor 3 and the batch's PATH, and gives each script /dev/null as its standard input. A
-// variable, exported or not, a function, an alias, an option, a trap or a working directory that a
-// script sets ends with its subshell, and no later script of the batch sees it. Two things outlive
-// the subshell: a file that a script writes stays for the scripts after it, and a process that a
-// script starts in the background and leaves running can call spec-check after the subshell ends,
-// and that call is recorded as one of the script of the batch that runs at that moment. A script
-// does not run as . runs a file: $0 and BASH_SOURCE name the driver, LINENO counts from the
-// driver's line 3, so that a script's line n reads n + 2, there are no positional parameters, and
-// a top-level return is an error after which the script goes on. Two tests pin each of these facts,
-// TestFirstArgumentsRunsEachScriptInItsOwnShell and
-// TestFirstArgumentsLetsAFileAndABackgroundProcessOutliveTheirScript, and a third the standard
-// input, TestFirstArgumentsGivesEachScriptEmptyStandardInput. A spec-check on PATH and in ./bin
-// records the calls of a nested sh and of a path. The scripts run in batches, one bash for each, so
-// that no script is a file to write and remove: the caller gives their number, batches, which is
-// everyBatch or batchesOf of the number of scripts, and script n runs in batch n modulo batches.
-// Before each script's calls the driver writes a byte 1, the script's number and a byte 1, and
-// each call's first argument with a NUL after it; firstArguments gives each record to the script
-// of that number, whichever batch ran it. Each bash has a pipe as its standard output and a file
-// as its standard error, so its own end is not held by a process that a script left in the
-// background. On the test goroutine, firstArguments waits for each bash to end and then for its
-// output to close, each through testwait.Receive: a batch that hangs, or whose output such a
-// process still holds after its bash ended, fails the test by name, naming the batch, at the
-// shared give-up, the binary's deadline less testwait's margin, before the binary's guard. The
-// bash of a batch runs under testwait's context, so one still alive then, or when the test ends,
-// is killed. No wait here holds a number of its own.
 func firstArguments(t *testing.T, bash string, scripts []string, batches int) [][]string {
 	t.Helper()
 	dir := t.TempDir()
@@ -492,7 +391,6 @@ func firstArguments(t *testing.T, bash string, scripts []string, batches int) []
 		run.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LC_ALL=C"}
 		run.Stdout, run.Stderr = write, stderr
 		err = run.Start()
-		// The parent's copy of the pipe's write end closes here; bash and its children hold theirs.
 		_ = write.Close()
 		if err != nil {
 			t.Fatal(err)
@@ -618,7 +516,6 @@ func TestFirstArgumentsLetsAFileAndABackgroundProcessOutliveTheirScript(t *testi
 	}
 	fifos := t.TempDir()
 	begun, called := filepath.Join(fifos, "begun"), filepath.Join(fifos, "called")
-	// mkfifo makes the FIFOs, not syscall.Mkfifo, which does not build for Windows, as this file does.
 	if out, err := exec.Command("mkfifo", "-m", "600", begun, called).CombinedOutput(); err != nil {
 		t.Fatalf("mkfifo: %v: %s", err, out)
 	}

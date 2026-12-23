@@ -32,7 +32,7 @@ import (
 //     has an open child of its own in Dispatch;
 //   - a member whose parent is done;
 //   - a member of a tree whose root is done;
-//   - a member at a step of a role the deployment defines, with that step's open run, whose
+//   - a member at a step of a role the issue's plan defines, with that step's open run, whose
 //     record computes its step role from the step-run rows (stepRoleSQL), so the judgement's
 //     read of it reads step_starts.
 //
@@ -46,8 +46,8 @@ import (
 func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_record_test")
-	records := record.NewStore()
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+	records := record.NewStoreWithBlockerMerges("LEGION", time.Hour, func() time.Time { return now })
 	const (
 		root, child, grandchild, blocker = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-9"
 		member, doneParent               = "LEGION-4", "LEGION-5"
@@ -118,6 +118,14 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 				return err
 			}
 		}
+		if err := records.PutBlockerMergeReads(ctx, tx, []record.BlockerMerge{{
+			Issue: blocker, Seq: 4, ReadAt: now, Repo: "acme/widgets", Known: true,
+		}}); err != nil {
+			return err
+		}
+		if _, err := records.AcceptBlockerMerges(ctx, tx, child, 1, "merge", []string{grandchild}); err != nil {
+			return err
+		}
 		owed, err := record.NewOutboxRow(member, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleImplementer,
 			Generation: 1, Phase: phase.Implementing, Task: "Implement the change.", NeedsSlot: true}, now)
 		if err != nil {
@@ -174,6 +182,9 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		"the done root":                   len(facts.Roots) > 0,
 		"the child's open Dispatch child": len(facts.ChildWaits) > 0,
 		"the child's Dispatch row":        len(judged.Rows[child].Blockers) > 0,
+		"the blocker's merge observation": judged.Rows[blocker].Merge != nil && judged.Rows[blocker].Merge.Seq == 4 &&
+			judged.Rows[blocker].Merge.ReadAt.Equal(now),
+		"the child's accepted merge": judged.Rows[child].Accepted[grandchild] == "merge",
 	} {
 		if !found {
 			unread = append(unread, read)
@@ -193,6 +204,11 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	slices.Sort(scanned)
 	if !slices.Contains(scanned, "issues") {
 		t.Fatalf("the transaction counts scans of %v and none of issues: Postgres counted none of the judgement's reads", scanned)
+	}
+	for _, table := range []string{"blocker_merge_reads", "blocker_merge_acceptances"} {
+		if !slices.Contains(scanned, table) {
+			t.Errorf("the transaction counts scans of %v and none of %s", scanned, table)
+		}
 	}
 	var outside []string
 	for _, table := range scanned {

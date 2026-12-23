@@ -760,10 +760,13 @@ func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 	largest := maxPayload - bus.RelayFrameHeaderBytes(contracts.LegacyAgentSubject(holder))
 
 	// A publish under no key gets a minted one of a fixed width (publishHandler), so the forward's
-	// size is the same for every text of one length.
+	// size is the same for every text of one length. The forward carries the holder epoch of the
+	// claim the send resolves (sendToRole), which the size counts.
+	epoch := envelopeHolderEpoch(epochLeaderClaim(t, rig.deps.registry, role).HolderEpoch())
 	text := bandText(t, func(text string) int {
 		item := contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", Message: text}, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+id.New())
 		item.DedupeKey = roleForwardDedupePrefix + item.DedupeKey
+		item.HolderEpoch = epoch
 		return len(marshalListenerEnvelope(t, item))
 	}, largest)
 	publish := func(message string) *httptest.ResponseRecorder {

@@ -613,18 +613,18 @@ test("a window scrolled sideways reads as it does unscrolled", async ({ page }) 
   expect(said(await page.evaluate(measureLayout, { column: false }))).toEqual(expected);
 });
 
-// A row that measures text requires each pinned face in its document (`pinFontFaces`, which it
-// calls once, before the text it measures has drawn), and so does a layout reading, of the
-// document current when it reads (`expectPinnedFaces`). Both pass once the faces are made, and
+// A row that measures text pins its faces before its first load (`pinFontFaces`), and holds
+// that each pinned face is in the document it reads (`expectPinnedFaces`), as a layout reading
+// does of the document current when it reads. The check passes once the faces are made, and
 // again after the next load, with no font file requested; a face missing from the document fails
-// both, as a sheet that never reached the page would, and so does a face made from bytes the
+// it, as a sheet that never reached the page would, and so does a face made from bytes the
 // browser cannot read. And a page can replace its document after `page.goto` returns: the app
 // reloads when a lazy chunk fails to download, which a loaded box provokes
 // (`net::ERR_NETWORK_CHANGED`, seen in a trace of the agents row). The layout sheet and the faces
 // reach the new document without another call, so the reading taken there is still in the pinned
 // faces and with no transitions. Plant each fault after the page loads so the controls do
 // not depend on the execution order of two Playwright init scripts.
-test("a pinned face that does not load fails pinFontFaces and a reading, and the layout sheet reaches a document the page replaces", async ({
+test("a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces", async ({
   page,
 }) => {
   const origin = "http://layout-fonts.test";
@@ -638,8 +638,9 @@ test("a pinned face that does not load fails pinFontFaces and a reading, and the
   page.on("request", (request) => {
     if (request.resourceType() === "font") fontRequests.push(request.url());
   });
-  await page.goto(`${origin}/`);
   await pinFontFaces(page);
+  await page.goto(`${origin}/`);
+  await expectPinnedFaces(page);
 
   const firstDocument = await page.evaluate(() => performance.timeOrigin);
   await page.reload();
@@ -663,7 +664,6 @@ test("a pinned face that does not load fails pinFontFaces and a reading, and the
       }
     }
   });
-  await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700 (no FontFace)");
   await expect(expectPinnedFaces(page)).rejects.toThrow("Liberation Sans 700 (no FontFace)");
 
   await page.goto(`${origin}/`);
@@ -673,6 +673,21 @@ test("a pinned face that does not load fails pinFontFaces and a reading, and the
     document.fonts.add(unreadable);
   });
   await expect(expectPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
+});
+
+// A page that loaded a document before its first pin is refused: that document drew in other
+// faces, and a width the page measured then would stay.
+test("pinFontFaces refuses a page that loaded a document before its first pin", async ({
+  page,
+}) => {
+  const origin = "http://layout-fonts.test";
+  await page.route(`${origin}/`, (route) =>
+    route.fulfill({ body: "<!doctype html><p>words</p>", contentType: "text/html" })
+  );
+  await page.goto(`${origin}/`);
+  await expect(pinFontFaces(page)).rejects.toThrow(
+    "pinFontFaces comes before the page's first goto"
+  );
 });
 
 /** The poll of the settle wait from which the settle row lets the shown document's own count

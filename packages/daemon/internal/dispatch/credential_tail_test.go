@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -26,7 +27,7 @@ func TestTheDispatchClientsErrorHoldsNoTailOfThePassword(t *testing.T) {
 		"a head of digits before a slash": {"http://legion:48213579" + "/madeuptail@dispatch.invalid", "48213579"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := New(tc.route, BearerTransport("dispatch-token", nil)).Whoami(context.Background())
+			_, err := New(tc.route, dispatchtest.Contract, BearerTransport("dispatch-token", nil)).Whoami(context.Background())
 			if err == nil {
 				t.Fatal("Whoami = nil, want the failed dial")
 			}

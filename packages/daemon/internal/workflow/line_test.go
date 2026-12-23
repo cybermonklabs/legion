@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -76,7 +77,7 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 	}
 }
 
-// A step of a role the deployment defines runs as the phase step, whatever its type: the walk of
+// A step of a role the issue's plan defines runs as the phase step, whatever its type: the walk of
 // the stored steps `implementer checker linter`, whose checker does review work and whose linter
 // does work of a type of the deployment's own, is the implementer's phase, step two times, then
 // Legion's own retro and merge. The line is read from each step's role, never from its type.
@@ -410,7 +411,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 	t.Parallel()
 	t.Run("two passes", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 2)
 
@@ -422,7 +423,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 
 	t.Run("a move back from step 3 to step 2", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := deploymentEngine()
+		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Step)
 		seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
 
@@ -442,7 +443,7 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 func TestTheFifthReturnFromOneStepOfStepToAnotherFiresTheHook(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := deploymentEngine()
+	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Step)
 	seedTwoDeploymentSteps(t, pool, root.Key, root.Generation, 3)
 

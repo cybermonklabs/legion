@@ -204,10 +204,19 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
 	tree treeSnapshot, architect claim.Token, published error,
 ) error {
-	// The notice as the publish sent it, and the key of its row's marks (Notice.Published; the
-	// publish itself went under Notice.PublishKey), derived here rather than passed in, so no
-	// caller can hand this answer one notice's text under another's key.
+	// Keep the key of the row's local marks (Notice.Published), not the key sent to the listener
+	// (Notice.PublishKey). A copy queued after a retry must carry the notice that retry sent,
+	// decoded from the row's first publish rather than recomposed from its queued payload.
 	notice, key := payload.Published(row.ID)
+	if first := row.FirstPublish; first != nil {
+		// Into a value of its own: a decode onto the notice above would leave every field the kept
+		// bytes do not name as the row's payload states it.
+		var sent record.Notice
+		if err := json.Unmarshal([]byte(first.Payload), &sent); err != nil {
+			return fmt.Errorf("read the notice outbox row %d sent first: %w", row.ID, err)
+		}
+		notice = sent
+	}
 	var notDelivered notify.ErrNotDelivered
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
@@ -281,8 +290,8 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			return err
 		}
 		if coming {
-			return routineWaiting{err: fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
-				errNoticeWaits, architect, row.Issue, published)}
+			return wait.Routine(fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
+				errNoticeWaits, architect, row.Issue, published))
 		}
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
@@ -489,12 +498,12 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // and waited for a receipt that never came. So does the relaunch window, until the claim's agent
 // has taken the Envoy role back. Every such failure is queued, a late receipt from the claim's own
 // session too: a Go relaunch resumes the claim's session id, so a failure naming it cannot tell the
-// stopped process from the relaunched one, and a copy the session already has costs one frame its
-// plugin drops, where a skipped copy the relaunched process never saw is a notice lost.
+// stopped process from the relaunched one.
 //
 // The notice goes back through the executor as a new row of its issue, counted in its Resends,
 // so it is routed, fenced and held as any notice is, and it is published under the dedupe key of
-// the row it copies (Notice.PublishKey), so a session that did get the forward recognises the copy.
+// the row it copies (Notice.PublishKey). Its Resends count changes the payload, so the listener
+// does not treat the copy as a repeat of the original.
 // A copy of a catch-up the pacing held carries that row's reserved moments, so that the publish
 // which does reach the architect writes the one wake line (noticeAnswered); a copy an earlier
 // listener's report queues carries none, and is owed none, because that publish was answered and
@@ -502,7 +511,7 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // A copy is due at once when copyDueAtOnce says so, and otherwise after the next of
 // noticeReholdDelays. It is queued again once per delay; the failure of its last copy is logged
 // and queues nothing. Each published copy of a row is queued again once, marked processed under
-// the row's dedupe key and the copy's count: a publish whose 200 was lost is retried under the
+// the row's local key and the copy's count: a publish whose 200 was lost is retried under the
 // same key, an earlier listener reports each failed forward under a fresh event id, and during a
 // rollout one publish can draw both a 504 from one listener and an exception from another, which
 // queue one copy between them.
@@ -542,12 +551,20 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	if err != nil {
 		return err
 	}
-	if !holdsRole(held) {
+	if held.ProjectReleased() || !holdsRole(held) {
 		root, lingers, err := r.issueTree(ctx, issue)
 		if err != nil {
 			return err
 		}
-		if stoppedWithTree(lingers, held) {
+		stopped := stoppedWithTree(lingers, held)
+		if lingers && !stopped && held.ProjectReleased() {
+			_, starts, err := r.bootStartComing(ctx, held)
+			if err != nil {
+				return err
+			}
+			stopped = !starts
+		}
+		if stopped {
 			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
 				return err
 			}

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // fixtureRank is the test board's default, with no rank inherited from blocked issues.
@@ -97,7 +98,7 @@ func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the rank reader to return", done)
 	})
 }
 
@@ -256,6 +257,6 @@ func startFixtureOwedPasses(t *testing.T, w *workflowRuntime) {
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the owed-pass timer to return", done)
 	})
 }

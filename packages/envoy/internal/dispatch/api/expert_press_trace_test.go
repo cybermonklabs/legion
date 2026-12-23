@@ -21,15 +21,18 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestExpertPressStatementCounts(t *testing.T) {
@@ -82,11 +85,16 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
-	// The ask reads, the answers and the comment posts (an ask reply's among them) each first read
-	// the caller's viewer, one statement and one round trip, before the handler: the hidden-target
-	// check (withinSeenTarget). Here no project is private, so that viewer sees every row and the
-	// check reads nothing more; where one is, it reads whether the caller sees the ask or the issue
-	// too (seenAskStatement, seenIssueStatement).
+	// Each request also resolves its caller's viewer once, in the sight gate before its handler
+	// (holdToSight, access.VisibleProjectsSQL): one statement and one round trip of every count.
+	// The hidden-target check (withinSeenTarget) on the answers and the comment posts reads that
+	// same viewer, so it adds no statement here, where no project is private and that viewer sees
+	// every row; where one is, it reads whether the caller sees the ask or the issue too
+	// (seenAskStatement, seenIssueStatement).
+	// The Send commits its attempt and its delivery intent and sends nothing itself: after its
+	// commit it reads its attempt once the outbox's relay has settled it (the rig's
+	// afterDeliveryCommit), then the receipt that settle appended (awaitRelayOutcome, relayReceipts),
+	// and the listener's send and its settle are the relay's, on no request (dispatch://INFRA-7343).
 	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no
@@ -94,26 +102,45 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13,
 		"bearer-get-ask":             11,
-		expertPressColdComments:      5,
-		expertPressKeptComments:      8,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
 		"cookie-post-answer":         36,
 		"cookie-post-comment":        35,
-		expertPressSendName:          36,
+		expertPressSendName:          26,
 		expertPressBlockAnswer:       50,
 		expertPressBlockAnswerChange: 56,
 		expertPressAskReply:          37,
+		// The scope gate authenticates the cookie once and carries its caller to the handler.
+		// The sight gate reads the viewer once. The two data statements also resolve project
+		// visibility inside their own reads. The list's import shape (importFirst) adds the
+		// exporting transaction's begin, snapshot export and ask statement, the importing
+		// transaction's begin, snapshot import and thread statement, and each transaction's
+		// rollback. Counts add the two count statements, without a transaction. Display
+		// trees change none of these counts.
+		// The list's other shape, the thread statement on the
+		// exporter's own transaction, is pinned on a pool of one connection
+		// (inbox.TestReadIsTwoStatementsOverOneSnapshot). The shared agent token holds no person
+		// scope, so the subtest reads as the page does, by the cookie.
+		meInboxCookieList:          10,
+		meInboxCookieListNoTrees:   10,
+		meInboxCookieCounts:        4,
+		meInboxCookieCountsNoTrees: 4,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
-		expertPressColdComments:      5,
-		expertPressKeptComments:      8,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
 		"cookie-post-answer":         12,
 		"cookie-post-comment":        11,
-		expertPressSendName:          21,
+		expertPressSendName:          12,
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          12,
+		meInboxCookieList:            10,
+		meInboxCookieListNoTrees:     10,
+		meInboxCookieCounts:          4,
+		meInboxCookieCountsNoTrees:   4,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
@@ -122,6 +149,29 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		}
 	}
 	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
+	t.Run("me inbox", func(t *testing.T) {
+		for _, tc := range []expertPressCase{
+			{name: meInboxCookieList, method: http.MethodGet, path: "/api/v2/me/inbox", status: http.StatusOK, importFirst: true},
+			{name: meInboxCookieListNoTrees, method: http.MethodGet, path: "/api/v2/me/inbox", status: http.StatusOK, importFirst: true, withoutTrees: true},
+			{name: meInboxCookieCounts, method: http.MethodGet, path: "/api/v2/me/inbox?shape=counts", status: http.StatusOK},
+			{name: meInboxCookieCountsNoTrees, method: http.MethodGet, path: "/api/v2/me/inbox?shape=counts", status: http.StatusOK, withoutTrees: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, trace := rig.traced(t, tc)
+				trace.mu.Lock()
+				defer trace.mu.Unlock()
+				viewerReads := 0
+				for _, event := range trace.events {
+					if event.kind == expertPressQuery && event.sql == access.VisibleProjectsSQL && !event.failed {
+						viewerReads++
+					}
+				}
+				if viewerReads != 1 {
+					t.Errorf("standalone viewer gate queries = %d, want 1", viewerReads)
+				}
+			})
+		}
+	})
 	rig.runPreparedWrites(t, issueKey, nil)
 	// A comment of a text no other test writes, posted without display trees, leaves the kept read
 	// a new row whose tree is in no process cache, however the parallel tests that write the
@@ -138,6 +188,15 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// their side tables, and keeps every other row.
 	t.Run(expertPressKeptComments, func(t *testing.T) { rig.readKeptComments(t, issueKey) })
 }
+
+// The me inbox subtest's requests: the one Inbox read, as the list and as the counts alone, by the
+// cookie, with display trees and without.
+const (
+	meInboxCookieList          = "cookie-get-me-inbox"
+	meInboxCookieListNoTrees   = "cookie-get-me-inbox-no-trees"
+	meInboxCookieCounts        = "cookie-get-me-inbox-counts"
+	meInboxCookieCountsNoTrees = "cookie-get-me-inbox-counts-no-trees"
+)
 
 // readKeptComments reads issueKey's comment list again once writes changed it, after the
 // background work those writes handed the server has run.
@@ -211,6 +270,10 @@ type expertPressCase struct {
 	status             int
 	bearer             bool
 	treePath           string
+	// withoutTrees sends a cookie request without Dispatch-Trees; importFirst holds the Inbox
+	// read's ask statement until its importer holds a connection (inbox.WithImportFirst), so the
+	// read takes its import shape whichever half would end first.
+	withoutTrees, importFirst bool
 }
 
 func expertPressCases(issueKey, askID, option string) (reads, writes []expertPressCase) {
@@ -406,15 +469,37 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	}
 	// The settle delay is past every -timeout this package runs under (xidFixtureSettlesNothing),
 	// so no settlement runs on its own timer during a test and the quiet wait counts none armed;
-	// a test settles a document when it needs it settled (settle).
+	// a test settles a document when it needs it settled (settle). The relay runs beside the
+	// server: the baseline's answers carry each press's side question as the relay sent it.
 	var deps Deps
-	rig.handler, _, deps = newTestServer(t, testServerOptions{
+	var served *server
+	rig.handler, _, deps, served = newRegisteredTestServer(t, testServerOptions{
 		store:    database,
 		tracer:   tracer,
 		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		envoyURL: listener.URL,
 		settle:   xidFixtureSettlesNothing,
+		relay:    true,
 	})
+	// A Send commits its delivery intent and sends nothing itself; its request then reads its
+	// attempt until the outbox's relay beside the server has settled it (awaitRelayOutcome): once
+	// where the relay settled first, twice where it settled while the request waited. The rig holds
+	// each such request between its commit and its wait until the relay has settled the attempt,
+	// read on a context no trace counts, so the request reads it once, settled, on every run.
+	served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) {
+		if write.PostKind != model.IntentPostMessage {
+			return
+		}
+		testwait.Until(t, "the relay to settle the send's attempt", func() (string, bool) {
+			var state string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select state from message_deliveries where message_id = $1 order by attempt desc limit 1
+			`, write.PostID).Scan(&state); err != nil {
+				t.Fatalf("read the send's attempt: %v", err)
+			}
+			return state, state != model.DeliveryStatePending
+		})
+	}
 	var ok bool
 	if rig.documents, ok = deps.Docs.(*docs.Service); !ok {
 		t.Fatalf("the test server's document service is a %T, want *docs.Service", deps.Docs)
@@ -447,7 +532,9 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 		request.Header.Set("Authorization", "Bearer agent-token")
 	} else {
 		request.AddCookie(rig.cookie)
-		request.Header.Set(displayTreesHeader, "1")
+		if !tc.withoutTrees {
+			request.Header.Set(displayTreesHeader, "1")
+		}
 		if tc.method == http.MethodPost {
 			request.Header.Set(contracts.DispatchLoginHeader, signedInLogin)
 			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
@@ -456,6 +543,9 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 
 	trace := &expertPressRequestTrace{}
 	ctx := t.Context()
+	if tc.importFirst {
+		ctx = inbox.WithImportFirst(ctx)
+	}
 	observeListener := tc.name == expertPressSendName
 	if observeListener {
 		trace = &rig.sendTrace

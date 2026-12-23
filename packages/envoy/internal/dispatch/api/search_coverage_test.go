@@ -256,6 +256,11 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 //nolint:paralleltest // it shortens embedqueue's coverage statement timeout for the whole process (embedqueue.ShortenCoverageBoundForTest).
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	statements := &backendStatements{}
+	// No outbox beside the server: the last check compares the pool's acquired connections with
+	// the count read before the request, and an outbox on the same pool takes and gives back
+	// connections of its own (its hold's renewal every second, its scans), so the count read
+	// before could hold one of the outbox's, and the check would wait for the outbox to hold the
+	// same number again.
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: statements})
 	ctx := context.Background()
 	fillCoverageCounts(t, database)

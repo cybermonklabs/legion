@@ -13,6 +13,10 @@
       "types": "./src/custom-entry.ts",
       "bun": "./src/custom-entry.ts"
     },
+    "./grown-fold": {
+      "types": "./src/grown-fold.ts",
+      "bun": "./src/grown-fold.ts"
+    },
     "./context-request": {
       "types": "./src/context-request.ts",
       "bun": "./src/context-request.ts"
@@ -20,6 +24,14 @@
     "./injected-user-turns": {
       "types": "./src/injected-user-turns.ts",
       "bun": "./src/injected-user-turns.ts"
+    },
+    "./card-content": {
+      "types": "./src/card-content.ts",
+      "bun": "./src/card-content.ts"
+    },
+    "./read-once": {
+      "types": "./src/read-once.ts",
+      "bun": "./src/read-once.ts"
     },
     "./pi-types": {
       "types": "./src/pi-types.ts",

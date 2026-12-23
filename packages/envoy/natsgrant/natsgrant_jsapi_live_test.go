@@ -48,9 +48,8 @@ func logged(t *testing.T, ctr interface {
 	testwait.Until(t, "a line of the server's log holding "+strconv.Quote(what), func() (string, bool) {
 		logs, err := ctr.Logs(context.Background())
 		require.NoError(t, err, "read the server's log")
-		defer logs.Close()
 		read, err := io.ReadAll(logs)
-		require.NoError(t, err, "read the server's log")
+		require.NoError(t, errors.Join(err, logs.Close()), "read the server's log")
 		return string(read), strings.Contains(string(read), what)
 	})
 }

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -47,6 +48,16 @@ func (b *recordingBus) PublishEachWithin(_ context.Context, item contracts.Envel
 		published(item.Topic, false, false)
 	}
 	return nil
+}
+
+// MaxPayload answers the max payload of a hub at NATS's default, 1 MiB.
+func (b *recordingBus) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
+
+func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ time.Duration, published func(string, bool, bool)) (uint64, error) {
+	if err := b.PublishEachWithin(ctx, item, published); err != nil {
+		return 0, err
+	}
+	return uint64(b.calls), nil
 }
 
 // topics are the topics the bus was handed, in order, which is what a fan-out case states.
@@ -94,6 +105,12 @@ func testEnvelope(topic string) contracts.Envelope {
 		Supersedes:     "evt_01HQ8XXXXXXXXXXXXXXXXXXXXX",
 		Urgency:        "normal",
 		ExpectsReply:   contracts.ExpectsReplyOptional,
+		GithubEvent:    "issue_comment",
+		GithubBody:     `{"action":"created","comment":{"body":"looks good"}}`,
+		GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{
+			BodyOmitted: "a test marker", BodyBytes: 2 << 20, Event: "issue_comment", Delivery: "d34db33f-0000-4000-8000-000000000001",
+			Repository: "cybermonklabs/legion", ObjectID: "1", Number: "7706",
+		},
 	}
 }
 

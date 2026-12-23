@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// threeWay builds a git history from base: upstream changes it as U, branch as H, and returns the
-// store and the carry's one merge of H onto U over the base, U first, as an adapter receives it.
 func threeWay(t *testing.T, base map[string]string, upstream, branch func(dir string)) (*gitx.Repo, Merge) {
 	t.Helper()
 	ctx := context.Background()
@@ -35,7 +33,6 @@ func threeWay(t *testing.T, base map[string]string, upstream, branch func(dir st
 	return r, Merge{Tree: result.Tree, Head: h, Upstream: u, Target: "main", Stages: result.Stages}
 }
 
-// at is the object tree holds at p, or "" where it holds none.
 func at(t *testing.T, r *gitx.Repo, tree, p string) string {
 	t.Helper()
 	oid, err := r.Line(context.Background(), "rev-parse", "--verify", "-q", tree+":"+p)
@@ -45,7 +42,6 @@ func at(t *testing.T, r *gitx.Repo, tree, p string) string {
 	return oid
 }
 
-// stageOID is the object m.Stages holds for p at stage, or "" where it holds none.
 func stageOID(m Merge, p string, stage int) string {
 	i := slices.IndexFunc(m.Stages, func(s gitx.Stage) bool { return s.Path == p && s.Number == stage })
 	if i < 0 {
@@ -54,7 +50,6 @@ func stageOID(m Merge, p string, stage int) string {
 	return m.Stages[i].OID
 }
 
-// write returns a step of threeWay that writes files.
 func write(t *testing.T, files map[string]string) func(string) {
 	return func(dir string) { testrepo.Write(t, dir, files) }
 }

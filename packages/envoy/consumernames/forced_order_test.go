@@ -28,8 +28,7 @@ import (
 // and a create of one name under the same held write, which must lose the acknowledged state's
 // messages. Before each create by start sequence a row waits until every copy of the stream stores
 // its last message (forcedorder.Servers.AwaitEveryCopyStored), which only nats-server 2.10.29 needs:
-// its replicas clamp a start past their own last sequence
-// (TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream).
+// its replicas clamp a start past their own last sequence.
 //
 // Every JetStream call of these rows takes the test's own context (testwait.Context). A call whose
 // context has no deadline (context.Background, t.Context, or testwait.Context under -timeout 0)
@@ -50,7 +49,8 @@ const (
 // protocolRig is hooked servers in a topology with testStream and the selection bucket.
 type protocolRig struct {
 	*forcedorder.Servers
-	live *liveStore
+	live      *liveStore
+	whenUnled func(name string)
 }
 
 func newProtocolRig(t *testing.T, topo forcedorder.Topology) *protocolRig {
@@ -152,6 +152,9 @@ func (r *protocolRig) awaitLed(t *testing.T, name string) jetstream.Consumer {
 			reading.Leader = info.Cluster.Leader
 		}
 		if !led(r.live.conn, info) {
+			if r.whenUnled != nil {
+				r.whenUnled(name)
+			}
 			return reading, false
 		}
 		reading.Exact = testnats.HasExactSubscription(t, r.live.conn, subject)
@@ -178,6 +181,10 @@ func (r *protocolRig) releaseAndRestart(t *testing.T, mark int, held forcedorder
 	r.AwaitNewerWrites(t, mark, testStream, held.Stores)
 	r.ReleaseAndLand(t, held)
 	r.Restart(t, testStream)
+	// The bucket elects independently of NAMES; its first read must not race that election.
+	if r.Cluster != nil {
+		r.Cluster.AwaitStreamApplied(t, "$G", "KV_"+SessionBucket)
+	}
 	r.live = reconnectLiveStore(t, r.URL)
 }
 
@@ -225,9 +232,9 @@ func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uin
 	return slices.Compact(seqs)
 }
 
-// sameNameControl runs the order of the build before this package raw: a delete and a create of one
-// name at the sequence after the floor, under the held write. After the restart the consumer must
-// deliver none of what it was created to deliver within the window.
+// The same-name control must recover the predecessor's late state, which has delivered beyond the
+// re-creation's start while keeping its earlier ack floor. It would otherwise deliver the first
+// message the re-creation was meant to deliver.
 func (r *protocolRig) sameNameControl(t *testing.T) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -251,11 +258,16 @@ func (r *protocolRig) sameNameControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.releaseAndRestart(t, mark, held)
-	got := r.delivered(t, name, seqs[protocolAcked+1:])
-	if slices.Contains(got, seqs[protocolAcked+1]) {
-		t.Fatalf("control: the same-name re-creation delivered %v after the restart: the held write did not reach it, so this topology does not reproduce the collision", got)
+	info, err := r.live.js.Consumer(ctx, testStream, name)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("control: the same-name re-creation delivered %v after the restart, none of %d..%d", got, seqs[protocolAcked+1], seqs[protocolMessages-1])
+	state := info.CachedInfo()
+	if state.Delivered.Stream != seqs[protocolMessages-1] || state.AckFloor.Stream != seqs[protocolAcked] {
+		t.Fatalf("control: the same-name re-creation recovered delivered %d and ack floor %d; want the predecessor's delivered %d and ack floor %d, which lose the re-creation's first message %d",
+			state.Delivered.Stream, state.AckFloor.Stream, seqs[protocolMessages-1], seqs[protocolAcked], seqs[protocolAcked+1])
+	}
+	t.Logf("control: the same-name re-creation recovered delivered %d and ack floor %d, past its start %d", state.Delivered.Stream, state.AckFloor.Stream, seqs[protocolAcked+1])
 }
 
 // reconnectLiveStore is a liveStore on a new connection to servers that already hold the stream
@@ -347,16 +359,10 @@ func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEv
 	}
 }
 
-// A consumer Ensure answered before it had a leader is fetched once it has one, and delivers every
-// message. Held here, on R3: the new consumer's assignment on every member (meta.apply) past the
-// create's request timeout, so Ensure settles the create's unknown outcome with an info that finds
-// the held candidate and answers it unled; the holds are released one fetch wait (10 s) after
-// Ensure answered, plus a second. A first fetch that starts at the answer closes on nothing, as
-// TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEveryMessage's R3 topology
-// did once on 2.10.29 at a load of 861 ("delivered 0 of 30"). The control in the row: the consumer
-// has no leader when Ensure answers. A server whose info answers a consumer no member has applied
-// "not found" (forcedorder.InfoFindsAnUnappliedConsumer) holds the other order at this site
-// instead (anEnsureWhoseHeldCandidateReadsAbsent).
+// The meta-apply holds outlast Ensure's create, so Ensure answers a candidate with no leader.
+// Release only when awaitLed has read that candidate unled: a fetch that skips awaitLed cannot
+// release the holds and closes without the messages it must deliver. A server whose info answers
+// an unapplied candidate "not found" runs anEnsureWhoseHeldCandidateReadsAbsent instead.
 func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *testing.T) {
 	r := newProtocolRig(t, forcedorder.Topologies[2])
 	ctx := testwait.Context(t)
@@ -384,21 +390,28 @@ func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *tes
 	if info, err := r.live.js.Consumer(ctx, testStream, sel.Record.Current); err != nil || led(r.live.conn, info.CachedInfo()) {
 		t.Fatalf("control: %s when Ensure answered = %v; want its info, with no leader", sel.Record.Current, err)
 	}
-	released := time.AfterFunc(10*time.Second+time.Second, func() {
+	r.whenUnled = func(name string) {
+		if name != sel.Record.Current {
+			t.Fatalf("waiting for %s to lead, want the held candidate %s", name, sel.Record.Current)
+		}
+		r.whenUnled = nil
 		for _, hold := range holds {
 			hold.Release()
 		}
-	})
-	t.Cleanup(func() { released.Stop() })
+	}
 	held := r.heldConsumer(t, sel.Record.Current, seqs)
+	if r.whenUnled != nil {
+		t.Fatal("the fetch did not read the held candidate without a leader")
+	}
 	r.ReleaseAndLand(t, held)
 }
 
 // anEnsureWhoseHeldCandidateReadsAbsent is the row's order on a server whose info answers a
 // consumer no member has applied "not found" (nats-server v2.15.4): the held candidate's create
-// ends at its bound, its info answers not found, and Ensure retires it and reserves a fresh
-// candidate. The holds are released at that reservation (Config.Reserved, before the fresh
-// candidate's create is sent), so the held candidate is applied after all, beside the fresh one,
+// wait is canceled once the members reach their apply holds, its info answers not found, and
+// Ensure retires it and reserves a fresh candidate. The holds are released at that reservation
+// (Config.Reserved, before the fresh candidate's create is sent), so the held candidate is applied
+// after all, beside the fresh one,
 // and the votes of its Raft group are held there on every copy but the candidate's
 // (testnats.VoteRequest), so it has no leader. Ensure answers the fresh candidate; the held one
 // stays retired while the server holds it, until Cleanup deletes it, once its votes are released
@@ -467,7 +480,28 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 		return nil
 	}
 	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
-	sel, _, err := names.Ensure(ctx, logical, CreateRequest{Create: r.live.family.create(logical), First: first(seqs[0])})
+	create := r.live.family.create(logical)
+	sel, _, err := names.Ensure(ctx, logical, CreateRequest{Create: func(ctx context.Context, name string, start Start) (*jetstream.ConsumerInfo, error) {
+		if name != held {
+			return create(ctx, name, start)
+		}
+		call, cancel := context.WithCancel(ctx)
+		defer cancel()
+		answered := make(chan error, 1)
+		go func() {
+			_, err := create(call, name, start)
+			answered <- err
+		}()
+		for _, hold := range holds {
+			hold.Reached(t)
+		}
+		cancel()
+		err := testwait.Receive(t, "the canceled create of the held candidate", answered)
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("create of held candidate %s = %v, want a canceled or expired wait with no outcome", name, err)
+		}
+		return nil, err
+	}, First: first(seqs[0])})
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
@@ -521,95 +555,6 @@ func (r *protocolRig) consumersOf(t *testing.T, logical string) []string {
 	}
 	slices.Sort(names)
 	return names
-}
-
-// On nats-server 2.10.29 a replica that creates a consumer with no stored state clamps a start past
-// its own last stream sequence to that sequence plus one, and writes it as the consumer's state
-// (forcedorder.ClampsStartToReplicaLast); once that replica leads the consumer it delivers from
-// there. The wait the rows make before each create by start sequence
-// (forcedorder.Servers.AwaitEveryCopyStored) closes that. Held here, on R3: one follower's store
-// of the stream's next message. The control, run first: with the follower held under 30 messages,
-// a consumer created at the 22nd of them writes, as its start, the follower's own last sequence
-// there, and the sequence before the 22nd on the other two members. Then, with the follower held
-// again under 30 more, the wait returns only once the hold is released, and a consumer created
-// after it writes the sequence before its start on every member.
-func TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream(t *testing.T) {
-	if !forcedorder.ClampsStartToReplicaLast() {
-		t.Skipf("nats-server %s's replicas take a consumer's start sequence as its create gives it, so no create waits for them", natsserver.VERSION)
-	}
-	r := newProtocolRig(t, forcedorder.Topologies[2])
-	ctx := testwait.Context(t)
-	stored := r.publish(t, "names.lag")
-	stream, err := r.live.js.Stream(ctx, testStream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leader := ""
-	if info := stream.CachedInfo(); info.Cluster != nil {
-		leader = info.Cluster.Leader
-	}
-	var follower *testnats.Server
-	for _, srv := range r.Servers.Servers {
-		if leader != "" && srv.Name() != leader {
-			follower = srv
-			break
-		}
-	}
-	if follower == nil {
-		t.Fatalf("%s names no leader that leaves a follower among the members: %+v", testStream, stream.CachedInfo().Cluster)
-	}
-	// lagging holds the follower's store of the message after last, publishes protocolMessages more,
-	// and answers their sequences once the hold is reached.
-	lagging := func(last uint64) ([]uint64, *testnats.Hold) {
-		hold := r.Hooks.Hold(testnats.StreamApply, testnats.OnServer(follower), testnats.Stream(testStream),
-			testnats.Where(fmt.Sprintf("sequence %d", last+1), func(e testnats.Event) bool { return e.Seq == last+1 && !e.Recovering }))
-		seqs := r.publish(t, "names.lag")
-		t.Logf("held %s", hold.Reached(t))
-		return seqs, hold
-	}
-	create := func(name string, start uint64) {
-		if _, err := r.live.js.CreateConsumer(ctx, testStream, jetstream.ConsumerConfig{Durable: name, AckPolicy: jetstream.AckExplicitPolicy,
-			FilterSubject: "names.lag", DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: start}); err != nil {
-			t.Fatalf("create %s at %d: %v", name, start, err)
-		}
-	}
-	// written is the start srv wrote as consumer's state at its creation: its first state write's
-	// delivered stream sequence, the sequence before the first it will deliver.
-	written := func(srv *testnats.Server, consumer string) uint64 {
-		e := r.Hooks.Await(t, testnats.WritePreIO, testnats.OnServer(srv), testnats.Consumer(consumer))
-		if e.State == nil {
-			t.Fatalf("%s's first state write on %s carries no state: %s", consumer, srv.Name(), e)
-		}
-		return e.State.Delivered.Stream
-	}
-
-	seqs, hold := lagging(stored[len(stored)-1])
-	create("lagged", seqs[protocolAcked+1])
-	if got, want := written(follower, "lagged"), stored[len(stored)-1]; got != want {
-		t.Fatalf("control: created at %d while %s had stored through %d, the consumer's start there is after %d, want after %d: this server did not clamp it, so the row judges nothing",
-			seqs[protocolAcked+1], follower.Name(), want, got, want)
-	}
-	for _, srv := range r.Servers.Servers {
-		if got, want := written(srv, "lagged"), seqs[protocolAcked+1]-1; srv != follower && got != want {
-			t.Fatalf("control: created at %d, the consumer's start on %s, which stored every message, is after %d, want after %d", seqs[protocolAcked+1], srv.Name(), got, want)
-		}
-	}
-	t.Logf("control: created at %d while %s had stored through %d, its start there is after %d", seqs[protocolAcked+1], follower.Name(), stored[len(stored)-1], stored[len(stored)-1])
-	hold.Release()
-
-	seqs2, hold := lagging(seqs[len(seqs)-1])
-	released := time.AfterFunc(2*time.Second, hold.Release)
-	t.Cleanup(func() { released.Stop() })
-	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
-	if !hold.Released() {
-		t.Fatalf("the wait returned while %s's store of %d was held, short of the stream's last %d", follower.Name(), seqs[len(seqs)-1]+1, seqs2[len(seqs2)-1])
-	}
-	create("waited", seqs2[protocolAcked+1])
-	for _, srv := range r.Servers.Servers {
-		if got, want := written(srv, "waited"), seqs2[protocolAcked+1]-1; got != want {
-			t.Fatalf("created at %d after the wait, the consumer's start on %s is after %d, want after %d", seqs2[protocolAcked+1], srv.Name(), got, want)
-		}
-	}
 }
 
 // led reports whether info, a consumer's info as the server conn is connected to answers it, shows

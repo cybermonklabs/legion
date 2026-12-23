@@ -154,13 +154,15 @@ func importNames(file *ast.File, importPath string) map[string]bool {
 
 // Each program reads its environment at one entry point before its settings table.
 // Product packages receive validated values, never an unrestricted environment reader.
+// Dispatch's processEnvironNames reads variable names, not their values, so config check can
+// report names absent from the table.
 func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name           string
 		roots, allowed []string
 	}{
-		{"dispatch", []string{"../../cmd/dispatch", "../dispatch"}, []string{"../../cmd/dispatch/settings.go os.LookupEnv"}},
+		{"dispatch", []string{"../../cmd/dispatch", "../dispatch"}, []string{"../../cmd/dispatch/settings.go os.LookupEnv", "../../cmd/dispatch/settings.go os.Environ"}},
 		{"receiver", []string{"../../cmd/intake-receiver", "../intake"}, []string{"../../cmd/intake-receiver/main.go os.Environ"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -23,19 +23,20 @@ func publishes(r core.Rules, subject string) bool {
 }
 
 // Only Dispatch's NATS user may publish directly on Dispatch's lane, and only the user of the
-// listener that receives GitHub's webhook may publish directly on GitHub's lane and on the CI lane,
-// which Dispatch's set also keeps open (natsgrant.Dispatch says why). The Legion daemon trusts an
-// event on Dispatch's lane or GitHub's as its source's. The grants are
+// listener that receives GitHub's webhook and Dispatch's user may publish directly on GitHub's lane
+// and on the CI lane (natsgrant.Dispatch says why Dispatch's set keeps both open). The Legion
+// daemon trusts an event on Dispatch's lane or GitHub's as its source's. The grants are
 // natsgrant's: this test reads them through core's wrapper, as a hub renders them, and
 // natsgrant's own TestOnlyDispatchMayPublishItsLane holds the same rows over natsgrant. A session
 // on a shared host user can still have a message stored under each lane, by a stream update that
 // adds a subject transform or a republish, until the host's sessions connect through the auth
 // service; this test checks the deny alone. Every other set built on the listener
 // grant still publishes the rest of notifications.>, a role lane among them. Dispatch's user may
-// not publish the listener's resume lane, which only a listener holding the session consumers'
-// calls writes; it still publishes the kept lane and the wake topic, as the outbox and the
-// listener beside envoy-dispatch do, and a session's agent subject, on which Dispatch queues a
-// person's message for a session no store of the listener's holds
+// publish a repository's CI repair subject, where it publishes its CI repair messages. It may not
+// publish the listener's resume lane, which only a listener holding the session consumers' calls
+// writes; it still publishes the kept lane and the wake topic, as the outbox and the listener
+// beside envoy-dispatch do, and a session's agent subject, on which Dispatch queues a person's
+// message for a session no store of the listener's holds
 // (internal/dispatch/api/message_queue_publish.go). The listener sets keep the resume and kept
 // lanes.
 func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
@@ -50,6 +51,7 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		kept     = "notifications.envoy.kept.role.X"
 		wake     = "notifications.legion.wake"
 		agent    = "notifications.agent.ses_X"
+		repair   = "notifications.github.octo-org.octo-repo.ci.repair"
 	)
 	for _, row := range []struct {
 		name    string
@@ -68,7 +70,10 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"the webhook listener's grant may not publish Dispatch's lane", webhookListenerGrant, dispatch, false},
 		{"ListenerPermissions may not publish GitHub's lane", core.ListenerPermissions, github, false},
 		{"ListenerHostPermissions may not publish GitHub's lane", core.ListenerHostPermissions, github, false},
-		{"DispatchPermissions may not publish GitHub's lane", core.DispatchPermissions, github, false},
+		{"DispatchPermissions may publish GitHub's lane, where it publishes its CI repair messages", core.DispatchPermissions, github, true},
+		{"DispatchPermissions may publish a repository's CI repair subject", core.DispatchPermissions, repair, true},
+		{"ListenerPermissions may not publish a repository's CI repair subject", core.ListenerPermissions, repair, false},
+		{"HostPermissions may not publish a repository's CI repair subject", core.HostPermissions, repair, false},
 		{"HostPermissions may not publish GitHub's lane", core.HostPermissions, github, false},
 		{"DispatchPermissions may not publish the resume lane", core.DispatchPermissions, resume, false},
 		{"DispatchPermissions may publish the kept lane, which Dispatch publishes", core.DispatchPermissions, kept, true},

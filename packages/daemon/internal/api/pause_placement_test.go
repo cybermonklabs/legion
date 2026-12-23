@@ -25,9 +25,9 @@ import (
 // compaction refused PROJECT_PAUSED (refusedWhilePaused). Each is asked as three callers: a pod
 // whose plugin is the contract before pauseContract, a pod at it, and a caller in no pod that
 // states this daemon's contract. The other writers of a PauseFailure — PROJECT_ALREADY_PAUSED,
-// the resume's PROJECT_NOT_PAUSED, refuseWithoutPause on the pause and the resume, and
-// refusedWhilePaused on its other requests — are placed because they write through writeAnswer,
-// which reads placedByPod; no route test here drives them.
+// the resume's PROJECT_NOT_PAUSED, refuseWithoutPause on the pause and the resume,
+// refusedWhilePaused on its other requests, and startProjectRelease's PROJECT_PAUSED — are placed
+// because they write through writeAnswer, which reads placedByPod; no route test here drives them.
 
 const (
 	// pauseAtPodUID is a second pod of the project, whose plugin records pauseContract, and
@@ -224,42 +224,5 @@ func TestAPauseUnavailableRefusalPlacesACallerThatStatesNoContractByItsPod(t *te
 	}
 	if n := h.pauseCount(); n != 0 {
 		t.Fatalf("the refused pauses recorded %d", n)
-	}
-}
-
-// While the project is paused, the controller's compaction of a worker's claim is refused
-// PROJECT_PAUSED naming the standing pause in `pause`, a key pauseContract added to a refusal
-// (refusedWhilePaused). placedByPod places the caller of a PauseFailure by its pod, so the
-// controller's plugin in a pod below that contract is served the plain Failure, its `code` and
-// `error` alone, while a pod at the contract and a caller stating this daemon's contract are
-// served the pause. Were placedByPod to answer false for it, the writer would serve every caller
-// that states no contract the pause.
-func TestAProjectPausedRefusalPlacesACallerThatStatesNoContractByItsPod(t *testing.T) {
-	h := newPauseHarness(t, pauseCapable())
-	h.placePodCallers()
-	grant := h.controllerSession()
-	implementer, _ := h.launch("LEGION-208", claim.RoleImplementer)
-	h.ready(implementer, "ses_implementer", 1)
-	began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
-
-	for _, caller := range pausePlacedCallers() {
-		t.Run(caller.name, func(t *testing.T) {
-			const compactRoute = "/legion/v1/claims/compact"
-			recorder := askedAs(t, h.handler, caller, compactRoute,
-				ClaimRequest{GrantID: grant, Issue: "LEGION-208", Role: string(claim.RoleImplementer)})
-			body := pauseRefusalServed(t, recorder, compactRoute, projectPaused)
-			if !caller.served {
-				assertKeys(t, "the refusal served below pauseContract", body, []string{"code", "error"})
-				return
-			}
-			assertKeys(t, "the refusal served at pauseContract", body, []string{"code", "error", "pause"})
-			var standing PauseView
-			if err := json.Unmarshal(body["pause"], &standing); err != nil || standing.ID != began.ID {
-				t.Fatalf("the refusal's pause = %s (%v), want pause %d", body["pause"], err, began.ID)
-			}
-		})
-	}
-	if _, open := h.svc.Paused(); !open {
-		t.Fatal("the pause ended under the refused compactions")
 	}
 }

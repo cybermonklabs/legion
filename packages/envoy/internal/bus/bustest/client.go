@@ -46,22 +46,6 @@ func Client(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client 
 	return client
 }
 
-// started is the client of the first start (bus.Connect) of the server at uri on options that
-// connects: a start that fails is made again, until the shared wait gives up (testwait.Until), as
-// testnats.Connect dials again until then. uri may be a cluster's members joined by commas
-// (testnats.Cluster.URL), as testnats.Connect takes it: the start is given each member's URL
-// apart, since the bus reads a comma-joined list as one URL that names no machine and refuses it
-// as remote. A start dials up to ten times, a second apart, each dial and its handshake under the
-// bus's own connect timeout (bus's connectTries, connectRetryWait and connectTimeout), and then
-// ends with the last dial's error, which a loaded machine or a server still starting can cause:
-// those are the bus's bounds, not the test's, so no start's end fails the test. Each start runs on
-// a goroutine of its own, and the wait reads its end without waiting on it, so the wait gives up
-// at its moment while a start still dials, naming the error of the last start that ended, and a
-// client that start returns after the give-up is closed. One start runs at a time, each
-// bus.Connect on options as they are, so the client returned is the one a start that connected at
-// once returns. It does not connect in the background (bus.WithConnectInBackground): that client
-// counts its first connection as a connection event its reconnect hooks run for, and keeps
-// retrying a refused credential for as long as its connection lives.
 func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client {
 	t.Helper()
 	type start struct {
@@ -69,7 +53,6 @@ func started(t testing.TB, uri string, options []bus.ConnectOption) *bus.Client 
 		err    error
 	}
 	var (
-		// dialling receives the end of the start under way, and is nil while none is.
 		dialling chan start
 		client   *bus.Client
 		failed   error
@@ -130,45 +113,44 @@ func Held(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 }
 
 // AnsweredOnTheWallClock is Answered with the bound the bus arms itself, on the wall clock, for each
-// bucket read on the client's connection whose caller holds no deadline of its own
-// (bus.WithBucketReadTimeout) the time left to the test's give-up too, put before options: the
-// form bus.WithBucketReadTimeout's doc names for a test's client that keeps the real clock, as one
-// whose server the test stops and starts must. Under -timeout 0 it is Answered's.
+// bucket read on the client's connection whose caller holds no deadline of its own ending at the
+// test's give-up too (bus.WithBucketReadTimeoutUntil), put before options: the form
+// bus.WithBucketReadTimeout's doc names for a test's client that keeps the real clock, as one whose
+// server the test stops and starts must. Under -timeout 0 it is Answered's.
 func AnsweredOnTheWallClock(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return Answered(t, options...)
 	}
-	return Answered(t, append([]bus.ConnectOption{bus.WithBucketReadTimeout(time.Until(end))}, options...)...)
+	return Answered(t, append([]bus.ConnectOption{bus.WithBucketReadTimeoutUntil(end)}, options...)...)
 }
 
 // Answered is internal/bus's answered (clock_options_test.go), which a test outside package bus
-// cannot reach: options with a request wait (bus.WithRequestWait) and a start's hang guard
-// (bus.WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), and a
+// cannot reach: options with a request wait (bus.WithRequestWaitUntil) and a start's hang guard
+// (bus.WithStartHangGuardUntil), each ending at the test's give-up (testwait.GiveUpAt), and a
 // start deadline (bus.WithStartDeadline) at the give-up, put first, for a client whose JetStream
 // requests and start the test needs answered. The start then tries until the give-up, where its
 // ten tries could end it earlier on a slow handshake, or later over a pool. The bus's own
 // wait, RequestTimeout's ten seconds, and its start's 36 s guard are margins a loaded runner can
 // pass: a request answered after them would end as one nobody answered and fail the test on a
-// timeout of no one's making. The time left to the give-up is past every guard of the test, so a
-// request left unanswered ends at the shared give-up, where the test's own wait fails naming what
-// it waited for. The span is read once, here. Under -timeout 0, whose waits have no end, it puts
-// none of them first and the client keeps the bus's wait and guard, and its start's ten tries. An
-// option in options wins over it: the bus applies the options in order, each over what the ones
+// timeout of no one's making. Each wait takes the time left to the give-up as the bus arms it, so a
+// step or a request armed after the client connected ends at the shared give-up too, where the
+// test's own wait fails naming what it waited for. Under -timeout 0, whose waits have no end, it
+// puts none of them first and the client keeps the bus's wait and guard, and its start's ten tries.
+// An option in options wins over it: the bus applies the options in order, each over what the ones
 // before it set.
 func Answered(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
 	}
-	left := time.Until(end)
-	return append([]bus.ConnectOption{bus.WithStartHangGuard(left), bus.WithRequestWait(left), bus.WithStartDeadline(end)}, options...)
+	return append([]bus.ConnectOption{bus.WithStartHangGuardUntil(end), bus.WithRequestWaitUntil(end), bus.WithStartDeadline(end)}, options...)
 }
 
-// AnsweredWait is the span Answered gives a client's request wait, the time left to the test's
-// give-up, read once, here, and 0 under -timeout 0, whose waits have no end. It is the request wait
-// of a call of this module's own on that client's connection that opens its own JetStream context
-// and takes 0 as no wait of the test's: a watcher's Rewatch (kvwatch.WithRequestWait).
+// AnsweredWait is the time left to the test's give-up, read once, here, and 0 under -timeout 0,
+// whose waits have no end: the wait of a call of this module's own on a client's connection that
+// opens its own JetStream context and takes a span, not an end, with 0 as no wait of the test's: a
+// watcher's Rewatch (kvwatch.WithRequestWait).
 func AnsweredWait(t testing.TB) time.Duration {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -200,7 +182,6 @@ func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	if !bounded {
 		return fake
 	}
-	// mu orders the function against the cleanup, and done is whether the cleanup has run.
 	var mu sync.Mutex
 	done := false
 	move := time.AfterFunc(time.Until(end), func() {

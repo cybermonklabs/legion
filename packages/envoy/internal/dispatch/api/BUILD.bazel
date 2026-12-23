@@ -1,8 +1,8 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":counted-walk.bzl", "counted_walk_binary")  # keep
 
 # gazelle:build_tags basebuild
 
@@ -24,7 +24,10 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/going/chips",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -54,6 +57,7 @@ go_library(
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/draftstream",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
@@ -64,13 +68,17 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/goingplan",
+        "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/inbox",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/issuelist",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
-        "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -78,7 +86,6 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",
-        "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -97,6 +104,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/text/nuljson",
@@ -158,17 +166,15 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The two walks of the list of terms whose plain build counts each walk's statements in a counted
-# test binary (spec_form_terms_counted_test.go, countedWalkBinary): they run in
-# api_norace_counted_test, in the sandbox, in the binary :counted_walk_binary builds.
+# The two walks of the list of terms count each walk's statements in api_counted_walk_binary
+# (spec_form_terms_counted_test.go). They run in api_norace_counted_test, in the sandbox.
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
 
-# The packages the counted test binary counts the statements of (go test -coverpkg): the same list
-# as countedWalkPackages in spec_form_terms_counted_test.go, which a counted test compares with the
-# DISPATCH_COUNTED_WALK_COVERPKG api_norace_counted_test gives it, so the two cannot drift apart.
+# The packages whose statements the binary counts. The walks check the profile against
+# countedWalkPackages in spec_form_terms_counted_test.go.
 COUNTED_WALK_PACKAGES = [
     "github.com/sjawhar/envoy/internal/dispatch/api",
     "slices",
@@ -185,9 +191,9 @@ CORPUS_MEASUREMENTS = [
     "TestAnIssuesLegionLiveViewOnTheClock",
     "TestAsOfCostOnACorpusCopy",
     "TestAsOfMeaningCostOnASyntheticCorpus",
-    "TestCaptureSearchTaskOriginBaseline",
     "TestDismissedScaleHoldsTheInboxsReads",
     "TestExpertPressRoutesOnSeededCorpus",
+    "TestMeInboxNoSlowerOnSeededCorpus",
     "TestNearCopyRefusalReplay",
     "TestRelatedCheckLatencyOnRecallCorpus",
     "TestRelatedRecallOnDuplicates",
@@ -198,7 +204,6 @@ CORPUS_MEASUREMENTS = [
     "TestStatementTimings",
     "TestTheLegionReadMatchesACapturedDaemonState",
     "TestThreadPagesHoldTheirBoundOnTheLargestIssues",
-    "TestWriteTheListCorpusForABrowser",
 ]
 
 # The append-cost measurement (priority_members_append_cost_test.go, //go:build !race), which skips
@@ -207,6 +212,14 @@ CORPUS_MEASUREMENTS = [
 # race binary does not compile it, so api_test's -test.skip names it only to keep that line out of
 # its shards' counts, which hold every line of a test the binary does not declare.
 APPEND_COST = ["TestAnAppendWaitsAtMostOneFillBatchWithThePairStored"]
+
+# The board's read of the event store as a restricted member and its control
+# (legion_board_viewer_filter_test.go). Only api_board_telemetry_containers_test
+# runs them and starts the event-store services.
+BOARD_TELEMETRY = [
+    "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
+    "TestTheBoardWithoutTheViewersFilterShowsTheHiddenProjectsNumbers",
+]
 
 # The environment of api_test and of every part that runs one of its binaries: each test that
 # holds an inner carries the inner's env (bazel/test-inventory.sh), so a part that adds a variable
@@ -228,10 +241,10 @@ go_test(
     # the access-plan check and the corpus measurements, each a part of its own below, dealt over
     # the shards by rules_go's test main (shards): a test added later lands in a shard with no
     # edit, and api_test_shards_test holds each test to exactly one shard. APPEND_COST says why it
-    # is here.
+    # is here; BOARD_TELEMETRY's tests start the event store's containers.
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -263,7 +276,6 @@ go_test(
         # contracts manifest and tsconfig. bun_install_inputs holds the install's inputs (lock,
         # manifests, Bun version, patches); the bun_checkout tool publishes node_modules.
         "//packages/contracts:srcs",  # keep
-        "//packages/contracts:testdata/approval-readers.json",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         # The broker's refusals that TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the
@@ -324,9 +336,11 @@ go_test(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/checknames",
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -385,6 +399,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embed/embedtest",
         "//packages/envoy/internal/dispatch/embedqueue",
@@ -397,6 +412,8 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -404,6 +421,8 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/inbox",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",
@@ -428,9 +447,9 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
-        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/searchorigin",
@@ -443,7 +462,10 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/dispatch/texttrees",
@@ -458,10 +480,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/lint/approvalreaders",
-        "//packages/envoy/internal/lint/askedofexpr",
-        "//packages/envoy/internal/lint/gatenames",
-        "//packages/envoy/internal/lint/issueroute",
+        "//packages/envoy/internal/lint/cirecordwriters",
         "//packages/envoy/internal/lint/itemwriters",
         "//packages/envoy/internal/lint/keyedwrite",
         "//packages/envoy/internal/lint/projectionwrites",
@@ -489,6 +508,8 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -520,13 +541,15 @@ _API_PART_TAGS = ["resources:memory:2500"]
 # keep
 go_test_part(
     name = "api_access_plan_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_test",
     args = [
         "-test.run",
         anchored(ACCESS_PLAN),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 900,
+    deadline = 300,
     shared = True,
     tags = _API_PART_TAGS,
 )
@@ -559,6 +582,32 @@ go_test_part(
     ],
 )
 
+# BOARD_TELEMETRY runs on api_test's race binary with sandbox PostgreSQL and event-store services.
+# Its memory reservation covers the race binary and its servers.
+# keep
+go_test_part(
+    name = "api_board_telemetry_containers_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(BOARD_TELEMETRY),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 150,
+    env = _API_ENV,
+    services = [
+        "clickhouse",
+        "nats_event_store",
+        "postgres",
+    ],
+    shared = True,
+    size = "medium",
+    tags = [
+        "resources:memory:5500",
+    ],
+    timeout = "moderate",
+)
+
 # CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with
 # DISPATCH_BENCH_DATABASE_URL naming a restored corpus copy
 # (bazel test --test_env=DISPATCH_BENCH_DATABASE_URL=<url> :api_corpus_measurement_test).
@@ -576,11 +625,9 @@ go_test_part(
         "DISPATCH_BENCH_DATABASE_URL",
         "DISPATCH_BENCH_TIMING",
         "DISPATCH_EXPERT_PRESS_DATABASE_URL",
-        "DISPATCH_LIST_CORPUS_URL",
         "DISPATCH_NEARCOPY_CORPUS",
         "DISPATCH_RECALL_CORPUS",
         "DISPATCH_RECALL_LATENCY_ISSUE",
-        "DISPATCH_SEARCH_ORIGINS_CAPTURE",
         "DISPATCH_SEARCH_SPLIT_IN",
         "DISPATCH_SEARCH_SPLIT_OUT",
         "LEGION_SCALE_TEST",
@@ -597,10 +644,6 @@ go_test_part(
 # input changes. TestDispatchQueuedPublishesStopWaitingAtExitDeadline also reads /proc/net/tcp, the
 # kernel's table of the test's own sockets, which no input declares. Both database variables name a
 # port nothing listens on, so a test that comes to need a database fails instead of skipping.
-# TestEveryTSGateNameIsDeclared reads each .ts or .tsx file
-# gatenames.TSGateNames names, from the runfiles' root (repositoryRoot): an entry's file goes into
-# api_test's data, which this part inherits (data set here would replace api_test's), and none is
-# named.
 # keep
 go_test_part(
     name = "api_no_database_test",
@@ -622,20 +665,14 @@ go_test_part(
     tags = ["resources:memory:4000"],
 )
 
-# The package's plain binary, compiled and linked once: this part runs it with three tests the
-# race build cannot run (shared_inner), and each plain part below runs it with its own (shared).
-# The three, at full size and on the service's Postgres, all in //go:build !race files: the read
-# route's 1 MB bound, a ratio of the judging thread's CPU time and of the process's heap allocation
-# (spec_form_bound_plain_test.go); the edits route's answer to an edit past the decode cap of
-# 1 << 20 items (edit_decode_cap_plain_test.go); and the test of what the fill of the fields
-# priority_members stores costs an append (priority_members_append_cost_test.go, which skips
-# unless DISPATCH_APPEND_COST is 1, APPEND_COST). The two tests of the priorities read across that
-# fill run in api_pg_stat_test, and the two that read raceEnabled in api_norace_counted_test. After
-# its tests pass, the database-skip count over this run's log, as api_test's: a test that skipped
-# for a missing database fails it.
+# The package's plain binary is compiled once (shared_inner). This part runs the plain tests of
+# the form-work and edit-decode bounds and the optional append measurement. The database-skip
+# check fails if any required test cannot reach PostgreSQL.
 # keep
 go_test_part(
     name = "api_norace_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_test",
     args = [
         "-test.run",
@@ -645,24 +682,49 @@ go_test_part(
         ]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 480,
+    deadline = 300,
     shared_inner = True,
     tags = _API_PART_TAGS,
 )
 
-# The rows the race build cannot judge, alone (exclusive-if-local) on the plain binary (shared):
-# the issue-list bound, its planted defects and its lock arm, and every xid window row, by its
-# prefix, so a row added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on
-# the Postgres server api_test's services start, in the sandbox.
+# The issue-list CPU and buffer bounds, their planted faults, and the writer-lock check run
+# together on a private Postgres. The CPU measurement needs a Go process of its own.
 # keep
 go_test_part(
     name = "api_alone_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_norace_test",
     args = [
         "-test.run",
-        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestTheListsBoundFailsAPlanThatScansEveryIssue|TestTheListsBufferBoundFailsEachPlantedRead|TestAPriorityListAnswersWhileAWriterHoldsItsTables|TestXidWindow.*)$$",
+        anchored([
+            "TestAPriorityListAnswersWhileAWriterHoldsItsTables",
+            "TestAPriorityListAnswersWithinItsBoundOnEveryPlan",
+            "TestTheListsBoundFailsAPlanThatScansEveryIssue",
+            "TestTheListsBufferBoundFailsEachPlantedRead",
+        ]),
     ],
-    deadline = 600,
+    deadline = 300,
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# The transaction ID window tests also require a private process and Postgres. Keep their
+# full selection and gap checks separate from the issue-list CPU measurements.
+# keep
+go_test_part(
+    name = "api_xid_window_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        "^TestXidWindow.*$$",
+    ],
+    deadline = 300,
     env = dict(
         _API_ENV,
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
@@ -677,8 +739,8 @@ go_test_part(
 # The tests over the corpus of production's counts (seedPrioritiesReadCorpus,
 # priority_read_corpus_test.go) on the plain binary (shared), on the Postgres of their own that
 # preloads pg_stat_statements (bazel/postgres:server_pg_stat, whose URL its service gives as
-# DISPATCH_PG_STAT_DATABASE_URL): the priorities read's bounds, its plans and its comparison with
-# the merge base, and its two tests across the fill of the fields priority_members stores
+# DISPATCH_PG_STAT_DATABASE_URL): the priorities read's bounds and plans, and its two tests across
+# the fill of the fields priority_members stores
 # (priority_read_fields_fill_test.go). The target's env names that variable as its server's
 # (storetest's DatabaseURLFromEnv). A run of the binary builds the corpus once, and each of these
 # tests reads a clone of it, so they share a part. Where api_norace_test held the two tests of the
@@ -687,15 +749,16 @@ go_test_part(
 # targets of CI run 50472619607's test-arm64 (10), whose api_norace_test passed its 480 s. The
 # append-cost test reads the corpus only when DISPATCH_APPEND_COST is 1, and stays in
 # api_norace_test. After its tests pass, the database-skip count over this run's log: storetest
-# skips all six when no variable names their server, and that fails it.
+# skips all five when no variable names their server, and that fails it.
 # keep
 go_test_part(
     name = "api_pg_stat_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_norace_test",
     args = [
         "-test.run",
         anchored([
-            "TestThePrioritiesReadAnswersAsTheMergeBaseAnswers",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
             "TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
@@ -704,23 +767,19 @@ go_test_part(
         ]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 480,
+    deadline = 300,
     env = dict(
         _API_ENV,
         DISPATCH_TEST_DATABASE_URL_FROM = "DISPATCH_PG_STAT_DATABASE_URL",
     ),
+    env_inherit = ["DISPATCH_BENCH_TIMING"],
     services = ["postgres_pg_stat"],
     shared = True,
     tags = _API_PART_TAGS,
 )
 
-# The walks of the list of terms (NORACE_COUNTED) on the plain binary (shared) and api_test's
-# Postgres: each runs the counted test binary :counted_walk_binary builds
-# (DISPATCH_COUNTED_WALK_BINARY, spec_form_terms_counted_test.go) from the plain test's declared
-# source tree (:counted_go_srcs), and builds none: a build from the test's empty Go cache takes most of the
-# deadline. With no build of its own, its process tree (the test binary, the counted runs it
-# starts, and its Postgres server and backends, about half of it) measured at most 974 MB, so it
-# reserves 1,200 MB; :counted_walk_binary's build reserves its own (counted-walk.bzl).
+# The walks use the prebuilt counted binary and read no checkout files at run time: the store's
+# migrations are embedded. The process tree, including PostgreSQL, measured at most 974 MB.
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -729,24 +788,29 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = [
-        ":counted_go_srcs",
-        ":counted_walk_binary",
-    ],
+    data = [":api_counted_walk_binary"],
     deadline = 480,
     env = _API_ENV | {
-        "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :counted_walk_binary)",
-        "DISPATCH_COUNTED_WALK_COVERPKG": ",".join(COUNTED_WALK_PACKAGES),
+        "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :api_counted_walk_binary)",
     },
     shared = True,
     tags = ["resources:memory:1200"],
-    tools = ["source_tree"],
 )
 
-# The counted test binary api_norace_counted_test runs (counted-walk.bzl): this package's test
-# binary with coverage counters in COUNTED_WALK_PACKAGES, built once by an action Bazel caches.
-counted_walk_binary(
-    name = "counted_walk_binary",
+# The plain test's sources and those of every package it imports in this repository.
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    testonly = True,
+    deps = [":api_norace_test"],
+)
+
+# The counted test binary of the walks of the list of terms (NORACE_COUNTED): this package's test
+# binary with coverage counters in the packages spec_form_terms_counted_test.go's
+# countedWalkPackages names. Bazel builds it in one action from counted_go_srcs and //:go_work.
+# In run 50632657562 the old in-test compile was still linking when the test deadline stopped it.
+go_coverage_test_binary(
+    name = "api_counted_walk_binary",
     testonly = True,
     srcs = [
         ":counted_go_srcs",
@@ -755,42 +819,10 @@ counted_walk_binary(
     coverpkg = COUNTED_WALK_PACKAGES,
 )
 
-# The plain test's sources and those of every package it imports in this repository
-# (bazel/go/srcs.bzl). The counted binary's build reads the same files its test declares.
-# keep
-go_srcs(
-    name = "counted_go_srcs",
-    testonly = True,
-    deps = [":api_norace_test"],
-)
-
-# The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner,
-# on the plain binary (shared).
-# keep
-go_test_part(
-    name = "api_claim_model_test",
-    of = "api_norace_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestTheClaimModelsRulesAreTheSQLsRules",
-            "TestTheMentionSenderClaimModel",
-        ]),
-        "-test.v",
-    ],
-    deadline = 2400,
-    shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-)
-
 # The text guards on the plain binary (shared), in //go:build !race files: they read the module's
-# migrations, scripts and seeds as text (moduleRoot, through source_guard_files) and the contracts'
-# approval inventory, and run no go command. Carrying source_guard_files here alone keeps unrelated
-# edits under packages/envoy/ off the other parts.
+# migrations, scripts and seeds as text (moduleRoot, through source_guard_files), and run no go
+# command. Carrying source_guard_files here alone keeps unrelated edits under packages/envoy/ off
+# the other parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -799,15 +831,12 @@ go_test_part(
         "-test.run",
         anchored([
             "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
-            "TestNoMigrationOrScriptWritesTheIssueRoute",
-            "TestNoMigrationSpellsWhoWaits",
-            "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
+            "TestNoMigrationOrScriptWritesTheCIRecord",
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
         ]),
     ],
     data = [
         ":source_guard_files",
-        "//packages/contracts:testdata/approval-readers.json",
     ],
     deadline = 900,
     services = [],
@@ -815,10 +844,8 @@ go_test_part(
     tags = [],
 )
 
-# The files of the envoy module the text guards' walks of moduleRoot keep: readModuleText's
-# (moduleTextScanSkipped: .sql, .sh, .py, .ts and .js), sqlFilesSpellingTheRule's (.sql) and
-# writingFunctions' (the store's *.up.sql migrations). A file of another kind is not read, so an
-# edit to it leaves api_source_guards_test's cached result as it was.
+# The source guards read .js, .py, .sh, .sql and .ts files in readModuleText and the store's
+# *.up.sql migrations in writingFunctions. Edits to other files do not invalidate their result.
 # keep
 tree_files(
     name = "source_guard_files",
@@ -832,10 +859,7 @@ tree_files(
     ],
 )
 
-# The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the
-# inventory of the issue tree's members at a stored version) and the Bun tests of
-# //packages/contracts read by relative path (scripts/gen-go.test.ts's historicalTreeShapesOutput),
-# named in their data.
+# The generated issue-tree inventory that gen-go.ts --check compares with its render.
 # keep
 filegroup(
     name = "reads_contracts",
@@ -953,4 +977,20 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_scope_no_refusal",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-scope-no-refusal.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_scope_skip_v1",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-scope-skip-v1.patch",
 )

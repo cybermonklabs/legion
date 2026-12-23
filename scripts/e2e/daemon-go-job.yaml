@@ -1,5 +1,5 @@
-# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:5a0c3c1f4b0cf218c23452217aa26adb45e48e039d1c6244c42688a34591ff6c
-# Worker image release: 30.35.0
+# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
+# Worker image release: 32.0.0
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -22,6 +22,7 @@ spec:
       - action: Count
         onPodConditions:
           - type: DisruptionTarget
+      # daemon_go_cache_miss_pod matches the controller message for this unnamed rule.
       - action: FailJob
         onExitCodes:
           containerName: test
@@ -193,6 +194,8 @@ spec:
             # Caller-provided environment
             - name: JOB_NAME
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
             - {name: role-private, mountPath: /var/run/legion/private}
@@ -208,12 +211,21 @@ spec:
               gcloud storage cp "$INPUT/tools.tar#$TOOLS_GENERATION" /scratch/tools.tar
               echo "$TOOLS_SHA256  /scratch/tools.tar" | sha256sum --check
               tar -xf /scratch/tools.tar -C /scratch/tools
-              bash /scratch/tools/daemon-go-job-shared.sh "$SNAPSHOT" "$SNAPSHOT_GENERATION" "$SNAPSHOT_SHA256" /scratch/snapshot.pack
+              read_cache() {
+                local status=0
+                bash /scratch/tools/daemon-go-job-shared.sh "$@" refresh || status=$?
+                if [ "$status" = 75 ]; then
+                  printf '%s %s\n' "$JOB_NAME" "$POD_NAME" > /scratch/shared-cache-miss
+                  gcloud storage cp --if-generation-match=0 /scratch/shared-cache-miss "$OUTPUT/shared-cache-miss-$POD_NAME" || true
+                fi
+                return "$status"
+              }
+              read_cache "$SNAPSHOT" "$SNAPSHOT_GENERATION" "$SNAPSHOT_SHA256" /scratch/snapshot.pack
               gcloud storage cp "$INPUT/legion.pack#$SOURCE_GENERATION" /scratch/legion.pack
               echo "$SOURCE_SHA256  /scratch/legion.pack" | sha256sum --check
               bash /scratch/tools/daemon-go-job-checkout.sh /scratch/src "$REF" "$MAIN" /scratch/snapshot.pack /scratch/legion.pack
               rm -f /scratch/snapshot.pack /scratch/legion.pack
-              bash /scratch/tools/daemon-go-job-shared.sh "$MODULES" "$MODULES_GENERATION" "$MODULES_SHA256" /scratch/gomodcache.tar
+              read_cache "$MODULES" "$MODULES_GENERATION" "$MODULES_SHA256" /scratch/gomodcache.tar
               mkdir -p "$GOMODCACHE/cache"
               tar --no-same-owner -xf /scratch/gomodcache.tar -C "$GOMODCACHE/cache"
               rm -f /scratch/gomodcache.tar

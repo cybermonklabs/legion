@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -201,13 +202,17 @@ func (r gateRig) readinessAt(t *testing.T, head string, number int) (mergebot.Is
 // request whose every other fact holds: the window frees it, it is approved and mergeable, and
 // ci-ok passed at head.
 func botReadiness(issue, head string, number int, results mergebot.IssueResults) mergebot.Readiness {
+	pr := gatePullRequest(issue, head, number)
+	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, nil, "main", mergewindow.ApprovalCheck{})
+}
+
+func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 	priority := 1
 	own := deliveryrank.Base{Issue: issue, Project: "GATE", Board: "a"}
-	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
+	return mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
 		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue,
 			Project: "GATE", Priority: &priority, BoardRank: "a", Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
-	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, nil, "main", mergewindow.ApprovalCheck{})
 }
 
 // TestTheGateAnswerAtAHead reads the gate's answer at a pull request's head and the bot's
@@ -362,6 +367,8 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				}
 				return
 			}
+			acceptancePlan(t, r, []string{"implementer"}, 1)
+			recordGateDaemonRun(t, r, number, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, row.head, at(15))
 			results, readiness := r.readinessAt(t, row.head, number)
 			if readiness != row.want || !results.Read || !slices.Equal(results.Failing, row.failing) {
 				t.Fatalf("at #%d's head %s the gate answers %+v and the bot reads %+v; want the results read, failing %v, and %+v",
@@ -435,12 +442,14 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate's answer of an issue that does not exist is %+v; want an error", results)
 		}
 	})
+	t.Run("assignee acceptance", testAssigneeAcceptanceAtAHead)
+	t.Run("owner acceptance by another project's daemon", testOtherProjectsDaemonAcceptanceAtAHead)
 }
 
 // TestTheGateAnswerAtASHA256Head: the merge bot asks the gate (ResultsAt) at the head GitHub reports
 // for an open pull request, 64 lowercase hex digits in a SHA-256 repository, and the gate answers
-// it as it answers a 40-digit head: a pass of k1 recorded at that head makes the pull request
-// ready. A head of 63 digits, or an upper-case one, is still refused before any read. It fails
+// it as it answers a 40-digit head: a passing check and acceptance at that head make the pull
+// request ready. A head of 63 digits, or an upper-case one, is still refused before any read. It fails
 // where the gate's head check takes 40 digits alone, which refuses the SHA-256 head with
 // INVALID_QUERY, so the bot could never land a pull request of such a repository.
 func TestTheGateAnswerAtASHA256Head(t *testing.T) {
@@ -449,6 +458,8 @@ func TestTheGateAnswerAtASHA256Head(t *testing.T) {
 	r := newGateRig(t, gateCheck)
 	writeHead(t, r.served.deps.Store, "acme/widgets", 70, head, "open", r.issue)
 	r.pass(t, "k1", head)
+	acceptancePlan(t, r, []string{"implementer", "acceptance:owner"}, 1)
+	passOwnerAcceptance(t, r, head)
 	results, readiness := r.readinessAt(t, head, 70)
 	if !readiness.Ready || !results.Read || len(results.Failing) != 0 {
 		t.Fatalf("at the 64-digit head %s the gate answers %+v and the bot reads %+v; want the pull request ready", head, results, readiness)
@@ -468,6 +479,9 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n")
 	r.head(t, 70, partBranch, headCommit, nil)
 	r.head(t, 71, wholeBranch, newHeadCommit, nil)
+	acceptancePlan(t, r, []string{"implementer"}, 1)
+	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, headCommit, at(15))
+	recordGateDaemonRun(t, r, 71, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, newHeadCommit, at(15))
 	r.pass(t, "p1", headCommit)
 	r.pass(t, "w1", newHeadCommit)
 
@@ -600,18 +614,57 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 
 func TestTheGateFailsAPullRequestDispatchHoldsNoHeadOf(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		verification string
-		wantError    bool
-	}{{gateCheck, true}, {"# Verification\n", false}} {
-		r := newGateRig(t, row.verification)
+	for _, verification := range []string{gateCheck, "# Verification\n"} {
+		r := newGateRig(t, verification)
 		_, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 99, mergebot.SnapshotChecks{})
-		if row.wantError && (err == nil || !strings.Contains(err.Error(), "acme/widgets#99")) {
+		if err == nil || !strings.Contains(err.Error(), "acme/widgets#99") {
 			t.Errorf("missing #99: error %v, want an error naming acme/widgets#99", err)
 		}
-		if !row.wantError && err != nil {
-			t.Errorf("no before_merge checks: error %v, want no error", err)
+	}
+}
+
+func TestTheGateUsesTheRequestedRepositoryWhenParentAndForkShareAPullRequestNumber(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	const number = 70
+	var pulls gatePulls
+	r := newGateRigServing(t, "# Verification\n", pulls.routes())
+	ctx, pool := t.Context(), r.served.deps.Store.Pool
+	branch := "legion/" + r.issue
+	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1`, r.issue); err != nil {
+		t.Fatal(err)
+	}
+	pulls.set(number, "feat: change the widget", branch, headCommit, r.repo, "Dispatch: "+r.issue, time.Now().Add(-time.Hour))
+	r.readClaim(t, number)
+	claimed, err := delivery.MergeBotClaimedHeads(ctx, pool, r.repo, r.issue, number, nil)
+	if err != nil || len(claimed) != 1 || claimed[0].HeadRef != branch || claimed[0].HeadSHA != headCommit {
+		t.Fatalf("the fork's explicit claim = %+v (%v), want an open head on %s at %s", claimed, err, branch, headCommit)
+	}
+	recordAssigneeGateAcceptanceOf(t, r, number, headCommit)
+	requireRefusal := func(when string) {
+		t.Helper()
+		got, err := r.gate.ResultsAt(ctx, r.issue, headCommit, r.repo, r.base, number, mergebot.SnapshotChecks{})
+		if err != nil || !got.Read || !got.AcceptanceRequired || got.AcceptancePassed {
+			t.Errorf("%s: gate for %s#%d on %s = %+v (%v), want the assignee acceptance refused", when, r.repo, number, branch, got, err)
 		}
+	}
+	requireRefusal("before the parent is stored")
+
+	// The same commit is also the final head of the parent's pull request, on a non-Legion branch.
+	const parentBranch = "widget-fix"
+	merged := time.Now()
+	if err := delivery.UpsertPullRequestHead(ctx, pool, nil, delivery.PullRequestHead{
+		Repo: parent, Number: number, HeadRef: parentBranch, HeadSHA: headCommit, BaseRef: "main",
+		State: "merged", MergedAt: &merged, CheckedAt: &merged, ReadVia: r.repo,
+		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, Title: r.issue + ": fix the widget",
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", parent, number),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requireRefusal("with the same-numbered merged parent attributed via the fork")
+	got, err := r.gate.storedGateHead(ctx, r.issue, parent, number, &gateOpenHeads{repo: parent, number: number})
+	if err != nil || got.RowRepo() != parent || got.Repo != r.repo || got.Open || got.HeadRef != parentBranch || got.HeadSHA != headCommit {
+		t.Errorf("stored head for %s#%d = %+v (%v), want the merged parent row read through %s", parent, number, got, err, r.repo)
 	}
 }
 
@@ -780,9 +833,32 @@ func TestTheGatePlacesAPullRequestOfAnIssueWithoutARepositoryByItsStoredHead(t *
 	}
 }
 
+func recordAssigneeGateAcceptance(t *testing.T, r gateRig, head string) {
+	t.Helper()
+	recordAssigneeGateAcceptanceOf(t, r, 70, head)
+}
+
+// recordAssigneeGateAcceptanceOf records the issue assignee's passed acceptance of pull request
+// number of the rig's repository at head.
+func recordAssigneeGateAcceptanceOf(t *testing.T, r gateRig, number int, head string) {
+	t.Helper()
+	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
+		t.Fatal(err)
+	}
+	id := workflowstore.AcceptanceStepID(r.issue, r.repo, number, head)
+	resp := dispatchRequest(t, r.handler, http.MethodPut, "/api/v2/issues/"+r.issue+"/steps/"+id, map[string]any{
+		"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1,
+		"result": "passed", "ended_at": at(15), "repo": r.repo, "pull_request": number, "end_commit": head,
+	}, "alice")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("record assignee acceptance of #%d: HTTP %d: %s", number, resp.Code, resp.Body.String())
+	}
+}
+
 func TestABranchCheckThatMatchesNoPullRequestGatesNone(t *testing.T) {
 	t.Parallel()
 	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"legion/GATE-1-other\"}\nThe part passes at its own head.\n:::\n")
+	recordAssigneeGateAcceptance(t, r, headCommit)
 	if results, readiness := r.readinessAt(t, headCommit, 70); !readiness.Ready || len(results.Failing) != 0 {
 		t.Errorf("at #70's head the gate answers %+v and the bot reads %+v; want no failing check and the pull request ready", results, readiness)
 	}
@@ -796,6 +872,7 @@ func TestTheGateLetsAPartMergeBeforeItsSiblingOpens(t *testing.T) {
 	r.head(t, 70, p1Branch, headCommit, nil)
 	r.head(t, 71, wholeBranch, newHeadCommit, nil)
 	r.pass(t, "p1", headCommit)
+	recordAssigneeGateAcceptance(t, r, headCommit)
 	if results, readiness := r.readinessAt(t, headCommit, 70); !readiness.Ready || len(results.Failing) != 0 {
 		t.Errorf("at the first part's head, before the second part's pull request opens, the gate answers %+v and the bot reads %+v; want p1 passing, p2 not required, and the pull request ready", results, readiness)
 	}
@@ -812,6 +889,7 @@ func TestTheGateTakesAPartFromABranchCheckOfAnyWhen(t *testing.T) {
 	r.head(t, 70, partBranch, headCommit, nil)
 	r.head(t, 71, wholeBranch, newHeadCommit, nil)
 	r.pass(t, "w1", newHeadCommit)
+	recordAssigneeGateAcceptance(t, r, headCommit)
 	if results, readiness := r.readinessAt(t, headCommit, 70); !readiness.Ready || len(results.Failing) != 0 {
 		t.Errorf("at the after_merge part's head the gate answers %+v and the bot reads %+v; want w1 not required and the pull request ready", results, readiness)
 	}

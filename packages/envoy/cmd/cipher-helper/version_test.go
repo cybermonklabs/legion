@@ -1,5 +1,3 @@
-// packages/envoy/cmd/cipher-helper/version_test.go
-
 package main
 
 import (
@@ -27,7 +25,7 @@ func TestVersionNamesTheStampedRelease(t *testing.T) {
 	run := func(binary string) string {
 		t.Helper()
 		cmd := exec.Command(binary, "--version")
-		cmd.Env = []string{"PATH=/usr/bin:/bin"} // no HOME, XDG_RUNTIME_DIR or AGENT_SECRETS_URL
+		cmd.Env = []string{"PATH=/usr/bin:/bin"}
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("%s --version: %v", binary, err)

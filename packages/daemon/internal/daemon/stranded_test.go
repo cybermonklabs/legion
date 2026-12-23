@@ -396,27 +396,34 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the report lock: %v", err)
 	}
-	locked := false
 	gate := &strandedQueryGate{entered: make(chan uint32, 1), release: make(chan struct{})}
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	deadline := time.Now().Add(3 * time.Second)
-	done := make(chan error, 1)
+	// exited closes once run returns, with runErr its answer: every wait below, and the cleanup,
+	// can see the return, which a value taken off a channel by one of them would hide from the rest.
+	exited := make(chan struct{})
+	var runErr error
 	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 	o.strandedReportContext = func(ctx context.Context) context.Context {
 		return context.WithValue(ctx, strandedGateContextKey{}, true)
 	}
 	o.storeTracer = gate
-	go func() { done <- run(runCtx, cfg, quietLogger(), o) }()
+	go func() {
+		runErr = run(runCtx, cfg, quietLogger(), o)
+		close(exited)
+	}()
 	t.Cleanup(func() {
-		if locked {
-			_ = lock.Rollback(context.Background())
-		}
+		// The lock's transaction holds a connection of the store's pool until it ends, and the
+		// store's Close (an earlier cleanup, so a later one to run) waits for every connection:
+		// end it whether or not the table lock was taken. After the body's own Rollback this
+		// answers pgx.ErrTxClosed, which is nothing to report.
+		_ = lock.Rollback(context.Background())
 		cancel()
 		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("run: %v", err)
+		case <-exited:
+			if runErr != nil {
+				t.Errorf("run: %v", runErr)
 			}
 		case <-time.After(15 * time.Second):
 			t.Error("run did not return after the report lock released")
@@ -426,8 +433,8 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	var reportPID uint32
 	select {
 	case reportPID = <-gate.entered:
-	case err := <-done:
-		t.Fatalf("the daemon exited before the report's read: %v", err)
+	case <-exited:
+		t.Fatalf("the daemon exited before the report's read: %v", runErr)
 	case <-time.After(time.Until(deadline)):
 		t.Fatal("the stranded report did not start its shown-claims read")
 	}
@@ -436,10 +443,14 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	if _, err := lock.Exec(lockCtx, "lock table issues in access exclusive mode"); err != nil {
 		t.Fatalf("lock the report's issues read: %v", err)
 	}
-	locked = true
 	close(gate.release)
 	testwait.Eventually(t, "the stranded report's Postgres connection to wait for the lock", func() bool {
 		var waiting bool
+		select {
+		case <-exited:
+			t.Fatalf("the daemon exited before the report's read waited on the lock: %v", runErr)
+		default:
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("the stranded report did not reach the database lock within the boot deadline")
 		}
@@ -454,8 +465,8 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	base := "http://127.0.0.1:" + strconv.Itoa(cfg.Port)
 	for !answersHealthz(base) {
 		select {
-		case err := <-done:
-			t.Fatalf("the daemon exited before /healthz answered: %v", err)
+		case <-exited:
+			t.Fatalf("the daemon exited before /healthz answered: %v", runErr)
 		default:
 		}
 		if time.Now().After(deadline) {
@@ -466,7 +477,6 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatalf("release the report lock: %v", err)
 	}
-	locked = false
 }
 
 // A state transaction is a snapshot: when a claim changes after that snapshot begins, its worker

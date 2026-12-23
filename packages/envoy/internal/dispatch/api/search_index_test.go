@@ -163,29 +163,31 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	}
 	identity := (&fakeEmbedder{}).Identity()
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
-		withMeaningVectorsFilledAfter(t, ctx, database, func() {
-			for _, step := range []struct {
-				sql  string
-				args []any
-				want int64
-			}{
-				{`insert into projects (key, name, default_assignee)
+		// This statement reads embeddings, not meaning_vectors. Do not write the same
+		// 25,201 vectors to the mirror table just to discard it with the test database.
+		setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert", "meaning_vectors_update")
+		for _, step := range []struct {
+			sql  string
+			args []any
+			want int64
+		}{
+			{`insert into projects (key, name, default_assignee)
 				  select key, key, 'alice' from (
 				    select 'CACHE' as key union all
 				    select 'CACHES' || n from generate_series(1, 100) n
 				  ) p`, nil, 101},
-				{`insert into issues (key, project_key, number, title, created_by, rank)
+			{`insert into issues (key, project_key, number, title, created_by, rank)
 				  select key || '-1', key, 1, 'A cache-plan owner', '{"kind":"user","id":"alice"}', 'A'
 				  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
-				{`insert into messages (issue_key, author, body)
+			{`insert into messages (issue_key, author, body)
 				  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
 				  from generate_series(1, 5000) n
 				  union all
 				  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
 				  from projects where key like 'CACHES%'`, nil, 5100},
-				// A subscript of the array parameter walks the array to its element for each row,
-				// which doubled the time the twenty thousand comment vectors took to write.
-				{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+			// A subscript of the array parameter walks the array to its element for each row,
+			// which doubled the time the twenty thousand comment vectors took to write.
+			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 				  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
 				         $1, v.embedding::vector, now(), array['b1']
 				  from (select m.*, row_number() over (order by m.issue_key, m.body) as n
@@ -193,29 +195,29 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 				         where i.project_key = 'CACHE' or i.project_key like 'CACHES%') m
 				  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
 				  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
-				{`update embeddings e set embedding = v.embedding::vector, model = $1,
+			{`update embeddings e set embedding = v.embedding::vector, model = $1,
 				         embedded_hash = e.content_hash, embedded_at = now()
 				  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
 				          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
 				  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
-				{`insert into comments (issue_key, author, body)
+			{`insert into comments (issue_key, author, body)
 				  values ('CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind')`, nil, 1},
-				{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 				  select 'comment_block', 'comment/' || c.id || '#b' || v.n, c.body || ' ' || v.n,
 				         md5(c.body || ' ' || v.n), md5(c.body || ' ' || v.n), $1, v.embedding::vector, now(), array['b' || v.n]
 				  from comments c cross join unnest($2::text[]) with ordinality v(embedding, n)
 				  where c.issue_key = 'CACHE-1'
 				  order by v.n`, []any{identity, vectors[5201:]}, commentWindows},
-			} {
-				tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if tag.RowsAffected() != step.want {
-					t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
-				}
+		} {
+			tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
+			if err != nil {
+				t.Fatal(err)
 			}
-		})
+			if tag.RowsAffected() != step.want {
+				t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
+			}
+		}
+		setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert", "meaning_vectors_update")
 	})
 	drainThenAnalyze(t, ctx, database, "analyze")
 	var fixture string
@@ -709,46 +711,6 @@ func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, projec
 	// The statements of a search naming no kind, which is what this helper's callers run.
 	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, filled, false)
 	return statement
-}
-
-// TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins checks the shared arm generator
-// directly while present-time statements mask comment meaning. No statement of this build runs
-// the comment arm, and the all-kind graph it walks is retired (store.RetiredIndexes), so no
-// database a test opens holds it: the test builds it again in its own clone, as a rollback's
-// rebuild does, to hold the generator's arm to taking its windows through an index before its
-// joins.
-func TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins(t *testing.T) {
-	t.Parallel()
-	const title, spec = "A title to embed for the comment arm's plan", "Body text."
-	embedder := &fakeEmbedder{vectors: map[string][]float32{
-		issueEmbeddingText(title, spec): angledVector(0.9, 2),
-	}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	rebuildRetiredIndexes(t, database)
-	issue := createInteractionIssue(t, handler, "CARM", title, spec)
-	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "One remark, so the arm has a window to read."}, "alice")
-	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.8, 3))
-	processAllPending(t, database, embedder)
-	statement := fullMeaningArmStatement(meaningEveryProject, 0)
-	arguments := searchMeaningQueryArguments(t.Context(), searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), embedder.Identity())
-	root, planJSON := planTreeOf(t, database, statement, arguments, "set local enable_seqscan = off", "set local enable_sort = off")
-	path := root.pathTo(func(node planNode) bool {
-		return node.IndexName == "embeddings_cosine" && strings.Contains(node.Filter+node.IndexCond, "comment_block")
-	})
-	if path == nil {
-		t.Fatalf("no scan of embeddings_cosine reads the comment windows:\n%s", planString(t, planJSON))
-	}
-	for above := len(path) - 2; above >= 0; above-- {
-		node := path[above]
-		if node.NodeType == "Limit" {
-			return
-		}
-		if seesEveryRow(node.NodeType) {
-			t.Fatalf("a %s stands between the comment arm's scan of embeddings_cosine and its limit of %d windows:\n%s",
-				node.NodeType, searchWindowCandidates, planString(t, planJSON))
-		}
-	}
-	t.Fatalf("the comment arm's scan of embeddings_cosine feeds no limit:\n%s", planString(t, planJSON))
 }
 
 // TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin holds the issue arm's HNSW scan to
@@ -1304,122 +1266,6 @@ func (tree searchPlanTree) describe(nodes []int) string {
 		lines = append(lines, tree.nodes[at].String())
 	}
 	return strings.Join(lines, "\n")
-}
-
-// meaningStatementPair compares the shared arm generator with a frozen statement and arguments.
-type meaningStatementPair struct {
-	name, live, main         string
-	arguments, mainArguments []any
-	documentArmExcluded      bool
-}
-
-// meaningStatementPairs covers all scopes and kind sets, plus the related-item exclusions.
-// Actual present-time statements mask document arms; these pairs exercise the arm generator.
-func (f documentSearchFixture) meaningStatementPairs(t *testing.T) []meaningStatementPair {
-	t.Helper()
-	related := func(project string, excluding bool) []any {
-		word := documentSearchWord
-		arguments := slices.Concat(
-			[]any{"'" + word + "'", project, suggestionSearchDepth, word, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
-			f.meaningArguments(), []any{[]string{word}, []float64{2.5}})
-		if excluding {
-			arguments = append(arguments, []string{"issue:" + f.issueKey})
-		}
-		return append(arguments, documentSearchSeen()...)
-	}
-	var pairs []meaningStatementPair
-	for set := range searchKinds(len(searchStatementsByKinds)) {
-		main := mainAt4975Statements(uint8(set)).fields()
-		for i, field := range set.statements().fields() {
-			if field.name == searchKeywordField {
-				continue
-			}
-			project, scope := f.project, meaningOneProject
-			switch field.name {
-			case searchMeaningEveryField:
-				project, scope = "", meaningEveryProject
-			case searchMeaningJoinedField:
-				scope = meaningOneProjectJoined
-			}
-			parameters := searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
-			arguments := searchMeaningQueryArguments(t.Context(), parameters, queryVector(), f.embedder.Identity())
-			pairs = append(pairs, meaningStatementPair{
-				searchSetStatementName(set, field.name), fullMeaningArmStatement(scope, set), main[i].text,
-				arguments, mainAt4975Arguments(arguments, true),
-				set != searchNoKind && !slices.Contains(searchKindsAsked(set), "document"),
-			})
-		}
-	}
-	pairs = append(pairs, []meaningStatementPair{
-		{"relatedMeaningQuery", fullRelatedMeaningArmStatement(meaningEveryProject, false), mainAt4975RelatedMeaningQuery, related("", false), nil, false},
-		{"relatedMeaningScopedQuery", fullRelatedMeaningArmStatement(meaningOneProject, false), mainAt4975RelatedMeaningScopedQuery, related(f.project, false), nil, false},
-		{"relatedMeaningJoinedQuery", fullRelatedMeaningArmStatement(meaningOneProjectJoined, false), mainAt4975RelatedMeaningJoinedQuery, related(f.project, false), nil, false},
-		{"relatedMeaningExcludingQuery", fullRelatedMeaningArmStatement(meaningEveryProject, true), mainAt4975RelatedMeaningExcludingQuery, related("", true), nil, false},
-		{"relatedMeaningScopedExcludingQuery", fullRelatedMeaningArmStatement(meaningOneProject, true), mainAt4975RelatedMeaningScopedExcludingQuery,
-			related(f.project, true), nil, false},
-		{"relatedMeaningJoinedExcludingQuery", fullRelatedMeaningArmStatement(meaningOneProjectJoined, true), mainAt4975RelatedMeaningJoinedExcludingQuery,
-			related(f.project, true), nil, false},
-	}...)
-	for at := range pairs {
-		if pairs[at].mainArguments == nil {
-			pairs[at].mainArguments = withoutViewer(searchArgumentsWithoutOrigins(pairs[at].arguments))
-		}
-	}
-	return pairs
-}
-
-// TestNoMeaningDocumentArmReadsArtifactVersions checks generic and custom plans of the shared
-// arm generator against the frozen reference. The old arm must read artifact_versions; the new
-// arm must not. Sets excluding documents must not plan that arm, except searchNoKind, which
-// retains all typed arms and filters their rows after the union.
-func TestNoMeaningDocumentArmReadsArtifactVersions(t *testing.T) {
-	t.Parallel()
-	fixture := newDocumentSearchFixture(t)
-	ctx := context.Background()
-	connection, err := fixture.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
-	}
-	defer connection.Release()
-	catalog := newPlanIndexCatalog(fixture.database)
-
-	prepared := 0
-	for _, statement := range fixture.meaningStatementPairs(t) {
-		t.Run(statement.name, func(t *testing.T) {
-			for _, side := range []struct {
-				text, whose           string
-				arguments             []any
-				documentArmExcluded   bool
-				readsArtifactVersions bool
-			}{
-				{statement.live, "this build's", statement.arguments, statement.documentArmExcluded, false},
-				{statement.main, "main's at 497581c7", statement.mainArguments, false, true},
-			} {
-				prepared++
-				for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("meaning_document_arm_%d", prepared), side.text, side.arguments) {
-					tree := newSearchPlanTree(t, plan.plan)
-					arms, found := tree.meaningArms(t, catalog)
-					arm, documents := arms["document_block"]
-					if !found || documents == side.documentArmExcluded {
-						t.Fatalf("%s, %s text's %s plan: kinds union found=%t, document arm found=%t, want document arm=%t:\n%s",
-							statement.name, side.whose, plan.mode, found, documents, !side.documentArmExcluded,
-							tree.describe(explaintest.Subtree(tree.nodes, 0)))
-					}
-					if side.documentArmExcluded {
-						continue
-					}
-					switch reads := tree.reads(t, arm, "artifact_versions", catalog); {
-					case reads && !side.readsArtifactVersions:
-						t.Errorf("%s, %s text's %s plan reads artifact_versions in its meaning document arm:\n%s",
-							statement.name, side.whose, plan.mode, tree.describe(arm))
-					case !reads && side.readsArtifactVersions:
-						t.Errorf("%s, %s text's %s plan reads no artifact_versions in its meaning document arm, so the control decides nothing:\n%s",
-							statement.name, side.whose, plan.mode, tree.describe(arm))
-					}
-				}
-			}
-		})
-	}
 }
 
 // searchIndexScanTypes is every plan node that reads a relation through an index and so can

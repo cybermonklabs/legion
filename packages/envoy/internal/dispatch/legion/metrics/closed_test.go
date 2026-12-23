@@ -7,7 +7,7 @@ import (
 )
 
 // TestARunsEndIsAnInputTheFactsAreClosedAt: an issue's facts are closed at the newest input they
-// read (newestInput), and the end of a run of a step of a role the deployment defines is one: the
+// read (newestInput), and the end of a run of a step of a role the issue's plan defines is one: the
 // fallback timeline turns a failed run's return into implementing there (fallbackMarks). The open
 // issue below was last written to at hour 4.25, the `in_progress` its checker's step starts with
 // (Issue.stepStatus), and the checker's run fails and returns its task at hour 30, the next day,

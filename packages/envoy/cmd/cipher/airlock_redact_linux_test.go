@@ -22,9 +22,6 @@ import (
 func TestAnAirlockFileThatCannotBeWrittenNamesItsPathButNotWGETRCs(t *testing.T) {
 	t.Parallel()
 	wgetrc, secrets := inheritedWgetrc(t)
-	// The root is base/agent-secrets/airlock; its build directory, root/.building-<1 to 10
-	// digits>, is at most len(root)+21 bytes, and the trust bundle's temporary file in it at least
-	// len(root)+29. A root of 4070 bytes keeps the first under 4096 and puts the second over it.
 	const rootLen = 4070
 	base := filepath.Join(t.TempDir(), "runtime")
 	for remaining := rootLen - len("/agent-secrets/airlock") - len(base); remaining > 0; remaining = rootLen - len("/agent-secrets/airlock") - len(base) {

@@ -156,21 +156,21 @@ func (staticTokens) Token(_ context.Context, repo ghrepo.Repository) (string, er
 // staticCredentialExpiry is the lease expiry every rendered test credential carries.
 var staticCredentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 
-// appOf is the App a role of Legion's acts as (appauth.AppRoleFor, under a deployment that
-// defines no role of its own); a role it does not define fails the test.
+// appOf is the App a role of Legion's acts as (appauth.AppRoleFor, on an issue whose plan defines
+// no role); a role it does not define fails the test.
 func appOf(t testing.TB, role claim.Role) appauth.AppRole {
 	t.Helper()
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return app
 }
 
-// legionApp is appOf for a helper with no test to fail: it panics on a role the deployment does
-// not define, which only a test of a role Legion does not have reaches.
+// legionApp is appOf for a helper with no test to fail: it panics on a role that is none of
+// Legion's, which only a test of a role Legion does not have reaches.
 func legionApp(role claim.Role) appauth.AppRole {
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
 		panic(err)
 	}
@@ -185,7 +185,7 @@ func staticCredentialToken(role claim.Role) string {
 
 // staticOwnerToken is the lease staticCredential renders for role on an owner other than the
 // issue's: that owner's own installation lease, which a role's bundle holds at the role's own
-// permissions and no narrower (appauth.GitHubCredential, INFRA-2543).
+// permissions and no narrower (appauth.GitHubCredential).
 func staticOwnerToken(role claim.Role, owner string) string {
 	return "ghs_" + string(legionApp(role)) + "_lease_" + owner
 }
@@ -196,7 +196,7 @@ func staticOwnerToken(role claim.Role, owner string) string {
 // owner (appauth.AppRoleFor), and acme holding acme's own, rendered as gh's files with a fixed
 // expiry; repo's owner is the default.
 func staticCredential(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
@@ -685,10 +685,9 @@ func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) ru
 }
 
 // builtinCommits is the answer of whether role commits in its phase that supervise's
-// Machine.spawnSpec writes into the spec of a launch of role on a deployment that defines no role
-// of its own and an issue whose plan defines none: that of Legion's built-in roles
-// (plan.Deployment.CommitsInPhase). A test of a role the deployment or the plan defines sets the
-// answer of that definition instead.
+// Machine.spawnSpec writes into the spec of a launch of role on an issue whose plan defines no
+// role: that of Legion's built-in roles (plan.Deployment.CommitsInPhase). A test of a role the plan
+// defines sets the answer of that definition instead.
 func builtinCommits(role claim.Role) runtime.PhaseCommits {
 	return runtime.PhaseCommits{Known: true, Commits: plan.Deployment{Roles: plan.BuiltinRoles()}.CommitsInPhase(role, nil)}
 }
@@ -840,11 +839,10 @@ type rig struct {
 	resumesBySession bool
 	// readsWorkspace is what every fake launcher's hello says of reading the issue workspace
 	// (shimwire.LauncherHello.ReadsWorkspace, withWorkspaceRead), and workspaceAnswer is what each
-	// such launcher answers a workspace-work request with, its ID set to the request's; where
-	// workspaceReading is set (withWorkspaceReading), it answers what that reads for the request.
-	readsWorkspace   bool
-	workspaceAnswer  shimwire.WorkspaceWorkResult
-	workspaceReading func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
+	// such launcher answers a workspace-work request with, given the request, its ID set to the
+	// request's.
+	readsWorkspace  bool
+	workspaceAnswer func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	// heldStops, when set, holds every fake launcher's answer to a stop until it is closed
 	// (withHeldStops), as a launcher whose child takes its grace to exit holds it.
 	heldStops <-chan struct{}
@@ -954,19 +952,30 @@ func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resu
 
 // withWorkspaceRead has every fake launcher's hello say it reads the issue workspace, and answer
 // each workspace-work request with answer, as a launcher of this release answers the daemon's read
-// of a pod no role process reads through (R6 of #5285).
+// of a pod no role process reads through.
 func withWorkspaceRead(answer shimwire.WorkspaceWorkResult) rigOption {
-	if answer.OK {
-		answer.SideHeads = true
-	}
-	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, answer }
+	return withWorkspaceReadOf(func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult { return answer })
+}
+
+// withWorkspaceReadOf is withWorkspaceRead with each answer made from the request it answers, as a
+// launcher's read of a disk answers by the scope and the merged heads the request carries. A
+// successful answer affirms that its read counted side heads (shimwire.WorkspaceWorkResult.SideHeads),
+// as this release's launcher affirms it.
+func withWorkspaceReadOf(answer func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
+	return withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+		result := answer(request)
+		if result.OK {
+			result.SideHeads = true
+		}
+		return result
+	})
 }
 
 // withWorkspaceReading is withWorkspaceRead whose launcher answers each workspace-work request
 // with what read answers for it: a read of a real workspace, which leaves out the request's merged
 // heads.
 func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
-	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceReading = true, read }
+	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, read }
 }
 
 // withHeldStops has every fake launcher of this rig receive a stop and answer it only once release
@@ -1202,10 +1211,12 @@ func (h *heldEvents) Stop() {
 // newRig builds a runtime over its fakes. It clears testOptions' boot timeout, applies the caller's
 // options, and only where none set a finite BootTimeout gives the runtime's waits
 // testwait.Remaining (withWaitsToTheirSpan). Its context parent is testwait.Context, which ends
-// testwait's margin before the test binary's deadline at the latest, unless withTestBootTimeout or
-// withMeasuredBootTimeout cleared spanWaits, in which case it is context.Background with no
-// earlier deadline, so a finite-timeout row can assert its own bound even under a short -timeout.
-// A finite BootTimeout set through withOptions keeps testwait.Context.
+// testwait.DefaultSpan after the rig is made, or testwait's margin before the test binary's
+// deadline where that is sooner: one context for the rig's whole life, which the package's tests
+// stay well inside. Where withTestBootTimeout or withMeasuredBootTimeout cleared spanWaits it is
+// context.Background with no earlier deadline, so a finite-timeout row can assert its own bound
+// even under a short -timeout. A finite BootTimeout set through withOptions keeps
+// testwait.Context.
 func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *rig {
 	t.Helper()
 	var dynamicObjects []*unstructured.Unstructured
@@ -1622,7 +1633,7 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 			// such a pod is on its way out - then waited for a pod this controller was never
 			// going to create. That is what red this package's pod-drift row about 4 times in
 			// 100 under load, at every bound it was given, with the controller reading
-			// `generation 3, Running, pod uid-pod-13 terminating` for ever (INFRA-985).
+			// `generation 3, Running, pod uid-pod-13 terminating` for ever.
 			if started, ok := terminating[pod.UID]; ok && time.Since(started) >= time.Duration(g.suspendDelay.Load()) {
 				_ = g.kube.Tracker().Delete(podsGVR, testNamespace, pod.Name)
 			}
@@ -2139,9 +2150,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 					_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: command.ID, Index: command.Index, OK: true, Installed: installed})
 				}
 			case shimwire.WorkspaceWork:
-				answer := g.workspaceAnswer
-				if g.workspaceReading != nil {
-					answer = g.workspaceReading(command)
+				var answer shimwire.WorkspaceWorkResult
+				if g.workspaceAnswer != nil {
+					answer = g.workspaceAnswer(command)
 				}
 				answer.ID = command.ID
 				_ = writer.WriteFrame(answer)
