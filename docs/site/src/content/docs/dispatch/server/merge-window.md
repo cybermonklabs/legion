@@ -473,12 +473,14 @@ If they disagree, it reports Not judged on the facts that change the outcome.
 The window tries at most four relevant unread facts and sixteen assignments for a subject.
 If either limit would be exceeded, it reports Not judged on those facts without trying a partial set.
 A request still needs its own rank and approval facts to post a new successful check, with or without a queue cap; replay can still show what those unread facts mean for other requests.
+A hypothetical pass does not add a request to the merge bot's admission list when the published verdict is Not judged and no admission was already recorded.
 A conflict with the default branch counts in every outcome once the worker finds it for a change on the same base and lower layer.
 A shared head is still judged at its top pull requests; a queued pull request keeps the check successful, and a window that gives way still gives way.
 A layer that a read fact keeps from being ready is no such layer: a required check that has not passed at its head, a request for changes that stands, too few approvals, a set of code owners that no approval meets, an approval check that has not passed at its head, or no approval at all; and so is a draft whose state was read, while a draft flag beside a state not read counts for nothing here, since a read of the state that fails leaves the flag of the last one.
 Under strict head checks, a pull request with no successful required check is still ready if it is queued.
 If its queue place is unread, the window tries queued and not queued rather than changing the result of the check.
 A queue place read at a different head does not establish a place for the current head.
+A change on a read non-default trunk does not hold by rank; if it conflicts and holds by an unread queue place, the window still reports that place as unread.
 A ready upper layer gives each lower layer it still needs its rank for judging that lower layer's check, even when the lower layer was requested alone.
 The upper layer must meet the priority rule before its rank can make the lower layer hold other work.
 In a replay, a lender's readiness and rank come from the same assignment as the verdict of its own head.
