@@ -316,7 +316,7 @@ type RequestTreeClose struct {
 type RequestSpawnRetire struct{ Claim claim.Token }
 
 type RequestIssueClose struct {
-	Claim claim.Token
+	Claim      claim.Token
 	Generation uint64
 	Session    string
 }

@@ -618,11 +618,6 @@ func (r *statusRecorder) OutageEnd(context.Context, string, int64, int64) error 
 	return errNoOutageRoute
 }
 
-func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) (string, error) {
-	r.taken = append(r.taken, "UploadArtifact "+key)
-	return name, nil
-}
-
 func (r *statusRecorder) ArtifactToken(context.Context, string, string) (dispatch.DocumentToken, error) {
 	return dispatch.DocumentToken{}, dispatch.ErrDocumentNotFound
 }

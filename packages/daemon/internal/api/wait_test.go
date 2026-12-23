@@ -572,7 +572,10 @@ func TestLegacyArchitectWaitStillNeedsAnOpenPhase(t *testing.T) {
 }
 
 func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
-	h, _, _ := newEntryHarness(t)
+	ready := false
+	h, _ := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, func(opts *Options) {
+		opts.EngineProjectionReady = func() bool { return ready }
+	})
 	const issue = "LEGION-208"
 	seedIssueAt(t, h, issue, phase.Planning)
 	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
@@ -625,10 +628,12 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 			}
 		})
 	}
+	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil), http.StatusServiceUnavailable, "ENGINE_SNAPSHOT_UNAVAILABLE")
 	var count int
 	if err := h.store.Pool().QueryRow(ctx, "select count(*) from declared_waits").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("a refusal recorded %d waits: %v", count, err)
 	}
+	ready = true
 	response := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("architect declaration: %d: %s", response.Code, response.Body)

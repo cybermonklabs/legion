@@ -24,6 +24,15 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, stat
 	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.Status, reason))
 }
 
+func (e *Engine) statusClosedOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
+	if status != record.DoneStatus || issue.Status == status {
+		return e.status(ctx, tx, issue, status, "")
+	}
+	write := record.CloseStatusWrite(status, issue.Status, "", issue.Generation)
+	write.ClosedOnChecks = true
+	return e.enqueue(ctx, tx, issue.Key, write)
+}
+
 func moveReason(trigger TriggerKind, from, to phase.Phase, by claim.Role, reason string) string {
 	if trigger != TriggerBackward {
 		return ""

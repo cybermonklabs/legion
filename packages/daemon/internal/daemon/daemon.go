@@ -455,10 +455,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 					return workflow.connect(attempt, cfg, plan.nats)
 				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
 		}
-		if err == nil && workflow.engineFeed != nil {
-			err = bootprobe.Run(probing, "read the Dispatch engine snapshot before restoring work", readinessRetry, log,
-				readinessAttempt(workflow.readEngineSnapshotAtBoot, programbound.Of(&bootTimeout), dispatch.Unreachable))
-		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
 		if writesMarks && err == nil {
 			lane, endLane := context.WithCancel(ctx)

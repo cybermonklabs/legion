@@ -34,6 +34,9 @@ func (w *workflowRuntime) wantA2Session(ctx context.Context, request engineevent
 	if request.State != "open" || request.RuntimeHandle == nil {
 		return nil
 	}
+	if !w.engineProjectionReady() {
+		return errEngineProjectionUnavailable
+	}
 	project, err := claim.ProjectToken(w.dispatchProject)
 	if err != nil {
 		return err

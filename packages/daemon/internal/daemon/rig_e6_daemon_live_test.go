@@ -107,13 +107,13 @@ func newE6DaemonFeed(t *testing.T, r *engineContractRig) *e6DaemonFeed {
 	cfg := filepath.Join(dir, "legion.yaml")
 	writeProofFile(t, cfg, fmt.Sprintf("project: LEGION\nport: 13370\npostgres_dsn: %q\nstate_dir: %q\n", dsn, filepath.Join(dir, "state")))
 	w := &workflowRuntime{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", engineFeed: consumer,
-		log: quietLogger(), dispatch: client}
+		log: quietLogger(), dispatch: client, engineEvents: client}
 	w.outbox = &outbox{pool: w.pool, records: w.records, dispatch: client, dispatchProject: "LEGION", log: w.log, now: time.Now}
 	return &e6DaemonFeed{r: r, client: client, w: w, config: cfg, store: st}
 }
 
 func (f *e6DaemonFeed) snapshotAtSavedWatermark(ctx context.Context) (int64, error) {
-	watermark, err := record.EngineWatermark(ctx, f.w.pool, f.w.dispatchProject)
+	watermark, err := record.EngineFeedCursor(ctx, f.w.pool, f.w.dispatchProject)
 	if err != nil {
 		return 0, err
 	}
@@ -205,12 +205,13 @@ func e6DaemonReplay(t *testing.T) {
 	f := newE6DaemonFeed(t, r)
 	var snapshots atomic.Int64
 	identify := e6IdentityTransport(r.token("daemon", "LEGION"))
-	f.w.dispatch = dispatch.New(d.base, api.DaemonAPIVersion(), e6RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	metered := dispatch.New(d.base, api.DaemonAPIVersion(), e6RoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/api/v2/engine/snapshot" {
 			snapshots.Add(1)
 		}
 		return identify.RoundTrip(req)
 	}))
+	f.w.dispatch, f.w.engineEvents = metered, metered
 	move(key, "todo")
 	stop := f.start()
 	f.await(key, "todo", 1)
@@ -427,15 +428,17 @@ func e6DaemonFeedBurst(t *testing.T) {
 	t.Cleanup(measured.Close)
 	f.w.pool, f.w.engineFeed = measured.Pool(), meter
 	identify := e6IdentityTransport(r.token("daemon", "LEGION"))
-	f.w.dispatch = dispatch.New(d.base, api.DaemonAPIVersion(), e6RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	metered := dispatch.New(d.base, api.DaemonAPIVersion(), e6RoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		meter.http.Add(1)
 		if meter.inMisplaced.Load() {
 			meter.misplacedHTTP.Add(1)
 		}
 		return identify.RoundTrip(req)
 	}))
+	f.w.dispatch, f.w.engineEvents = metered, metered
 	stop := f.start()
-	watermark, err := record.EngineWatermark(pg.Worker(t.Context(), pg.ClassFacts), f.store.Pool(), "LEGION")
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the metered engine feed to recover its snapshot", f.w.engineProjectionLive.Load)
+	watermark, err := record.EngineFeedCursor(pg.Worker(t.Context(), pg.ClassFacts), f.store.Pool(), "LEGION")
 	if err != nil || meter.http.Load() == 0 || meter.tx.Load() == 0 {
 		t.Fatalf("UNKNOWN: the metered feed did not use the HTTP and database witnesses at startup: %v", err)
 	}
@@ -464,7 +467,7 @@ type e6BurstMeter struct {
 	ordinary, misplaced                     string
 	inMisplaced                             atomic.Bool
 	ordinaryDeliveries, misplacedDeliveries atomic.Int64
-	http, misplacedHTTP, tx, misplacedSQL    atomic.Int64
+	http, misplacedHTTP, tx, misplacedSQL   atomic.Int64
 }
 
 func (m *e6BurstMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {

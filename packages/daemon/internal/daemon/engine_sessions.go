@@ -57,19 +57,40 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 	var replacing bool
 	var factID string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if !w.engineProjectionReady() {
+			return checkClaimWithoutEngineProjection(ctx, tx, c)
+		}
 		issue, found, err := record.ReadEngineIssue(ctx, tx, c.Issue)
-		if err != nil || !found {
+		if err != nil {
 			return err
 		}
-		if issue.Status == "" || record.OutOfWorkflow(issue.Status) {
+		if !found {
+			known, err := record.EngineAttemptIdentifiesClaim(ctx, tx, string(c.Token), c.Session, c.Generation)
+			if known {
+				return supervise.ErrStartLeft
+			}
+			return err
+		}
+		if issue.Status == "" {
 			return supervise.ErrStartLeft
 		}
 		if issue.Mode == "a1" {
+			current, err := engineProjectedClaimRunCurrent(ctx, tx, c, issue)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return supervise.ErrStartLeft
+			}
+			runEpoch := issue.RunEpoch
+			if issue.Status == record.DoneStatus {
+				runEpoch--
+			}
 			start = runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a1",
-				RunEpoch: issue.RunEpoch, ModeEpoch: issue.ModeEpoch, Architect: c.Role == claim.RoleArchitect}
+				RunEpoch: runEpoch, ModeEpoch: issue.ModeEpoch, Architect: c.Role == claim.RoleArchitect}
 			return nil
 		}
-		if issue.Mode != "a2" {
+		if issue.Mode != "a2" || record.OutOfWorkflow(issue.Status) {
 			return supervise.ErrStartLeft
 		}
 		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
@@ -174,7 +195,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 	var attempt record.SessionAttempt
 	var factID string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		current, err := engineClaimRunCurrent(ctx, tx, c)
+		current, err := w.engineClaimRunCurrent(ctx, tx, c)
 		if err != nil {
 			return err
 		}

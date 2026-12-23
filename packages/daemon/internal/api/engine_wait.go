@@ -39,6 +39,10 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 			return
 		}
 	}
+	if s.engineProjectionReady != nil && !s.engineProjectionReady() {
+		s.refuseWait(w, r, held.Token, http.StatusServiceUnavailable, "ENGINE_SNAPSHOT_UNAVAILABLE", "the Dispatch engine snapshot is not ready; nothing was recorded")
+		return
+	}
 	declared := record.EngineWait{ID: req.WaitID, Issue: held.Issue, SessionID: held.Session,
 		WaitingOn: text, EndsOn: req.EndsOn, Deadline: wakeAt, DeclaredAt: at}
 	var stored record.EngineWait

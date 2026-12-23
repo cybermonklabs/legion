@@ -37,7 +37,8 @@ alter table claims add column run_epoch bigint check (run_epoch >= 0),
     add column epoch_stop_generation bigint not null default 0;
 alter table outbox add column run_epoch bigint check (run_epoch >= 0);
 
-update issues i set run_epoch = e.run_epoch from engine_issues e where i.key = e.issue_key;
+update issues i set run_epoch = e.run_epoch from engine_issues e
+where i.key = e.issue_key and e.run_epoch = 1 and e.mode = 'a1';
 
 create function daemon_legacy_run_epoch(p_issue text, p_generation bigint) returns bigint
 language sql stable as $$
@@ -108,7 +109,7 @@ language sql stable as $$
         when p_kind = 'engine_request' then (select r.run_epoch from engine_requests r where r.request_id::text = p_payload->>'request_id')
         when jsonb_typeof(p_payload->'generation') = 'number'
             then daemon_legacy_run_epoch(p_issue, (p_payload->>'generation')::bigint)
-        else (select run_epoch from engine_issues where issue_key = p_issue)
+        else (select run_epoch from issues where key = p_issue)
     end
 $$;
 

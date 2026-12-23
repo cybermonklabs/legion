@@ -48,9 +48,12 @@ func ReplaceEngineSnapshot(ctx context.Context, tx pgx.Tx, snapshot engineevent.
 			mode_state, legion, eligible, eligibility_revision, close_basis_holds, basis_revision, created_at, $2 from incoming
 		on conflict (issue_key) do update set status = excluded.status, revision = excluded.revision,
 			run_epoch = excluded.run_epoch, mode = excluded.mode, mode_epoch = excluded.mode_epoch,
-			mode_state = excluded.mode_state, legion = excluded.legion, eligible = excluded.eligible,
-			eligibility_revision = excluded.eligibility_revision, close_basis_holds = excluded.close_basis_holds,
-			basis_revision = excluded.basis_revision, created_at = excluded.created_at, applied_event_seq = excluded.applied_event_seq
+			mode_state = excluded.mode_state, legion = excluded.legion,
+			eligible = case when excluded.eligibility_revision >= engine_issues.eligibility_revision then excluded.eligible else engine_issues.eligible end,
+			eligibility_revision = greatest(excluded.eligibility_revision, engine_issues.eligibility_revision),
+			close_basis_holds = case when excluded.basis_revision >= engine_issues.basis_revision then excluded.close_basis_holds else engine_issues.close_basis_holds end,
+			basis_revision = greatest(excluded.basis_revision, engine_issues.basis_revision),
+			created_at = excluded.created_at, applied_event_seq = excluded.applied_event_seq
 		where engine_issues.project = excluded.project and engine_issues.revision <= excluded.revision
 			and engine_issues.applied_event_seq <= excluded.applied_event_seq`, snapshot.Project, snapshot.Watermark, snapshot.Issues); err != nil {
 		return err

@@ -347,10 +347,8 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 }
 
 func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, to phase.Phase, status string) error {
-	if status == "backlog" && to == phase.Done && claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if err := record.SaveA1BacklogCursor(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return fmt.Errorf("save the open A1 steps of %s: %w", issue.Key, err)
-		}
+	if err := record.SaveA1BacklogCursor(ctx, tx, *issue, to, status); err != nil {
+		return fmt.Errorf("save the open A1 steps of %s: %w", issue.Key, err)
 	}
 	scopes, err := e.scopes(ctx, tx, *issue)
 	if err != nil {

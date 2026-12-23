@@ -86,7 +86,7 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 		s.issue.Status = status
 	}
 	if writeStatus {
-		_, err = e.putScopeAt(ctx, tx, &s, at, heldAt, stored, nil, false)
+		_, err = e.putScopeAt(ctx, tx, &s, at, heldAt, stored, nil, false, false)
 	} else {
 		s.issue, err = e.putStanding(ctx, tx, s.issue, at, heldAt)
 	}
@@ -465,7 +465,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if status != "" {
 		back.issue.Status = status
 	}
-	if _, err := e.putScopeAt(ctx, tx, back, at, hold, stored, nil, false); err != nil {
+	if _, err := e.putScopeAt(ctx, tx, back, at, hold, stored, nil, false, false); err != nil {
 		return err
 	}
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {

@@ -17,7 +17,7 @@ func (w *workflowRuntime) checkEngineLaunch(ctx context.Context, c supervise.Cla
 		return nil
 	}
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		current, err := engineClaimRunCurrent(ctx, tx, c)
+		current, err := w.engineClaimRunCurrent(ctx, tx, c)
 		if err != nil {
 			return err
 		}
@@ -30,11 +30,22 @@ func (w *workflowRuntime) checkEngineLaunch(ctx context.Context, c supervise.Cla
 
 func engineClaimRunCurrent(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
 	issue, found, err := record.ReadEngineIssue(ctx, tx, c.Issue)
-	if err != nil || !found {
-		return !found, err
+	if err != nil {
+		return false, err
 	}
-	switch issue.Status {
-	case "backlog", "icebox", "triage", "done":
+	if !found {
+		known, err := record.EngineAttemptIdentifiesClaim(ctx, tx, string(c.Token), c.Session, c.Generation)
+		return !known, err
+	}
+	return engineProjectedClaimRunCurrent(ctx, tx, c, issue)
+}
+
+func engineProjectedClaimRunCurrent(ctx context.Context, tx pgx.Tx, c supervise.Claim, issue record.EngineIssue) (bool, error) {
+	if record.OutOfWorkflow(issue.Status) {
+		if issue.Mode == "a1" && issue.Status == record.DoneStatus &&
+			(c.Pending == nil || c.Pending.RetroRun > 0 || c.Pending.RetroWake()) {
+			return record.A1PostCloseClaimCurrent(ctx, tx, issue.IssueKey, c.Token)
+		}
 		return false, nil
 	}
 	if issue.Mode == "a2" {
@@ -54,5 +65,5 @@ func engineClaimRunCurrent(ctx context.Context, tx pgx.Tx, c supervise.Claim) (b
 		else (select run_epoch from claims where token = $3) end`, c.Issue, legacy, c.Token).Scan(&run); err != nil {
 		return false, err
 	}
-	return run == nil || *run == issue.RunEpoch, nil
+	return (run == nil && issue.RunEpoch == 1) || (run != nil && *run == issue.RunEpoch), nil
 }

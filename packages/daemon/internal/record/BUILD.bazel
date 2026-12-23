@@ -124,6 +124,7 @@ go_library(
         "store_merge_snapshots.go",
         "store_outbox_catchups.go",
         "store_outbox_leases.go",
+        "store_outbox_message_post.go",
         "store_outbox_queue.go",
         "store_outbox_readers.go",
         "store_phases.go",

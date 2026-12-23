@@ -141,13 +141,6 @@ func (c *claimResponse) holder() string {
 	return c.claim().Holder()
 }
 
-type issueEventResponse struct {
-	Seq       int64           `json:"seq"`
-	Type      string          `json:"type"`
-	CreatedAt time.Time       `json:"created_at"`
-	Payload   json.RawMessage `json:"payload"`
-}
-
 type artifactResponse struct {
 	IssueKey *string           `json:"issue_key"`
 	Slug     string            `json:"slug"`

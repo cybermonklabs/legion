@@ -78,6 +78,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.coreClock = supervision.plan.clock
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
+	w.outbox.engineProjectionReady = w.engineProjectionReady
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.followHead = w.followHead

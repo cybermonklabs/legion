@@ -438,10 +438,13 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 	bodies := make([]any, 0, len(states))
 	issues := []any{}
 	for _, state := range states {
-		bodies = append(bodies, state)
+		state.Issues = maps.Clone(state.Issues)
 		for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
-			issues = append(issues, state.Issues[key])
+			issue := withLegacyIssueRunFacts(state.Issues[key])
+			state.Issues[key] = issue
+			issues = append(issues, issue)
 		}
+		bodies = append(bodies, state)
 	}
 	older, _ := withoutRepositoriesLive(states[0])
 	bodies = append(bodies, older)

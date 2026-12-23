@@ -77,6 +77,9 @@ func (w *workflowRuntime) runEngineWaits(ctx context.Context) {
 }
 
 func (w *workflowRuntime) engineWaitPass(ctx context.Context, retries engineDeliveryRetries) (*time.Time, error) {
+	if !w.engineProjectionReady() {
+		return nil, nil
+	}
 	now := w.clockNow()
 	for key, at := range retries {
 		if !at.After(now) {

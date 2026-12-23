@@ -79,6 +79,7 @@ type outbox struct {
 	trees                   outboxTrees
 	tokens                  appauth.Tokens
 	handlers                []intake.Handler
+	engineProjectionReady   func() bool
 	putProjectController    func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	controllerP0            bool
 	project                 string
@@ -350,7 +351,7 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 const outboxErrorInFull = "outbox row's error in full; the row and the lines about it keep its start"
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
-	if errors.Is(err, errDispatchMessageKeyExpired) {
+	if row.Kind == record.OutboxKindDispatchMessage && errors.Is(err, errDispatchMessageKeyExpired) {
 		if finishErr := r.finish(ctx, row); finishErr != nil {
 			r.log.Error("could not finish expired Dispatch message", "row", row.ID, "issue", row.Issue, "error", finishErr)
 			return
@@ -742,8 +743,9 @@ func refusedPreview(body string) string {
 }
 
 type statusWrites struct {
-	status bool
-	reason bool
+	status          bool
+	reason          bool
+	reasonUncertain bool
 }
 
 type statusWriteFailure struct {
@@ -764,7 +766,9 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, w
 			payload.Status, payload.Status)
 	}
 	if payload.Reason != "" {
-		if wrote.reason {
+		if wrote.reasonUncertain {
+			told += " The reason may already be on the issue. Check before posting it again."
+		} else if wrote.reason {
 			told += " The reason the write posts beside the status is on the issue already, so no one need post it again."
 		} else {
 			told += fmt.Sprintf(" The reason the write posts beside the status is on no issue. It is %d characters and begins %q; post what a person still needs yourself.",
@@ -937,7 +941,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.StatusWrite:
 		return r.status(ctx, row, value)
 	case record.MessagePost:
-		return r.message(ctx, row, value)
+		return r.deliverMessage(ctx, row, value)
 	case record.EngineRequestPost:
 		return r.engineRequest(ctx, row, value)
 	case record.EngineRunStop:
@@ -1220,19 +1224,27 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 		return err
 	}
 	var refused error
+	var wrote statusWrites
 	if payload.Reason != "" {
-		if err := r.message(ctx, row, record.MessagePost{Body: payload.Reason}); err != nil {
+		err := r.deliverMessage(ctx, row, record.MessagePost{Body: payload.Reason})
+		switch {
+		case err == nil:
+			wrote.reason = true
+		case errors.Is(err, errDispatchMessageKeyExpired):
+			wrote.reasonUncertain = true
+			r.log.Warn("did not retry the status reason because its Dispatch message key expired", "row", row.ID, "issue", row.Issue, "status", payload.Status)
+		default:
 			if _, permanent := dispatch.PermanentRefusal(err); !permanent {
 				return err
 			}
 			refused = err
 		}
 		if issue, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
-			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
+			return fmt.Errorf("read Dispatch issue %s after handling the reason of its status write: %w", row.Issue, err)
 		}
 	}
 	if err := r.writeStatus(ctx, row, payload, rule, issue); err != nil {
-		return &statusWriteFailure{err: err, wrote: statusWrites{reason: refused == nil && payload.Reason != ""}}
+		return &statusWriteFailure{err: err, wrote: wrote}
 	}
 	if refused != nil {
 		return &statusWriteFailure{err: refused, wrote: statusWrites{status: true}}
@@ -1244,7 +1256,7 @@ const statusWriteReads = 3
 
 func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) error {
 	send := r.patchStatus
-	if payload.Kind == record.NextChangeStatusRow {
+	if payload.Kind == record.NextChangeStatusRow || payload.ClosedOnChecks {
 		send = (&nextChangeWrite{r: r, rule: rule}).send
 	}
 	for range statusWriteReads {
@@ -1574,12 +1586,15 @@ func (r *outbox) fenceUnlanded(ctx context.Context, row record.OutboxRow, payloa
 	}
 	fence := fmt.Sprintf("The daemon's %s write of %s may not have landed when it was made: this message ends any chance that it lands later. "+
 		"If it landed before this message, the daemon writes %s back.", payload.ObservedStatus, row.Issue, payload.Status)
-	if err := r.message(ctx, row, record.MessagePost{Body: fence}); err != nil {
-		return issue, fmt.Errorf("post the fence of %s's %s write: %w", row.Issue, payload.ObservedStatus, err)
+	if err := r.deliverMessage(ctx, row, record.MessagePost{Body: fence}); err != nil {
+		if !errors.Is(err, errDispatchMessageKeyExpired) {
+			return issue, fmt.Errorf("post the fence of %s's %s write: %w", row.Issue, payload.ObservedStatus, err)
+		}
+		r.log.Warn("did not retry the set-back fence because its Dispatch message key expired", "row", row.ID, "issue", row.Issue, "status", payload.ObservedStatus)
 	}
 	read, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
-		return issue, fmt.Errorf("read Dispatch issue %s after fencing its %s write: %w", row.Issue, payload.ObservedStatus, err)
+		return issue, fmt.Errorf("read Dispatch issue %s after handling the fence of its %s write: %w", row.Issue, payload.ObservedStatus, err)
 	}
 	return read, nil
 }
@@ -1915,13 +1930,26 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 
 var errDispatchMessageKeyExpired = errors.New("Dispatch message idempotency key expired")
 
-func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
+func (r *outbox) deliverMessage(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	if r.dispatch == nil {
 		return errors.New("dispatch message executor has no Dispatch client")
 	}
-	if r.now().Sub(row.CreatedAt) >= dispatch.IdempotencyKeyTTL {
+	now := r.now().UTC()
+	var first time.Time
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		first, err = record.BeginOutboxMessagePost(ctx, tx, row.ID, row.LeaseToken, now)
+		return err
+	}); err != nil {
+		return err
+	}
+	if r.now().Sub(first) >= dispatch.IdempotencyKeyTTL {
 		return errDispatchMessageKeyExpired
 	}
+	return r.message(ctx, row, payload)
+}
+
+func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	key := messageKey(r.dispatchProject, row.ID)
 	err := r.dispatch.PostMessage(ctx, row.Issue, payload.Posted(row.ID), key)
 	switch dispatch.VerdictOf(err) {

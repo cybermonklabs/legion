@@ -741,10 +741,10 @@ func (e *Engine) putScopeWithFinish(ctx context.Context, tx pgx.Tx, s *TaskScope
 	if err != nil {
 		return record.Issue{}, err
 	}
-	return e.putScopeAt(ctx, tx, s, at, hold, stored, nil, taskFinished)
+	return e.putScopeAt(ctx, tx, s, at, hold, stored, nil, taskFinished, false)
 }
 
-func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string, taskFinished bool) (record.Issue, error) {
+func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string, taskFinished, closedOnChecks bool) (record.Issue, error) {
 	issue := s.issue
 	enterWait, judgeChange := false, false
 	if at == phase.Done && InWorkflow(issue) && issue.Phase != phase.Verifying {
@@ -768,7 +768,13 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 			reason = *moveReason
 		}
 		status := PhaseStatus(at)
-		if err := e.status(ctx, tx, issue, status, reason); err != nil {
+		var err error
+		if closedOnChecks {
+			err = e.statusClosedOnChecks(ctx, tx, issue, status)
+		} else {
+			err = e.status(ctx, tx, issue, status, reason)
+		}
+		if err != nil {
 			return record.Issue{}, err
 		}
 		if status != "" {

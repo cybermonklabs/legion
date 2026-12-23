@@ -32,7 +32,6 @@ type Client interface {
 	HandOver(ctx context.Context, issue Issue, status string) error
 	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
-	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
 	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)
 	UploadArtifactOver(ctx context.Context, key, name, content, token string) (slug string, err error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)

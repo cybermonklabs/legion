@@ -424,10 +424,10 @@ func AdmissionOf(block record.AdmissionBlock) Admission {
 }
 
 type Issue struct {
-	Key                   string                         `json:"key"`
-	Generation            uint64                         `json:"generation"`
-	RunEpoch              *int64                         `json:"runEpoch,omitempty"`
-	hideLegacyRunFacts    bool
+	Key                   string `json:"key"`
+	Generation            uint64 `json:"generation"`
+	RunEpoch              *int64 `json:"runEpoch,omitempty"`
+	showLegacyRunFacts    bool
 	Phase                 phase.Phase                    `json:"phase"`
 	StepRole              string                         `json:"stepRole,omitempty"`
 	Status                string                         `json:"status"`
@@ -683,7 +683,7 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	if i.startWaitsHidden {
 		out.StartWaitsForPod = nil
 	}
-	if i.hideLegacyRunFacts {
+	if !i.showLegacyRunFacts {
 		out.Ancestry, out.PullRequests, out.ProductionChecks = nil, nil, nil
 		out.PullRequest, out.Check, out.MergeWait = nil, nil, nil
 		if out.CloseWait != nil {

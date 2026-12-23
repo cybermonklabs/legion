@@ -296,7 +296,8 @@ func movedAt(moved []bool, rows, place int) []bool {
 }
 
 func stateFor(state State, restore, strip int, took *tookOff) State {
-	state.Contract = &ContractView{Daemon: DaemonAPIVersion(), Caller: strip}
+	version := DaemonAPIVersion()
+	state.Contract = &ContractView{Daemon: version, Caller: strip}
 	for _, row := range standIns() {
 		if row.state != nil && restore < row.contract {
 			state = row.state(state)
@@ -320,7 +321,7 @@ func stateFor(state State, restore, strip int, took *tookOff) State {
 			state = applyValueStrip(took, place, row.state, state, restore)
 		}
 	}
-	if len(state.Issues) != 0 {
+	if len(state.Issues) != 0 && (restore < version || strip < version) {
 		issues := make(map[string]Issue, len(state.Issues))
 		for key, issue := range state.Issues {
 			issues[key] = shapeIssue(issue, restore, strip, took)
@@ -331,7 +332,6 @@ func stateFor(state State, restore, strip int, took *tookOff) State {
 }
 
 func shapeIssue(issue Issue, restore, strip int, took *tookOff) Issue {
-	issue.hideLegacyRunFacts = true
 	for _, row := range standIns() {
 		if row.issue != nil && restore < row.contract {
 			issue = row.issue(issue)

@@ -89,6 +89,16 @@ func LiveSessionAttemptForClaim(ctx context.Context, tx pgx.Tx, claim string) (S
 		where claim_token = $1 and `+liveSessionAttempt, claim))
 }
 
+func EngineAttemptIdentifiesClaim(ctx context.Context, tx pgx.Tx, claim, session string, generation uint64) (bool, error) {
+	var found bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from session_attempts
+		where claim_token = $1 and `+liveSessionAttempt+`)
+		or exists (select 1 from session_attempts
+			where claim_token = $1 and session_id <> '' and session_id = $2 and launch_generation = $3)`,
+		claim, session, generation).Scan(&found)
+	return found, err
+}
+
 func ReadSessionAttempt(ctx context.Context, tx pgx.Tx, id string) (SessionAttempt, bool, error) {
 	return readSessionAttempt(tx.QueryRow(ctx, `select `+sessionAttemptColumns+` from session_attempts where attempt_id = $1`, id))
 }

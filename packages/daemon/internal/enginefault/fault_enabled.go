@@ -18,11 +18,9 @@ func Crash(point string) {
 	}
 }
 
-func SkipReleaseDrain() bool      { return atPoint("skip-release-drain") }
-func RefuseLostRoleAtApply() bool { return atPoint("refuse-lost-role-at-apply") }
-func SkipSnapshotAfterGap() bool  { return atPoint("skip-snapshot-after-gap") }
-func SkipReceiptEpoch() bool      { return atPoint("skip-receipt-epoch") }
-func ParkOldCursor() bool         { return atPoint("park-old-cursor") }
+func SkipSnapshotAfterGap() bool { return atPoint("skip-snapshot-after-gap") }
+func SkipReceiptEpoch() bool     { return atPoint("skip-receipt-epoch") }
+func ParkOldCursor() bool        { return atPoint("park-old-cursor") }
 
 func atPoint(point string) bool {
 	return point != "" && os.Getenv("LEGION_ENGINEFAULT_POINT") == point

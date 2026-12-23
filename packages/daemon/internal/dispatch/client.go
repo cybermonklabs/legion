@@ -518,25 +518,6 @@ func (c *HTTPClient) Artifacts(ctx context.Context, key string) ([]Artifact, err
 	return artifacts, nil
 }
 
-func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content string) (string, error) {
-	var response struct {
-		Artifact struct {
-			Slug string `json:"slug"`
-		} `json:"artifact"`
-	}
-	if err := c.request(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", artifactUpload{
-		Name:    name,
-		Content: content,
-		Actor:   c.actor(key),
-	}, &response); err != nil {
-		return "", err
-	}
-	if response.Artifact.Slug == "" {
-		return "", fmt.Errorf("upload Dispatch document %s of %s: the answer names no slug", name, key)
-	}
-	return response.Artifact.Slug, nil
-}
-
 func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error) {
 	var response struct {
 		Token   string `json:"token"`

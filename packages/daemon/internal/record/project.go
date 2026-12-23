@@ -947,12 +947,16 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 }
 
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if issue.Status == "todo" && issue.OwnState == IssueAdmitted && issue.MembersOwed &&
-		issue.ReadmittedGeneration != 0 && issue.ReadmittedGeneration == issue.Generation && issue.CarriesRun() {
+	if awaitsReadmittedPlanPromotion(issue) {
 		return false
 	}
 	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
 	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
+}
+
+func awaitsReadmittedPlanPromotion(issue Issue) bool {
+	return issue.Status == "todo" && issue.OwnState == IssueAdmitted && issue.MembersOwed &&
+		issue.ReadmittedGeneration != 0 && issue.ReadmittedGeneration == issue.Generation && issue.CarriesRun()
 }
 
 func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate, holds bool) bool {

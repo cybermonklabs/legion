@@ -17,6 +17,7 @@ type StatusWrite struct {
 	Kind            StatusRowKind `json:"kind"`
 	Status          string        `json:"status"`
 	ObservedStatus  string        `json:"observedStatus"`
+	ClosedOnChecks  bool          `json:"closedOnChecks,omitempty"`
 	Reason          string        `json:"reason,omitempty"`
 	HandOverTree    string        `json:"handOverTree,omitempty"`
 	HandOverLinger  uint64        `json:"handOverLinger,omitempty"`
