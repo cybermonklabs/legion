@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, held supervise.Claim, req WaitRequest, wakeAt time.Time) {
@@ -23,7 +22,7 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 	}
 	at := s.now().UTC().Truncate(time.Microsecond)
 	wakeAt = wakeAt.UTC().Truncate(time.Microsecond)
-	if wakeAt.Sub(at) > workflow.MaxWaitAhead {
+	if wakeAt.Sub(at) > record.MaxWaitAhead {
 		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration; nothing was recorded")
 		return
 	}
@@ -37,7 +36,7 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 	var accepted bool
 	err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		stored, accepted, err = workflow.DeclareEngineWait(ctx, tx, held.Token, declared)
+		stored, accepted, err = record.DeclareEngineWait(ctx, tx, string(held.Token), declared)
 		return err
 	})
 	if err != nil {

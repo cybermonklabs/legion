@@ -9,6 +9,23 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const MaxWaitAhead = 24 * time.Hour
+
+func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWait) (EngineWait, bool, error) {
+	attempt, found, err := LiveSessionAttemptForClaim(ctx, tx, claim)
+	if err != nil || !found {
+		return EngineWait{}, false, err
+	}
+	issue, found, err := ReadEngineIssue(ctx, tx, w.Issue)
+	if err != nil || !found || issue.Mode != "a2" ||
+		issue.RunEpoch != attempt.RunEpoch || issue.ModeEpoch != attempt.ModeEpoch {
+		return EngineWait{}, false, err
+	}
+	w.AttemptID, w.RunEpoch, w.ModeEpoch = attempt.ID, issue.RunEpoch, issue.ModeEpoch
+	w.DeclaredEventSeq = issue.AppliedEventSeq
+	return RegisterEngineWait(ctx, tx, w)
+}
+
 type WaitPredicate struct {
 	Type string `json:"type"`
 	ID   string `json:"id,omitempty"`
