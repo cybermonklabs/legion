@@ -281,10 +281,6 @@ go_test(
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
-        # The broker's refusals that TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the
-        # broker calls to, as cipher-refgen prints them from the broker's source and its own test
-        # holds the file to that source: the file, not the source, which is every non-test Go file
-        # of the module.
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
