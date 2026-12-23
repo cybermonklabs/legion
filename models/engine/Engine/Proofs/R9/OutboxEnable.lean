@@ -192,7 +192,7 @@ theorem refusedGrantReplyEnabled (s : RuleRunner.State) (id : Nat) (res : Admiss
     grantReplyEnabledAtOwnedStamp s id res sent route pending quiet mode (by
       dsimp only
       intro issue addr captured
-      obtain ⟨_, address, _⟩ := grantCaptureMatches sent captured
+      obtain ⟨_, _, address, _⟩ := grantCaptureMatches sent captured
       rw [address] at captured
       have committed := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
         (Bool.and_eq_true_iff.mp captured).1).1).2
@@ -265,7 +265,7 @@ theorem settledWorkReplyEnabled (s : RuleRunner.State) (id : Nat) (duty : Dispat
   refine ⟨e, after, result, label, taken, urgency, found, ?_⟩
   rw [worldEq]
   by_cases done : duty.effect.completed (world s)
-  · simpa [result, done, WorkReplyValid] using done
+  · simp [result, done, WorkReplyValid]
   · simpa [result, done, WorkReplyValid] using settled.resolve_left done
 
 #print axioms refusedGrantReplyEnabled
