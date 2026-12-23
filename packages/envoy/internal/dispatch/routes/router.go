@@ -664,15 +664,6 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
-	// Every route the server itself answers writes one access-log line (accesslog.Handler), charged
-	// on the process's ledger (AppContextOptions.Shares); the dashboard's own files, served by
-	// staticHandler, write none. The mounts beside the API table that resolve a caller (POST
-	// /auth/logout, GET /auth/whoami, the RUM forward and the GitHub proxy through r.login, and the
-	// GitHub account link's start and completion through browserPrincipal) sit inside
-	// background.TimeAuth just outside their access-log line, as every row of the table does, so
-	// each is observed once as its line is written. The sign-in flow (/auth/start, /auth/callback
-	// and /auth/_dev/signin), the GitHub link's callback and relay, and the CSP report intake
-	// (cspReportsPath) resolve no caller and are not timed.
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
 	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares)))

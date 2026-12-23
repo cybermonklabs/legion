@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// callersStatementTimeout is the bound a caller's transaction sets of its own in the tests below,
-// unlike both the role's default and any read's own bound, so a statement that runs under it after
-// a bounded read shows that read gave the transaction back the bound it had.
 const callersStatementTimeout = 7 * time.Second
 
 // The backlink count runs its statement under backlinkCountStatementTimeout, not the role's
@@ -280,9 +277,6 @@ func TestTheExcerptWritesRunUnderTheirOwnBound(t *testing.T) {
 	}
 }
 
-// boundProbe is a BatchQueryer that sends each pipeline with a read of the statement_timeout in
-// force queued just before each statement that gives a bounded statement's transaction its earlier
-// bound back (storetest.ProbeRestores), whose reads it keeps in seen.
 type boundProbe struct {
 	BatchQueryer
 	seen []time.Duration
@@ -292,11 +286,6 @@ func (p *boundProbe) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchR
 	return p.BatchQueryer.SendBatch(ctx, storetest.ProbeRestores(batch, &p.seen))
 }
 
-// workerBoundProbe is the kept-count worker's transaction with a record of the statement_timeout
-// in force at each read the worker sends on it: read on the transaction just before a query, and in
-// a pipeline just before the statement that gives a lifted statement's earlier bound back
-// (storetest.ProbeRestores), so a read lifted to another bound in its own pipeline is seen at that
-// bound.
 type workerBoundProbe struct {
 	pgx.Tx
 	t    *testing.T

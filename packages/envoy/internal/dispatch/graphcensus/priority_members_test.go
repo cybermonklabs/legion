@@ -342,8 +342,6 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 		createPriorityNode(t, database, fmt.Sprintf("p-%02d", i))
 	}
 
-	// Writes the 17,646 issues, their deepening and the 899 tuples with statement_timeout off; the
-	// migrations and FillPriorityMembers under test keep the role's default.
 	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			alter table issues disable trigger issues_embeddings_enqueue,

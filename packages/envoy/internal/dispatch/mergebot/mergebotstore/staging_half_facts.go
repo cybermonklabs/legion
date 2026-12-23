@@ -85,9 +85,6 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 	return true, nil
 }
 
-// lockStagingPullRequests takes the head locks of numbers in repo (refs.PullRequestHeadsLock),
-// waiting past the role's default statement_timeout (store.ExecLockWait): a delivery head write of
-// one of those pull requests holds it to its commit.
 func lockStagingPullRequests(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
 	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadsLock, repo, numbers)
 }

@@ -144,10 +144,6 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 	return held, results.Close()
 }
 
-// waitFor reads, from results, the answers of the owner lock statement at level and of the
-// statements QueueLockWait queued around it: the settings that lift the default statement_timeout
-// before it (readBeforeBound), the lock's own rows (scan), and the setting that gives the earlier
-// bound back after it.
 func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, keys []string) ([]Owner, error) {
 	if err := readBeforeBound(results); err != nil {
 		return nil, err

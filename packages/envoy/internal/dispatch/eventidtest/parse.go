@@ -374,10 +374,6 @@ func (w *sqlWalker) readName(raw json.RawMessage) {
 	w.readSettingAndSQLTextNames(name, false, "a "+w.statementKind)
 }
 
-// formatRoutine is the name readFormatRoutine refuses a migration's routine: formatCall reads a bare
-// format() call as pg_catalog's, and PostgreSQL runs in its place a routine of that name whose
-// arguments match better, such as a format(text, integer) for an integer argument or a
-// format(text, name) for a session name, on any search path.
 const formatRoutine = "format"
 
 // readFormatRoutine refuses name, case ignored, as the name of a routine a statement creates or
@@ -1263,10 +1259,6 @@ func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 
 // readDynamicField reads the field named name of a PL/pgSQL statement as the SQL text it runs;
 // execute marks a plain EXECUTE, which requires its query field and is the one statement whose
-// query the guard also reads as a format() call (formatOfIntegers, formatOfSessionNames). A RETURN
-// QUERY or an OPEN of a static query carries no dynquery: its query is an ordinary expression, which
-// the walk of the statement's other fields reads, so an optional field that is absent is no dynamic
-// SQL.
 func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute bool) error {
 	fields, ok := objectFields(raw)
 	if !ok {
@@ -1290,10 +1282,6 @@ func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute b
 }
 
 // readDynamicExpression reads the expression a dynamic statement runs as SQL text: the statement a
-// string constant holds, or, for a plain EXECUTE (execute), the one a format() call of integers
-// (formatOfIntegers) or of string literals and the session's names (formatOfSessionNames) runs.
-// PostgreSQL evaluates the expression as a whole SELECT, so each is read only where that SELECT
-// holds nothing but its one target (selectedValue); anything else is SQL the guard cannot read.
 func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) error {
 	body, ok := namedNode(raw, "PLpgSQL_expr")
 	if !ok {
@@ -1496,9 +1484,6 @@ func (w *sqlWalker) formatOfIntegers(value json.RawMessage) (string, bool) {
 	return statement, true
 }
 
-// formatCall reads value as a call of format(), bare or as pg_catalog's, with no VARIADIC,
-// aggregate or window clause, and answers its constant template and its other arguments; any other
-// expression, a template that is no string constant or a call with no other argument answers false.
 func formatCall(value json.RawMessage) (string, []json.RawMessage, bool) {
 	call, ok := namedNode(value, "FuncCall")
 	if !ok {
@@ -1526,20 +1511,8 @@ func formatCall(value json.RawMessage) (string, []json.RawMessage, bool) {
 	return template, args[1:], true
 }
 
-// sessionNamePlaceholder is the name formatOfSessionNames writes in place of a session name, whose
-// value is read only when the statement runs; the parse tree of the formatted statement shows where
-// each one stands.
 const sessionNamePlaceholder = "eventidtest_session_name"
 
-// formatOfSessionNames reads value, the expression an EXECUTE runs (selectedValue), as format() of
-// a constant template whose every other argument is a string literal, which only %L may write and
-// which it writes as format() does, or a name of the session the statement runs in (sessionName),
-// which only %I may write and which it writes as a placeholder (sessionNamePlaceholder). It answers
-// the formatted statement only where every placeholder names whose default the statement sets
-// (sessionNamesOnlyOwnSettings): a session name read anywhere else, a relation, a function, a
-// setting or a schema, could be any name when the statement runs, which the guard's readers would
-// judge by the placeholder. A literal holding a backslash (which %L writes as an escape string), any
-// other argument or specifier, and every template formatTemplate refuses answer false.
 func formatOfSessionNames(value json.RawMessage) (string, bool, error) {
 	template, args, ok := formatCall(value)
 	if !ok {
@@ -1570,12 +1543,6 @@ func formatOfSessionNames(value json.RawMessage) (string, bool, error) {
 	return statement, true, nil
 }
 
-// sessionNamesOnlyOwnSettings reports whether every placeholder statement holds
-// (sessionNamePlaceholder) is the role or the database of an ALTER ROLE ... SET or RESET or the
-// database of an ALTER DATABASE ... SET or RESET: names whose default the statement changes, by
-// which it reads and runs nothing, while the walk of the statement still judges the setting
-// (readSetting). A placeholder anywhere else in the tree, inside a literal or a name included, and
-// a statement that does not parse answer false; a parser panic is the error it answers.
 func sessionNamesOnlyOwnSettings(statement string) (bool, error) {
 	tree, err := parseSQLJSON(statement)
 	if err != nil {
@@ -1620,8 +1587,6 @@ func sessionNamesOnlyOwnSettings(statement string) (bool, error) {
 	return owners == strings.Count(tree, sessionNamePlaceholder), nil
 }
 
-// sessionNameValues are the SQL value functions the parser writes for current_user, session_user,
-// current_role and current_catalog (SQLValueFunction's op), keywords no migration can redefine.
 var sessionNameValues = map[string]bool{
 	"SVFOP_CURRENT_USER":    true,
 	"SVFOP_SESSION_USER":    true,
@@ -1629,11 +1594,6 @@ var sessionNameValues = map[string]bool{
 	"SVFOP_CURRENT_CATALOG": true,
 }
 
-// sessionName reports an argument that names the session a statement runs in: one of
-// sessionNameValues, or current_database(), bare or as pg_catalog's, with no argument and no
-// clause. A bare current_database() may be a migration's own function on its search_path, so its
-// value may be any name; formatOfSessionNames lets a session name stand only where any name is
-// harmless.
 func sessionName(raw json.RawMessage) bool {
 	if value, ok := namedNode(raw, "SQLValueFunction"); ok {
 		fields, ok := objectFields(value)
@@ -1712,11 +1672,6 @@ func formatWithZeros(template string) (string, int, bool) {
 	})
 }
 
-// formatTemplate is template with each specifier replaced by what write answers for it, given its
-// place among the template's specifiers and its letter, and how many it replaced. A specifier must
-// stand alone (formatSpecifierStandsAlone) outside every quoted string and identifier; a template
-// with a specifier anywhere else, any other '%', a '$', a backslash or a comment, or a specifier
-// write refuses, answers false.
 func formatTemplate(template string, write func(index int, specifier byte) (string, bool)) (string, int, bool) {
 	if strings.ContainsAny(template, `$\`) || strings.Contains(template, "--") || strings.Contains(template, "/*") {
 		return "", 0, false

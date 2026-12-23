@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// boundsCallersTimeout is the bound a caller's transaction sets of its own in the tests below,
-// unlike both the role's default and any statement's own bound, so a statement that runs under it
-// after a bounded one shows that one gave the transaction back the bound it had.
 const boundsCallersTimeout = 7 * time.Second
 
 // A document version's insert runs under versionInsertStatementTimeout, not the role's default,
@@ -298,8 +295,6 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 	waitForLandedAppends(t, service, artifactID)
 	before, _, _ := latestDocumentVersion(t, database, artifactID)
 
-	// The settlement's backend is a pooled connection the test learns only from its inserts, so the
-	// hold waits for any read and requireWholeVersionInserts ties the read to the settlement.
 	queued := holdDocumentBlocksPastTheDefault(t, database, "the settlement", 0, func() { settleNow(service, artifactID) })
 	if err := service.roomFailure(artifactID); err != nil {
 		t.Fatalf("the settlement failed the room: %v", err)
@@ -378,7 +373,6 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 		{"its writes run at once, as the decisions step's restore runs them", (*Service).joinAtOnce},
 		{"its writes queued for the write phase, as a request's are", (*Service).Join},
 	} {
-		// Not parallel, for the same reason.
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()
 			database, service := blockIndexService(t)
@@ -416,12 +410,6 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 	}
 }
 
-// holdDocumentBlocksPastTheDefault holds document_blocks in access exclusive mode in a transaction
-// of its own on database, runs what, named who, on a goroutine of its own, waits for a read of
-// document_blocks by backend pid, or by any backend where pid is 0, to queue behind the lock
-// (readsBehind), and lets the lock go storetest.LockWaitPastTheDefault after that, past
-// storetest.LockWaitRoleDefault, which ends a read that bound held. It answers the backends whose
-// reads queued, once what has returned.
 func holdDocumentBlocksPastTheDefault(t *testing.T, database *store.Store, who string, pid uint32, what func()) []uint32 {
 	t.Helper()
 	ctx := context.Background()
@@ -450,13 +438,6 @@ func holdDocumentBlocksPastTheDefault(t *testing.T, database *store.Store, who s
 	return queued
 }
 
-// requireWholeVersionInserts fails t unless every insert of recorded, the inserts of who's
-// transaction, ran on the backend that queued and under wholeVersionStatementTimeout, or, for a
-// tuple insert, under a bound of its own or that one: the tuple append keeps a bound of its own
-// (graphstore's queueAppend), and the node write's move inserts tuples under the transaction's
-// (graphstore's queueNodes). Neither may run under the role's default. It also fails t unless both
-// graph_nodes and document_blocks were inserted into. It answers whether an insert under
-// wholeVersionStatementTimeout came right after one under a bound of its own, which gave it back.
 func requireWholeVersionInserts(t *testing.T, who string, recorded []recordedInsert, queued []uint32) (givenBack bool) {
 	t.Helper()
 	if !slices.Contains(queued, recorded[0].PID) {
@@ -483,8 +464,6 @@ func requireWholeVersionInserts(t *testing.T, who string, recorded []recordedIns
 	return givenBack
 }
 
-// recordedInsert is one insert recordInsertTimeouts recorded: the transaction it ran in
-// (pg_current_xact_id), its backend, its table and the statement_timeout in force inside it.
 type recordedInsert struct {
 	Xact    string
 	PID     uint32
@@ -492,10 +471,6 @@ type recordedInsert struct {
 	Timeout time.Duration
 }
 
-// recordInsertTimeouts puts on each of tables, in database, a statement-level trigger that records
-// each insert into it with its transaction, its backend and its table, beside the
-// statement_timeout in force inside it, which is all storetest.RecordStatementTimeouts records, and
-// answers the function that reads what it recorded, in order.
 func recordInsertTimeouts(t *testing.T, database *store.Store, tables ...string) func() []recordedInsert {
 	t.Helper()
 	ctx := context.Background()
@@ -537,8 +512,6 @@ func recordInsertTimeouts(t *testing.T, database *store.Store, tables ...string)
 	}
 }
 
-// transactionInserts is the inserts of recorded that ran in the transaction of its last insert into
-// table, the transaction the test ran last that wrote it, in order.
 func transactionInserts(t *testing.T, recorded []recordedInsert, table string) []recordedInsert {
 	t.Helper()
 	for index := len(recorded) - 1; index >= 0; index-- {
@@ -551,12 +524,6 @@ func transactionInserts(t *testing.T, recorded []recordedInsert, table string) [
 	return nil
 }
 
-// readsBehind waits until a session of database, backend pid or any where pid is 0, waits for
-// document_blocks in access share mode, the lock a plain read of it takes, blocked by holder's
-// transaction, and answers the backends that do, read from pg_locks, which names the lock a
-// blocked backend waits for while it waits: the text pg_stat_activity shows can still be the
-// statement before it. It answers nil where ended closes first: the call under test ended without
-// such a read.
 func readsBehind(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32, ended <-chan struct{}) []uint32 {
 	t.Helper()
 	ctx := context.Background()
@@ -589,9 +556,6 @@ func readsBehind(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32,
 	return read.Queued
 }
 
-// atRoleDefault gives the role of the test's login a default statement_timeout of d in database's
-// own database (storetest.SetRoleDefault) and answers a store on that database whose pool opens
-// every connection after, so each starts at d; it fails t unless one does.
 func atRoleDefault(t *testing.T, database *store.Store, d time.Duration) *store.Store {
 	t.Helper()
 	storetest.SetRoleDefault(t, database, d)
@@ -602,7 +566,6 @@ func atRoleDefault(t *testing.T, database *store.Store, d time.Duration) *store.
 	return reopened
 }
 
-// appendsTimeoutOn reads the statement_timeout a connection of pool starts at.
 func appendsTimeoutOn(t *testing.T, pool *pgxpool.Pool) time.Duration {
 	t.Helper()
 	conn, err := pool.Acquire(context.Background())
@@ -613,9 +576,6 @@ func appendsTimeoutOn(t *testing.T, pool *pgxpool.Pool) time.Duration {
 	return storetest.StatementTimeoutIn(t, conn, "on a connection of the room-appends pool")
 }
 
-// boundsProbe is a transaction that sends each pipeline with a read of the statement_timeout in
-// force queued just before each statement that gives a bounded statement's transaction its
-// earlier bound back (storetest.ProbeRestores), whose reads it keeps in seen.
 type boundsProbe struct {
 	pgx.Tx
 	seen []time.Duration

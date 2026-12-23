@@ -1168,9 +1168,6 @@ func crowdOneItemsWindows(
 	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32,
 ) {
 	t.Helper()
-	// The insert writes rows embeddings at once, with the HNSW upkeep of each, a fixture of a size
-	// no production statement writes, so it runs with the statement_timeout off in a transaction
-	// of its own, which the role's default would otherwise cut on a busy runner.
 	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)

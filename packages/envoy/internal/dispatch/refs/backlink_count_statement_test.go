@@ -97,8 +97,6 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatalf("acquire a connection for the plans: %v", err)
 	}
 	defer connection.Release()
-	// These explains compare shared buffers, not time. Disable the role default around them because
-	// the deliberately slow reference query can exceed it on a busy machine.
 	buffers := func(mode, name, text string) (float64, json.RawMessage) {
 		t.Helper()
 		var read float64

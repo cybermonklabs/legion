@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// projectListFragment is a piece of the text of GET /api/v1/projects's one statement (api's
-// projectListQuery), which no other statement this test makes the process send contains, so it
-// names that statement's backend in pg_stat_activity.
 const projectListFragment = `coalesce(open_asks.total, 0), p.gated_steps`
 
 // TestTheServedProcessChargesEachCaller holds production's wiring: the built binary gives its
@@ -58,10 +55,6 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 				caller.name, caller.kind, spent, process.Output.String())
 		}
 	}
-	// The ledger is charged before the access line is written, and each request above waited for
-	// its line to reach process.Output before the next went out, so no request is in flight
-	// between shares.charge and slog.Info: every line is on the counter and every charge on the
-	// counter is on a line, so the scraped counter equals the logged sum.
 	charged := chargedOnLines(t, process.Output.String())
 	scraped := scrapeMetrics(t, process)
 	for _, kind := range []string{"person", "address"} {
@@ -73,13 +66,6 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 	}
 }
 
-// heldListRequest sends GET /api/v1/projects to process with header set to value, while a
-// transaction of the test's own holds delivery_rank_project_revisions in access exclusive mode,
-// and lets the table go once the list's backend, active in that statement, has waited for its lock
-// on the table for 2 ms by the database's clock (pg_locks.waitstart) and queues behind the holder
-// (storetest.QueuedBehind), so the request's db_ms is at least 2. It fails the test if the request
-// answers before its backend queues, or answers other than 200. The wait for the queued backend is
-// testwait.Eventually's, with its own bound of a minute.
 func heldListRequest(t *testing.T, database *store.Store, process *dispatchProcess, name, header, value string) {
 	t.Helper()
 	ctx := context.Background()
@@ -156,12 +142,8 @@ func heldListRequest(t *testing.T, database *store.Store, process *dispatchProce
 	}
 }
 
-// callerKindField is an access line's caller_kind.
 var callerKindField = regexp.MustCompile(` caller_kind=(\S+) `)
 
-// chargedOnLines is the db_ms of each access line in output, summed by the kind the ledger charges
-// that line to: a person's line (caller_kind=user) to person, a session's to session, and every
-// other line this test makes to address.
 func chargedOnLines(t *testing.T, output string) map[string]int64 {
 	t.Helper()
 	sums := map[string]int64{}
@@ -180,7 +162,6 @@ func chargedOnLines(t *testing.T, output string) map[string]int64 {
 	return sums
 }
 
-// scrapeMetrics is the process's /metrics as it answers now.
 func scrapeMetrics(t *testing.T, process *dispatchProcess) string {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, process.url("/metrics"), nil)
@@ -199,7 +180,6 @@ func scrapeMetrics(t *testing.T, process *dispatchProcess) string {
 	return "\n" + string(body)
 }
 
-// metricLines are the lines of scraped that name metric.
 func metricLines(scraped, metric string) string {
 	var lines []string
 	for _, line := range strings.Split(scraped, "\n") {

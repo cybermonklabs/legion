@@ -23,7 +23,6 @@ func ShareLines(logged string) []string {
 	return linesOf(logged, ShareMessage)
 }
 
-// linesOf are the lines of logged whose msg is message, in order.
 func linesOf(logged, message string) []string {
 	var lines []string
 	for _, line := range strings.Split(logged, "\n") {

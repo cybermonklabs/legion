@@ -13,14 +13,11 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	ctx := context.Background()
 	database := openTestStore(t)
 
-	// Before any separate pool is opened, Stats reports only the shared pool and opens none of
-	// the others.
 	initial := database.Pool.Stats()
 	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
 		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, sharedPoolSize)
 	}
 
-	// Open the separate pools out of Stats's fixed order to verify Stats orders them itself.
 	if _, err := database.Pool.TextTrees(); err != nil {
 		t.Fatalf("open text-trees pool: %v", err)
 	}

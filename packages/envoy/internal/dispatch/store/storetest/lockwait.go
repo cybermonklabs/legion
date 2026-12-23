@@ -22,8 +22,7 @@ const (
 	// LockWaitPastTheDefault is how long the holder keeps the lock once the waiter has queued
 	// behind it: past LockWaitRoleDefault, so a wait that default bounded ends first.
 	LockWaitPastTheDefault = 500 * time.Millisecond
-	// lockWaitSpanWhy is why a holder keeps the lock past the default with a span (testwait.Span).
-	lockWaitSpanWhy = "no state shows whether the role's default statement_timeout will cut a wait that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
+	lockWaitSpanWhy        = "no state shows whether the role's default statement_timeout will cut a wait that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
 )
 
 // LockWait is one lock a writer waits for, as a lock-wait test drives it: Wait takes the lock in
@@ -107,8 +106,6 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 	}
 }
 
-// lockWaitConnection takes a connection of slow for one side of a lock-wait subtest, released when
-// t ends, and runs statements on it once (testdb.Warm), so pgx holds each prepared there.
 func lockWaitConnection(t *testing.T, slow *store.Store, statements func(context.Context, pgx.Tx) error) *pgxpool.Conn {
 	t.Helper()
 	connection, err := slow.Pool.Acquire(context.Background())

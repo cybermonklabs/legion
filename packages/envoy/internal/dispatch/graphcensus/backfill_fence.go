@@ -46,10 +46,6 @@ func lockDocumentOwners(ctx context.Context, tx pgx.Tx, where string, documents 
 	return events.LockOwnerRows(ctx, tx, owners)
 }
 
-// lockBlockIndexRow takes document's document_block_versions row `for no key update` in tx, a
-// wait that lifts the session's default statement_timeout and keeps any bound the transaction
-// set of its own (store.ExecLockWait): a block-index pass or a settlement of the document ahead
-// holds the row through its whole transaction. A document with no row locks nothing.
 func lockBlockIndexRow(ctx context.Context, tx pgx.Tx, document string) error {
 	if err := store.ExecLockWait(ctx, tx, `
 		select 1 from document_block_versions where artifact_id = $1 for no key update

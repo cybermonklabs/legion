@@ -5,24 +5,16 @@ package legionfacts
 // history and legiontest.WriteOneTreeCases' cases: every issue_facts and issue_filings row after
 // its whole read and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and every
 // statement its narrow pass sent, each occurrence of it (TestAPassKeepsMainsOtherStatements). It
-// is recorded in a copy of that commit, not in a workspace, into which only this file as 4a18e3d0
-// holds it, legion/legiontest/legiontest.go as fa1a7917 holds it, and the eight statements of
 // ../legion/metrics/testdata/main-6fe28d84/ (main's own text of the reads this head rewrote,
 // rewrittenReads) are copied, so no production file of 6fe28d84 changes:
 //
 //	d=$(mktemp -d "$TMPDIR/main-6fe28d84.XXXXXX") && git archive 6fe28d84 | tar -x -C "$d"
 //	git show fa1a7917:packages/envoy/internal/dispatch/legion/legiontest/legiontest.go >"$d/packages/envoy/internal/dispatch/legion/legiontest/legiontest.go"
-//	git show 4a18e3d0:packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go >"$d/packages/envoy/internal/dispatch/legionfacts/main_pass_oracle_test.go"
 //	mkdir -p "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84"
 //	cp packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/"
 //	(cd "$d/packages/envoy" && DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" LEGIONFACTS_RECORD_MAIN_PASS=1 GOWORK=off \
 //		go test -count=1 -run '^(TestAPassWritesMainsFactsAndFilings|TestAPassKeepsMainsOtherStatements)$' ./internal/dispatch/legionfacts/)
 //
-// run from the root of a checkout with main's history, and the file that wrote under
-// "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" copied here. This file is copied as
-// 4a18e3d0 holds it because this head's version names store's statement-timeout helpers
-// (TestAPassKeepsMainsOtherStatements), which 6fe28d84 lacks; its recording half is the same.
-// Two recordings write the same bytes.
 //
 // Two statements of the file are not 6fe28d84's: it holds legionProjects' read (scope.go's
 // legionProjectsQuery) and the server registry's read (processes.Live) as this head sends them,
@@ -496,8 +488,6 @@ func requireOneRow(t *testing.T, run *consumer, what, statement string, args ...
 	}
 }
 
-// passStatementRecorder records individual queries and every statement returned by a batch.
-// ExecLockWait sends the cursor lock and its setting statements in one batch.
 type passStatementRecorder struct {
 	storetest.StatementRecorder
 }

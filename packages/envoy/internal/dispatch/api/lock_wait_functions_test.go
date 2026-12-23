@@ -1,8 +1,5 @@
 //go:build !race
 
-// The test is static: it reads the store's migrations as text, so the race detector adds nothing
-// to it.
-
 package api
 
 import (
@@ -19,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// serverMigrations is the text of every forward migration of the server under root
-// (internal/dispatch/store/migrations/<version>_<name>.up.sql), in the order a runner applies
-// them: by version, a number, as pgmigrate.Load orders them.
 func serverMigrations(root string) ([]string, error) {
 	dir := filepath.Join(root, "internal", "dispatch", "store", "migrations")
 	paths, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))

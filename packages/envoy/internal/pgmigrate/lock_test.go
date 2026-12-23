@@ -416,9 +416,7 @@ func TestExecSetsADeclaredStatementTimeoutOnTheMigrationsStatementsAlone(t *test
 	const statements = "alter table seen add column note text; insert into seen select current_setting('statement_timeout')"
 	for _, row := range []struct {
 		name, sql string
-		// want is current_setting('statement_timeout') under the migration's statements, as
-		// Postgres shows it.
-		want string
+		want      string
 	}{
 		{"a migration that declares 2s", "-- pgmigrate:statement-timeout 2s\n" + statements, "2s"},
 		{"a migration that declares 20m", "-- 0001_seen.up.sql\n--\n-- pgmigrate:statement-timeout 20m\n" + statements, "20min"},

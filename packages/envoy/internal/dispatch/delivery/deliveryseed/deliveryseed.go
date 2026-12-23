@@ -576,10 +576,6 @@ func (s *seeding) ship(ctx context.Context, pool *store.Pool) error {
 }
 
 func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
-	// Each statement writes one whole table of the history at once, a size no product statement
-	// writes (eighty thousand jobs in one insert), so it runs in a transaction of its own with the
-	// statement_timeout off: the role's default (store.RoleStatementTimeout) cut the jobs on a
-	// loaded runner, and the seed writes a fixture, never a request's data.
 	exec := func(what, statement string, args ...any) error {
 		tx, err := pool.Begin(ctx)
 		if err != nil {

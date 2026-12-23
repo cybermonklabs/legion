@@ -20,21 +20,13 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// roleStatementTimeoutVersion is the migration that gives the role it runs as a default
-// statement_timeout of RoleStatementTimeout in the database it runs in.
 const roleStatementTimeoutVersion = 20261223010000
 
-// roleSettingsQuery reads what pg_db_role_setting holds for the session's own role in the
-// session's own database: the settings `alter role … in database … set` gives, and no setting of
-// the role in every database or of the database for every role.
 const roleSettingsQuery = `select coalesce((
 	select setconfig from pg_db_role_setting
 	where setrole = (select oid from pg_roles where rolname = current_user)
 	  and setdatabase = (select oid from pg_database where datname = current_database())), '{}')`
 
-// shownStatementTimeout is a statement_timeout of d as Postgres shows it: its whole milliseconds in
-// the largest of the units d, h, min and s that holds them whole, else in ms, and 0 for none
-// ("30s", "1min", "200ms").
 func shownStatementTimeout(d time.Duration) string {
 	ms := d.Milliseconds()
 	if ms == 0 {
@@ -51,7 +43,6 @@ func shownStatementTimeout(d time.Duration) string {
 	return strconv.FormatInt(ms, 10) + "ms"
 }
 
-// requireStatementTimeout fails t unless the session query runs on shows statement_timeout want.
 func requireStatementTimeout(t *testing.T, name, want string, query sessionQuery) {
 	t.Helper()
 	var got string
@@ -107,9 +98,6 @@ func TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout(t *test
 		t.Fatalf("open a second store after the migration: %v", err)
 	}
 	t.Cleanup(second.Pool.Close)
-	// ownBound holds the sessions that send a statement_timeout of their own over the role's
-	// default: the display tree fill's pool, at TextTreeStatementTimeout
-	// (TestEveryConnectionOfTheDisplayTreeFillsPoolBoundsItsStatements).
 	ownBound := map[string]time.Duration{"the display tree fill pool": TextTreeStatementTimeout}
 	eachSessionDispatchOpens(t, ctx, second, func(name string, query sessionQuery) {
 		t.Helper()
@@ -153,14 +141,10 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 	held := 500 * time.Millisecond
 	things := &fstest.MapFile{Data: []byte("create table things (id integer)")}
 	for _, row := range []struct {
-		name string
-		set  fstest.MapFS
-		// behindAHolder applies the set's first migration, then the rest while a transaction of
-		// another connection writes things, which it ends once a statement of the migration has
-		// waited behind it for held.
+		name          string
+		set           fstest.MapFS
 		behindAHolder bool
-		// refused is the migration its declared bound ends, "" where every migration applies.
-		refused string
+		refused       string
 	}{
 		{
 			name: "a migration that declares no bound uses the runner's bound",
@@ -232,12 +216,6 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 	}
 }
 
-// migrateBehindAHolder applies set's first migration to s, then the whole set while a transaction
-// of a connection of its own holds a write on things, the table the first migration creates. Once
-// a backend of the database has waited behind that transaction for held, it commits the
-// transaction, and it answers what the whole set's migrate answered. A migrate that ends before
-// any backend waits behind the holder fails t with its answer. The wait is read on a third
-// connection, outside the holder's transaction, since a transaction reads pg_stat_activity once.
 func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Duration) error {
 	t.Helper()
 	ctx := context.Background()
@@ -300,9 +278,6 @@ func TestTheRoleDefaultMigrationAppliesAsTheRoleItself(t *testing.T) {
 		t.Fatalf("create the role the migration runs as: %v", err)
 	}
 	t.Cleanup(func() {
-		// A forced drop of the database ends a backend of the role only for a login that may
-		// signal it, which a login with createrole alone may not, so the role's sessions, closed by
-		// the cleanups registered after this one, are waited out first.
 		testwait.Until(t, "the role's sessions to end", func() (struct{}, bool) {
 			var sessions int
 			if err := s.Pool.QueryRow(context.Background(), "select count(*) from pg_stat_activity where usename = $1", role).Scan(&sessions); err != nil {

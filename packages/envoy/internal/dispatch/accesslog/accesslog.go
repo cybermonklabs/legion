@@ -216,32 +216,14 @@ type recorder struct {
 	inboxPage                                        InboxPage
 }
 
-// callerFacts is what the authentication layer noted of a request's caller (Note, NoteToken,
-// NoteBrokerToken), held in one place: write reads it once, for the line's caller_kind, caller and
-// credential (lineFields), and for the key the request's database time is charged to (chargeKey).
 type callerFacts struct {
-	kind string
-	id   string
-	// credential is the owner or subject a bearer's credential proved, kept when the bearer then
-	// names a session (which is text the caller wrote), so the line still says whose credential
-	// acted. Empty when the caller is that credential itself, a person, or the shared token.
-	credential string
-	// tokenID is the token's own id for a personal token (agent_tokens.id or agent_read_tokens.id)
-	// or a Kubernetes service-account token (its verified jti, else its bound pod's uid), which
-	// chargeKey keys KindToken and KindService by while the access line keeps its owner or subject.
-	tokenID string
-	// brokerSession is the session a broker-issued token proved (ciphertoken.Caller.Session), held
-	// beside kind and id (which stay KindBrokerToken and the writer for Caller and search_records):
-	// lineFields writes caller_kind=session caller=<brokerSession> credential=broker-token:<writer>
-	// and chargeKey charges it as a session, without changing what Caller returns on a broker-token
-	// read.
+	kind          string
+	id            string
+	credential    string
+	tokenID       string
 	brokerSession string
 }
 
-// lineFields is the caller_kind, caller and credential the access line writes for c: a broker
-// token that proved a session writes caller_kind=session caller=<session>
-// credential=broker-token:<writer> even on a read where bearerSessionActor did not run, while
-// c.kind and c.id stay KindBrokerToken and the writer for Caller and search_records.
 func (c callerFacts) lineFields() (kind, id, credential string) {
 	if c.kind == KindBrokerToken && c.brokerSession != "" {
 		return KindSession, c.brokerSession, KindBrokerToken + ":" + c.id
@@ -589,8 +571,6 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, sh
 
 // serveLogged serves r with next through a recorder the authentication layer names the caller on
 // (Note), and writes the request's line under route to logger once next returns or panics, with
-// the address address reads from r and the time next took on clk, charging its database time on
-// shares.
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
 	rec := &recorder{
@@ -1378,11 +1358,6 @@ const (
 	fieldMemberOf = "member_of"
 )
 
-// write writes the request's line, the one place a line is written, the handler having returned at
-// returned, elapsed after it took the request. It charges the line's db_ms to the request's caller
-// on shares (Shares), once, before the line goes out: a reader that has seen the line finds its
-// charge on the counter. It observes a reply not observed at its first byte (Observer): at the end
-// of its last write, or at returned for a handler that wrote nothing. A handler that panicked is
 // observed as a 5xx whatever status it wrote, since its client is left a cut connection.
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool, shares *Shares) {
 	rec.mu.Lock()
@@ -1419,8 +1394,6 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
 	}
-	// The database time cut to milliseconds once: the line writes it and the request's caller is
-	// charged it, so a caller's share lines sum the very numbers its access lines carry.
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	// Keep the fixed fields in the declaration order above, before every optional field;
 	// read_shape is the first optional field.

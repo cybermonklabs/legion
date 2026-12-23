@@ -38,35 +38,16 @@ func misplacedMarker(name, sql string, header int) error {
 	})
 }
 
-// lineOf is the line of sql, counted from 1, that the byte at offset is on.
 func lineOf(sql string, offset int) int {
 	return 1 + strings.Count(sql[:offset], "\n")
 }
 
-// statementTimeoutMarker opens a migration's declaration of its own statement bound
-// (statementTimeoutDeclaration). A -- comment whose text, after its two dashes and any space,
-// begins with it in any case reads as a declaration, so a misspelt one is refused and not read as
-// prose.
 const statementTimeoutMarker = "pgmigrate:statement-timeout"
 
-// statementTimeoutForm is the one form a declaration takes: the comment alone on its line, from the
-// line's first byte, naming one Go duration.
 var statementTimeoutForm = regexp.MustCompile(`^-- pgmigrate:statement-timeout (\S+)$`)
 
-// errFirstStatement ends statementTimeoutDeclaration's reading at the migration's first statement.
 var errFirstStatement = errors.New("the migration's first statement")
 
-// statementTimeoutDeclaration reads the statement bound that the migration name, of text sql,
-// declares (Migration.StatementTimeout): a -- comment of statementTimeoutForm before the
-// migration's first statement, after its header's other comments, a non-transactional marker and
-// replaces lines included, such as -- pgmigrate:statement-timeout 20m. It reads the text as
-// Postgres reads it (scanSQL) and stops at the first token that is neither space nor a comment,
-// so a comment of that form after the first statement, or inside a literal or a function's body,
-// declares nothing. It refuses, naming the file and the line, a comment that reads as a
-// declaration but is not of that form; a value that is not a positive Go duration Postgres takes
-// whole as a statement_timeout (pinnable: a whole number of milliseconds up to 2147483647 ms, so
-// no bound is rounded, and none to 0, which turns the bound off); and a second declaration. It
-// answers the bound and the line that declares it, and zero for both where the file declares none.
 func statementTimeoutDeclaration(name, sql string) (time.Duration, int, error) {
 	if !containsFold(sql, statementTimeoutMarker) {
 		return 0, 0, nil

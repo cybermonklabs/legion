@@ -62,11 +62,8 @@ func TestTheObjectPassReadsUnderItsOwnBound(t *testing.T) {
 	}
 }
 
-// objectReadSettingsSQL reads the statement_timeout in force, in milliseconds, and whether the
-// transaction is read-only.
 const objectReadSettingsSQL = `select (select setting::bigint from pg_settings where name = 'statement_timeout'), current_setting('transaction_read_only') = 'on'`
 
-// scanObjectReadSettings scans objectReadSettingsSQL's row into timeout and readOnly.
 func scanObjectReadSettings(row pgx.Row, timeout *time.Duration, readOnly *bool) error {
 	var milliseconds int64
 	if err := row.Scan(&milliseconds, readOnly); err != nil {
@@ -76,7 +73,6 @@ func scanObjectReadSettings(row pgx.Row, timeout *time.Duration, readOnly *bool)
 	return nil
 }
 
-// objectReadSettings reads objectReadSettingsSQL on q; where says where for a failure.
 func objectReadSettings(t *testing.T, q store.Queryer, where string) (timeout time.Duration, readOnly bool) {
 	t.Helper()
 	if err := scanObjectReadSettings(q.QueryRow(context.Background(), objectReadSettingsSQL), &timeout, &readOnly); err != nil {

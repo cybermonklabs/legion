@@ -114,8 +114,6 @@ func isReplacesComment(text string) bool {
 	return isMarkerComment(text, replacesMarker)
 }
 
-// isMarkerComment says whether text, from a -- on, is a -- comment whose text, after its two
-// dashes and any space, begins with marker in any case.
 func isMarkerComment(text, marker string) bool {
 	return strings.HasPrefix(text, "--") && hasPrefixFold(strings.TrimLeft(text[2:], " \t\f\v"), marker)
 }

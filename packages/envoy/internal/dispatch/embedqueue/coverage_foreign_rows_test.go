@@ -238,10 +238,6 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	database := storetest.Open(t)
 	mustExec(t, database.Pool, `alter table embeddings alter column embedding set storage extended`)
 	// The planner fixture reads only embeddings. Suppress the coverage triggers while
-	// seeding so the insert does not also refresh coverage for 8,000 synthetic issue IDs. The seed
-	// is a fixture of a size no statement of production's writes, so it runs with the
-	// statement_timeout off (storetest.WithoutStatementTimeout); the reads under test keep the
-	// role's default.
 	withTableTriggersOff(t, database, "embeddings", func(q querier) {
 		if err := storetest.WithoutStatementTimeout(ctx, q.(pgx.Tx), func(tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `

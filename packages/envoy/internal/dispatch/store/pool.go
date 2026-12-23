@@ -956,10 +956,7 @@ var productionPoolSizes = PoolSizes{
 var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 // testHooksListenerConnections is the listener connection a process holds beyond
-// ListenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
 // (api/test_hooks_fanout.go). No deployment sets the hooks, so ConnectionsPerProcess leaves it out;
-// DISPATCH_TEST_POOL_BUDGET applies only to a test process, which runs with the hooks, so its
-// budget counts this connection.
 const testHooksListenerConnections = 1
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at

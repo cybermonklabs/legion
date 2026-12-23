@@ -221,8 +221,6 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
-		// One pipeline on a connection outside a transaction: Postgres runs the lift and the lock
-		// in one implicit transaction, so the transaction-local lift ends with the wait.
 		batch := &pgx.Batch{}
 		batch.Queue(store.LiftDefaultStatementTimeout)
 		batch.Queue(`select pg_advisory_lock($1)`, key)

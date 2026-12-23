@@ -158,8 +158,6 @@ func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
 	return &sendingConn{Conn: conn, recorder: recorder, prepared: map[string]string{}, portals: map[string]SentStatement{}}
 }
 
-// record records statement, which the connection ran or the server refused, as its first where it
-// is (SentStatement.ConnectionFirst).
 func (c *sendingConn) record(statement SentStatement) {
 	statement.ConnectionFirst = !c.ran
 	c.ran = true

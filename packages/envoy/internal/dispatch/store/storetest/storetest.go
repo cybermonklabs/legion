@@ -1185,12 +1185,6 @@ func cloneStatement(name, template string) string {
 	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
 }
 
-// productionSettings gives the database name the two settings this package gives each database it
-// makes, a template included (the package comment says why): JIT off (testdb.WithoutJIT), and the
-// login's role starting each session there at store.RoleStatementTimeout
-// (testdb.WithRoleStatementTimeout). Each statement's wait for the admin pool ends by end, as
-// adminExecUntil says, and a non-nil timing records both statements in the clone summary. Its
-// error names the setting it could not give, and the database as what names it.
 func productionSettings(end time.Time, bounded bool, name, what string, timing *cloneTiming) error {
 	if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name), timing); err != nil {
 		return fmt.Errorf("turn JIT off on %s: %w", what, err)

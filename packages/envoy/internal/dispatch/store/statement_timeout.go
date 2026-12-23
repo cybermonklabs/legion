@@ -54,9 +54,6 @@ func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
 	b.Queue(StatementTimeoutConfig(d))
 }
 
-// defaultStatementTimeout is a setting of the session's own, a placeholder no server parameter
-// holds, in which each connection Dispatch opens on its database keeps the statement_timeout its
-// session started with (recordDefaultStatementTimeout), for LiftDefaultStatementTimeout to read.
 const defaultStatementTimeout = "dispatch.default_statement_timeout"
 
 // RecordDefaultStatementTimeoutQuery keeps the statement_timeout in force in
@@ -66,16 +63,6 @@ const defaultStatementTimeout = "dispatch.default_statement_timeout"
 // request opens it, and leaves that one out of the request's count.
 const RecordDefaultStatementTimeoutQuery = `select set_config('` + defaultStatementTimeout + `', current_setting('statement_timeout'), false)`
 
-// recordDefaultStatementTimeout is the connect hook of every connection PoolConfig and ConnConfig
-// configure (pgconn's AfterConnect): it records the session's default statement_timeout in
-// defaultStatementTimeout, once, as the connection opens, before any statement sets a bound, for
-// the connection's whole life. A session of the server's role starts at the role's default
-// (RoleStatementTimeout); one opened before the role-default migration ran starts at 0 and records
-// 0, which is its true default. It is pgconn's hook rather than the pool's, so it runs on every
-// connection opened from a copy of the configuration (Pool.Config, a pooled connection's own
-// Config), a pool whose own AfterConnect a caller replaced included, and pgx's tracers do not see
-// its statement. A `discard all` or `reset all` clears the value, and nothing records it again:
-// LiftDefaultStatementTimeout then reads pg_settings for that connection's later lock waits.
 func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) error {
 	if _, err := conn.Exec(ctx, RecordDefaultStatementTimeoutQuery).ReadAll(); err != nil {
 		return fmt.Errorf("record the session's default statement_timeout: %w", err)
@@ -104,9 +91,6 @@ const LiftDefaultStatementTimeout = `select set_config('statement_timeout', ` +
 	`else (select case when setting = reset_val then '0' else setting end ` +
 	`from pg_catalog.pg_settings where name = 'statement_timeout') end, true)`
 
-// statementTimeoutBefore is a setting of the transaction's own, a placeholder no server parameter
-// holds, in which SaveStatementTimeout keeps the statement_timeout in force before the statement
-// a bound of its own is set for, and from which RestoreStatementTimeout sets it again.
 const statementTimeoutBefore = "dispatch.statement_timeout_before"
 
 const (
@@ -218,17 +202,12 @@ func (b *WriteBatch) QueueLockWait(what, sql string, args ...any) Queued {
 	return lock
 }
 
-// queueAround queues SaveStatementTimeout and set through queue, and answers the function that
-// queues RestoreStatementTimeout.
 func queueAround(queue func(sql string), set string) (restore func()) {
 	queue(SaveStatementTimeout)
 	queue(set)
 	return func() { queue(RestoreStatementTimeout) }
 }
 
-// readBeforeBound reads, from results, the answers of the two statements queueAround queues ahead
-// of the statement it holds to a bound, the save and the setting, for a caller that reads a
-// batch's answers in order.
 func readBeforeBound(results pgx.BatchResults) error {
 	for range 2 {
 		if _, err := results.Exec(); err != nil {

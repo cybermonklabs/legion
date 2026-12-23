@@ -29,10 +29,9 @@ func TestTheConnectionBudgetRefusesAProductAboveIt(t *testing.T) {
 	perProcess := strconv.Itoa(store.ConnectionsPerProcess)
 	full := 2 * store.ConnectionsPerProcess
 	type row struct {
-		name   string
-		values map[string]string
-		want   connectionBudget
-		// refusal is each part the error names; nil wants no error.
+		name    string
+		values  map[string]string
+		want    connectionBudget
 		refusal []string
 	}
 	rows := []row{
@@ -72,8 +71,6 @@ func TestTheConnectionBudgetRefusesAProductAboveIt(t *testing.T) {
 			values:  map[string]string{"DISPATCH_CONNECTION_PROCESSES": "2"},
 			refusal: []string{"DISPATCH_CONNECTION_PROCESSES=2 is set without DISPATCH_CONNECTION_BUDGET"},
 		},
-		// 10^17 processes hold ConnectionsPerProcess × 10^17 connections, past the largest int: a
-		// product taken in int wraps below the budget and would fit.
 		{
 			name:   "a process count whose product passes the largest int",
 			values: map[string]string{"DISPATCH_CONNECTION_BUDGET": strconv.Itoa(full), "DISPATCH_CONNECTION_PROCESSES": "100000000000000000"},
@@ -198,10 +195,6 @@ func TestDispatchWithNoConnectionBudgetSaysSoOnceAndStarts(t *testing.T) {
 	}
 }
 
-// startDispatchUnderConnectionBudget starts Dispatch on a database of its own under budget and
-// processes, with DATABASE_URL naming a counting relay to that database. The harness reads the
-// server's connection ceiling on the database's own URL, so every connection the relay counts is
-// the process's.
 func startDispatchUnderConnectionBudget(t *testing.T, budget, processes int) (*dispatchProcess, *countingRelay) {
 	t.Helper()
 	direct := storetest.Open(t).Pool.Config().ConnString()
@@ -214,20 +207,15 @@ func startDispatchUnderConnectionBudget(t *testing.T, budget, processes int) (*d
 	return process, relay
 }
 
-// countingRelay forwards each connection it accepts to the test's Postgres, and counts the accepts.
 type countingRelay struct {
-	// url is the database's URL through the relay.
 	url      string
 	accepted atomic.Int64
 }
 
-// startCountingRelay starts a relay to the database databaseURL names, on a loopback address of its
-// own (testport.ListenLoopback), until the test ends.
 func startCountingRelay(t *testing.T, databaseURL string) *countingRelay {
 	t.Helper()
 	target, err := url.Parse(databaseURL)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the database URL does not parse")
 	}
 	listener, err := testport.ListenLoopback()
@@ -257,8 +245,6 @@ func startCountingRelay(t *testing.T, databaseURL string) *countingRelay {
 	return relay
 }
 
-// forwardConnection copies client to upstream and back until either side ends or done closes,
-// then closes both and returns once both copies have.
 func forwardConnection(client net.Conn, upstream string, done <-chan struct{}) {
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
@@ -287,12 +273,6 @@ func forwardConnection(client net.Conn, upstream string, done <-chan struct{}) {
 	}
 }
 
-// connectionBudgetReachesTheBoot hands name, one of DISPATCH_CONNECTION_BUDGET and
-// DISPATCH_CONNECTION_PROCESSES, to the boot (resolveBootConfig) through the settings read alone,
-// and reads it back from the boot and from the start line main logs (logConnectionBudget): set
-// with the other, its value, trimmed, in the boot and the line; unset with the other, no budget
-// and the line saying so; set alone, a refusal naming the other; and a value that is not a
-// positive integer refuses startup naming it.
 func connectionBudgetReachesTheBoot(t *testing.T, name string) {
 	t.Helper()
 	other := map[string]string{

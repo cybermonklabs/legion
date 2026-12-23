@@ -62,8 +62,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	} else {
 		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
 	}
-	// Before anything connects: main opens no pool, listener or migration until resolveBootConfig
-	// has answered, so a budget the processes pass refuses the boot with no connection opened.
 	boot.ConnectionBudget = collectConnectionBudget(env, problems)
 	if boot.GitHubAPIBase != "" {
 		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))

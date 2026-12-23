@@ -328,8 +328,6 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
 	}
-	// This operator pass reads the whole store in one snapshot, and nothing measures how long
-	// that takes, so its transaction runs with no statement_timeout.
 	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
 	}

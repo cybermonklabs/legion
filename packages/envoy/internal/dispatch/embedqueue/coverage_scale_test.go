@@ -103,9 +103,6 @@ type scaleState struct {
 	lagging        bool
 }
 
-// prepareStep is one statement of a state's prepare: sql, and maintain, whether it is setup
-// maintenance, a VACUUM or an ANALYZE, which runs on a session with no statement bound
-// (mustMaintain), while a write keeps the role's default.
 type prepareStep struct {
 	sql      string
 	maintain bool

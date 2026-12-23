@@ -77,9 +77,6 @@ func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	return nil
 }
 
-// lockCheckRunRows takes lockCheckRuns' row locks of ids, sorted and distinct. A batch ahead that
-// shares a run holds its row to its commit, so the wait lifts the session's default
-// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
 func lockCheckRunRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
 	return store.ExecLockWait(ctx, tx, `select check_run_id from ci_check_runs where check_run_id = any($1)
 		order by check_run_id for update`, ids)

@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// callersStatementTimeout is the bound the caller's transaction sets of its own below, unlike both
-// the role's default and the append's own bound, so a statement that runs under it after the
-// append shows the append gave the transaction back the bound it had.
 const callersStatementTimeout = 7 * time.Second
 
 // Each statement of a tuple append runs under appendStatementTimeout, not the role's default nor
@@ -105,9 +102,6 @@ func TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	}
 }
 
-// boundLabel names a statement a write queued: the save, the setting and the giving back of a
-// statement's own bound (store.WriteBatch.QueueStatementTimeout) at appendStatementTimeout, a
-// statement of the append, or another.
 func boundLabel(sql string) string {
 	switch {
 	case sql == store.SaveStatementTimeout:
@@ -122,8 +116,6 @@ func boundLabel(sql string) string {
 	return "other"
 }
 
-// boundsTheAppend is whether statement is one of the three that set the append's own bound and
-// give the earlier one back around its statements (queueAppend).
 func boundsTheAppend(statement explaintest.Statement) bool {
 	return slices.Contains([]string{"save", "set", "restore"}, boundLabel(statement.SQL))
 }

@@ -31,16 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// callerShareStartMinute is a UTC minute boundary each caller-share test starts its fake clock on.
 var callerShareStartMinute = time.Date(2026, time.December, 2, 10, 0, 0, 0, time.UTC)
 
-// databaseTimeFloor is a tracer the caller-share tests install beside the store's own: at the end
-// of each query and each batch a request sends, it adds 1 ms to that request's database time
-// (accesslog.TimingOf), and no statement. A line's db_ms is whole milliseconds, rounded down, and a
-// fast runner answers a request's few statements in under 1 ms, so without it a caller's requests
-// can charge nothing at all; with it each request that reaches the database charges at least 1 ms
-// on any runner, and the store's own timer still adds the time it measured. A statement on a
-// context that carries no request adds nothing, as the store's timer does.
 type databaseTimeFloor struct{}
 
 func (databaseTimeFloor) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -61,8 +53,6 @@ func (databaseTimeFloor) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.T
 	accesslog.TimingOf(ctx).AddDatabase(time.Millisecond, 0)
 }
 
-// flooredStore is a store on a new database whose every connection carries databaseTimeFloor after
-// the store's own tracer, request timer included, for a caller-share test's server.
 func flooredStore(t *testing.T) *store.Store {
 	t.Helper()
 	return storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
@@ -70,8 +60,6 @@ func flooredStore(t *testing.T) *store.Store {
 	})
 }
 
-// startShareLedger starts shares.Run on fake, waiting for it to arm the first minute boundary, and
-// stops it on cleanup before the caller's log capture restores the default logger.
 func startShareLedger(t *testing.T, shares *accesslog.Shares, fake *clocktest.Fake) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -87,8 +75,6 @@ func startShareLedger(t *testing.T, shares *accesslog.Shares, fake *clocktest.Fa
 	fake.AwaitArmedAt(t, "the share loop to arm the first minute boundary", fake.Now().UTC().Truncate(time.Minute).Add(time.Minute))
 }
 
-// advanceShareMinute moves fake to the start of the next UTC minute and waits for Run to finish
-// logging the minute that ended and arm the boundary after it.
 func advanceShareMinute(t *testing.T, fake *clocktest.Fake) time.Time {
 	t.Helper()
 	next := fake.Now().UTC().Truncate(time.Minute).Add(time.Minute)
@@ -97,15 +83,12 @@ func advanceShareMinute(t *testing.T, fake *clocktest.Fake) time.Time {
 	return next
 }
 
-// formatShareLine is the text one share line ends with, from its message on
-// (accesslogtest.ShareLine), for a caller that held milliseconds of total.
 func formatShareLine(minute time.Time, kind, caller string, milliseconds int64, total int64) string {
 	return accesslogtest.ShareLine(minute, kind, caller, milliseconds, fmt.Sprintf("%.3f", float64(milliseconds)/float64(total)), total)
 }
 
 var callerCounterPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(accesslog.CallerDatabaseSeconds) + `\{caller_kind="([^"]+)"\} (\d+)\.(\d{3})$`)
 
-// counterMilliseconds reads registry's caller database counter for kind, in milliseconds.
 func counterMilliseconds(t *testing.T, registry *metrics.Registry, kind string) int64 {
 	t.Helper()
 	text := string(registry.Text(accesslog.CallerDatabaseSeconds))
@@ -128,8 +111,6 @@ func counterMilliseconds(t *testing.T, registry *metrics.Registry, kind string) 
 	return 0
 }
 
-// serveAndReadDBms serves request against handler, checks that its status equals wantStatus and is
-// never 429, and returns the db_ms written on the one access-log line the request produced.
 func serveAndReadDBms(t *testing.T, handler http.Handler, logged *logBuffer, request *http.Request, wantStatus int) int64 {
 	t.Helper()
 	before := len(accessLines(t, logged))
@@ -149,9 +130,6 @@ func serveAndReadDBms(t *testing.T, handler http.Handler, logged *logBuffer, req
 	return accesslogtest.Timings(t, lines[before])[0]
 }
 
-// seedShareProject creates project SHARE and one issue in it through handler, as alice, so the
-// setup writes access-log lines and is charged to alice: a test that reads charges starts on a
-// fresh minute after it (advanceShareMinute).
 func seedShareProject(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -198,7 +176,6 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 
 	runSingle := func(t *testing.T, rig singleRig) {
 		t.Helper()
-		// Move onto a clean minute after any setup requests so the measured minute holds only A and B.
 		measureMinute := advanceShareMinute(t, rig.fake)
 		beforeCounter := counterMilliseconds(t, rig.registry, rig.kind)
 		beforeShares := len(accesslogtest.ShareLines(rig.logged.String()))
@@ -207,8 +184,6 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		var aMS int64
 		var aCount int64
 		driveCtx := testwait.Context(t)
-		// Each of A's requests charges at least 1 ms (databaseTimeFloor), so 10*bMS+3 of them pass
-		// 10 times B's; past that the floor did not reach them.
 		for aCount < 3 || aMS <= 0 || aMS <= 10*bMS {
 			if aCount > 10*bMS+3 {
 				t.Fatalf("%s caller A's %d requests were charged %d ms in all, not past 10 times caller B's %d ms, though databaseTimeFloor charges each of them at least 1 ms",
@@ -373,10 +348,6 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 			if a1MS > 0 && a2MS > 0 && a1MS*10 > total && a2MS*10 > total && bMS*10 <= total {
 				break
 			}
-			// Each request charges at least 1 ms (databaseTimeFloor) and the smaller of the two
-			// takes the next, so the smaller grows by 1 ms at least every second request and the
-			// two differ by no more than the largest single request: 20*(bMS+largest)+4 requests
-			// end the loop.
 			if aCount > 20*(bMS+largest)+4 {
 				t.Fatalf("alice's two tokens did not both pass 10%% in %d requests (a1=%d a2=%d b=%d ms, largest request %d ms), though databaseTimeFloor charges each request at least 1 ms",
 					aCount, a1MS, a2MS, bMS, largest)
@@ -505,8 +476,6 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 			clock: fake, metrics: registry, shares: shares,
 		})
 		startShareLedger(t, shares, fake)
-		// A signed cookie whose login has no live session causes CookieIdentity to query Postgres
-		// and return ErrNoIdentity (401 NO_IDENTITY), leaving the request anonymous.
 		staleCookie := strings.SplitN(auth.IssueSessionCookie("ended@d.example", 1, testSigningKey, false), ";", 2)[0]
 		const addrA, addrB = "198.51.100.30", "198.51.100.40"
 		anonReq := func(addr string) func() *http.Request {
@@ -645,7 +614,6 @@ func TestTheChargeSendsNoStatement(t *testing.T) {
 		return accesslogtest.Timings(t, lines[before])[1]
 	}
 
-	// Warm each personal token once so last_used_at is recorded on both before comparing.
 	for _, pair := range []struct {
 		handler http.Handler
 		token   string

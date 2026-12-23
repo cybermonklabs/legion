@@ -21,7 +21,6 @@ const censusRunnerPIDQuery = `select pid from pg_stat_activity where datname = c
 func TestTheDecisionsCensusRunsWithNoStatementTimeout(t *testing.T) {
 	ctx := context.Background()
 	staleDatabase := storetest.Open(t)
-	// A previous census connection can still be visible when this one starts.
 	config, err := pgx.ParseConfig(staleDatabase.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("parse the stale census connection: %v", err)

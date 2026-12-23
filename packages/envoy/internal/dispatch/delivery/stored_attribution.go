@@ -507,9 +507,6 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 	return repo, nil
 }
 
-// lockStoredPullRequestHeads takes the head lock (refs.PullRequestHeadLockKeyOf) of each repository
-// of repos, in key order, waiting past the role's default statement_timeout (store.ExecLockWait): a
-// head write of one of those repositories holds it to its commit.
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
 	return store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(key)

@@ -297,16 +297,9 @@ func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "D
 // DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
 // role's budget, and the other processes that hold some of the instance's connections.
 type DispatchConnectionBudgetArgs struct {
-	// MaxConnections is the instance's max_connections, at least 1.
-	MaxConnections int `pulumi:"maxConnections"`
-	// OtherDatabases is the connections the instance keeps for its databases other than
-	// Dispatch's, 0 for none.
-	OtherDatabases int `pulumi:"otherDatabases"`
-	// Roles maps each Dispatch role to its budget, at least 1: the most connections all the
-	// role's processes may hold together. The key server, the app Deployment's pods, is required.
-	Roles map[string]int `pulumi:"roles"`
-	// OtherProcesses are the other Dispatch processes that open connections to the database, one
-	// entry for each kind.
+	MaxConnections int                   `pulumi:"maxConnections"`
+	OtherDatabases int                   `pulumi:"otherDatabases"`
+	Roles          map[string]int        `pulumi:"roles"`
 	OtherProcesses []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
 }
 
@@ -319,12 +312,9 @@ func (b *DispatchConnectionBudgetArgs) Annotate(a infer.Annotator) {
 // DispatchProcessArgs are one kind of Dispatch process outside the roles that connectionBudget
 // counts against the instance.
 type DispatchProcessArgs struct {
-	// Kind names the process in the budget's account, such as migration-lock-watch or census.
-	Kind string `pulumi:"kind"`
-	// Count is the most processes of the kind that hold connections at one time, at least 1.
-	Count int `pulumi:"count"`
-	// Connections is the most connections one of them opens, at least 1.
-	Connections int `pulumi:"connections"`
+	Kind        string `pulumi:"kind"`
+	Count       int    `pulumi:"count"`
+	Connections int    `pulumi:"connections"`
 }
 
 // Annotate names the type gcp:DispatchProcess in the schema, for the reason NATSUserArgs's gives.
@@ -569,7 +559,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		}
 	}
 	if b := args.ConnectionBudget; b != nil {
-		// A role's name is refused by roles alone: a path naming the role would quote the seed.
 		for role := range b.Roles {
 			if bus.HoldsSeed(role) {
 				return "connectionBudget.roles", true
@@ -1969,9 +1958,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
 		return dispatchSettings{}, err
 	}
-	// The budget counts the app's pods by the replicas and the update rule resolved above, the
-	// ones its Deployment renders with (dispatchStrategyFor, heldReplacement), and the migrate Job
-	// beside them (migrateJobConnections, resolved above).
 	if s.connectionBudget, err = newDispatchConnectionBudget(args, s.replicas, s.replaceUnderHold, s.migrateJobConnections); err != nil {
 		return dispatchSettings{}, err
 	}

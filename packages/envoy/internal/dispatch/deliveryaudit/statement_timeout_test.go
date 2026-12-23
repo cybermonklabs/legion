@@ -35,8 +35,6 @@ func TestTheScriptsAnswerPastTheRolesDefaultAndWriteWhatPsqlWrites(t *testing.T)
 	ctx := context.Background()
 	staleDatabase := storetest.Open(t)
 	staleURL := staleDatabase.Pool.Config().ConnString()
-	// A previous runner can remain in pg_stat_activity after it answers. Leave a same-named
-	// connection open so each script must prove it cannot select that unrelated backend.
 	config, err := pgx.ParseConfig(staleURL)
 	if err != nil {
 		t.Fatalf("parse the stale runner's connection: %v", err)

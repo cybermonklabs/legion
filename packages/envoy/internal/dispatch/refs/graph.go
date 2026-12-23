@@ -593,10 +593,6 @@ const EdgesTag = "/* refs.Edges */"
 // plan, every connection keeps the generic plan from its sixth execution on, and that plan walks
 // graph_tuples_as_of_in and the arms' own indexes keyed on the far end, as the custom plan did
 // (check c-read-cost).
-//
-// The statement runs under edgesStatementTimeout, set before it and given back after it in its own
-// round trip (store.QueueStatementTimeout), so the statements after it - the node loaders of
-// resolveEdges, or a caller's transaction's - keep the bound they had.
 func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
 	if !slices.Contains(nodeKinds, query.Kind) {
 		// A kind no loader resolves is the address of no node this build knows, and the
@@ -745,9 +741,7 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	return edges, nil
 }
 
-// edgesStatementTimeout is the statement_timeout of readEdgeRows' statement, the edges a
-// reference read lists, past the role's default.
-const edgesStatementTimeout = 120 * time.Second // twice 59.7 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
+const edgesStatementTimeout = 120 * time.Second
 
 func foldsAnswers(query Query) bool {
 	return query.Kind == "comment" &&

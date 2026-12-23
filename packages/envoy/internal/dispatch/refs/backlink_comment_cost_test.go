@@ -60,8 +60,6 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		t.Fatal("the statement does not contain exactly one set visibility test")
 	}
 	control := strings.Replace(statement, newVisibility, oldVisibility, 1)
-	// The deliberately slow pre-fix controls compare shared buffers and scanned rows, not time,
-	// and can exceed the role's 30 s default on a busy machine.
 	var controlID string
 	var controlCount int
 	var controlBlocks float64

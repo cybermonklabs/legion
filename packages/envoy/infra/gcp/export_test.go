@@ -172,10 +172,8 @@ type DispatchSettings struct {
 	ServerURL              string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
-	// ConnectionBudget and ConnectionProcesses are DISPATCH_CONNECTION_BUDGET and
-	// DISPATCH_CONNECTION_PROCESSES as rendered, 0 without connectionBudget, where neither renders.
-	ConnectionBudget    int
-	ConnectionProcesses int
+	ConnectionBudget       int
+	ConnectionProcesses    int
 
 	GitHubLinkClientSecretName string
 	GitHubLinkClientSecretKey  string

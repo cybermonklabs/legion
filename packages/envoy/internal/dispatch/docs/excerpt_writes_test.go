@@ -1446,9 +1446,6 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 	}
 }
 
-// replaceVersionRefsAndClear is replaceVersionRefs with the excerpt clear it answers queued right
-// after it, as its callers in the service queue it once their index's bound ends
-// (endWholeVersionIndex).
 func replaceVersionRefsAndClear(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
 	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, blocksIndexed)
 	if err != nil || clearOwed == nil {
