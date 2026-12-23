@@ -6,10 +6,11 @@ open Engine.V6 TimedFleet
 
 private def AttemptTableFrame (before after : Table SessionId Attempt) : Prop :=
   ∀ id a, before id = some a →
-    ∃ b, after id = some b ∧ b.key = a.key ∧ b.role = a.role ∧ (a.phase = .ended → b = a)
+    ∃ b, after id = some b ∧ b.key = a.key ∧ b.role = a.role ∧ (a.phase = .ended → b = a) ∧
+      (a.phase ≠ .pending → b.phase ≠ .pending)
 
 private theorem sameTable (table : Table SessionId Attempt) : AttemptTableFrame table table :=
-  fun _ a found => ⟨a, found, rfl, rfl, fun _ => rfl⟩
+  fun _ a found => ⟨a, found, rfl, rfl, (fun _ => rfl), id⟩
 
 private theorem overwriteFresh {before : Table SessionId Attempt} {target : SessionId} {replacement : Attempt}
     (fresh : before target = none) : AttemptTableFrame before (put before target (some replacement)) := by
@@ -17,18 +18,19 @@ private theorem overwriteFresh {before : Table SessionId Attempt} {target : Sess
   by_cases same : id = target
   · rw [same, fresh] at known
     cases known
-  · exact ⟨a, by simpa [put, same] using known, rfl, rfl, fun _ => rfl⟩
+  · exact ⟨a, by simpa [put, same] using known, rfl, rfl, (fun _ => rfl), fun h => h⟩
 
 private theorem overwriteExisting {before : Table SessionId Attempt} {target : SessionId} {old : Attempt}
-    {phase : AttemptPhase} (found : before target = some old) (live : old.phase ≠ .ended) :
+    {phase : AttemptPhase} (found : before target = some old) (live : old.phase ≠ .ended)
+    (nextNonpending : phase ≠ .pending := by intro impossible; cases impossible) :
     AttemptTableFrame before (put before target (some { old with phase })) := by
   intro id a known
   by_cases same : id = target
   · subst id
     have exactRow := Option.some.inj (found.symm.trans known)
     subst a
-    exact ⟨{ old with phase }, by simp [put], rfl, rfl, fun ended => (live ended).elim⟩
-  · exact ⟨a, by simpa [put, same] using known, rfl, rfl, fun _ => rfl⟩
+    exact ⟨{ old with phase }, by simp [put], rfl, rfl, (fun ended => (live ended).elim), fun _ => nextNonpending⟩
+  · exact ⟨a, by simpa [put, same] using known, rfl, rfl, (fun _ => rfl), fun h => h⟩
 
 private theorem moveAttempts {s t : World} {p e} (move : Move s p e t) :
     AttemptTableFrame s.daemon.attempts t.daemon.attempts := by
@@ -90,11 +92,12 @@ private theorem stoppedAttempts (s : TimedFleet.State) (stop : StopReceipt) :
       some (if NativeTiming.retires stop a then { a with phase := .ended } else a) :=
     NativeTiming.applyStopExactly s stop id a old
   by_cases retires : NativeTiming.retires stop a
-  · refine ⟨{ a with phase := .ended }, by simpa only [ite_eq_left retires] using read, rfl, rfl, ?_⟩
+  · refine ⟨{ a with phase := .ended }, by simpa only [ite_eq_left retires] using read, rfl, rfl, ?_,
+      fun _ impossible => by cases impossible⟩
     intro ended
     cases a
     simp_all
-  · exact ⟨a, by simpa only [ite_eq_right retires] using read, rfl, rfl, fun _ => rfl⟩
+  · exact ⟨a, by simpa only [ite_eq_right retires] using read, rfl, rfl, (fun _ => rfl), fun h => h⟩
 
 private theorem readyAttempts {s : TimedFleet.State} {w : World} {id : SessionId} {ticket : StartClock}
     (received : Move (NativeDrain.world s) .daemon (.receiveRunning id) w) :
@@ -208,10 +211,27 @@ theorem endedAttemptPersists (r : Runner Original) (n id : Nat) (a : Attempt)
   induction d with
   | zero => exact known
   | succ d old =>
-    obtain ⟨b, found, _, _, endedStays⟩ := attemptTableAt r (n + d) id a old
+    obtain ⟨b, found, _, _, endedStays, _⟩ := attemptTableAt r (n + d) id a old
     rw [endedStays ended] at found
     exact found
 
 #print axioms endedAttemptPersists
+
+/-- A live or ended attempt cannot return to the pending phase at the same
+ticket address. Recovery can advance an attempt, not re-author it. -/
+theorem nonpendingAttemptNeverPending (r : Runner Original) (n id : Nat) (a : Attempt)
+    (known : (world (r.state n)).daemon.attempts id = some a) (nonpending : a.phase ≠ .pending) :
+    ∀ m ≥ n, ∃ b, (world (r.state m)).daemon.attempts id = some b ∧ b.phase ≠ .pending := by
+  intro m later
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction d with
+  | zero => exact ⟨a, known, nonpending⟩
+  | succ d old =>
+    obtain ⟨b, found, notPending⟩ := old
+    obtain ⟨c, stored, _, _, _, laterPhase⟩ := attemptTableAt r (n + d) id b found
+    exact ⟨c, stored, laterPhase notPending⟩
+
+#print axioms nonpendingAttemptNeverPending
 
 end Engine.V7.Contracts.Proofs.R9A
