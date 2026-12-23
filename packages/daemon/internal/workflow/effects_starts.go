@@ -217,31 +217,6 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 	return start, nil
 }
 
-// StartPromotedWorker starts the phase worker of a mid-phase member a re-admitted tree's first run
-// brings back — its promotion, or the admission pass that finds the tree running when its design
-// gate opened first (admit's startMidPhaseMembers, returnMembersOfRunningTrees) — on the resume
-// task of the phase it stands in (resumeTaskOn), on s, the scope of the task of the role's step
-// (OpenStepWorkers' Scope), and the entry it raises, which the start ends, for the tester of a parent, with
-// the sentence that asks it to test the head merged with its base's tip (enter). Both are the
-// promotion's start here: the pass's return is the one the promotion would have made. Its start
-// names the plan task of the step (startRequest), as every start of a run with plan rows does.
-//
-// It raises the entry, where the promotion's other role starts raise none: the promotion is
-// handing that role its work again, and the re-admission cleared the task its entry named with
-// the rest of the generation (Engine.ClearTreeGeneration), so the entry the record now
-// holds names work nothing would send. The start is marked a resume task, so the outbox still
-// hands no second prompt to a claim that holds its phase's task
-// (record.SuperviseRequest.ResumeTask), and it sends the task enter stored, which holds the
-// round's sentences already (startMarks.roundNamed). The entry it raises is of no move back: the
-// promotion hands the role the phase it already stands in, and moves the issue nowhere. It names
-// readmission, the re-admission of the tree that brings the member back (startMarks.readmission):
-// a person's or the controller's todo, which starts the hour of the worker's failed launches over
-// once; nil for a caller that brings back no re-admission's member.
-//
-// R9 holds this start as it holds other starts of planning through accepting. It returns held
-// when the issue moved to awaiting_children without launching a worker or raising an entry.
-// carriedSlot is k12's exemption whole (HoldPromotedStart): a root that came to the promotion in
-// implementing, holding a slot and the hand-over mark record.QueuedRoot reads.
 func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool,
 	readmission *record.Readmission) (held bool, err error) {
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
@@ -267,16 +242,6 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	return false, e.handOff(ctx, s, role, begun, marks, pull)
 }
 
-// StartCarriedAgentWaits makes, at issue's generation, the start of each task whose step waited for
-// its agent at generation from, the generation a re-admitted orphan's carry copied its run from
-// (admit's readmit, record.Store.CarryPlan). The carry ends such a wait, which is the workflow
-// core's of the generation that opened it, and keeps none of its start on the new row; so the start
-// that wait kept on the task's row at from (record.PlanTask.WaitedStart: the report and reason of
-// the move, its mark, task and pull selection) is made again here, whole, for a task that still runs
-// at that place, and handed to the core, which owes it at once where the step's agent is free and
-// holds it on a wait of the new generation where that agent is busy. A start the issue's wait on
-// its open children holds, and any start in a tree that lingers, is not made, as the hand-on of a
-// waiting step makes none there.
 func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, from uint64) error {
 	left, err := e.store.Plan(ctx, tx, issue.Key, from)
 	if err != nil || left == nil {

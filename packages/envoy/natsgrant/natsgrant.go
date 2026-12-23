@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -332,12 +333,7 @@ func Session(sessionID string) (Permissions, error) {
 }
 
 func SessionToken(id string) bool {
-	if id == "" {
-		return false
-	}
-	return !strings.ContainsFunc(id, func(r rune) bool {
-		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
-	})
+	return native.ValidSubjectToken(id)
 }
 
 func MachineIDToken(id string) bool {

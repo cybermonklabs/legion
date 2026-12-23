@@ -2,10 +2,14 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -65,7 +69,7 @@ func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.
 		return err
 	case errors.Is(err, ErrRecordWrittenSince):
 		if held, readErr := s.leaderRecordOf(readCtx, record); readErr == nil && held == leaderNamesRegistration {
-			return fmt.Errorf("%w: %w (session %s, revision %d), and the record written since names this registration's principal", ErrRecordStands, ErrRecordWrittenSince, record.SessionID, admission.revision)
+			return fmt.Errorf("%w: %w (session %s, revision %d): the record written since matches the registration", ErrRecordStands, ErrRecordWrittenSince, record.SessionID, admission.revision)
 		}
 		return err
 	case errors.Is(err, ErrPrincipalUnrecorded):
@@ -93,15 +97,52 @@ func (k *KnownSession) markRegistration() {
 }
 
 type Admission struct {
-	revision   uint64
-	holds      bool
-	scope      []string
-	scoped     bool
-	notOpen    bool
-	clearTried bool
+	revision      uint64
+	streamCreated time.Time
+	holds         bool
+	scope         []string
+	scoped        bool
+	keyThumbprint string
+	proofHash     string
+	notOpen       bool
+	clearTried    bool
 }
 
-func (a Admission) Holds(projects []string) bool { return a.holds && a.holdsScope(projects) }
+func (a Admission) Revision() uint64 { return a.revision }
+
+func (a Admission) Holds(projects []string, keyThumbprint string) bool {
+	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
+}
+
+func (a Admission) RegistrationKey(presented, proof string, verifiedPod bool) (key, retainedHash string, issueProof bool) {
+	if a.notOpen || presented == "" {
+		return a.keyThumbprint, a.proofHash, false
+	}
+	if a.keyThumbprint == "" || a.keyThumbprint == presented || (verifiedPod && a.holds) {
+		return presented, "", true
+	}
+	if proof != "" && a.proofHash != "" {
+		hash := sha256.Sum256([]byte(proof))
+		var encoded [sha256.Size * 2]byte
+		hex.Encode(encoded[:], hash[:])
+		if subtle.ConstantTimeCompare(encoded[:], []byte(a.proofHash)) == 1 {
+			return presented, "", true
+		}
+	}
+	return a.keyThumbprint, a.proofHash, false
+}
+
+func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) string {
+	watcher := s.watch()
+	if watcher == nil || a.streamCreated.IsZero() {
+		return ""
+	}
+	state, err := watcher.KV().ReadStreamState(ctx)
+	if err != nil || !state.FromLeader || !state.Created.Equal(a.streamCreated) {
+		return ""
+	}
+	return state.Created.UTC().Format(time.RFC3339Nano)
+}
 
 func (a Admission) ClearTried() bool { return a.clearTried }
 
@@ -116,11 +157,7 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
 }
 
-func (a Admission) holdsScope(projects []string) bool {
-	return a.scoped && slices.Equal(a.scope, projects)
-}
-
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func()) (Admission, error) {
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
 	}
@@ -128,7 +165,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	if watcher == nil {
 		return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 	}
-	kv, _ := watcher.Handle()
+	kv, streamCreated := watcher.StreamHandle()
 	stored, err := kv.ReadFromLeader(ctx, sessionID)
 	if err != nil {
 		if knownBucketGone(ctx, kv) {
@@ -137,11 +174,19 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
 	held := leaderRegistration(stored)
+	admission := Admission{
+		revision: stored.Revision, streamCreated: streamCreated,
+		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
+	}
 	if !held.PrincipalRecorded || held.Principal == principal {
-		return Admission{revision: stored.Revision, holds: held.PrincipalRecorded, scope: held.scopeProjects(), scoped: held.ScopeRecorded()}, nil
+		admission.holds = held.PrincipalRecorded
+		admission.scope, admission.scoped = held.scopeProjects(), held.ScopeRecorded()
+		return admission, nil
 	}
 	if beforeClear != nil {
-		beforeClear()
+		if err := beforeClear(admission); err != nil {
+			return Admission{}, err
+		}
 	}
 	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)
 	if err != nil {
@@ -150,7 +195,8 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		}
 		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	return Admission{revision: revision, clearTried: true}, nil
+	admission.revision, admission.clearTried = revision, true
+	return admission, nil
 }
 
 func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent) (uint64, error) {
@@ -215,7 +261,8 @@ func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession)
 		return leaderNamesNone, err
 	case !found || !stored.PrincipalRecorded:
 		return leaderNamesNone, nil
-	case stored.Principal == record.Principal && stored.ScopeRecorded() && slices.Equal(stored.scopeProjects(), record.scopeProjects()):
+	case stored.Principal == record.Principal && stored.KeyThumbprint == record.KeyThumbprint &&
+		stored.ScopeRecorded() && slices.Equal(stored.scopeProjects(), record.scopeProjects()):
 		return leaderNamesRegistration, nil
 	}
 	return leaderNamesAnother, nil
@@ -232,5 +279,7 @@ func leaderRegistration(stored bus.LeaderEntry) KnownSession {
 	if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &record) != nil {
 		return KnownSession{}
 	}
-	return KnownSession{Principal: record.Principal, PrincipalRecorded: record.PrincipalRecorded, Scope: record.Scope}
+	var registration KnownSession
+	registration.keepRegistration(record)
+	return registration
 }

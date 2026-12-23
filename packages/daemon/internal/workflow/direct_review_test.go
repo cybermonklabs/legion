@@ -54,11 +54,6 @@ func synchronizeTo(t *testing.T, apply func(string, intake.Fact) intake.Result, 
 		Branch: own.Branch, Before: before, HeadSHA: after, UpdatedAt: when}))
 }
 
-// Own #42 and linked #43 and #44 stand at headOne. X approves #42 at headTwo (100); W approves #44
-// at headOne (200); Y approves #43 at headOne (300), newer than both, and so decides #42 too; D and
-// DX are GitHub's dismissals of Y and X; P pushes #42 to headTwo and Q back to headOne. Y, though
-// dismissed, still holds back the older reviews of headOne once #42 visited headTwo, so W never
-// decides #42, and the row ends with no decision.
 func TestARestoredDecisionKeepsADismissedCopysFence(t *testing.T) {
 	t.Parallel()
 	for _, order := range []string{"Y D WX DX X P Q", "Y D DX X P Q WX", "Y D DX X P Q"} {
@@ -93,10 +88,6 @@ func TestARestoredDecisionKeepsADismissedCopysFence(t *testing.T) {
 	}
 }
 
-// Own #42 and linked #43 stand at headOne. Y approves #43 at headOne (300) and decides #42 too; X
-// approves #42 at headTwo (200) and is held back; #42 is pushed to headTwo (P), closed (C) and
-// reopened at headTwo (R). Where the reopen is the first the record hears of headTwo, it applies X
-// as the push would, so every order ends with X's approval.
 func TestAReopenAtTheKeptReviewsHeadAppliesIt(t *testing.T) {
 	t.Parallel()
 	for _, order := range []string{"Y X P C R", "Y X C R P", "Y P C R X"} {
@@ -133,11 +124,6 @@ func TestAReopenAtTheKeptReviewsHeadAppliesIt(t *testing.T) {
 	}
 }
 
-// Linked #43 and #44 share one branch at headOne, beside own #42. Y approves #42 at headOne (300)
-// and decides both; X approves #43 at headTwo (100) and Z #44 at headTwo (200), each held back; GitHub
-// dismisses Z. The branch is pushed to headTwo, and each of #43 and #44 is closed and reopened at
-// headTwo, the push before or after those. #43 ends with X's approval and #44 with no decision, and
-// each takes its own kept review's order.
 func TestKeptReviewsApplyToEachReopenedPullRequestOfAPushedBranch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -198,10 +184,6 @@ func TestKeptReviewsApplyToEachReopenedPullRequestOfAPushedBranch(t *testing.T) 
 	}
 }
 
-// M waits at its merge's gate on the maintainer's approval 3. The maintainer's newer review 5 is
-// dismissed (D), its submission delivered (A), and the gate's read answered (G), in each order. A
-// dismissal that reaches the record before its submission already stands for it, so in every order
-// with review 5 M stays at its reviewer's step; with none (G) it goes on to its merge.
 func TestADismissalBeforeTheGatesReadDecidesInItsSubmissionsPlace(t *testing.T) {
 	t.Parallel()
 	for _, order := range []string{"DGA", "DAG", "ADG", "G"} {
@@ -238,11 +220,6 @@ func TestADismissalBeforeTheGatesReadDecidesInItsSubmissionsPlace(t *testing.T) 
 	}
 }
 
-// M's own pull request stands at head-m beside linked #90. Y approves #90 at head-m (20) and decides
-// M's too; X approves M's at head-m-next (10) and is held back; V (30), M's newest review, is
-// submitted and dismissed. P pushes M's pull request to head-m-next. With no V, the push applies X.
-// Where the record heard of V while M's step waited for a verifying, so no round took it, or after
-// the push, X does not stand: V is GitHub's newest review of the pull request.
 func TestANewerReviewTheRecordSawSupersedesAKeptApproval(t *testing.T) {
 	t.Parallel()
 	for _, order := range []string{"plain", "newer-during-verifying", "newer-after-push"} {
@@ -314,10 +291,6 @@ func TestANewerReviewTheRecordSawSupersedesAKeptApproval(t *testing.T) {
 	}
 }
 
-// Own #42 and linked #43 stand at headOne. Y approves #43 at headOne (300) and decides #42 too; X
-// approves #42 at headTwo (200) and is held back. The reviewer's entry is then raised again, after
-// both reviews, and #42 is pushed to headTwo. X is of the earlier entry and decides nothing in the
-// later one; with the entry not raised again, X decides #42 on the push.
 func TestAKeptReviewOfAnEarlierEntryAppliesNothing(t *testing.T) {
 	t.Parallel()
 	for _, raised := range []bool{false, true} {

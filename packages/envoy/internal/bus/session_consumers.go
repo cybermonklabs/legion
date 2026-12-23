@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -68,7 +68,7 @@ func SessionConsumerName(sessionID string) (string, bool) {
 }
 
 func consumerNameToken(s string) bool {
-	return s != "" && !strings.ContainsAny(s, `.*>/\`) && !strings.ContainsFunc(s, unicode.IsSpace)
+	return !strings.ContainsAny(s, `/\`) && native.ValidSubjectToken(s)
 }
 
 func sessionConsumerNameOf(sessionID string) (string, error) {

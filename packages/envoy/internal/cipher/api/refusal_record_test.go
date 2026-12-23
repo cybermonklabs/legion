@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// The writers of the API port, each a writer whose refusal no other row writes.
 const (
 	writerWriteError       = "writeError"
 	writerPageRefusal      = "writePageRefusal"
@@ -44,17 +43,14 @@ const (
 	answersThatWriteNoLine = 6
 )
 
-// answered is one answer of the broker as its client read it.
 type answered struct {
 	status int
 	header http.Header
 	body   []byte
 }
 
-// id is the answer id the answer's header carries.
 func (a answered) id() string { return a.header.Get(answer.Header) }
 
-// send sends req with client and reads the whole answer.
 func send(t *testing.T, client *http.Client, req *http.Request) answered {
 	t.Helper()
 	resp, err := client.Do(req)
@@ -69,7 +65,6 @@ func send(t *testing.T, client *http.Client, req *http.Request) answered {
 	return answered{status: resp.StatusCode, header: resp.Header, body: body}
 }
 
-// request is a request for target with body and headers.
 func request(t *testing.T, method, target string, body io.Reader, headers map[string]string) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(method, target, body)
@@ -82,7 +77,6 @@ func request(t *testing.T, method, target string, body io.Reader, headers map[st
 	return req
 }
 
-// jsonBody is v as a JSON request body.
 func jsonBody(t *testing.T, v any) io.Reader {
 	t.Helper()
 	raw, err := json.Marshal(v)
@@ -92,7 +86,6 @@ func jsonBody(t *testing.T, v any) io.Reader {
 	return bytes.NewReader(raw)
 }
 
-// sessionCall is a request signed by the session enrollmentID holds key for.
 func (ts *testServer) sessionCall(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, method, path string, body any, headers map[string]string) *http.Request {
 	t.Helper()
 	p, err := proof.Sign(key, enrollmentID, method, ts.URL+path, time.Now())
@@ -106,7 +99,6 @@ func (ts *testServer) sessionCall(t *testing.T, key *ecdsa.PrivateKey, enrollmen
 	return request(t, method, ts.URL+path, jsonBody(t, body), all)
 }
 
-// answersCounted is ts's broker_answers_total sample naming labels, 0 when it has none.
 func (ts *testServer) answersCounted(t *testing.T, labels string) int {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -123,8 +115,6 @@ func (ts *testServer) answersCounted(t *testing.T, labels string) int {
 	return 0
 }
 
-// refusalRecords are the records under answer.RefusalMessage that name answerID, each attribute
-// by its key, with the level each was written at.
 func refusalRecords(capture *logtest.Recorder, answerID string) []map[string]any {
 	var found []map[string]any
 	for _, record := range capture.Records() {
@@ -195,8 +185,6 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 		writer, name string
 		drive        func(t *testing.T) answered
 		status       int
-		// code is the code the record names, and the answer is counted under: for the OAuth
-		// library's own refusal, its body's error member, whose words are the library's.
 		code, route  string
 		secrets      []string
 		class        string
@@ -499,7 +487,59 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 	}
 }
 
-// idPattern reports whether id is an answer id: 16 random bytes in hex.
+// TestARequestPendingRecordNamesTheSessionTheRequestReported: session-a's request for
+// DEEL_API_KEY of two minutes waits for its person, on an enrollment that recorded session-a.
+// An ask for five minutes on the same enrollment's key is refused 409 REQUEST_PENDING, and the
+// record of that refusal names, as its session, the session_id the refused request reported: a
+// value the broker does not verify, since every session of one sign-in signs with the
+// enrollment's one key. So an ask reporting session-b, which the enrollment did not record, is
+// recorded as session-b; an ask reporting none writes no session; and an ask reporting an
+// ill-formed one, which this enrollment lets through unstored because it records its own session,
+// writes no session either.
+func TestARequestPendingRecordNamesTheSessionTheRequestReported(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	ts := newTestServer(t)
+	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
+	if _, err := ts.Store.Pool.Exec(context.Background(), `update enrollments set session_id = 'session-a' where id = $1`, enrollmentID); err != nil {
+		t.Fatal(err)
+	}
+	first := signAgentSecretRequestFor(t, sessionKey, ts.URL, "two minutes", 120, "DEEL_API_KEY")
+	status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+		map[string]any{"request": first, "session_id": "session-a"})
+	if status != http.StatusOK || decode[wireCreateRequestResponse](t, body).RecordID == nil {
+		t.Fatalf("session-a's POST /v1/requests = %d %s, want a pending request", status, body)
+	}
+	for _, row := range []struct {
+		name     string
+		reported any
+		want     any
+	}{
+		{name: "reporting session-b, which the enrollment did not record", reported: "session-b", want: "session-b"},
+		{name: "reporting no session", reported: nil, want: nil},
+		{name: "reporting a session with a right-to-left override", reported: "session\u202eb", want: nil},
+	} {
+		refused := signAgentSecretRequestFor(t, sessionKey, ts.URL, "five minutes", 300, "DEEL_API_KEY")
+		status, body = ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+			map[string]any{"request": refused, "session_id": row.reported})
+		var refusal struct {
+			Code     string `json:"code"`
+			AnswerID string `json:"answer_id"`
+		}
+		if err := json.Unmarshal(body, &refusal); err != nil || status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.AnswerID == "" {
+			t.Fatalf("the ask %s = %d %s, want 409 REQUEST_PENDING with an answer id", row.name, status, body)
+		}
+		records := refusalRecords(capture, refusal.AnswerID)
+		if len(records) != 1 {
+			t.Fatalf("the ask %s wrote %d records of its refusal, want one: %v", row.name, len(records), records)
+		}
+		if got := records[0]["session"]; got != row.want {
+			t.Errorf("the record of the ask %s names the session %v, want %v, the value the request reported: %v", row.name, got, row.want, records[0])
+		}
+	}
+}
+
 func idPattern(id string) bool {
 	if len(id) != 32 {
 		return false
@@ -507,8 +547,6 @@ func idPattern(id string) bool {
 	return !strings.ContainsFunc(id, func(r rune) bool { return !strings.ContainsRune("0123456789abcdef", r) })
 }
 
-// deviceAuthorization is a device authorization request for a machine login key signs, naming
-// service (none for a person's machine), bound to key by dpop_jkt.
 func deviceAuthorization(t *testing.T, ts *testServer, key *ecdsa.PrivateKey, service string) *http.Request {
 	t.Helper()
 	jkt, err := proof.Thumbprint(&key.PublicKey)
@@ -523,8 +561,6 @@ func deviceAuthorization(t *testing.T, ts *testServer, key *ecdsa.PrivateKey, se
 		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
 }
 
-// pollToken asks the token endpoint for deviceCode's tokens with a DPoP proof of key, as a
-// machine polls while its person decides.
 func pollToken(t *testing.T, ts *testServer, key *ecdsa.PrivateKey, deviceCode string) answered {
 	t.Helper()
 	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {deviceCode}, "client_id": {oauthwire.ClientID}}

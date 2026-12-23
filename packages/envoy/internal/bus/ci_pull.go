@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 type CIMessage struct {
@@ -102,7 +105,7 @@ func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time
 	if err := conn.PublishRequest(subject, inbox, request); err != nil {
 		return nil, fmt.Errorf("bus: send the CI durable's pull: %w", err)
 	}
-	bounded, cancel := context.WithTimeout(ctx, wait+ciPullMargin)
+	bounded, cancel := cmp.Or(c.pullClock, clock.Real()).WithTimeout(ctx, wait+ciPullMargin)
 	defer cancel()
 	messages := make([]CIMessage, 0, max)
 	for len(messages) < max {

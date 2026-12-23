@@ -188,6 +188,24 @@ type StoppedSessionInfo struct {
 	Topics       []string `json:"topics"`
 }
 
+const LiveMoveRegistrationView = "live-move-registration"
+
+type LiveMoveRegistration struct {
+	SessionID             string `json:"session_id"`
+	KeyThumbprint         string `json:"key_thumbprint,omitempty"`
+	ProofHash             string `json:"proof_hash,omitempty"`
+	RegistrationPrincipal string `json:"registration_principal,omitempty"`
+}
+
+const StoppedMoveOwnerView = "stopped-move-owner"
+
+type StoppedMoveOwner struct {
+	SessionID   string `json:"session_id"`
+	Person      string `json:"person,omitempty"`
+	NonPerson   bool   `json:"non_person,omitempty"`
+	Unsupported bool   `json:"unsupported,omitempty"`
+}
+
 type SessionRegistration struct {
 	SessionID        string       `json:"session_id"`
 	State            SessionState `json:"state"`
@@ -223,21 +241,22 @@ type InterestRow struct {
 }
 
 type SubscribeRequest struct {
-	SessionID        string             `json:"session_id,omitempty"`
-	Dir              string             `json:"dir,omitempty"`
-	Topics           []string           `json:"topics"`
-	Port             int                `json:"port,omitempty"`
-	Title            string             `json:"title,omitempty"`
-	Capabilities     []string           `json:"capabilities"`
-	SelfSubscribed   bool               `json:"self_subscribed,omitempty"`
-	Host             string             `json:"host,omitempty"`
-	MachineLabel     string             `json:"machine_label,omitempty"`
-	TmuxPlace        *TmuxPlace         `json:"tmux_place,omitempty"`
-	Plugin           string             `json:"plugin,omitempty"`
-	PluginVersion    string             `json:"plugin_version,omitempty"`
-	ClientInstanceID string             `json:"client_instance_id,omitempty"`
-	Delivery         *SubscribeDelivery `json:"delivery,omitempty"`
-	HolderEpochs     map[string]uint64  `json:"holder_epochs,omitempty"`
+	SessionID         string             `json:"session_id,omitempty"`
+	Dir               string             `json:"dir,omitempty"`
+	RegistrationProof string             `json:"registration_proof,omitempty"`
+	Topics            []string           `json:"topics"`
+	Port              int                `json:"port,omitempty"`
+	Title             string             `json:"title,omitempty"`
+	Capabilities      []string           `json:"capabilities"`
+	SelfSubscribed    bool               `json:"self_subscribed,omitempty"`
+	Host              string             `json:"host,omitempty"`
+	MachineLabel      string             `json:"machine_label,omitempty"`
+	TmuxPlace         *TmuxPlace         `json:"tmux_place,omitempty"`
+	Plugin            string             `json:"plugin,omitempty"`
+	PluginVersion     string             `json:"plugin_version,omitempty"`
+	ClientInstanceID  string             `json:"client_instance_id,omitempty"`
+	Delivery          *SubscribeDelivery `json:"delivery,omitempty"`
+	HolderEpochs      map[string]uint64  `json:"holder_epochs,omitempty"`
 }
 
 type SubscribeDelivery struct {
@@ -253,10 +272,13 @@ type SubscribeResume struct {
 
 type SubscribeResponse struct {
 	Interest
-	Warnings       []string            `json:"warnings,omitempty"`
-	Delivery       *DeliveryAnswer     `json:"delivery,omitempty"`
-	RoleRefusals   []RoleEffectRefusal `json:"role_refusals,omitempty"`
-	SubagentDirect bool                `json:"subagent_direct,omitempty"`
+	Warnings                  []string            `json:"warnings,omitempty"`
+	Delivery                  *DeliveryAnswer     `json:"delivery,omitempty"`
+	RoleRefusals              []RoleEffectRefusal `json:"role_refusals,omitempty"`
+	SubagentDirect            bool                `json:"subagent_direct,omitempty"`
+	RegistrationProof         string              `json:"registration_proof,omitempty"`
+	RegistrationProofRevision *uint64             `json:"registration_proof_revision,string,omitempty"`
+	RegistrationProofBucket   string              `json:"registration_proof_bucket,omitempty"`
 }
 
 type RoleEffectRefusal struct {

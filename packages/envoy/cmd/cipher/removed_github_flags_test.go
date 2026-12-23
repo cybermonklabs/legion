@@ -48,13 +48,6 @@ func TestRemovedGitHubFlagsExit2BeforeAnyBrokerCall(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// TestTheRunFormsHelpSaysHowToReadAGitHubProfilesToken runs the command the exec form's help gives
-// for reading one account's token out of a GitHub profile's JSON object of installations, as the
-// help prints it, with a stand-in gh that prints the GH_TOKEN it was handed. For the login the
-// object holds, gh gets that account's token. For a login the object does not hold, here the same
-// login in another letter case, the command exits 1 naming the login and gh never runs: a read
-// with jq -r alone handed gh the token "null", which GitHub answers 401. The help also says never
-// to echo the variable, which prints a live token.
 func TestTheRunFormsHelpSaysHowToReadAGitHubProfilesToken(t *testing.T) {
 	t.Parallel()
 	summary := lookupCommand("").summary

@@ -15,6 +15,7 @@ type Buffer struct {
 	written strings.Builder
 	partial []byte
 	lines   testwait.Stream[string]
+	changed chan struct{}
 }
 
 func (b *Buffer) Write(p []byte) (int, error) {
@@ -30,7 +31,9 @@ func (b *Buffer) Write(p []byte) (int, error) {
 		b.lines.Add(string(b.partial))
 		b.partial, rest = b.partial[:0], after
 	}
-	return b.written.Write(p)
+	n, err := b.written.Write(p)
+	b.notify()
+	return n, err
 }
 
 func (b *Buffer) Stream() *testwait.Stream[string] {
@@ -41,6 +44,28 @@ func (b *Buffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.written.String()
+}
+
+func (b *Buffer) Snapshot() (string, <-chan struct{}) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.changed == nil {
+		b.changed = make(chan struct{})
+	}
+	return b.written.String(), b.changed
+}
+
+func (b *Buffer) Notify() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.notify()
+}
+
+func (b *Buffer) notify() {
+	if b.changed != nil {
+		close(b.changed)
+		b.changed = nil
+	}
 }
 
 func (b *Buffer) Len() int {

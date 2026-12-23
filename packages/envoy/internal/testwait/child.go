@@ -10,15 +10,6 @@ import (
 
 const childWaitDelay = 10 * time.Second
 
-func SetUpDone(t testing.TB) {
-	t.Helper()
-	end, bounded := GiveUpAt(t)
-	if !bounded {
-		t.Fatalf("testwait: %s: SetUpDone has no moment to give up at: the child has no deadline, and a child its parent runs (RunChild) takes the hang guard its parent gives it as its -timeout", t.Name())
-	}
-	useStepClock(t, end, end.Add(margin))
-}
-
 func RunChild(t testing.TB, binary string, guard time.Duration, run string, env ...string) (stdout, stderr string, err error) {
 	t.Helper()
 	ctx := Context(t)

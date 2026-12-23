@@ -58,6 +58,8 @@ type KnownSession struct {
 	// gate refuses it.
 	PrincipalRecorded bool        `json:"principal_recorded,omitempty"`
 	Scope             *KnownScope `json:"scope,omitempty"`
+	KeyThumbprint     string      `json:"key_thumbprint,omitempty"`
+	ProofHash         string      `json:"proof_hash,omitempty"`
 }
 
 type KnownScope struct {
@@ -129,6 +131,7 @@ func (k KnownSession) scopeProjects() []string {
 
 func (k *KnownSession) keepRegistration(registration KnownSession) {
 	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
+	k.KeyThumbprint, k.ProofHash = registration.KeyThumbprint, registration.ProofHash
 }
 
 var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
@@ -610,7 +613,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(buf, stored) && (admission == nil || (admission.holds && admission.holdsScope(record.ScopeProjects()) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
+		if bytes.Equal(buf, stored) && (admission == nil || (admission.Holds(record.scopeProjects(), record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
 			return nil
 		}
 	}

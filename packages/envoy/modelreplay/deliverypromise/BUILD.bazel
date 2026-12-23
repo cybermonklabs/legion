@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "go_test")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_test(
     name = "deliverypromise_test",
@@ -14,552 +15,68 @@ go_test(
 )
 
 # keep
-step_test(
-    name = "formal_model_delivery_promise",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+go_srcs(
+    name = "model_go_srcs",
+    testonly = True,
+    deps = [":deliverypromise_test"],
+)
+
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + model.replace("-", "_"),
+        size = "medium",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            model,
+        ],
+        data = [
+            "//tests/models:delivery_promise_model_reads",
+            "//tools/models/cmd/models",
+        ] + ([":model_go_srcs"] if model == "delivery-promise" else []),
+        deadline = 300,
+        env = {
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "MODELS_JOB_LIMIT": "16",
+        },
+        tags = [
+            "block-network",
+            "cpu:16",
+            "exclusive-if-local",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+    for model in [
         "delivery-promise",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restore_streams_direct_unregistered",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restore-streams-direct-unregistered",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restore_streams_direct_registered",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restore-streams-direct-registered",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restore_streams_topic",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restore-streams-topic",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restore_fanout",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restore-fanout",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_notifications_restore_direct",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-notifications-restore-direct",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_notifications_restore_topic",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-notifications-restore-topic",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_restore_direct_kept",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-restore-direct-kept",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_restore_direct_older_unregistered",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-restore-direct-older-unregistered",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_lost",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-restore-direct-older-registered-copy-lost",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k0",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k1",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k2_up",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_restore_topic_kept",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-restore-topic-kept",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_restore_topic_older_copy_lost",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-restore-topic-older-copy-lost",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k0",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-restore-topic-older-copy-kept-k0",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k1_up",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_fanout_restore_direct",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-fanout-restore-direct",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-step_test(
-    name = "formal_model_delivery_promise_restart_fanout_restore_topic",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "delivery-promise-restart-fanout-restore-topic",
-    ],
-    data = [
-        ":all_files",
-        ":deliverypromise_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ],
-    deadline = 1500,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
-    ],
-)
+    ]
+]
