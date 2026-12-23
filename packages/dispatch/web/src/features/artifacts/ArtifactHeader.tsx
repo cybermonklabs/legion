@@ -105,7 +105,7 @@ export function ArtifactHeader({
         {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >
-        Name version
+        {toolbar.isNamingVersion ? "Naming…" : "Name version"}
       </button>
     );
 

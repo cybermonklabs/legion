@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/removed_github_flags.go
-//
-// The exec form's four GitHub flags of an earlier release. A GitHub App token is a profile now,
-// which the deployment's profiles file declares and --target narrows, so each flag exits 2 before
-// anything is sent and names what replaces it.
 package main
 
 import "strings"

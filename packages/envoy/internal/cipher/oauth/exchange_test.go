@@ -1106,8 +1106,12 @@ func TestEveryPodOfAFixedSessionAccountWritesUnderItsName(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
-	for _, uid := range []string{"pod-uid-old", "pod-uid-new", "pod-uid-old", "pod-uid-new"} {
-		token := f.exchanged(t, exchangeForm(f.podTokenOf(t, daemonAccount, uid), oauthwire.SubjectTokenTypeKubernetes, ""), key)
+	uids := [...]string{"pod-uid-old", "pod-uid-new", "pod-uid-old", "pod-uid-new"}
+	var issued [len(uids)]string
+	for i, uid := range uids {
+		issued[i] = f.exchanged(t, exchangeForm(f.podTokenOf(t, daemonAccount, uid), oauthwire.SubjectTokenTypeKubernetes, ""), key)
+	}
+	for _, token := range issued {
 		f.introspectsAs(t, token, daemonSession, person, project)
 	}
 	if rows := f.count(t, "oauth_pod_sessions"); rows != 0 {
@@ -1127,8 +1131,12 @@ func TestEveryRunOfAFixedSessionWorkflowWritesUnderItsName(t *testing.T) {
 		claims["workflow_ref"] = repository + "/" + deployWorkflow + "@" + ref
 		claims["job_workflow_ref"] = claims["workflow_ref"]
 	}
-	for _, run := range []string{"4242", "4243", "4244"} {
-		token := f.exchanged(t, exchangeForm(f.workflowToken(t, run, deploy), oauthwire.SubjectTokenTypeGitHub, deploySession), key)
+	runs := [...]string{"4242", "4243", "4244"}
+	var issued [len(runs)]string
+	for i, run := range runs {
+		issued[i] = f.exchanged(t, exchangeForm(f.workflowToken(t, run, deploy), oauthwire.SubjectTokenTypeGitHub, deploySession), key)
+	}
+	for _, token := range issued {
 		f.introspectsAs(t, token, deploySession, person, project)
 	}
 	if rows := f.count(t, "oauth_pod_sessions"); rows != 0 {

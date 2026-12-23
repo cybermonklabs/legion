@@ -10,19 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim whose launches failed launch_failure_limit times within the
-// hour is launched no more in that hour until a retry by a person or the controller resets its
-// count. The operator's retry of a failed phase worker starts the issue's phase again, and that
-// start reaches the claim as the workflow's own retry (supervise.RequestRetry, the outbox's
-// startRetry), which leaves the count of the hour. So the route empties the claim's window before
-// the restart (Machine.ForgetLaunchFailures), and the start launches the worker at once. A worker
-// whose launch the workflow's retry already holds out of the pacing for that hour is launching, not
-// failed, so the operator's retry reaches its machine (supervise.RequestAskedRetry) and launches it
-// at once there.
-//
-// failedPhaseWorker's runtime refuses the worker's three launches, the harness's
-// launch_failure_limit, all at one moment (stillClock), so the failed worker's window holds the
-// limit within the hour.
 func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *testing.T) {
 	t.Parallel()
 	retry := func(t *testing.T, h *harness, token claim.Token) {
@@ -31,8 +18,6 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 			t.Fatalf("the operator's retry = %d, want 202; body %s", recorder.Code, recorder.Body)
 		}
 	}
-	// workflowRetry is the start the phase's restart writes, as the outbox delivers it to a failed
-	// claim (internal/daemon's startRetry).
 	workflowRetry := func(t *testing.T, h *harness, token claim.Token) {
 		t.Helper()
 		m, ok := h.supervisor.Machine(token)
@@ -113,9 +98,6 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		wantLaunchedAtOnce(t, h, token, spawns)
 	})
 
-	// The fresh session of a held worker is that retry in a new session: the route admits the one
-	// launching claim held for its failed launches over no process, which it would answer as
-	// unsettled, and the retry's own ask leaves the session behind and spawns a new agent.
 	t.Run("a worker the workflow's retry holds, retried in a fresh session, launches in a new session", func(t *testing.T) {
 		h, facts, token := failedWithinTheHour(t)
 		spawns := len(h.runtime.CallsOf("Spawn"))

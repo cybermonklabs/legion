@@ -1,11 +1,3 @@
-// person_subject_test.go drives the REAL compiled broker through an address moving from one
-// Google account to another, over HTTP, on a real Postgres, against a local OpenID issuer standing
-// in for Google: the replaced account signs in on a box and approves a machine login; the account
-// that holds the address now signs in two seconds after the move; Dispatch's revoke names the
-// replaced account; and what that account made ends with its tokens, while the holder's sign-ins
-// trade on, whether made before the revoke landed or after it. The replaced account's identity
-// token minted before the move is refused on a box key it never traded, which is the trade a time
-// cutoff cannot see.
 package main
 
 import (

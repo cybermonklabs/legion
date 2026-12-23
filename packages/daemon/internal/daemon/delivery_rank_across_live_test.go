@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The c-across steps read Dispatch's answer for issues of any projects, POST /api/v1/delivery-rank,
-// beside one daemon for each project the paragraph names.
-
 const rankAcrossPath = "/api/v1/delivery-rank"
 
 type rankAcrossLink struct {
@@ -43,8 +40,6 @@ type rankStackLending struct {
 	PassAt            time.Time          `json:"pass_at"`
 }
 
-// rankAcross is Dispatch's answer for issues of any projects: their order, highest first, or why
-// it could not be read.
 type rankAcross struct {
 	Order []struct {
 		Issue        string           `json:"issue"`
@@ -70,7 +65,6 @@ func (a rankAcross) keys() []string {
 	return keys
 }
 
-// across asks Dispatch for the order of keys with credential, and answers the answer and its bytes.
 func (b *rankBoardRig) across(credential func(*http.Request), keys ...string) (rankAcross, []byte) {
 	b.t.Helper()
 	status, body := dispatchAnswerWith(b.t, b.server.base, http.MethodPost, rankAcrossPath, map[string][]string{"issues": keys}, credential)
@@ -82,8 +76,6 @@ func (b *rankBoardRig) across(credential func(*http.Request), keys ...string) (r
 	return answer, body
 }
 
-// ordered holds that answer lists want, highest first, and that only inherits[key] inherits, from
-// the issue it names, where the caller can read that issue.
 func (b *rankBoardRig) ordered(answer rankAcross, want []scratchIssue, inherits map[string]string) {
 	b.t.Helper()
 	if answer.Unread != nil || !slices.Equal(answer.keys(), issueKeys(want)) {
@@ -103,8 +95,6 @@ func (b *rankBoardRig) boot(projects ...*rankProject) {
 	}
 }
 
-// acrossOrder is c-across's order paragraph: a1 of A stands between b1 and b2 of B in the one board
-// order, and the answer for a1, b1 and b2 lists b1, a1, b2. Each priority runs against the order.
 func (p *deliveryRankProof) acrossOrder() {
 	board := p.board()
 	a, b := board.project("A", 1), board.project("B", 1)
@@ -117,10 +107,6 @@ func (p *deliveryRankProof) acrossOrder() {
 	board.ordered(answer, []scratchIssue{b1, a1, b2}, nil)
 }
 
-// acrossTie is c-across's tie paragraph: a2 of A and b3 of B have one board rank string, b3 was
-// created first, and the answer lists b3 before a2, whatever their keys. Dispatch gives the first
-// issue of every project one rank string, and each project here is new, so b3 and a2 are each the
-// first issue of its project, and a2's key sorts before b3's.
 func (p *deliveryRankProof) acrossTie() {
 	board := p.board()
 	a, b := board.project("A", 1), board.project("B", 1)
@@ -135,9 +121,6 @@ func (p *deliveryRankProof) acrossTie() {
 	board.ordered(answer, []scratchIssue{b3, a2}, nil)
 }
 
-// acrossInheritance is c-across's inheritance paragraph: a1 of A, between b1 and b2 of B, is an
-// unfinished prerequisite of b0 of B, which is above b1. The answer lists a1 before b1 and names
-// a1 as inheriting b0's rank.
 func (p *deliveryRankProof) acrossInheritance() {
 	board := p.board()
 	a, b := board.project("A", 1), board.project("B", 1)
@@ -153,15 +136,6 @@ func (p *deliveryRankProof) acrossInheritance() {
 	board.ordered(answer, []scratchIssue{a1, b1, b2}, map[string]string{a1.Key: b0.Key})
 }
 
-// acrossScope is c-across's scope paragraph, from a fresh order fixture: a1 of A between b1 and b2
-// of B, with no link from b0 to a1. Project H is private, and its issue h, above b1, is blocked by
-// b2. The step runs for two callers that cannot read H: a credential that names B alone, and a
-// person's credential with no project scope whose person is not on H. Each asks for h on the route
-// across projects and on H's own route, and Dispatch answers as it answers a key that nothing
-// holds. For each, the answer across projects for a1, b1 and b2 lists b1, a1, b2, and B's own
-// route for b1 and b2 lists b1, b2, as if h did not exist: b2 takes no rank from h, neither answer
-// sets hidden_inputs, and neither holds a key, title or sequence of h or the key of H. For H's
-// owner, at a browser, both answers list b2 above b1, by the rank b2 takes from h.
 func (p *deliveryRankProof) acrossScope() {
 	board, credentials := p.scopedRankBoard("", nil)
 	a, b, h := board.project("A", 1), board.project("B", 1), board.project("H", 1)
@@ -171,21 +145,15 @@ func (p *deliveryRankProof) acrossScope() {
 	a1 := a.file("a1: between the two of B", 2, nil)
 	hidden := h.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{b2.Key}})
 	board.order(hidden, b1, a1, b2)
-	// Production ownership routes require a signed-in team owner. Set the fixture project's
-	// visibility and owner in the isolated database, as the rank API fixture does: the person smoke
-	// (signedInAsThePerson) owns H, and no other caller of the step is on it.
 	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
 		p.t.Fatal(err)
 	}
-	// Make the private input's sequence distinguishable from each visible sequence on the wire.
 	const hiddenSeq = 800001123
 	if _, err := board.pool.Exec(p.t.Context(), `update issues set last_seq=$1 where key=$2`, hiddenSeq, hidden.Key); err != nil {
 		p.t.Fatal(err)
 	}
 	board.boot(a, b, h)
 	_, scoped := credentials.scoped(b.cfg.Project)
-	// No people row or access list names this person, so Dispatch reads them as a full member, who
-	// sees the public projects A and B and not H.
 	_, person := credentials.person("stranger@example.test")
 	noPrivate := func(body []byte) {
 		p.t.Helper()
@@ -198,8 +166,6 @@ func (p *deliveryRankProof) acrossScope() {
 	missingProject := "N" + randomSuffix(p.t)[:8]
 	missingIssue := missingProject + "-1"
 	projectRoute := func(project string) string { return "/api/v1/projects/" + project + "/delivery-rank" }
-	// answered is Dispatch's answer to a rank request with credential, but for read_at, the moment
-	// of the read, which differs between any two requests.
 	answered := func(credential func(*http.Request), path string, body any) (int, []byte) {
 		p.t.Helper()
 		status, raw := dispatchAnswerWith(p.t, board.server.base, http.MethodPost, path, body, credential)
@@ -215,8 +181,6 @@ func (p *deliveryRankProof) acrossScope() {
 		}
 		return status, kept
 	}
-	// bRank is B's own decision for b1 and b2, read with credential, which must be the one band all
-	// starting want, and its bytes.
 	bRank := func(who string, credential func(*http.Request), want ...scratchIssue) (record.RankDecision, []byte) {
 		p.t.Helper()
 		path := projectRoute(b.cfg.Project)

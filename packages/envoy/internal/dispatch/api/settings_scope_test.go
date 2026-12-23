@@ -16,29 +16,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// settingsScopeChallenge is the WWW-Authenticate header of a refusal for the settings scope.
 var settingsScopeChallenge = insufficientScopeChallenge(model.ScopeSettings)
 
-// settingsWrite is one write of a Dispatch setting a test sends: its method and path, its body,
-// and the status it answers once it lands.
 type settingsWrite struct {
 	name, method, path string
 	body               any
 	status             int
 }
 
-// settingsTokenSession is the session a settings-only personal token names, in a body's actor or
-// in the session query parameter where the route reads no body actor.
 const settingsTokenSession = "settings-token-session"
 
 func settingsActor() map[string]any {
 	return map[string]any{"kind": "session", "id": settingsTokenSession}
 }
 
-// everySettingsWrite is every write of a setting DISPATCH_SETTINGS declares, in /api/v1 and
-// /api/v2, against project, in an order in which each lands: a source is saved before it is
-// removed, a daemon named before it is dropped. Each body names the acting session, which a
-// credential that proves none and holds no person scope must.
 func everySettingsWrite(project string) []settingsWrite {
 	actor := settingsActor()
 	v1 := "/api/v1/projects/" + project
@@ -77,8 +68,6 @@ func everySettingsWrite(project string) []settingsWrite {
 	}
 }
 
-// requireSettingsRefusal holds response to the 403 OAUTH_SCOPE_REQUIRED of a credential that lacks
-// the settings scope, under the challenge naming it.
 func requireSettingsRefusal(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	if response.Code != http.StatusForbidden || response.Header().Get("WWW-Authenticate") != settingsScopeChallenge {
@@ -87,9 +76,6 @@ func requireSettingsRefusal(t *testing.T, what string, response *httptest.Respon
 	}
 }
 
-// newSettingsScopeRig is the server the settings-scope tests drive: a broker, the two projects
-// of the controller rig, and a GitHub App that reads legion/arch, which a source's save and the
-// delivery settings' save prove they read.
 func newSettingsScopeRig(t *testing.T) *controllerAPIRig {
 	t.Helper()
 	return newControllerAPIRig(t, architectureAppOptions(t, twoSourceFake()))
@@ -118,18 +104,12 @@ func TestEverySettingsWriteNeedsTheSettingsScope(t *testing.T) {
 	requireTaken(t, "the gated steps from a token without the settings scope", steps, http.StatusOK)
 }
 
-// controllerSettingsWrite is one write of the project's own settings the controller rule admits,
-// with the person's write that puts the project where the controller's write changes something,
-// and the route of the table it writes through, as controllerRuleRoutes names it.
 type controllerSettingsWrite struct {
 	settingsWrite
 	setup func(t *testing.T, rig *controllerAPIRig)
 	route string
 }
 
-// controllerSettingsWrites is every route that names the controller rule, in /api/v1 and /api/v2,
-// against project, each after the person's write that makes it change the project.
-// uncoveredControllerRoutes holds it to the routes the table names.
 func controllerSettingsWrites(project string) []controllerSettingsWrite {
 	v1 := "/api/v1/projects/" + project
 	v2 := "/api/v2/projects/" + project
@@ -140,8 +120,6 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 		}
 	}
 	noSetup := func(*testing.T, *controllerAPIRig) {}
-	// The /api/v2 save of a source the project already holds on its branch writes nothing, so its
-	// case starts from no source: the person removes it, which answers 404 where there is none.
 	noSource := func(t *testing.T, rig *controllerAPIRig) {
 		t.Helper()
 		if removed := rig.asPerson(t, http.MethodDelete, v1+"/architecture-sources/legion/arch", nil); removed.Code != http.StatusNoContent && removed.Code != http.StatusNotFound {
@@ -172,8 +150,6 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 	}
 }
 
-// controllerRuleRoutes names each route of routes that names the controller rule: its method and
-// pattern where the route names it, and those with the member where an authority rule names it.
 func controllerRuleRoutes(routes []apiRoute) []string {
 	var named []string
 	for _, route := range routes {
@@ -190,8 +166,6 @@ func controllerRuleRoutes(routes []apiRoute) []string {
 	return named
 }
 
-// uncoveredControllerRoutes is each route of routes that names the controller rule with no case of
-// writes, then each case whose route names no rule of routes.
 func uncoveredControllerRoutes(routes []apiRoute, writes []controllerSettingsWrite) []string {
 	named := controllerRuleRoutes(routes)
 	var faults []string
@@ -208,8 +182,6 @@ func uncoveredControllerRoutes(routes []apiRoute, writes []controllerSettingsWri
 	return faults
 }
 
-// settingsEvents counts the events of project other than its controller's publications: a
-// settings write that commits appends one, and a refused one appends none.
 func settingsEvents(t *testing.T, rig *controllerAPIRig, project string) int64 {
 	t.Helper()
 	return countRows(t, rig.database, `select count(*) from events where project_key = $1 and type <> 'project.controller_changed'`, project)
@@ -304,8 +276,6 @@ func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 	if faults := uncoveredControllerRoutes(routes, writes); len(faults) > 0 {
 		t.Fatalf("the cases do not match the routes that name the controller rule:\n%s", strings.Join(faults, "\n"))
 	}
-	// The control: a route that names the rule and has no case is reported, and so is a case whose
-	// route names none.
 	invented := apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v2/projects/{key}/invented", OAuthAlternative: controllerRule}}
 	stray := controllerSettingsWrite{settingsWrite: settingsWrite{name: "a stray case"}, route: "PUT /api/v2/projects/{key}/stray"}
 	if faults, want := uncoveredControllerRoutes(append(slices.Clone(routes), invented), append(slices.Clone(writes), stray)), []string{
@@ -326,8 +296,6 @@ func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 
 			write.setup(t, rig)
 			before := settingsEvents(t, rig, brokerTestProject)
-			// The binding comes back whatever the case's answer, so a failed case leaves the next
-			// one the controller it starts from.
 			defer func() {
 				revision++
 				rig.publishRevision(t, brokerTestProject, new(brokerTestSession), revision)

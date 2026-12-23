@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/airlock_redact_linux_test.go
-//
-// A write of a grant's airlock files that fails, made to fail the one way an unprivileged test can
-// count on: Linux refuses a path of PATH_MAX (4096) bytes or more with ENAMETOOLONG, so a root
-// whose build directory still fits, and whose files do not, fails the first file write and
-// nothing before it.
 package main
 
 import (

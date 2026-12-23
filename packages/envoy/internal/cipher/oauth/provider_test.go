@@ -335,11 +335,15 @@ func TestDeviceAuthorizationOmitsTheCompleteURI(t *testing.T) {
 func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.refuse = &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: "the request object does not verify"}
-	status, _, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}, "scope": {"machine"}}, nil)
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" ||
-		body["error_description"] != "REQUEST_INVALID: the request object does not verify" {
-		t.Fatalf("refused request = %d %v, want 400 invalid_request naming REQUEST_INVALID", status, body)
+	const explanation = "the request object does not verify"
+	f.refuse = &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: explanation}
+	status, headers, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}, "scope": {"machine"}}, nil)
+	if status != http.StatusBadRequest || len(body) != 3 || body["error"] != "invalid_request" ||
+		body["code"] != "REQUEST_INVALID" || body["error_description"] != "REQUEST_INVALID: "+explanation {
+		t.Fatalf("refused request = %d %v, want 400 with only error=invalid_request, code=REQUEST_INVALID, and error_description=%q", status, body, "REQUEST_INVALID: "+explanation)
+	}
+	if got := headers.Get("Content-Type"); got != "application/json" {
+		t.Errorf("refusal Content-Type = %q, want application/json", got)
 	}
 	if n := f.count(t, "oauth_device_codes"); n != 0 {
 		t.Fatalf("%d device codes stored, want none", n)
@@ -348,6 +352,9 @@ func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
 	f.refuse = errors.New("the database is down")
 	if status, _, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}}, nil); status != http.StatusInternalServerError || body["error"] != "server_error" {
 		t.Fatalf("an unknown onRequest error = %d %v, want 500 server_error", status, body)
+	}
+	if n := f.count(t, "oauth_device_codes"); n != 0 {
+		t.Fatalf("%d device codes stored after an unknown error, want none", n)
 	}
 }
 
@@ -359,28 +366,6 @@ func TestARateLimitRefusalNamesItsRetryAfter(t *testing.T) {
 	status, header, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}}, nil)
 	if status != http.StatusTooManyRequests || header.Get("Retry-After") != "30" || body["error_description"] != "RATE_LIMITED: too many" {
 		t.Fatalf("rate-limited request = %d Retry-After=%q %v", status, header.Get("Retry-After"), body)
-	}
-}
-
-// TestWriteRefusalNamesItsCodeBesideItsOAuthMembers: a refusal is the OAuth error a client's
-// library parses, invalid_request with the broker's code opening its description, and carries
-// that code again as the member code every other refusal of the broker has, which is where the
-// answer's record reads it; it carries nothing else.
-// If this test fails because it is brittle, delete it.
-func TestWriteRefusalNamesItsCodeBesideItsOAuthMembers(t *testing.T) {
-	t.Parallel()
-	w := httptest.NewRecorder()
-	oauth.WriteRefusal(w, &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: "the request object does not verify"})
-	var body map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatalf("the refusal is no JSON object: %v: %s", err, w.Body)
-	}
-	want := map[string]any{"error": "invalid_request", "error_description": "REQUEST_INVALID: the request object does not verify", "code": "REQUEST_INVALID"}
-	if w.Code != http.StatusBadRequest || fmt.Sprint(body) != fmt.Sprint(want) {
-		t.Fatalf("refusal = %d %v, want 400 %v", w.Code, body, want)
-	}
-	if got := w.Header().Get("Content-Type"); got != "application/json" {
-		t.Errorf("Content-Type = %q, want application/json", got)
 	}
 }
 

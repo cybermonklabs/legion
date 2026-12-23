@@ -2,10 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,12 +18,7 @@ import (
 
 func mergeRefreshParityPair(t *testing.T) *parityPair {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	appKey := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	return newParityPair(t, appKey)
+	return newParityPair(t, fixtureAppPEM(t))
 }
 
 func (s parityScript) answersDetail(number int, detail string) {
@@ -41,8 +32,6 @@ func (s parityScript) answersDetail(number int, detail string) {
 	})
 }
 
-// The first head read learns the merge. The later, unreadable detail read must stamp that
-// request's current head, not replay the old physical row over it.
 func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 	t.Parallel()
 	pair := mergeRefreshParityPair(t)
@@ -66,7 +55,6 @@ func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 			"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
 			issue+" the work", parityRepo, headCommit, parityRepo)
 	})
-	// No detail is scripted, so the real refresh route answers 404 after that successful read-through.
 	read := pair.read(t, issue, "learn the merge, then refresh its unreadable detail")
 	read.calls(t, parityPull, 1)
 	before := checkOf(t, read.writer, "k1")
@@ -75,8 +63,6 @@ func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 	}
 }
 
-// A rule refresh can move the newest merge to another issue. The subject snapshot and the CI
-// derivation must both use the remaining attributed head, including in a read-only request.
 func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	t.Parallel()
 	pair := mergeRefreshParityPair(t)

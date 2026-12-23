@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -17,6 +18,7 @@ type intakeTuning struct {
 	ackLanding              time.Duration
 	stopBudget              time.Duration
 	takeDeadline            clock.Deadline
+	shortHolds              bool
 	clock                   intakeClock
 	callClock               intakeClock
 	headWriteMaxDeliveries  uint64
@@ -83,6 +85,22 @@ func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
 }
 
+// ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
+const ShortTestIntakeRenewal = intakeHoldRenew / 2
+
+// WithShortTestHolds halves the expiry, renewal and standby poll intervals together, so a
+// subprocess test need not move the database's clock ahead of the stopped holder's loss timer.
+// The loss margin, statement budgets and ownership checks are unchanged.
+func WithShortTestHolds(enabled bool) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.shortHolds = enabled }
+}
+
+func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {
+	if t.shortHolds {
+		return intakeHoldTTL / 2, ShortTestIntakeRenewal, durableBindInterval / 2
+	}
+	return intakeHoldTTL, intakeHoldRenew, durableBindInterval
+}
 func tunedBy(options []IntakeOption) *intakeTuning {
 	tuning := newIntakeTuning()
 	for _, option := range options {

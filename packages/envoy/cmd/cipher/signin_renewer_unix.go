@@ -1,10 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/signin_renewer_unix.go
-//
-// The two calls of the sign-in renewer (signin_renewer.go) that need the platform: the flock that
-// keeps one renewer for each sign-in, and the session of its own a renewer runs in. A flock is
-// released by the process ending too, so a renewer that is killed leaves no stale lock.
 package main
 
 import (

@@ -62,7 +62,7 @@ The three share one module, which pins their dependency versions, and one image;
   The wait for the results slot itself ends only with the read's own context (`takeResultsRead`).
   The deadline ends the GitHub calls alone, never the read's own context: its database reads and writes go on, and a call it cut is a failed read, never an answer refused for good.
 
-- A writer's results read of the API server registers each fetch of a commit's pull requests it planned and makes itself, from the fetch's start until that read has walked its results, every fetch has returned and, where its request ended, it has kept their answers, which is before that read reads check runs and answers; a fetch that landed cut stops being registered earlier, once another read registers its own fetch of the pair.
+- A writer's results read of the API server registers each fetch of a commit's pull requests it planned and makes itself, from the fetch's start until that read has walked its results, every fetch has returned, where its request ended it has kept their answers, and it has swept its expired records, which is before that read reads check runs and answers; a fetch that landed cut stops being registered earlier, once another read registers its own fetch of the pair.
   A later read of the same server whose planned fetch of that pair finds such a fetch under way, or landed and not cut, waits for that answer after its own access check and within its own deadline, instead of asking GitHub.
   A fetch is cut where its deadline cut it, or where it met a history at GitHub's cap that it did not get for a reason that says nothing of the history (a load of it still reading, run out of its deadline, stopped with its server, replaced, or none started); a load's failure that the process holds is no such reason.
   Where that fetch failed for any other cause, the later read answers not known as that read does, and where the fetch was cut before it held a whole answer, the later read starts over while its own request lasts: it waits on a fetch of the pair another read has registered since, and else asks GitHub itself.
@@ -180,12 +180,13 @@ The three share one module, which pins their dependency versions, and one image;
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames and receipt answers) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
-- Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion or `cmd/dispatch-modules/baseline.txt` holds a line: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
-  CI's lint refuses a new break, in an excluded file as in any other.
+- Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
+  An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
+  It does not exempt other imports or members in the file.
+  Module notes separately govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
   Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
   Where the change from the run's base, other than a move, changes one of the inputs that `.github/scripts/dispatch-modules-mode.sh` lists, CI runs `check --exact`, which fails where the markers or the baseline differ from write's.
   A build constraint that empties or fills a package while its directory keeps a non-test Go file gets plain `check`, which passes; the next pull request that gets `check --exact` fails on that marker.
-  The committed `.golangci-boundaries.yml` holds nothing between the markers of its module rules and its baseline exclusions, so two pull requests that add a package do not both edit it.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 ## Delegated credentials

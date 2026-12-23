@@ -1,5 +1,3 @@
-// Drive account-wide and fixed-repository profiles through the broker and agent-secrets binaries.
-// Dispatch's project-access and project-repositories routes have separate stand-ins.
 package main
 
 import (

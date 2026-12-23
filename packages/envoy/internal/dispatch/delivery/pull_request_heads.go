@@ -3209,9 +3209,14 @@ func (a *Attributor) readCommitPulls(
 			kept, keys = append(kept, payload), append(keys, readThroughKey{repo: key, readVia: readVia})
 		}
 	}
-	stored, err := storedHistoriesOf(ctx, pool, answers, kept, keys)
-	if err != nil {
-		return CommitPulls{}, err
+	repos, numbers := storedHistoryNumbers(kept, keys)
+	stored := make(map[string]map[int]storedHistory, len(repos))
+	for _, keyed := range repos {
+		rows, err := storedHistoryKeys(ctx, pool, keyed, numbers[keyed], answers)
+		if err != nil {
+			return CommitPulls{}, err
+		}
+		stored[keyed] = rows
 	}
 	reads := make([]payloadAttribution, len(kept))
 	for index, payload := range kept {
@@ -3256,9 +3261,8 @@ type readThroughKey struct {
 	repo, readVia string
 }
 
-func storedHistoriesOf(ctx context.Context, pool *store.Pool, answers HeadAnswers, payloads []pullRequestPayload, keys []readThroughKey) (map[string]map[int]storedHistory, error) {
-	numbers := map[string][]int32{}
-	var repos []string
+func storedHistoryNumbers(payloads []pullRequestPayload, keys []readThroughKey) (repos []string, numbers map[string][]int32) {
+	numbers = map[string][]int32{}
 	for index, payload := range payloads {
 		repo := keys[index].repo
 		if _, seen := numbers[repo]; !seen {
@@ -3266,15 +3270,7 @@ func storedHistoriesOf(ctx context.Context, pool *store.Pool, answers HeadAnswer
 		}
 		numbers[repo] = append(numbers[repo], int32(payload.Number))
 	}
-	stored := make(map[string]map[int]storedHistory, len(repos))
-	for _, repo := range repos {
-		rows, err := storedHistoryKeys(ctx, pool, repo, numbers[repo], answers)
-		if err != nil {
-			return nil, err
-		}
-		stored[repo] = rows
-	}
-	return stored, nil
+	return repos, numbers
 }
 
 // sideBySideHistories is the histories one commit-pulls read started side by side
