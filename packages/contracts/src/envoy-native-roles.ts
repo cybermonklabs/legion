@@ -54,7 +54,8 @@ import {
  *   a vacant lease, which a release leaves with no holder and with its epoch pair, the count raised.
  *   Otherwise it is the holder's `session` (a session id), its `client_instance_id`, the client
  *   instance its presence names, and its `holder_state`. A session's connections that sent no
- *   instance id are one holder of their own, whose `client_instance_id` is empty;
+ *   instance id are one holder of their own, whose `client_instance_id` is empty. Held or
+ *   vacant, `holder_generation` is from 1: 0 is what a role service that leaves it unset writes;
  * - `no_lease`: nothing more.
  */
 
@@ -321,7 +322,7 @@ function readRoleLeaseRead(reader: RecordReader): RoleLeaseRead {
   return {
     result,
     holder: reader.isNull("holder") ? null : readHolder(reader.object("holder")),
-    holder_generation: BigInt(reader.integer("holder_generation")),
+    holder_generation: BigInt(reader.integer("holder_generation", JSON_SEQUENCE_MAX, 1)),
     holder_epoch: BigInt(reader.integer("holder_epoch")),
     serving_side: reader.oneOf("serving_side", ROLE_SERVING_SIDES),
   };

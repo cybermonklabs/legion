@@ -167,6 +167,7 @@ describe("decodeRoleLeaseRead", () => {
     expect(() => encodeRoleLeaseRead({ ...lease, holder: null, holder_epoch: 2n ** 53n })).toThrow(
       TypeError
     );
+    expect(() => encodeRoleLeaseRead({ ...lease, holder_generation: 0n })).toThrow(TypeError);
   });
 
   // As Go's EncodeRoleLeaseRead refuses them: TypeScript compiles each, and the text would drop

@@ -16,7 +16,8 @@ import (
 //     raised. Otherwise it is an object of the holder's session (ValidNativeSessionID), its
 //     client_instance_id, the client instance its presence names, and its holder_state. A
 //     session's connections that sent no instance id are one holder of their own, whose
-//     client_instance_id is "": the field is there either way;
+//     client_instance_id is "": the field is there either way. Held or vacant, holder_generation
+//     is from 1: 0 is what a role service that leaves it unset writes;
 //   - LeaseResultNoLease: nothing more.
 //
 // A number is a whole number from 0 to JSONSequenceMax, and each decoder takes only the text its
@@ -169,7 +170,7 @@ func DecodeRoleLeaseRead(data []byte) (RoleLeaseRead, error) {
 		if r.failed() == nil && !IsJSONNull(r.fields["holder"]) {
 			read.Holder = readHolder(r)
 		}
-		read.HolderGeneration = r.integer("holder_generation", JSONSequenceMax)
+		read.HolderGeneration = r.integerWithin("holder_generation", 1, JSONSequenceMax)
 		read.HolderEpoch = r.integer("holder_epoch", JSONSequenceMax)
 		if r.decode("serving_side", &read.ServingSide, "a string") && !slices.Contains(servingSides, read.ServingSide) {
 			r.fail("serving_side %q is no serving side", read.ServingSide)
