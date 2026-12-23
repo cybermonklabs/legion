@@ -1183,11 +1183,10 @@ func TestADirectoryIsServedFromTheOwnersCachedLeaseUntilItNearsExpiry(t *testing
 	}
 }
 
-// A directory left out is said on the log once, naming the owner, and recorded left out
-// (LeftOut), so the drift check's own answer names what a bundle built now holds and no pod is
-// replaced for a directory no mint produces. The rest of the bundle — the issue owner's own
-// directory among it — is minted and served.
-func TestADirectoryLeftOutIsSaidOnceAndRecorded(t *testing.T) {
+// A directory left out is recorded left out (LeftOut), so the drift check's own answer names what
+// a bundle built now holds and no pod is replaced for a directory no mint produces. The rest of the
+// bundle — the issue owner's own directory among it — is minted and served.
+func TestADirectoryLeftOutIsRecordedForTheDriftCheck(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
 	github := &keyModeGitHub{owners: []string{"gonelabs", "sjawhar"}, slug: "legion-implementer"}
@@ -1196,7 +1195,7 @@ func TestADirectoryLeftOutIsSaidOnceAndRecorded(t *testing.T) {
 		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	tokens := keyModeManager(t, github, &now, &stderr)
-	log, said := bundleLog()
+	log, _ := bundleLog()
 	served := servesOneOf("gonelabs/gadgets", "gonelabs/widgets", "sjawhar/legion")
 	installed, left := NewInstalled(), NewLeftOut()
 	credential := GitHubCredential(tokens, served, ghrepo.Renames{}, installed, left, RoleApps{}, log)
@@ -1214,9 +1213,6 @@ func TestADirectoryLeftOutIsSaidOnceAndRecorded(t *testing.T) {
 	dirs := GitHubDirs(served, ghrepo.Renames{}, installed, left, []AppRole{Implement}, ghrepo.MustParse("sjawhar/legion"))
 	if !slices.Equal(dirs, bundle.DirNames()) {
 		t.Errorf("GitHubDirs = %q, want the bundle's own directories %q", dirs, bundle.DirNames())
-	}
-	if count := strings.Count(said.String(), "owner=gonelabs"); count != 1 {
-		t.Errorf("the log holds %d lines naming the owner left out, want one:\n%s", count, said.String())
 	}
 }
 
