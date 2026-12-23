@@ -8269,6 +8269,89 @@ test("in a Legion pane beside a released bridge, a death between a refusal's han
   }
 })
 
+/** A Dispatch that accepts and recovers each Send with its write receipt pending, and pushes each
+ *  write receipt to `posts` as `["written", id]` and each taken status as `["taken", id, report]`. */
+function receiptPosts(posts: unknown[][]) {
+  const stored = (id: string) => ({
+    message_id: id,
+    body: "ship it",
+    delivery: "steer",
+    write_receipt: "pending",
+  })
+  return async () =>
+    ({
+      acceptMessageDelivery: async (id: string) => stored(id),
+      recoverMessageDelivery: async (id: string) => stored(id),
+      confirmMessageDeliveryWritten: async (
+        id: string,
+        _attempt: number,
+        input?: { readonly taken?: unknown },
+      ) => {
+        if (input?.taken !== undefined) {
+          posts.push(["taken", id, input.taken])
+          return { ...stored(id), write_receipt: "taken" }
+        }
+        posts.push(["written", id])
+        return { ...stored(id), write_receipt: "written" }
+      },
+    }) as unknown as DispatchClient
+}
+
+/** The taken status of `MESSAGE` with its row unsaved, as `receiptPosts` pushes it. */
+const ROW_UNSAVED = ["taken", MESSAGE, { reason: "row_unsaved" }]
+
+// A released bridge answers a Send's line taken after the Send's cannot-tell reply posted while that
+// write was still open, as the Send's bound posts it: the take is proved after the cannot-tell, so
+// the plugin posts the taken status with its row unsaved over it, once, also across a restart. The
+// posted cannot-tell is placed by hand where the bound would post it. Control: a taken answer that
+// posts nothing over a posted cannot-tell (`taken-after-cannot-tell-silent`).
+test("in a Legion pane beside a released bridge, a taken answer after the Send's cannot-tell posted while its write was open posts the taken status over it once", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const posts: unknown[][] = []
+  const line = Promise.withResolvers<"taken">()
+  const live = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: receiptPosts(posts),
+    inbox: () => line.promise,
+    inboxRows: "message",
+  })
+  try {
+    const sending = live.router.route(frame(personSends("ship it")))
+    await waitFor(async () => live.state.record(key)?.state === "handed", "the Send's handed save")
+    await live.state.oweCannotTell(key, "unguarded")
+    await live.state.answerPosted(key, { state: "cannot-tell", cause: "unguarded" })
+    line.resolve("taken")
+    expect(await sending).toBe(true)
+    await live.router.idle()
+    expect(posts).toEqual([ROW_UNSAVED])
+    expect(live.state.record(key)).toMatchObject({
+      state: "cannot-tell",
+      posted: true,
+      taken: { posted: true },
+    })
+  } finally {
+    await live.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const restarted = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: receiptPosts(posts),
+    inbox: () => new Promise(() => undefined),
+    inboxRows: "message",
+  })
+  try {
+    await restarted.recover()
+    await restarted.router.idle()
+    expect(posts).toEqual([ROW_UNSAVED])
+    expect(restarted.replies).toEqual([])
+  } finally {
+    await restarted.close()
+  }
+})
+
 // A terminal Send a Stop withdrew while its write ran, whose write the composer then refuses: the
 // Stop's withdrawal answers the attempt, so its refusal posts no reply. Control: a refusal that
 // posts its reply whatever a Stop did (`refusal-posts-on-withdrawn`).
