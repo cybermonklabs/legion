@@ -35,29 +35,16 @@ type Registration struct {
 // A provider's state also holds version, as the engine records it: the plugin version its
 // registration requests, or ProviderVersions's for its package.
 type Mocks struct {
-	// Computed, when not nil, returns what a resource's provider would compute: its id, "" for
-	// <name>-id, and the outputs it adds to the resource's state.
-	Computed func(args pulumi.MockResourceArgs) (id string, outputs resource.PropertyMap)
-	// RegistrationError refuses a recorded registration before the mock returns its state.
+	Computed          func(args pulumi.MockResourceArgs) (id string, outputs resource.PropertyMap)
 	RegistrationError func(args pulumi.MockResourceArgs) error
-	// CallResult, when not nil, answers an invoke as the resource provider would.
-	CallResult func(args pulumi.MockCallArgs) (resource.PropertyMap, error)
-	// Preview, when set, makes Run a preview (DryRun) and answers every registration as a preview
-	// of a create does: with no ID, so a resource's ID, and every output built on it, is unknown.
-	// A read keeps its ID, since what it reads exists.
-	Preview bool
-	// ProviderVersions is, by package, the plugin version the engine recorded for a provider of
-	// that package, "" for none: the version a provider registration's state holds, and the state
-	// a Construct reads back (pulumi:pulumi:getResource) for a provider reference it is given,
-	// which only a Construct test names and the mock engine never registered. A package it does not
-	// list keeps the version its registration requests, and Call answers its references as before.
-	ProviderVersions map[string]string
+	CallResult        func(args pulumi.MockCallArgs) (resource.PropertyMap, error)
+	Preview           bool
+	ProviderVersions  map[string]string
 
 	mu         sync.Mutex
 	registered []Registration
 }
 
-// providerPackage is the package of a provider resource type, pulumi:providers:<package>.
 func providerPackage(typ string) (string, bool) {
 	return strings.CutPrefix(typ, "pulumi:providers:")
 }
@@ -124,8 +111,6 @@ func (m *Mocks) Call(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 	return args.Args, nil
 }
 
-// one returns the single registration match answers true for, failing the test when there is none
-// or more with format, whose first verb takes the number found.
 func (m *Mocks) one(t testing.TB, match func(Registration) bool, format string, args ...any) Registration {
 	t.Helper()
 	m.mu.Lock()

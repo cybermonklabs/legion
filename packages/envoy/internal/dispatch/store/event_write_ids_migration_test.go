@@ -9,15 +9,10 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// eventWriteIDsVersion is the migration that records each UUID a marked status write stored on its
-// event (event_write_ids).
 const eventWriteIDsVersion = 20261207134734
 
-// eventWriteIDsUUID is the UUID the tests below record, as a marked status write's event carries it.
 const eventWriteIDsUUID = "0b9c1e7a-55f4-4d2e-9a6b-3c2f1d0e8a71"
 
-// seedEventWriteIDsIssue writes the project ACME and its issue ACME-1, which the events below are
-// appended on.
 func seedEventWriteIDsIssue(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.Pool.Exec(context.Background(), `
@@ -29,8 +24,6 @@ func seedEventWriteIDsIssue(t *testing.T, store *Store) {
 	}
 }
 
-// insertMarkedEvent appends to ACME-1, straight into events, an issue.updated at seq whose payload
-// carries writeID, and answers its id.
 func insertMarkedEvent(t *testing.T, store *Store, seq int, writeID string) int64 {
 	t.Helper()
 	var id int64
@@ -45,15 +38,11 @@ func insertMarkedEvent(t *testing.T, store *Store, seq int, writeID string) int6
 	return id
 }
 
-// insertWriteID records writeID beside the event eventID of ACME-1, straight into
-// event_write_ids, as the marked status write's transaction does.
 func insertWriteID(ctx context.Context, store *Store, writeID string, eventID int64) error {
 	_, err := store.Pool.Exec(ctx, `insert into event_write_ids (write_id, event_id, issue_key) values ($1, $2, 'ACME-1')`, writeID, eventID)
 	return err
 }
 
-// runEventWriteIDsDown runs 20261207134734_event_write_ids.down.sql on store's database, as an
-// operator does by hand, and returns its error.
 func runEventWriteIDsDown(t *testing.T, store *Store) error {
 	t.Helper()
 	down, err := migrationFiles.ReadFile("migrations/20261207134734_event_write_ids.down.sql")
@@ -64,7 +53,6 @@ func runEventWriteIDsDown(t *testing.T, store *Store) error {
 	return err
 }
 
-// eventWriteIDsVersionRecorded is whether schema_migrations records the migration's version.
 func eventWriteIDsVersionRecorded(t *testing.T, store *Store) bool {
 	t.Helper()
 	var recorded bool
@@ -74,8 +62,6 @@ func eventWriteIDsVersionRecorded(t *testing.T, store *Store) bool {
 	return recorded
 }
 
-// keptWriteIDs is the rows of event_write_ids, each as "<write_id> <event_id> <issue_key>", in the
-// order of their UUIDs, joined by ", ".
 func keptWriteIDs(t *testing.T, store *Store) string {
 	t.Helper()
 	var kept string
@@ -87,11 +73,6 @@ func keptWriteIDs(t *testing.T, store *Store) string {
 	return kept
 }
 
-// TestTheEventWriteIDsMigrationCreatesItsTable: the table is not there
-// before the migration; after it a UUID is recorded once beside its event, a second row of the same
-// UUID is refused by the primary key the route reads its refusal from (event_write_ids_pkey),
-// whatever event it names and in whatever case it is written, as is a second UUID for the same
-// event, and a delete of the event takes its row with it.
 func TestTheEventWriteIDsMigrationCreatesItsTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -138,10 +119,6 @@ func TestTheEventWriteIDsMigrationCreatesItsTable(t *testing.T) {
 	}
 }
 
-// TestTheEventWriteIDsDownMigrationDropsAnEmptyTable: on an empty table the down migration drops
-// the table and deletes the version row, so the next migrate applies it again. Its refusal of a
-// table that holds a row is held in the api package, beside the route that still refuses the row's
-// UUID after it (TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRefuses).
 func TestTheEventWriteIDsDownMigrationDropsAnEmptyTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

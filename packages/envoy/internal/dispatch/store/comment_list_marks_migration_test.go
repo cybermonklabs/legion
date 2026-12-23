@@ -8,39 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// commentListMarksVersion is the migration that marks each comment in its list
-// (comment_list_marks), guards the watermarks and the marks, and enables the five comment-list
-// triggers always.
 const commentListMarksVersion = 20261213074229
 
-// 20261213074229 takes SHARE ROW EXCLUSIVE on comments, comment_mentions and comment_deliveries
-// before comment_watermarks, the order a comment write takes them in, and bounds its own lock wait
-// below deadlock_timeout. A write that started before the migration finishes beside it:
-//
-//   - A comment insert holds comments while the migration waits for it, and its commit then
-//     writes comment_watermarks (the deferred trigger). While the migration waits for comments it
-//     holds nothing on comment_watermarks that the commit waits behind, so no cycle forms. Had it
-//     locked comment_watermarks first, as its guard's create trigger does, the two would close one.
-//   - A mention written before its comment is edited takes the comment tables in another order
-//     than the migration's: the migration holds comments and waits for comment_mentions while the
-//     edit waits for comments. The migration gives up first, applying nothing, before Postgres's
-//     deadlock check runs on either side; the write commits, and the runner's next attempt applies
-//     the migration. Under the runner's five-second bound the cycle aborts one side with 40P01,
-//     which the runner does not retry.
-//
-// In both, the write commits and the runner applies the migration. The store runs under
-// production's Timeout on a fake clock: the migration sets its own 500 ms, and the runner's pause
-// before its next attempt runs on the store's clock, which the test moves past once the runner has
-// given up an attempt (movePastThePause). A comment insert whose commit came later than 500 ms
-// after the migration began to wait makes it give up too, with no cycle, so that row does not
-// read whether it gave up.
-//
 //nolint:paralleltest // each row swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when the migration gives up an attempt.
 func TestMigrateCommentListMarksFinishesBesideACommentWrite(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		// first is the write's statement before the migration starts, then queued is the table the
-		// migration waits for, and then the write runs next, if any, and commits.
+		name                string
 		first, queued, next string
 		cycle               bool
 	}{
@@ -84,11 +57,6 @@ func TestMigrateCommentListMarksFinishesBesideACommentWrite(t *testing.T) {
 			if _, err := writer.Exec(ctx, row.first, comment); err != nil {
 				t.Fatalf("the write's first statement: %v", err)
 			}
-			// The runner is given the set up to this migration and not the whole set: this database
-			// is seeded at the migration before it, and the later ones are no part of the cycle under
-			// test. It is the runner's own path either way (Store.Migrate is migrate over every
-			// embedded file), so the lock timeout, the retry and the log line it is read for are the
-			// same.
 			through := migrationsThrough(t, commentListMarksVersion)
 			migrated := make(chan error, 1)
 			go func() { migrated <- store.migrate(ctx, through) }()

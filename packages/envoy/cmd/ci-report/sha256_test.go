@@ -6,10 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// TestACheckoutOfASHA256RepositoryWritesItsResults: in a checkout of a SHA-256 repository, whose
-// commit git rev-parse HEAD names in 64 hex digits, each test that ran writes its result at that
-// commit, as in a SHA-1 repository's. It fails at main, which refuses the commit and writes
-// nothing.
 func TestACheckoutOfASHA256RepositoryWritesItsResults(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")

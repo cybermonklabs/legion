@@ -8,18 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// C reviews A. A maintainer requests changes on C's pull request while A's own pull request is open,
-// so A is returned. Then A's own pull request merges, and then C's reviewer reports, late: the review
-// already returned A. Main takes such a report and keeps no evidence of it, so its failure of A is no
-// failure of main to refuse. Row 7 refuses a current report whose failure names only merged work,
-// never a late one.
-//
-// The control is the same late report with A's pull request still open, which is taken either way.
-// A current report of a failure of merged work stays refused FAILED_INPUTS_ON_MAIN
-// (TestARejectedReviewOfMergedWorkIsTheFailureOfMain).
-//
-// The fault it catches is row 7's refusal reaching a late report (ClassifyC's row 5a.1: 409
-// FAILED_INPUTS_ON_MAIN "task c fails only implementation inputs [a]").
 func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

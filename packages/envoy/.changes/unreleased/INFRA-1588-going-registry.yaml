@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Dispatch's command catalogue and candidate reader share the generated tool descriptions and argument schemas.
+  The candidate reader uses the person's existing issue, document and directory reads; discovery does not authorize a write.
+time: 2026-12-21T15:35:29Z
+custom:
+    Issue: INFRA-1588

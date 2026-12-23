@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// namedIssuers is the identity providers' settings of a broker whose BROKER_K8S_OIDC_ISSUER names
-// two issuers, first and second.
 func namedIssuers(t *testing.T) boot.Settings {
 	t.Helper()
 	settings, err := boot.Load(func(name string) string {
@@ -30,7 +28,6 @@ func namedIssuers(t *testing.T) boot.Settings {
 	return settings
 }
 
-// requireNotListed fails t unless err is the refusal service_not_listed in reason's words.
 func requireNotListed(t *testing.T, err error, reason string) {
 	t.Helper()
 	var refused *Refusal
@@ -39,11 +36,6 @@ func requireNotListed(t *testing.T, err error, reason string) {
 	require.Equal(t, reason, refused.Reason)
 }
 
-// TestAServiceTokenIsTakenFromTheIssuersItsEntryNames: a Kubernetes service's token is taken only
-// from an issuer its BROKER_NATS_SERVICES entry names, and an entry that names none takes the first
-// issuer of BROKER_K8S_OIDC_ISSUER alone: the same account's token from another issuer is another
-// cluster's ServiceAccount, refused as an account no entry lists. A Google entry names no issuer,
-// and a subject no entry lists is refused from every issuer.
 func TestAServiceTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	const stranger = "system:serviceaccount:example-ns:stranger"
@@ -81,10 +73,6 @@ func TestAServiceTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	}
 }
 
-// TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames: an edge listener's token is taken
-// only from an issuer its entry names, as every Kubernetes service's is: its token of the issuer
-// its entry names is answered with the edge's grant (natsgrant.Edge), and its token of another
-// issuer is refused as an account no entry lists, never answered with that grant.
 func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -104,14 +92,6 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	requireNotListed(t, err, "service not listed: "+edgeAccount)
 }
 
-// TestTheNatsCalloutRefusesAnUnnamedIssuer: one account named in a stepdown entry that names the
-// second issuer and in a jsread entry that names none, so the first: the callout picks the entry
-// by the connection's user before it judges the issuer, so each user is held to its own entry's
-// issuers. The user stepdown is admitted with a token of the second issuer and refused one of the
-// first; the user service is admitted with a token of the first and refused one of the second.
-// Each refusal is service_not_listed in the same words as an account with no entry for that user,
-// "service not listed: <account>" with " as user stepdown" for the stepdown user, and names no
-// issuer.
 func TestTheNatsCalloutRefusesAnUnnamedIssuer(t *testing.T) {
 	t.Parallel()
 	const both = "system:serviceaccount:example-ns:example-legion"
@@ -165,7 +145,6 @@ func TestCaptureReadAndJSReadGiveOneKubernetesAccountSeparateGrants(t *testing.T
 	_, err = Decide(t.Context(), deps, services, captureRequest("other-pod"))
 	requireNotListed(t, err, "service not listed: system:serviceaccount:other-ns:example-worker as user capture-read")
 
-	// Exercise the runtime provider check even if an in-memory entry bypasses the parser.
 	googleEntry := services[1]
 	googleEntry.Account = identity.Account{Kind: google.Kind, Address: measureAccount}
 	googleEntry.Issuers = nil
