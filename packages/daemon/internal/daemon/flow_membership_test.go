@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -57,6 +58,9 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	q.wantInFlight("other project's admission", q.runID("FQ-1"))
 	p.wantInFlight("other project's admission", r11, r12, r13, r14)
 	p.wantDelivered("other project's admission", initial...)
+	// Both GitHub consumers share processed_events, keyed by source and delivery ID.
+	// Keep FQ's run in the database but stop its consumer so FP alone takes the envelopes below.
+	q.d.stop()
 
 	p.seedPhase("FP-11", phase.Implementing)
 	p.board.place("FP-99", "in_progress", "", false)
@@ -241,7 +245,7 @@ func (r *flowLive) move(n int, status string, seq int64, blockers ...string) {
 
 func (r *flowLive) seedPhase(key string, at phase.Phase) {
 	r.t.Helper()
-	if err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
