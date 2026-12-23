@@ -623,14 +623,17 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	if len(ids) == 0 {
 		t.Fatalf("no corpus documents were created from %s", writer.corpus)
 	}
-	testwait.Until(t, "every corpus document to settle (pending settlements)", func() (int, bool) {
-		var pending int
-		if err := builds.database.Pool.QueryRow(testwait.Context(t), `
+	reading := testwait.ReadingContext(t)
+	type settlementReading struct {
+		Pending int
+		Err     error
+	}
+	testwait.Until(t, "every corpus document to settle (pending settlements)", func() (settlementReading, bool) {
+		var got settlementReading
+		got.Err = builds.database.Pool.QueryRow(reading, `
 			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
-		`, ids).Scan(&pending); err != nil {
-			t.Fatalf("count corpus documents still owed a settlement: %v", err)
-		}
-		return pending, pending == 0
+		`, ids).Scan(&got.Pending)
+		return got, got.Err == nil && got.Pending == 0
 	})
 	t.Logf("settled the corpus documents in %s", time.Since(phase))
 	phase = time.Now()
