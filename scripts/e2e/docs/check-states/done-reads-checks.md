@@ -66,11 +66,10 @@ Apply each of the following changes to production code alone in a separate scrat
 Reuse the unchanged driver and fixtures.
 The listed assertion must fail; a setup failure or a failure only in another row is not evidence.
 
-- `failing-check` / `failing-check-refusal`: Remove the `closeChecksRefusal` call from `writeIssueAttempt` when writing `done`.
+- `failing-check` / `failing-check-refusal`: In `readCloseChecks`, omit the assignment of `closeChecksRefusal` to `read.refusal`.
   P's close returns 200, not 409.
 
-- `no-merge` / `no-merge-accepted`: In `closeChecksRefusal`, do not return success when `issueHasMergedPullRequest` is false;
-  run the normal check gate for that issue too.
+- `no-merge` / `no-merge-accepted`: In `readCloseCheckBasis`, skip the early return when `hasMergedCloseHead` is false.
   The issue with only an open pull request is refused despite having no merge.
 
 - `all-pass` / `all-pass-accepted`: Return the 409 `ISSUE_CHECKS_NOT_PASSING` error instead of success when the computed list of non-passing checks is empty, but keep the no-merge return.
@@ -79,7 +78,7 @@ The listed assertion must fail; a setup failure or a failure only in another row
 - `after-merge` / `after-merge-refusal`: In `closeChecksRefusal`, skip checks whose `When` is not `before_merge` when selecting non-passing checks.
   The close with `k9` missing is accepted.
 
-- `open-pr` / `open-pr-refusal`: When an open pull request exists, pass its commit as `at` to `readIssueChecks` from `closeChecksRefusal` instead of leaving `at` empty.
+- `open-pr` / `open-pr-refusal`: When an open pull request exists, pass its commit as `at` to `readIssueChecks` from `readCloseChecks` instead of leaving `at` empty.
   With no open pull request, keep the normal comparison.
   The refusal wrongly lists `k6` from the open head, instead of only `k1`.
 
