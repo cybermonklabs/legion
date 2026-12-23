@@ -1,5 +1,6 @@
 import { inboundTimestamp } from "@legion/envoy-client/delivery";
-import { customEntries } from "@legion/pi-shared/custom-entry";
+import { customData } from "@legion/pi-shared/custom-entry";
+import { grownFold } from "@legion/pi-shared/grown-fold";
 import type { HostModel } from "@legion/pi-shared/pi-types";
 import { encode } from "@toon-format/toon";
 import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
@@ -330,10 +331,11 @@ function sessionReads(branch: () => readonly unknown[]): SessionReads {
  * that distinction for append-only requests even though the newest record holds the offset.
  * Data that does not read as a recorded delivery (`isCardDelivered`) is passed over.
  */
-function recordedDeliveries(entries: readonly unknown[]): Map<string, Delivery> {
-  const recorded = new Map<string, Delivery>();
-  for (const data of customEntries(entries, CARD_DELIVERED_ENTRY)) {
-    if (!isCardDelivered(data)) continue;
+const recordedDeliveries = grownFold<Map<string, Delivery>>(
+  () => new Map(),
+  (recorded, entry) => {
+    const data = customData(entry, CARD_DELIVERED_ENTRY);
+    if (!isCardDelivered(data)) return;
     const previous = recorded.get(data.event_id);
     const lateOffset =
       data.clock_offset !== undefined &&
@@ -341,8 +343,7 @@ function recordedDeliveries(entries: readonly unknown[]): Map<string, Delivery> 
       (previous.clockOffset === undefined || previous.lateOffset === true);
     recorded.set(data.event_id, { at: data.at, clockOffset: data.clock_offset, lateOffset });
   }
-  return recorded;
-}
+);
 
 /**
  * Whether `data` reads as a recorded delivery (`CardDelivered`): `event_id` a string that is not
@@ -361,6 +362,40 @@ function isCardDelivered(data: unknown): data is CardDelivered {
   );
 }
 
+/** What `branchTimes` folds a session's branch into, as it grows (`grownFold`): the newest stamp
+ *  so far, the stamp before each card's first record, and each delivery the session recorded. */
+interface BranchTimes {
+  newest: number;
+  readonly positions: Map<string, number>;
+  readonly ledger: Map<string, number>;
+}
+
+const foldBranchTimes = grownFold<BranchTimes>(
+  () => ({ ledger: new Map(), newest: Number.NEGATIVE_INFINITY, positions: new Map() }),
+  (times, entry) => {
+    if (typeof entry !== "object" || entry === null || !("type" in entry)) return;
+    if (entry.type === "message" || entry.type === "custom_message") {
+      const stamp = Date.parse(
+        "timestamp" in entry && typeof entry.timestamp === "string" ? entry.timestamp : ""
+      );
+      if (!Number.isNaN(stamp)) times.newest = Math.max(times.newest, stamp);
+    }
+    if (entry.type === "custom_message") {
+      const eventID = writtenCardIdentity(entry)?.event_id;
+      if (eventID !== undefined && !times.positions.has(eventID) && Number.isFinite(times.newest)) {
+        times.positions.set(eventID, times.newest);
+      }
+      return;
+    }
+    const data = customData(entry, REPLAY_DELIVERED_ENTRY);
+    if (typeof data !== "object" || data === null) return;
+    const eventID = "event_id" in data ? data.event_id : undefined;
+    const at = "at" in data ? data.at : undefined;
+    if (typeof eventID !== "string" || typeof at !== "number" || times.ledger.has(eventID)) return;
+    times.ledger.set(eventID, at);
+  }
+);
+
 /**
  * The time each card was written, from the session's entries, for a card the session records no
  * delivery for (`recordedDeliveries`): its ledger record's (`ReplayLedgerEntry.at`), else, for a
@@ -375,35 +410,10 @@ function isCardDelivered(data: unknown): data is CardDelivered {
  * session first showed the card.
  */
 function branchTimes(entries: readonly unknown[]): Map<string, number> {
-  const ledger = new Map<string, number>();
-  const positions = new Map<string, number>();
-  let newest = Number.NEGATIVE_INFINITY;
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null || !("type" in entry)) continue;
-    if (entry.type === "message" || entry.type === "custom_message") {
-      const stamp = Date.parse(
-        "timestamp" in entry && typeof entry.timestamp === "string" ? entry.timestamp : ""
-      );
-      if (!Number.isNaN(stamp)) newest = Math.max(newest, stamp);
-    }
-    if (entry.type === "custom_message") {
-      const eventID = writtenCardIdentity(entry)?.event_id;
-      if (eventID !== undefined && !positions.has(eventID) && Number.isFinite(newest)) {
-        positions.set(eventID, newest);
-      }
-      continue;
-    }
-    if (entry.type !== "custom") continue;
-    if (!("customType" in entry) || entry.customType !== REPLAY_DELIVERED_ENTRY) continue;
-    const data: unknown = "data" in entry ? entry.data : undefined;
-    if (typeof data !== "object" || data === null) continue;
-    const eventID = "event_id" in data ? data.event_id : undefined;
-    const at = "at" in data ? data.at : undefined;
-    if (typeof eventID !== "string" || typeof at !== "number" || ledger.has(eventID)) continue;
-    ledger.set(eventID, at);
-  }
-  for (const [eventID, at] of positions) if (!ledger.has(eventID)) ledger.set(eventID, at);
-  return ledger;
+  const { ledger, positions } = foldBranchTimes(entries);
+  const times = new Map(ledger);
+  for (const [eventID, at] of positions) if (!times.has(eventID)) times.set(eventID, at);
+  return times;
 }
 
 /** The card `message` is, when it is an `envoy-message` card naming an event with an `envoy:` block. */

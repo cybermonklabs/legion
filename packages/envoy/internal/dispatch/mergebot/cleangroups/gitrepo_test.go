@@ -72,6 +72,23 @@ func (r *repo) commit(files map[string]*string, parents ...string) string {
 	return r.git(env, "", append(args, r.git(env, "", "write-tree"))...)
 }
 
+// commitEntry writes a commit on parents whose tree is the first parent's with path set to data in
+// mode. Its entry goes through --index-info -z, so path may hold any byte but NUL, a newline too.
+func (r *repo) commitEntry(path, mode, data string, parents ...string) string {
+	r.t.Helper()
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(r.t.TempDir(), "index")}
+	if len(parents) > 0 {
+		r.git(env, "", "read-tree", parents[0])
+	}
+	blob := r.git(env, data, "hash-object", "-w", "--stdin")
+	r.git(env, mode+" "+blob+"\t"+path+"\x00", "update-index", "-z", "--index-info")
+	args := []string{"commit-tree", "-m", "fixture"}
+	for _, parent := range parents {
+		args = append(args, "-p", parent)
+	}
+	return r.git(env, "", append(args, r.git(env, "", "write-tree"))...)
+}
+
 func (r *repo) squash(head, parent string) string {
 	r.t.Helper()
 	tree := r.git(nil, "", "rev-parse", head+"^{tree}")
@@ -116,6 +133,17 @@ func statusOf(t *testing.T, g Grouping, number int) Status {
 	}
 	t.Fatalf("no status for #%d in %+v", number, g.Candidates)
 	return Status{}
+}
+
+// assertHeldForSquash checks that number waits for the synthetic base to land on the default
+// branch, its squash there not making the tree the plan tests in files.
+func assertHeldForSquash(t *testing.T, got Grouping, number int, files ...string) {
+	t.Helper()
+	s := statusOf(t, got, number)
+	if s.Round != 0 || s.Class != ClassBaseConflict || s.Do != DoMergeBase || !slices.Equal(s.Files, files) ||
+		!strings.Contains(s.Reason, "squash") || !strings.Contains(s.Reason, "once it has landed on the default branch") {
+		t.Errorf("#%d stands %+v, want it held for a squash that differs in %v until the base lands", number, s, files)
+	}
 }
 
 func roundMembers(g Grouping) [][]int {
@@ -303,7 +331,8 @@ func TestALayerThatMergedANewerDefaultBranchIsMeasuredFromItsOwnChange(t *testin
 	}
 }
 
-// Missing names each id the clone holds no commit of, and Resolve names a commit in full.
+// Missing names each id the clone holds no commit of, and Resolve names a commit in full. An id
+// with a newline in it is missing too, and cannot split git's batch into an extra request.
 func TestMissingAndResolveReadTheClone(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -311,9 +340,10 @@ func TestMissingAndResolveReadTheClone(t *testing.T) {
 	repository := openRepo(t, r)
 	absent := strings.Repeat("0", 39) + "1"
 	tree := r.git(nil, "", "rev-parse", base+"^{tree}")
-	missing, err := repository.Missing(t.Context(), []string{base, absent, tree})
-	if err != nil || !slices.Equal(missing, []string{absent, tree}) {
-		t.Errorf("Missing answered %v, %v; want the absent id and the tree, which is no commit", missing, err)
+	split := absent + "\n" + base
+	missing, err := repository.Missing(t.Context(), []string{base, absent, split, tree})
+	if err != nil || !slices.Equal(missing, []string{absent, split, tree}) {
+		t.Errorf("Missing answered %q, %v; want the absent id, the id with a newline and the tree, which is no commit", missing, err)
 	}
 	r.git(nil, "", "update-ref", "refs/heads/main", base)
 	if got, err := repository.Resolve(t.Context(), "main"); err != nil || got != base {
@@ -337,7 +367,10 @@ func TestParseMergeTreeRefusesAMessageLongerThanTheAnswer(t *testing.T) {
 	}
 }
 
-func TestARerunUsesTheSyntheticBaseAlreadyMergedByACandidate(t *testing.T) {
+// #2 merged round 1's chain head with its own version of f. Over that chain the planner would
+// test #2's version, but #2's squash onto the default branch merges over its fork from it, where
+// the chain's f and #2's conflict: #2 waits for the chain to land.
+func TestACandidateThatMergedTheChainWaitsForItToLand(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	main := r.commit(map[string]*string{"f": new("main\n")})
@@ -353,11 +386,9 @@ func TestARerunUsesTheSyntheticBaseAlreadyMergedByACandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := statusOf(t, got, 2); s.Class != ClassRound1 {
-		t.Fatalf("candidate stands %+v, want round 1 over the synthetic fork point", s)
-	}
-	if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f"); content != "candidate" {
-		t.Fatalf("combined tree has %q, want the candidate's approved resolution", content)
+	assertHeldForSquash(t, got, 2, "f")
+	if len(got.Rounds) != 0 {
+		t.Errorf("rounds %v, want none", roundMembers(got))
 	}
 }
 
@@ -659,7 +690,10 @@ func TestAnAmbiguousTransitiveForkNamesTheBranchToMerge(t *testing.T) {
 	}
 }
 
-func TestALandedBranchLayerKeepsItsResolutionOfTheSyntheticBase(t *testing.T) {
+// #2 merged its landed lower layer's squash with a resolution of its own. Its squash onto the
+// default branch merges over its fork from it, where the landed f and #2's conflict: #2 waits for
+// the base to land rather than ride with a resolution its squash cannot make.
+func TestALandedBranchLayerWithItsOwnResolutionWaitsForTheBaseToLand(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	main := r.commit(map[string]*string{"f": new("main\n")})
@@ -673,12 +707,7 @@ func TestALandedBranchLayerKeepsItsResolutionOfTheSyntheticBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := statusOf(t, got, 2); s.Class != ClassRound1 {
-		t.Fatalf("status %+v, want round 1 over the synthetic base the upper already merged", s)
-	}
-	if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f"); content != "approved upper resolution" {
-		t.Fatalf("tree has %q, want the approved upper resolution", content)
-	}
+	assertHeldForSquash(t, got, 2, "f")
 }
 
 func TestAStackLayerDoesNotLoseItsResolutionWhenTheStackBaseConflicts(t *testing.T) {
@@ -700,6 +729,10 @@ func TestAStackLayerDoesNotLoseItsResolutionWhenTheStackBaseConflicts(t *testing
 	}
 }
 
+// #3 reverts both of its lower heads' changes. With both lower layers still active it rides; once
+// either has landed in a synthetic base, #3's squash onto the default branch merges over their
+// fork from it, where the revert is no change, so it would keep the landed version: #3 waits for
+// the base to land.
 func TestAnUpperLayerCanRevertEitherIndependentLowerHead(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -722,21 +755,22 @@ func TestAnUpperLayerCanRevertEitherIndependentLowerHead(t *testing.T) {
 		name  string
 		in    Input
 		want  []int
+		held  []string // the files #3's squash differs in, where it waits
 		fresh string
 	}{
 		{"active", Input{Base: main, Main: main, Candidates: []Candidate{
 			{Number: 1, Head: a}, {Number: 2, Head: b}, {Number: 3, Head: upper},
-		}}, []int{1, 2, 3}, ""},
+		}}, []int{1, 2, 3}, nil, ""},
 		{"landed", Input{Base: squashB, Main: main, Landed: []Landed{{Number: 1, Head: a, Commit: squashA}, {Number: 2, Head: b, Commit: squashB}},
 			Candidates: []Candidate{{Number: 3, Head: upperWithBothSquashes}}},
-			[]int{3}, ""},
+			nil, []string{"a", "b"}, ""},
 		{"mixed", Input{Base: squashA, Main: main, Landed: []Landed{{Number: 1, Head: a, Commit: squashA}},
 			Candidates: []Candidate{{Number: 2, Head: b}, {Number: 3, Head: upperWithSquashA}}},
-			[]int{2, 3}, ""},
+			[]int{2}, []string{"a", "b"}, ""},
 		{"newer main", Input{Base: newMain, Main: newMain, Candidates: []Candidate{
 			{Number: 1, Head: a}, {Number: 2, Head: b}, {Number: 3, Head: upperWithMain},
 			{Number: 4, Head: fresh, Rank: -1},
-		}}, []int{4, 1, 2, 3}, "independent edit"},
+		}}, []int{4, 1, 2, 3}, nil, "independent edit"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -745,8 +779,13 @@ func TestAnUpperLayerCanRevertEitherIndependentLowerHead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, test.want) {
+			if want := [][]int{test.want}; test.want == nil && len(got.Rounds) != 0 ||
+				test.want != nil && !slices.EqualFunc(roundMembers(got), want, slices.Equal) {
 				t.Fatalf("rounds %v, want %v", roundMembers(got), test.want)
+			}
+			if test.held != nil {
+				assertHeldForSquash(t, got, 3, test.held...)
+				return
 			}
 			for file, want := range map[string]string{"a": "a0", "b": "b0", "own": "upper"} {
 				if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
@@ -762,7 +801,10 @@ func TestAnUpperLayerCanRevertEitherIndependentLowerHead(t *testing.T) {
 	}
 }
 
-func TestALandedStackLayerUsesTheSyntheticForkBeforeAnUnrelatedSquash(t *testing.T) {
+// #4 holds its landed lower layer #1 and that layer's later amendment #2, and changes src/f
+// again. Its squash onto the default branch merges over its fork from it, where the landed src/f
+// and #4's conflict: #4 waits for the base to land.
+func TestALandedStackLayerWaitsForTheBaseToLand(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	main := r.commit(map[string]*string{"src/f": new("main\n")})
@@ -779,14 +821,7 @@ func TestALandedStackLayerUsesTheSyntheticForkBeforeAnUnrelatedSquash(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := statusOf(t, got, 4); s.Class != ClassRound1 {
-		t.Fatalf("status %+v; want a clean merge over the synthetic fork even when the new file shares the directory", s)
-	}
-	for file, want := range map[string]string{"src/f": "upper", "src/g": "keep me"} {
-		if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
-			t.Errorf("%s: got %q, want %q", file, content, want)
-		}
-	}
+	assertHeldForSquash(t, got, 4, "src/f")
 }
 
 func TestAStackLayerDoesNotRestoreAChangeRevertedAfterItsSyntheticFork(t *testing.T) {
@@ -946,11 +981,17 @@ func TestAChainMoveTakesTheNextRoundOverAHigherRankLeftover(t *testing.T) {
 	}
 }
 
+// #5 sits on its lower layers' landed squashes. Where its f is the base's, the squash keeps it and
+// #5 rides with it; where #5 changes f again after the landed amendment, its squash onto the
+// default branch conflicts there, and #5 waits for the base to land.
 func TestAStackedSquashInTheSharedForkIsNotFoldedAgain(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ name, change, want string }{
-		{"revert", "main\n", "second\n"},
-		{"amend", "amended\n", "upper\n"},
+	for _, test := range []struct {
+		name, change, want string
+		rides              bool
+	}{
+		{"revert", "main\n", "second\n", true},
+		{"amend", "amended\n", "upper\n", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -974,6 +1015,10 @@ func TestAStackedSquashInTheSharedForkIsNotFoldedAgain(t *testing.T) {
 			}, Options{})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !test.rides {
+				assertHeldForSquash(t, got, 5, "f")
+				return
 			}
 			if s := statusOf(t, got, 5); s.Class != ClassRound1 {
 				t.Fatalf("status %+v, want #5 in round 1", s)
@@ -1070,9 +1115,9 @@ func TestAMixedUpperMustMergeTheBaseAfterItsLowerLands(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNeedsCurrentBase(t, before, 2, 1, s1)
-	if s := statusOf(t, before, 3); s.Class != ClassBaseConflict || s.Do != DoMergeBase || !slices.Equal(s.Members, []int{2}) ||
-		!strings.Contains(s.Reason, "once #2 lands, merge the current base") || strings.Contains(s.Reason, "branch B") {
-		t.Errorf("status %+v, want #3 to merge the base once #2 lands, not its branch", s)
+	if s := statusOf(t, before, 3); s.Class != ClassBaseConflict || s.Do != DoMergeMain || !slices.Equal(s.Members, []int{2}) ||
+		!strings.Contains(s.Reason, "once #2 has landed on the default branch, merge the default branch") || strings.Contains(s.Reason, "branch B") {
+		t.Errorf("status %+v, want #3 to merge the default branch once #2 has landed on it, not its branch", s)
 	}
 	want := r.git(nil, "", "rev-parse", r.commit(map[string]*string{"f": new("temporary\n"), "own": new("approved\n")}, s2)+"^{tree}")
 	for _, test := range []struct {
@@ -1246,6 +1291,9 @@ func TestAnUpperLayerKeepsItsRestorationAfterMainRevertedALandedLower(t *testing
 	}
 }
 
+// #3, on the active #2, holds the landed #1, which reverted #2's f. The planner folds #2 in below
+// #3 and tests the revert, but #3's squash onto the default branch, after #2's, merges over their
+// fork from it, where the revert is no change: #3 waits for the base to land, and #2 rides.
 func TestASyntheticForkStillFoldsAnActiveAncestorOfALandedHead(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1264,15 +1312,16 @@ func TestASyntheticForkStillFoldsAnActiveAncestorOfALandedHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2, 3}) {
-		t.Fatalf("rounds %v, want the active lower and upper to ride", roundMembers(got))
+	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2}) {
+		t.Fatalf("rounds %v, want only the active lower to ride", roundMembers(got))
 	}
-	if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":f"); content != "main" {
-		t.Errorf("f: got %q, want the upper layer's approved resolution", content)
-	}
+	assertHeldForSquash(t, got, 3, "f")
 }
 
-func TestAnActiveLowerOnALandedHeadCanRideWithoutItsUpper(t *testing.T) {
+// #2 is active on the landed #1 and reverts #1's f; #3 is on #2. #3 is refused as a mixed stack,
+// and #2's squash onto the default branch merges over its fork from it, where the revert is no
+// change, so #2 waits for the base to land too.
+func TestAnActiveLowerOnALandedHeadWaitsForTheBaseToLand(t *testing.T) {
 	t.Parallel()
 	for _, shape := range []string{"branches", "held heads"} {
 		t.Run(shape, func(t *testing.T) {
@@ -1301,15 +1350,9 @@ func TestAnActiveLowerOnALandedHeadCanRideWithoutItsUpper(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertMixedStackRefusal(t, got, 3, 2, 1)
-			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2}) || len(got.Chain.Links) != 1 {
-				t.Fatalf("rounds %v, want only the active lower", roundMembers(got))
-			}
-			bOnBase, err := git.Merge(t.Context(), base, b, a)
-			if err != nil || !bOnBase.Clean() {
-				t.Fatalf("independent lower merge on the base: %+v, %v", bOnBase, err)
-			}
-			if got.Chain.Tree != bOnBase.Tree {
-				t.Errorf("chain tree %s, want independent lower replay %s", got.Chain.Tree, bOnBase.Tree)
+			assertHeldForSquash(t, got, 2, "f")
+			if len(got.Rounds) != 0 || len(got.Chain.Links) != 0 {
+				t.Fatalf("rounds %v, want none", roundMembers(got))
 			}
 		})
 	}
@@ -1351,14 +1394,17 @@ func TestAnUpperLayerAboveAnActiveLayerOnALandedBranchMustWait(t *testing.T) {
 func assertMixedStackRefusal(t *testing.T, got Grouping, upper, active, landed int) {
 	t.Helper()
 	s := statusOf(t, got, upper)
-	if s.Round != 0 || s.Class != ClassBaseConflict || s.Do != DoMergeBase ||
+	if s.Round != 0 || s.Class != ClassBaseConflict || s.Do != DoMergeMain ||
 		!slices.Equal(s.Members, []int{active}) || len(s.Files) != 0 ||
 		!strings.Contains(s.Reason, fmt.Sprintf("lower layer #%d is itself on landed #%d", active, landed)) ||
-		!strings.Contains(s.Reason, fmt.Sprintf("once #%d lands, merge the current base", active)) {
-		t.Errorf("status %+v, want #%d to merge the current base once #%d lands", s, upper, active)
+		!strings.Contains(s.Reason, fmt.Sprintf("once #%d has landed on the default branch, merge the default branch", active)) {
+		t.Errorf("status %+v, want #%d to merge the default branch once #%d has landed on it", s, upper, active)
 	}
 }
 
+// #2 holds #1's head and #3 holds #2's, each changing f again. Over the synthetic base #1 rides,
+// but #2's squash onto the default branch after #1's merges over their fork from it, where #1's f
+// and #2's conflict: #2 waits for the base to land, and #3 waits for #2.
 func TestSyntheticFoldAppliesEveryActiveAncestorBeforeItsDescendants(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1374,13 +1420,12 @@ func TestSyntheticFoldAppliesEveryActiveAncestorBeforeItsDescendants(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{1, 2, 3}) {
-		t.Fatalf("rounds %v, want all three active layers", roundMembers(got))
+	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{1}) {
+		t.Fatalf("rounds %v, want only #1", roundMembers(got))
 	}
-	for file, want := range map[string]string{"f": "main", "own": "approved", "other": "keep"} {
-		if content := r.git(nil, "", "cat-file", "-p", got.Chain.Tree+":"+file); content != want {
-			t.Errorf("%s: got %q, want %q", file, content, want)
-		}
+	assertHeldForSquash(t, got, 2, "f")
+	if s := statusOf(t, got, 3); s.Class != ClassWaits || !slices.Equal(s.Members, []int{2}) {
+		t.Errorf("#3 stands %+v, want it to wait for #2", s)
 	}
 }
 
@@ -1431,11 +1476,17 @@ func TestHistoricalActiveLowerUsesItsOwnForkOnlyOnTheFirstRun(t *testing.T) {
 				in.Landed = append(in.Landed, Landed{Number: 2, Head: b1, HeadBranch: "lower", Commit: in.Base})
 				in.Candidates = in.Candidates[1:]
 				in.Candidates[0].Head = r.commit(map[string]*string{"x": new("original\n"), "own": new("approved\n")}, in.Base, upper, b1)
-				wantMembers = []int{3}
 				got, err = Plan(t.Context(), git, in, Options{})
 				if err != nil {
 					t.Fatal(err)
 				}
+				// The upper merged the chain head, which holds #2's x; its squash onto the
+				// default branch merges over main, where its x is no change.
+				assertHeldForSquash(t, got, 3, "x")
+				if len(got.Rounds) != 0 {
+					t.Fatalf("rounds %v, want none", roundMembers(got))
+				}
+				return
 			}
 			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, wantMembers) {
 				t.Fatalf("rounds %v, want %v", roundMembers(got), wantMembers)
@@ -1481,6 +1532,9 @@ func TestHistoricalActiveLowerWithMultipleMainForksRequiresAnUpdate(t *testing.T
 	}
 }
 
+// #2 sits on the squash of #1, which the landed #9 reverted in the base; #3 is on #2 from an older
+// revision. #2's squash onto the default branch merges over main, where #1's x is #2's change, so
+// it would restore what #9 reverted: #2 waits for the base to land, and #3 waits for #2.
 func TestHistoricalActiveLowerOnSyntheticBaseRequiresAnUpdate(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1504,20 +1558,18 @@ func TestHistoricalActiveLowerOnSyntheticBaseRequiresAnUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := statusOf(t, got, 3)
-	if s.Round != 0 || s.Class != ClassBaseConflict || s.Do != DoMergeBaseBranch || !slices.Equal(s.Members, []int{2}) ||
-		!strings.Contains(s.Reason, "merge branch B") {
-		t.Errorf("status %+v, want #3 to merge branch B", s)
+	assertHeldForSquash(t, got, 2, "x")
+	if s := statusOf(t, got, 3); s.Class != ClassWaits || !slices.Equal(s.Members, []int{2}) {
+		t.Errorf("#3 stands %+v, want it to wait for #2", s)
 	}
-	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2}) || len(got.Chain.Links) != 1 {
-		t.Errorf("rounds %v, chain %+v; want only #2 to ride", roundMembers(got), got.Chain)
-	}
-	want := r.git(nil, "", "rev-parse", r.commit(map[string]*string{"f": new("lower\n"), "b": new("keep B\n")}, base)+"^{tree}")
-	if got.Chain.Tree != want {
-		t.Errorf("chain tree %s, want only #2's changes on the base (%s)", got.Chain.Tree, want)
+	if len(got.Rounds) != 0 || len(got.Chain.Links) != 0 {
+		t.Errorf("rounds %v, chain %+v; want none", roundMembers(got), got.Chain)
 	}
 }
 
+// #2 is on the landed #1 and shares two forks with the base, so it must merge the base once that
+// has landed. Merging the chain instead does not let it ride: its squash onto the default branch
+// still merges over its fork from that branch, where #1's f and #2's conflict.
 func TestLandedStackWithMultipleChainForksRequiresTheCurrentBase(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
@@ -1553,12 +1605,7 @@ func TestLandedStackWithMultipleChainForksRequiresTheCurrentBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := statusOf(t, got, 2); s.Class != ClassRound1 {
-		t.Fatalf("status %+v, want #2 to ride after merging the current base", s)
-	}
-	if want := r.git(nil, "", "rev-parse", in.Candidates[0].Head+"^{tree}"); got.Chain.Tree != want {
-		t.Errorf("chain tree %s, want %s", got.Chain.Tree, want)
-	}
+	assertHeldForSquash(t, got, 2, "f")
 }
 
 func TestExplicitMainForkAvoidsAConflictFromMultipleChainForks(t *testing.T) {
@@ -1582,7 +1629,223 @@ func TestExplicitMainForkAvoidsAConflictFromMultipleChainForks(t *testing.T) {
 	assertExplicitPlanKeepsChainAndCandidate(t, r, main, base, head)
 }
 
-func TestPlanRefusesAChainMissingTheSquashedMainCommit(t *testing.T) {
+// #1 merged two commits the base reaches only through a later merge: another pull request's
+// branch after it merged an earlier chain, and a newer chain's commit. Those two are its merge
+// bases with the base, and git merges #1 over them. #2 is #1's merge with an edit of a of its own.
+// A squash onto the default branch merges over the fork from that branch, which credits #1 with
+// the chains' change of a, so #1 rides only where its squash makes the tree git's merge makes: not
+// where the chain changed a again, which the squash conflicts in, nor where the chain reverted a,
+// which the squash would restore. #2's squash conflicts in a in every case.
+func TestACandidateWithSeveralSharedForksMergesOverThemAll(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		chain *string // the chain's a after the group, nil for no change
+		rides bool
+	}{
+		{"the squash agrees", nil, true},
+		{"the squash conflicts", new("a2\n"), false},
+		{"the squash differs", new("a0\n"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			main := r.commit(map[string]*string{"a": new("a0\n"), "b": new("b0\n"), "e": new("e0\n")})
+			earlier := r.commit(map[string]*string{"a": new("a1\n")}, main)
+			branch := r.commit(map[string]*string{"e": new("e1\n")}, main)
+			synced := r.commit(map[string]*string{"a": new("a1\n")}, branch, earlier)
+			newer := r.commit(map[string]*string{"b": new("b1\n")}, earlier)
+			base := r.commit(map[string]*string{"e": new("e1\n")}, newer, synced)
+			if test.chain != nil {
+				base = r.commit(map[string]*string{"a": test.chain}, base)
+			}
+			both := r.commit(map[string]*string{"b": new("b1\n")}, synced, newer)
+			clean := r.commit(map[string]*string{"own": new("approved\n")}, both)
+			conflicting := r.commit(map[string]*string{"a": new("a on #2\n")}, both)
+
+			forks := strings.Fields(r.git(nil, "", "merge-base", "--all", base, clean))
+			want := []string{synced, newer}
+			slices.Sort(forks)
+			slices.Sort(want)
+			if !slices.Equal(forks, want) {
+				t.Fatalf("#1's merge bases with the base are %v, want the synced branch and the newer chain commit %v", forks, want)
+			}
+			r.git(nil, "", "merge-tree", "--write-tree", base, clean)
+
+			got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base,
+				Candidates: []Candidate{{Number: 1, Head: clean}, {Number: 2, Head: conflicting}},
+			}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := statusOf(t, got, 2); s.Class != ClassBaseConflict || !slices.Equal(s.Files, []string{"a"}) {
+				t.Errorf("#2 stands %+v, want it held for a in its merge or its squash", s)
+			}
+			s := statusOf(t, got, 1)
+			if !test.rides {
+				if s.Class != ClassBaseConflict || s.Do != DoMergeBase || !slices.Equal(s.Files, []string{"a"}) || !strings.Contains(s.Reason, "squash") {
+					t.Fatalf("#1 stands %+v, want it held for a squash that differs in a", s)
+				}
+				return
+			}
+			if s.Class != ClassRound1 {
+				t.Fatalf("#1 stands %+v, want round 1 over its shared forks", s)
+			}
+			tree := r.git(nil, "", "rev-parse", r.commit(map[string]*string{"own": new("approved\n")}, base)+"^{tree}")
+			if got.Chain.Tree != tree {
+				t.Errorf("chain tree %s, want %s (the base with only #1's file added)", got.Chain.Tree, tree)
+			}
+		})
+	}
+}
+
+// A candidate's revert across its shared forks is a change of its own. git's merge over the forks
+// conflicts where the chain changed the same lines again, and a merge over the main fork, where the
+// revert is no change, would drop it. In the first case the candidate reverts a, which its two
+// shared forks agree on and the chain changed again. In the others it takes one fork's side of f,
+// where the forks conflict with each other, and also keeps the main fork's q, which the other fork
+// changed and the chain kept, or the main fork's a, which the other fork changed and the chain
+// changed again; or it takes the other fork's side of f, where the chain took the main fork's.
+// No candidate may ride with the chain's version.
+func TestARevertAcrossSharedForksIsNotDropped(t *testing.T) {
+	t.Parallel()
+	assertConflict := func(t *testing.T, r *repo, main, base, head string, files []string) {
+		t.Helper()
+		cmd := exec.Command("git", "merge-tree", "--write-tree", "--merge-base="+main, "--", base, head)
+		cmd.Dir, cmd.Env = r.dir, r.env
+		if out, err := cmd.Output(); err != nil {
+			t.Fatalf("git merge-tree over the main fork returned %v, %q; want the clean merge that drops the candidate's version", err, out)
+		}
+		got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base, Candidates: []Candidate{{Number: 1, Head: head}}}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := statusOf(t, got, 1); s.Class != ClassBaseConflict || !slices.Equal(s.Files, files) || len(got.Rounds) != 0 {
+			t.Fatalf("#1 stands %+v with rounds %v, want a conflict with the base in %v", s, roundMembers(got), files)
+		}
+	}
+	t.Run("on a file the forks agree on", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		main := r.commit(map[string]*string{"a": new("a0\n"), "b": new("b0\n"), "e": new("e0\n")})
+		earlier := r.commit(map[string]*string{"a": new("a1\n")}, main)
+		synced := r.commit(map[string]*string{"a": new("a1\n")}, r.commit(map[string]*string{"e": new("e1\n")}, main), earlier)
+		newer := r.commit(map[string]*string{"b": new("b1\n")}, earlier)
+		base := r.commit(map[string]*string{"a": new("a2\n"), "e": new("e1\n")}, newer, synced)
+		head := r.commit(map[string]*string{"a": new("a0\n"), "b": new("b1\n")}, synced, newer)
+		assertConflict(t, r, main, base, head, []string{"a"})
+	})
+	t.Run("beside a file the forks conflict in", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		root := r.commit(map[string]*string{"f": new("root\n"), "q": new("q0\n")})
+		main := r.commit(map[string]*string{"f": new("main\n")}, root)
+		oldStage := r.commit(map[string]*string{"f": new("old staging\n"), "q": new("q1\n")}, root)
+		base := r.commit(map[string]*string{"f": new("chain resolution\n"), "base": new("keep\n")}, oldStage, main)
+		head := r.commit(map[string]*string{"own": new("approved\n")}, main, oldStage)
+		assertConflict(t, r, main, base, head, []string{"f"})
+	})
+	t.Run("on a file the forks agree on, beside one they conflict in", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		root := r.commit(map[string]*string{"f": new("root\n"), "a": new("a0\n")})
+		main := r.commit(map[string]*string{"f": new("main\n")}, root)
+		oldStage := r.commit(map[string]*string{"f": new("old staging\n"), "a": new("a1\n")}, root)
+		base := r.commit(map[string]*string{"f": new("chain resolution\n"), "a": new("a2\n")}, oldStage, main)
+		head := r.commit(map[string]*string{"own": new("approved\n")}, main, oldStage)
+		assertConflict(t, r, main, base, head, []string{"a", "f"})
+	})
+	t.Run("on a file the forks conflict in, from the other fork", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		root := r.commit(map[string]*string{"f": new("root\n")})
+		main := r.commit(map[string]*string{"f": new("main\n")}, root)
+		oldStage := r.commit(map[string]*string{"f": new("old staging\n")}, root)
+		base := r.commit(map[string]*string{"f": new("main\n"), "base": new("keep\n")}, oldStage, main)
+		head := r.commit(map[string]*string{"f": new("old staging\n"), "own": new("approved\n")}, main, oldStage)
+		assertConflict(t, r, main, base, head, []string{"f"})
+	})
+	t.Run("on a file the forks conflict in, edited after it joined them", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		root := r.commit(map[string]*string{"f": new("root\n")})
+		main := r.commit(map[string]*string{"f": new("main\n")}, root)
+		oldStage := r.commit(map[string]*string{"f": new("old staging\n")}, root)
+		base := r.commit(map[string]*string{"f": new("chain resolution\n"), "base": new("keep\n")}, oldStage, main)
+		joined := r.commit(map[string]*string{"f": new("old staging\n")}, main, oldStage)
+		head := r.commit(map[string]*string{"f": new("main\n"), "own": new("approved\n")}, joined)
+		assertConflict(t, r, main, base, head, []string{"f"})
+	})
+	for _, revertFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("on a file the forks conflict in, edited before a merge that keeps it, revert parent first %t", revertFirst), func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			root := r.commit(map[string]*string{"f": new("root\n")})
+			main := r.commit(map[string]*string{"f": new("main\n")}, root)
+			oldStage := r.commit(map[string]*string{"f": new("old staging\n")}, root)
+			base := r.commit(map[string]*string{"f": new("chain resolution\n")}, oldStage, main)
+			joined := r.commit(map[string]*string{"f": new("old staging\n")}, main, oldStage)
+			reverted := r.commit(map[string]*string{"f": new("main\n"), "own": new("approved\n")}, joined)
+			sibling := r.commit(map[string]*string{"additional": new("sibling change\n")}, main)
+			parents := []string{reverted, sibling}
+			if !revertFirst {
+				parents = []string{sibling, reverted}
+			}
+			head := r.commit(map[string]*string{"additional": new("sibling change\n"), "f": new("main\n"), "own": new("approved\n")}, parents...)
+			edited, err := openRepo(t, r).Edited(t.Context(), head, []string{main, oldStage}, "f")
+			if err != nil || !edited {
+				t.Fatalf("Edited answered %t, %v; want the revert %s behind the merge that keeps f", edited, err, reverted)
+			}
+			assertConflict(t, r, main, base, head, []string{"f"})
+		})
+	}
+}
+
+// The candidate's own merge writes a version of the file neither parent has: other bytes, or the
+// same bytes as one parent in another mode, under a path that may hold a newline. That merge is an
+// edit, so git's conflict over the two forks stands.
+func TestAMergeThatWritesItsOwnVersionIsAnEdit(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, path, earlier, mode string }{
+		{"in its bytes", "f", "earlier main\n", "100644"},
+		{"in its mode", "f", "main\n", "100755"},
+		{"under a path with a newline", "f\nline", "earlier main\n", "100644"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			root := r.commitEntry(test.path, "100644", "root\n")
+			earlier := r.commitEntry(test.path, test.mode, test.earlier, root)
+			main := r.commitEntry(test.path, "100644", "main\n", earlier)
+			oldStage := r.commitEntry(test.path, "100644", "old staging\n", root)
+			base := r.commitEntry(test.path, "100644", "chain resolution\n", oldStage, main)
+			first := r.commit(nil, earlier, oldStage)
+			second := r.commit(nil, oldStage, main)
+			head := r.commitEntry(test.path, "100644", "main\n", first, second)
+			if forks := strings.Fields(r.git(nil, "", "merge-base", "--all", base, head)); len(forks) != 2 {
+				t.Fatalf("the head's merge bases with the base are %v, want two", forks)
+			}
+			git := openRepo(t, r)
+			if edited, err := git.Edited(t.Context(), head, []string{main, oldStage}, test.path); err != nil || !edited {
+				t.Fatalf("Edited answered %t, %v; want the head's own merge, which matches neither parent", edited, err)
+			}
+			got, err := Plan(t.Context(), git, Input{Main: main, Base: base, Candidates: []Candidate{{Number: 1, Head: head}}}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := statusOf(t, got, 1); s.Class != ClassBaseConflict || !slices.Equal(s.Files, []string{test.path}) || len(got.Rounds) != 0 {
+				t.Fatalf("#1 stands %+v with rounds %v, want git's conflict in %q", s, roundMembers(got), test.path)
+			}
+		})
+	}
+}
+
+// The default branch took a landed group as squash commits, the last with the tree the group's
+// chain tested (oldStage), and the chain went on from that tested commit: the base holds the
+// default branch's tree but not its tip. Merged over its fork from the default branch, a candidate
+// on that tip conflicts in f, which the chain changed again. The planner lands the rounds on a
+// bridge, the base's tree on the parents base and the tip, over which it merges cleanly.
+func TestPlanBridgesAChainThatHoldsTheDefaultBranchTipsTree(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	root := r.commit(map[string]*string{"f": new("root\n")})
@@ -1599,6 +1862,42 @@ func TestPlanRefusesAChainMissingTheSquashedMainCommit(t *testing.T) {
 		t.Fatalf("implicit base %s, want the root %s before the equivalent squash and staging changes", got, root)
 	}
 	assertImplicitMergeConflicts(t, r, base, head)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base,
+		Candidates: []Candidate{{Number: 1, Head: head}},
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Bridge{Commit: got.Base, From: base, Match: oldStage}); got.Bridge == nil || *got.Bridge != want {
+		t.Errorf("bridge %+v, want %+v", got.Bridge, want)
+	}
+	if parents := strings.Fields(r.git(nil, "", "rev-list", "--parents", "-n", "1", got.Base)); !slices.Equal(parents, []string{got.Base, base, main}) {
+		t.Errorf("the plan's base %s has the parents %v, want the given base %s and main %s", got.Base, parents[1:], base, main)
+	}
+	if tree := r.git(nil, "", "rev-parse", got.Base+"^{tree}"); tree != r.git(nil, "", "rev-parse", base+"^{tree}") {
+		t.Errorf("the plan's base has the tree %s, want the given base's", tree)
+	}
+	if s := statusOf(t, got, 1); s.Class != ClassRound1 {
+		t.Fatalf("#1 stands %+v, want round 1 over the bridge", s)
+	}
+	if want := r.git(nil, "", "rev-parse", r.commit(map[string]*string{"own": new("approved\n")}, base)+"^{tree}"); got.Chain.Tree != want {
+		t.Errorf("chain tree %s, want %s (the base with only the approved file added)", got.Chain.Tree, want)
+	}
+	if fork := r.git(nil, "", "merge-base", main, got.Chain.Head); fork != main {
+		t.Errorf("round 1's chain head %s does not hold main %s", got.Chain.Head, main)
+	}
+}
+
+// A default branch tip whose tree no commit of the base's history has holds a change the chain
+// never tested, which a bridge of the base's tree would drop: the planner refuses it.
+func TestPlanRefusesAChainThatLacksTheDefaultBranchTipsTree(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("root\n")})
+	oldStage := r.commit(map[string]*string{"f": new("staged edit\n")}, root)
+	main := r.commit(map[string]*string{"g": new("untested\n")}, r.squash(oldStage, root))
+	base := r.commit(map[string]*string{"f": new("chain resolution\n"), "base": new("keep\n")}, oldStage)
+	head := r.commit(map[string]*string{"own": new("approved\n")}, main)
 	_, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base,
 		Candidates: []Candidate{{Number: 1, Head: head}},
 	}, Options{})
@@ -1606,7 +1905,125 @@ func TestPlanRefusesAChainMissingTheSquashedMainCommit(t *testing.T) {
 	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), base) || !strings.Contains(err.Error(), main) {
 		t.Fatalf("error %v, want an input refusal naming base %s and main %s", err, base, main)
 	}
-	assertExplicitPlanKeepsChainAndCandidate(t, r, main, r.commit(nil, base, main), head)
+}
+
+// A bridge can change a candidate's merge base. On a staging commit whose tree the default
+// branch's tip has, the candidate's fork with the bridge is that staging commit, while its squash
+// onto the default branch merges over their older fork. There f, which the candidate reverts and the
+// default branch changed again, keeps the default branch's version, so the tree tested over the
+// bridge is not the tree the squash makes: the candidate must not ride. Nor may it ride in a later
+// plan on the first plan's chain head, which holds the default branch's tip and needs no bridge.
+func TestABridgedCandidateWhoseSquashDiffersDoesNotRide(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("root\n")})
+	shared := r.commit(map[string]*string{"f": new("shared\n")}, root)
+	main := r.commit(map[string]*string{"f": new("shared\n")}, r.commit(map[string]*string{"f": new("root\n")}, shared))
+	staging := r.squash(main, root)
+	base := r.commit(map[string]*string{"chain": new("keep\n")}, staging)
+	head := r.commit(map[string]*string{"f": new("root\n"), "own": new("approved\n")}, staging)
+	if fork := r.git(nil, "", "merge-base", main, head); fork != root {
+		t.Fatalf("the squash's merge base is %s, want the root %s", fork, root)
+	}
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base, Candidates: []Candidate{{Number: 1, Head: head}}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Bridge == nil || got.Bridge.Match != staging {
+		t.Fatalf("bridge %+v, want one over the staging commit %s", got.Bridge, staging)
+	}
+	held := func(t *testing.T, got Grouping) {
+		t.Helper()
+		if s := statusOf(t, got, 1); s.Class != ClassBaseConflict || s.Do != DoMergeBase || !slices.Equal(s.Files, []string{"f"}) ||
+			!strings.Contains(s.Reason, "squash") || len(got.Rounds) != 0 {
+			t.Fatalf("#1 stands %+v with rounds %v, want it held for a squash that differs in f", s, roundMembers(got))
+		}
+	}
+	held(t, got)
+	again, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: got.Chain.Head, Candidates: []Candidate{{Number: 1, Head: head}}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Bridge != nil {
+		t.Fatalf("bridge %+v on a base that holds main, want none", again.Bridge)
+	}
+	held(t, again)
+}
+
+// A pull request retargeted to the default branch after its lower layer landed still holds the
+// lower layer's head, so it takes the stack path over the landed layer. Its squash merges over
+// its fork from the default branch all the same, and keeps the default branch's f where the
+// planner, over its fork from the bridge, would test the revert to root: the layer must not ride,
+// with or without the record of the landed lower layer.
+func TestALayerOverALandedLowerIsCheckedAsItsSquash(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("root\n")})
+	shared := r.commit(map[string]*string{"f": new("shared\n")}, root)
+	main := r.commit(map[string]*string{"f": new("shared\n")}, r.commit(map[string]*string{"f": new("root\n")}, shared))
+	staging := r.squash(main, root)
+	lower := r.commit(map[string]*string{"low": new("lower\n")}, root)
+	squash := r.commit(map[string]*string{"low": new("lower\n")}, staging)
+	base := r.commit(map[string]*string{"chain": new("keep\n")}, squash)
+	head := r.commit(map[string]*string{"f": new("root\n"), "own": new("approved\n")}, lower, squash)
+	git := openRepo(t, r)
+	for _, landed := range [][]Landed{{{Number: 7, Head: lower, HeadBranch: "lower", Commit: squash}}, nil} {
+		got, err := Plan(t.Context(), git, Input{Main: main, Base: base, DefaultBranch: "main", Landed: landed,
+			Candidates: []Candidate{{Number: 1, Head: head, BaseBranch: "main"}},
+		}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Bridge == nil {
+			t.Fatal("no bridge, want one over the staging commit")
+		}
+		if s := statusOf(t, got, 1); s.Class != ClassBaseConflict || !slices.Equal(s.Files, []string{"f"}) || !strings.Contains(s.Reason, "squash") || len(got.Rounds) != 0 {
+			t.Fatalf("with landed %+v, #1 stands %+v with rounds %v, want it held for a squash that differs in f", landed, s, roundMembers(got))
+		}
+	}
+}
+
+// Over a bridge a stacked layer lands after the layer below it, retargeted to the default branch,
+// so its squash merges over its fork from the default branch, not over the lower layer's head. #2
+// reverts x, which its lower layer #1 changed: over #1's head the revert is #2's change, while over
+// the default branch's tip it is no change and the squash keeps #1's x. #2 must not ride with the
+// revert the squash would drop. #3, on the same lower layer, adds a file of its own, which both
+// merges keep: it rides.
+func TestABridgedStackLayerWhoseSquashDiffersDoesNotRide(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("root\n"), "x": new("x0\n")})
+	tested := r.commit(map[string]*string{"f": new("tested\n")}, root)
+	main := r.squash(tested, root)
+	base := r.commit(map[string]*string{"chain": new("keep\n")}, tested)
+	lower := r.commit(map[string]*string{"x": new("x1\n")}, main)
+	upper := r.commit(map[string]*string{"x": new("x0\n"), "own": new("approved\n")}, lower)
+	cmd := exec.Command("git", "merge-tree", "--write-tree", "--merge-base="+main, "--", r.commit(map[string]*string{"x": new("x1\n")}, base), upper)
+	cmd.Dir, cmd.Env = r.dir, r.env
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git merge-tree over the default branch's tip returned %v, %q; want the clean squash", err, out)
+	}
+	if x := r.git(nil, "", "cat-file", "-p", strings.TrimSpace(string(out))+":x"); x != "x1" {
+		t.Fatalf("the squash's x is %q, want #1's x1, which drops #2's revert", x)
+	}
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base, DefaultBranch: "main", Candidates: []Candidate{
+		{Number: 1, Head: lower, BaseBranch: "main", HeadBranch: "lower"},
+		{Number: 2, Head: upper, BaseBranch: "lower"},
+		{Number: 3, Head: r.commit(map[string]*string{"third": new("approved\n")}, lower), BaseBranch: "lower"},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Bridge == nil {
+		t.Fatal("no bridge, want one over the tested commit")
+	}
+	if s := statusOf(t, got, 2); s.Class != ClassBaseConflict || !slices.Equal(s.Files, []string{"x"}) || !strings.Contains(s.Reason, "squash") {
+		t.Fatalf("#2 stands %+v, want it held for a squash that differs in x", s)
+	}
+	if want := [][]int{{1, 3}}; !slices.EqualFunc(roundMembers(got), want, slices.Equal) {
+		t.Errorf("rounds %v, want %v", roundMembers(got), want)
+	}
 }
 
 func assertImplicitMergeConflicts(t *testing.T, r *repo, base, head string) {

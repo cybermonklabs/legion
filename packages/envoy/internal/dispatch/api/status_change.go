@@ -83,6 +83,10 @@ type statusChangeInput struct {
 	IncludeParent bool `json:"include_parent,omitempty"`
 	// DryRun answers what the call would change, and writes nothing.
 	DryRun bool `json:"dry_run,omitempty"`
+	// These fields preview the comparison basis of a close without changing the issue.
+	ExternalLinks *[]model.ExternalLink `json:"external_links,omitempty"`
+	Repo          json.RawMessage       `json:"repo,omitempty"`
+	Parent        json.RawMessage       `json:"parent,omitempty"`
 	// ExpectedSeq makes the call conditional, as on the PATCH: 409 ISSUE_CHANGED when the
 	// issue's last event is no longer that sequence.
 	ExpectedSeq *int64 `json:"expected_sequence"`
@@ -142,6 +146,7 @@ type statusChange struct {
 	statusChangeOptions
 	dryRun      bool
 	expectedSeq *int64
+	closeEdit   *closeBasisEdit
 }
 
 // parseStatusChange checks the body: a status of the lifecycle, and at most one of the two
@@ -158,6 +163,10 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 		return statusChange{}, errorf(apicode.StatusChangeInput,
 			"include_children and unlink_children cannot both be set: pick what happens to the open issues under the issue")
 	}
+	edit, err := input.proposedCloseBasis(status)
+	if err != nil {
+		return statusChange{}, err
+	}
 	return statusChange{
 		status: status,
 		statusChangeOptions: statusChangeOptions{
@@ -166,6 +175,7 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 		},
 		dryRun:      input.DryRun,
 		expectedSeq: input.ExpectedSeq,
+		closeEdit:   edit,
 	}, nil
 }
 
@@ -215,10 +225,16 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		adviceRoute: routeName(r.Context()),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
+	if err == nil && change.status == "done" {
+		err = run.readClosingChecks(ctx, plan.steps)
+	}
 	// The plan's conflict is the rule's as the setting holds it, and, for a dry run, as it would
 	// hold in every project (planStatusChangeUnderLocks).
 	if err == nil && plan.conflict != nil {
 		err = plan.conflict
+	}
+	if err == nil && !change.dryRun && len(run.closeReads) != 0 {
+		err = run.settleClosingChecks(ctx, plan.steps)
 	}
 	if err == nil && change.dryRun {
 		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
@@ -591,6 +607,7 @@ type statusChangeRun struct {
 	named       issueWriteResult
 	namedRan    bool
 	moved       []statusChangeMove
+	closeReads  map[string]*closeCheckRead
 }
 
 // steps runs each step of the plan through the PATCH's write core, in a transaction of its own,
@@ -725,8 +742,13 @@ type statusChangeMove struct {
 
 // line is the move as the comment on named, the issue the call names, lists it.
 func (move statusChangeMove) line(named string) string {
+	key := issueBelowForComment(legionProjectOf(named), move.Key)
 	if move.Option == optionUnlinkChildren {
-		return fmt.Sprintf("- %s removed from %s (`%s`)", move.Key, named, move.Option)
+		return fmt.Sprintf("- %s removed from %s (`%s`)", key, named, move.Option)
+	}
+	if key != move.Key {
+		// The comment is shared by readers of the parent, not necessarily of the child.
+		return fmt.Sprintf("- %s moved (`%s`)", key, move.Option)
 	}
 	return fmt.Sprintf("- %s moved from `%s` to `%s` (`%s`)", move.Key, move.From, move.To, move.Option)
 }
@@ -742,9 +764,9 @@ func movesLeftOutLine(count int) string {
 // issue the call names, each of options in a code span of its own, and the rule sentence. The
 // comment of each step of an option gives its one option, and the comment on the named issue gives
 // each option that changed an issue (namedComment).
-func (run *statusChangeRun) because(options ...string) string {
+func (run *statusChangeRun) because(named string, options ...string) string {
 	return fmt.Sprintf("because %s's status change of %s passed `%s`. %s",
-		run.callerName, run.key, strings.Join(options, "` and `"), statusChangeRuleSentence)
+		run.callerName, named, strings.Join(options, "` and `"), statusChangeRuleSentence)
 }
 
 // namedComment is the body of the comment on the issue the call names: a paragraph that names the
@@ -795,7 +817,7 @@ func (run *statusChangeRun) namedComment() string {
 	if left > 0 {
 		lines.WriteString("\n" + movesLeftOutLine(left))
 	}
-	return "Dispatch changed the issues below, " + run.because(options...) + "\n" + lines.String()
+	return "Dispatch changed the issues below, " + run.because(run.key, options...) + "\n" + lines.String()
 }
 
 // finish ends a call whose last step has run, with issue, the answer's issue, in one transaction of
@@ -856,6 +878,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 	call := issueWriteCall{
 		writer:      run.writer,
 		key:         step.key,
+		closeRead:   run.closeReads[step.key],
 		outliving:   run.outliving,
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{
@@ -872,8 +895,9 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		return call
 	}
 	call.comment = &issueComment{author: parentStatusRuleActor}
-	named, status := run.key, run.change.status
-	because := run.because(step.option)
+	named := issueBelowForComment(legionProjectOf(step.key), run.key)
+	status := run.change.status
+	because := run.because(named, step.option)
 	call.step.moved = func(before model.Issue) statusChangeMove {
 		move := statusChangeMove{Key: step.key, Option: step.option}
 		if !step.reparent {

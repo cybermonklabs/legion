@@ -59,7 +59,8 @@ const stepEventText = "A closed issue takes a write too, and a write that sets a
 
 // planEventText is stepEventText for the two rows that write a plan, which append plan.recorded.
 const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
-	"carrying the plan as this route answers it and changed, the fields that write set; a write that sets no " +
+	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
+	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
 	"field, or one sent again, appends none. The event is published on " +
 	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
 	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
@@ -380,13 +381,16 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	fields := body.updateIssueInput
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
-		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
+		fields.Assignee != nil ||
 		fields.waits.provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
 		fields.Advances != nil || fields.AdvancesRevision != nil ||
-		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
+		fields.Components != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
-	input := statusChangeInput{ExpectedSeq: fields.ExpectedSeq, Actor: fields.Actor}
+	input := statusChangeInput{
+		ExpectedSeq: fields.ExpectedSeq, Actor: fields.Actor,
+		ExternalLinks: fields.ExternalLinks, Repo: fields.Repo, Parent: fields.Parent,
+	}
 	if fields.Status != nil {
 		input.Status = *fields.Status
 	}
