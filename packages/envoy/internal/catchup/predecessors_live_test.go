@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
@@ -53,7 +55,26 @@ func (c *client) inherit(from string, progress native.ProgressReport) (listenerw
 	if got.inherited.RequestID != request.Request {
 		c.t.Fatalf("inherited answer %s names another request", got.msg.Data)
 	}
-	return got.inherited, c.framesOf(request.Request, -1)
+	frames := c.framesOf(request.Request, -1)
+	c.awaitDequeued()
+	return got.inherited, frames
+}
+
+// awaitDequeued waits until the context's subject of the catch-up queue holds no request. The
+// service publishes a read's answer before it acknowledges the queued request, and a context has
+// one request pending at a time, so a next request stored before that acknowledgement finds the
+// subject held and is answered unavailable.
+func (c *client) awaitDequeued() {
+	c.t.Helper()
+	stream, err := c.js.Stream(testnats.Context(c.t), topology.CatchupRequestsStream)
+	if err != nil {
+		c.t.Fatalf("open %s: %v", topology.CatchupRequestsStream, err)
+	}
+	subject := topology.CatchupRequestsSubjectPrefix + c.sid + "." + c.ctx
+	testwait.Until(c.t, "the context's subject "+subject+" of the queue to empty after the answer", func() (error, bool) {
+		_, err := stream.GetLastMsgForSubject(testnats.Context(c.t), subject)
+		return err, errors.Is(err, jetstream.ErrMsgNotFound)
+	})
 }
 
 func (c *client) tailProgress(report native.ProgressReport) listenerwire.CatchupTailAnswer {
