@@ -225,12 +225,13 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			}
 		}
 	}
-	// move sends a question of the base it moves to, about a member in flight, to the worker, as
-	// another of its callers does, on a goroutine of its own, and does not wait for the answer.
+	// move sends a question of the base it moves to, about a holder, to the worker, as another of
+	// its callers does, on a goroutine of its own, and does not wait for the answer. It moves the
+	// worker's base and reads no file contents, so each fetch the origin holds is a pass's.
 	move := func(at string) {
 		go func() {
 			_, _ = client.Conflicts(t.Context(), conflicts.Request{Repo: mergewindowtest.Repo, Base: at,
-				Questions: []conflicts.Question{{Head: heads[0], Protected: heads[top]}}})
+				Questions: []conflicts.Question{{Head: heads[0], Protected: heads[top-1]}}})
 		}()
 	}
 	// signals carries a token for each move, and moved closes once the last move's token is sent: a
@@ -277,24 +278,22 @@ passes:
 		admissions, judged = nil, map[int]bool{}
 		movesBefore := moves
 		mu.Unlock()
-		before := answered.Load()
+		before, heldBefore := answered.Load(), origin.Held()
 		started := time.Now()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			h.Pass()
 		}()
+		timedOut := false
 		select {
 		case <-done:
 		case <-time.After(passBound):
+			timedOut = true
 			h.Clock.Advance(5 * time.Minute)
 			<-done
-			mu.Lock()
-			admitted := numbers(admissions)
-			mu.Unlock()
-			t.Fatalf("pass %d did not end by itself within %v: it ended at its deadline with %d answers and admitted %d pull requests %v; held fetches %d",
-				pass, passBound, answered.Load()-before, len(admitted), admitted, origin.Held())
 		}
+		held := origin.Held() - heldBefore
 		took := time.Since(started)
 		mu.Lock()
 		admitted := numbers(admissions)
@@ -310,8 +309,11 @@ passes:
 		mu.Unlock()
 		unjudged = append(unjudged, missing)
 		if got := answered.Load() - before; got == 0 || !slices.Contains(admitted, top) {
-			t.Fatalf("pass %d took %v, answered %d questions and admitted %d pull requests %v, want answers and the top-ranked ready #%d among those admitted",
-				pass, took, got, len(admitted), admitted, top)
+			t.Fatalf("pass %d answered %d questions and admitted %d pull requests %v while the origin held %d of its fetches (ended at its deadline: %t, after %v), want answers and the top-ranked ready #%d among those admitted",
+				pass, got, len(admitted), admitted, held, timedOut, took, top)
+		}
+		if timedOut {
+			t.Fatalf("pass %d did not end by itself within %v", pass, passBound)
 		}
 		t.Logf("pass %d: took %v, answered %d questions, admitted %d pull requests, left %d subjects not judged", pass, took, answered.Load()-before, len(admitted), len(missing))
 		if pass >= 2 {

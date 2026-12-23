@@ -18,6 +18,11 @@ import (
 // StackNotUpToDatePrefix identifies an answer whose head does not contain its lower layer.
 const StackNotUpToDatePrefix = "the stack is not up to date:"
 
+// LateAnswerPrefix identifies the error answer of a question or pair the worker had not answered by
+// its request's deadline (Request, ForwardMergeRequest): the question was not answered, as one the
+// caller never sent was not, and says nothing of its commits.
+const LateAnswerPrefix = "the worker had not answered this "
+
 // errStackNotUpToDate answers a question whose Below is not an ancestor of its Head: the upper
 // layer does not hold the lower layer's last commits, so how its landing lands is not judged.
 var errStackNotUpToDate = errors.New(StackNotUpToDatePrefix + " below is not an ancestor of head, so head's landing is not judged until head holds below")

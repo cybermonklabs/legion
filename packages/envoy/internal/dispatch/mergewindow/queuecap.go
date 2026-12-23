@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -291,24 +292,41 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	case w.s.QueueUnread != "":
 		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
 	}
-	blocked := w.blocked(candidates, freed)
-	needed := 0
-	for k, c := range candidates {
-		if blocked[k] < 0 {
-			needed += len(c.subjects)
+	// Each pending head may take places once its answers come (pending), so the cap allocates its
+	// places twice: without the pending heads and with each of them as a candidate. A candidate is
+	// freed only where both give it a place, and waits only where both make it wait alike; else it
+	// is not judged, so a pass missing answers judges fewer subjects, never another verdict.
+	var uncertain facts
+	for _, p := range pendings {
+		for _, j := range heads[p.head].judged {
+			if j.kind == NotJudged && j.unanswered {
+				uncertain.merge(j.unread)
+			}
 		}
 	}
-	for _, p := range pendings {
-		needed += len(p.subjects)
+	withPending := append(slices.Clone(candidates), pendings...)
+	notJudged := func(admissions []Admission, c capCandidate) []Admission {
+		w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: uncertain})
+		return w.admitted(admissions, heads[c.head], c, NotJudged, "not judged: the queue cap's places turn on "+strings.Join(uncertain.names, "; ")+", not answered")
+	}
+	blocked, blockedWith := w.blocked(candidates, freed), w.blocked(withPending, freed)
+	needed := 0
+	for k, c := range withPending {
+		if blockedWith[k] < 0 {
+			needed += len(c.subjects)
+		}
 	}
 	if needed <= free {
 		reason := fmt.Sprintf("the queue holds %s and its cap is %d: a place is free for each pull request every other rule frees", entriesText(length), limit)
 		var waiting []Admission
 		for k, c := range candidates {
-			if blocked[k] < 0 {
+			switch {
+			case blocked[k] < 0 && blockedWith[k] < 0:
 				admissions = w.admitted(admissions, heads[c.head], c, Free, reason)
-			} else {
+			case blocked[k] >= 0 && blockedWith[k] == blocked[k]:
 				waiting = w.waitForLayer(waiting, heads[c.head], c, w.prs[blocked[k]].Number)
+			default:
+				waiting = notJudged(waiting, c)
 			}
 		}
 		return append(admissions, waiting...)
@@ -321,50 +339,53 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			known = append(known, c)
 		}
 	}
-	var waiting []Admission
-	stopped, above := false, 0
-	// counted is the places of the pull requests counted above a later wait for the cap.
-	counted := map[int]bool{}
-	for _, c := range w.capOrder(known) {
-		lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] })
-		before := w.pendingBefore(pendings, c)
-		switch {
-		case lower >= 0:
-			waiting = w.waitForLayer(waiting, heads[c.head], c, w.prs[c.below[lower]].Number)
-			// It takes a place right after the layers below it only where each of them not freed
-			// is counted: a layer below it that cannot be freed, or is Not judged, takes no place.
-			if slices.ContainsFunc(c.below, func(x int) bool { return !freed[x] && !counted[x] }) {
-				continue
-			}
-		case before >= 0:
-			p := pendings[before]
-			var f facts
-			for _, j := range heads[p.head].judged {
-				if j.kind == NotJudged && j.unanswered {
-					f.merge(j.unread)
+	// A pending head with a rank not read takes no place in a whole pass either.
+	knownPending := slices.DeleteFunc(slices.Clone(pendings), func(p capCandidate) bool {
+		return slices.ContainsFunc(p.sources, func(s int) bool { return !w.prs[s].Rank.Known })
+	})
+	place := allocation{length: length, limit: limit, free: free, initialFree: initialFree, taken: taken}
+	// A pending head can free a stacked head above it and take a place another needs, so no two
+	// runs bound the rest: the cap allocates once for each set of pending heads that may come, every
+	// set where there are at most maxPossibleHeads of them, and a candidate keeps a choice only
+	// where every set gives it that choice. With more pending heads, no candidate is judged.
+	without := w.allocate(known, freed, place)
+	agrees := map[int]bool{}
+	for k := range known {
+		agrees[known[k].head] = len(knownPending) <= maxPossibleHeads
+	}
+	if len(knownPending) <= maxPossibleHeads {
+		for set := 1; set < 1<<len(knownPending); set++ {
+			run := slices.Clone(known)
+			for i, p := range knownPending {
+				if set&(1<<i) != 0 {
+					run = append(run, p)
 				}
 			}
-			w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: f})
-			waiting = w.admitted(waiting, heads[c.head], c, NotJudged, fmt.Sprintf("not judged: #%d may take the queue cap's place first, and %s not answered", p.number, strings.Join(f.names, "; ")))
-			continue
-		case !stopped && (len(c.subjects) <= free || free == limit):
-			free -= len(c.subjects)
+			for head, b := range w.allocate(run, freed, place) {
+				a, ok := without[head]
+				if ok && (a.kind != b.kind || a.kind == WaitsForLayer && a.lower != b.lower ||
+					a.kind == WaitsForCap && (a.wait.Above != b.wait.Above || a.wait.Given != b.wait.Given)) {
+					agrees[head] = false
+				}
+			}
+		}
+	}
+	var waiting []Admission
+	for _, c := range w.capOrder(known) {
+		a := without[c.head]
+		switch {
+		case !agrees[c.head]:
+			waiting = notJudged(waiting, c)
+		case a.kind == Free:
 			for _, i := range c.subjects {
 				freed[i] = true
 			}
 			admissions = w.admitted(admissions, heads[c.head], c, Free,
 				fmt.Sprintf("the queue holds %s and its cap is %d, and a free place goes to it at its rank", entriesText(length), limit))
-			continue
+		case a.kind == WaitsForLayer:
+			waiting = w.waitForLayer(waiting, heads[c.head], c, w.prs[a.lower].Number)
 		default:
-			stopped = true
-			waiting = w.wait(waiting, heads[c.head], c, CapWait{
-				Length: length, Cap: limit, Above: above, Taken: taken,
-				Given: initialFree - free, Needed: len(c.subjects),
-			})
-		}
-		above += len(c.subjects)
-		for _, i := range c.subjects {
-			counted[i] = true
+			waiting = w.wait(waiting, heads[c.head], c, a.wait)
 		}
 	}
 	admissions = append(admissions, waiting...)
@@ -376,6 +397,11 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	}
 	return admissions
 }
+
+// maxPossibleHeads is the most pending heads the queue cap allocates its places under every set of
+// (admit): 16 allocations each, which a pass short of a few answers runs; past it, the cap judges no
+// candidate until the answers come.
+const maxPossibleHeads = 4
 
 // pending is head k's candidacy for a place where a subject at it is Not judged with a conflict
 // question unanswered at this base (judgement.unanswered) and no fact of its own unread, and every
@@ -398,20 +424,63 @@ func (w *window) pending(k int, h headJudgement) (capCandidate, bool) {
 	return w.candidate(k, headJudgement{head: h.head, members: h.members, judged: judged, tops: h.tops, queued: h.queued})
 }
 
-// pendingBefore is the place in pendings of a pending head the cap's order (capOrder) may give a
-// place before candidate c once it is judged, or -1: c comes first only where it is ready and that
-// head is not, or both are ready alike and c's rank is above its by the total order. A pending head
-// with a rank not read takes no place in a whole pass either, so it keeps none.
-func (w *window) pendingBefore(pendings []capCandidate, c capCandidate) int {
-	return slices.IndexFunc(pendings, func(p capCandidate) bool {
-		if slices.ContainsFunc(p.sources, func(s int) bool { return !w.prs[s].Rank.Known }) {
-			return false
+// allocation is the cap's places as admit reads them before it gives any in cap order: the queue's
+// length and cap, the places free and free at first, and the pull requests that take places first.
+type allocation struct {
+	length, limit, free, initialFree int
+	taken                            []int
+}
+
+// capChoice is what the cap's order gives one head: a place (Free), a wait for a layer below it
+// (WaitsForLayer, lower), or a wait for the cap (WaitsForCap, wait).
+type capChoice struct {
+	kind  VerdictKind
+	lower int
+	wait  CapWait
+}
+
+// allocate gives place's places to candidates in the cap's order (capOrder), as admit gives them:
+// each head whose layers below are freed takes its places while they last, the first that finds too
+// few and every head after it waits for the cap, and a head over a layer not freed waits for that
+// layer, taking a place right after it only where that layer is counted. It answers each head's
+// choice by its place in heads, and changes neither freed nor any judgement.
+func (w *window) allocate(candidates []capCandidate, freed map[int]bool, place allocation) map[int]capChoice {
+	freed = maps.Clone(freed)
+	free := place.free
+	choices := map[int]capChoice{}
+	stopped, above := false, 0
+	// counted is the places of the pull requests counted above a later wait for the cap.
+	counted := map[int]bool{}
+	for _, c := range w.capOrder(candidates) {
+		lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] })
+		switch {
+		case lower >= 0:
+			choices[c.head] = capChoice{kind: WaitsForLayer, lower: c.below[lower]}
+			// It takes a place right after the layers below it only where each of them not freed
+			// is counted: a layer below it that cannot be freed, or is Not judged, takes no place.
+			if slices.ContainsFunc(c.below, func(x int) bool { return !freed[x] && !counted[x] }) {
+				continue
+			}
+		case !stopped && (len(c.subjects) <= free || free == place.limit):
+			free -= len(c.subjects)
+			for _, i := range c.subjects {
+				freed[i] = true
+			}
+			choices[c.head] = capChoice{kind: Free}
+			continue
+		default:
+			stopped = true
+			choices[c.head] = capChoice{kind: WaitsForCap, wait: CapWait{
+				Length: place.length, Cap: place.limit, Above: above, Taken: place.taken,
+				Given: place.initialFree - free, Needed: len(c.subjects),
+			}}
 		}
-		if c.ready != p.ready {
-			return p.ready
+		above += len(c.subjects)
+		for _, i := range c.subjects {
+			counted[i] = true
 		}
-		return !w.ranksAbove(c.sources, p.sources, CompareRank)
-	})
+	}
+	return choices
 }
 
 // blocked is, for each candidate, the place of a layer below it that can be neither queued nor

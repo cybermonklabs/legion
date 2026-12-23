@@ -1036,13 +1036,17 @@ func (e *Evaluator) askSequence(repo string, groups []subjectQuestions) (order [
 	return order, rotated
 }
 
-// resumeAfter records, for repo's next pass (askSequence), the first subject of rotated that
-// answers, at base, leaves without every answer, or none where it leaves every subject answered.
+// resumeAfter records, for repo's next pass (askSequence), the first subject of rotated with a
+// question the pass did not reach at base: one it got no answer to, a request that failed or was
+// never sent among them, or the worker's answer that it had not answered it by the deadline
+// (conflicts.LateAnswerPrefix); none where it reached every question. A question the worker
+// answered with another error was reached, and holds no cursor: it is asked again each pass that
+// sends it, and when the rotation comes round.
 func (e *Evaluator) resumeAfter(repo, base string, rotated []subjectQuestions, answers Answers) {
 	next := slices.IndexFunc(rotated, func(g subjectQuestions) bool {
 		return slices.ContainsFunc(g.questions, func(q conflicts.Question) bool {
 			a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
-			return !ok || !answered(a) && !staleStack(a)
+			return !ok || a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.LateAnswerPrefix)
 		})
 	})
 	e.mu.Lock()

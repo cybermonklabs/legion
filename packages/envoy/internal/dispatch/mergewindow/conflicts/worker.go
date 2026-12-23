@@ -865,7 +865,7 @@ func (c *deadlineAnswers[A]) take(deadline time.Time, what string, late func(k i
 			continue
 		}
 		if lateErr == nil {
-			lateErr = fmt.Errorf("the worker had not answered this %s by %s, %s before the request's deadline %s",
+			lateErr = fmt.Errorf(LateAnswerPrefix+"%s by %s, %s before the request's deadline %s",
 				what, deadline.Add(-deadlineMargin).Format(time.RFC3339Nano), deadlineMargin, deadline.Format(time.RFC3339Nano))
 		}
 		c.answers[k] = late(k, lateErr)
