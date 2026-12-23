@@ -3404,11 +3404,14 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// admission token and registration time, and the claim below is stamped at that time
 		// (store.RoleClaimRequest.RegisteredAt says why).
 		_, brokerToken := brokerCaller(r)
-		refresh := d.sessions.PutClearingGap
+		var prior session.SessionEntry
+		var own bool
+		var registration session.ClaimRegistration
 		if d.consumers.configuredNoGrant() {
-			refresh = d.sessions.PutClearingGapKeepingMachine
+			prior, own, registration, err = d.sessions.PutClearingGapKeepingMachine(ctx, body.SessionID, machineID, true)
+		} else {
+			prior, own, registration, err = d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true)
 		}
-		prior, own, registration, err := refresh(ctx, body.SessionID, machineID, true)
 		if err != nil {
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
 			return
