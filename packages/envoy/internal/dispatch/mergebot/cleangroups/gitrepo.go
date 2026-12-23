@@ -292,6 +292,20 @@ func (r *Repository) Contains(ctx context.Context, commit, ancestor string) (boo
 	return false, err
 }
 
+// Edited asks git rev-list, with its default history simplification for path, for one commit
+// head reaches and none of bases reaches.
+func (r *Repository) Edited(ctx context.Context, head string, bases []string, path string) (bool, error) {
+	args := []string{"rev-list", "--max-count=1", "--end-of-options", head}
+	for _, base := range bases {
+		args = append(args, "^"+base)
+	}
+	out, err := r.run(ctx, nil, append(args, "--", ":(literal)"+path)...)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(string(out)) != "", nil
+}
+
 // splitNull splits git's -z output into its fields.
 func splitNull(out []byte) []string {
 	var fields []string

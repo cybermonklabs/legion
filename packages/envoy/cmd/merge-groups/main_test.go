@@ -86,7 +86,7 @@ func TestTheCommandPrintsAPlan(t *testing.T) {
 	if tree := gitIn(t, dir, "", nil, "rev-parse", got.Chain.Head+"^{tree}"); tree != got.Chain.Tree {
 		t.Errorf("the chain head %s has the tree %s, not the plan's %s", got.Chain.Head, tree, got.Chain.Tree)
 	}
-	for _, words := range []string{"round 1: #1 (chain head " + got.Chain.Head, "round 2: #2", "#2 round-1-conflict (merge-chain-head)", "#3 holds-unlanded (wait)"} {
+	for _, words := range []string{"round 1: #1 (chain head " + got.Chain.Head, "round 2: #2", "#2 round-1-conflict (wait)", "#3 holds-unlanded (wait)"} {
 		if !strings.Contains(stderr.String(), words) {
 			t.Errorf("the summary does not say %q:\n%s", words, stderr.String())
 		}
@@ -215,6 +215,9 @@ func TestACandidateWithoutARankTakesItsPlaceInTheFile(t *testing.T) {
 	}
 }
 
+// A rerun on round 1's chain head takes the chain's links as landed layers. #3 and #4 merged that
+// chain head and changed its files again, so their squashes onto the default branch, which merge
+// over main, would conflict: both wait for the chain to land.
 func TestTheCommandRerunsWithLandedBranchesAndHeads(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -246,12 +249,14 @@ func TestTheCommandRerunsWithLandedBranchesAndHeads(t *testing.T) {
 	got := runPlan(t, dir, first.Chain.Head, open, fmt.Sprintf(`[
 		{"number": 3, "head": %q, "base_branch": "lower-one", "after": [1]},
 		{"number": 4, "head": %q}]`, upper1, upper2), "--main", "main", "--landed", writeFile(t, string(landed)))
-	if got.Main != main || got.Base != first.Chain.Head || len(got.Rounds) != 1 || fmt.Sprint(got.Rounds[0].Members) != "[3 4]" {
-		t.Fatalf("plan %+v, want [3 4] on the synthetic base", got)
+	if got.Main != main || got.Base != first.Chain.Head || len(got.Rounds) != 0 || len(got.Candidates) != 2 {
+		t.Fatalf("plan %+v, want no round on the synthetic base", got)
 	}
-	for path, want := range map[string]string{"a.txt": "upper #3", "b.txt": "upper #4"} {
-		if content := gitIn(t, dir, "", nil, "cat-file", "-p", got.Chain.Tree+":"+path); content != want {
-			t.Errorf("%s: got %q, want %q", path, content, want)
+	for k, path := range []string{"a.txt", "b.txt"} {
+		s := got.Candidates[k]
+		if s.Number != 3+k || s.Class != cleangroups.ClassBaseConflict || s.Do != cleangroups.DoMergeBase ||
+			fmt.Sprint(s.Files) != "["+path+"]" || !strings.Contains(s.Reason, "squash") {
+			t.Errorf("#%d stands %+v, want it to wait for the chain to land, its squash differing in %s", 3+k, s, path)
 		}
 	}
 }

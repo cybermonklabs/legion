@@ -366,8 +366,8 @@ func (p *planner) laterStatus(i, round int, inFirst bitset, onHead *Merge) Statu
 			members = p.sortedNumbers(touching)
 			reason += "; " + numberList(members) + " made changes to those files or their directories"
 		}
-		return Status{Number: c.Number, Round: round, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: members, Files: onHead.Conflicts,
-			Reason: reason + ": merge round 1's chain head"}
+		return Status{Number: c.Number, Round: round, Class: ClassRound1Conflict, Do: DoWait, Members: members, Files: onHead.Conflicts,
+			Reason: reason + ": merge the default branch once round 1 has landed on it"}
 	}
 	waits := p.anc[i].clone()
 	waits.andNot(inFirst)

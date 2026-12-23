@@ -789,12 +789,15 @@ of a group the chain tested and the chain has gone on from that tested commit. I
 the planner writes a bridge, a commit of `--base`'s tree whose parents are `--base` and `--main`,
 lands the rounds on it and names it in the plan's `bridge` (`commit`, `from`, `match`, the commit
 of `--base`'s history with `--main`'s tree); round 1's chain stands on it, so a push of the chain
-head pushes the bridge too. A candidate's squash onto the default branch merges over its fork
-from `--main`, which can be older than its fork from the bridge; so does a stacked layer's, once
-the layers below it have landed and it targets the default branch. Over a bridge such a candidate
-or layer rides only where both merges give the same tree, and is otherwise `base-conflict` with
-`merge-base`, naming the files where they differ. If the default branch has moved beyond that,
-build a new chain from its tip.
+head pushes the bridge too. If the default branch has moved beyond that, build a new chain from
+its tip.
+On a synthetic base, which includes a bridge, a candidate rides only where its squash onto the
+default branch makes the tree the plan tests. That squash merges over the candidate's fork from
+`--main`, which can be older than the fork the plan merges over, as it is for a candidate that
+merged a chain commit; a stacked layer's squash does the same once the layers below it have
+landed and it targets the default branch. Where the two merges differ, the candidate is
+`base-conflict` with `merge-base`, naming the files where they differ, and its owner merges the
+base once it has landed on the default branch.
 Each candidate's head must be in the clone. The plan goes to standard output as JSON,
 and a summary to standard error.
 If a candidate's head differs between the candidate and open lists, refresh both lists and
@@ -827,18 +830,20 @@ check approvals again at the new head before you retry.
 - `--migrations` sets the file pattern used for migration ordering. When dependencies force an
   older stamp to land after a newer one in the same directory, or the base already has a newer
   stamp, the plan lists the stamp to renumber.
-- An owner may need to merge the base, update from a lower layer's branch, or merge round 1's
-  chain head. For conflicts with the chain, `members` lists confirmed pair conflicts when
-  available. Otherwise, it lists members that changed the conflicting files or their directory.
+- An owner may need to merge the base once it has landed on the default branch, or update from a
+  lower layer's branch. A later-round candidate that conflicts with round 1 is
+  `round-1-conflict` with `wait`: its owner merges the default branch once round 1 has landed
+  there. For conflicts with round 1, `members` lists confirmed pair conflicts when available.
+  Otherwise, it lists members that changed the conflicting files or their directory.
 - For `fork-points`, `merge-main` means merge the default branch. With `merge-base-branch`,
   merge the lower branch identified in `members`, which may be below the candidate's base branch.
 
-While round 1 runs in continuous integration, round 2's owners merge its chain head and obtain
-approval at the new heads. Refresh the open pull request list and write only the candidates
-approved at their current heads to `round-2-candidates.json`. Use the default branch's tip for
-`--main` and the first chain's head for `--base`. Pass the pull requests squashed into that base
-with `--landed`. The original head identifies a stacked layer, and the squash commit tells the
-planner when that layer entered the chain. Both commits must exist in the clone.
+No owner merges a chain head. While round 1 runs in continuous integration, plan the next round
+on its chain: refresh the open pull request list and write only the candidates approved at their
+current heads to `round-2-candidates.json`. Use the default branch's tip for `--main` and the
+first chain's head for `--base`. Pass the pull requests squashed into that base with `--landed`.
+The original head identifies a stacked layer, and the squash commit tells the planner when that
+layer entered the chain. Both commits must exist in the clone.
 
 ```sh
 jq '[.chain.links[] | {number, head, head_branch, commit}]' plan.json > landed.json
@@ -855,12 +860,12 @@ It leaves the candidate out in these cases:
 
 - The candidate's shared fork does not contain the squash of a landed lower layer,
   or it has a landed lower layer but no single shared fork at or after its fork from `--main`.
-  With `base-conflict` and `merge-base`, merge the current `--base` into the candidate's branch.
-  `members` names the landed lower layer.
+  With `base-conflict` and `merge-base`, merge the base into the candidate's branch once it has
+  landed on the default branch. `members` names the landed lower layer.
 - An active lower layer anywhere in the stack is itself on a landed pull request. With
-  `base-conflict` and `merge-base`, `members` names that active layer. Once it lands, merge
-  the current `--base` into the candidate's branch. Merging the lower branch does not bring in
-  its squash.
+  `base-conflict` and `merge-main`, `members` names that active layer. Once it has landed on the
+  default branch, merge the default branch into the candidate's branch. Merging the lower branch
+  does not bring in its squash.
 - The candidate forked from an older revision of an active lower layer listed in `members`,
   and the base is a synthetic chain, the lower is itself stacked, or the old revision has no
   single merge base with `--main`. With `base-conflict` and `merge-base-branch`, merge that

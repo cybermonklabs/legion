@@ -4,9 +4,9 @@
 // Round 1 is the best set of candidates that merge cleanly onto the base and with each other,
 // checked as a chain of real merges onto the base in landing order; each later round is the same
 // choice among the candidates left, an estimate of what merges cleanly once the rounds before it
-// have landed and their owners have merged round 1's chain head. The package reads git only
-// through the Git it is given and holds no database, no GitHub and no clock, so the merge bot and
-// the merge-groups command call it alike.
+// have landed. On a synthetic base a candidate rides only where its squash onto the default branch
+// makes the tree the plan tests. The package reads git only through the Git it is given and holds
+// no database, no GitHub and no clock, so the merge bot and the merge-groups command call it alike.
 package cleangroups
 
 import (
@@ -99,6 +99,10 @@ type Git interface {
 	Unique(ctx context.Context, commit, base string) ([]string, error)
 	// Contains reports whether ancestor is commit or one of its ancestors.
 	Contains(ctx context.Context, commit, ancestor string) (bool, error)
+	// Edited reports whether a commit that head reaches and none of bases reaches changes path, in
+	// the history git keeps for path: a merge that keeps one parent's version of it changes nothing
+	// there, and only that parent's history counts.
+	Edited(ctx context.Context, head string, bases []string, path string) (bool, error)
 	// Commit writes tree as a commit whose one parent is parent, for the candidate number at
 	// head, and answers it.
 	Commit(ctx context.Context, parent, tree string, number int, head string) (string, error)
@@ -283,9 +287,7 @@ const (
 	// DoMergeBaseBranch asks the owner of a layer to update it from the branch it targets.
 	DoMergeBaseBranch Action = "merge-base-branch"
 	DoMergeBase       Action = "merge-base"
-	// DoMergeChainHead prepares a candidate to join a later run on the synthetic base.
-	DoMergeChainHead Action = "merge-chain-head"
-	DoWait           Action = "wait"
+	DoWait            Action = "wait"
 )
 
 // Status is where a candidate stands: its round (0 for none on this base), its class, what its
@@ -310,9 +312,10 @@ type Status struct {
 //     does over all of them. Where two forks conflict with each other git conflicts whatever
 //     either side holds; the merge over the main fork stands in only where the candidate holds
 //     one fork's version of each such file, that merge keeps the base's version of them, and it
-//     equals git's merge in every other file. Over a bridge, a candidate or stacked layer whose
-//     merge base is not its main fork rides only where the merge over its main fork, as its
-//     squash onto the default branch makes it, gives the same tree.
+//     equals git's merge in every other file. On a synthetic base, a candidate or stacked layer
+//     whose merge base is not its main fork rides only where the merge over its main fork, as its
+//     squash onto the default branch makes it, gives the same tree; else it waits for the base to
+//     land on the default branch.
 //     Fold in missing active lower layers from the bottom up, each over its own
 //     measured merge base. If a landed lower layer has no squash in the shared history,
 //     its upper layer must merge Base before it can ride.
@@ -334,7 +337,8 @@ type Status struct {
 //     them. Retry eligible leftovers in rank and number order, rebuilding in landing order
 //     when needed. Round 1 can include a pair edge if the pair merges cleanly in the chain.
 //  5. Check later candidates against the final chain head when their lower layers are available
-//     and report what their owners need to merge.
+//     and report which conflict with round 1: their owners merge the default branch once round 1
+//     has landed on it.
 //
 // The answer is the same for the same input and the same git answers, whatever the order of the
 // candidates. Base must contain Main, or hold a commit with Main's tree, which Plan bridges
@@ -367,7 +371,6 @@ func Plan(ctx context.Context, git Git, in Input, opts Options) (Grouping, error
 	if err != nil {
 		return Grouping{}, err
 	}
-	p.bridged = bridge != nil
 	grouping, err := p.plan(ctx)
 	if err != nil {
 		return Grouping{}, err
