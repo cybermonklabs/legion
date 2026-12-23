@@ -25,7 +25,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# Each event-store test belongs to one part and is excluded from the unit test target.
 # keep
 CONTAINER_PARTS = {
     "event_jobs_code_survival_containers_test": ["TestCodeSurvivalLive"],
@@ -63,7 +62,6 @@ go_test(
     ],
 )
 
-# Each part uses the same sandbox services as telemetry's parts.
 # keep
 [
     go_test_part(
