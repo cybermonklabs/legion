@@ -9,7 +9,7 @@
 # store.Migrate, stopped at that version, then runs store.FillSessionTitles; the span must end
 # within 60 s. Before the span each run applies every shipped migration up to 20261117100016 but
 # those four, and no migration of a later release, which may depend on them. It runs
-# TestSessionTitlesBootScale (internal/dispatch/store), once for each session count, each run on a
+# BenchmarkSessionTitlesBootScale (internal/dispatch/store), once for each session count, each run on a
 # database of its own that holds the larger of 1.5 million and 1.25 times production's newest event
 # id of titled session events, each with about 1.7 KB of JSON payload that does not compress
 # (production's mean is about 2 KB). It is what a Job in the cluster's builds namespace runs, from
@@ -51,9 +51,9 @@ psql "$DISPATCH_SESSION_TITLES_SCALE_URL" -X -A -t -c "select name || ' = ' || c
                  'full_page_writes', 'wal_level', 'max_wal_size', 'jit', 'max_parallel_workers_per_gather')
   order by name"
 
-# The test's own status, read from PIPESTATUS: tee's would say only that the log was written.
+# Go's test timeout does not bound benchmarks. Preserve the command's status through tee.
 set +e
-go test -count=1 -v -timeout 3h -run '^TestSessionTitlesBootScale$' ./internal/dispatch/store/ 2>&1 | tee "$log"
+timeout -k 10s 3h go test -count=1 -v -run '^$' -bench '^BenchmarkSessionTitlesBootScale$' -benchtime=1x ./internal/dispatch/store/ 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 
