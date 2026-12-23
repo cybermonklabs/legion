@@ -23,6 +23,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	ctx, database := startup.ctx, startup.database
 	boot, built := startup.boot, startup.built
 	appCfg, natsClient, gitHubCalls := startup.appCfg, startup.natsClient, startup.gitHubCalls
+	runner := &startup.runner
 	parentStatusRule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
@@ -42,21 +43,25 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// ciInstance is filled in once serve registers this process, and each pass records its counts
 	// in ci_reconcile_passes under the id it then holds.
 	ciInstance := &registeredInstance{}
-	// The CI reconciler's writers share one verify requests watch for the process's life.
-	ciVerifyWatch := newCIVerifyWatch()
-	// The closure reads startup.exitDeadline when main's deferred call runs it, after serve sets it
-	// on the serving path; a boot return reads zero and keeps endCIVerifyWatch's 5 s cap.
-	endWatch := func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
+	endWatch := func() {}
 	returned := false
 	defer func() {
 		if !returned {
 			endWatch()
 		}
 	}()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
-	if err != nil {
-		slog.Error("dispatch: open the CI reconcile pass", "error", err)
-		startup.exitBoot()
+	var reconciler *cireconcile.Reconciler
+	if runner.allows(jobCIReconcile) || runner.allows(jobCIVerify) {
+		// The CI reconciler's writers share one verify requests watch for the process's life.
+		ciVerifyWatch := newCIVerifyWatch()
+		// The closure reads startup.exitDeadline when main's deferred call runs it, after serve sets
+		// it on the serving path; a boot return reads zero and keeps endCIVerifyWatch's 5 s cap.
+		endWatch = func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
+		reconciler, err = ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
+		if err != nil {
+			slog.Error("dispatch: open the CI reconcile pass", "error", err)
+			startup.exitBoot()
+		}
 	}
 	// Without NATS, the API cannot read CI verification stamps or determine the state of
 	// checks that use CI jobs as evidence.
@@ -66,7 +71,9 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		built.CIStamps = ciRecordStamps{records: windowRecords}
 		// With NATS on and no CI reconcile pass (no App private key), no pass reads a current
 		// head again once its record expires, so the settler wakes itself at that expiry and
-		// publishes the head's state from what the bucket then holds.
+		// publishes the head's state from what the bucket then holds. The settler and the CI
+		// reconcile are both `worker` jobs, so where the settler runs, reconciler is nil only for
+		// want of the key.
 		built.CheckStatesCurrentHeadExpiry = reconciler == nil
 	}
 	built.ParentStatusRule = parentStatusRule

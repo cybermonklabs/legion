@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -23,7 +24,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		}
 	}()
 
-	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
+	boot, env, envoyConfig, runner := state.boot, state.env, state.envoyConfig, &state.runner
 	// NATS clients connect in the background (serverBus), so a bus that is down or
 	// refuses the credential at boot leaves the process serving everything that needs no bus.
 	// Only a configuration error ends boot in the constructor: for example, an unusable seed
@@ -34,7 +35,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	var presence *streamPresence
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
-	} else {
+	} else if runner.allows(jobNATSStreamPresence) {
 		var err error
 		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))...)
 		if err != nil {
@@ -50,36 +51,40 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState)
 		// Timer that stays while connected, also woken by connection changes.
-		go presence.follow(state.ctx, natsClient, clk, logger)
+		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
 	}
 
 	// The profiler binds after the publisher's start check, so a missing stream refuses the
 	// start before any port binds. It still binds before migrations and the rest of boot.
-	if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {
-		slog.Error("dispatch: pprof", "error", err)
-		state.exitBoot()
-	}
-
-	// The live agent conversation relay takes a connection of its own: a viewer's core
-	// subscription must not be lost to the publisher client replacing a shared one, and this
-	// connection never touches JetStream. With test hooks and no NATS it is an in-process
-	// source the e2e harness publishes into instead.
-	var agentStream agentstream.Source
-	if natsClient == nil {
-		if boot.TestHooksEnabled {
-			agentStream = agentstream.NewMemory()
-			slog.Info("dispatch: agent conversation relay served from the test hook")
-		} else {
-			slog.Info("dispatch: agent conversation relay off: it needs NATS")
-		}
-	} else {
-		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
-		if err != nil {
-			slog.Error("dispatch: connect the agent conversation relay", "error", err)
+	if runner.allows(jobPprof) && boot.PprofAddr != "" {
+		if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {
+			slog.Error("dispatch: pprof", "error", err)
 			state.exitBoot()
 		}
-		closeStream = func() { closeNATSOnExit("agent-stream", streamConn.Close) }
-		agentStream = agentstream.NewNATS(streamConn)
+		runner.recordJob(jobPprof)
+	}
+
+	// The API's live agent conversation relay uses its own NATS connection so replacing the
+	// publisher connection cannot drop a viewer's core subscription. The relay never touches
+	// JetStream. With test hooks and no NATS, the e2e harness publishes into a local stream.
+	var agentStream agentstream.Source
+	if boot.Roles.Has(dispatchroles.API) {
+		if natsClient == nil {
+			if boot.TestHooksEnabled {
+				agentStream = agentstream.NewMemory()
+				slog.Info("dispatch: agent conversation relay served from the test hook")
+			} else {
+				slog.Info("dispatch: agent conversation relay off: it needs NATS")
+			}
+		} else {
+			streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
+			if err != nil {
+				slog.Error("dispatch: connect the agent conversation relay", "error", err)
+				state.exitBoot()
+			}
+			closeStream = func() { closeNATSOnExit("agent-stream", streamConn.Close) }
+			agentStream = agentstream.NewNATS(streamConn)
+		}
 	}
 
 	// A person's targeted message to a session that neither the listener's registry nor its

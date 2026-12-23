@@ -59,7 +59,15 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		t.Fatalf("open listener pool: %v", err)
 	}
 	t.Cleanup(func() { _ = listener.Close(context.Background()) })
-	if _, err := database.Pool.Leases(); err != nil {
+	leases, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("get lease callers: %v", err)
+	}
+	lease, err := leases.For("pool metrics test")
+	if err != nil {
+		t.Fatalf("reserve a lease connection: %v", err)
+	}
+	if _, err := lease.Pool(); err != nil {
 		t.Fatalf("open leases pool: %v", err)
 	}
 	if _, err := database.Pool.Outbox(); err != nil {
@@ -172,7 +180,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		}
 		maxSum += maxConns
 	}
-	if total := maxSum + store.ListenerConnections + store.HNSWFreezeConnections + store.HealthRetirementConnections; total != store.ConnectionsPerProcess {
+	if total := maxSum + int64(store.ListenerConnections) + int64(store.HNSWFreezeConnections) + int64(store.HealthRetirementConnections); total != int64(store.ConnectionsPerProcess) {
 		t.Errorf("sum(dispatch_db_pool_max_conns without listen) (%d) + store.ListenerConnections (%d) + store.HNSWFreezeConnections (%d) + store.HealthRetirementConnections (%d) = %d, want store.ConnectionsPerProcess (%d)",
 			maxSum, store.ListenerConnections, store.HNSWFreezeConnections, store.HealthRetirementConnections, total, store.ConnectionsPerProcess)
 	}

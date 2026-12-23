@@ -114,9 +114,9 @@ type sessionQuery func(ctx context.Context, sql string, args ...any) pgx.Row
 // the shared pool, before and after the reset the migration runner gives a connection
 // (pgmigrate.ResetSession); a connection opened from a pooled connection's own configuration, as
 // the migration runner's lock watch is; each pool Pool.separate opens, and the events outbox's and
-// the display tree fill's; the connections Listener and Dedicated hand out; and a pool opened from
-// Pool.Config, as the server process registry's pool and the tests' own pools are. Each connection
-// and pool it opens itself closes when t ends. TestEverySessionDispatchOpensRunsWithJITOff and
+// the display tree fill's; the connections Listener and Dedicated hand out; and pools opened
+// from Pool.Config and Pool.RegistryConfig. Each connection and pool it opens itself closes
+// when t ends. TestEverySessionDispatchOpensRunsWithJITOff and
 // TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout read this one list, so a
 // pool added to it is held to both settings.
 func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read func(name string, query sessionQuery)) {
@@ -153,22 +153,17 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	separate("document compaction", s.Pool.Compaction)
 	separate("event horizon", s.Pool.Horizon)
 	separate("health", s.Pool.healthPool)
-	func() {
-		callers, err := s.Pool.Leases()
+	separate("loop leases", func() (*pgxpool.Pool, error) {
+		leases, err := s.Pool.Leases()
 		if err != nil {
-			t.Fatalf("open the loop leases pool: %v", err)
+			return nil, err
 		}
-		leases, err := callers.For("session settings test")
+		reservation, err := leases.For("session settings test")
 		if err != nil {
-			t.Fatalf("reserve a connection of the loop leases pool: %v", err)
+			return nil, err
 		}
-		leaseConn, err := leases.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("acquire a connection of the loop leases pool: %v", err)
-		}
-		defer leaseConn.Release()
-		read("the loop leases pool", leaseConn.QueryRow)
-	}()
+		return reservation.Pool()
+	})
 	outbox, err := s.Pool.Outbox()
 	if err != nil {
 		t.Fatalf("open the events outbox pool: %v", err)
@@ -199,4 +194,15 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	}
 	t.Cleanup(copied.Close)
 	read("a pool opened from Pool.Config", copied.QueryRow)
+
+	registryConfig, err := s.Pool.RegistryConfig()
+	if err != nil {
+		t.Fatalf("get the registry pool configuration: %v", err)
+	}
+	registry, err := pgxpool.NewWithConfig(ctx, registryConfig)
+	if err != nil {
+		t.Fatalf("open the registry pool: %v", err)
+	}
+	t.Cleanup(registry.Close)
+	read("the registry pool", registry.QueryRow)
 }

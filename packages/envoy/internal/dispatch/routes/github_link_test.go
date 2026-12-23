@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 // linkPrincipals is a durable principal store that binds principal to email at run alone, as the
@@ -72,7 +73,7 @@ func linkRouter(t *testing.T, link GitHubLink) (http.Handler, []*http.Cookie) {
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, signedInAt(t, linkGeneration)
 }
@@ -251,7 +252,7 @@ func TestWhoamiPrincipalKeyBelongsToVerifiedPrincipal(t *testing.T) {
 			t.Fatal(err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx)
+		handler, background := New(ctx, roles.All)
 		cleanupRouterBackground(t, background)
 		request := httptest.NewRequest(http.MethodGet, linkOrigin+"/auth/whoami", nil)
 		session, binding := auth.IssuePrincipalSession(linkEmail, linkGeneration, linkRun, testSigningKey, true)

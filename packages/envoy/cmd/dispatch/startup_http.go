@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -138,8 +140,7 @@ func (state *startupState) prepareServer() {
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
 	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
-	leases := state.leases
-	textVersionsLeases := leases.textVersions
+	leases, runner, shares := state.leases, &state.runner, state.shares
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	// LEGION-781, INFRA-555: the announcer publishes server.started once each time every live
 	// server process comes to serve one build (startup.Announcer), and /healthz reports the latest
@@ -163,14 +164,17 @@ func (state *startupState) prepareServer() {
 		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
-	routesHandler, background := routes.New(appCtx)
-	if err := background.PrepareOpenAPI(); err != nil {
-		slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
-		cancel()
-		waitIntakes()
-		// exitBoot's os.Exit skips main's deferred stop of the rate publisher.
-		state.stopGitHubRate()
-		state.exitBoot()
+	routesHandler, background := routes.New(appCtx, boot.Roles)
+	// Only a process that serves the API serves the /api/v2 document.
+	if boot.Roles.Has(dispatchroles.API) {
+		if err := background.PrepareOpenAPI(); err != nil {
+			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
+			cancel()
+			waitIntakes()
+			// exitBoot's os.Exit skips main's deferred stop of the rate publisher.
+			state.stopGitHubRate()
+			state.exitBoot()
+		}
 	}
 	// Every registration on the process's one LISTEN hub has been made now - the loops' wakes,
 	// the document rooms' room sync and, in routes.New above, the API's handler for the relay's
@@ -179,7 +183,7 @@ func (state *startupState) prepareServer() {
 	// runs its own boot pass, and the hub signals every wake and every OnConnected callback
 	// after each successful LISTEN, so a notice sent before this line costs a pass, never work.
 	// Per-process worker for woken loops.
-	go state.listenerHub.Run(ctx)
+	runner.startJob(jobListenerHub, func() { state.listenerHub.Run(ctx) })
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it
@@ -198,43 +202,43 @@ func (state *startupState) prepareServer() {
 	// having taken nothing, and a serving fill commits or rolls back its batch in flight and
 	// releases its hold through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts
 	// no fill at all: the process says so once, with whether each table the fill writes holds a row
-	// (searchFillTableRows), and fillStopped is closed from the start, so nothing waits for it.
+	// (searchFillTableRows). A process that does not start the job has nothing to wait for.
 	serving := state.serving
-	fillStopped := make(chan struct{})
-	if boot.SearchFillOff {
-		close(fillStopped)
-		bounds := searchFillBounds(boot.SearchFillLockTimeout)
-		if boot.SearchFillReadTimeout > 0 {
-			bounds.client = boot.SearchFillReadTimeout
-		}
-		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
-			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
-	} else {
-		// Held duty.
-		go func() {
-			defer close(fillStopped)
-			if err := textversions.Run(ctx, textversions.Config{
-				Leases:         textVersionsLeases,
-				Horizon:        background.EventHorizon(),
-				Latency:        answersLatency,
-				Serving:        serving,
-				Events:         textVersionsEventsWake,
-				Released:       textVersionsReleasedWake,
-				StandbyRetry:   boot.SearchFillStandbyRetry,
-				ReleaseTimeout: boot.SearchFillReleaseTimeout,
-			}); err != nil {
-				slog.Error("dispatch: start the keyword fill", "error", err)
+	var fillStopped <-chan struct{}
+	if runner.allows(jobKeywordFill) {
+		if boot.SearchFillOff {
+			bounds := searchFillBounds(boot.SearchFillLockTimeout)
+			if boot.SearchFillReadTimeout > 0 {
+				bounds.client = boot.SearchFillReadTimeout
 			}
-		}()
+			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
+				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
+		} else {
+			// Held duty.
+			fillStopped = runner.startTrackedJob(jobKeywordFill, func() {
+				if err := textversions.Run(ctx, textversions.Config{
+					Leases:         leases.keywordFill,
+					Horizon:        background.EventHorizon(),
+					Latency:        answersLatency,
+					Serving:        serving,
+					Events:         textVersionsEventsWake,
+					Released:       textVersionsReleasedWake,
+					StandbyRetry:   boot.SearchFillStandbyRetry,
+					ReleaseTimeout: boot.SearchFillReleaseTimeout,
+				}); err != nil {
+					slog.Error("dispatch: start the keyword fill", "error", err)
+				}
+			})
+		}
 	}
 	// waitFill waits for the keyword fill to stop; only a cancelled ctx stops it.
-	waitFill := func() { <-fillStopped }
+	waitFill := func() { waitForJob(fillStopped) }
 	// The search coverage counts loop (embedqueue.RunCounts) keeps the counts GET
 	// /api/v1/search/coverage reads: it fills them where no fill has ended, folds the delta rows the
 	// counting triggers write every 10 s, and recounts every kind, each recount starting 11 minutes
 	// less the recount's bound (coverageRecountTimeout) after the one before started, or at a random
 	// time from 10 minutes up to that while the bound is under a minute, so a write the triggers
-	// missed is counted within 11 minutes. It starts at every start, with an embedder or with none,
+	// missed is counted within 11 minutes. It starts in a worker with an embedder or with none,
 	// since the counts follow every write whatever embeds; its goroutine starts here, but like the
 	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
 	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
@@ -254,23 +258,18 @@ func (state *startupState) prepareServer() {
 	if boot.CoverageFillFailures > 0 {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
-	countsStopped := make(chan struct{})
 	// Timer that stays.
-	go func() {
-		defer close(countsStopped)
+	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
-	}()
-	waitCounts := func() { <-countsStopped }
+	})
+	waitCounts := func() { waitForJob(countsStopped) }
 	// The share loop logs, at each UTC minute boundary, a line for each caller that held more than
 	// a tenth of the database time this process charged in the minute that ended
 	// (accesslog.Shares.Run). It sends no statement and holds nothing; once ctx is cancelled it
 	// returns at once and logs nothing more. Every way out from here waits for it (waitShares).
-	sharesStopped := make(chan struct{})
-	go func() {
-		defer close(sharesStopped)
-		state.shares.Run(ctx)
-	}()
-	waitShares := func() { <-sharesStopped }
+	// Per-process worker.
+	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
+	waitShares := func() { waitForJob(sharesStopped) }
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop,
 	// its share loop and its merge-group cancel worker and will not serve: it cancels ctx and waits
 	// for all five to stop, which releases the intakes' holds and the events the cancel worker left
@@ -299,26 +298,26 @@ func (state *startupState) serve() {
 	ctx, cancel, database := state.ctx, state.cancel, state.database
 	boot, routesHandler, met := state.boot, state.routesHandler, state.met
 	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
-	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
-	exitAfterIntakes, leases := state.exitAfterIntakes, state.leases
+	announcer, issuerHealth, signIn := state.announcer, state.issuerHealth, state.signIn
+	exitAfterIntakes, leases, runner := state.exitAfterIntakes, state.leases, &state.runner
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
 	waitShares, waitCancel := state.waitShares, state.waitCancel
 	outboxStopped := state.outboxStopped
-	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
+	sweeper, reconciler := state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	decisionStep := state.decisionStep
 	// /healthz names each GitHub read this process runs, from the copy of the record
 	// startGitHubLoops keeps. A loop this process did not start, for want of NATS or of the App's
 	// private key, is a read it does not run.
 	var reads *gitHubReads
-	if appCfg != nil {
+	if gitHubReadCopy != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
 			githubreads.WebhookRedelivery:  sweeper != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
-			githubreads.DeliveryReconcile:  reconcile.HasApp(),
+			githubreads.DeliveryReconcile:  reconcile != nil && reconcile.HasApp(),
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
@@ -329,7 +328,7 @@ func (state *startupState) serve() {
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
-		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+		issuerHealth, reads)
 	if !boot.MigrateStep {
 		// Every route's request is timed into the request series as its line is written; the probes
 		// and /metrics write no line, so neither they nor a scrape are timed.
@@ -380,7 +379,9 @@ func (state *startupState) serve() {
 	// (pglisten.Hub.Wake).
 	state.startEmbeddingQueue()
 	// Timer that stays.
-	go processes.RunPrune(ctx, database.Pool, leases.registryPrune)
+	runner.startJob(jobRegistryPrune, func() {
+		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
+	})
 	if !boot.MigrateStep {
 		state.startAnnouncer()
 	}
@@ -406,15 +407,17 @@ func (state *startupState) serve() {
 		// kept for one release: decisions-step
 		if !boot.HoldDecisionsStep {
 			// Timer that stays.
-			go decisionStep.Run(ctx, decisionsStepInterval(boot))
+			runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 		}
 	}
 	// Both modes have bound the listener now. In step-on, the gate also admits requests.
 	var repairWorkers sync.WaitGroup
-	startBootRepairs(ctx, &repairWorkers, leases.bootRepairs, &bootRepairDeps{
+	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
 		Deps: appCtx.APIDeps(), documents: documentService, people: state.people, canRevoke: signIn != nil,
-		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry, repairParentStatuses: boot.MigrateStep,
+		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
+		repairParentStatuses: boot.MigrateStep,
 	})
+	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	// The process can serve: the outbox, keyword fill and coverage counts begin.
 	close(serving)
 	// A step-on process runs no migration while it serves: `envoy-dispatch migrate` applied the
@@ -466,8 +469,8 @@ func (state *startupState) serve() {
 // startEmbeddingQueue logs a configured embedder's launch on the boot goroutine, so its order
 // against registration does not depend on when the queue goroutine runs.
 //
-// embedqueue.Run no-ops when its own Deps.Embedder is nil, so startEmbeddingQueue always starts
-// it: the server's embedding queue keeps coverage itself, so a later deploy that gives meaning
+// embedqueue.Run no-ops when its own Deps.Embedder is nil, so every process whose roles run the
+// queue starts it: the queue keeps coverage itself, so a later deploy that gives meaning
 // search a place to embed needs no other wiring change and no person-run step to cover existing
 // content. It gets a rate-limited wrapper around the same client api.Deps holds unwrapped
 // (embedder, the Embedder option configureRuntime gives BuildAppContext): pacing only the queue's
@@ -479,11 +482,16 @@ func (state *startupState) serve() {
 // outage backs the pace off. A nil embedder (meaning search off) stays nil rather than becoming
 // a non-nil wrapper around nothing, which embedqueue.Run's own nil check depends on.
 func (state *startupState) startEmbeddingQueue() {
+	if !state.runner.allows(jobEmbeddingQueue) {
+		return
+	}
 	if state.embedder != nil {
 		slog.Info("dispatch: starting embedding queue")
 	}
 	// Woken loop with a boot coverage pass, after registry admission.
-	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
+	state.runner.startJob(jobEmbeddingQueue, func() {
+		embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
+	})
 }
 
 const (
@@ -525,5 +533,5 @@ const deferredIndexBuildLine = "dispatch: applying the deferred index migrations
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
 	// Timer that stays.
-	go state.announcer.Run(state.ctx)
+	state.runner.startJob(jobStartupAnnouncer, func() { state.announcer.Run(state.ctx) })
 }

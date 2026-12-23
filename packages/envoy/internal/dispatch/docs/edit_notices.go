@@ -119,9 +119,15 @@ const nextEditNoticeDue = `
 // delivery deadline. A nil wake leaves the startup sweep and its own due times.
 //
 // The window is a row, not a timer, so a notice pending when a process stops can be sent by
-// another process: each startup sweep also reads the earliest due time.
-func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runEditNotices(ctx, leases, wake, editNoticeSweepSchedule)
+// another process: each startup sweep also reads the earliest due time. A nonzero interval,
+// which only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces
+// editNoticeSweepSchedule.minGap.
+func (s *Service) RunEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
+	schedule := editNoticeSweepSchedule
+	if interval != 0 {
+		schedule.minGap = interval
+	}
+	s.runEditNotices(ctx, leases, wake, schedule)
 }
 
 func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule editNoticeSchedule) {

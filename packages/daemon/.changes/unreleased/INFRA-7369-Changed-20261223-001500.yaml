@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The worker image's test PostgreSQL allows 1071 connections: each Dispatch server process opens
+  one more lease connection, for the delivery resume's own lease, so eight server processes at
+  production's pool sizes, the suite's own clients and the superuser reserve need 1071.
+time: 2026-12-23T00:15:00Z
+custom:
+  Issue: INFRA-7369

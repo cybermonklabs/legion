@@ -715,9 +715,16 @@ const ReferenceExcerptLease = "reference-excerpts"
 // cut, an empty one included (textWithBlocksAndState).
 // Each process also marks stale excerpts once, retrying a failed marking
 // (refs.MarkStaleExcerpts). Builds since migration 0092 record excerpts in each version write.
-// Until stored, an owed excerpt is served as the document's name.
-func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runReferenceExcerptReconciliation(ctx, leases, wake, referenceExcerptSchedule)
+// Until stored, an owed excerpt is served as the document's name. A nonzero interval, which
+// only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces both
+// referenceExcerptSchedule.minGap and its retryBase.
+func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
+	schedule := referenceExcerptSchedule
+	if interval != 0 {
+		schedule.minGap = interval
+		schedule.retryBase = interval
+	}
+	s.runReferenceExcerptReconciliation(ctx, leases, wake, schedule)
 }
 
 func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule excerptSchedule) {

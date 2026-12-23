@@ -47,7 +47,7 @@ import (
 
 const (
 	// excerptLeaseNamespace is the first key every leased loop takes its session advisory lock
-	// under (duty.leaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
+	// under (duty.LeaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
 	excerptLeaseNamespace int32 = 0x4C4F4F50
 	// previousRefsFormsLease is the lease the release before runs its forms duty under. That duty
 	// drains refs_forms_owed, the Decisions page's queues and refs_store_forms_owed. Older builds
