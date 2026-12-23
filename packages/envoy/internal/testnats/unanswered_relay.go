@@ -21,7 +21,8 @@ import (
 // other request is answered as it always is. The sends a test's setup makes are counted apart from
 // the sends of the call it is about (Arm). HoldNext holds one send instead of dropping it, and
 // relays it once the test releases it: a request answered only after what the test does while it
-// waits.
+// waits. ArmOwnInbox counts and drops only a request that waits on a reply inbox of its own, so a
+// request of nats.go's own on the same subject is neither dropped in its place nor counted.
 //
 // Drop cuts every link the relay holds, as a pod's TCP connection dies under it: the client reads
 // EOF and reconnects through the relay, which accepts the new link as it accepted the first. A
@@ -39,6 +40,7 @@ type UnansweredRelay struct {
 	drops                     int
 	sends                     int
 	to                        string
+	inboxes                   map[string]struct{}
 	links                     []net.Conn
 	cut                       bool
 	pings, pongs, pingsAtDrop int
@@ -105,6 +107,25 @@ func (r *UnansweredRelay) Arm(drops int) {
 	r.PassThenDrop(0, drops)
 }
 
+// ArmOwnInbox is Arm for a request that waits on a reply inbox of its own, as each of bus.Client's
+// requests does: from now it counts, and drops the next drops of, only the sends of the subject
+// whose reply subject the client subscribed, by that very subject, since this call, and relays
+// every other send of the subject uncounted. nats.go's own requests, a JetStream context's among
+// them, wait on one wildcard subscription the connection shares and never subscribe their reply
+// subject alone, so such a request the client makes in the background on the same subject (its
+// periodic read of the stream's subjects shares the subject of a stream read) neither takes the
+// drop nor counts as the call's send. A later call that counts from itself counts every send of
+// the subject again.
+func (r *UnansweredRelay) ArmOwnInbox(drops int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pass = 0
+	r.drops = drops
+	r.sends = 0
+	r.to = ""
+	r.inboxes = map[string]struct{}{}
+}
+
 // PassThenDrop lets the next pass sends of the subject through and drops the drops after them,
 // counting the sends from now: for a call whose earlier requests share the subject with the one a
 // test means to drop.
@@ -115,6 +136,7 @@ func (r *UnansweredRelay) PassThenDrop(pass, drops int) {
 	r.drops = drops
 	r.sends = 0
 	r.to = ""
+	r.inboxes = nil
 }
 
 // Misdirect passes the next pass sends of the subject, then sends the next count to target
@@ -126,10 +148,12 @@ func (r *UnansweredRelay) Misdirect(pass, count int, target string) {
 	r.drops = count
 	r.sends = 0
 	r.to = target
+	r.inboxes = nil
 }
 
 // Sent is how many sends of its subject the client has made since the relay started, or since the
-// last call that counts them from itself (Arm, PassThenDrop, HoldNext, Misdirect).
+// last call that counts them from itself (Arm, ArmOwnInbox, PassThenDrop, HoldNext, Misdirect);
+// after ArmOwnInbox, only those on a reply inbox of their own.
 func (r *UnansweredRelay) Sent() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -146,15 +170,27 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.drops = 0
 	r.sends = 0
 	r.to = ""
+	r.inboxes = nil
 	r.release = release
 }
 
-func (r *UnansweredRelay) send(subject string) (dropped bool, to string, release <-chan struct{}) {
+func (r *UnansweredRelay) subscribed(subject string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inboxes != nil {
+		r.inboxes[subject] = struct{}{}
+	}
+}
+
+func (r *UnansweredRelay) send(subject, reply string) (dropped bool, to string, release <-chan struct{}) {
 	if subject != r.subject {
 		return false, "", nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if _, own := r.inboxes[reply]; r.inboxes != nil && !own {
+		return false, "", nil
+	}
 	r.sends++
 	if r.pass > 0 {
 		r.pass--
@@ -268,6 +304,9 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 		}
 		fields := strings.Fields(line)
 		if len(fields) < 3 || (!strings.EqualFold(fields[0], "PUB") && !strings.EqualFold(fields[0], "HPUB")) {
+			if len(fields) >= 3 && strings.EqualFold(fields[0], "SUB") {
+				r.subscribed(fields[1])
+			}
 			if err := r.write(server, line, nil); err != nil {
 				return
 			}
@@ -286,7 +325,7 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 		if _, err := io.ReadFull(reader, payload); err != nil {
 			return
 		}
-		dropped, to, release := r.send(fields[1])
+		dropped, to, release := r.send(fields[1], replyOf(fields))
 		if dropped {
 			continue
 		}
@@ -321,6 +360,13 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 			return
 		}
 	}
+}
+
+func replyOf(fields []string) string {
+	if (strings.EqualFold(fields[0], "PUB") && len(fields) == 4) || (strings.EqualFold(fields[0], "HPUB") && len(fields) == 5) {
+		return fields[2]
+	}
+	return ""
 }
 
 func (r *UnansweredRelay) toClient(client, server net.Conn) {
