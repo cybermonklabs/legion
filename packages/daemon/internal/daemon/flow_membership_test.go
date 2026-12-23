@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,7 +13,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -22,6 +27,20 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	clock := newWaveClock()
 	fixture := loadFlowEnvelopes(t)
 	p := newFlowLive(t, url, "FP", "", clock)
+	initial := make([]int64, 0, 6)
+	for _, number := range []int{1, 2, 3, 4, 5, 6} {
+		p.move(number, "todo", 2)
+		key := fmt.Sprintf("FP-%d", number)
+		p.waitSlot(key)
+		initial = append(initial, p.runID(key))
+		p.publishPull(fixture, fmt.Sprintf("pr-%d-opened", number), true)
+		p.publishPull(fixture, fmt.Sprintf("pr-%d-closed", number), true)
+		p.move(number, "done", 20)
+		p.waitStatus(key, "done")
+	}
+	p.wantInFlight("completed setup runs")
+	p.wantDelivered("completed setup runs", initial...)
+	clock.advance(time.Minute)
 	for _, number := range []int{11, 12, 13, 14} {
 		p.move(number, "todo", 2)
 	}
@@ -30,12 +49,29 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	}
 	r11, r12, r13, r14 := p.runID("FP-11"), p.runID("FP-12"), p.runID("FP-13"), p.runID("FP-14")
 	p.wantInFlight("admission", r11, r12, r13, r14)
+	p.wantDelivered("admission", initial...)
 
 	q := newFlowLive(t, url, "FQ", p.cfg.PostgresDSN, clock)
 	q.move(1, "todo", 2)
 	q.waitSlot("FQ-1")
 	q.wantInFlight("other project's admission", q.runID("FQ-1"))
 	p.wantInFlight("other project's admission", r11, r12, r13, r14)
+	p.wantDelivered("other project's admission", initial...)
+
+	p.seedPhase("FP-11", phase.Implementing)
+	p.board.place("FP-99", "in_progress", "", false)
+	p.move(11, "in_progress", 10, "FP-99")
+	testwait.Eventually(t, "FP-11 waits on FP-99 with no slot", func() bool {
+		state := p.state()
+		waits, listed := blockedOn(state, "FP-11")
+		return listed && slices.Equal(waits, []string{"FP-99"}) && !holdsSlot(state, "FP-11")
+	})
+	p.wantInFlight("slot released for a wait", r11, r12, r13, r14)
+	p.wantDelivered("slot released for a wait", initial...)
+	p.move(11, "in_progress", 11)
+	p.waitSlot("FP-11")
+	p.wantInFlight("slot returned after a wait", r11, r12, r13, r14)
+	p.wantDelivered("slot returned after a wait", initial...)
 
 	p.publishPull(fixture, "pr-11-opened", true)
 	p.publishPull(fixture, "pr-12-opened", true)
@@ -44,21 +80,55 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	rebindHeldPorts(t, &p.cfg)
 	p.boot()
 	p.wantInFlight("reboot", r11, r12, r13, r14)
+	p.wantDelivered("reboot", initial...)
 
 	p.publishPull(fixture, "pr-12-closed", true)
 	p.publishPull(fixture, "pr-112-opened", true)
 	p.wantInFlight("unmerged close and replacement", r11, r12, r13, r14)
+	p.wantDelivered("unmerged close and replacement", initial...)
+
+	first := clock.Now()
+	p.publishPull(fixture, "pr-11-closed", true)
+	withEleven := append(slices.Clone(initial), r11)
+	p.wantInFlight("delivery while still running", r11, r12, r13, r14)
+	p.wantDelivered("delivery while still running", withEleven...)
+	p.move(11, "done", 20)
+	p.waitStatus("FP-11", "done")
+	p.wantInFlight("done after delivery", r12, r13, r14)
+	p.wantDelivered("done after delivery", withEleven...)
 
 	p.move(13, "backlog", 20)
-	testwait.Eventually(t, "the person's backlog applies", func() bool {
-		return p.stateOf("FP-13").Status == "backlog"
-	})
-	p.wantInFlight("backlog", r11, r12, r14)
+	p.waitStatus("FP-13", "backlog")
+	p.wantInFlight("backlog", r12, r14)
+	p.wantDelivered("backlog", withEleven...)
 	p.publishPull(fixture, "pr-42-opened", false)
 	p.publishPull(fixture, "pr-42-closed", false)
-	p.wantInFlight("unrelated pull request", r11, r12, r14)
+	p.wantInFlight("unrelated pull request", r12, r14)
+	p.wantDelivered("unrelated pull request", withEleven...)
 	p.publishPull(fixture, "pr-14-closed", false)
-	p.wantInFlight("fork merge", r11, r12, r14)
+	p.wantInFlight("fork merge", r12, r14)
+	p.wantDelivered("fork merge", withEleven...)
+
+	clock.advance(time.Minute)
+	p.publishPull(fixture, "pr-112-closed", true)
+	p.move(12, "done", 20)
+	p.waitStatus("FP-12", "done")
+	withReplacement := append(slices.Clone(withEleven), r12)
+	p.wantInFlight("the replacement's merge and done", r14)
+	p.wantDelivered("the replacement's merge and done", withReplacement...)
+
+	p.move(11, "todo", 30)
+	p.waitSlot("FP-11")
+	r11b := p.runID("FP-11")
+	if r11b == r11 {
+		t.Fatalf("reopen of FP-11: got run %d, want a different identity", r11b)
+	}
+	p.wantInFlight("reopen", r14, r11b)
+	p.wantDelivered("reopen", withReplacement...)
+
+	clock.advanceTo(first.Add(24 * time.Hour))
+	p.wantInFlight("age-out", r14, r11b)
+	p.wantDelivered("age-out", r12)
 }
 
 type flowLive struct {
@@ -147,22 +217,47 @@ func (r *flowLive) boot() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
 }
 
-func (r *flowLive) move(n int, status string, seq int64) {
+func (r *flowLive) move(n int, status string, seq int64, blockers ...string) {
 	r.t.Helper()
 	key := fmt.Sprintf("%s-%d", r.cfg.Project, n)
 	r.board.place(key, status, "", true)
 	r.board.sequence(key, "U", seq)
+	if blockers == nil {
+		blockers = []string{}
+	}
+	r.board.block(key, blockers)
 	at := r.clock.Now().UTC().Format(time.RFC3339Nano)
 	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "human"}, "notify": true, "created_at": at,
 		"payload": map[string]any{
 			"key": key, "title": key, "number": n, "project": r.cfg.Project, "ancestors": []string{},
-			"status": status, "changed": []string{"status", "labels"}, "rank": "U", "labels": liveDispatchLabels(true),
-			"claim": nil, "blocked_by": []string{}, "last_seq": seq, "resolved_repo": liveRepo,
+			"status": status, "changed": []string{"status", "labels", "blocked_by"}, "rank": "U", "labels": liveDispatchLabels(true),
+			"claim": nil, "blocked_by": blockers, "last_seq": seq, "resolved_repo": liveRepo,
 			"created_at": at, "updated_at": at, "resolved_priority": nil, "priority_from": nil,
 		},
 	})
+}
+
+func (r *flowLive) seedPhase(key string, at phase.Phase) {
+	r.t.Helper()
+	if err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		issue, err := r.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s before seeding its phase: %v", key, err)
+		}
+		if _, err := seedIssueAt(ctx, tx, r.records, *issue, at); err != nil {
+			return err
+		}
+		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: "spec-" + key,
+			Step: record.DesignStepSpec, LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	r.board.approve("spec-"+key, 1, 1)
 }
 
 func (r *flowLive) state() api.State {
@@ -173,6 +268,13 @@ func (r *flowLive) state() api.State {
 func (r *flowLive) stateOf(key string) api.Issue {
 	r.t.Helper()
 	return r.state().Issues[key]
+}
+
+func (r *flowLive) waitStatus(key, status string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, key+" reaches status "+status, func() bool {
+		return r.stateOf(key).Status == status
+	})
 }
 
 func (r *flowLive) waitSlot(key string) {
@@ -191,9 +293,22 @@ func (r *flowLive) runID(key string) int64 {
 	return id
 }
 
+func (r *flowLive) wantDelivered(step string, want ...int64) {
+	r.t.Helper()
+	now := r.clock.Now()
+	r.wantRuns(step, "delivered", want, `select id from flow_runs where project=$1 and delivery_repo=$2
+		and delivered_at > $3 and delivered_at <= $4 order by id`, r.cfg.Project, liveRepo, now.Add(-24*time.Hour), now)
+}
+
 func (r *flowLive) wantInFlight(step string, want ...int64) {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(r.t.Context(), `select id from flow_runs where project=$1 and ended_at is null order by id`, r.cfg.Project)
+	r.wantRuns(step, "in-flight", want, `select r.id from flow_runs r join issues i on i.key=r.issue and i.project=r.project
+		where r.project=$1 and i.repo=$2 and r.ended_at is null order by r.id`, r.cfg.Project, liveRepo)
+}
+
+func (r *flowLive) wantRuns(step, what string, want []int64, sql string, args ...any) {
+	r.t.Helper()
+	rows, err := r.st.Pool().Query(r.t.Context(), sql, args...)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -203,6 +318,6 @@ func (r *flowLive) wantInFlight(step string, want ...int64) {
 	}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
-		r.t.Fatalf("%s: in-flight run identities: got %v, want %v", step, got, want)
+		r.t.Fatalf("%s: %s run identities: got %v, want %v", step, what, got, want)
 	}
 }
