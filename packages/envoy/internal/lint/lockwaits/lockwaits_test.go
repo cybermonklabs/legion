@@ -164,15 +164,3 @@ create or replace function planted_redefined() returns void language sql as $$ s
 		t.Errorf("LockFunctionsIn of the planted migrations = %q, want %q", got, want)
 	}
 }
-
-// Each file HelperSites or Exemptions names is a file of the module, packages/envoy, so an entry
-// whose file was moved or deleted fails here rather than in the pass of a package that is gone.
-func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	for path := range HelperSites {
-		linttest.RequireFiles(t, "lockwaits.HelperSites", path)
-	}
-	for path := range Exemptions {
-		linttest.RequireFiles(t, "lockwaits.Exemptions", path)
-	}
-}

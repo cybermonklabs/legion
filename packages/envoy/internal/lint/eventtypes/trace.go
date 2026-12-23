@@ -15,56 +15,41 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// valueKind is how a stored value holds what it stores.
 type valueKind uint8
 
 const (
-	// plainValue is the value of its expression.
 	plainValue valueKind = iota
-	// elementValue is an element of its expression, which a range statement ranges over.
 	elementValue
-	// unfollowedValue is one of the several values of its expression, a value a compound
-	// assignment builds from the one before, or a key a range statement ranges over, none of which
-	// the rule follows.
 	unfollowedValue
 )
 
-// located is one value of the package's source, and how what holds it holds it.
 type located struct {
 	expr ast.Expr
 	kind valueKind
 }
 
-// paramPlace is a parameter of a function the package declares: which function, and its position.
 type paramPlace struct {
 	fn       *types.Func
 	index    int
 	variadic bool
 }
 
-// placedCall is one call of a function or method; shift is 1 for a method expression
-// (T.method(receiver, ...)), whose first argument is the receiver.
 type placedCall struct {
 	call   *ast.CallExpr
 	callee *types.Func
 	shift  int
 }
 
-// root is one value the package gives an event's type, or hands to another package's sink, and
-// where: the place a Write or a Fault names as its Into.
 type root struct {
 	value located
 	into  token.Pos
 }
 
-// traced is what following a value found: each string it can hold, with where each is written,
-// and each value on the way the rule cannot follow.
 type traced struct {
 	texts  map[string][]token.Pos
 	faults []placed
 }
 
-// placed is one value the rule cannot follow, and what it is.
 type placed struct {
 	at   token.Pos
 	what string
@@ -81,48 +66,25 @@ func (t *traced) fault(at token.Pos, what string) {
 	t.faults = append(t.faults, placed{at: at, what: what})
 }
 
-// tracer follows the values the package's non-test files give an event's type back to the
-// strings they can hold (the shapes the package comment names).
 type tracer struct {
 	pass *analysis.Pass
 	info *types.Info
 
-	// writes is every value the files store in each variable and struct field.
-	writes map[*types.Var][]located
-	// params places each parameter of a function or method the files declare.
-	params map[*types.Var]paramPlace
-	// declared is each function or method the files declare with a body.
-	declared map[*types.Func]bool
-	// calls is every call of each function or method of the package; interfaceCalls is every call
-	// of an interface method, by the method's Id.
+	writes         map[*types.Var][]located
+	params         map[*types.Var]paramPlace
+	declared       map[*types.Func]bool
 	calls          map[*types.Func][]placedCall
 	interfaceCalls map[string][]placedCall
-	// results is each value a declared function of one result returns.
-	results map[*types.Func][]located
-	// asValues are the functions the files use other than by calling them.
-	asValues map[*types.Func]bool
-	// opaque are the variables whose value the rule does not follow, each with the fault a value
-	// that reaches one is: the parameters of every function literal, whose calls it does not
-	// follow, and the receivers of the functions the files declare. A value that reaches one is a
-	// fault even where the body also stores in it.
-	opaque map[*types.Var]string
-	// following are the variables and functions being followed, which a cycle reaches again.
-	following map[types.Object]bool
+	results        map[*types.Func][]located
+	asValues       map[*types.Func]bool
+	opaque         map[*types.Var]string
+	following      map[types.Object]bool
 
-	// roots is each value the package gives an event's type, or hands to another package's sink;
-	// into is the root being followed.
-	roots []root
-	into  token.Pos
-	// joining counts the concatenations being followed: a value reached beneath one is joined to
-	// another string before it becomes an event's type.
-	joining int
-	// found and faults are what following the roots found.
-	found  []Write
-	faults []Fault
-	// sinkParams and sinkVars are the package's exported functions, fields and variables the rule
-	// followed, each with the first root it followed them from; unstored is each of those fields
-	// and variables the package stores no value in, with where the rule first read it. stores is
-	// the Key of each other package's sink the package stores a value in.
+	roots      []root
+	into       token.Pos
+	joining    int
+	found      []Write
+	faults     []Fault
 	sinkParams map[*types.Func]map[int]token.Pos
 	sinkVars   map[*types.Var]token.Pos
 	unstored   map[*types.Var]token.Pos
@@ -156,8 +118,6 @@ func newTracer(pass *analysis.Pass, files []*ast.File) *tracer {
 	return tr
 }
 
-// declare records each function and method file declares with a body, its parameters, and, for
-// one of one result, each value it returns.
 func (tr *tracer) declare(file *ast.File) {
 	for _, declaration := range file.Decls {
 		decl, ok := declaration.(*ast.FuncDecl)
@@ -194,15 +154,11 @@ func (tr *tracer) declare(file *ast.File) {
 	}
 }
 
-// index records what file stores, calls and uses as a value, and the parameters of its function
-// literals.
 func (tr *tracer) index(file *ast.File) {
 	called := map[*ast.Ident]bool{}
 	ast.Inspect(file, func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.AssignStmt:
-			// A compound assignment (s += x) stores a value built from the one before, and so does
-			// one of several results (a, b := f()): the rule follows neither.
 			plain := len(n.Lhs) == len(n.Rhs) && (n.Tok == token.ASSIGN || n.Tok == token.DEFINE)
 			for index, target := range n.Lhs {
 				if plain {
@@ -276,8 +232,6 @@ func (tr *tracer) index(file *ast.File) {
 	})
 }
 
-// foreignCall makes a root of each argument call passes to a parameter its callee, a function of
-// another package, marks as a sink.
 func (tr *tracer) foreignCall(call placedCall) {
 	var fact sinkParams
 	if !tr.pass.ImportObjectFact(call.callee, &fact) {
@@ -297,8 +251,6 @@ func (tr *tracer) foreignCall(call placedCall) {
 	}
 }
 
-// arguments is each argument call passes to the parameter at index of its callee, or the problem
-// that keeps the rule from telling.
 func arguments(call placedCall, index int, variadic bool) ([]ast.Expr, string) {
 	at := index + call.shift
 	args := call.call.Args
@@ -314,7 +266,6 @@ func arguments(call placedCall, index int, variadic bool) ([]ast.Expr, string) {
 	}
 }
 
-// store records value as written into the variable or field target names, if it names one.
 func (tr *tracer) store(target ast.Expr, value located) {
 	var object types.Object
 	switch e := ast.Unparen(target).(type) {
@@ -323,8 +274,6 @@ func (tr *tracer) store(target ast.Expr, value located) {
 			object = tr.info.Uses[e]
 		}
 	case *ast.IndexExpr:
-		// An element write (v[i] = x) changes what v holds in a way the rule does not follow, so a
-		// range over v is a fault.
 		tr.store(e.X, located{expr: value.expr, kind: unfollowedValue})
 		return
 	case *ast.SelectorExpr:
@@ -340,8 +289,6 @@ func (tr *tracer) store(target ast.Expr, value located) {
 	}
 }
 
-// indexLiteral records each field a struct literal writes: by its key, or, where the literal names
-// its type, by its position.
 func (tr *tracer) indexLiteral(literal *ast.CompositeLit) {
 	structure := tr.literalStruct(literal)
 	for index, element := range literal.Elts {
@@ -363,9 +310,6 @@ func (tr *tracer) indexLiteral(literal *ast.CompositeLit) {
 	}
 }
 
-// literalStruct is the struct a literal builds, as its type information holds it, so a literal
-// whose type is elided (an element of a slice, array or map literal, or under &) names one too;
-// nil for any other literal.
 func (tr *tracer) literalStruct(literal *ast.CompositeLit) *types.Struct {
 	typ := tr.info.TypeOf(literal)
 	if typ == nil {
@@ -378,8 +322,6 @@ func (tr *tracer) literalStruct(literal *ast.CompositeLit) *types.Struct {
 	return structure
 }
 
-// callee is the function or method a call names, the shift of its arguments, and the identifier
-// that names it.
 func (tr *tracer) callee(fun ast.Expr) (*types.Func, int, *ast.Ident) {
 	fun = ast.Unparen(fun)
 	switch generic := fun.(type) {
@@ -414,8 +356,6 @@ func (tr *tracer) callee(fun ast.Expr) (*types.Func, int, *ast.Ident) {
 	return nil, 0, nil
 }
 
-// collectRoots makes a root of each value the package stores in model.Event's Type, and in a
-// field or variable of another package that is a sink.
 func (tr *tracer) collectRoots() {
 	for variable, stored := range tr.writes {
 		if !isEventType(variable) {
@@ -432,7 +372,6 @@ func (tr *tracer) collectRoots() {
 	slices.SortFunc(tr.roots, func(a, b root) int { return cmp.Compare(a.into, b.into) })
 }
 
-// isEventType is whether variable is model.Event's Type field.
 func isEventType(variable *types.Var) bool {
 	if !variable.IsField() || variable.Name() != "Type" || variable.Pkg() == nil || variable.Pkg().Path() != modelPackage {
 		return false
@@ -453,7 +392,6 @@ func isEventType(variable *types.Var) bool {
 	return false
 }
 
-// followRoots follows each root and records what it found as Writes and Faults.
 func (tr *tracer) followRoots() {
 	for _, r := range tr.roots {
 		tr.into = r.into
@@ -474,20 +412,15 @@ func (tr *tracer) followRoots() {
 	}
 }
 
-// rootFault records a fault no root's following found: at is the value, into where it would
-// become an event's type.
 func (tr *tracer) rootFault(at, into token.Pos, what string) {
 	tr.faults = append(tr.faults, Fault{At: tr.site(at), What: what, Into: tr.site(into)})
 }
 
-// site names pos, a position in a file of the pass's package.
 func (tr *tracer) site(pos token.Pos) report.Site {
 	site, _ := report.SiteOf(tr.pass, pos)
 	return site
 }
 
-// exportSinks exports the object fact of each exported function, field and variable of the
-// package the rule followed, so the packages that import it follow what they pass and store there.
 func (tr *tracer) exportSinks() {
 	for fn, params := range tr.sinkParams {
 		fact := &sinkParams{}
@@ -501,9 +434,6 @@ func (tr *tracer) exportSinks() {
 	}
 }
 
-// unstoredSinks is each exported field and variable of the package the rule followed that the
-// package stores no value in, by its sinkVar Key, with the fault the root reports where no package
-// the server reaches stores one.
 func (tr *tracer) unstoredSinks() []Unstored {
 	var unstored []Unstored
 	for variable, at := range tr.unstored {
@@ -516,7 +446,6 @@ func (tr *tracer) unstoredSinks() []Unstored {
 	return unstored
 }
 
-// follow adds what value can hold to into, or the fault that it cannot be followed.
 func (tr *tracer) follow(value located, into *traced) {
 	at := value.expr.Pos()
 	switch value.kind {
@@ -557,7 +486,6 @@ func (tr *tracer) follow(value located, into *traced) {
 	into.fault(at, types.ExprString(value.expr))
 }
 
-// constant is the value of expr where it is a string constant.
 func (tr *tracer) constant(expr ast.Expr) (string, bool) {
 	value := tr.info.Types[expr].Value
 	if value == nil || value.Kind() != constant.String {
@@ -566,10 +494,6 @@ func (tr *tracer) constant(expr ast.Expr) (string, bool) {
 	return constant.StringVal(value), true
 }
 
-// followConcatenation adds each string a + chain can hold: each of its head's strings joined to
-// each of its tail's, with the faults of both. A side that holds no string and no fault (another
-// event's type, or its own value reached again through a cycle) would leave the product empty
-// and pass, so it is a fault.
 func (tr *tracer) followConcatenation(e *ast.BinaryExpr, into *traced) {
 	var head, tail traced
 	tr.joining++
@@ -590,9 +514,6 @@ func (tr *tracer) followConcatenation(e *ast.BinaryExpr, into *traced) {
 	}
 }
 
-// followObject follows a variable or field through every value stored in it and, for a parameter,
-// every argument passed to it. It answers false for an object it cannot follow, which its caller
-// reports as the value's expression.
 func (tr *tracer) followObject(object types.Object, at token.Pos, into *traced) bool {
 	named, ok := object.(*types.Var)
 	if !ok {
@@ -604,8 +525,6 @@ func (tr *tracer) followObject(object types.Object, at token.Pos, into *traced) 
 		return true
 	}
 	if isEventType(variable) {
-		// The type of another event holds what that event's writer set, a root of the writer's
-		// own pass, or what a row of the log holds, which a writer set when it appended the row.
 		return true
 	}
 	place, isParam := tr.params[variable]
@@ -649,7 +568,6 @@ func (tr *tracer) followObject(object types.Object, at token.Pos, into *traced) 
 	return true
 }
 
-// describe names a field or a package-level variable in a message.
 func describe(variable *types.Var) string {
 	if variable.IsField() {
 		return "the field " + variable.Name()
@@ -657,10 +575,6 @@ func describe(variable *types.Var) string {
 	return "the variable " + variable.Name()
 }
 
-// followArguments follows the argument each call of the package passes to a parameter: a call of
-// its function, and, for a method, a call of an interface method with the method's Id and
-// signature. A parameter of an exported function is a sink besides, whose calls in other packages
-// their own passes follow.
 func (tr *tracer) followArguments(place paramPlace, at token.Pos, into *traced) {
 	fn := place.fn
 	name := functionName(fn)
@@ -705,8 +619,6 @@ func (tr *tracer) followArguments(place paramPlace, at token.Pos, into *traced) 
 	}
 }
 
-// followCall follows a conversion through its operand, and a call of a function or method of the
-// package of one result through each value it returns; it reports a call of any other.
 func (tr *tracer) followCall(call *ast.CallExpr, into *traced) {
 	if tr.info.Types[call.Fun].IsType() && len(call.Args) == 1 {
 		tr.follow(located{expr: call.Args[0]}, into)
@@ -743,8 +655,6 @@ func (tr *tracer) followCall(call *ast.CallExpr, into *traced) {
 	}
 }
 
-// followElements follows each element of what a range statement ranges over: a literal, or a
-// variable that only literals are stored in.
 func (tr *tracer) followElements(ranged ast.Expr, into *traced) {
 	switch expr := ast.Unparen(ranged).(type) {
 	case *ast.CompositeLit:
@@ -764,7 +674,6 @@ func (tr *tracer) followElements(ranged ast.Expr, into *traced) {
 		stored := tr.writes[variable]
 		if _, isParam := tr.params[variable]; isParam || tr.opaque[variable] != "" || len(stored) == 0 ||
 			variable.IsField() || variable.Pkg() != tr.pass.Pkg ||
-			// Another package may store in an exported package-level variable.
 			variable.Exported() && variable.Parent() == variable.Pkg().Scope() ||
 			slices.ContainsFunc(stored, func(value located) bool { return value.kind != plainValue }) {
 			break
@@ -782,14 +691,11 @@ func (tr *tracer) followElements(ranged ast.Expr, into *traced) {
 	into.fault(ranged.Pos(), "an element of "+types.ExprString(ranged))
 }
 
-// isInterfaceMethod is whether fn is a method of an interface.
 func isInterfaceMethod(fn *types.Func) bool {
 	receiver := fn.Signature().Recv()
 	return receiver != nil && types.IsInterface(receiver.Type())
 }
 
-// functionName names fn in a message: "<package>.F", "<package>.T.M", or "<package>.M" for a
-// method of an interface literal.
 func functionName(fn *types.Func) string {
 	name := fn.Name()
 	if receiver := fn.Signature().Recv(); receiver != nil {

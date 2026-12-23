@@ -20,8 +20,9 @@
 // fragment of its text, with its reason, or is reported. Each lock of an exempt location must be
 // named by one entry and each entry must name one lock there (checkExemptions), so a new lock in an
 // exempt function is reported as unlisted. An entry that names no site is reported as stale, at its
-// declaration or its file's package clause, so a rename or a move is reported, and a site in both
-// lists is reported.
+// declaration or its file's package clause, so a rename or a move within a package the vet still
+// reads is reported; an entry whose whole package is gone is read by no pass. A site in both lists
+// is reported.
 //
 // A helper site's claim is checked from the source. In a function, or a field's function literals,
 // every call whose arguments carry the text of a lock that waits (argumentTexts) is a helper,
