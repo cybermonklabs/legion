@@ -47,14 +47,14 @@ private theorem attachedFreezeCuts {s t : RuleRunner.State} {p target issue epoc
     (configured : s.native.limits = some limits) (bound : s.modeIssue = some issue)
     (before : (s.native.drain.ledger s.fleet issue).epoch = epoch) :
     t.native.drain.workerCuts = (s.native.drain.freezeWorkers s.fleet issue (epoch+1)).workerCuts := by
-  have opaque := (move.attachedControlAgreesAtPhaseEdge configured bound rfl).2.1.symm.trans before
+  have priorEpoch := (move.attachedControlAgreesAtPhaseEdge configured bound rfl).2.1.symm.trans before
   cases move
   expose_names
   have same : issue = issue_1 := Option.some.inj (bound.symm.trans bound_1)
   subst issue_1
   cases move
   simp only [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached,
-    NativeDrain.mirrorsControl, NativeDrain.State.switchAttachedGrants, OpaqueModeDrain.State.fence, opaque]
+    NativeDrain.mirrorsControl, NativeDrain.State.switchAttachedGrants, OpaqueModeDrain.State.fence, priorEpoch]
   rfl
 
 private theorem fenceWritesExactWorkerCut (r : Runner Original) (n issue epoch : Nat) (old target : OpaqueModeDrain.Mode)
@@ -88,9 +88,9 @@ private theorem freezeIncludesPendingReservation (d : NativeDrain.State) (f : Ti
     apply List.mem_filter.mpr
     exact ⟨source, by simp [scope, sameEpoch, found, named, unissued, vacant, undisposed]⟩
   change worker ∈ ((if pool.isEmpty then d.workerCuts else put d.workerCuts (issue, epoch+1) (some pool)) (issue, epoch+1)).getD []
-  cases exists : pool with
-  | nil => rw [exists] at picked; cases picked
-  | cons first tail => simpa [exists, put] using picked
+  cases splitPool : pool with
+  | nil => rw [splitPool] at picked; cases picked
+  | cons first tail => simpa [splitPool, put] using picked
 
 /-- When the first fence finds this exact worker still reserved without
 an attempt, it freezes that worker. The actual first conclusion therefore

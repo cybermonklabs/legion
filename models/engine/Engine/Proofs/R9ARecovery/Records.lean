@@ -23,7 +23,7 @@ import Engine.Proofs.R9ARecovery.FenceSettlement
 import Engine.Proofs.R9ARecovery.AskOrigin
 import Engine.Proofs.R9ARecovery.AskRecovery
 import Engine.Proofs.R9ARecovery.DecisionRecovery
-import Engine.Proofs.R9ARecovery.LegacyCoverage
+import Engine.Proofs.R9ARecovery.CoverageAssembly
 import Engine.Proofs.R9ARecovery.WorkerCommit
 import Engine.Proofs.R9ARecovery.WorkerSettlement
 import Engine.Proofs.R9ARecovery.PreTicketWindow

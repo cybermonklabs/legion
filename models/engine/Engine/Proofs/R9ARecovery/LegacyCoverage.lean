@@ -29,7 +29,7 @@ private theorem legacyCaptureHadExactSource (s : NativeDutyDrain.State) (f : Tim
       decide (stored.installed = some epoch) &&
         (decide (stored.source.clock.key.issue = issue ∧ NativeDutyDrain.source f (.work id) = some (inheritedDebt stored) ∧
           (NativeDuties.world f).dispatch.decided id = none) &&
-        ((NativeDuties.world f).dispatch.issues issue).any fun row =>
+        ((NativeDuties.world f).dispatch.issues issue).any fun (row : Issue) =>
           letI : Decidable row.active := by unfold Issue.active; infer_instance
           decide (row.key issue = stored.source.clock.key ∧ row.active))) = some entry at captured
     cases stored : s.workerNudges (issue, id) with
@@ -45,7 +45,7 @@ private theorem legacyCaptureHadExactSource (s : NativeDutyDrain.State) (f : Tim
             (entry.installed = some epoch) ∧
             (entry.source.clock.key.issue = issue ∧ NativeDutyDrain.source f (.work id) = some (inheritedDebt entry) ∧
               (NativeDuties.world f).dispatch.decided id = none) ∧
-            ((NativeDuties.world f).dispatch.issues issue).any (fun row =>
+            ((NativeDuties.world f).dispatch.issues issue).any (fun (row : Issue) =>
               letI : Decidable row.active := by unfold Issue.active; infer_instance
               decide (row.key issue = entry.source.clock.key ∧ row.active)) = true := by
           simpa only [Bool.and_eq_true, decide_eq_true_eq] using guard
@@ -57,9 +57,10 @@ private theorem legacyCaptureHadExactSource (s : NativeDutyDrain.State) (f : Tim
           cases found : (NativeDuties.world f).dispatch.issues issue with
           | none => simp [found] at chooses
           | some row =>
-            have current : row.key issue = entry.source.clock.key ∧ row.active := by simpa [found] using chooses
+            have current : row.key issue = entry.source.clock.key ∧ row.active :=
+              of_decide_eq_true (by simpa [found] using chooses)
             exact ⟨id, clock, rfl, stored, read, congrArg Debt.nudged equal, source, congrArg Debt.key equal,
-              row, found, current.1⟩
+              row, rfl, current.1⟩
       · cases captured
 
 private theorem legacyCutsResolveWhenDebtRetained (s : NativeDutyDrain.State) (f : TimedFleet.State)
@@ -76,15 +77,18 @@ private theorem legacyCutsResolveWhenDebtRetained (s : NativeDutyDrain.State) (f
   have named : row.key issue = entry.source.clock.key := by simpa only [scope] using key.symm
   change ((s.legacyWorkerCuts (issue, epoch, .work id)).bind fun record =>
     if s.workerNudges (issue, id) = some record then
-      if ((NativeDuties.world f).dispatch.decided id).isSome then some ⟨inheritedDebt record, .handled⟩
-      else if ((NativeDuties.world f).dispatch.issues issue).any (fun x =>
+      if ((NativeDuties.world f).dispatch.decided id).isSome then
+        some (⟨inheritedDebt record, .handled⟩ : NativeDutyDrain.Disposition)
+      else if ((NativeDuties.world f).dispatch.issues issue).any (fun (x : Issue) =>
         decide (x.key issue ≠ record.source.clock.key ∨ x.closed = some record.source.clock.key) ||
-        x.stopped.any (fun stop => decide (stop.stopped = record.source.clock.key))) then some ⟨inheritedDebt record, .cancelled⟩
+        x.stopped.any (fun stop => decide (stop.stopped = record.source.clock.key))) then
+          some (⟨inheritedDebt record, .cancelled⟩ : NativeDutyDrain.Disposition)
       else if decide (record.source.clock.key.issue = issue ∧ NativeDutyDrain.source f (.work id) = some (inheritedDebt record) ∧
         (NativeDuties.world f).dispatch.decided id = none) &&
-        ((NativeDuties.world f).dispatch.issues issue).any (fun x =>
+        ((NativeDuties.world f).dispatch.issues issue).any (fun (x : Issue) =>
           letI : Decidable x.active := by unfold Issue.active; infer_instance
-          decide (x.key issue = record.source.clock.key ∧ x.active)) then some ⟨inheritedDebt record, .carry⟩
+          decide (x.key issue = record.source.clock.key ∧ x.active)) then
+            some (⟨inheritedDebt record, .carry⟩ : NativeDutyDrain.Disposition)
       else none
     else none).isSome = true
   cases decided : (NativeDuties.world f).dispatch.decided id <;>
@@ -189,11 +193,11 @@ theorem survivingLegacyFenceHasTypedCoverage (r : Runner Original) (boot : Boots
       exact (R9BSilent.frozenWorkNudgeStays r n id clock .a1 target limits (cfg n) stored exactDrain).trans
         (previous bounded)
   obtain ⟨k, exactCut⟩ := Nat.exists_eq_add_of_le later
-  have notNudged := exactCut.symm ▸ nudgeStill k (by omega)
+  have notNudged : (world (r.state m)).daemon.nudged id = none := exactCut.symm ▸ nudgeStill k (by omega)
   have exactSource : NativeDutyDrain.source (timed (r.state m)) (.work id) = some (inheritedDebt entry) := by
     change ((world (r.state m)).dispatch.obligations id).map _ = _
     rw [clockSaved]
-    change some ⟨clock.key, clock.since, clock.deadline, (world (r.state m)).daemon.nudged id⟩ = _
+    change some (⟨clock.key, clock.since, clock.deadline, (world (r.state m)).daemon.nudged id⟩ : Debt) = _
     rw [notNudged]
     change ((world (r.state fence)).dispatch.obligations id).map _ = _ at source
     rw [obligation, Option.map_some, unwritten] at source
