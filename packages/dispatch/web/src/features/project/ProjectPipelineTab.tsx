@@ -26,16 +26,8 @@ import {
   TelemetryUnread,
 } from "./project-flow";
 
-/** What the tables name a row that covers all seven days. */
 const SEVEN_DAYS = "7 days";
 
-/**
- * The project page's Pipeline tab: the project's CI runs, its slowest jobs, the jobs that failed in
- * the last 24 hours and its lead times over the seven UTC days ending today, each number as
- * Dispatch's telemetry views served it. Its header is one line: the seven days Dispatch read and
- * when it computed the answer. A read that fails after one answered keeps that answer under the
- * failure.
- */
 export function ProjectPipelineTab({ project }: { project: string }): ReactNode {
   const query = useQuery(projectPipelineQuery(project));
   const pipeline = query.data;
@@ -79,7 +71,6 @@ export function ProjectPipelineTab({ project }: { project: string }): ReactNode 
   );
 }
 
-/** The jobs of the seven days with the longest median, longest first, as served. */
 function SlowestJobsTable({ jobs }: { jobs: readonly ProjectCIJob[] }): ReactNode {
   return (
     <TableShell label="Slowest jobs" size="compact">
@@ -118,8 +109,6 @@ function SlowestJobsTable({ jobs }: { jobs: readonly ProjectCIJob[] }): ReactNod
   );
 }
 
-/** The jobs with a failure in the 24 hours before the read, most failures first, as served. A
- *  job whose last failed run Dispatch names links that run on GitHub. */
 function FailingJobsTable({ jobs }: { jobs: readonly ProjectCIJob[] }): ReactNode {
   return (
     <TableShell
@@ -169,8 +158,6 @@ function FailingJobsTable({ jobs }: { jobs: readonly ProjectCIJob[] }): ReactNod
   );
 }
 
-/** Each job's row, its repository and workflow first and then the cells `cells` gives it, or one
- *  row with `empty` across the table's `columns` where there is no job. */
 function JobRows({
   cells,
   columns,

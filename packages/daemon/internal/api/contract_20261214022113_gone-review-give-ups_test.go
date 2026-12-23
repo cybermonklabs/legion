@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A caller that states a contract below the gone-review-give-ups entry and at or above
-// intakeGiveUpsContract is served `intakeGiveUps.newest` without the record given up `gone`, whose
-// reason its reader refuses the whole body for, and with every other record as it stands; a caller
-// at the entry's own number is served the record.
-//
-// Control: take the entry's value strip away, and the caller below is served the `gone` record.
 func TestACallerBelowTheGoneEntryIsServedNoGoneGiveUp(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
