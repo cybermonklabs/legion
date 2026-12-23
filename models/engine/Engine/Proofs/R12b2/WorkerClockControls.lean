@@ -33,16 +33,21 @@ private theorem clockStep (rules : Rules) {s : RuleRunner.State}
 
 private def dueSample (merge : OpaqueMerge.State) : RuleRunner.State := ticked (WorkerLaunch.runningState merge)
 
-set_option maxHeartbeats 1200000 in
-private theorem heartbeat (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (dueSample merge) .agent (.workerClock (.heartbeat 7)) (dueSample merge) ∧
-    RuleRunner.Step heartbeatFault (dueSample merge) .agent (.workerClock (.heartbeat 7))
-      { dueSample merge with fleet := heartbeatFault.afterWorkerClock (dueSample merge).fleet (.heartbeat 7) } := by
-  let s := dueSample merge
-  have worker : NativeWorker.Step {} s.native.spent s.native.sessionProvenance s.native.workers s.fleet .agent
-      (.heartbeat 7) s.native.workers s.fleet := .heartbeat _ _ 7 key rfl
-  exact ⟨.workerClock _ {} rfl worker (by intro i h; cases h),
-    .workerClock _ {} rfl worker (by intro i h; cases h)⟩
+private theorem heartbeat {s : RuleRunner.State} {limits : NativeTiming.Limits}
+    (configured : s.native.limits = some limits)
+    (notAttached : s.modeIssue = none)
+    (running : (world s).daemon.attempts 7 = some ⟨key, .worker, .running⟩) :
+    RuleRunner.Step Original s .agent (.workerClock (.heartbeat 7)) s ∧
+    RuleRunner.Step heartbeatFault s .agent (.workerClock (.heartbeat 7))
+      { s with fleet := heartbeatFault.afterWorkerClock s.fleet (.heartbeat 7) } := by
+  have worker : NativeWorker.Step limits s.native.spent s.native.sessionProvenance s.native.workers s.fleet .agent
+    (.heartbeat 7) s.native.workers s.fleet := .heartbeat _ _ 7 key running
+  have keeps (f : TimedFleet.State) : s.keepsMode f := by
+    intro i attached
+    rw [notAttached] at attached
+    cases attached
+  exact ⟨.workerClock s limits configured worker (keeps _),
+    .workerClock s limits configured worker (keeps _)⟩
 
 set_option maxHeartbeats 1200000 in
 /-- The worker came from an empty boot and a real activation of its durable
@@ -56,8 +61,8 @@ theorem bootedHeartbeatFork (merge : OpaqueMerge.State) :
       RuleRunner.Step heartbeatFault before .agent (.workerClock (.heartbeat 7)) bad ∧
       (world bad).daemon.clocks 7 = some 1 ∧ bad.native.spent = before.native.spent := by
   obtain ⟨boot, _, _, _, _⟩ := WorkerLaunch.runningWorkerFromBoot merge
-  exact ⟨dueSample merge, _, .next boot (clockStep Original rfl rfl rfl rfl), rfl, rfl,
-    (heartbeat merge).1, (heartbeat merge).2, rfl, rfl⟩
+  have fork := heartbeat (s := dueSample merge) (limits := {}) rfl rfl rfl
+  exact ⟨dueSample merge, _, .next boot (clockStep Original rfl rfl rfl rfl), rfl, rfl, fork.1, fork.2, rfl, rfl⟩
 
 /-- Both arms reach the budget after metering a real worker turn. The selected
 fault removes exhaustion but keeps the clock and metering; its first tick

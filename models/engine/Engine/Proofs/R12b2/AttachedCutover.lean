@@ -741,7 +741,11 @@ theorem exactOpaqueStaleStart (merge : OpaqueMerge.State)
   refine ⟨?_, original, a, b, opaqueInput, opaqueInput, 5, (0, oldStart), bootA, bootB, fitA, fitB,
     mutantFixed, sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl), ?_, ?_, ?_, fairA, fairB,
     ?_, ?_, ?_, ?_, original a opaqueInput bootA fitA fairA, rejects⟩
-  · decide
+  · unfold SingleFault
+    refine Or.inr ⟨fun h => h rfl, Or.inr ⟨fun h => h rfl, Or.inl ⟨by decide, ?_⟩⟩⟩
+    intro q member
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+    rcases member with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> exact fun differs => differs rfl
   · exact ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
       fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl⟩
   · intro n early
