@@ -235,7 +235,7 @@ theorem conclusionLeavesLateDutyUnrecorded (r : Runner Original) {m issue old : 
     (r.state (m + 1)).native.dutyDrain.successors (issue, old, duty) = none := by
   rw [conclusionWritesExactDuties r configured cutover]
   simp only [NativeDutyDrain.State.installWorkerNudges, NativeDutyDrain.State.conclude,
-    true_and, ↓reduceIte, unwritten, uninstalled, Option.none_orElse]
+    true_and, ↓reduceIte, unwritten, uninstalled, Option.orElse]
   cases owner with
   | a2 => simp [NativeDutyDrain.State.resolveWithoutProposal unwritten noProposal]
   | a1 =>
@@ -245,9 +245,9 @@ theorem conclusionLeavesLateDutyUnrecorded (r : Runner Original) {m issue old : 
     | work id =>
       constructor
       · change ((r.state m).native.dutyDrain.legacyWorkerCuts (issue, old, .work id)).bind _ = none
-        simp only [noLegacyCut, Option.none_bind]
+        rw [noLegacyCut] <;> rfl
       · change (((r.state m).native.dutyDrain.legacyWorkerCuts (issue, old, .work id)).bind _).bind _ = none
-        simp only [noLegacyCut, Option.none_bind]
+        rw [noLegacyCut] <;> rfl
 
 #print axioms conclusionLeavesLateDutyUnrecorded
 

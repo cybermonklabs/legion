@@ -187,6 +187,35 @@ private def secondWritten (merge : OpaqueMerge.State) := committed (authored (co
 private def firstRegistered (merge : OpaqueMerge.State) := registered (declared (secondWritten merge) 5)
 private def differentDeclaration (merge : OpaqueMerge.State) := declared (firstRegistered merge) 6
 
+private theorem divergentPrefix (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (first merge) ∧
+    RuleRunner.Path Original (first merge) (differentDeclaration merge) := by
+  let init := first merge
+  let a := authored init 5
+  let b := committed a 5
+  let c := authored b 6
+  let d := secondWritten merge
+  let e := declared d 5
+  let f := firstRegistered merge
+  have prefixTo (n : Nat) (limit : n ≤ 10) :
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (R9.dutyDepartureState merge n) := by
+    induction n with
+    | zero => exact .initial
+    | succ n ih => exact (ih (by omega)).next (R9.dutyDeparturePrefixEdge merge n (by omega)).1
+  have openSlot (s : RuleRunner.State) (x : (fleet s).occupied = [⟨3, key, ⟨1, 0⟩, .needsGrant⟩])
+      (grant : (fleet s).grantReplies 3 = some (.committed ⟨0, 2⟩)) : (fleet s).hasAdmittedSlot key :=
+    ⟨_, x.symm ▸ List.mem_cons_self .., rfl, Or.inr ⟨_, grant⟩⟩
+  have cuts : LiveCut init ∧ LiveCut a ∧ LiveCut b ∧ LiveCut c ∧ LiveCut d ∧ LiveCut e ∧ LiveCut f := by
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+      exact ⟨rfl, rfl, rfl, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩,
+        List.mem_cons_self .., openSlot _ rfl rfl, ⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl,
+        (by intro h; cases h), rfl, rfl⟩
+  obtain ⟨ci, ca, cb, cc, cd, ce, cf⟩ := cuts
+  refine ⟨prefixTo 10 (by decide), ((((((RuleRunner.Path.initial.next (authorEdge init 5 ci rfl rfl)).next
+    (commitEdge a 5 ca rfl rfl rfl rfl rfl)).next (authorEdge b 6 cb rfl rfl)).next
+    (commitEdge c 6 cc rfl rfl rfl rfl rfl)).next (declareEdge d 5 cd rfl)).next
+    (registerEdge e ce rfl rfl rfl)).next (declareEdge f 6 cf rfl)⟩
+
 /-- The accepted wait and newly declared wait can differ at a real departure.
 The old unanswered registration blocks retry; the new declaration is not an
 accepted wait. The same native duty and clock are still open. -/
@@ -201,45 +230,19 @@ theorem departureUnderDivergentWait (merge : OpaqueMerge.State) :
       (∀ id, ¬ CurrentWait after key id) ∧ ¬ ArchitectOwed after key ∧
       ∀ id, ¬ (world after).currentArchitect key id := by
   let init := first merge
-  let a := authored init 5
-  let b := committed a 5
-  let c := authored b 6
-  let d := secondWritten merge
-  let e := declared d 5
-  let f := firstRegistered merge
   let g := differentDeclaration merge
   let z := finished g
-  have prefixTo (n : Nat) (limit : n ≤ 10) :
-      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (R9.dutyDepartureState merge n) := by
-    induction n with
-    | zero => exact .initial
-    | succ n ih => exact (ih (by omega)).next (R9.dutyDeparturePrefixEdge merge n (by omega)).1
-  have openSlot (s : RuleRunner.State) (x : (fleet s).occupied = [⟨3, key, ⟨1, 0⟩, .needsGrant⟩])
-      (grant : (fleet s).grantReplies 3 = some (.committed ⟨0, 2⟩)) : (fleet s).hasAdmittedSlot key :=
-    ⟨_, x.symm ▸ List.mem_cons_self .., rfl, Or.inr ⟨_, grant⟩⟩
-  have cuts : LiveCut init ∧ LiveCut a ∧ LiveCut b ∧ LiveCut c ∧ LiveCut d ∧ LiveCut e ∧ LiveCut f ∧ LiveCut g := by
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
-      exact ⟨rfl, rfl, rfl, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩,
-        List.mem_cons_self .., openSlot _ rfl rfl, ⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl,
-        (by intro h; cases h), rfl, rfl⟩
-  obtain ⟨ci, ca, cb, cc, cd, ce, cf, cg⟩ := cuts
-  have aEdge := authorEdge init 5 ci rfl rfl
-  have bEdge := commitEdge a 5 ca rfl rfl rfl rfl rfl
-  have cEdge := authorEdge b 6 cb rfl rfl
-  have dEdge := commitEdge c 6 cc rfl rfl rfl rfl rfl
-  have eEdge := declareEdge d 5 cd rfl
-  have fEdge := registerEdge e ce rfl rfl rfl
-  have gEdge := declareEdge f 6 cf rfl
+  obtain ⟨booted, registeredPath⟩ := divergentPrefix merge
   have endEdge : RuleRunner.Step Original g .daemon (.fleet (label (.attemptEnded 3))) z :=
     lift (.endAttempt _ 3 ⟨key, .architect, .running⟩ rfl (by decide)) rfl trivial ⟨_, rfl, rfl⟩
       trivial trivial rfl rfl ⟨trivial, trivial⟩
       (blankCapture (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
   have waiting : (world z).openPersonWait key := ⟨5, ask, rfl, rfl, rfl, rfl⟩
-  refine ⟨init, g, z, prefixTo 10 (by decide), ?_,
-    .next (.next (.next (.next (.next (.next (.next .initial aEdge) bEdge) cEdge) dEdge) eEdge) fEdge) gEdge,
-    cg.architect, endEdge, ⟨_, rfl, rfl, rfl⟩, rfl, waiting, rfl,
+  refine ⟨init, g, z, booted, ?_, registeredPath, ⟨rfl, rfl⟩, endEdge,
+    ⟨_, rfl, rfl, rfl⟩, rfl, waiting, rfl,
     ⟨ask, rfl, rfl, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩⟩, rfl, ?_, ?_, ?_⟩
-  · refine ⟨⟨_, rfl, rfl, rfl⟩, ci.current, ci.admitted, ?_, Or.inl ⟨3, ci.architect⟩⟩
+  · refine ⟨⟨_, rfl, rfl, rfl⟩, ⟨row, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ?_, Or.inl ⟨3, rfl, rfl⟩⟩
     rintro ⟨_, _, absent, _⟩
     cases absent
   · rintro id ⟨_, _, _, _, old, new, _⟩
@@ -253,6 +256,270 @@ theorem departureUnderDivergentWait (merge : OpaqueMerge.State) :
     cases stale.2
 
 #print axioms departureUnderDivergentWait
+
+private def answered (s : RuleRunner.State) (id owed : Nat) : RuleRunner.State :=
+  let f := NativeDuties.recordAnswer s.fleet id owed ask
+  { s with fleet := f, native := { s.native with
+    duties := s.native.duties.markSource (.answer id) key owed
+    choice := s.native.captureChoice s.fleet f } }
+
+private theorem answerEdge (s : RuleRunner.State) (id owed : Nat)
+    (quiet : s.native.pendingInput = none) (unattached : s.modeIssue = none)
+    (known : (world s).dispatch.personAsks id = some ask)
+    (unanswered : (world s).dispatch.personAnswers id = none)
+    (fresh : NativeDuties.FreshOwed s.native.duties s.fleet owed) :
+    RuleRunner.Step Original s .dispatch (.duties (.answer id owed)) (answered s id owed) :=
+  .duties _ (by simp [RuleRunner.Rules.allowsNormal, quiet]) (.answer _ _ _ id owed ask known unanswered fresh)
+    (by intro i h; rw [unattached] at h; cases h)
+
+private def beforeFence (merge : OpaqueMerge.State) := answered (differentDeclaration merge) 6 7
+
+private def fenced (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := beforeFence merge
+  let f := NativeDrain.reflect s.fleet 0 row .a2 1
+  { s with fleet := f, native := { s.native with
+    drain := (s.native.drain.freezeWorkers s.fleet 0 1).setControl 0 {phase := .draining .a2 .a1, epoch := 1}
+    dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
+
+private theorem fenceEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (beforeFence merge) .dispatch (.drain (.fence 0 .a1)) (fenced merge) :=
+  .drain _ rfl (.fence _ _ 0 row .a2 .a1 rfl (by intro h; cases h) rfl rfl rfl (by decide))
+    (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
+
+private def completed (s : RuleRunner.State) (addr : NativeDrain.Addr) : RuleRunner.State :=
+  { s with native := { s.native with drain := s.native.drain.setRows 0
+    ((s.native.drain.rows 0).dispose addr .completed) } }
+
+private theorem completionEdge (s : RuleRunner.State) (addr : NativeDrain.Addr) (effect : OpaqueModeDrain.Effect)
+    (gap : s.gap = none) (unattached : s.modeIssue = none)
+    (phase : NativeDrain.InDrain s.native.drain s.fleet 0)
+    (openEffect : NativeDrain.Open s.native.drain 0 addr effect)
+    (receipt : (s.native.drain.rows 0).receipts addr = some 0)
+    (strict : 0 < (s.native.drain.ledger s.fleet 0).epoch) :
+    RuleRunner.Step Original s .dispatch (.drain (.complete 0 addr)) (completed s addr) := by
+  have actual := NativeDrain.Step.complete s.native.drain s.fleet 0 addr effect 0 phase openEffect receipt strict
+  have agrees : s.keepsMode s.fleet := by intro i h; rw [unattached] at h; cases h
+  simpa only [completed, gap, Option.map_none, RuleRunner.Rules.afterNativeDutyDrain] using
+    (RuleRunner.Step.drain (rules := Original) s rfl actual agrees (Or.inr (Or.inl rfl)) trivial)
+
+private def ordinarySettled (merge : OpaqueMerge.State) : RuleRunner.State :=
+  completed (completed (completed (completed (completed (fenced merge) (.admissionGrant 0, 3))
+    (.start, 3)) (.executionGrant, 3)) (.personAsk, 5)) (.personAsk, 6)
+
+private theorem completesOrdinary (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (fenced merge) (ordinarySettled merge) := by
+  let s := fenced merge
+  let a := completed s (.admissionGrant 0, 3)
+  let b := completed a (.start, 3)
+  let c := completed b (.executionGrant, 3)
+  let d := completed c (.personAsk, 5)
+  refine (((((RuleRunner.Path.initial).next ?_).next ?_).next ?_).next ?_).next ?_
+  · exact completionEdge s (.admissionGrant 0, 3) ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl
+      ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by decide)
+  · exact completionEdge a (.start, 3) ⟨3, .start, .a2, 0⟩ rfl rfl
+      ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by decide)
+  · exact completionEdge b (.executionGrant, 3) ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
+      ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by decide)
+  · exact completionEdge c (.personAsk, 5) ⟨5, .personAsk, .a2, 0⟩ rfl rfl
+      ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by decide)
+  · exact completionEdge d (.personAsk, 6) ⟨6, .personAsk, .a2, 0⟩ rfl rfl
+      ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by decide)
+
+private def deliveredDebt : NativeDutyDrain.Debt := ⟨key, 0, 1, none⟩
+
+private def proposed (s : RuleRunner.State) (id : Nat) : RuleRunner.State :=
+  { s with native := { s.native with dutyDrain := s.native.dutyDrain.record 0 0 (.work id) ⟨deliveredDebt, .carry⟩ } }
+
+private theorem carryEdge (s : RuleRunner.State) (id : Nat)
+    (config : s.native.limits.isSome)
+    (live : (s.native.drain.ledger s.fleet 0).process ≠ .crashed)
+    (epoch : (s.native.drain.ledger s.fleet 0).epoch = 1)
+    (phase : (s.native.drain.ledger s.fleet 0).phase = .draining .a2 .a1)
+    (fresh : s.native.dutyDrain.dispositions (0, 0, .work id) = none)
+    (unproposed : s.native.dutyDrain.proposals (0, 0, .work id) = none)
+    (frozen : s.native.dutyDrain.snapshots (0, 0, .work id) = some deliveredDebt)
+    (strictCut : s.native.dutyDrain.growingCuts (0, 0) = none)
+    (eligible : NativeDutyDrain.eligible s.fleet 0 (.work id) = some deliveredDebt) :
+    RuleRunner.Step Original s .dispatch (.dutyDrain 0 0 (.work id) ⟨deliveredDebt, .carry⟩) (proposed s id) :=
+  .dutyDrain _ _ _ _ _ ⟨config, live, epoch, fresh, .a1, phase, Or.inl ⟨unproposed,
+    .carry _ _ ((NativeDutyDrain.State.frozenCut strictCut).trans frozen) eligible ⟨rfl, rfl, rfl, fun _ h => h⟩⟩⟩
+
+private def typedSettled (merge : OpaqueMerge.State) := proposed (proposed (ordinarySettled merge) 4) 7
+
+private theorem completesProposals (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (ordinarySettled merge) (typedSettled merge) := by
+  have direct4 : NativeDutyDrain.eligible (beforeFence merge).fleet 0 (.work 4) = some deliveredDebt :=
+    NativeDutyDrain.eligibleOfSource rfl rfl ⟨row, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩
+  have direct7 : NativeDutyDrain.eligible (beforeFence merge).fleet 0 (.work 7) = some deliveredDebt :=
+    NativeDutyDrain.eligibleOfSource rfl rfl ⟨row, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩
+  have snap4 : (ordinarySettled merge).native.dutyDrain.snapshots (0, 0, .work 4) = some deliveredDebt := by
+    change (NativeDutyDrain.eligible (beforeFence merge).fleet 0 (.work 4)).orElse (fun _ => none) = _
+    rw [direct4]
+    rfl
+  have snap7 : (proposed (ordinarySettled merge) 4).native.dutyDrain.snapshots (0, 0, .work 7) = some deliveredDebt := by
+    change (NativeDutyDrain.eligible (beforeFence merge).fleet 0 (.work 7)).orElse (fun _ => none) = _
+    rw [direct7]
+    rfl
+  have current : (fenced merge).fleet.current key := ⟨{row with modeEpoch := 1}, rfl, rfl, Or.inl rfl⟩
+  exact (.next (.next .initial
+    (carryEdge (ordinarySettled merge) 4 rfl (by intro h; cases h) rfl rfl rfl rfl snap4 rfl
+      (NativeDutyDrain.eligibleOfSource rfl rfl current ⟨_, rfl, rfl, rfl⟩)))
+    (carryEdge (proposed (ordinarySettled merge) 4) 7 rfl (by intro h; cases h) rfl rfl rfl rfl snap7 rfl
+      (NativeDutyDrain.eligibleOfSource rfl rfl current ⟨_, rfl, rfl, rfl⟩)))
+
+private theorem ordinaryCoverage (merge : OpaqueMerge.State) :
+    ((typedSettled merge).native.drain.ledger (typedSettled merge).fleet 0).covered := by
+  intro addr effect known
+  have casesOfAddress : addr = (.admissionGrant 0, 3) ∨ addr = (.start, 3) ∨
+      addr = (.executionGrant, 3) ∨ addr = (.personAsk, 5) ∨ addr = (.personAsk, 6) := by
+    obtain ⟨kind, id⟩ := addr
+    cases kind <;> try cases known
+    case admissionGrant generation =>
+      by_cases same : id = 3
+      · subst id
+        by_cases gen : generation = 0
+        · subst generation
+          exact Or.inl rfl
+        · change (if decide (0 = generation) then _ else none).orElse (fun _ => none) = some effect at known
+          simp [Ne.symm gen] at known
+      · change (if decide (3 = id ∧ _) && _ && _ then _ else none).orElse (fun _ => none) = some effect at known
+        simp [Ne.symm same] at known
+    case start =>
+      by_cases same : id = 3
+      · subst id; exact Or.inr (Or.inl rfl)
+      · change (if decide (3 = id ∧ _) && _ then _ else none).orElse (fun _ => none) = some effect at known
+        simp [Ne.symm same] at known
+    case executionGrant =>
+      by_cases same : id = 3
+      · subst id; exact Or.inr (Or.inr (Or.inl rfl))
+      · change (if id = 3 then _ else none).orElse (fun _ => none) = some effect at known
+        simp [same] at known
+    case personAsk =>
+      by_cases five : id = 5
+      · subst id; exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+      by_cases six : id = 6
+      · subst id; exact Or.inr (Or.inr (Or.inr (Or.inr rfl)))
+      change (if decide (6 = id ∧ _) && _ then _ else none).orElse
+        (fun _ => (if decide (5 = id ∧ _) && _ then _ else none).orElse (fun _ => none)) = some effect at known
+      simp [Ne.symm five, Ne.symm six] at known
+  rcases casesOfAddress with rfl | rfl | rfl | rfl | rfl <;> exact ⟨.completed, rfl⟩
+
+private theorem typedResolves (merge : OpaqueMerge.State) (id : Nat) (which : id = 4 ∨ id = 7) :
+    (typedSettled merge).native.dutyDrain.resolve (typedSettled merge).fleet 0 0 (.work id) =
+      some ⟨deliveredDebt, .carry⟩ := by
+  have valid : (typedSettled merge).fleet.current key := ⟨{row with modeEpoch := 1}, rfl, rfl, Or.inl rfl⟩
+  have either : NativeDutyDrain.eligible (typedSettled merge).fleet 0 (.work id) = some deliveredDebt := by
+    rcases which with rfl | rfl <;>
+      exact NativeDutyDrain.eligibleOfSource rfl rfl valid ⟨_, rfl, rfl, rfl⟩
+  rcases which with rfl | rfl <;> apply NativeDutyDrain.State.resolveCarry rfl rfl (by intro h; exact h rfl) _ either
+  all_goals
+    rintro (⟨x, found, bad⟩ | impossible)
+    · have known : ({row with modeEpoch := 1} : Issue) = x := Option.some.inj found
+      subst x
+      rcases bad with run | closed | ⟨_, stopped, _⟩
+      · exact run rfl
+      · cases closed
+      · cases stopped
+    · exact impossible
+
+private theorem supportsTypedCut (merge : OpaqueMerge.State) (duty : NativeDuties.Duty) :
+    (∃ debt, (typedSettled merge).native.dutyDrain.cut (typedSettled merge).fleet 0 .a2 0 duty = some debt) ∨
+    (∃ record, (typedSettled merge).native.dutyDrain.proposals (0, 0, duty) = some record) →
+      duty = .work 4 ∨ duty = .work 7 := by
+  rintro (⟨debt, found⟩ | ⟨record, found⟩)
+  · rw [NativeDutyDrain.State.frozenCut rfl] at found
+    have eligible : NativeDutyDrain.eligible (beforeFence merge).fleet 0 duty = some debt := by
+      change (NativeDutyDrain.eligible (beforeFence merge).fleet 0 duty).orElse (fun _ => none) = some debt at found
+      cases h : NativeDutyDrain.eligible (beforeFence merge).fleet 0 duty <;> simpa [h] using found
+    have source := (NativeDutyDrain.eligibleSource eligible).1
+    cases duty with
+    | parent id => cases source
+    | refusal id => cases source
+    | work id =>
+      by_cases four : id = 4
+      · exact Or.inl (congrArg NativeDuties.Duty.work four)
+      by_cases seven : id = 7
+      · exact Or.inr (congrArg NativeDuties.Duty.work seven)
+      change (put (put (fun _ => none) 4 (some _)) 7 (some _) id).map _ = some debt at source
+      simp [put, four, seven] at source
+  · change put (put (fun _ => none) (0, 0, NativeDuties.Duty.work 4) (some _))
+      (0, 0, NativeDuties.Duty.work 7) (some _) (0, 0, duty) = some record at found
+    by_cases four : duty = .work 4
+    · exact Or.inl four
+    by_cases seven : duty = .work 7
+    · exact Or.inr seven
+    simp [put, four, seven] at found
+
+private theorem typedCoverage (merge : OpaqueMerge.State) :
+    (typedSettled merge).native.dutyDrain.covered (typedSettled merge).fleet 0 .a2 0 := by
+  have both (duty : NativeDuties.Duty) (which : duty = .work 4 ∨ duty = .work 7) :
+      ((typedSettled merge).native.dutyDrain.resolve (typedSettled merge).fleet 0 0 duty).isSome := by
+    rcases which with rfl | rfl
+    · rw [typedResolves merge 4 (Or.inl rfl)]; rfl
+    · rw [typedResolves merge 7 (Or.inr rfl)]; rfl
+  exact ⟨fun duty debt found => both duty (supportsTypedCut merge duty (Or.inl ⟨debt, found⟩)),
+    fun duty rec found => both duty (supportsTypedCut merge duty (Or.inr ⟨rec, found⟩))⟩
+
+private def legacy (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := typedSettled merge
+  let f := NativeDrain.reflect s.fleet 0 {row with modeEpoch := 1} .a1 1
+  { s with fleet := f, native := { s.native with
+    drain := (s.native.drain.handoverGrants s.fleet 0 .a1 1).setControl 0 {phase := .active .a1, epoch := 1}
+    dutyDrain := Original.afterNativeDutyDrain s 0 f (.finishSwitch 0 1 .a1) } }
+
+private theorem finishes (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (typedSettled merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (legacy merge) := by
+  have noHeld (id : Nat) : ¬ NativeDrain.HeldPendingGrant (typedSettled merge).fleet 0 id := by
+    rintro ⟨res, held, exactId, _, _, _, pending, _⟩
+    change res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] at held
+    obtain rfl := List.mem_singleton.mp held
+    change 3 = id at exactId
+    subst id
+    cases pending
+  have allOrdinary := NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ 1 (ordinaryCoverage merge) noHeld
+  exact .drain _ rfl (.finishSwitch _ _ 0 {row with modeEpoch := 1} .a2 .a1 1
+    rfl (by intro h; cases h) rfl rfl rfl allOrdinary) (by intro _ h; cases h)
+    (Or.inr (Or.inr (by intro h; cases h))) (Or.inr (Or.inr (typedCoverage merge)))
+
+/-- An independent answer opens debt before the fence, but the accepted
+unanswered wait blocks execution until a later answer under installed A1. -/
+theorem carriedDutyFirstEnablesInLegacy (merge : OpaqueMerge.State) :
+    ∃ before source preinstall installed firstReady,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) before ∧
+      NativeDutyDrain.source before.fleet (.work 7) = none ∧
+      RuleRunner.Step Original before .dispatch (.duties (.answer 6 7)) source ∧
+      DutyOpen source key (.work 7) ∧ (world source).openPersonWait key ∧
+      RuleRunner.Path Original source preinstall ∧
+      RuleRunner.Step Original preinstall .dispatch (.drain (.finishSwitch 0 1 .a1)) installed ∧
+      installed.native.dutyDrain.successors (0, 0, .work 7) = some ⟨deliveredDebt, .a1, 1⟩ ∧
+      (world installed).openPersonWait key ∧
+      RuleRunner.Step Original installed .dispatch (.duties (.answer 5 8)) firstReady ∧
+      (firstReady.native.drain.ledger firstReady.fleet 0).phase = .active .a1 ∧
+      DutyExecutable firstReady key (.work 7) ∧ (world firstReady).currentArchitect key 3 := by
+  have append {a b c : RuleRunner.State} (left : RuleRunner.Path Original a b) (right : RuleRunner.Path Original b c) :
+      RuleRunner.Path Original a c := by
+    induction right with
+    | initial => exact left
+    | next _ edge ih => exact ih.next edge
+  obtain ⟨booted, waited⟩ := divergentPrefix merge
+  let s := answered (legacy merge) 5 8
+  refine ⟨differentDeclaration merge, beforeFence merge, typedSettled merge, legacy merge, s,
+    append booted waited, rfl, answerEdge _ _ _ rfl rfl rfl rfl ⟨rfl, rfl⟩, ⟨_, rfl, rfl, rfl⟩,
+    ⟨5, ask, rfl, rfl, rfl, rfl⟩, append (append (.next .initial (fenceEdge merge))
+      (completesOrdinary merge)) (completesProposals merge), finishes merge, ?_,
+    ⟨5, ask, rfl, rfl, rfl, rfl⟩, answerEdge _ _ _ rfl rfl rfl rfl ⟨rfl, rfl⟩,
+    rfl, ?_, ⟨rfl, rfl⟩⟩
+  · have final := NativeDutyDrain.State.concludesTypedDuty (owner := .a1) (installed := 1)
+      rfl rfl (typedResolves merge 7 (Or.inr rfl))
+    exact final.2
+  · refine ⟨⟨_, rfl, rfl, rfl⟩, ⟨{row with stepless := false, modeEpoch := 1}, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ?_, Or.inl ⟨3, rfl, rfl⟩⟩
+    rintro ⟨id, _, registered, _, _, unanswered⟩
+    have same : 5 = id := Option.some.inj registered
+    subst id
+    cases unanswered
+
+#print axioms carriedDutyFirstEnablesInLegacy
 
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
