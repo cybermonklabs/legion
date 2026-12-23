@@ -828,7 +828,7 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 		_ = inW.Close()
 		select {
 		case <-r.done:
-		case <-time.After(waitBound(t)):
+		case <-time.After(cleanupBound(t)):
 			t.Error("the bridge did not end before its testwait bound expired")
 		}
 	})
@@ -1794,9 +1794,11 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	logged := &lockedBuffer{}
 	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: os.Environ(),
 		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
 	done := make(chan int, 1)
 	go func() {
-		code, err := Run(context.Background(), cfg)
+		code, err := Run(ctx, cfg)
 		if err != nil {
 			t.Errorf("Run: %v", err)
 		}
@@ -1807,11 +1809,20 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 		if code != 128+int(syscall.SIGTERM) {
 			t.Errorf("exit status %d, want %d, Claude Code's once SIGTERM ended it:\n%s", code, 128+int(syscall.SIGTERM), logged)
 		}
-	case <-time.After(waitBound(t)):
-		// Claude Code still runs, unreaped, under a bridge that never ended.
+	case <-testwait.Context(t).Done():
+		// Claude Code still runs, unreaped, under a bridge that never ended. It is ended before
+		// anything here can fail the test, and the wait for the bridge after that fails nothing
+		// (cleanupBound), so a test whose bound was spent before this wait began leaves no Claude
+		// Code behind. The stop ends one the bridge had yet to start or log; the kill ends one a
+		// bridge that no longer heeds its stop runs.
+		stop()
 		if match := regexp.MustCompile(`\(pid (\d+)\)`).FindStringSubmatch(logged.String()); match != nil {
 			pid, _ := strconv.Atoi(match[1])
 			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		select {
+		case <-done:
+		case <-time.After(cleanupBound(t)):
 		}
 		t.Fatalf("the bridge did not end after Claude Code no longer read, before its testwait bound expired:\n%s", logged)
 	}
@@ -1850,6 +1861,15 @@ const deadlineMargin = 30 * time.Second
 // waited for, and a fact that never comes fails its row by name within the span.
 func waitBound(t *testing.T) time.Duration {
 	return testwait.Remaining(t)
+}
+
+// cleanupBound is the bound of a wait for the bridge to end once the test has stopped it or ended
+// its Claude Code: testwait.DefaultSpan, or what is left of the test binary's deadline less 10 s
+// where that is sooner (testwait.Bounded). It fails nothing where waitBound would fail the test
+// with 30 s or less left, so a test that ran out of time still waits for what it ended rather than
+// leave it running, and has 20 s past waitBound's latest end to see that wait out.
+func cleanupBound(t *testing.T) time.Duration {
+	return testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)
 }
 
 // gateWait is how long a replay waits for its gate (fakeClaudeGateDeadlineEnv): what is left of
