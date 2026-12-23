@@ -419,6 +419,15 @@ type askCase struct {
 	// every is the subjects the case expects judged at every pass after the first, whatever the
 	// tiers say.
 	every []int
+	// tail is how many of the budget's answers go to the last questions sent rather than the first,
+	// as the worker, answering four requests at once, can answer a later request's question before
+	// an earlier one's.
+	tail int
+	// random makes the worker answer budget questions chosen at random among those sent, as four
+	// requests at once and their sub-batches can finish in any order. The case then checks the
+	// verdicts every pass, and, where the base never moves, that every subject is judged once the
+	// pace has had time to answer every question.
+	random bool
 }
 
 // gitError is the worker's answer to a question whose git failed.
@@ -477,6 +486,7 @@ func runAskCase(t *testing.T, c askCase) {
 	}
 	room := c.budget - ahead
 	e := &mergewindow.Evaluator{}
+	rng := rand.New(rand.NewPCG(uint64(len(c.name)), 12464))
 	memo := mergewindow.Answers{}
 	base := 0
 	lastJudged, firstJudged := map[int]int{}, map[int]int{}
@@ -491,11 +501,17 @@ func runAskCase(t *testing.T, c askCase) {
 		whole := answer(s, c.edges...)
 		order := mergewindow.AskSequence(e, s.Repo, s, memo)
 		sent := order[:min(len(order), c.budget+c.cut)]
+		reached := map[int]bool{}
+		if c.random {
+			for _, k := range rng.Perm(len(sent))[:min(c.budget, len(sent))] {
+				reached[k] = true
+			}
+		}
 		held := maps.Clone(memo)
 		for k, q := range sent {
 			a := whole[key(s.BaseSHA, q)]
 			switch {
-			case k >= c.budget:
+			case c.random && !reached[k], !c.random && k >= c.budget-c.tail && k < len(sent)-c.tail:
 				a = deadlineError(q)
 			case c.fail != nil && q == c.failing:
 				a = c.fail(q)
@@ -522,7 +538,7 @@ func runAskCase(t *testing.T, c askCase) {
 				}
 			}
 			switch {
-			case failsOn(qs):
+			case failsOn(qs), c.random:
 			// The first pass knows no pace, so it sends every subject of the first tier in the
 			// order the window may admit them, one larger than a budget among them.
 			case (top[n] || slices.Contains(c.every, n)) && pass > 1 && lastJudged[n] != pass:
@@ -533,6 +549,20 @@ func runAskCase(t *testing.T, c askCase) {
 					c.name, n, len(qs), room, pass-subjects+1, pass, subjects)
 			}
 		}
+	}
+	if c.random {
+		total := len(mergewindow.Needed(c.s))
+		bound := (total+c.budget-1)/c.budget + 1
+		if c.moveEvery != 0 || bound > c.passes {
+			return
+		}
+		for n, qs := range sets {
+			if j := firstJudged[n]; !failsOn(qs) && (j == 0 || j > bound) {
+				t.Fatalf("%s: #%d was first judged at pass %d, want within %d at one base, %d questions at %d a pass, answered in any order",
+					c.name, n, j, bound, total, c.budget)
+			}
+		}
+		return
 	}
 	for n, qs := range sets {
 		if first[n] || room <= 0 || len(qs) <= room || failsOn(qs) {
@@ -673,6 +703,7 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 		{name: "two subjects of 64, capacity 63, one base", s: twoOf64, budget: 63, cut: 1, passes: 11},
 		{name: "16 ready and 184 not ready, the worker answers 766", s: sixteen, budget: 766, cut: 64, moveEvery: 1, passes: 20},
 		{name: "ready subjects of 64 and 33, the worker answers 63", s: cliff, budget: 63, cut: 1, moveEvery: 1, passes: 11},
+		{name: "62 answers to #51's stack and one to the tail, out of order, at 63 a pass", s: cliff, budget: 63, cut: 200, tail: 1, moveEvery: 1, passes: 12},
 		{name: "64 ready the bot will not take above #1000, which it takes, one request a pass", s: untaken(64), budget: 64, moveEvery: 1, passes: 6, every: []int{1000}},
 		{name: "63 ready the bot will not take above #1000, one request a pass (control)", s: untaken(63), budget: 64, moveEvery: 1, passes: 6, every: []int{1000}},
 	}
@@ -711,7 +742,8 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 			}
 		}
 		c := askCase{name: fmt.Sprintf("random window %d", r), s: s, edges: edges,
-			budget: []int{1, 31, 63, 64, 96, 128, 256}[rng.IntN(7)], cut: rng.IntN(65), moveEvery: []int{0, 1, 3}[rng.IntN(3)]}
+			budget: []int{1, 31, 63, 64, 96, 128, 256}[rng.IntN(7)], cut: rng.IntN(65), moveEvery: []int{0, 1, 3}[rng.IntN(3)],
+			random: rng.IntN(3) == 0}
 		if len(needed) > 0 && rng.IntN(3) == 0 {
 			c.failing = needed[rng.IntN(len(needed))]
 			c.fail = []func(conflicts.Question) conflicts.Answer{deadlineError, gitError}[rng.IntN(2)]
@@ -777,4 +809,61 @@ func TestTheQueueCapJudgesHeadsManySubjectsWaitOn(t *testing.T) {
 			t.Fatalf("#40 while #31's own comparisons are unanswered: %+v, want not judged", v)
 		}
 	})
+}
+
+// The quality review's out-of-order pass of #12464: with a budget of 128, a ready #53, a stack of
+// three whose lower layers are not ready, asks 96 questions and the ready #60 asks 33, so a pass
+// sends #53's 96 whole first and #60's 33 after them. The worker answers 62 of #53's and the last
+// question sent, and each other one has the deadline's error: the next budget falls to 63, the
+// answers the pass received in any place, and the next pass sends #60's 33 first, so a worker that
+// answers them judges #60.
+func TestAnOutOfOrderPassSetsThePaceByItsAnswers(t *testing.T) {
+	t.Parallel()
+	s := window(append(queuedPulls(numbers1To(32)...),
+		pull(51, issueAt("ACME", 60), layerOf(5, "main"), changesRequested),
+		pull(52, issueAt("ACME", 61), layerOf(5, "b51"), changesRequested),
+		pull(53, issueAt("ACME", 1), layerOf(5, "b52")),
+		pull(60, issueAt("ACME", 2)))...)
+	if a, b := len(mergewindow.QuestionsOf(s, 53)), len(mergewindow.QuestionsOf(s, 60)); a != 96 || b != 33 {
+		t.Fatalf("#53 and #60 ask %d and %d questions, want 96 and 33", a, b)
+	}
+	ready := func(order []conflicts.Question) []conflicts.Question {
+		return slices.DeleteFunc(slices.Clone(order), func(q conflicts.Question) bool {
+			return !slices.Contains(mergewindow.QuestionsOf(s, 53), q) && !slices.Contains(mergewindow.QuestionsOf(s, 60), q)
+		})
+	}
+	pass := func(e *mergewindow.Evaluator, base string, answered func(k int, sent []conflicts.Question) bool) []conflicts.Question {
+		at := s
+		at.BaseSHA = base
+		whole := answer(at)
+		order := mergewindow.AskSequence(e, at.Repo, at, mergewindow.Answers{})
+		held := mergewindow.Answers{}
+		for k, q := range order {
+			key := mergewindow.ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}
+			held[key] = deadlineError(q)
+			if answered(k, order) {
+				held[key] = whole[key]
+			}
+		}
+		mergewindow.Served(e, at.Repo, at, held, order, len(order))
+		return order
+	}
+	e := &mergewindow.Evaluator{}
+	// The pace reaches 128: the worker answers the first 128 questions of a pass.
+	for p := range 2 {
+		pass(e, fmt.Sprintf("warm %d", p), func(k int, _ []conflicts.Question) bool { return k < 128 })
+	}
+	at := s
+	at.BaseSHA = "cut"
+	order := mergewindow.AskSequence(e, at.Repo, at, mergewindow.Answers{})
+	sets := ready(order)
+	if len(sets) != 129 || !slices.Equal(sets[:96], mergewindow.QuestionsOf(s, 53)) {
+		t.Fatalf("at a budget of 128 the pass sends #53's and #60's %d questions, #53's first: %v, want 129, #53's 96 first", len(sets), sets[:min(3, len(sets))])
+	}
+	// The out-of-order pass: 62 of #53's answers and the last question sent.
+	pass(e, "cut", func(k int, sent []conflicts.Question) bool { return k < 62 || k == len(sent)-1 })
+	next := pass(e, "next", func(k int, _ []conflicts.Question) bool { return k < 63 })
+	if !slices.Equal(next[:33], mergewindow.QuestionsOf(s, 60)) {
+		t.Fatalf("after a pass that received 63 answers, the next pass sends %v first, want #60's 33 questions: the budget did not fall to 63", next[:min(3, len(next))])
+	}
 }

@@ -1155,13 +1155,14 @@ func (e *Evaluator) askSequence(repo string, sets []subjectQuestions, known func
 // at base (Evaluator.memo), an error never, so a served subject's next turn sends its unanswered
 // questions only, at one base, from the place after the last question of its own the pass sent.
 // Where the deadline stopped the pass, because it sent fewer questions than it planned (planned, the
-// length of its order), or because the last question it sent has no answer but the deadline's, so
-// the worker, working through the requests in order, did not reach the tail, the number the worker
-// answered, error answers but the deadline's included, is the next budget, the pace itself, at least
-// one: whether a subject fits is judged against it, so a subject larger than the pace is split in the
-// second tier, and the next one that fits goes whole. A pass whose tail was answered measured no
-// pace, though a slow question before it ran into the deadline: it keeps the budget, raised to what
-// the worker answered.
+// length of its order) or the worker answered fewer of the questions sent than the pass sent, the
+// number of answers the pass received, in any place among those sent, error answers but the
+// deadline's included, is the next budget, the pace itself, at least one. The worker answers a
+// pass's requests at once, four of them and sub-batches within each, so which questions it reached
+// says nothing of the pace; only how many. Whether a subject fits is judged against the pace, so a
+// subject larger than it is split in the second tier, and the next one that fits goes whole. A pass
+// that sent its whole order and got an answer to each measured no pace: it keeps the budget, raised
+// to what the worker answered.
 func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers Answers, sent []conflicts.Question, planned int) {
 	answeredAt := func(q conflicts.Question) bool {
 		a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
@@ -1204,11 +1205,8 @@ func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers A
 			st.offset[g.number] = (slices.Index(g.questions, lastSent) + 1) % len(g.questions)
 		}
 	}
-	// The worker works through a pass's requests in their order, so where the deadline stopped it,
-	// the questions it did not reach are the last ones sent.
-	cut := len(sent) > 0 && !answeredAt(sent[len(sent)-1])
 	switch {
-	case len(sent) < planned || got < len(sent) && cut:
+	case len(sent) < planned || got < len(sent):
 		st.budget, st.paced = max(got, 1), true
 	case st.paced:
 		st.budget = max(st.budget, got)
