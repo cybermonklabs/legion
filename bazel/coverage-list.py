@@ -231,6 +231,7 @@ SERVICE_TEST_RUN = "//bazel/go:service-test-run.sh"
 # The src of a with_tools_test (bazel/tools/defs.bzl), which execs what its env's
 # LEGION_WRAPPED_TEST names with its args: an inner test, or a runner (a Bun target's, a harness's).
 WITH_TOOLS = "//bazel/tools:with-tools.sh"
+FORCED_ORDER_RUNNER = "//packages/envoy/scripts:forced-order-run.sh"
 RUNNERS = {BUN_RUNNER, PYTHON_UNITTEST, HARNESS_RUNNER, CHECKOUT_RUNNER, JOB_STEPS, DEADLINE_RUNNER, GO_WRAPPER,
            SERVICE_TEST_RUN, WITH_TOOLS}
 # The tag of a wrapper's inner test, which only the wrapper's public test runs.
@@ -953,6 +954,14 @@ def query_rules(text):
     return rules
 
 
+def query_test_rules(tests):
+    return query_rules(
+        f'let tests = ({tests}) in $tests + '
+        f'attr(tags, "\\b{INNER}\\b", labels(data, $tests)) + '
+        'labels(service, kind("^timed_service_test rule$", $tests))'
+    )
+
+
 def class_of(tags):
     """A test's class, from its tags: browser; x86_64 without browser; arm64 the rest."""
     if "browser" in tags:
@@ -1037,6 +1046,15 @@ def runs_as(label, rule, rules):
         runners = [item for item in rule["data"] if item in (HARNESS_RUNNER, CHECKOUT_RUNNER, BUN_RUNNER)]
         if len(inners) == 1:
             return inners[0], rules[inners[0]]
+        if not inners and WITH_TOOLS in rule["data"]:
+            owner = rule
+            if rule["kind"] == "timed_service_test":
+                service = LABEL_VARIABLE.fullmatch(args[1]) if len(args) > 1 else None
+                owner = rules.get(absolute(service.group(1), package), {}) if service else {}
+            variable = LABEL_VARIABLE.fullmatch(owner.get("wrapped", ""))
+            wrapped = absolute(variable.group(1), package) if variable else None
+            if wrapped in rule["data"] and wrapped != WITH_TOOLS:
+                runners = [wrapped]
         if not inners and len(runners) == 1:
             return label, {**rule, "kind": "sh_test", "srcs": runners, "args": args[SERVICE_KINDS[rule["kind"]]:]}
         raise Failed(f"{label}: its {rule['kind']} holds {len(inners)} inner tests the graph has and "
@@ -1103,6 +1121,10 @@ def holds(label, rule, modes, checkout, rules):
                         held.add((file_kind(path), path))
     elif srcs == [JOB_STEPS]:
         held |= {(file_kind(path), path) for path in files if TEST_FILE.search(path)}
+    elif srcs == [FORCED_ORDER_RUNNER]:
+        if len(args) < 6:
+            raise Failed(f"{label}: forced-order runner names no Go packages")
+        held |= {("go-run", os.path.normpath(os.path.join(args[0], package))) for package in args[5:]}
     elif kind == "sh_test":
         held |= {("harness", path_of(item)) for item in srcs if path_of(item) and item not in RUNNERS}
     for path in files:
@@ -1366,11 +1388,7 @@ def held_by_units(units, tests, rules, checkout, listing):
 
 
 def from_graph(checkout, units_file):
-    rules = query_rules(
-        f'let tests = ({ALL_TESTS}) in $tests + '
-        f'attr(tags, "\\b{INNER}\\b", kind("^go_test_binary rule$", labels(data, $tests)))'
-    )
-    # The private executables and tests run only under their public test.
+    rules = query_test_rules(ALL_TESTS)
     tests = {label: rule for label, rule in rules.items() if not {INNER, SERVICE_INNER} & set(rule["tags"])}
     units = load_units(units_file, tests)
     listing = Listing()
@@ -1458,8 +1476,7 @@ def from_bep(directory, run_id, checkout, units_file):
         raise Failed(f"{directory} holds no bazel-bep-*/ordinary/bep.json")
     labels = sorted({label for _, _, ran in legs for label in ran})
     # The labels the legs ran, and the inner tests in their data that the wrappers among them run.
-    rules = (query_rules(f'let ran = set({" ".join(labels)}) in $ran + attr(tags, "\\b{INNER}\\b", labels(data, $ran))')
-             if labels else {})
+    rules = query_test_rules(f'set({" ".join(labels)})') if labels else {}
     listing = Listing()
     for (job, unit, leg), options, ran in legs:
         mode = go_mode(options)
