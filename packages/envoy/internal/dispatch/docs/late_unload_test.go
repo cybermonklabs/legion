@@ -199,9 +199,7 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 	releaseLoad := func() { loadOnce.Do(func() { close(letLoad) }) }
 	testcleanup.Add(t, releaseLoad)
 	var loadHeld atomic.Bool
-	countLoad := r.service.bootstrapping
-	r.service.bootstrapping = func(room string, state []byte) {
-		countLoad(room, state)
+	r.service.bootstrapping = func(room string, _ []byte) {
 		if room == r.room && settlementDoc.Load() != nil && !loadHeld.Swap(true) {
 			close(loading)
 			<-letLoad
@@ -844,7 +842,9 @@ func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
 // reloadedRoom is a document whose first room has left ygo's map with its unload held, and whose
 // second room has loaded and taken a write meanwhile (unloadAcrossAReload). first and second are
 // the resident bytes each load counted, and second is larger, so an unload that took back the
-// wrong load's bytes shows. loads counts the loads of the document (Service.bootstrapping).
+// wrong load's bytes shows. loads counts the loads of the document at the room's load hook
+// (onLoadDocument), which a load reaches whether it decodes the stored state there or ygo was
+// handed the document a socket's admission decoded (LoadDocument).
 //
 // ended reports each end of a document socket of the room, once the service's handler has
 // returned. ygo calls OnLastPeer (Service.settleLastPeer) as the socket's browser leaves, before the
@@ -919,10 +919,12 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 	}))
 	testcleanup.Add(t, server.Close)
 	r := &reloadedRoom{t: t, service: service, url: server.URL, room: room, closed: make(chan error, 1), unloaded: make(chan struct{}, 3), ended: ended}
-	service.bootstrapping = func(room string, _ []byte) {
+	loadDocument := service.srv.OnLoadDocument
+	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
 		if room == r.room {
 			r.loads.Add(1)
 		}
+		return loadDocument(ctx, room, doc)
 	}
 	settleLastPeer := service.srv.OnLastPeer
 	service.srv.OnLastPeer = func(ctx context.Context, room string) {

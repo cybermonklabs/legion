@@ -190,11 +190,52 @@ type servicePersistenceAdapter struct {
 	service *Service
 }
 
-// LoadDoc reads the durable state a room loads and hands ygo none of it: the state goes on the
-// load's record (roomLoad.read), and the room's own load hook decodes it (bootstrapLoadedState,
-// whose comment states how), because ygo's own apply runs the format cleanup a remote apply runs
-// and the room's stored history already holds every cleanup the room made. A preload
-// (takePreload), which the socket's admission check decoded, goes on the record as a read would.
+// LoadDocument is ygo's load of room's document: the room's read of the durable state it loads
+// (readRoom). Where that read takes a cold socket's preload holding the document the socket's
+// admission decoded (takePreload, preloadedDocument.doc), it hands ygo that document as the
+// room's own. ygo makes it the room's document in place of the empty one it made, sets its pending
+// caps and runs the room's load hook on it (onLoadDocument), as on a document decoded from bytes,
+// so the room's load decodes the stored state no second time, and the admission's tree and
+// rendering, which the room keeps (keepRendering), hold strings of the room's own document rather
+// than of a second decode of the same state. The admission decoded it as the room's load decodes
+// (loadDecodedTree), with ygo's format cleanup off, which is turned on here, before ygo hands the
+// document to anyone, as the room's own decode turns it on once it has decoded
+// (bootstrapLoadedState). A preload with no document - an empty history, a guarded landing - or a
+// stale one, and a read of the store, are answered nil: the state is on the load's record for the
+// load hook to decode, and LoadDoc, which ygo calls next, makes no read of its own.
+//
+// ctx is the context of the call that made the room. The read does not take it: every caller
+// waiting for the room shares the load, and a read cut short by the first caller's end would fail
+// the room for all of them.
+func (a *servicePersistenceAdapter) LoadDocument(_ context.Context, room string) (*crdt.Doc, error) {
+	doc, load, err := a.readRoom(room, true)
+	if err == nil && doc == nil {
+		load.markReadForLoadDoc()
+	}
+	return doc, err
+}
+
+var _ websocket.PersistenceAdapterLoadDocument = (*servicePersistenceAdapter)(nil)
+
+// LoadDoc hands ygo no bytes. ygo calls it only after LoadDocument answered no document, whose
+// read is on the load's record (takeReadForLoadDoc), so it reads nothing again; a call that no
+// LoadDocument came before, a test's or a benchmark's, makes that read itself (readRoom), and
+// takes a preload's state without its document.
+func (a *servicePersistenceAdapter) LoadDoc(room string) ([]byte, error) {
+	if value, ok := a.service.roomLoads.Load(room); ok && value.(*roomLoad).takeReadForLoadDoc() {
+		return nil, nil
+	}
+	_, _, err := a.readRoom(room, false)
+	return nil, err
+}
+
+// readRoom reads the durable state a room loads and hands ygo none of its bytes: the state goes
+// on the load's record (roomLoad.read), and the room's own load hook decodes it
+// (bootstrapLoadedState, whose comment states how), because ygo's own apply runs the format
+// cleanup a remote apply runs and the room's stored history already holds every cleanup the room
+// made. A preload (takePreload), which the socket's admission check decoded, goes on the record as
+// a read would. With handover, a preload that holds the document that check decoded is answered
+// as that document, and the record keeps no state for the hook to decode (LoadDocument).
 //
 // The record also carries the history's size and what a socket's admission made of that history
 // when the load takes that socket's preload: the tree it read from it and the rendering it made of
@@ -225,9 +266,9 @@ type servicePersistenceAdapter struct {
 //
 // Every unsuccessful return is logged by its class alone, at the stage "load_doc", before ygo
 // receives it (logLoadFailure).
-func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
+func (a *servicePersistenceAdapter) readRoom(room string, handover bool) (_ *crdt.Doc, load *roomLoad, err error) {
 	defer a.service.logLoadFailure(room, "load_doc", &err)
-	load := a.service.beginRoomLoad(room)
+	load = a.service.beginRoomLoad(room)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("%w: %v", errLoadPanic, recovered)
@@ -236,19 +277,26 @@ func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
 			a.service.failRoomLoad(room, load, err)
 		}
 	}()
-	if loaded, rendered, ok := a.service.takePreload(room); ok {
+	if loaded, rendered, doc, ok := a.service.takePreload(room); ok {
 		load.read(loaded, rendered)
-		return nil, nil
+		if !handover || doc == nil {
+			return nil, load, nil
+		}
+		// The document holds the state: the record keeps its head and size, and nothing for the
+		// load hook to decode.
+		load.takeState()
+		doc.SetFormatCleanup(true)
+		return doc, load, nil
 	}
 	result, err := loadRoomHistory(context.Background(), a.store, room)
 	if err == nil {
 		err = loadableHistory(result.Update)
 	}
 	if err != nil {
-		return nil, err
+		return nil, load, err
 	}
 	load.read(result, admissionRendering{})
-	return nil, nil
+	return nil, load, nil
 }
 
 func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) error {
@@ -516,13 +564,13 @@ func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
 	s.failRoom(room, cause)
 }
 
-// errLoadPanic is a panic a room's load recovered and returns as its error (LoadDoc,
+// errLoadPanic is a panic a room's load recovered and returns as its error (readRoom,
 // bootstrapLoadedState). Its words are the "panic" those errors already said where they wrap it,
 // so each message reads as it did, and a log names the error by class (roomFailureClass) without
 // the panic's value, which can hold anything the panicking code held.
 var errLoadPanic = errors.New("panic")
 
-// logLoadFailure logs *err, the unsuccessful return of room's load at stage - LoadDoc's
+// logLoadFailure logs *err, the unsuccessful return of room's load at stage - its read's (readRoom)
 // "load_doc" or onLoadDocument's "on_load_document" - before ygo receives it, by its class alone
 // (roomFailureClass) and, for a database answer, its SQLSTATE code (roomFailureSQLState), and logs
 // nothing for a load that succeeded. ygo answers every caller of a
@@ -561,11 +609,12 @@ func decodeStoredState(doc *crdt.Doc, state []byte) error {
 
 // bootstrapLoadedState decodes state, what room's load read (takeLoadedState), into doc, the
 // room's document. It is the one decode of the stored state a room's load makes: ygo is handed no
-// bytes (servicePersistenceAdapter.LoadDoc), so it decodes under the pending cap ygo set on doc
+// bytes (servicePersistenceAdapter.readRoom), so it decodes under the pending cap ygo set on doc
 // before its load hook ran, the server's MaxPendingItems, which New sets from the service's own
 // cap (Service.maxPendingItems; see maxUpdateItems), and through decodeStoredState, so a refusal
-// reads as every other decode of stored state does. An empty state - an empty history - decodes
-// nothing.
+// reads as every other decode of stored state does. An empty state - an empty history, or a load
+// that handed ygo the document a socket's admission decoded the state into (LoadDocument), whose
+// decode was that admission's under the same cap - decodes nothing.
 //
 // It decodes with ygo's format cleanup off (crdt.Doc.SetFormatCleanup), which would follow an
 // apply that touches formatted text with a commit of the room's own: that commit reaches no
@@ -674,12 +723,13 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 
 // onLoadDocument is the room's load hook, which ygo runs once it has made room's document and set
 // its pending cap, and before it hands the document to anyone. It decodes the state the room's
-// load read (servicePersistenceAdapter.LoadDoc) into doc (bootstrapLoadedState), and a state that
-// does not decode fails the room and drops the load's record (failRoomLoad) with the decode's
-// error, which it returns to ygo, so the room is not published and its next access loads it
-// afresh. Then it records what the room starts from: its issue's state, the settlement it owes,
-// its ask blocks, its rendering state and its instance, and the update observer that classifies and
-// credits every update the room commits. Every unsuccessful return - an early refusal below that
+// load read (servicePersistenceAdapter.readRoom) into doc (bootstrapLoadedState) - none where the
+// load handed ygo doc itself, already holding that state (LoadDocument) - and a state that does not
+// decode fails the room and drops the load's record (failRoomLoad) with the decode's error, which
+// it returns to ygo, so the room is not published and its next access loads it afresh. Then it
+// records what the room starts from: its issue's state, the settlement it owes, its ask blocks,
+// its rendering state and its instance, and the update observer that classifies and credits every
+// update the room commits. Every unsuccessful return - an early refusal below that
 // fails no room as well as a decode that does - is logged by its class alone, at the stage
 // "on_load_document", before ygo receives it (logLoadFailure).
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
@@ -895,10 +945,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// The room has counted itself loaded here since roomLoaded, above, and stays counted until its
 	// unload (roomLoadedHere), so a socket's admission offers it no preload from then on
 	// (offerPreload). An offer that checked before that count and has stored its preload is under
-	// the room's name now, and it is not this load's - LoadDoc's takePreload ran before any of this
-	// - so it is one no load of this room will ever use, and it is taken out here, under the room's
-	// record that the offer stored it under, rather than left for the socket that offered it to
-	// withdraw hours later.
+	// the room's name now, and it is not this load's - the load's takePreload (readRoom) ran before
+	// any of this - so it is one no load of this room will ever use, and it is taken out here,
+	// under the room's record that the offer stored it under, rather than left for the socket that
+	// offered it to withdraw hours later.
 	if value, ok := s.preloads.LoadAndDelete(room); ok {
 		value.(*preloadedDocument).release()
 	}
