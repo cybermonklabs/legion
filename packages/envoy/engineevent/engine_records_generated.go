@@ -111,9 +111,11 @@ type EngineRuntimeHandle struct {
 }
 
 type EngineWorkPlan struct {
-	PlanRevision int64                  `json:"plan_revision"`
-	Source       string                 `json:"source"`
-	DocumentRef  *EnginePlanDocumentRef `json:"document_ref"`
+	PlanRevision  int64                      `json:"plan_revision"`
+	Source        string                     `json:"source"`
+	Roles         *[]EnginePlanRole          `json:"roles,omitempty"`
+	SelectedTasks *[]EnginePlanSelectionTask `json:"selected_tasks,omitempty"`
+	DocumentRef   *EnginePlanDocumentRef     `json:"document_ref"`
 }
 
 type EngineWorkTaskState = string

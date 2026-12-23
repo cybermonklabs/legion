@@ -276,7 +276,7 @@ func TestASubOwnerReportsToItsParentOnlyWhileHoldingChildCustody(t *testing.T) {
 	request := record.SubOwnerOf[0].RequestID
 	report := engineevent.EngineWorkReportRequest{
 		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: new(int64(1)),
-		SessionRequestID: request, WorkRound: 1, Outcome: "pass", Summary: "Joined and passed",
+		SessionRequestID: request, WorkRound: 1, Outcome: "fail", Summary: "Join failed",
 		Evidence: engineevent.EngineReportEvidence{PullRequests: []engineevent.EnginePullRequestHead{}},
 		Attests:  []string{}, FailedTasks: []string{},
 	}
@@ -289,6 +289,13 @@ func TestASubOwnerReportsToItsParentOnlyWhileHoldingChildCustody(t *testing.T) {
 	requireWorkEngineStatus(t, first, http.StatusOK)
 	requireWorkWriterRefused(t, post("former-child-owner"))
 	requireSameWorkAnswer(t, first, post("child-owner"))
+	stillOpen := rig.serve(caller.presenting(t, http.MethodGet, base+child+"/work-record", "child-owner", nil))
+	requireWorkEngineStatus(t, stillOpen, http.StatusOK)
+	if got := decodeBody[engineevent.EngineWorkRecord](t, stillOpen); len(got.SubOwnerOf) != 1 || got.SubOwnerOf[0].RequestID != request {
+		t.Fatalf("failed join hid the open request: %s", stillOpen.Body)
+	}
+	report.RequestID, report.Outcome, report.Summary = uuid.NewString(), "pass", "Joined and passed"
+	requireWorkEngineStatus(t, post("child-owner"), http.StatusOK)
 	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set claimed_by = '{"kind":"session","id":"former-child-owner"}', claimed_at = now() where key = $1`, child); err != nil {
 		t.Fatal(err)
 	}
@@ -296,8 +303,12 @@ func TestASubOwnerReportsToItsParentOnlyWhileHoldingChildCustody(t *testing.T) {
 	parentRead := rig.serve(caller.presenting(t, http.MethodGet, base+parent+"/work-record", "architect", nil))
 	requireWorkEngineStatus(t, parentRead, http.StatusOK)
 	parentRecord := decodeBody[engineevent.EngineWorkRecord](t, parentRead)
-	if len(parentRecord.Reports) != 1 || parentRecord.Reports[0].RequestID != request ||
-		parentRecord.Reports[0].Author.Session != "child-owner" || parentRecord.Reports[0].SessionAttempt != nil {
-		t.Fatalf("parent did not credit the canonical child's report exactly once: %s", parentRead.Body)
+	if len(parentRecord.Reports) != 2 || parentRecord.Reports[0].Outcome != "fail" || parentRecord.Reports[1].Outcome != "pass" {
+		t.Fatalf("parent did not credit the child's failure then pass: %s", parentRead.Body)
+	}
+	for _, got := range parentRecord.Reports {
+		if got.RequestID != request || got.Author.Session != "child-owner" || got.SessionAttempt != nil {
+			t.Fatalf("parent changed the source of the child's report: %+v", got)
+		}
 	}
 }

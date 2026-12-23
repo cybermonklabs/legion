@@ -200,6 +200,7 @@ var unchangingTypes = map[string]string{
 	"work.report_recorded":                      "a work report is not a comment, message or ask",
 	"work.round_outcome":                        "a round outcome changes no searchable text",
 	"work.session_cancelled":                    "a work session changes no searchable text",
+	"work.session_cancel_delivered":             "a session delivery changes no searchable text",
 	"work.session_requested":                    "a work session changes no searchable text",
 	"work.task_terminal":                        "a task's disposition changes no searchable text",
 }

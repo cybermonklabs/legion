@@ -1354,6 +1354,26 @@
         "current_revision": 5,
         "result": { "detail": "cycle" }
       }
+    },
+    {
+      "event_id": "dispatch-200",
+      "event_seq": 200,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 59,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000200",
+        "request_kind": "work_decision",
+        "answer": "refused",
+        "reason": "writer_not_permitted",
+        "current_revision": 5,
+        "result": { "holder_issue": "DEMO-2" }
+      }
     }
   ],
   "request.answered.engine": [
@@ -1596,6 +1616,26 @@
         "reason": "plan_cannot_run",
         "current_revision": 5,
         "result": { "detail": "cycle" }
+      }
+    },
+    {
+      "event_id": "dispatch-201",
+      "event_seq": 201,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 60,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000201",
+        "request_kind": "work_decision",
+        "answer": "refused",
+        "reason": "writer_not_permitted",
+        "current_revision": 5,
+        "result": { "condition": "source_approval_pending" }
       }
     }
   ],
@@ -2047,6 +2087,36 @@
       "mode_epoch": 3,
       "committed_at": "2026-01-01T00:00:00Z",
       "payload": { "work_round": 2, "outcome": "unknown", "obligation_id": null }
+    }
+  ],
+  "work.session_cancel_delivered.architect": [
+    {
+      "event_id": "dispatch-202",
+      "event_seq": 202,
+      "type": "work.session_cancel_delivered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 60,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "request_id": "00000000-0000-4000-8000-000000000202", "record_revision": 4 }
+    }
+  ],
+  "work.session_cancel_delivered.engine": [
+    {
+      "event_id": "dispatch-202",
+      "event_seq": 202,
+      "type": "work.session_cancel_delivered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 60,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "request_id": "00000000-0000-4000-8000-000000000202", "record_revision": 4 }
     }
   ],
   "work.session_cancelled.architect": [

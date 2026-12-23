@@ -122,12 +122,14 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 func readWorkPlan(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
 	var plan engineevent.EngineWorkPlan
 	var selected []engineevent.EnginePlanSelectionTask
-	err := tx.QueryRow(ctx, `select plan_revision, source, document_ref, tasks from work_plans where issue_key = $1`, record.IssueKey).
-		Scan(&plan.PlanRevision, &plan.Source, &plan.DocumentRef, &selected)
+	var roles []engineevent.EnginePlanRole
+	err := tx.QueryRow(ctx, `select plan_revision, source, document_ref, tasks, roles from work_plans where issue_key = $1`, record.IssueKey).
+		Scan(&plan.PlanRevision, &plan.Source, &plan.DocumentRef, &selected, &roles)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	if err == nil {
+		plan.SelectedTasks, plan.Roles = &selected, &roles
 		record.Plan = &plan
 		tasks := make(map[string]*engineevent.EngineWorkTask, len(record.Tasks))
 		for i := range record.Tasks {
@@ -160,8 +162,10 @@ func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.Eng
 		target any
 	}{
 		{`select coalesce(jsonb_agg(payload order by payload->>'recorded_at', report_id), '[]'::jsonb) from work_reports
-			where ((issue_key = $1 and task_issue_key is null) or task_issue_key = $1) and state <> 'awaiting_receipt'`, &record.Reports},
-		{`select coalesce(jsonb_agg(payload order by recorded_at, fact_id), '[]'::jsonb) from issue_session_facts where issue_key = $1`, &record.SessionFacts},
+			where (issue_key = $1 or task_issue_key = $1) and state <> 'awaiting_receipt'`, &record.Reports},
+		{`select coalesce(jsonb_agg(f.payload order by f.recorded_at, f.fact_id), '[]'::jsonb) from issue_session_facts f
+			where f.issue_key = $1 or exists (select 1 from work_session_requests r
+				where r.owning_issue = $1 and r.issue_key = f.issue_key and r.request_id::text = f.payload->>'request_id')`, &record.SessionFacts},
 		{`select coalesce(jsonb_agg(jsonb_build_object(
 			'ask_id', answer.ask_id, 'asker_session', answer.asker_session, 'obligation_id', answer.obligation_id,
 			'answered_at', answer.answered_at) order by answer.seq), '[]'::jsonb)
@@ -229,8 +233,10 @@ func readWorkTasks(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWor
 }
 
 func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
-	rows, err := tx.Query(ctx, `select request_id::text, task_id, role, state, current_attempt::text, session_id, runtime_handle, agent_key, run_epoch, mode_epoch, sub_owner_issue, task_issue_key
-		from work_session_requests where issue_key = $1 order by request_id`, record.IssueKey)
+	rows, err := tx.Query(ctx, `select r.request_id::text, r.task_id, r.role, r.state, r.current_attempt::text, r.session_id,
+		r.runtime_handle,r.agent_key,r.run_epoch,r.mode_epoch,r.sub_owner_issue,r.task_issue_key,
+		r.run_epoch=i.run_epoch and r.mode_epoch=i.mode_epoch
+		from work_session_requests r join issues i on i.key=r.issue_key where r.owning_issue=$1 order by r.request_id`, record.IssueKey)
 	if err != nil {
 		return err
 	}
@@ -257,15 +263,13 @@ func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.Engine
 	for rows.Next() {
 		var item engineevent.EngineWorkSessionRequest
 		var child *string
+		var current bool
 		if err := rows.Scan(&item.RequestID, &item.TaskID, &item.Role, &item.State, &item.CurrentAttempt,
-			&item.SessionID, &item.RuntimeHandle, &item.AgentKey, &item.RunEpoch, &item.ModeEpoch, &child, &item.TaskIssueKey); err != nil {
+			&item.SessionID, &item.RuntimeHandle, &item.AgentKey, &item.RunEpoch, &item.ModeEpoch, &child, &item.TaskIssueKey, &current); err != nil {
 			return err
 		}
-		item.State = workRequestState(item.State, item.RunEpoch == record.RunEpoch && item.ModeEpoch == record.ModeEpoch)
+		item.State = workRequestState(item.State, current)
 		record.SessionRequests = append(record.SessionRequests, item)
-		if item.TaskIssueKey != nil {
-			continue
-		}
 		task := tasks[item.TaskID]
 		if task == nil {
 			continue

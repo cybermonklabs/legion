@@ -66,6 +66,11 @@ export type ArchitectRequestAnswerChecks = [
   MustAccept<SessionFactWith<"stalled", "ended"> extends SessionFact ? true : false>,
   MustAccept<SessionFactWith<"running", "running"> extends SessionFact ? true : false>,
   MustReject<SessionFactWith<"stalled", "running"> extends SessionFact ? true : false>,
+  MustAccept<Accepts<Refusal<"work_decision", "writer_not_permitted", { holder_issue: "DEMO-2" }>>>,
+  MustAccept<
+    Accepts<Refusal<"work_decision", "writer_not_permitted", { condition: "task_not_open" }>>
+  >,
+  MustReject<Accepts<Refusal<"report", "writer_not_permitted", { holder_issue: "DEMO-2" }>>>,
 ];
 
 const SOURCE = import.meta.dir;

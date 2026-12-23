@@ -36,13 +36,13 @@ test("the parent plan and child steps show the same original attempts without gr
   client.setQueryData(["issue", child, "work-record"], {
     tasks: [{ ...emptyTask, task_id: "original-build", state: "done" }],
     issue_key: child,
-    session_requests: [{ request_id: request, task_id: "original-build" }],
+    session_requests: [{ request_id: request, task_id: "original-build", task_issue_key: child }],
     session_facts: [
       { request_id: request, session_attempt: failed, role: "implementer", state: "failed" },
       { request_id: request, session_attempt: replacement, role: "implementer", state: "running" },
     ],
     reports: [{ request_id: request, session_attempt: replacement, outcome: "pass", late: false }],
-    checks: [],
+    checks: [{ evidence_id: "original-check", check_id: "integration", standing: "stale" }],
   });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <MemoryRouter>
@@ -74,6 +74,8 @@ test("the parent plan and child steps show the same original attempts without gr
     expect(view.getByText(replacement)).toBeInTheDocument();
     expect(view.getByText("failed")).toBeInTheDocument();
     expect(view.getByText("pass")).toBeInTheDocument();
-    expect(view.getByText("No verification result recorded")).toBeInTheDocument();
+    const checks = within(view.getByRole("list", { name: "Recorded checks" }));
+    expect(checks.getByText("integration: stale")).toBeInTheDocument();
+    expect(checks.queryByText(/holds|pass/)).not.toBeInTheDocument();
   }
 });

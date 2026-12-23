@@ -28,6 +28,7 @@
     { "$ref": "#/$defs/session.fact_recorded.architect" },
     { "$ref": "#/$defs/work.session_requested.architect" },
     { "$ref": "#/$defs/work.session_cancelled.architect" },
+    { "$ref": "#/$defs/work.session_cancel_delivered.architect" },
     { "$ref": "#/$defs/work.plan_selected.architect" },
     { "$ref": "#/$defs/work.report_recorded.architect" },
     { "$ref": "#/$defs/work.obligation_opened.architect" },
@@ -54,6 +55,7 @@
         { "$ref": "#/$defs/merge_queue.entry_changed.engine" },
         { "$ref": "#/$defs/work.session_requested.engine" },
         { "$ref": "#/$defs/work.session_cancelled.engine" },
+        { "$ref": "#/$defs/work.session_cancel_delivered.engine" },
         { "$ref": "#/$defs/work.plan_selected.engine" },
         { "$ref": "#/$defs/work.report_recorded.engine" },
         { "$ref": "#/$defs/work.obligation_opened.engine" },
@@ -675,7 +677,9 @@
           "properties": {
             "holds": { "type": "boolean" },
             "basis_revision": { "type": "integer", "minimum": 0 },
-            "verification_version": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] }
+            "verification_version": {
+              "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }]
+            }
           }
         }
       }
@@ -722,7 +726,9 @@
             "basis_revision": { "type": "integer", "minimum": 0 },
             "unmet": { "type": "array", "items": { "$ref": "#/$defs/EngineCloseCondition" } },
             "work_record_revision": { "type": "integer", "minimum": 0 },
-            "verification_version": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] }
+            "verification_version": {
+              "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }]
+            }
           }
         }
       }
@@ -2963,6 +2969,9 @@
             "request_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] },
             "role": { "$ref": "#/$defs/RoleKey" },
             "state": { "$ref": "#/$defs/EngineSessionState" },
+            "agent_key": { "$ref": "#/$defs/AgentKey" },
+            "task_id": { "$ref": "#/$defs/TaskKey" },
+            "step_id": { "$ref": "#/$defs/StepKey" },
             "cause": {
               "enum": [
                 "starting",
@@ -3172,6 +3181,75 @@
             "decision_id": { "$ref": "#/$defs/UUID" }
           }
         }
+      }
+    },
+    "EngineWorkCancelDeliveredPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request_id", "record_revision"],
+      "properties": {
+        "request_id": { "$ref": "#/$defs/UUID" },
+        "record_revision": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "work.session_cancel_delivered.engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "event_seq",
+        "type",
+        "issue_key",
+        "project",
+        "revision",
+        "run_epoch",
+        "mode",
+        "mode_epoch",
+        "committed_at",
+        "payload"
+      ],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/DispatchEventID" },
+        "event_seq": { "type": "integer", "minimum": 1 },
+        "type": { "const": "work.session_cancel_delivered" },
+        "issue_key": { "$ref": "#/$defs/IssueKey" },
+        "project": { "$ref": "#/$defs/ProjectKey" },
+        "revision": { "type": "integer", "minimum": 0 },
+        "run_epoch": { "type": "integer", "minimum": 0 },
+        "mode": { "$ref": "#/$defs/EngineMode" },
+        "mode_epoch": { "type": "integer", "minimum": 0 },
+        "committed_at": { "type": "string", "format": "date-time" },
+        "payload": { "$ref": "#/$defs/EngineWorkCancelDeliveredPayload" }
+      }
+    },
+    "work.session_cancel_delivered.architect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "event_seq",
+        "type",
+        "issue_key",
+        "project",
+        "revision",
+        "run_epoch",
+        "mode",
+        "mode_epoch",
+        "committed_at",
+        "payload"
+      ],
+      "properties": {
+        "event_id": { "$ref": "#/$defs/DispatchEventID" },
+        "event_seq": { "type": "integer", "minimum": 1 },
+        "type": { "const": "work.session_cancel_delivered" },
+        "issue_key": { "$ref": "#/$defs/IssueKey" },
+        "project": { "$ref": "#/$defs/ProjectKey" },
+        "revision": { "type": "integer", "minimum": 0 },
+        "run_epoch": { "type": "integer", "minimum": 0 },
+        "mode": { "$ref": "#/$defs/EngineMode" },
+        "mode_epoch": { "type": "integer", "minimum": 0 },
+        "committed_at": { "type": "string", "format": "date-time" },
+        "payload": { "$ref": "#/$defs/EngineWorkCancelDeliveredPayload" }
       }
     },
     "EnginePlanStep": {
@@ -3440,6 +3518,7 @@
             "late": { "type": "boolean" },
             "report_id": { "$ref": "#/$defs/UUID" },
             "task_id": { "$ref": "#/$defs/TaskKey" },
+            "task_issue_key": { "$ref": "#/$defs/IssueKey" },
             "author": {
               "type": "object",
               "additionalProperties": false,
@@ -3947,6 +4026,30 @@
         }
       }
     },
+    "EngineRequestWorkClaimRefusalResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "holder_issue": { "$ref": "#/$defs/IssueKey" },
+        "condition": {
+          "enum": ["source_approval_pending", "prerequisites_not_done", "task_not_open"]
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["holder_issue"],
+          "properties": { "holder_issue": { "$ref": "#/$defs/IssueKey" } }
+        },
+        {
+          "required": ["condition"],
+          "properties": {
+            "condition": {
+              "enum": ["source_approval_pending", "prerequisites_not_done", "task_not_open"]
+            }
+          }
+        }
+      ]
+    },
     "EngineRequestAnswerPayload": {
       "type": "object",
       "additionalProperties": false,
@@ -4345,6 +4448,26 @@
               "request_kind": { "const": "work_decision" },
               "reason": { "const": "close_basis_unmet" }
             }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "request_id",
+            "request_kind",
+            "answer",
+            "reason",
+            "current_revision",
+            "result"
+          ],
+          "properties": {
+            "request_id": { "$ref": "#/$defs/UUID" },
+            "request_kind": { "const": "work_decision" },
+            "answer": { "const": "refused" },
+            "reason": { "const": "writer_not_permitted" },
+            "current_revision": { "type": "integer", "minimum": 0 },
+            "result": { "$ref": "#/$defs/EngineRequestWorkClaimRefusalResult" }
           }
         },
         {

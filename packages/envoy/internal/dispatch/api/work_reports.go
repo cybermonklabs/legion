@@ -28,7 +28,7 @@ func (s *server) postWorkReport(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	req := engineRequest{ID: in.RequestID, Kind: "report", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch,
-		ExpectedRevision: in.ExpectedRevision, ReauthorizeReplay: in.SessionAttempt == nil}
+		ExpectedRevision: in.ExpectedRevision}
 	caller, resolved := s.brokerCredentialActor(r)
 	credential := caller.Credential
 	if !resolved || caller.ID == "" || caller.Project == nil || *caller.Project != legionProjectOf(key) ||
@@ -85,8 +85,8 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 		where r.issue_key = $1 and r.request_id = $2::text::uuid and r.role <> 'architect'
 		  and coalesce(f.payload->>'session_id', case when r.current_attempt = $3::text::uuid then r.session_id end) = $4
 		  and (r.task_issue_key is null or exists (
-		      select 1 from work_task_claims c
-		      where c.source_issue = r.task_issue_key and c.task_id = r.task_id and c.claimant_issue = r.issue_key
+		      select 1 from live_work_task_claims c
+		      where c.source_issue = r.owning_issue and c.task_id = r.task_id and c.claimant_issue = r.issue_key
 		  ))
 		for update of r
 	`, issue.Key, in.SessionRequestID, *in.SessionAttempt, session).Scan(&proof.task, &requestState, &runEpoch, &modeEpoch, &current, &ran, &proof.agent)
@@ -135,16 +135,17 @@ func readSubOwnerReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, 
 
 func (s *server) recordWorkReport(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, in engineevent.EngineWorkReportRequest, proof workReportProof) (engineevent.EngineHTTPAnswer, error) {
 	var report engineevent.EngineWorkReport
-	err := tx.QueryRow(ctx, `
-		select payload from work_reports
-		where issue_key = $1 and session_request_id = $2::text::uuid
-		  and session_attempt is not distinct from $3::text::uuid
-	`, issue.Key, in.SessionRequestID, in.SessionAttempt).Scan(&report)
-	if err == nil {
-		return workReportAnswer(report)
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return engineevent.EngineHTTPAnswer{}, err
+	if in.SessionAttempt != nil {
+		err := tx.QueryRow(ctx, `
+			select payload from work_reports
+			where issue_key = $1 and session_request_id = $2::text::uuid and session_attempt = $3::text::uuid
+		`, issue.Key, in.SessionRequestID, in.SessionAttempt).Scan(&report)
+		if err == nil {
+			return workReportAnswer(report)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return engineevent.EngineHTTPAnswer{}, err
+		}
 	}
 	var now time.Time
 	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
@@ -230,10 +231,11 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 		), finished as (
 		    update work_session_requests set state = 'reported'
 		    where issue_key = $1 and request_id = $4::text::uuid
+		      and (sub_owner_issue is null or $6::boolean)
 		)
 		update work_tasks set last_movement_at = clock_timestamp()
-		where issue_key = coalesce($6, $1) and task_id = $5
-	`, issue.Key, report.ReportID, *report, report.RequestID, report.TaskID, taskIssue); err != nil {
+		where issue_key = (select owning_issue from work_session_requests where request_id = $4::text::uuid) and task_id = $5
+	`, issue.Key, report.ReportID, *report, report.RequestID, report.TaskID, report.Outcome == "pass"); err != nil {
 		return err
 	}
 	return s.appendWorkReportRecorded(ctx, tx, issue, actor, *report)
@@ -245,6 +247,9 @@ func (s *server) appendWorkReportRecorded(ctx context.Context, tx pgx.Tx, issue 
 	p.ObligationID, p.RequestID, p.SessionAttempt = report.ObligationID, report.RequestID, report.SessionAttempt
 	p.Outcome, p.WorkRound, p.Late = report.Outcome, report.WorkRound, report.Late
 	p.ReportID, p.TaskID, p.Summary = report.ReportID, report.TaskID, report.Summary
+	if err := tx.QueryRow(ctx, `select task_issue_key from work_session_requests where request_id=$1`, report.RequestID).Scan(&p.TaskIssueKey); err != nil {
+		return err
+	}
 	p.Author = report.Author
 	p.Attests, p.FailedTasks = report.Attests, report.FailedTasks
 	if report.Rating != nil {

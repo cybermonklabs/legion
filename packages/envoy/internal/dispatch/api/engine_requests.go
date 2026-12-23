@@ -21,8 +21,6 @@ type engineRequest struct {
 	ID, Kind                              string
 	RunEpoch, ModeEpoch, ExpectedRevision int64
 	MayClose                              bool
-	LocksWorkTree                         bool
-	ReauthorizeReplay                     bool
 }
 
 type engineIssue struct {
@@ -46,7 +44,7 @@ type engineCommitDeliveriesKey struct{}
 
 type engineMessageDelivery struct {
 	message model.Message
-	mode    string
+	written storedMessageWrite
 }
 
 func (s *server) appendEngineWorkEvent(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, kind string, payload any) error {
@@ -100,7 +98,7 @@ func (s *server) commitEngineRequest(
 	if committedNow {
 		s.publish(ctx, pending...)
 		for _, delivery := range deliveries {
-			if err := s.sendHeldMessageOn(ctx, delivery.message, delivery.mode); err != nil {
+			if err := s.finishStoredMessage(ctx, &delivery.message, delivery.written); err != nil {
 				slog.Warn("dispatch: send committed work message", "message", delivery.message.ID, "error", err)
 			}
 		}
@@ -131,7 +129,7 @@ func (s *server) storeEngineRequest(
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('engine_request:' || $1, 0))`, req.ID); err != nil {
 		return answer, false, err
 	}
-	if req.LocksWorkTree || req.MayClose && s.deps.ParentStatusRule.On() {
+	if req.Kind == "work_decision" || req.MayClose && s.deps.ParentStatusRule.On() {
 		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
 			return answer, false, err
 		}
@@ -165,7 +163,7 @@ func (s *server) storeEngineRequest(
 		Scan(&matches, &answer.RequestID, &answer.RequestKind, &answer.Answer, &answer.Reason, &answer.CurrentRevision, &answer.Result)
 	if err == nil {
 		if matches {
-			if req.ReauthorizeReplay && authorize != nil {
+			if req.Kind == "report" && authorize != nil {
 				reason, err := authorize(ctx, tx, issue, actor)
 				if err != nil {
 					return answer, false, err
