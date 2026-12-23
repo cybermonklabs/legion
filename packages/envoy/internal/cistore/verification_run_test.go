@@ -18,6 +18,114 @@ func verificationObservation(id uint64, status, conclusion, at, app string) cont
 	return run
 }
 
+func TestRecordHeldRejectsForeignVerificationRuns(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, conn, WithVerificationApps([]string{windowApp}))
+	trusted := verificationObservation(3, "completed", "failure", "", windowApp)
+	if err := store.Record(t.Context(), trusted); err != nil {
+		t.Fatal(err)
+	}
+	waitCacheChecks(t, store, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 1)
+	before, revision := recordRunsStored(t, store)
+	for _, id := range []uint64{2, 9} {
+		foreign := verificationObservation(id, "completed", "success", "", foreignApp)
+		foreign.Number = ""
+		got, err := store.RecordHeld(t.Context(), foreign)
+		after, afterRevision := recordRunsStored(t, store)
+		if err != nil || len(got) != 0 || afterRevision != revision ||
+			after.Checks[verificationName] != before.Checks[verificationName] ||
+			len(after.ChecksByApp[verificationName]) != 0 || after.Hash() != before.Hash() ||
+			after.Generation != before.Generation {
+			t.Errorf("held foreign run %d changed the record: heads=%v error=%v record=%+v", id, got, err, after)
+		}
+	}
+	trusted.Number, trusted.Conclusion = "", "success"
+	if got, err := store.RecordHeld(t.Context(), trusted); err != nil || len(got) != 1 {
+		t.Fatalf("held trusted run: heads=%v error=%v, want one written head", got, err)
+	}
+	after, _ := recordRunsStored(t, store)
+	if got := after.Checks[verificationName]; got.CheckRunID != 3 || !got.Verification || got.Conclusion != "success" {
+		t.Fatalf("trusted run = %+v, want marked run 3 updated to success", got)
+	}
+}
+
+func TestAnAppLessVerificationUpdateKeepsItsKnownPublisher(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, conn, WithVerificationApps([]string{windowApp}))
+	unknown := verificationObservation(9, "completed", "success", "", "")
+	if err := store.Record(t.Context(), unknown); err != nil {
+		t.Fatal(err)
+	}
+	if keys := bucketKeys(t, store); len(keys) != 0 {
+		t.Fatalf("App-less new run created a record: %v", keys)
+	}
+	trusted := verificationObservation(3, "in_progress", "", "", windowApp)
+	if err := store.Record(t.Context(), trusted); err != nil {
+		t.Fatal(err)
+	}
+	trusted.AppID, trusted.Status, trusted.Conclusion = "", "completed", "success"
+	if err := store.Record(t.Context(), trusted); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := recordRunsStored(t, store)
+	if got := after.Checks[verificationName]; got.AppID != windowApp || !got.Verification || got.Conclusion != "success" {
+		t.Fatalf("App-less update left %+v, want known marked run completed successfully", got)
+	}
+}
+
+func TestASupersededMarkedRunRemainsReadableByApp(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		apps         []string
+		sameSnapshot bool
+	}{
+		{"cutover", []string{windowApp, foreignApp}, true},
+		{"rollback", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			store := openStore(t, conn, WithVerificationApps([]string{windowApp}))
+			older := verificationObservation(3, "completed", "success", "2026-11-22T00:05:00Z", windowApp)
+			if err := store.Record(t.Context(), older); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := recordRunsStored(t, store)
+			writer := dispatchWriter(t, conn, WithWriterVerificationApps(tc.apps))
+			newer := verificationObservation(9, "in_progress", "", "", foreignApp)
+			recordVerificationWriterRuns(t, writer, newer)
+			after, _ := recordRunsStored(t, store)
+			if current := after.Checks[verificationName]; current.CheckRunID != 9 || current.Verification != tc.sameSnapshot {
+				t.Errorf("primary run = %+v, want run 9 marked=%t", current, tc.sameSnapshot)
+			}
+			if (after.Hash() == before.Hash()) != tc.sameSnapshot ||
+				(after.Generation == before.Generation) != tc.sameSnapshot {
+				t.Errorf("generation and snapshot moved from %d/%s to %d/%s; unchanged should be %t",
+					before.Generation, before.Hash(), after.Generation, after.Hash(), tc.sameSnapshot)
+			}
+			oldResult := CheckRunRef{Name: verificationName, ID: 3, AppID: 5341305, Conclusion: "success"}
+			if runs := SummaryOf(after, tc.sameSnapshot).CheckRunsByApp; !slices.Contains(runs, oldResult) {
+				t.Fatalf("per-App rows after displacement = %+v, want the marked run 3", runs)
+			}
+			displaced := after
+			older.AppID, older.Conclusion, older.ObservedAt = "", "failure", "2026-11-22T00:06:00Z"
+			recordVerificationWriterRuns(t, writer, older)
+			after, _ = recordRunsStored(t, store)
+			if after.Hash() != displaced.Hash() {
+				t.Fatalf("updating the displaced marked run changed the snapshot")
+			}
+			oldResult.Conclusion = "failure"
+			for _, state := range []State{after, MergeStates(before, after), MergeStates(after, before)} {
+				if runs := SummaryOf(state, tc.sameSnapshot).CheckRunsByApp; !slices.Contains(runs, oldResult) {
+					t.Errorf("per-App rows = %+v, want the displaced App's run 3 updated to failure", runs)
+				}
+			}
+		})
+	}
+}
+
 func TestARecordOfAMarkedVerificationRunAloneCarriesNothing(t *testing.T) {
 	for _, row := range []struct {
 		name    string
