@@ -836,6 +836,11 @@ func DefinedBelow(set []Migration, version int) func(RelationName) []CreateFunct
 		if m.Version >= version {
 			break
 		}
+		// A baseline defines only what the files it covers define, as they stood when it was cut,
+		// so a later file of a lower version that defines a function again would read as the older.
+		if m.Baseline != nil {
+			continue
+		}
 		statements, err := ReadStatements(m.SQL)
 		if err != nil {
 			continue

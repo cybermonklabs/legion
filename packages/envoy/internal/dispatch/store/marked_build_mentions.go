@@ -600,6 +600,9 @@ type lookupKey struct {
 func newCallLookup(ordered []pgmigrate.Migration) *callLookup {
 	c := &callLookup{definers: map[string][]pgmigrate.Migration{}, lookups: map[lookupKey]func(pgmigrate.RelationName) []pgmigrate.CreateFunction{}}
 	for _, m := range ordered {
+		if m.Baseline != nil {
+			continue
+		}
 		for _, piece := range readLater(m.SQL).pieces {
 			for _, name := range piece.defines {
 				c.definers[name] = append(c.definers[name], pgmigrate.Migration{Version: m.Version, Name: m.Name, SQL: piece.text})
