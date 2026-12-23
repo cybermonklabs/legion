@@ -48,9 +48,14 @@ end_placement() {
   printf 'placement: %s\n' "$placement"
 }
 
+usage() {
+  printf '%s\n' "Usage: timing-placement.sh run '<command>' | end <record.json>" >&2
+  exit 64
+}
+
 case ${1:-} in
   run)
-    (($# == 2)) || { sed -n '6,7p' "$0" >&2; exit 64; }
+    (($# == 2)) || usage
     TIMING_PLACEMENT_STATE=$(mktemp "${TMPDIR:-/tmp}/timing-placement.XXXXXX") || exit 3
     export TIMING_PLACEMENT_STATE
     commit=$(git -C "${RT_ROOT:-.}" rev-parse HEAD 2>/dev/null)
@@ -87,12 +92,11 @@ case ${1:-} in
     exit "$status"
     ;;
   end)
-    (($# == 2)) && [[ -f $2 ]] || { sed -n '7p' "$0" >&2; exit 64; }
+    (($# == 2)) && [[ -f $2 ]] || usage
     [[ -n ${TIMING_PLACEMENT_STATE:-} ]] || exit 0
     end_placement "$2"
     ;;
   *)
-    sed -n '6,7p' "$0" >&2
-    exit 64
+    usage
     ;;
 esac

@@ -183,9 +183,8 @@ test("a projected issue read sends its fields and aborts with its caller", async
     { artifacts: "documents", versions: "latest" },
     controller.signal
   );
-  const rejected = expect(read).rejects.toBe(reason);
   controller.abort(reason);
-  await rejected;
+  await expect(read).rejects.toBe(reason);
   expect(paths).toEqual(["/api/v1/issues/CORE-1?artifacts=documents&versions=latest"]);
 });
 

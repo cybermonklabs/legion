@@ -13,7 +13,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 dispatch=$(cd "$here/../.." && pwd)
 judge=e2e/acceptance/inbox-thread-parity-judge.ts
 usage() {
-  sed -n '5,13p' "$0" >&2
+  printf '%s\n' \
+    'Usage: inbox-thread-parity-launch.sh --chosen --ref <commit> --expect-sha256 <digest> --out <new file>' \
+    '       inbox-thread-parity-launch.sh --ref <commit> --expect-sha256 <digest>' \
+    '  --jobs <n> --rounds <r> --out <new dir> [--pairs <p>] [--deadline <seconds>]' \
+    '       inbox-thread-parity-launch.sh --gather <dir>' >&2
   exit 64
 }
 refuse() {

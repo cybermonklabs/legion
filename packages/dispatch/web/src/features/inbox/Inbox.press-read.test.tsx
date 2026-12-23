@@ -2167,7 +2167,7 @@ test("a column j past a decision question aborts its issue and readiness reads, 
   const sent = () => ({
     issue: issues.mock.calls
       .filter(([key]) => key === "CORE-8")
-      .map(([, signal]) => signal?.aborted),
+      .map(([, , signal]) => signal?.aborted),
     readiness: readiness.mock.calls.map((args) => args[4]?.aborted),
   });
   const visit = timedVisit();
@@ -2218,7 +2218,7 @@ test("a column j past a decision's Reply row whose ask answered while it was sel
   const sent = () => ({
     issue: issues.mock.calls
       .filter(([key]) => key === "CORE-7")
-      .map(([, signal]) => signal?.aborted),
+      .map(([, , signal]) => signal?.aborted),
     readiness: decision.reads.readiness.mock.calls.map((args) => args[4]?.aborted),
   });
   timedVisit();
