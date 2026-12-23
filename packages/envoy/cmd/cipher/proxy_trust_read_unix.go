@@ -1,6 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/proxy_trust_read_unix.go
 package main
 
 import (
@@ -73,12 +72,6 @@ func openNoWaitAs(path string, flags int) (*os.File, syscall.Stat_t, error) {
 		syscall.Close(fd)
 		return nil, st, &os.PathError{Op: "fstat", Path: path, Err: err}
 	}
-	// Clearing O_NONBLOCK is not a no-op, though Linux reads the same either way. With it set,
-	// os.NewFile puts the descriptor in Go's poller; on Linux epoll then waits for a named pipe's
-	// writer, but on darwin Go's poller is kqueue, which gives a named pipe's reader no event when
-	// its last writer closes (golang/go#24164; os.Open keeps such a pipe off kqueue, os.NewFile
-	// does not). There the read would wait forever once the writer is done. Cleared, the read is an
-	// ordinary blocking one on every platform.
 	if err := syscall.SetNonblock(fd, false); err != nil {
 		syscall.Close(fd)
 		return nil, st, &os.PathError{Op: "setnonblock", Path: path, Err: err}

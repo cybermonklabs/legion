@@ -2,20 +2,6 @@ package pmdoc
 
 import "slices"
 
-// SettleDerived gives changed lists their read-back spreads and changed table cells
-// their column's alignment before an edit's stored text is judged. It also clears the checkbox
-// of each task item the edit changed that holds another block after its empty first paragraph
-// (emptiedTask): the renderer writes that item as the plain item, the same list with its box
-// removed (renderer.list), so the tree returned holds the item its stored text reads back as.
-// The items under that item and beside it keep their boxes. A task item emptied of its only
-// paragraph keeps its box, and the stored text's judgement (RefuseMisreadStored) still refuses it.
-// An unchanged identified block keeps a derived value its prior text already misread, and so does
-// an unchanged item (heldDerived.unchanged): an emptied task item the edit left as it was keeps its
-// box, whose plain read-back its prior text already had, so an ask holding that item keeps the
-// fingerprint it had before the edit (docs' refuseChangedAsks).
-// Both input trees remain unchanged. readBack is the read-back of a document-level block
-// that the batch's checks already made (docs' blockReadBacks), taken rather than rendering
-// and parsing the block again; nil reads each block back here (ReadBackBlock).
 func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node {
 	if readBack == nil {
 		readBack = ReadBackBlock
@@ -74,8 +60,6 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 	return out
 }
 
-// emptiedTask reports whether node is a task item that holds another block after its empty first
-// paragraph (opensWithUnwrittenParagraph), which the renderer writes as the plain item.
 func emptiedTask(node *Node) bool {
 	if node.Type != "list_item" || !opensWithUnwrittenParagraph(node) {
 		return false
@@ -117,8 +101,6 @@ func holdsDerived(block *Node) bool {
 	return found
 }
 
-// blocksByID is blocks by block id, those with none left out. The map is sized for the blocks that
-// carry one, so a sparse document's stand-ins cost it nothing.
 func blocksByID(blocks []*Node) map[string]*Node {
 	held := 0
 	for _, block := range blocks {
@@ -135,8 +117,6 @@ func blocksByID(blocks []*Node) map[string]*Node {
 	return byID
 }
 
-// withDerived is a copy of node whose nodes in settled take their read-back's derived attribute and
-// whose task items in emptied lose their box.
 func withDerived(node *Node, settled map[*Node]*Node, emptied map[*Node]bool) *Node {
 	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks)}
 	if read, ok := settled[node]; ok {
@@ -192,8 +172,6 @@ func (held *heldDerived) kept(node *Node) bool {
 	return stale == nil || stale[id]
 }
 
-// unchanged reports whether before holds a list, list item or table header or body cell of node's
-// id Equal to node (derivedByID); it reports false for any other node.
 func (held *heldDerived) unchanged(node *Node) bool {
 	previous, ok := held.derived[node.ID()]
 	return ok && previous.Equal(node)
@@ -222,7 +200,6 @@ func derivedByID(tree *Node) map[string]*Node {
 	return derived
 }
 
-// blockDerivedDifferences pairs blocks with derived attributes left aside.
 func blockDerivedDifferences(node, back *Node, visit func(node, read *Node, name string)) {
 	if node.Type != back.Type || isTextblock(node.Type) {
 		return

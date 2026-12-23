@@ -36,17 +36,16 @@ type Engine interface {
 	// from where the work stands, handoff, the row of the report the step follows, and reason; the
 	// start names owed, the owe_task effect it carries out, or the start obligation of an await_agent,
 	// whose start keeps its wait from agentWaitSince, the moment that await holds it from (zero for
-	// an owe_task), and starts its claim in a session of its own where fresh (the owe's Fresh). It
-	// answers false where it started nothing: the deployment no longer defines the step's role or
-	// model, the refusal is recorded and told, and the obligation stays open.
+	// an owe_task), and starts a new session when fresh is set. If the deployment no longer
+	// lists the step's model, the engine records and sends the refusal, returns false and leaves
+	// the obligation open.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
 		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 		fresh bool) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
 	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
-	// named. It answers false where the move stands but the step started nothing: the deployment no
-	// longer defines its role or model.
+	// named. It returns false if the move stands but the deployment no longer lists the model.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
@@ -102,6 +101,9 @@ type Engine interface {
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
+	// DropDismissedDecisions clears each decision of task's review round whose review GitHub
+	// dismissed, once the task's step leaves the attestation wait that kept it.
+	DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
 	HeadChecks(pr record.PullRequest) string
 	// ProvenReview is the head a run proves a review read, "" for none.
@@ -213,17 +215,6 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // Runner applies each event through the owner's composed workflow step, under the default limits.
 func Runner(pool corerun.Pool, c Core) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
 	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: stepWorkflow})
-}
-
-// RunnerUnder is Runner with the composed step under limits in place of the default ones, which
-// the proofs hold for as they hold for every value: the daemon of a test that waits on the real
-// clock for a work point to come due gives it a shorter work limit (the daemon's
-// overrides.coreLimits).
-func RunnerUnder(pool corerun.Pool, c Core, limits composed.Limits) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
-	step := func(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
-		return composed.StepWorkflow(limits, s, e)
-	}
-	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: step})
 }
 
 // DeliveredKey is the key the delivery of the task owe effect id owed is applied under.

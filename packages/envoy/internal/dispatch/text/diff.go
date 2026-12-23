@@ -10,7 +10,6 @@ const (
 	truncatedDiffLine   = "\n… (truncated)\n"
 )
 
-// UnifiedDiff returns a context diff from previous markdown to current markdown.
 func UnifiedDiff(previous, current string) string {
 	diff := wholeUnifiedDiff(previous, current)
 	if len(diff) <= maxUnifiedDiffBytes {
@@ -23,10 +22,6 @@ func UnifiedDiff(previous, current string) string {
 	return prefix + truncatedDiffLine
 }
 
-// UnifiedDiffCut returns the same context diff as UnifiedDiff, cut at the last line end at or
-// under limit bytes rather than marked inside it, and whether it was cut. A cut diff is whole
-// lines of the full diff, so a reader can still apply it as far as it goes; a diff whose first line
-// is already longer than limit cuts to nothing.
 func UnifiedDiffCut(previous, current string, limit int) (string, bool) {
 	diff := wholeUnifiedDiff(previous, current)
 	if len(diff) <= limit {

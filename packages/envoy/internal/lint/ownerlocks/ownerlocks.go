@@ -58,17 +58,10 @@ var OwnerRowLockSites = map[string][]string{
 	"internal/dispatch/events/broker.go": {"lockEventOwner"},
 }
 
-// ownerLockTables are the tables the room lock's rule covers: the two owner rows of a document,
-// the project they belong to, and asks, a foreign-key parent a settlement holds across the room
-// lock.
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
 
-// ownerRowTables are the tables whose rows are owners (store.LockOwner): an issue, a document no
-// issue owns, a project.
 var ownerRowTables = []string{"issues", "artifacts", "projects"}
 
-// The clauses and tables the rules read, their words apart by \s+ so this source folds to no
-// lock clause of its own.
 var (
 	updateClause   = regexp.MustCompile(`\bfor\s+update\b`)
 	rowLockClause  = regexp.MustCompile(`\bfor\s+(?:update|no\s+key\s+update|share|key\s+share)\b`)
@@ -86,11 +79,8 @@ func run(pass *analysis.Pass) (any, error) {
 		if !ok {
 			continue
 		}
-		// One statement written twice where it is declared (a constant's name and its value)
-		// is one offence, reported where it is first found.
 		seen := map[string]bool{}
 		for _, statement := range file.Statements() {
-			// Both lock clauses open with "for" and a space, the fold's one space between words.
 			if !strings.Contains(statement.Text, "for ") {
 				continue
 			}
@@ -116,9 +106,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// ownerRowLockSite is whether statement, in the file at path within the module, is in a function
-// or a package-level value OwnerRowLockSites allows. An entry names a file by the end of its
-// path.
 func ownerRowLockSite(path string, statement sqltext.Statement) bool {
 	for file, sites := range OwnerRowLockSites {
 		if !strings.HasSuffix("/"+path, "/"+file) {
@@ -132,7 +119,6 @@ func ownerRowLockSite(path string, statement sqltext.Statement) bool {
 	return false
 }
 
-// where is the function or the package-level value statement is declared in, or "".
 func where(statement sqltext.Statement) string {
 	if statement.Function != "" {
 		return statement.Function
@@ -140,7 +126,6 @@ func where(statement sqltext.Statement) string {
 	return statement.Value
 }
 
-// place names where statement is, as a message opens with it.
 func place(statement sqltext.Statement) string {
 	if name := where(statement); name != "" {
 		return "the statement in " + name

@@ -67,9 +67,6 @@ func retypeBlock(doc *Node, blockID, typeName string, attributes map[string]any,
 	return out, nil
 }
 
-// StripServerOwnedAttrs takes typed-block server attributes off at an agent markdown boundary: a
-// server attribute has no written default (writtenDefault), so each is removed. Parsed historical
-// versions retain their recorded values; agent operations never supply them.
 func StripServerOwnedAttrs(doc *Node) {
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
 		typ, typed := typedBlock(node.Type)
@@ -91,11 +88,6 @@ func StripServerOwnedAttrs(doc *Node) {
 	})
 }
 
-// SetBlockAttributes replaces named attributes on one typed block. A nil value
-// removes an optional attribute so the canonical directive omits it. Unlike RetypeBlock, it writes
-// server-owned attributes, since the server is their writer: a caller passes only attribute names
-// the server chose itself, never names taken from a request (a caller's value under a name it
-// chose, such as an answer's text or an edit's urgency, is fine).
 func SetBlockAttributes(doc *Node, blockID string, attributes map[string]any) (*Node, error) {
 	return setBlockAttributes(doc, blockID, attributes, validateWholeTransform)
 }
@@ -126,11 +118,6 @@ func setBlockAttributes(doc *Node, blockID string, attributes map[string]any, va
 	return out, nil
 }
 
-// SetBlockBody replaces a typed block's children, and the named attributes, in place. The block
-// keeps its position, its type, its identity, and every attribute the call does not name, so a
-// reader that finds it after the write finds the same block: replacing the node outright would
-// lose its id, the closer would stamp a fresh one, and a projection keyed by block id - an ask -
-// would be opened again as a new row and the original retracted as removed.
 func SetBlockBody(doc *Node, blockID string, children []*Node, attributes map[string]any) (*Node, error) {
 	return setBlockBody(doc, blockID, children, attributes, validateWholeTransform)
 }
@@ -224,9 +211,6 @@ func patchBlockValues(target *Node, attributes map[string]any) {
 	}
 }
 
-// validateTransformed validates out, the whole document a transform of doc produces, and refuses
-// what it makes that this build may not create (refuseUncreatable), reading doc's unfilled
-// stand-ins from layout where it is not nil.
 func validateTransformed(out, doc *Node, layout *Layout) error {
 	if err := out.Validate(); err != nil {
 		return err

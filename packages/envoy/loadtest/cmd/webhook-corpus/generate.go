@@ -26,42 +26,30 @@ const (
 	manifestName   = "manifest.json"
 	deliveriesName = "deliveries.jsonl"
 
-	// corpusDeliveries are the deliveries at the mix, so that the 1% above a route's 99th
-	// percentile holds 100 of them.
 	corpusDeliveries = 10_000
 
-	// testSecret signs every delivery. It is a test value, no secret: the manifest names it, and a
-	// replay that gives a send a new delivery id or time signs again with it.
 	testSecret = "webhook-corpus-test-secret"
 
-	// The hook a GitHub delivery names, in test values of the scrub's form: one App's webhook,
-	// the one kind of hook that delivers to the listener in the readings.
 	hookID         = "1000001"
 	hookTargetType = "integration"
 	hookTargetID   = "1000002"
 	userAgent      = "GitHub-Hookshot/webhook-corpus"
 
-	// slackTimeBase is the X-Slack-Request-Timestamp of delivery 0, 2026-12-07T00:00:00Z; delivery
-	// n is a second after delivery n-1.
 	slackTimeBase = 1796601600
 
 	padSentinel = "WEBHOOK-CORPUS-PAD-HERE"
 )
 
-// largeBodies are the two check_run templates replayed once per minute beside the mix.
 var largeBodies = []int64{2 << 20, 25 << 20}
 
 const (
 	ciLanePhaseName = "ci-lane"
 	ciLaneMinutes   = 61
 	ciLaneChunk     = 128 << 10
-	// Ten times the hourly request-byte budget of 59,469,265 bytes (headers included),
-	// scaled to 61 minutes and rounded down; README.md, "Replaying the CI-lane phase".
-	ciLaneBytes = int64(59_469_265) * 10 * ciLaneMinutes / 60
-	ciLaneBody  = 2 << 20
+	ciLaneBytes     = int64(59_469_265) * 10 * ciLaneMinutes / 60
+	ciLaneBody      = 2 << 20
 )
 
-// padFields are the text field of each event that the generator pads to reach a body size.
 var padFields = map[string]string{
 	"check_run":                   "check_run.output.text",
 	"check_suite":                 "check_suite.head_commit.message",
@@ -78,8 +66,6 @@ var padFields = map[string]string{
 	"mention":                     "event_context",
 }
 
-// padWords are the padding's words: lower-case letters alone, so the padding holds no host, no
-// token and no mention.
 var padWords = []string{
 	"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliett",
 	"kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo", "sierra", "tango",
@@ -106,8 +92,6 @@ type manifestMix struct {
 	Reading     string `json:"reading"`
 }
 
-// A manifestPayload is the payload of one pair of the mix: a recorded payload, named by its file
-// in its directory, or a derived one, named by its path in the corpus.
 type manifestPayload struct {
 	Route      string       `json:"route"`
 	Event      string       `json:"event"`
@@ -150,8 +134,6 @@ type manifestFile struct {
 	SHA256 string `json:"sha256"`
 }
 
-// A deliveryLine is one line of deliveries.jsonl: one delivery, its body's file and the headers
-// it is sent with.
 type deliveryLine struct {
 	Delivery int               `json:"delivery"`
 	Route    string            `json:"route"`
@@ -170,13 +152,10 @@ type generateConfig struct {
 	seed                                   uint64
 }
 
-// refusal is an input the corpus cannot be made from, each problem a line.
 type refusal struct{ problems []string }
 
 func (r *refusal) Error() string { return strings.Join(r.problems, "\n") }
 
-// payload is one pair's body as the corpus writes it: whole, and split around the end of its
-// padded text field.
 type payload struct {
 	key            pairKey
 	file, sha256   string
@@ -186,9 +165,6 @@ type payload struct {
 	prefix, suffix []byte
 }
 
-// body is the payload at target bytes: as it is when it is that large already, else with its
-// text field padded to the byte. Padded bodies borrow scratch until the next call; natural
-// bodies never enter scratch.
 func (p *payload) body(target int64, rng *rand.Rand, scratch *[]byte) []byte {
 	if target <= int64(len(p.natural)) {
 		return p.natural
@@ -219,8 +195,6 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// loadPayload reads a pair's payload, derives it where the pair has no recorded payload, and
-// answers what the scan found in it.
 func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload, []string, error) {
 	var p *payload
 	var doc any
@@ -306,8 +280,6 @@ func loadPayload(cfg generateConfig, schemas *schemaSet, key pairKey) (*payload,
 	return p, findings, nil
 }
 
-// checkRecordedAction holds the recorded GitHub payload name to its pair's action: no action
-// field for the action none, else an action field equal to it.
 func checkRecordedAction(name string, key pairKey, doc any) error {
 	got, hasAction := lookup(doc, "action")
 	if key.Action == "none" {
@@ -322,7 +294,6 @@ func checkRecordedAction(name string, key pairKey, doc any) error {
 	return nil
 }
 
-// writeCorpus writes the corpus of cfg's mix and answers what it wrote.
 func writeCorpus(cfg generateConfig) (string, error) {
 	mixBytes, err := os.ReadFile(cfg.mixPath)
 	if err != nil {
@@ -374,7 +345,6 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		return "", err
 	}
 
-	// The deliveries at the mix, each pair its share of them, in an order the seed shuffles.
 	rng := rand.New(rand.NewPCG(cfg.seed, 0x7765626b))
 	counts := mix.allocate(corpusDeliveries)
 	var order []*payload
@@ -385,9 +355,6 @@ func writeCorpus(cfg generateConfig) (string, error) {
 	}
 	rng.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
 
-	// Each route samples its histogram with targetQuantile, pinning a sparse route's p50 and
-	// p99. The smallest target goes to the smallest payload, so a size below a payload's own
-	// falls to the payloads that can take it.
 	targets := make([]int64, len(order))
 	for _, route := range mix.Routes {
 		var at []int
@@ -498,7 +465,6 @@ func writeCorpus(cfg generateConfig) (string, error) {
 		len(order), len(large), w.bytes, len(w.files), manifestName, cfg.out, manifestName, sha256Hex(b)), nil
 }
 
-// corpusWriter writes a corpus's files and keeps each one's path, size and sha256.
 type corpusWriter struct {
 	dir       string
 	files     []manifestFile
@@ -543,8 +509,6 @@ func (w *corpusWriter) closeIndex() error {
 	return nil
 }
 
-// delivery writes delivery n's body and its line, with the headers its route sends, signed
-// with the test secret.
 func (w *corpusWriter) delivery(n int, p *payload, body []byte, large *largeBody, rng *rand.Rand) error {
 	rel := fmt.Sprintf("bodies/%05d.json", n)
 	if err := w.file(rel, body); err != nil {
@@ -581,7 +545,6 @@ func (w *corpusWriter) delivery(n int, p *payload, body []byte, large *largeBody
 	return w.encoder.Encode(line)
 }
 
-// deliveryID is a version 4 UUID of the seed's draws, as GitHub's X-GitHub-Delivery is a UUID.
 func deliveryID(rng *rand.Rand) string {
 	var b [16]byte
 	binary.BigEndian.PutUint64(b[:8], rng.Uint64())
@@ -591,7 +554,6 @@ func deliveryID(rng *rand.Rand) string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// counter counts the bytes written through it.
 type counter int64
 
 func (c *counter) Write(b []byte) (int, error) {

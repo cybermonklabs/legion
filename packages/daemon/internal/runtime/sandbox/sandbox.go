@@ -1,7 +1,7 @@
 // Package sandbox runs each issue in one Agent Sandbox (agents.x-k8s.io/v1beta1 Sandbox,
 // kubernetes-sigs/agent-sandbox v1.0.3). Its pod's one container, `roles`, runs one launcher that
-// serves every role of the issue (Legion's six workflow roles, then each role the deployment
-// defines), each role's generation in namespaces of its own (`legion launcher
+// serves every role of the issue (Legion's six workflow roles, then each slot of an agent of the
+// issue's plan), each role's generation in namespaces of its own (`legion launcher
 // role-init`), and the roles share the issue's workspace and network. The project controller
 // (`controller: daemon`) runs in a Sandbox of its own whose pod has the controller's launcher
 // alone. The two are the runtime's two kinds of pod (podKind): one supervision path runs both, and
@@ -107,11 +107,9 @@ type Runtime struct {
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
-	// issueRoles are the runtime's issue roles: Legion's six (claim.Roles), then each role the
-	// deployment defines, sorted by name (issueRolesOf over Options.RoleApps.Deployed). roleApps
-	// is Options.RoleApps, whose Deployed holds the App each role of the deployment acts as. Both
-	// are set once in configureProber and only read after, and no package variable holds either:
-	// two runtimes of one process keep their own.
+	// issueRoles are the runtime's issue roles, Legion's six (claim.Roles), as a list of its own.
+	// roleApps is Options.RoleApps. Both are set once in configureProber and only read after, and
+	// no package variable holds either: two runtimes of one process keep their own.
 	issueRoles      []claim.Role
 	roleApps        appauth.RoleApps
 	roleConfigFiles map[claim.Role][]string
@@ -508,6 +506,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no runtime class for the pods that run in a microVM: the RuntimeClass they run under")
 	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.DefaultMemory <= 0:
 		return refuse("no guest memory for the pods that run in a microVM: %d MiB is not a positive amount", opts.Sandbox.MicroVM.DefaultMemory)
+	case opts.Sandbox.Virtual != nil && opts.Sandbox.Virtual.DiskSize.Sign() <= 0:
+		return refuse("no disk size for the virtual workspaces' block devices: %s is not a positive quantity", opts.Sandbox.Virtual.DiskSize.String())
 	case opts.IssueVolume.Sign() <= 0:
 		return refuse("no issue volume size: %s is not a positive quantity", opts.IssueVolume.String())
 	// An issue pod's disk is the pod's own ephemeral volume, created with the pod and deleted with
@@ -590,7 +590,7 @@ func configureProber(opts Options) (*Runtime, error) {
 			return refuse("agent secrets: the exchange audience is the Workload Identity pool's, %q, which the metadata endpoint's token holds; the cluster projects one volume per audience", workloadPool)
 		}
 	}
-	issueRoles := issueRolesOf(opts.RoleApps.Deployed)
+	issueRoles := slices.Clone(claim.Roles)
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
 		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
 		return refuse("%v", err)
@@ -680,14 +680,6 @@ func configureProber(opts Options) (*Runtime, error) {
 	// read afterwards.
 	r.podShapes = podShapes(r)
 	return r, nil
-}
-
-// issueRolesOf are the roles of an issue pod under a deployment that defines the roles of
-// deployed: Legion's six, then each role of deployed, in the one order Legion lists an issue's
-// roles (claim.InRoleOrder), so every reader of the list and every pod built from it sees the same
-// order whatever order the map gives.
-func issueRolesOf(deployed appauth.DeploymentApps) []claim.Role {
-	return claim.InRoleOrder(slices.AppendSeq(slices.Clone(claim.Roles), maps.Keys(deployed)))
 }
 
 // checkRequirements is why requirements, what's (an issue pod's, the controller's pod's, or the
@@ -1511,8 +1503,8 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 // hold LEGION_WORKSPACE pointed at its retired private clone, where a clean reply would hide
 // uncommitted work in the ordinary issue workspace: for a legacy or unrecorded-contract reviewer
 // whose shim reports no work, the read goes to another reader of the same pod (podWorkspaceWork),
-// with the same mergedHeads, before clean is answered. Each role of type review that the deployment
-// or the issue's plan defines (the plan's type decides for a name both define) always used the
+// with the same mergedHeads, before clean is answered. Each role of type review that the issue's
+// plan defines always used the
 // shared workspace, so its clean answer returns directly. A shim read that finds work is the
 // answer, without counts read across stores, and every other error of the claim's shim is the
 // answer, and the caller asks again later.

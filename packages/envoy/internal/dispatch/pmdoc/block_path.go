@@ -12,23 +12,12 @@ type BlockPath struct {
 	Table *TablePosition
 }
 
-// BlockPathEntry is one node on a block's path: its type, its block id (empty for a node the live
-// document has not stamped yet) and its index among its parent's children.
 type BlockPathEntry struct {
 	Type  string
 	ID    string
 	Index int
 }
 
-// TablePosition places a block in the table holding it. Row is the row's index among the table's
-// rows, 0 the header row, and Column the cell's index in its row - the indexes DeleteTableRow and
-// DeleteTableColumn take, so a cell spanning columns (a pasted HTML table's colspan) counts once.
-// Row is nil for the table block itself; Column and Header are nil for the table and for a row
-// block. Header is the text of the header cell drawn above the cell: the one covering the column
-// the renderer writes the cell in once the colspans before it and the rowspans reaching down from
-// the rows above take their places, with the table laid out as a render of its document writes it
-// (tableLayout), "" where no header cell covers that column. Cells is each cell of the row as its
-// opening words, by child index; nil for the table block.
 type TablePosition struct {
 	ID     string
 	Row    *int
@@ -105,13 +94,6 @@ func cellOpenings(row *Node) []string {
 	return cells
 }
 
-// tableLayout is a table laid out whole, as a render of its document writes it (tableGrid): on the
-// span budget the tables before it in document order left (spans), so the table is the one GET
-// /text draws, a table past the budget with its spans adding nothing. grid is each row as written,
-// cell by cell, and covering is, for each column the header row writes before it is widened to the
-// widest row, the index among the header row's children of the header cell covering it. The header
-// row is the first, so no rowspan reaches it: each header cell stands at its own first column,
-// followed by the columns its colspan adds.
 type tableLayout struct {
 	grid     [][]*Node
 	covering []int
@@ -131,10 +113,6 @@ func layoutTable(spans *renderer, table *Node) tableLayout {
 	return layout
 }
 
-// cellHeaders is, for each cell of the table's row at rowIndex in child order, the index among the
-// header row's cells of the header cell drawn above it, or -1 where none is: the one covering the
-// column the renderer writes the cell in. Every cell stands in its row's grid in child order, so
-// one pass over the row places them all.
 func (layout tableLayout) cellHeaders(table *Node, rowIndex int) []int {
 	row := table.Children[rowIndex].Children
 	heads := make([]int, len(row))
@@ -152,21 +130,12 @@ func (layout tableLayout) cellHeaders(table *Node, rowIndex int) []int {
 	return heads
 }
 
-// TableRow is one row of a table as TableRows lists it: its block id ("" for a row the live
-// document has not stamped yet), its index among the table's rows (0 the header row, the index
-// DeleteTableRow takes) and each of its cells, by child index.
 type TableRow struct {
 	ID    string
 	Index int
 	Cells []TableCell
 }
 
-// TableCell is one cell of a table row as TableRows lists it: its block id ("" for a cell the live
-// document has not stamped yet), its Row and Column (its index in its row, the index
-// DeleteTableColumn takes, so a cell spanning columns counts once), the opening words of the header
-// cell drawn above it ("" where none is) and its own opening words. A header is listed by its
-// opening words, as the header row lists it, so a long header repeated under every row of a long
-// table adds no more than they do to each.
 type TableCell struct {
 	ID     string
 	Row    int
@@ -175,12 +144,6 @@ type TableCell struct {
 	Text   string
 }
 
-// TableRows is every row of every table carrying a block id, keyed by the table's id, each row and
-// each cell placed as BlockPathOf places it, with the document's tables laid out once each, in
-// document order, on one span budget (tableLayout) and no block's path built. Where two tables
-// carry one id, the first in document order is listed under it, as BlockPathOf finds it. A table it
-// does not list is laid out only for what its spans spend, and only while the budget lasts. It
-// validates doc first (ValidateDocument).
 func TableRows(doc *Node) (map[string][]TableRow, error) {
 	valid, err := ValidateDocument(doc, "TableRows")
 	if err != nil {
@@ -218,13 +181,6 @@ func (d ValidDocument) TableRows() (map[string][]TableRow, error) {
 	return rows, nil
 }
 
-// BlockPathsAndTableRows is the path of every block carrying a block id, keyed by that id, each as
-// BlockPathOf finds it (where two blocks carry one id, the first in document order), and TableRows,
-// from one walk. It lays each table out once, in document order, on the document's one span budget
-// (tableLayout), for both, so its cost is linear in the document's size: every path of a row shares
-// one read-only Cells slice, every block in a cell shares one read-only TablePosition, their Row,
-// Column and Header point into storage the table's paths share, and a listed cell's opening words
-// and header are the strings its path holds. It validates doc first (ValidateDocument).
 func BlockPathsAndTableRows(doc *Node) (map[string]BlockPath, map[string][]TableRow, error) {
 	valid, err := ValidateDocument(doc, "BlockPathsAndTableRows")
 	if err != nil {
@@ -300,7 +256,6 @@ func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
 	for index, cell := range table.Children[0].Children {
 		headers[index] = oneLineText(cell)
 	}
-	// ordinals[i] is i, so every Row and Column points into one slice rather than an int each.
 	widest := len(table.Children)
 	for _, row := range table.Children {
 		widest = max(widest, len(row.Children))
@@ -335,8 +290,6 @@ func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
 	}
 }
 
-// oneLineText is node's text on one line, as the renderer writes a table cell (hard breaks as
-// spaces).
 func oneLineText(node *Node) string {
 	return strings.Join(strings.Fields(TextContent(node)), " ")
 }

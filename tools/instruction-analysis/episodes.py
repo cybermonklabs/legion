@@ -37,7 +37,6 @@ def _raw_text(content):
         return content
     if not isinstance(content, list):
         return None
-    # Envoy cards can carry an image after the text that names the delivery.
     parts = [part['text'] for part in content if isinstance(part, dict)
              and part.get('type') == 'text' and isinstance(part.get('text'), str)]
     return '\n'.join(parts) if parts else None
@@ -62,7 +61,6 @@ def _matches_raw_anchor(entry, role, expected):
 
 
 def transcript_deliveries(start, end, query=tq_stream):
-    # Dispatch publication time is not delivery time. Read one extra day and count missing joins.
     stop = (instant(end) + timedelta(days=1)).isoformat()
     for lo, hi in days(start, stop):
         yield from query(f'SELECT {ROW_FIELDS} FROM messages WHERE {ch_window("messages.ts", lo, hi)} '

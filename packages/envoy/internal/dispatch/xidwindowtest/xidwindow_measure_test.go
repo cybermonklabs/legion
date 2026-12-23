@@ -15,23 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// These tests are of the rig's execution trace, which the race build does not take, so they are
-// out of it and run in the plain targets xidwindowtest_alone_test and xidwindowtest_host_test
-// (xidwindow_gaps_test.go says how).
-
-// A measured operation may stop its test: the docs package's runRigTransactionDoing calls
-// t.Fatalf on a transaction's error, inside the window. That exit runs only Measure's deferred
-// calls, so the capture must end on that path too: the tracer no longer recording, and the
-// execution tracer off, since the runtime runs one at a time and the next Measure in the process
-// starts its own. Before this rule the execution tracer was stopped only once operation
-// returned, so after a stopped operation the next Measure could not start one ("tracing is
-// already enabled") and failed as a rig problem. The stopped operation runs on a goroutine of its
-// own under a testing.TB whose Fatalf stops that goroutine as a test's does (stoppingTB), so this
-// test watches the stop without failing.
 func TestAStoppedMeasureLeavesTheNextItsOwnTrace(t *testing.T) {
 	RequireXidGapJudgment(t)
-	// A run of this test against a rig that leaks the trace leaves it on; stop it, so the tests
-	// after this one still start their own.
 	testcleanup.Add(t, trace.Stop)
 	database := openEmpty(t)
 	tracer := NewXidTracer()
@@ -78,10 +63,6 @@ func TestAStoppedMeasureLeavesTheNextItsOwnTrace(t *testing.T) {
 	}
 }
 
-// go test -trace takes the runtime's one execution trace for the whole test binary, so a
-// Measure that judges gaps cannot take its own. It stops before the operation runs and says so,
-// naming go test -trace, rather than failing as the trace it could not start
-// ("execution tracer already enabled").
 func TestAMeasureUnderGoTestTraceSaysSo(t *testing.T) {
 	RequireXidGapJudgment(t)
 	tracer := NewXidTracer()
@@ -94,8 +75,6 @@ func TestAMeasureUnderGoTestTraceSaysSo(t *testing.T) {
 	measured := make(chan struct{})
 	go func() {
 		defer close(measured)
-		// Measure stops at trace.IsEnabled, before it reads its pool, so this test opens no
-		// database: its Measure is given a nil pool.
 		tracer.Measure(stopping, nil, func() { ran = true })
 	}()
 	testwait.Receive(t, "Measure to stop before its operation", measured)

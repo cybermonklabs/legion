@@ -19,9 +19,6 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry: projectReleaseContract,
 		carry: withGoldenProjectRelease,
-		// One body carries the whole release, every key path of `projectRelease` and every value
-		// of its four enumerated fields, and no issue: the census serves each issue of a body again
-		// through the record route at every contract, and the release is no issue's.
 		states: func(*testing.T) []State {
 			return []State{{ProjectRelease: releaseCarryingEveryDeclaredValue()}}
 		},
@@ -75,7 +72,6 @@ func TestProjectReleaseStateContractBoundary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, lines := stateNarrowedStating(t, state, "192.0.2.1:41000", nil, tc.stated)
-			// A caller that states no contract from no pod is served this daemon's own.
 			contract := tc.stated
 			if contract == 0 {
 				contract = DaemonAPIVersion()
@@ -111,11 +107,6 @@ func TestProjectReleaseRefusalContractBoundary(t *testing.T) {
 	}
 }
 
-// releaseCarryingEveryDeclaredValue is a release that carries every key path of the state's
-// `projectRelease` and every value of its four enumerated fields: the keys of the golden release
-// (goldenProjectRelease), and those absent on that finished release, endedAt, endedBy and
-// result.failure. The values are written here, and not read from the table, as
-// stateCarryingEveryDeclaredValue's are.
 func releaseCarryingEveryDeclaredValue() *ProjectReleaseResponse {
 	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	roles := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
@@ -176,13 +167,6 @@ func releaseCarryingEveryDeclaredValue() *ProjectReleaseResponse {
 	}
 }
 
-// goldenProjectRelease is a finished project release with one line of every kind a release
-// writes: an issue pod deleted with nothing unpushed, one deleted with work lost after its asked
-// role answered, one whose shim refused the read and whose asked role let the bound pass, one
-// with no read, one left because an operator suspended a claim of it, the controller's pod, a
-// repository cache whose delete the volume guard refused, and a claim line of each way a claim
-// ends. It is the body of `GET /legion/v1/operator/project/release` and the state's
-// `projectRelease`.
 func goldenProjectRelease() ProjectReleaseResponse {
 	started := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	answered, finished := started.Add(4*time.Minute), started.Add(31*time.Minute)
@@ -227,8 +211,6 @@ func TestProjectReleaseResponseGolden(t *testing.T) {
 	golden(t, "project-release.json", goldenProjectRelease())
 }
 
-// projectReleaseWords is project-release-words.json: every word of the project release's three
-// finite fields, ReleasedSandbox.Outcome, ProjectReleaseResponse.EndedBy and ReleasedClaim.Ended.
 type projectReleaseWords struct {
 	Outcomes []ReleaseOutcome            `json:"outcomes"`
 	EndedBy  []store.ProjectReleaseEnder `json:"endedBy"`
@@ -266,7 +248,7 @@ func TestProjectReleaseWordsGolden(t *testing.T) {
 // readers read a claim's role by the role grammar. So neither role field of the release is an
 // enumerated field: EnumeratedFields holds no row of either, the record of the state at the
 // entry's number holds no domain of either, and a caller at that number is served a release whose
-// asked role and stopped claim are of a role the deployment defines, as the daemon wrote them.
+// asked role and stopped claim are of a role the issue's plan defines, as the daemon wrote them.
 func TestProjectReleaseRolesTakeEveryRoleOfTheGrammar(t *testing.T) {
 	at := entryNumber(projectReleaseContract)
 	if roles := entryNumber(deploymentRolesContract); at <= roles {

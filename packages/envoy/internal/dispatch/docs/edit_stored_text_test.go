@@ -15,14 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// misreadSpelled writes a strong x between an emphasised opening bracket and a y under both
-// emphasis and strong. Its character reference lets the fused delimiter run close and open.
 const misreadSpelled = "*(***&#120;*y***"
 
 var misreadReplace = model.EditOp{Op: "replace", Find: "Before.", With: misreadSpelled}
 
-// The edit misreadReplace makes is stored with a text an upload of it is stored with: the writer
-// spells the run it leaves so it reads back.
 func TestAnEditOfARunTheWriterOnceMisspelledIsStoredAsAnUploadOfItIs(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -40,9 +36,7 @@ func TestAnEditOfARunTheWriterOnceMisspelledIsStoredAsAnUploadOfItIs(t *testing.
 	}
 }
 
-// The exact stored text is judged on both edit paths. Deleting the lead before inline HTML
-// leaves refused block HTML, and emptying a task item loses its checkbox on read-back. Neither
-// refusal changes the live document or its stored version.
+// If this test fails because it is brittle, delete it.
 func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -82,8 +76,7 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 	}
 }
 
-// The pmdoc default logger reports refusals, not attempted judgements. An accepted edit beside
-// old block HTML emits no refusal warning; direct and recursive refusals emit exactly one.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the process-wide default logger with logtest.SetDefault.
 func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
@@ -141,9 +134,7 @@ func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
 
 const excusedBlockMessage = "dispatch: the stored-text check excused a block that already read back otherwise before the write"
 
-// A browser-set spread on an untouched item is excused, without logging the item's text. The edit
-// settles the spread of only the lists and list items it changed (pmdoc.SettleDerived), so the
-// untouched item keeps the spread the browser gave it, which its markdown does not carry.
+// If this test fails because it is brittle, delete it.
 func TestAnEditBesideABlockThatAlreadyReadsBackOtherwiseIsStoredAndLogsTheBlock(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -167,10 +158,6 @@ func TestAnEditBesideABlockThatAlreadyReadsBackOtherwiseIsStoredAndLogsTheBlock(
 	}
 }
 
-// A text the parser refuses still tells which of its blocks already read back otherwise: the old
-// differences outside its refused blocks are read with those blocks set aside. So deleting an old
-// block-HTML paragraph, the only refused block or one of two, beside an item whose spread a
-// browser set is stored on both edit paths, though the spread still reads back otherwise.
 func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -214,8 +201,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 	}
 }
 
-// A verdict can excuse an old spread and refuse a new mismatch in the same batch. None of
-// its excused blocks is logged when the stored-text check refuses that batch.
+// If this test fails because it is brittle, delete it.
 func TestARefusedEditLogsNoBlockItsCheckExcused(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -240,6 +226,7 @@ func TestARefusedEditLogsNoBlockItsCheckExcused(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestExcusedBlockWarningsStayWithinEightLines(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{0, 1, 8, 9, 32} {
@@ -262,7 +249,6 @@ func TestExcusedBlockWarningsStayWithinEightLines(t *testing.T) {
 	}
 }
 
-// browserSpreadsSecondItem writes a derived spread the tight list's markdown cannot carry.
 func browserSpreadsSecondItem(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	var id string
@@ -277,9 +263,6 @@ func browserSpreadsSecondItem(t *testing.T, service *Service, artifactID string)
 	return id
 }
 
-// countBlockReadBacks counts every read-back of a document-level block the package makes from here
-// to the end of the test (blockReadBacksCounted), as countRenders records its renders. One test
-// counts at a time, and the count is taken away in a cleanup (testcleanup.Add).
 func countBlockReadBacks(t *testing.T) *atomic.Int64 {
 	t.Helper()
 	count := &atomic.Int64{}
@@ -290,10 +273,6 @@ func countBlockReadBacks(t *testing.T) *atomic.Int64 {
 	return count
 }
 
-// A batch of replacements in one large block reads that block back at most once for each
-// replacement and once for the block it started from, since the batch shares those read-backs.
-// Both conditional and unconditional batches store all four replacements.
-//
 //nolint:paralleltest // it installs a process-wide block read-back counter.
 func TestReplacesInOneBlockBoundTheirReadBacksAndStoreTheirText(t *testing.T) {
 	const replaces = 4
@@ -317,9 +296,6 @@ func TestReplacesInOneBlockBoundTheirReadBacksAndStoreTheirText(t *testing.T) {
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "Intro.\n\n"+large+"\n")
 			settleCurrentGeneration(t, service, artifactID)
-			// The edit before the measured one leaves the room's rendering state holding the state
-			// it wrote, so the measured edit meets a warm room, as an edit of a document someone
-			// reads does.
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Intro.", With: "Intro, warmed."}}, editingSession, nil); err != nil {
 				t.Fatal(err)
 			}

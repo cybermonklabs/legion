@@ -181,6 +181,55 @@ func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (Bl
 	return BlockIndex{blocks: blocks, respellable: respellable, links: links, stand: stand}, nil
 }
 
+// DeriveBlockIndex is what a pass over the blocks of one version of document artifactID needs of
+// the document's block index, read through q in the read phase of the write that plans the
+// indexing (PlanBlocks), where ReadBlockIndex reads it whole: the version the document's blocks
+// stand at, its links, and, of its blocks, the rows of those the version changed, dropped, holds
+// no node for or holds in another block than their row names (the derived blocks). blocks are the
+// version's rendered blocks in document order, each parent before its children, and markdown the
+// text they index into, the two the pass plans against. PlanBlocks over the index takes these same
+// blocks and markdown. queued is what an earlier indexing of the same document in this
+// transaction left (BlockIndexing.Held), which the comparison reads before the stored rows, since
+// that indexing's writes are queued and no read of the tables answers for them.
+//
+// A caller that holds no block list - a document this build cannot read, which the reconciliation
+// indexes from its stored markdown with no block at all - reads the index whole instead
+// (ReadBlockIndexOver): there is nothing to compare the rows with.
+func DeriveBlockIndex(ctx context.Context, q store.Queryer, artifactID, markdown string, blocks []model.ArtifactBlock, queued BlockIndex) (BlockIndex, error) {
+	// The rows an earlier indexing of this transaction wrote travel on: the pass that reads this
+	// index writes what it changes over them and leaves both for the indexing after it (Held).
+	// What that indexing left of the document as a whole - the links its blocks hold, where its
+	// blocks stand and where it placed them - stands for the stored rows entirely, as it does
+	// for a whole read (docs' versionBlockIndex): its writes are queued, so no read of the
+	// tables answers for them.
+	index := BlockIndex{
+		blocks:      maps.Clone(queued.blocks),
+		dropped:     queued.dropped,
+		respellable: map[string]int{},
+		links:       queued.links,
+		stand:       queued.stand,
+		placed:      queued.placed,
+		partial:     true,
+		derived:     &derivation{blocks: map[string]struct{}{}},
+	}
+	if index.blocks == nil {
+		index.blocks = map[string]storedBlock{}
+	}
+	if !queued.overlay {
+		var err error
+		if index.links, err = readBlockLinks(ctx, q, artifactID); err != nil {
+			return BlockIndex{}, err
+		}
+		if index.stand, err = readBlockStand(ctx, q, artifactID); err != nil {
+			return BlockIndex{}, err
+		}
+	}
+	if err := index.deriveBlocks(ctx, q, artifactID, markdown, versionNodes{blocks: blocks}, queued); err != nil {
+		return BlockIndex{}, err
+	}
+	return index, nil
+}
+
 // readBlockLinks is each block_refs row of the document the index holds, read with the predicate
 // the reconciling delete visits them by: one row per link the document's blocks hold, which both
 // the whole read and the derived one read in proportion to those links.
@@ -749,6 +798,86 @@ func blockBoundCounts(nodes versionNodes) (long, longest, unaddressable int) {
 	return long, longest, unaddressable
 }
 
+// ScannedBlocks is, of blocks, the position of each top-level block whose own bytes a pass over
+// this derived index reads for the mentions it holds, in document order, and whether those blocks
+// hold every mention the version's index stands on. candidates is the byte offset in the
+// version's markdown of every reference the markdown writes, in order
+// (mentions.CandidateOffsets).
+//
+// They are the blocks the version changed (the derived blocks), the blocks that hold a link the
+// index already holds, and every block that writes a reference at all. Whether a bare issue key,
+// a `#id` or a short id is a mention depends on what resolves at this version - the issue may
+// exist only now, the question map may name the id only now - so a block that writes one is read
+// again whether or not the version changed it and whether or not the index holds a link of it: an
+// unchanged paragraph writing `#q1` and CORE-120 before either exists holds both mentions once the
+// ask and the issue do. A block that writes no reference holds no mention at any version, so it is
+// the only kind the pass leaves unread, and an edit reads the references of the blocks it changed
+// and of the blocks that write one.
+//
+// It answers false where the index does not account for every mention of the document: a whole
+// read, which compared nothing; a reference written outside every top-level block of blocks (a
+// top-level block that carries no id is not among them), which no position here reads; and a
+// document whose own edges (held, HeldTargets) name a target no block of it holds a link to. Its
+// caller then reads the whole markdown, as the whole pass does.
+func (i BlockIndex) ScannedBlocks(blocks []model.ArtifactBlock, held []Target, candidates []int) ([]int, bool) {
+	if i.derived == nil {
+		return nil, false
+	}
+	read := make(map[string]struct{}, len(i.derived.blocks)+len(i.links))
+	maps.Copy(read, i.derived.blocks)
+	linked := make(map[Target]struct{}, len(i.links))
+	for _, link := range i.links {
+		read[link.blockID] = struct{}{}
+		linked[link.target] = struct{}{}
+	}
+	for _, target := range held {
+		if _, found := linked[target]; !found {
+			return nil, false
+		}
+	}
+	var scan []int
+	top, next := -1, 0
+	mark := func(position int) {
+		if len(scan) == 0 || scan[len(scan)-1] != position {
+			scan = append(scan, position)
+		}
+	}
+	for position, block := range blocks {
+		if top < 0 || block.From > blocks[top].To {
+			top = position
+			// A reference before this block's start stood in no top-level block of blocks.
+			if next < len(candidates) && candidates[next] < block.From {
+				return nil, false
+			}
+			for next < len(candidates) && candidates[next] < block.To {
+				mark(top)
+				next++
+			}
+		}
+		if _, found := read[block.ID]; found {
+			mark(top)
+		}
+	}
+	if next < len(candidates) {
+		return nil, false
+	}
+	return scan, true
+}
+
+// repeatedBlocks is, for each id more than one block of blocks holds, the position of the first
+// block holding it, which is the node the index keys (uniqueBlocks). A derived read merged the
+// stored rows against a permutation of the version's blocks by id and found them as it went
+// (deriveBlocks), and a plan over a derived index plans the blocks it was derived over
+// (DeriveBlockIndex), so it takes them from there and orders the same blocks no second time. A
+// whole read compared no block of the version, and a plan over it builds the permutation it needs
+// itself (repeatedBlockIDs).
+func (i BlockIndex) repeatedBlocks(blocks []model.ArtifactBlock) map[string]int {
+	if i.derived != nil {
+		return i.derived.repeated
+	}
+	return repeatedBlockIDs(blocks)
+}
+
 // repeatedBlockIDs is, for each id more than one block of blocks holds, the position of the
 // first block holding it, which is the node the index keys (uniqueBlocks). It reads the ids
 // through a permutation of the blocks by id (blockIDOrder) rather than through a set of every id,
@@ -759,7 +888,7 @@ func blockBoundCounts(nodes versionNodes) (long, longest, unaddressable int) {
 func repeatedBlockIDs(blocks []model.ArtifactBlock) map[string]int {
 	buffer := takeBlockPositions(len(blocks))
 	defer putBlockPositions(buffer)
-	_, repeated := blockIDOrder(blocks, buffer[:0])
+	_, repeated := blockIDOrder(versionNodes{blocks: blocks}, buffer[:0])
 	return repeated
 }
 

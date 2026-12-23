@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -112,25 +111,19 @@ func composedText(t *testing.T, composer *prompts.Composer, role claim.Role) str
 	return text.String()
 }
 
-// The engine's deployment is the file's (config.Config.Deployment): Legion's own roles of a step
-// and each role of `roles`, each with its type, which a step of that role is stored with where the
-// plan defines no role of its name (the deployment also carries each role's model and harness and
-// the listed models, which this test does not read). The package names its resolved configuration
-// plan, so the types are written as their words.
+// The engine's deployment holds the types of Legion's built-in steps.
 func TestTheDeploymentReachesTheEngine(t *testing.T) {
 	t.Parallel()
-	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {}},
-		Roles: []config.Role{{Name: "checker", Type: "testing"}}}
+	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {}}}
 	deployment := engineConfig(cfg, "legion-reviewer[bot]", nil).Deployment
-	if got := deployment.Roles["checker"].Type; got != "testing" {
-		t.Fatalf("the engine's type of checker = %q, want testing", got)
+	if _, defined := deployment.Roles["checker"]; defined {
+		t.Fatalf("the engine's deployment defines checker, want Legion's roles alone")
 	}
 	if got := deployment.Roles["implementer"].Type; got != "implementation" {
 		t.Fatalf("the engine's type of implementer = %q, want implementation", got)
 	}
 }
 
-// loginTokens answers each App role's lease, and its login, with the bot login named for it.
 type loginTokens map[appauth.AppRole]string
 
 func (t loginTokens) Token(_ context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
@@ -165,27 +158,19 @@ func (t loginTokens) ReadToken(ctx context.Context, role appauth.AppRole, _ stri
 	return lease, err
 }
 
-// errKeyProofStops is how a test that opens the workflow with no store ends its boot: the key
-// proof, the step after the logins read (openWorkflow), refuses with it, so a boot that got past
-// the logins read fails here, by name, and never reaches the records it has no store for.
 var errKeyProofStops = errors.New("the test's key proof stops the boot here, after the logins read")
 
-// keyProofStops is loginTokens whose key proof (proveAppKeys) refuses with errKeyProofStops.
 type keyProofStops struct{ loginTokens }
 
 func (keyProofStops) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return nil, errKeyProofStops
 }
 
-// openWorkflowOnLogins opens a Dispatch project's workflow, its github_apps block apps, on Apps
-// whose logins are tokens and whose key proof stops the boot (keyProofStops), with no store, and
-// returns openWorkflow's refusal: the logins read's, or errKeyProofStops for a boot past it.
 func openWorkflowOnLogins(t *testing.T, apps config.GitHubApps, tokens loginTokens) error {
 	t.Helper()
 	return openWorkflowLoggedOnLogins(t, apps, tokens, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
-// openWorkflowLoggedOnLogins is openWorkflowOnLogins with the boot logging to log.
 func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens loginTokens, log *slog.Logger) error {
 	t.Helper()
 	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -199,7 +184,7 @@ func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens log
 		Projects:   map[string]config.Project{"demo": {}},
 		GitHubApps: apps,
 	}
-	_, err := openWorkflow(context.Background(), cfg, nil, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{}, nil)
+	_, err := openWorkflow(context.Background(), cfg, nil, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil)
 	return err
 }
 
@@ -234,10 +219,8 @@ func TestOpenWorkflowTakesOneAppForBothRolesUnderTheSetting(t *testing.T) {
 	twoApps := config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "2"}}
 	oneApp := config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "1"}, OneAppForBothRoles: true}
 	for name, tc := range map[string]struct {
-		apps   config.GitHubApps
-		tokens loginTokens
-		// refusal is the logins read's words; "" is a boot past the logins read, whose boot line
-		// holds fields.
+		apps    config.GitHubApps
+		tokens  loginTokens
 		refusal string
 		fields  map[string]any
 	}{
@@ -275,8 +258,6 @@ func TestOpenWorkflowTakesOneAppForBothRolesUnderTheSetting(t *testing.T) {
 	t.Run("a whole boot of each file and a mint of the review role's lease", bootAndMintTheReviewSet)
 }
 
-// bootLine is the fields of the `legion daemon: github apps` record in logged, which a slog JSON
-// handler wrote, or nil where the boot logged none.
 func bootLine(t *testing.T, logged string) map[string]any {
 	t.Helper()
 	for line := range strings.Lines(logged) {
@@ -354,8 +335,6 @@ func TestAppLoginsAtBootReturnsTheReviewAppLogin(t *testing.T) {
 	}
 }
 
-// readLogins answers each App's login with the bot login named for its role and counts each App's
-// reads.
 type readLogins map[appauth.AppRole]int
 
 func (r readLogins) AppLogin(_ context.Context, role appauth.AppRole) (string, error) {
@@ -363,9 +342,6 @@ func (r readLogins) AppLogin(_ context.Context, role appauth.AppRole) (string, e
 	return "legion-" + string(role) + "[bot]", nil
 }
 
-// countedLogins answers each App's login with the bot login named for it and counts each App's
-// reads; the review App's first read fails as GitHub's own trouble, as a viewer read GitHub
-// answered 502 does.
 type countedLogins map[appauth.AppRole]int
 
 func (c countedLogins) AppLogin(_ context.Context, role appauth.AppRole) (string, error) {
@@ -416,7 +392,6 @@ func TestStartWaitsDecidesEachWait(t *testing.T) {
 	bodyAlone := &githubrest.Answer{Status: http.StatusForbidden, Body: `{"message":"API rate limit exceeded for installation ID 7."}`,
 		Limit: githubrest.LimitHeaders{Remaining: "14671"}}
 	const proof, logins = "GitHub App key proof", "GitHub App logins read"
-	// step is one refusal of an App call.
 	type step struct {
 		at     time.Duration
 		call   string
@@ -478,8 +453,6 @@ func TestStartWaitsDecidesEachWait(t *testing.T) {
 	}
 }
 
-// setClock is a clock a test sets by hand (now), for a start's waits read with no sleep between
-// them; its Sleep is never reached.
 type setClock struct{ now time.Time }
 
 func (c *setClock) Now() time.Time { return c.now }

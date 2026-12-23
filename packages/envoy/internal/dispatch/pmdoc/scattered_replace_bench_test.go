@@ -53,12 +53,8 @@ func benchmarkScatteredReplace(b *testing.B, writer func(runs int) scatteredWrit
 	}
 }
 
-// scatteredShapes are the documents of the scattered replacements: headings and one-letter
-// paragraphs in turn, and the 1 MiB document of scatteredProse.
 var scatteredShapes = []string{"alternating", "1MiB"}
 
-// scatteredDocuments is the document of shape before and after a replacement of every other
-// block in runs runs, and the input markdown bytes of the replaced blocks.
 func scatteredDocuments(shape string, runs int) (old, next string, bytesReplaced int) {
 	if shape == "alternating" {
 		return strings.Repeat("#\n\na\n\n", runs), strings.Repeat("a\n\n", 2*runs), runs * len("a\n\n")
@@ -66,8 +62,6 @@ func scatteredDocuments(shape string, runs int) (old, next string, bytesReplaced
 	return scatteredProse(runs)
 }
 
-// scatteredProse holds the size near a MiB by changing each block's length, not by adding
-// blocks. Count the input markdown bytes of the replaced blocks, including their separators.
 func scatteredProse(runs int) (old, next string, bytesReplaced int) {
 	var before, after strings.Builder
 	words := strings.Repeat(" words", ((1<<20)/(2*runs)-32)/len(" words"))
@@ -92,7 +86,6 @@ func scatteredSeed(markdown string) (*crdt.Doc, *crdt.YXmlFragment, error) {
 	return doc, fragment, updateDocument(doc, fragment, tree)
 }
 
-// alternatingDocument is a document of blocks top-level blocks, headings and paragraphs in turn.
 func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
 	return scatteredSeed(strings.Repeat("#\n\na\n\n", blocks/2))
 }
@@ -131,8 +124,6 @@ func scatteredReplacement(t testing.TB, markdown string) ValidDocument {
 	return want
 }
 
-// replaceScattered writes want over the document fragment holds, judged against want itself: it
-// holds no typed block, so the judgement reads nothing.
 func replaceScattered(doc *crdt.Doc, fragment *crdt.YXmlFragment, want ValidDocument) error {
 	return doc.TransactE(func(txn *crdt.Transaction) error { return UpdateDocument(txn, fragment, want, want.Node()) })
 }

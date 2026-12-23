@@ -47,9 +47,7 @@ func CheckCarriedCaller(cred Credential) error {
 // not text a session_id column can hold (not UTF-8, or holding a NUL, which Postgres refuses in
 // text and so no enrollment's session id is). It is wrapped with what was wrong and which entry,
 // and never repeats an id. Its text is a literal, which the reference generator (cmd/cipher-refgen)
-// prints in the route's refusals, where a text built by fmt it prints as "…";
-// TestTheInvalidSessionIDsTextNamesItsBounds pins the two numbers to MaxCarriedSessionIDs and
-// MaxCarriedSessionIDBytes, so the text cannot drift from the bounds.
+// prints in the route's refusals.
 var ErrInvalidSessionIDs = errors.New("session_ids must name 1 to 4096 session ids, each 1 to 255 bytes of text")
 
 // CarriedEnrollment is one enrollment Carried answers.

@@ -1424,7 +1424,7 @@ type PullRequestSynchronized struct {
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
 
-// PullRequestReview is a submitted review on a pull request.
+// PullRequestReview is a submission or dismissal of a review on a pull request.
 type PullRequestReview struct {
 	Repo   string
 	Number int
@@ -2141,7 +2141,9 @@ type HandoffComplete struct {
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
 	// Session, before it applied the fact (api's writeHandoffRecord). Report is the completion's
 	// report, the record's body, and Session the session the claim registered, which the record was
-	// written for. Empty and zero for a phase that writes none.
+	// written for. Empty and zero for a phase that writes none. HandoffRecord, HandoffVersion and
+	// Session are also empty in the fact the route applies for the workflow core's judgment of the
+	// completion before it writes the record (workflowcore.Judge).
 	HandoffRecord  string
 	HandoffVersion int
 	Report         string
@@ -2469,7 +2471,7 @@ type HeldPlan struct {
 // id, the task it is a part of (plan.Task.PartOf), its block's `parent` whole (plan.Task.ParentRef)
 // and its owner (plan.Task.Owner).
 type HeldBlock struct {
-	ID, PartOf, ParentRef, Owner string
+	ID, BlockID, PartOf, ParentRef, Owner string
 }
 
 // HeldPlanOf is read, a version of the plan in force as register_plan read it from its blocks
@@ -2477,7 +2479,7 @@ type HeldBlock struct {
 func HeldPlanOf(read plan.Plan) HeldPlan {
 	held := HeldPlan{ArtifactID: read.ArtifactID, Version: read.Version, Tasks: make([]HeldBlock, len(read.Tasks))}
 	for i, task := range read.Tasks {
-		held.Tasks[i] = HeldBlock{ID: task.ID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
+		held.Tasks[i] = HeldBlock{ID: task.ID, BlockID: task.BlockID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
 	}
 	return held
 }
@@ -3885,7 +3887,8 @@ func LookIDLine(id string) string {
 // The handlers that read before the fact's transaction (Reader) read next, on the fact as the store
 // keeps it. They read before the fact takes its pool's gate, so a read that waits holds no gate,
 // no connection and no barrier. The context they answer carries what they read into the gate
-// and the transaction. A fact that joins a transaction already open on ctx is read by none.
+// and the transaction. A fact that joins a transaction already open on ctx is read by none, and a
+// fact applied on a context ReadFirst answered applies on the reads ReadFirst made.
 //
 // Right after the barrier, the fact takes the identity lock of each pull request it can keep a
 // fact of or record (pullRequestNumbers, legion_take_pull_request_keys), in ascending order and
@@ -3909,7 +3912,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 	}
 	joins := pg.CommitScoped(ctx)
-	if !joins {
+	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
 	// A recorder whose transaction finds a review kept after its reads rolls back and runs again,

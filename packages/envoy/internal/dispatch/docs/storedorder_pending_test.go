@@ -112,11 +112,11 @@ func TestStoredOrderPendingRows(t *testing.T) {
 	otherPred, otherDep, otherCombined := pair(8)
 	integrated, _, _ := pair(9)
 	mixedPred, mixedDep, mixedCombined := pair(11)
-	delete1 := storedOrderHex(t, "000114010101")                   // client 20, [1,2)
-	delete2 := storedOrderHex(t, "000114010201")                   // client 20, [2,3)
-	filler := storedOrderHex(t, "01011400040101710361626300")      // q = abc
-	otherDelete := storedOrderHex(t, "000115010101")               // client 21, [1,2)
-	otherFiller := storedOrderHex(t, "01011500040101720361626300") // r = abc
+	delete1 := storedOrderHex(t, "000114010101")
+	delete2 := storedOrderHex(t, "000114010201")
+	filler := storedOrderHex(t, "01011400040101710361626300")
+	otherDelete := storedOrderHex(t, "000115010101")
+	otherFiller := storedOrderHex(t, "01011500040101720361626300")
 	p9 := storedOrderHex(t, "01010901840900016200")
 	p11 := storedOrderHex(t, "01010b01840b00016400")
 	f9 := storedOrderHex(t, "010109000401017402616200")
@@ -176,8 +176,6 @@ func TestStoredOrderReusesThePrefixBeforeParkedRows(t *testing.T) {
 		storedOrderHex(t, "01010b0004010174016300"),
 		storedOrderHex(t, "01010d0004010174016500"),
 	}
-	// Old service histories can hold no-op sync rows. A long settled prefix must
-	// not be decoded again for every short parked span near its end.
 	const prefix = 1000
 	updates = append(append([][]byte{updates[0]}, slices.Repeat([][]byte{{0, 0}}, prefix)...), updates[1:]...)
 	tx := &storedOrderReplayTx{updates: updates, classes: make([]bool, len(updates))}

@@ -18,16 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 )
 
-// ReadUnshared reads a text by walking its items rather than through ygo's ToDelta, which Read
-// keeps using; these tests hold the walk to Read's answer, so a ygo upgrade that changes what
-// ToDelta makes of a text fails them. readersDiffer is that oracle, and transactionReadDiffers
-// holds ReadUnsharedInTransaction, which reads attributes through a transaction, to ReadUnshared.
-
-// readersDiffer is how ReadUnshared's reading of frag differs from Read's, or "" when it does not:
-// both refuse it with the same error, as ErrSchema or not alike, or both read trees whose dumps
-// (readerDump) are equal. A run carrying two marks whose values are not objects is refused with
-// the error of whichever of them the read's map iteration meets first, so there ReadUnshared's
-// error only has to be one Read also gives.
 func readersDiffer(frag *crdt.YXmlFragment) string {
 	want, wantErr := Read(frag)
 	valid, gotErr := ReadUnshared(frag)
@@ -51,11 +41,6 @@ func readersDiffer(frag *crdt.YXmlFragment) string {
 	return ""
 }
 
-// transactionReadDiffers is how ReadUnsharedInTransaction's reading of doc's fragment, inside a
-// transaction of doc that changes nothing, differs from ReadUnshared's, or "" when it does not:
-// both refuse it with the same error, or both read trees whose dumps (readerDump) are equal. Two
-// marks whose values are not objects are refused with the error of whichever of them the map
-// iteration meets first, so there both errors only have to be such refusals.
 func transactionReadDiffers(doc *crdt.Doc) string {
 	want, wantErr := ReadUnshared(doc.GetXmlFragment("prosemirror"))
 	var got ValidDocument
@@ -75,12 +60,10 @@ func transactionReadDiffers(doc *crdt.Doc) string {
 	return ""
 }
 
-// isMarkValueError reports whether err is a read's refusal of a mark value that is not an object.
 func isMarkValueError(err error) bool {
 	return strings.Contains(err.Error(), " attributes: want object, got ")
 }
 
-// readRefuses reports whether Read refuses frag with message in some of many reads.
 func readRefuses(frag *crdt.YXmlFragment, message string) bool {
 	for range 200 {
 		if _, err := Read(frag); err != nil && err.Error() == message {
@@ -90,10 +73,6 @@ func readRefuses(frag *crdt.YXmlFragment, message string) bool {
 	return false
 }
 
-// readerDump is tree as text that two equal readings print alike: each node's type, text and
-// attributes, and its marks sorted by their own dumps, since sortMarks leaves marks that tie in
-// whatever order they came. %#v prints a map's keys sorted, a value's type, and NaN as NaN, which
-// reflect.DeepEqual never finds equal to itself.
 func readerDump(tree *Node) string {
 	var out strings.Builder
 	var dump func(n *Node, depth int)
@@ -113,19 +92,17 @@ func readerDump(tree *Node) string {
 	return out.String()
 }
 
-// A text script is what the table and the fuzzer do to a paragraph's text: steps of
-// textStepSize bytes, a kind and three operands, each operand taken modulo what it indexes.
 const textStepSize = 4
 
 const (
-	stepInsert           = iota // at, text
-	stepInsertFormatted         // at, text, attributes
-	stepFormat                  // at, length, attributes
-	stepUnformat                // at, length, key: Format with a nil value
-	stepDelete                  // at, length
-	stepEmbed                   // at, embed, attributes
-	stepElementAttribute        // name, value: on the paragraph
-	stepCrafted                 // item: appended after the text's last item by a crafted update
+	stepInsert = iota
+	stepInsertFormatted
+	stepFormat
+	stepUnformat
+	stepDelete
+	stepEmbed
+	stepElementAttribute
+	stepCrafted
 	stepKinds
 )
 
@@ -157,16 +134,13 @@ var scriptEmbeds = []any{"x", "", "yz", map[string]any{"image": "y"}}
 
 var scriptElementAttributeNames = []string{"foo", "bar"}
 
-// deleteAttribute among scriptElementAttributeValues deletes the attribute.
 var deleteAttribute = new(int)
 
 var scriptElementAttributeValues = []any{"v", 1.5, map[string]any{"a": "b"}, []any{"x"}, nil, deleteAttribute}
 
-// craftedItem is content a crafted client appends to a text by an update ygo decodes: content ygo's
-// own writers never put in a text, or put only through their checks.
 type craftedItem struct {
 	name  string
-	write func(*encoding.Encoder) byte // writes the content, returns its V1 tag
+	write func(*encoding.Encoder) byte
 }
 
 func craftedString(s string) func(*encoding.Encoder) byte {
@@ -197,8 +171,6 @@ var craftedItems = []craftedItem{
 	{"embed empty string", craftedJSON(5, `""`)},
 	{"embed map", craftedJSON(5, `{"a":1}`)},
 	{"embed null", craftedJSON(5, `null`)},
-	// ygo decodes an empty string item and drops it: it never reaches a text's items (the hand-made
-	// item lists below hold one).
 	{"empty string", craftedString("")},
 	{"string", craftedString("w")},
 	{"format strong", craftedJSON(6, "strong", `{}`)},
@@ -212,11 +184,8 @@ var craftedItems = []craftedItem{
 	{"deleted", func(e *encoding.Encoder) byte { e.WriteVarUint(2); return 1 }},
 }
 
-// craftedClient is the client the crafted updates come from.
 const craftedClient crdt.ClientID = 9
 
-// appendCrafted applies the update a crafted client sends to append item after text's last item,
-// returning ygo's error applying it. A text with no items yet takes none.
 func appendCrafted(doc *crdt.Doc, text *crdt.YXmlText, item craftedItem) error {
 	var origin *crdt.Item
 	for at := yTextStart(text); at != nil; at = at.Right {
@@ -228,22 +197,21 @@ func appendCrafted(doc *crdt.Doc, text *crdt.YXmlText, item craftedItem) error {
 		return nil
 	}
 	update := encoding.EncodeBytes(func(e *encoding.Encoder) {
-		e.WriteVarUint(1) // clients
-		e.WriteVarUint(1) // structs
+		e.WriteVarUint(1)
+		e.WriteVarUint(1)
 		e.WriteVarUint(uint64(craftedClient))
 		e.WriteVarUint(doc.StateVector()[craftedClient])
 		content := encoding.NewEncoder()
 		tag := item.write(content)
-		e.WriteUint8(tag | 0x80) // the item has an origin, its left neighbour
+		e.WriteUint8(tag | 0x80)
 		e.WriteVarUint(uint64(origin.ID.Client))
 		e.WriteVarUint(origin.ID.Clock + uint64(origin.Content.Len()) - 1)
 		e.WriteRaw(content.Bytes())
-		e.WriteVarUint(0) // delete set
+		e.WriteVarUint(0)
 	})
 	return crdt.ApplyUpdateV1(doc, update, nil)
 }
 
-// paletteIndex is the operand naming value among palette.
 func paletteIndex[T any](palette []T, matches func(T) bool) byte {
 	index := slices.IndexFunc(palette, matches)
 	if index < 0 {
@@ -296,12 +264,8 @@ func craftedStep(name string) []byte {
 	return []byte{stepCrafted, paletteIndex(craftedItems, func(entry craftedItem) bool { return entry.name == name }), 0, 0}
 }
 
-// maxScriptSteps bounds a fuzzed script, so each input stays quick.
 const maxScriptSteps = 64
 
-// runTextScript is a document holding a paragraph whose text script wrote, step by step as an
-// editor writes it, each step its own transaction. A crafted update ygo refuses leaves the document
-// as ygo leaves it.
 func runTextScript(script []byte) *crdt.Doc {
 	doc := crdt.New(crdt.WithClientID(1))
 	fragment := doc.GetXmlFragment("prosemirror")
@@ -351,7 +315,6 @@ type textScriptCase struct {
 	script []byte
 }
 
-// textScriptCases are texts as a browser's edits leave them, and as crafted updates do.
 func textScriptCases() []textScriptCase {
 	steps := func(steps ...[]byte) []byte { return slices.Concat(steps...) }
 	return []textScriptCase{
@@ -383,9 +346,6 @@ func textScriptCases() []textScriptCase {
 	}
 }
 
-// readersAgreeOn fails t unless ReadUnshared reads doc's tree as Read does, and
-// ReadUnsharedInTransaction as ReadUnshared does, on doc itself and on the documents its V1 and V2
-// updates decode into, as the read cache's fold decodes a history.
 func readersAgreeOn(t *testing.T, doc *crdt.Doc) {
 	t.Helper()
 	if diff := readersDiffer(doc.GetXmlFragment("prosemirror")); diff != "" {
@@ -416,10 +376,6 @@ func readersAgreeOn(t *testing.T, doc *crdt.Doc) {
 	}
 }
 
-// itemsDoc is a document holding a paragraph whose text's item list is items, made by hand: the
-// contents and the order no update ygo decodes can make, such as a format whose value is a typed
-// nil or an empty string. The walks read only an item's content, whether it is deleted, and its
-// right neighbour.
 func itemsDoc(items ...*crdt.Item) *crdt.Doc {
 	doc := runTextScript(insertStep(0, "a"))
 	text := crafted.FirstText(doc.GetXmlFragment("prosemirror"))
@@ -564,7 +520,6 @@ func TestReadUnsharedReadsWhatReadReads(t *testing.T) {
 	})
 }
 
-// updatedDoc is a document Update wrote tree into.
 func updatedDoc(t *testing.T, tree *Node) *crdt.Doc {
 	t.Helper()
 	doc := crdt.New(crdt.WithClientID(1))
@@ -572,9 +527,6 @@ func updatedDoc(t *testing.T, tree *Node) *crdt.Doc {
 	return doc
 }
 
-// bareHardbreakDoc is a paragraph holding a hardbreak element with no attribute at all, made by
-// hand: an element of a type with an attribute codec that holds none, which every reader decodes
-// as one holding none rather than leaving its attributes undecoded.
 func bareHardbreakDoc(t *testing.T) *crdt.Doc {
 	t.Helper()
 	doc := crdt.New(crdt.WithClientID(1))
@@ -599,8 +551,6 @@ func bareHardbreakDoc(t *testing.T) *crdt.Doc {
 	return doc
 }
 
-// A run's text is a string of its own, never a string item's, which an item split leaves a slice
-// of the string it split.
 func TestReadUnsharedTextOwnsItsString(t *testing.T) {
 	t.Parallel()
 	split := crdt.NewContentString("abc")

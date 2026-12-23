@@ -9,14 +9,7 @@ import (
 	"testing"
 )
 
-// On every spec of the write corpus (runWriteCorpus), warm and cold, each anchored MarkQuote reads
-// its fork twice, before and after its write, and each read joined to the write - every
-// SnapshotVersion after a write, and the suggestion's SuggestionKind - and each ProjectMark's
-// margin write take the write's rendering in place of reading the fork, and every rendering the
-// write hands on is a fresh read and render of its fork (checkRendering). The test skips unless
-// DISPATCH_TOKEN_CORPUS names the directory.
-//
-//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator in runWriteCorpus).
+//nolint:paralleltest // it sets pmdoc's process-wide block ID generator.
 func TestWriteCorpusReadsOnce(t *testing.T) {
 	dir := os.Getenv("DISPATCH_TOKEN_CORPUS")
 	if dir == "" {
@@ -46,8 +39,6 @@ func TestWriteCorpusReadsOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			service := newWriteCorpusService(t)
 			checks := checkRenderings(service)
-			// Each step's reads are the counts' move since the call before it, which for a
-			// transaction's first operation is its begin.
 			got := map[string]forkReads{}
 			last := readForkReads(service)
 			observe := func(step string) {

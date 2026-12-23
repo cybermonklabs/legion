@@ -53,12 +53,6 @@ func heapAskFixtureMarkdown(t *testing.T, prose string) string {
 	return prose + askBlock
 }
 
-// heapTaskFixtureMarkdown is the first 64 KiB of prose, cut at a block's end, followed by task
-// lists whose items each end in an HTML comment: every such list is a block the writer rule marks
-// (pmdoc.VerbatimTextCause), so a room that kept the written tree of each marked block in its
-// layout would hold this document's tasks twice. The whole 1 MiB of prose beside the tasks would
-// pass the 65,536 elements a stored document may hold; the prose kept holds the text the edit
-// arms change, which opens the fixture.
 func heapTaskFixtureMarkdown(prose string) string {
 	head := prose[:min(len(prose), 64<<10)]
 	if end := strings.LastIndex(head, "\n\n"); end > 0 {
@@ -73,11 +67,6 @@ func heapTaskFixtureMarkdown(prose string) string {
 	return b.String()
 }
 
-// heapAsksChecksFixtureMarkdown is the first 64 KiB of prose, cut at a block's end, followed by
-// asks and checks, one after the other: the blocks whose carry units the render records of every
-// room's layout (the census pmdoc.RenderWithLayout records), which held many times the bytes of
-// their own text where a layout kept a measure of such a document. The prose kept holds the text
-// the edit arms change, which opens the fixture.
 func heapAsksChecksFixtureMarkdown(prose string) string {
 	head := prose[:min(len(prose), 64<<10)]
 	if end := strings.LastIndex(head, "\n\n"); end > 0 {
@@ -93,7 +82,6 @@ func heapAsksChecksFixtureMarkdown(prose string) string {
 	return b.String()
 }
 
-// heapAsksChecksBlocks is how many asks, and how many checks, heapAsksChecksFixtureMarkdown holds.
 const heapAsksChecksBlocks = 400
 
 type preparedHeapFixture struct {
@@ -125,7 +113,6 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	asksChecksFixture, asksChecksTemplateID, lastDoc := prepareHeapFixture(t, service, 1, asksChecksMD)
 
 	allDocs := []string{proseTemplateID, askTemplateID, taskTemplateID, asksChecksTemplateID}
-	// Warm the websocket, child-peer, and read paths once on a throwaway load and unload.
 	lastDoc = warmHeapService(t, service, httpServer.URL, "DOC-1", proseTemplateID, proseFixture.sha256, allDocs, lastDoc)
 
 	proseDeltas := map[int][]int64{
@@ -255,8 +242,6 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	for _, arm := range []int{2, 3, 4} {
 		t.Logf("room-heap: figure tree=%s fixture=asks-checks arm=%d bytes=%d", treeCommit, arm, asksChecksFigures[arm])
 	}
-	// Each figure is the least of its trials; its spread across them is logged beside it, so a
-	// comparison of two trees can say whether their ranges overlap.
 	for _, fixture := range []struct {
 		name   string
 		deltas map[int][]int64
@@ -282,8 +267,6 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdown string) (preparedHeapFixture, string, weak.Pointer[crdt.Doc]) {
 	t.Helper()
 	ctx := context.Background()
-	// Templates supply only text and encoded state to the measured trials. Seed them unowed,
-	// without an edit or settlement, and read their canonical text through a real room.
 	rendered, _, _, err := seedRendering(markdown)
 	if err != nil {
 		t.Fatalf("render fixture template: %v", err)
@@ -344,7 +327,7 @@ func seedHeapTrialDocument(t *testing.T, service *Service, issueNumber int, cano
 	if err != nil {
 		t.Fatalf("begin seed trial document: %v", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }() // After the commit the rollback does nothing; before it, it undoes the seed.
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice')
 		on conflict (key) do nothing
@@ -465,8 +448,6 @@ func measureEditedArm(t *testing.T, service *Service, serverURL, issueKey, docID
 		nextWeak = weak.Make(live)
 	}
 
-	// Connecting writes nothing, so the browser is the only writer until the agent edit.
-	// Wait for its keystroke to be durable before the agent reads and changes the document.
 	headBeforeBrowserEdit := storedHead(t, service.store, docID)
 	peer.typeOver(t, heapBrowserOld, heapBrowserNew)
 	testwait.Until(t, fmt.Sprintf("browser edit on %s to become durable", docID), func() (int64, bool) {
@@ -539,8 +520,6 @@ func checkEditedTextRead(t *testing.T, service *Service, docID string) {
 	}
 }
 
-// checkTextWithAsksRead holds TextWithAsks of docID to asks asks, and an edited room's markdown,
-// where expectEdits says the arm edited it, to both edits.
 func checkTextWithAsksRead(t *testing.T, service *Service, docID string, asks int, expectEdits bool) {
 	t.Helper()
 	asked, err := service.TextWithAsks(context.Background(), docID, false)
@@ -586,9 +565,12 @@ type heapPeerProcess struct {
 
 func startHeapPeer(t *testing.T, serverURL, artifactID, login string) *heapPeerProcess {
 	t.Helper()
-	cmd := exec.Command(heapPeerCopy(t))
-	cmd.Env = append(
-		withoutEnvKeys(os.Environ(), heapPeerChildEnv, heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv),
+	// A build without TestMain must refuse recursive copies of its test process.
+	if os.Getenv(heapPeerChildEnv) == "1" {
+		t.Fatalf("this process has %s=1 and runs the test: this build of the tests has no TestMain that runs the peer", heapPeerChildEnv)
+	}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(),
 		heapPeerChildEnv+"=1",
 		heapPeerURLEnv+"="+serverURL,
 		heapPeerRoomEnv+"="+artifactID,
