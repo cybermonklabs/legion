@@ -34,7 +34,10 @@
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) loadReviews("],
         ["envoy/internal/dispatch/api/reviews.go", "func applyApprovals("],
         ["envoy/internal/dispatch/api/reviews.go", "type approvalFacts struct {"],
-        ["envoy/internal/dispatch/api/approval_gate.go", "var gateReviewsStatement ="],
+        ["envoy/internal/dispatch/inbox/inboxsql/gates.go", "var GateReviews ="],
+        ["envoy/internal/dispatch/api/approval_gate.go", "func queueApprovalGates("],
+        ["envoy/internal/dispatch/inbox/statement.go", "func build("],
+        ["envoy/internal/dispatch/api/me_inbox.go", "func decodeInboxGates("],
         ["envoy/internal/dispatch/api/reviews.go", "func scanLatestReviews("],
         ["envoy/internal/dispatch/api/reviews.go", "func queueApprovalFacts("],
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) listArtifactReviews("],
@@ -850,5 +853,5 @@
     "WrittenArtifactReviewEventPayloadSchema",
     "WrittenArtifactVersionEventPayloadSchema"
   ],
-  "deployed_sources": ["dispatch/web/src"]
+  "deployed_sources": []
 }

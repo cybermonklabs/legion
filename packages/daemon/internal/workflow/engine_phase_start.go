@@ -139,16 +139,31 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		return err
 	}
 	pull := move.pull
+	var linkedMerge *record.PullRequest
 	if move.into == phase.Merging {
 		// The merger and the retro beside it work this new decision, not an ended run's row.
+		wasDecided := pull.decided
 		if pull, err = e.startPull(ctx, tx, s, pull); err != nil {
 			return err
 		}
 		pr = pull.row
+		if pr == nil {
+			// A carried decision can name no pull request even when an own row now exists.
+			ownAbsenceKnown := !wasDecided && pull.decided
+			linkedMerge, err = e.linkedMergeOfTask(ctx, tx, s, nil, ownAbsenceKnown)
+			if err != nil {
+				return err
+			}
+		}
 	}
-	standing := record.MergedInMerging(pr, move.into)
+	merge := pr
+	if linkedMerge != nil {
+		merge = linkedMerge
+	}
+	standing := record.MergedInMerging(merge, move.into)
+	closes := mergeClosesAtMove(merge, move.into)
 	linkHolds := false
-	if mergeClosesAtMove(pr, move.into) {
+	if closes {
 		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 		if err != nil {
 			return err
@@ -165,7 +180,12 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		standing = !linkHolds
 	}
 	if standing {
-		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
+		if linkedMerge == nil {
+			err = e.startStandingStep(ctx, tx, s, pull)
+		} else if step, ok := standingStep(s); ok {
+			err = e.startMadeMerge(ctx, tx, s, step, decidedPull(linkedMerge))
+		}
+		if err != nil {
 			return err
 		}
 	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed, owedEffect: move.owedEffect, obligation: move.obligation, obligationGeneration: move.obligationGeneration}, pull); err != nil {
@@ -176,7 +196,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		}
 	}
 	if w.RetroBesideMerge && move.into == phase.Merging {
-		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, linkHolds); err != nil {
+		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, closes && !linkHolds); err != nil {
 			return err
 		}
 	}
@@ -193,19 +213,17 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	if !mergeClosesAtMove(pr, move.into) {
+	if !closes {
 		return nil
 	}
-	_, err = e.closeMerged(ctx, tx, s, pr, nil)
+	_, err = e.closeMerged(ctx, tx, s, merge, nil)
 	return err
 }
 
 // mergeClosesAtMove is whether a move into into takes the merge of its issue on pr, its pull
-// request row, nil for none: pr merged before the move into merging (record.MergedInMerging),
-// whatever base it merged into. The move takes it (closeMerged): the issue waits in verifying for
-// its close, or closes where its close waits for nothing. It is the statement that the move's take
-// (startMove) and the task of the retro beside the merge (handRetroTask) read, so that the task
-// says the merger merges beside it only where a merger starts.
+// request row, nil for none: pr merged before the move into merging (record.MergedInMerging).
+// The move takes it (closeMerged): the issue waits in verifying for its close, or closes where
+// its close waits for nothing.
 func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
 	return record.MergedInMerging(pr, into)
 }
@@ -381,7 +399,7 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.logOnCommit(ctx, "workflow: this child names no issue it waits on any longer, so it starts",
 			"issue", issue.Key, "tree", issue.Tree)
 	} else {
-		e.logOnCommit(ctx, "workflow: every issue this child waited on is done, so it starts",
+		e.logOnCommit(ctx, "workflow: this child's blocker waits ended, so it starts",
 			"issue", issue.Key, "tree", issue.Tree, "blockers", waited)
 	}
 	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
