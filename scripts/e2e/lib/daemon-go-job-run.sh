@@ -188,8 +188,6 @@ daemon_go_module_downloads() {
     LC_ALL=C sort
 }
 
-# Build only the CLI test's executable runfiles. Go still runs the requested tests
-# and produces the test events used for the Job's verdict.
 daemon_go_legion_fixtures() {
   local scratch=$1 target=//packages/daemon/cmd/legion:legion_test bindings labels outputs root key label path
   local -a bazel=("${BAZEL:-bazel}" --batch)
