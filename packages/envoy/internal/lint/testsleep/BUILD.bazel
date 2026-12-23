@@ -29,6 +29,8 @@ go_analysis_test(
     size = "small",
     srcs = ["list_test.go"],
     data = [
+        "seed.txt",  # keep
+        "sleeps.txt",  # keep
         "@moves_since_base//:moves.json",  # keep
         "@testsleep_base//:base",  # keep
     ],

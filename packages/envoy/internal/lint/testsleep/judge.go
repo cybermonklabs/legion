@@ -2,9 +2,7 @@ package testsleep
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -182,13 +180,11 @@ func (report *Report) count(census map[string][]Sleep) {
 	}
 }
 
-// readList reads and parses the file at file, relative to root; a missing file is (zero, nil).
+// readList reads and parses the file at file, relative to root. A missing file is an error, so a
+// judgment whose tree lacks the list or the seed fails rather than judge an empty one.
 func readList[T any](root, file string, parse func(string) (T, error)) (T, error) {
 	var zero T
 	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
-	if errors.Is(err, fs.ErrNotExist) {
-		return zero, nil
-	}
 	if err != nil {
 		return zero, err
 	}
