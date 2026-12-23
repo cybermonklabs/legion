@@ -554,7 +554,7 @@ func (r *addedRule) judgeKind(ctx context.Context, q pgmigrate.Querier, m pgmigr
 		if err != nil || oid == 0 || j.waived {
 			return "", nil, err
 		}
-		form := fmt.Sprintf("alter column %s type %s on %s", s.Column, s.Type, s.Table.String())
+		form := fmt.Sprintf("alter column %s type %s on %s", s.Column, typeSpelling(s.TypeSchema, s.Type, s.TypeArrayDimensions, s.TypeModifiers), s.Table.String())
 		why, err := typeChangeWhy(ctx, q, s)
 		if err != nil {
 			return "", nil, err
@@ -606,7 +606,7 @@ func columnRewriteForm(column pgmigrate.AddedColumn) string {
 		return "as an identity"
 	case column.StoredGenerated:
 		return "stored generated"
-	case pgmigrate.IsSerialType(column.Type):
+	case column.TypeArrayDimensions == 0 && pgmigrate.IsSerialType(column.Type):
 		return "of the serial type " + column.Type
 	}
 	return ""

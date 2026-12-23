@@ -14,6 +14,31 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+// An added column's type and a type change's target are judged by the reader's separate fields,
+// never by syntax parsed back out of a decoded name: a constrained domain named "int4[]" or
+// "int4(20)" is a scalar domain whose check rewrites things, so a column of it is refused above the
+// bound before the run, and a type change to s.text, written with a schema the binary-coercible
+// exception cannot read, is refused there too. A real nullable integer[] with no default and a
+// change to pg_catalog.text of an unindexed varchar apply.
+func TestTheGuardKeepsTypeNamesApartFromTypeSyntax(t *testing.T) {
+	t.Parallel()
+	runGuardRows(t, []guardRow{
+		{name: "a scalar constrained domain whose name ends in brackets",
+			before: []string{`create domain "int4[]" as integer check (value >= 0)`}, bound: guardBelowThings,
+			pending: []string{`alter table things add column z "int4[]"`}, refused: []string{"add column z", "int4[]", "domain whose chain holds a constraint"}},
+		{name: "a scalar constrained domain whose name contains a modifier",
+			before: []string{`create domain "int4(20)" as integer check (value >= 0)`}, bound: guardBelowThings,
+			pending: []string{`alter table things add column z "int4(20)"`}, refused: []string{"add column z", "int4(20)", "domain whose chain holds a constraint"}},
+		{name: "a type change to another schema's constrained text domain",
+			direct: []string{"create schema s; create domain s.text as text check (value <> '')"}, bound: guardBelowThings,
+			pending: []string{"alter table things alter column v type s.text"}, refused: []string{"alter column v type s.text", "s.text", "binary-coercible"}},
+		{name: "control: a real nullable integer array with no default", bound: guardBelowThings,
+			pending: []string{"alter table things add column z integer[]"}},
+		{name: "control: a pg_catalog-qualified binary-coercible type change", bound: guardBelowThings,
+			pending: []string{"alter table things alter column v type pg_catalog.text"}},
+	})
+}
+
 // A statement that writes an index's name is judged by the table PostgreSQL resolves that name to
 // right before the statement. A create index if not exists under the name of an index of things,
 // on a table the run creates, builds nothing in PostgreSQL, so a reindex index or an alter index …

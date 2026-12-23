@@ -186,11 +186,14 @@ type AddColumn struct {
 
 // AlterColumnType is ALTER [COLUMN] c [SET DATA] TYPE t [COLLATE x] [USING …].
 type AlterColumnType struct {
-	Table   RelationName
-	Column  string
-	Type    string // the target type's last name as PostgreSQL's grammar reads it, with its modifier (varchar(20))
-	Collate string // the COLLATE clause's name, empty where none
-	Using   bool
+	Table               RelationName
+	Column              string
+	Type                string   // the decoded base type name, without modifier or array syntax
+	TypeSchema          string   // the written schema, or pg_catalog for a keyword type; empty where unqualified
+	TypeArrayDimensions int      // the number of array bounds, zero for a scalar
+	TypeModifiers       []string // the type modifiers as SQL expressions, separate from its decoded name
+	Collate             string   // the COLLATE clause's name, empty where none
+	Using               bool
 	// partial is why the reader read the subcommand only in part (ReadInPart).
 	partial string
 }
@@ -365,15 +368,17 @@ const (
 
 // AddedColumn is the column an AddColumn adds.
 type AddedColumn struct {
-	Name            string
-	Type            string // the type's last name as PostgreSQL's grammar reads it: int and integer read int4, bigint int8, boolean bool; a serial type (IsSerialType) and a domain's name, as written, with [] kept for an array, which is its own type (a nullable array column with no default rewrites nothing, whatever its element)
-	Catalog         bool   // the type is pg_catalog's whatever the search_path: a keyword type (int, varchar, timestamp, …) or one written pg_catalog-qualified; another name may name a type of any schema
-	TypeSchema      string // the schema written before the type's name where it is neither public nor pg_catalog (which Catalog says), "" else, so the catalog resolves the type the statement names
-	Unique          bool
-	PrimaryKey      bool
-	StoredGenerated bool           // generated always as (…) stored, which PostgreSQL computes into each row, rewriting the table; a virtual one (virtual, or neither word, PostgreSQL 18's default) is computed when a row is read and rewrites nothing
-	Identity        bool           // generated always | by default as identity
-	DefaultCalls    []RelationName // each function the default calls, named as written (Name as PostgreSQL reads it, a word downcased and a quoted name as written; Schema as written, "" for none or public), in the order written
+	Name                string
+	Type                string   // the decoded base type name: int and integer read int4, bigint int8, boolean bool; a serial type (IsSerialType) and a domain's name as written
+	TypeSchema          string   // the written schema, or pg_catalog for a keyword type; empty where unqualified
+	TypeArrayDimensions int      // the number of array bounds, zero for a scalar; a nullable array with no default rewrites nothing, whatever its element
+	TypeModifiers       []string // the type modifiers as SQL expressions, separate from its decoded name
+	Catalog             bool     // the type is pg_catalog's whatever the search_path: a keyword type or one written pg_catalog-qualified
+	Unique              bool
+	PrimaryKey          bool
+	StoredGenerated     bool           // generated always as (…) stored, which PostgreSQL computes into each row, rewriting the table; a virtual one (virtual, or neither word, PostgreSQL 18's default) is computed when a row is read and rewrites nothing
+	Identity            bool           // generated always | by default as identity
+	DefaultCalls        []RelationName // each function the default calls, named as written (Name as PostgreSQL reads it, a word downcased and a quoted name as written; Schema as written, "" for none or public), in the order written
 }
 
 // IsSerialType says whether name, an AddedColumn.Type, is a serial type: serial, bigserial,

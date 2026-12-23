@@ -354,7 +354,7 @@ type catalogRelation struct {
 }
 
 // typeKey is a type as an added column names it: its written schema (AddedColumn.TypeSchema) and
-// its name (typeName).
+// its decoded base name (AddedColumn.Type).
 type typeKey struct{ schema, name string }
 
 // catalogType is what the schemas a type's written schema reaches hold of the type an added column
@@ -366,16 +366,6 @@ type catalogType struct {
 	Found        bool     `json:"found"`
 	Domains      []string `json:"domains"`
 	DefaultCalls []string `json:"default_calls"`
-}
-
-// typeName is the name pg_type knows a type by as a statement writes it (AddedColumn.Type,
-// AlterColumnType.Type): without its modifier or the [] of an array, and whether it was an array.
-func typeName(written string) (name string, array bool) {
-	name, array = strings.CutSuffix(written, "[]")
-	if i := strings.IndexByte(name, '('); i >= 0 {
-		name = name[:i]
-	}
-	return name, array
 }
 
 // readGuardFacts reads, in one statement under run (guardRead), the catalog's facts the guard's
@@ -392,8 +382,7 @@ func readGuardFacts(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Lock
 			}
 		}
 		if s, ok := statement.(pgmigrate.AddColumn); ok && !s.Column.Catalog {
-			typ, _ := typeName(s.Column.Type)
-			if key := (typeKey{s.Column.TypeSchema, typ}); !seenTypes[key] {
+			if key := (typeKey{s.Column.TypeSchema, s.Column.Type}); !seenTypes[key] {
 				seenTypes[key] = true
 				request.Types = append(request.Types, typeRequest{Schema: key.schema, Name: key.name, Schemas: searchPath(key.schema)})
 			}

@@ -65,7 +65,7 @@ const onlyCondition = `case when dispatch_measure_s.dispatch_measure_kind <> 'p'
 // the measure reads addColumnCondition, and a column of a keyword type or a pg_catalog-qualified one
 // with no default call, which has none, is admitted whatever the table's size.
 func addColumnCheck(column pgmigrate.AddedColumn) (sizeCheck, bool) {
-	switch typ, _ := typeName(column.Type); {
+	switch {
 	case column.Unique:
 		return sizeCheck{why: "its inline unique builds an index of the table", fix: fixUniqueBuild}, true
 	case column.PrimaryKey:
@@ -74,7 +74,7 @@ func addColumnCheck(column pgmigrate.AddedColumn) (sizeCheck, bool) {
 		return sizeCheck{why: "a stored generated column rewrites the table", fix: fixAddedColumn}, true
 	case column.Identity:
 		return sizeCheck{why: "an identity column rewrites the table", fix: fixAddedColumn}, true
-	case pgmigrate.IsSerialType(typ):
+	case column.TypeArrayDimensions == 0 && pgmigrate.IsSerialType(column.Type):
 		return sizeCheck{why: "a serial column's default calls nextval, which is volatile, so it rewrites the table", fix: fixAddedColumn}, true
 	}
 	condition := addColumnCondition(column)
@@ -100,9 +100,8 @@ func addColumnCondition(column pgmigrate.AddedColumn) string {
 		conditions = append(conditions, fmt.Sprintf(defaultCallCondition, sqlText(call.Name), queryFunctions(), searchedSchemas(call.Schema), sqlText(call.String())))
 	}
 	if !column.Catalog {
-		typ, array := typeName(column.Type)
-		written := strings.TrimPrefix(column.TypeSchema+"."+typ, ".")
-		conditions = append(conditions, fmt.Sprintf(domainCondition, sqlText(typ), array, queryFunctions(), searchedSchemas(column.TypeSchema), sqlText(written)))
+		written := typeSpelling(column.TypeSchema, column.Type, column.TypeArrayDimensions, column.TypeModifiers)
+		conditions = append(conditions, domainCondition(sqlText(column.Type), column.TypeArrayDimensions != 0, queryFunctions(), searchedSchemas(column.TypeSchema), sqlText(written)))
 	}
 	if len(conditions) == 0 {
 		return ""
@@ -111,9 +110,9 @@ func addColumnCondition(column pgmigrate.AddedColumn) string {
 }
 
 // searchPath is the schemas where PostgreSQL finds an object a statement names with schema
-// written, "" for none or public (pgmigrate.RelationName, AddedColumn.TypeSchema): that schema
-// alone, else pg_catalog and public, the schemas besides a session's temporary one that the
-// runner's search_path reaches.
+// written, "" for none (a RelationName reads a written public as none): that schema alone, else
+// pg_catalog and public, the schemas besides a session's temporary one that the runner's
+// search_path reaches.
 func searchPath(schema string) []string {
 	if schema == "" {
 		return []string{"pg_catalog", "public"}
@@ -175,10 +174,12 @@ const domainChain = `dispatch_measure_d(dispatch_measure_oid) as (
 // row for a built-in function, so the tree's text is read.
 const storedCallsPattern = `':(funcid|opfuncid) ([0-9]+)'`
 
-// domainCondition is an added column's type's condition: the type's name, whether the column is an
-// array of it, queryFunctions, the schemas its written schema reaches (searchedSchemas), and the
-// type as written.
-var domainCondition = `(with recursive ` + fmt.Sprintf(domainChain, "%[1]s", "%[4]s") + `, dispatch_measure_k(dispatch_measure_name) as (
+// domainCondition is an added column's type's condition, of SQL expressions: the type's decoded
+// name, the query functions (queryFunctions), the schemas its written schema reaches
+// (searchedSchemas) and the type as a refusal writes it. array says the column is an array of the
+// type, which a nullable column with no default rewrites nothing for, whatever its element.
+func domainCondition(name string, array bool, functions, schemas, written string) string {
+	return `(with recursive ` + fmt.Sprintf(domainChain, name, schemas) + fmt.Sprintf(`, dispatch_measure_k(dispatch_measure_name) as (
 			select dispatch_measure_y.typname::pg_catalog.text from dispatch_measure_d
 				join pg_catalog.pg_type dispatch_measure_y on dispatch_measure_y.oid = dispatch_measure_d.dispatch_measure_oid
 			where dispatch_measure_y.typnotnull
@@ -186,7 +187,7 @@ var domainCondition = `(with recursive ` + fmt.Sprintf(domainChain, "%[1]s", "%[
 		), dispatch_measure_v(dispatch_measure_name) as (
 			select dispatch_measure_p.proname::pg_catalog.text from dispatch_measure_d
 				join pg_catalog.pg_type dispatch_measure_y on dispatch_measure_y.oid = dispatch_measure_d.dispatch_measure_oid
-				cross join lateral pg_catalog.regexp_matches(coalesce(dispatch_measure_y.typdefaultbin::pg_catalog.text, ''), ` + storedCallsPattern + `, 'g')
+				cross join lateral pg_catalog.regexp_matches(coalesce(dispatch_measure_y.typdefaultbin::pg_catalog.text, ''), `+storedCallsPattern+`, 'g')
 					dispatch_measure_m(dispatch_measure_match)
 				join pg_catalog.pg_proc dispatch_measure_p on dispatch_measure_p.oid = (dispatch_measure_m.dispatch_measure_match)[2]::pg_catalog.oid
 			where dispatch_measure_p.provolatile = 'v' or dispatch_measure_p.pronamespace <> 'pg_catalog'::pg_catalog.regnamespace
@@ -203,17 +204,22 @@ var domainCondition = `(with recursive ` + fmt.Sprintf(domainChain, "%[1]s", "%[
 			when exists (select from dispatch_measure_v) then 'its type ' || %[5]s || ' is a domain whose default calls '
 				|| (select pg_catalog.string_agg(distinct dispatch_measure_v.dispatch_measure_name, ', ') from dispatch_measure_v)
 				|| ', a volatile function, a function outside pg_catalog or one that runs a query, so it rewrites the table'
-		end)`
+		end)`, name, array, functions, schemas, written)
+}
 
-// alterColumnTypeCheck is AlterColumnType's entry: a using clause rewrites the table, and a target
-// written with a modifier, or one the grammar reads with one (bpchar(1), bit(1)), coerces each
-// value, as the statement's text says; else the measure reads alterColumnTypeCondition.
+// alterColumnTypeCheck is AlterColumnType's entry: a using clause rewrites the table; a target
+// written with a schema other than pg_catalog is one whose casts alterColumnTypeCondition, which
+// reads pg_catalog's and public's types, cannot judge; and a target written with a modifier or as
+// an array, or one the grammar reads with a modifier (bpchar(1), bit(1)), coerces each value, as
+// the statement's text says; else the measure reads alterColumnTypeCondition.
 func alterColumnTypeCheck(s pgmigrate.AlterColumnType) sizeCheck {
-	target, _ := typeName(s.Type)
+	target := s.Type
 	switch {
 	case s.Using:
 		return sizeCheck{why: "its using clause rewrites the table", fix: fixNewColumn}
-	case target != s.Type || target == "bpchar" || target == "bit":
+	case s.TypeSchema != "" && s.TypeSchema != "pg_catalog":
+		return sizeCheck{why: "its target type " + s.TypeSchema + "." + s.Type + " is written with schema " + s.TypeSchema + ", which the binary-coercible exception cannot judge", fix: fixNewColumn}
+	case len(s.TypeModifiers) != 0 || s.TypeArrayDimensions != 0 || target == "bpchar" || target == "bit":
 		return sizeCheck{why: "its target is written with a modifier, or is one the grammar reads with one (bpchar(1), bit(1)), so PostgreSQL coerces each value", fix: fixNewColumn}
 	}
 	collation := fmt.Sprintf(targetCollation, sqlText(target))

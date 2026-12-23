@@ -2214,6 +2214,28 @@ func dropCensusCompanions(files fstest.MapFS) {
 // the test outside CI and fails it in CI.
 func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	t.Helper()
+	dir := filepath.Join(changeBaseDirectory(t), "files", filepath.FromSlash(applyOrderPackage), "migrations")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read the change base's migrations: %v", err)
+	}
+	files := fstest.MapFS{}
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatalf("read the change base's migration %s: %v", entry.Name(), err)
+		}
+		files["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
+	}
+	dropCensusCompanions(files)
+	return files, "the change base's migrations in @dispatch_migrations_base"
+}
+
+// changeBaseDirectory is the directory of @dispatch_migrations_base whose state file
+// DISPATCH_MIGRATION_BASE_STATE names, once that state says it holds a base: changeBaseMigrations
+// reads the base's migrations there, and changeBaseNoLongerOwed its list of indexes no longer owed.
+func changeBaseDirectory(t *testing.T) string {
+	t.Helper()
 	const noBase = "the run names no change base: give bazel test LEGION_BASE_SHA=<commit>, or go test DISPATCH_MIGRATION_BASE=<commit>, the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)"
 	rel, root := os.Getenv("DISPATCH_MIGRATION_BASE_STATE"), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 	switch {
@@ -2236,21 +2258,7 @@ func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	default:
 		t.Fatalf("@dispatch_migrations_base's state is %q, none of base, none and unset", state)
 	}
-	dir := filepath.Join(filepath.Dir(stateFile), "files", filepath.FromSlash(applyOrderPackage), "migrations")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read the change base's migrations: %v", err)
-	}
-	files := fstest.MapFS{}
-	for _, entry := range entries {
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			t.Fatalf("read the change base's migration %s: %v", entry.Name(), err)
-		}
-		files["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
-	}
-	dropCensusCompanions(files)
-	return files, "the change base's migrations in @dispatch_migrations_base"
+	return filepath.Dir(stateFile)
 }
 
 // The divergent pair of the spec: the base creates t (n) and doubles n at a higher version, and

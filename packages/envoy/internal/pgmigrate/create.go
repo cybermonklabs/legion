@@ -457,10 +457,10 @@ func (s *stmt) functionArgs(from, to int) string {
 
 // pgType is a type name as PostgreSQL's grammar reads it: int reads int4, double precision float8.
 type pgType struct {
-	parts []string // a written schema, then the name
-	mods  []string
-	array bool
-	pct   bool // %type
+	parts      []string // a written schema, then the name
+	mods       []string
+	dimensions int
+	pct        bool // %type
 }
 
 // identity is the type as CreateFunction.Args writes it: its schema where written, but the
@@ -474,25 +474,21 @@ func (t pgType) identity() string {
 	if t.pct {
 		name += "%type"
 	}
-	if t.array {
+	if t.dimensions != 0 {
 		name += "[]"
 	}
 	return name
 }
 
-// last is the type's last name, with its modifier where modifier says, and [] for an array.
-func (t pgType) last(modifier bool) string {
-	if len(t.parts) == 0 {
-		return ""
+// name is the type's decoded last name, which may hold any byte a quoted identifier holds.
+func (t pgType) name() string { return t.parts[len(t.parts)-1] }
+
+// schema is the schema written before the type's name, pg_catalog for a keyword type, or "".
+func (t pgType) schema() string {
+	if len(t.parts) == 2 {
+		return t.parts[0]
 	}
-	name := t.parts[len(t.parts)-1]
-	if modifier && len(t.mods) != 0 {
-		name += "(" + strings.Join(t.mods, ",") + ")"
-	}
-	if t.array {
-		name += "[]"
-	}
-	return name
+	return ""
 }
 
 // catalog says whether the type is pg_catalog's whatever the search_path: a keyword type, which
@@ -610,11 +606,11 @@ func (s *stmt) typeAt(i int) (pgType, int, bool) {
 	for {
 		switch {
 		case s.punct(i, "["):
-			t.array = true
+			t.dimensions++
 			i = s.closing(i) + 1
 			continue
 		case s.is(i, "array"):
-			t.array = true
+			t.dimensions++
 			i++
 			if s.punct(i, "[") {
 				i = s.closing(i) + 1

@@ -263,13 +263,6 @@ const (
 	altersOperator       = "alters an operator, which runs its function wherever an expression applies it"
 )
 
-// FunctionObject says whether st makes or changes an operator, an operator class or family, a
-// cast, an aggregate or a type that names a function (functionObjectRefusal).
-func FunctionObject(st Statement) bool {
-	s, ok := st.(NoTable)
-	return ok && s.refusal.fix == fixNamedCall
-}
-
 // fixDomainCalls is the fix of a domain whose check or default applies a function outside
 // pg_catalog or one that runs a query (domainRefusal).
 const fixDomainCalls = "check and default the domain with pg_catalog functions that run no query, pg_catalog's operators and casts to pg_catalog's types, and move what another function does to a statement of the migration"
@@ -283,14 +276,6 @@ func domainRefusal(applied []string) anySize {
 		return anySize{}
 	}
 	return anySize{"a domain whose check or default " + applied[0] + ", which PostgreSQL runs wherever it converts a value to the domain, inside a statement and before its build", fixDomainCalls}
-}
-
-// CallingDomain says whether st, a create, alter or drop domain of public, gives its domain a check
-// or a default that applies a function outside pg_catalog or one that runs a query
-// (domainRefusal).
-func CallingDomain(st Statement) bool {
-	s, ok := st.(AlterDomain)
-	return ok && s.refusal.why != "" && textRefusal(s) == s.refusal
 }
 
 // QueryFunctions is each pg_catalog function, sorted, that runs a query or reads the rows of a

@@ -35,8 +35,9 @@ import (
 // relation, and a type's, a domain's or a function's name public's or pg_catalog's, a function by
 // every overload of its name, but for an added column's type or a default's call written with
 // another schema, which the guard reads in that schema. The runner keeps search_path and
-// standard_conforming_strings as it pinned them for the migration: it refuses at any size a
-// statement after which either moved (settingsMoved), by a route the reader does not read.
+// standard_conforming_strings as it pinned them for the migration, and search_path resolving to the
+// schemas it resolved to then: it refuses at any size a statement after which either moved
+// (settingsMoved), by a route the reader does not read.
 
 // LargeTableRefusal is a statement of a pending migration the guard refuses: it would build or
 // rebuild an index of a table above the store's bound, or rewrite one, in the release path, or it
@@ -392,17 +393,15 @@ func (g *runGuard) fresh(st pgmigrate.Statement, m measure, body *runNames) bool
 	}
 	switch s := st.(type) {
 	case pgmigrate.AlterColumnType:
-		target, _ := typeName(s.Type)
-		return !g.stale(rel, true, body) && !g.typeNamed(target, body)
+		return !g.stale(rel, true, body) && !g.typeNamed(s.Type, body)
 	case pgmigrate.AddColumn:
 		var calls []string
 		for _, call := range s.Column.DefaultCalls {
 			calls = append(calls, call.Name)
 		}
 		if !s.Column.Catalog {
-			typ, _ := typeName(s.Column.Type)
-			facts := g.types[typeKey{s.Column.TypeSchema, typ}]
-			if !facts.Found || g.typeNamed(typ, body) || slices.ContainsFunc(facts.Domains, func(domain string) bool { return g.typeNamed(domain, body) }) {
+			facts := g.types[typeKey{s.Column.TypeSchema, s.Column.Type}]
+			if !facts.Found || g.typeNamed(s.Column.Type, body) || slices.ContainsFunc(facts.Domains, func(domain string) bool { return g.typeNamed(domain, body) }) {
 				return false
 			}
 			calls = slices.Concat(calls, facts.DefaultCalls)
@@ -855,9 +854,9 @@ func statementForm(st pgmigrate.Statement) string {
 	case pgmigrate.AddIndexConstraint:
 		return "alter table … add " + s.Kind.String() + " constraint"
 	case pgmigrate.AddColumn:
-		return "alter table … add column " + s.Column.Name + " " + strings.TrimPrefix(s.Column.TypeSchema+"."+s.Column.Type, ".")
+		return "alter table … add column " + s.Column.Name + " " + typeSpelling(s.Column.TypeSchema, s.Column.Type, s.Column.TypeArrayDimensions, s.Column.TypeModifiers)
 	case pgmigrate.AlterColumnType:
-		return "alter table … alter column " + s.Column + " type " + s.Type
+		return "alter table … alter column " + s.Column + " type " + typeSpelling(s.TypeSchema, s.Type, s.TypeArrayDimensions, s.TypeModifiers)
 	case pgmigrate.TableRewrite:
 		return "alter table … " + s.Kind.String()
 	case pgmigrate.AttachPartition:
@@ -922,4 +921,16 @@ func statementForm(st pgmigrate.Statement) string {
 		return "a row write or read"
 	}
 	return strings.TrimPrefix(fmt.Sprintf("%T", st), "pgmigrate.")
+}
+
+// typeSpelling is a type as a refusal names it, from the reader's separate fields: its written
+// schema but public and pg_catalog, its decoded name, its modifiers and a [] for each dimension.
+func typeSpelling(schema, name string, dimensions int, modifiers []string) string {
+	if schema != "" && schema != "public" && schema != "pg_catalog" {
+		name = schema + "." + name
+	}
+	if len(modifiers) != 0 {
+		name += "(" + strings.Join(modifiers, ",") + ")"
+	}
+	return name + strings.Repeat("[]", dimensions)
 }

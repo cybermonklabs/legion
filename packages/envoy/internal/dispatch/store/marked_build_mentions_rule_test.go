@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -141,8 +143,8 @@ func TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes(t *testing.T) {
 
 // changeBaseNoLongerOwed is the change base's list of indexes no longer owed (NoLongerOwedIndexesIn),
 // read where applyOrderSets reads the base's migrations: with git at DISPATCH_MIGRATION_BASE, else
-// in @dispatch_migrations_base, whose paths must name the list. A base that holds no list lists
-// nothing.
+// in the directory of @dispatch_migrations_base that changeBaseDirectory checks, whose paths must
+// name the list. A base that holds no list lists nothing.
 func changeBaseNoLongerOwed(t *testing.T) []string {
 	t.Helper()
 	if revision := os.Getenv("DISPATCH_MIGRATION_BASE"); revision != "" {
@@ -153,7 +155,7 @@ func changeBaseNoLongerOwed(t *testing.T) []string {
 		}
 		return NoLongerOwedIndexesIn(testbaseline.Git(t, root, "show", commit+":"+NoLongerOwedIndexesFile))
 	}
-	dir := filepath.Dir(filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(os.Getenv("DISPATCH_MIGRATION_BASE_STATE"))))
+	dir := changeBaseDirectory(t)
 	paths, err := os.ReadFile(filepath.Join(dir, "paths"))
 	if err != nil {
 		t.Fatalf("read the paths @dispatch_migrations_base reads: %v", err)
@@ -169,6 +171,53 @@ func changeBaseNoLongerOwed(t *testing.T) []string {
 		t.Fatalf("read the change base's %s: %v", NoLongerOwedIndexesFile, err)
 	}
 	return NoLongerOwedIndexesIn(string(text))
+}
+
+// The change base's list of indexes no longer owed is read from the base input the migrations are
+// read from, under the same state check: a base whose state is none names no base, so on GitHub
+// Actions the read fails naming that state rather than reading its list, and a base whose state is
+// base gives both its migrations and its list.
+func TestChangeBaseReadersUseTheSameValidatedInput(t *testing.T) {
+	const childEnv = "DISPATCH_CHANGE_BASE_READER_CHILD"
+	if os.Getenv(childEnv) == "1" {
+		changeBaseNoLongerOwed(t)
+		return
+	}
+	root := t.TempDir()
+	t.Setenv("RUNFILES_DIR", root)
+	t.Setenv("DISPATCH_MIGRATION_BASE_STATE", "base/state")
+	t.Setenv("DISPATCH_MIGRATION_BASE", "")
+	write := func(name, text string) {
+		t.Helper()
+		path := filepath.Join(root, "base", filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("paths", applyOrderPackage+"/migrations/\n"+NoLongerOwedIndexesFile+"\n")
+	write("files/"+applyOrderPackage+"/migrations/0001_t.up.sql", "create table t (k integer)")
+	write("files/"+NoLongerOwedIndexesFile, "# No longer read\npublic.t_k\n")
+
+	write("state", "none\n")
+	child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestChangeBaseReadersUseTheSameValidatedInput$", "-test.count=1")
+	child.Env = append(os.Environ(), childEnv+"=1", "GITHUB_ACTIONS=true", "TEST_TOTAL_SHARDS=")
+	output, err := child.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "@dispatch_migrations_base's state is none") {
+		t.Fatalf("a base whose state is none returned %v:\n%s\nwant a refusal naming its state", err, output)
+	}
+
+	write("state", "base\n")
+	migrations, _ := changeBaseMigrations(t)
+	text, err := fs.ReadFile(migrations, "migrations/0001_t.up.sql")
+	if err != nil || string(text) != "create table t (k integer)" {
+		t.Fatalf("read migrations %q, %v; want the base's migration", text, err)
+	}
+	if got := changeBaseNoLongerOwed(t); !slices.Equal(got, []string{"public.t_k"}) {
+		t.Fatalf("read no-longer-owed indexes %q; want [public.t_k] from the same base", got)
+	}
 }
 
 // laterMigrationRefusals runs the rule on database, whose set (Store.migrationSet) adds to what the

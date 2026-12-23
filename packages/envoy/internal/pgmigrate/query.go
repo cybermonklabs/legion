@@ -11,17 +11,23 @@ func (s *stmt) dml() {
 		s.emit(CreateTable{Table: table, Temporary: q.intoTemporary || table.Schema == "pg_temp"}, s.all(), q.into.span())
 		return
 	}
-	st := DML{Writes: q.writes, Conflicts: q.conflicts}
-	if q.conflictPlaceholder {
-		st.refusal = conflictRefusal
-	}
-	s.emit(st, s.all())
+	s.emitQuery(q)
 }
 
 // withWrites emits, for a select … into or a create table … as whose query's data-modifying with
 // writes rows, the DML of those writes and their on conflict, which PostgreSQL runs with the query.
 func (s *stmt) withWrites(q *queryRead) {
-	if len(q.writes) == 0 {
+	if len(q.writes) == 0 && !q.unplaced {
+		return
+	}
+	s.emitQuery(q)
+}
+
+// emitQuery emits q's DML, or an Unclassified where a token of its query stands in no place the
+// reader reads (queryRead.unplaced), so the guard refuses it at any size.
+func (s *stmt) emitQuery(q *queryRead) {
+	if q.unplaced {
+		s.unclassified()
 		return
 	}
 	st := DML{Writes: q.writes, Conflicts: q.conflicts}
@@ -39,6 +45,7 @@ type queryRead struct {
 	into                nameRef
 	intoTemporary       bool
 	conflictPlaceholder bool // a template's insert whose on conflict table, target or constraint a placeholder stands for
+	unplaced            bool // a with item's search clause whose tokens do not fit its grammar
 }
 
 // readQuery reads the query or row write from a up to b (DML.Writes).
@@ -113,7 +120,9 @@ func (s *stmt) insertQuery(q *queryRead, i, b int) int {
 }
 
 // withList reads a with list from i, after its with, and gives where it ends, or b where it is not
-// one.
+// one. A recursive item's search clause is read by its grammar, search breadth | depth first by
+// <column> [, <column> …] set <column>, since a column may be named set; one that does not fit it
+// marks q unplaced.
 func (s *stmt) withList(q *queryRead, i, b int) int {
 	if s.is(i, "recursive") {
 		i++
@@ -141,12 +150,13 @@ func (s *stmt) withList(q *queryRead, i, b int) int {
 		end := s.closing(i)
 		s.query(q, i+1, end, false)
 		i = end + 1
-		// A recursive item's search … set … and cycle … set … using … name only its own columns.
 		if s.is(i, "search") {
-			if k := s.find(i, "set"); k >= 0 {
-				i = k + 2
+			if i = s.searchClause(i, b); i < 0 {
+				q.unplaced = true
+				return b
 			}
 		}
+		// using is reserved, so the first using ends a cycle clause's column lists.
 		if s.is(i, "cycle") {
 			if k := s.find(i, "using"); k >= 0 {
 				i = k + 2
@@ -157,6 +167,32 @@ func (s *stmt) withList(q *queryRead, i, b int) int {
 		}
 		i++
 	}
+}
+
+// searchClause reads a with item's search breadth | depth first by <column> [, <column> …] set
+// <column> from i, up to b, and gives where it ends, or -1 where its tokens do not fit that grammar
+// or what follows it is no cycle clause, next item or query head.
+func (s *stmt) searchClause(i, b int) int {
+	column := func(at int) bool {
+		return at < b && s.single(at) != "" && !(s.toks[at].kind == sqlWord && reservedKeywords[s.word(at)])
+	}
+	if !s.is(i+1, "breadth") && !s.is(i+1, "depth") || !s.is(i+2, "first", "by") {
+		return -1
+	}
+	for i += 4; column(i); i += 2 {
+		if !s.punct(i+1, ",") {
+			break
+		}
+	}
+	if !column(i) || !s.is(i+1, "set") || !column(i+2) {
+		return -1
+	}
+	i += 3
+	if i < b && !s.is(i, "cycle") && !s.punct(i, ",") && !s.startsQuery(i) &&
+		!s.is(i, "insert") && !s.is(i, "update") && !s.is(i, "delete") && !s.is(i, "merge") {
+		return -1
+	}
+	return i
 }
 
 // clauses reads the rest of a query from i up to b, whose head is head: each parenthesised query

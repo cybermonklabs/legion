@@ -447,7 +447,8 @@ func (s *stmt) alterColumn(table nameRef, a, b int, safe func(form, column strin
 			unclassified()
 			return
 		}
-		st := AlterColumnType{Table: table.name, Column: column, Type: typ.last(true)}
+		st := AlterColumnType{Table: table.name, Column: column, Type: typ.name(), TypeSchema: typ.schema(),
+			TypeArrayDimensions: typ.dimensions, TypeModifiers: typ.mods}
 		if s.is(next, "collate") {
 			collation := s.name(next + 1)
 			if collation.ok {
@@ -539,10 +540,8 @@ func (s *stmt) columnDefinition(i, b int) (AddedColumn, string, bool) {
 	if column.Name == "" || !ok {
 		return column, "", false
 	}
-	column.Type, column.Catalog = typ.last(false), typ.catalog()
-	if schema := typ.parts[:len(typ.parts)-1]; len(schema) == 1 && schema[0] != "public" && schema[0] != "pg_catalog" {
-		column.TypeSchema = typ.parts[len(typ.parts)-2]
-	}
+	column.Type, column.TypeSchema, column.Catalog = typ.name(), typ.schema(), typ.catalog()
+	column.TypeArrayDimensions, column.TypeModifiers = typ.dimensions, typ.mods
 	i = next
 	if s.is(i, "storage") {
 		i += 2
@@ -717,9 +716,9 @@ func (s *stmt) bOperand(i, b int) (int, bool) {
 	case s.toks[i].kind == sqlWord && reservedKeywords[word]:
 		return i, false
 	default:
-		if typ, next, ok := s.typeAt(i); ok && next < b && s.toks[next].kind == sqlString && !typ.array {
+		if typ, next, ok := s.typeAt(i); ok && next < b && s.toks[next].kind == sqlString && typ.dimensions == 0 {
 			i = next + 1
-			if typ.last(false) == "interval" {
+			if typ.catalog() && typ.name() == "interval" {
 				for s.is(i, "year") || s.is(i, "month") || s.is(i, "day") || s.is(i, "hour") || s.is(i, "minute") || s.is(i, "second") || s.is(i, "to") {
 					i++
 				}
@@ -863,7 +862,7 @@ func (s *stmt) appliedFunctions(from, to int) []string {
 				applied = append(applied, "applies the operator "+symbol+", which pg_catalog does not hold")
 			}
 		case isNamePart(kind) && !s.punct(i-1, ".") && !s.juxtaposed(i) && !(kind == sqlWord && reservedKeywords[s.word(i)]):
-			if t, end, ok := s.typeAt(i); ok && !t.array && end < to && (s.toks[end].kind == sqlString || s.toks[end].kind == sqlDollarString || s.toks[end].kind == sqlUnicodeEscape) {
+			if t, end, ok := s.typeAt(i); ok && t.dimensions == 0 && end < to && (s.toks[end].kind == sqlString || s.toks[end].kind == sqlDollarString || s.toks[end].kind == sqlUnicodeEscape) {
 				i = castTo(i) - 1
 			}
 		}

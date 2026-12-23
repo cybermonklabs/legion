@@ -360,21 +360,18 @@ func typeIdentity(tn *pg_query.TypeName) string {
 	return s
 }
 
-// lastTypeName is a column's type as AddedColumn.Type writes it, or with its modifier as
-// AlterColumnType.Type writes it.
-func lastTypeName(tn *pg_query.TypeName, modifier bool) string {
-	s := tn.Names[len(tn.Names)-1].GetString_().GetSval()
-	if modifier && len(tn.Typmods) != 0 {
-		var mods []string
-		for _, mod := range tn.Typmods {
-			mods = append(mods, strconv.Itoa(int(mod.GetAConst().GetIval().GetIval())))
-		}
-		s += "(" + strings.Join(mods, ",") + ")"
+// typeParts is a column's type as AddedColumn and AlterColumnType hold it: its written schema
+// (pg_catalog for a keyword type), its last name, its array dimensions and its modifiers.
+func typeParts(tn *pg_query.TypeName) (schema, name string, dimensions int, modifiers []string) {
+	names := tn.Names
+	name = names[len(names)-1].GetString_().GetSval()
+	if len(names) >= 2 {
+		schema = names[len(names)-2].GetString_().GetSval()
 	}
-	if len(tn.ArrayBounds) != 0 {
-		s += "[]"
+	for _, mod := range tn.Typmods {
+		modifiers = append(modifiers, strconv.Itoa(int(mod.GetAConst().GetIval().GetIval())))
 	}
-	return s
+	return schema, name, len(tn.ArrayBounds), modifiers
 }
 
 // statement reads one statement node, whose text is text.
@@ -941,7 +938,9 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 			w.emit(TableStatement{Kind: TableSafeAlter, Table: table, Detached: w.rangeVar(cmd.Def.GetPartitionCmd().Name)}, scope)
 		case pg_query.AlterTableType_AT_AlterColumnType:
 			def := cmd.Def.GetColumnDef()
-			st := AlterColumnType{Table: table, Column: cmd.Name, Type: lastTypeName(def.TypeName, true), Using: def.RawDefault != nil}
+			schema, name, dimensions, modifiers := typeParts(def.TypeName)
+			st := AlterColumnType{Table: table, Column: cmd.Name, Type: name, TypeSchema: schema,
+				TypeArrayDimensions: dimensions, TypeModifiers: modifiers, Using: def.RawDefault != nil}
 			if def.CollClause != nil {
 				collation := stringParts(def.CollClause.Collname)
 				st.Collate = collation[len(collation)-1]
@@ -966,14 +965,9 @@ func (w *libpgQueryWalk) alterTable(s *pg_query.AlterTableStmt, whole []protoref
 // addedColumn reads def as AddedColumn does. The tree writes a keyword type pg_catalog-qualified,
 // as a type written so, which is what AddedColumn.Catalog says.
 func addedColumn(def *pg_query.ColumnDef, w *libpgQueryWalk) AddedColumn {
-	names := def.TypeName.Names
-	column := AddedColumn{Name: def.Colname, Type: lastTypeName(def.TypeName, false),
-		Catalog: len(names) >= 2 && names[len(names)-2].GetString_().GetSval() == "pg_catalog"}
-	if len(names) >= 2 {
-		if schema := names[len(names)-2].GetString_().GetSval(); schema != "public" && schema != "pg_catalog" {
-			column.TypeSchema = schema
-		}
-	}
+	schema, name, dimensions, modifiers := typeParts(def.TypeName)
+	column := AddedColumn{Name: def.Colname, Type: name, TypeSchema: schema,
+		TypeArrayDimensions: dimensions, TypeModifiers: modifiers, Catalog: schema == "pg_catalog"}
 	for _, node := range def.Constraints {
 		c := node.GetConstraint()
 		switch c.Contype {

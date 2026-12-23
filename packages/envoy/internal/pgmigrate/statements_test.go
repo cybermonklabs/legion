@@ -157,9 +157,9 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 		{`alter table t add unique using index "X"`, []Statement{indexed(safe(""), RelationName{Name: "X"})}},
 		{"alter table t replica identity using index x", []Statement{indexed(safe(""), x)}},
 		{"alter table t replica identity full", []Statement{safe("")}},
-		{"alter table t add column c int unique", []Statement{added(AddedColumn{Name: "c", Type: "int4", Catalog: true, Unique: true})}},
-		{"alter table t add column if not exists c int primary key", []Statement{added(AddedColumn{Name: "c", Type: "int4", Catalog: true, PrimaryKey: true})}},
-		{"alter table t add column c int references u", []Statement{added(AddedColumn{Name: "c", Type: "int4", Catalog: true})}},
+		{"alter table t add column c int unique", []Statement{added(AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, Unique: true})}},
+		{"alter table t add column if not exists c int primary key", []Statement{added(AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, PrimaryKey: true})}},
+		{"alter table t add column c int references u", []Statement{added(AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true})}},
 		{"reindex table t", []Statement{ReindexTable{Table: tbl}}},
 		{"reindex (verbose) index x", []Statement{ReindexIndex{Index: RelationName{Name: "x"}}}},
 		{"alter function ib_f() rename to ib_g", []Statement{RenameFunction{Function: RelationName{Name: "ib_f"}, To: RelationName{Name: "ib_g"}}}},
@@ -187,17 +187,17 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 		{"vacuum full t", []Statement{Unclassified{}}},
 		{"alter table t add constraint t_u unique (c) using index tablespace pg_default", []Statement{AddIndexConstraint{Table: tbl, Kind: ConstraintUnique, Name: "t_u"}}},
 		{"alter table t add primary key (c) using index tablespace pg_default", []Statement{AddIndexConstraint{Table: tbl, Kind: ConstraintPrimaryKey}}},
-		{"alter table t add column u int unique using index tablespace pg_default", []Statement{added(AddedColumn{Name: "u", Type: "int4", Catalog: true, Unique: true})}},
+		{"alter table t add column u int unique using index tablespace pg_default", []Statement{added(AddedColumn{Name: "u", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, Unique: true})}},
 		{"cluster t using x", []Statement{ClusterTable{Table: tbl, Index: x}}},
 		{"cluster verbose t using x", []Statement{ClusterTable{Table: tbl, Index: x}}},
 		{"cluster (verbose) t using x", []Statement{ClusterTable{Table: tbl, Index: x}}},
 		{"cluster x on t", []Statement{ClusterTable{Table: tbl, Index: x}}},
 		{"cluster verbose x on public.t", []Statement{ClusterTable{Table: tbl, Index: x}}},
 		{"cluster t", []Statement{ClusterTable{Table: tbl}}},
-		{"alter table t alter column c type bigint", []Statement{AlterColumnType{Table: tbl, Column: "c", Type: "int8"}}},
+		{"alter table t alter column c type bigint", []Statement{AlterColumnType{Table: tbl, Column: "c", Type: "int8", TypeSchema: "pg_catalog"}}},
 		{`alter table t alter c set data type text collate "C"`, []Statement{AlterColumnType{Table: tbl, Column: "c", Type: "text", Collate: "C"}}},
-		{"alter table t alter column v type varchar(20)", []Statement{AlterColumnType{Table: tbl, Column: "v", Type: "varchar(20)"}}},
-		{"alter table t alter column c type bigint using c::bigint", []Statement{AlterColumnType{Table: tbl, Column: "c", Type: "int8", Using: true}}},
+		{"alter table t alter column v type varchar(20)", []Statement{AlterColumnType{Table: tbl, Column: "v", Type: "varchar", TypeSchema: "pg_catalog", TypeModifiers: []string{"20"}}}},
+		{"alter table t alter column c type bigint using c::bigint", []Statement{AlterColumnType{Table: tbl, Column: "c", Type: "int8", TypeSchema: "pg_catalog", Using: true}}},
 		{"alter table t alter column g set expression as (a * 2)", []Statement{TableRewrite{Table: tbl, Kind: RewriteSetExpression}}},
 		{"alter table t set logged", []Statement{TableRewrite{Table: tbl, Kind: RewriteSetLogged}}},
 		{"alter table t set unlogged", []Statement{TableRewrite{Table: tbl, Kind: RewriteSetLogged}}},
@@ -211,20 +211,20 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 		{"alter table t add column c d_positive", []Statement{added(AddedColumn{Name: "c", Type: "d_positive"})}},
 		{"alter table t add column c int4", []Statement{added(AddedColumn{Name: "c", Type: "int4"})}},
 		{"alter table t add column c text", []Statement{added(AddedColumn{Name: "c", Type: "text"})}},
-		{"alter table t add column c pg_catalog.text", []Statement{added(AddedColumn{Name: "c", Type: "text", Catalog: true})}},
-		{"alter table t add column c public.text", []Statement{added(AddedColumn{Name: "c", Type: "text"})}},
-		{"alter table t add column c timestamp with time zone", []Statement{added(AddedColumn{Name: "c", Type: "timestamptz", Catalog: true})}},
-		{`alter table t add column c double precision default "PI"()`, []Statement{added(AddedColumn{Name: "c", Type: "float8", Catalog: true, DefaultCalls: []RelationName{{Name: "PI"}}})}},
-		{"alter table t add column c double precision default s.pi() + public.f() + pg_catalog.pi()", []Statement{added(AddedColumn{Name: "c", Type: "float8", Catalog: true,
+		{"alter table t add column c pg_catalog.text", []Statement{added(AddedColumn{Name: "c", Type: "text", TypeSchema: "pg_catalog", Catalog: true})}},
+		{"alter table t add column c public.text", []Statement{added(AddedColumn{Name: "c", Type: "text", TypeSchema: "public"})}},
+		{"alter table t add column c timestamp with time zone", []Statement{added(AddedColumn{Name: "c", Type: "timestamptz", TypeSchema: "pg_catalog", Catalog: true})}},
+		{`alter table t add column c double precision default "PI"()`, []Statement{added(AddedColumn{Name: "c", Type: "float8", TypeSchema: "pg_catalog", Catalog: true, DefaultCalls: []RelationName{{Name: "PI"}}})}},
+		{"alter table t add column c double precision default s.pi() + public.f() + pg_catalog.pi()", []Statement{added(AddedColumn{Name: "c", Type: "float8", TypeSchema: "pg_catalog", Catalog: true,
 			DefaultCalls: []RelationName{{Schema: "s", Name: "pi"}, {Name: "f"}, {Schema: "pg_catalog", Name: "pi"}}})}},
 		{"alter table t add column c information_schema.cardinal_number", []Statement{added(AddedColumn{Name: "c", Type: "cardinal_number", TypeSchema: "information_schema"})}},
-		{"alter table t add column c pg_catalog.int4", []Statement{added(AddedColumn{Name: "c", Type: "int4", Catalog: true})}},
-		{"alter table t add column c character varying(20)[]", []Statement{added(AddedColumn{Name: "c", Type: "varchar[]", Catalog: true})}},
-		{"alter table t add column c int generated always as (a + 1) stored", []Statement{added(AddedColumn{Name: "c", Type: "int4", Catalog: true, StoredGenerated: true})}},
-		{"alter table t add column c int generated by default as identity", []Statement{added(AddedColumn{Name: "c", Type: "int4", Catalog: true, Identity: true})}},
+		{"alter table t add column c pg_catalog.int4", []Statement{added(AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true})}},
+		{"alter table t add column c character varying(20)[]", []Statement{added(AddedColumn{Name: "c", Type: "varchar", TypeSchema: "pg_catalog", TypeArrayDimensions: 1, TypeModifiers: []string{"20"}, Catalog: true})}},
+		{"alter table t add column c int generated always as (a + 1) stored", []Statement{added(AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, StoredGenerated: true})}},
+		{"alter table t add column c int generated by default as identity", []Statement{added(AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, Identity: true})}},
 		{"alter table t add column c uuid default gen_random_uuid()", []Statement{added(AddedColumn{Name: "c", Type: "uuid", DefaultCalls: []RelationName{{Name: "gen_random_uuid"}}})}},
 		{"alter table t add column c timestamptz default now()", []Statement{added(AddedColumn{Name: "c", Type: "timestamptz", DefaultCalls: []RelationName{{Name: "now"}}})}},
-		{"alter table t add column c int default 0", []Statement{added(AddedColumn{Name: "c", Type: "int4", Catalog: true})}},
+		{"alter table t add column c int default 0", []Statement{added(AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true})}},
 		{"alter table t add check (c > 0)", []Statement{safe("")}},
 		{"create trigger g before insert on t for each row execute function f()", []Statement{TableStatement{Kind: TableCreateTrigger, Table: tbl}}},
 		{"create trigger g before insert on t for each row execute procedure f()", []Statement{TableStatement{Kind: TableCreateTrigger, Table: tbl}}},
@@ -243,7 +243,7 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 		{"alter table t inherit s.u", []Statement{UnclassifiedAlter{Table: tbl, Inherits: RelationName{Schema: "s", Name: "u"}}}},
 		{"alter table t drop column if exists c", []Statement{TableStatement{Kind: TableSafeAlter, Table: tbl, Column: "c", DropsColumn: true}}},
 		{"alter table t set tablespace pg_default", []Statement{UnclassifiedAlter{Table: tbl}}},
-		{"alter table t add column a int, alter column b type text", []Statement{added(AddedColumn{Name: "a", Type: "int4", Catalog: true}), AlterColumnType{Table: tbl, Column: "b", Type: "text"}}},
+		{"alter table t add column a int, alter column b type text", []Statement{added(AddedColumn{Name: "a", Type: "int4", TypeSchema: "pg_catalog", Catalog: true}), AlterColumnType{Table: tbl, Column: "b", Type: "text"}}},
 		{"select 'create index x on t (c)' -- alter table t set logged\n", []Statement{DML{}}},
 		{"/* reindex table t; cluster t using x */ select $$ alter table t set logged $$", []Statement{DML{}}},
 		{"set local enable_partition_pruning = off", []Statement{NoTable{}}},
@@ -284,6 +284,55 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 			t.Parallel()
 			requireStatements(t, row.sql, readsAsLibpgQueryDoes(t, row.sql), row.want)
 		})
+	}
+}
+
+// A type's decoded name, its written schema, its array dimensions and its modifiers are read apart,
+// as libpg_query's tree holds them, so a quoted name holding [] or a modifier's parentheses stays
+// one name and a type change's written schema is kept.
+func TestReadStatementsKeepsTypeNamesApartFromTypeSyntax(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		typ, schema, name string
+		dimensions        int
+		modifiers         []string
+	}{
+		{typ: `"int4[]"`, name: "int4[]"},
+		{typ: `"text(20)"`, name: "text(20)"},
+		{typ: "s.text", schema: "s", name: "text"},
+		{typ: "public.text", schema: "public", name: "text"},
+		{typ: "pg_catalog.text", schema: "pg_catalog", name: "text"},
+		{typ: "integer[][]", schema: "pg_catalog", name: "int4", dimensions: 2},
+		{typ: "numeric(10, 2) array[3]", schema: "pg_catalog", name: "numeric", dimensions: 1, modifiers: []string{"10", "2"}},
+		{typ: `"s"."text(20)"(4)[]`, schema: "s", name: "text(20)", dimensions: 1, modifiers: []string{"4"}},
+	} {
+		for _, command := range []string{"add column c ", "alter column c type "} {
+			t.Run(command+row.typ, func(t *testing.T) {
+				t.Parallel()
+				sql := "alter table t " + command + row.typ
+				statements := readsAsLibpgQueryDoes(t, sql)
+				if len(statements) != 1 {
+					t.Fatalf("read %d statements, want one", len(statements))
+				}
+				var schema, name string
+				var dimensions int
+				var modifiers []string
+				switch st := statements[0].(type) {
+				case AddColumn:
+					schema, name = st.Column.TypeSchema, st.Column.Type
+					dimensions, modifiers = st.Column.TypeArrayDimensions, st.Column.TypeModifiers
+				case AlterColumnType:
+					schema, name = st.TypeSchema, st.Type
+					dimensions, modifiers = st.TypeArrayDimensions, st.TypeModifiers
+				default:
+					t.Fatalf("read %#v, want an added column or a type change", st)
+				}
+				if schema != row.schema || name != row.name || dimensions != row.dimensions || !slices.Equal(modifiers, row.modifiers) {
+					t.Fatalf("read type %q.%q, %d dimensions, modifiers %q; want %q.%q, %d dimensions, modifiers %q",
+						schema, name, dimensions, modifiers, row.schema, row.name, row.dimensions, row.modifiers)
+				}
+			})
+		}
 	}
 }
 
@@ -336,7 +385,7 @@ func TestReadStatementsReadsBodies(t *testing.T) {
 		{sql: inDo("begin execute format('do %L', 'begin create index x on big (c); end'); end"), want: dynamic},
 		{sql: "do language plpythonu 'pass'", want: dynamic},
 		{sql: inDo("begin execute format('alter role %I in database %I set statement_timeout = %L', 'r', 'd', '30s'); end"), want: []Statement{NoTable{role: true}}},
-		{sql: inDo("begin if true then alter table t alter column c type bigint; end if; end"), want: []Statement{AlterColumnType{Table: tbl, Column: "c", Type: "int8"}}},
+		{sql: inDo("begin if true then alter table t alter column c type bigint; end if; end"), want: []Statement{AlterColumnType{Table: tbl, Column: "c", Type: "int8", TypeSchema: "pg_catalog"}}},
 		{sql: inDo("begin reindex table t; end"), want: []Statement{ReindexTable{Table: tbl}}},
 		{sql: "create function f() returns void language plpgsql as $f$ begin create index x on t (c); end $f$", want: []Statement{
 			CreateFunction{Name: RelationName{Name: "f"}, Language: "plpgsql", Body: " begin create index x on t (c); end "}, build}},
@@ -1132,7 +1181,7 @@ func TestReadStatementsDecodesAUnicodeEscapeNameAsPostgreSQLDoes(t *testing.T) {
 		{`create index x on U&"\0074" (c)`, []Statement{IndexBuildStatement{Table: tbl, Index: name("x")}}},
 		{`create index x on U&"!0074" UESCAPE '!' (c)`, []Statement{IndexBuildStatement{Table: tbl, Index: name("x")}}},
 		{`create index x on U&"\+000074" (c)`, []Statement{IndexBuildStatement{Table: tbl, Index: name("x")}}},
-		{`alter table U&"T" add column c int`, []Statement{AddColumn{Table: name("T"), Column: AddedColumn{Name: "c", Type: "int4", Catalog: true}}}},
+		{`alter table U&"T" add column c int`, []Statement{AddColumn{Table: name("T"), Column: AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true}}}},
 		{`alter table t rename to U&"a\\b""c"`, renamed(`a\b"c`)},
 		{`alter table t rename to U&"\D83D\DE00"`, renamed("\U0001F600")},
 		{`alter table t rename to U&"` + strings.Repeat(`\0061`, 70) + `"`, renamed(strings.Repeat("a", 63))},
@@ -1197,16 +1246,16 @@ func TestReadStatementsDecodesAUnicodeEscapeNameAsPostgreSQLDoes(t *testing.T) {
 // stored, so these rows hold the reader alone.
 func TestReadStatementsReadsAVirtualGeneratedColumnApartFromAStoredOne(t *testing.T) {
 	t.Parallel()
-	virtual := AddedColumn{Name: "c", Type: "int4", Catalog: true}
+	virtual := AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true}
 	for _, row := range []struct {
 		sql  string
 		want AddedColumn
 	}{
-		{"alter table t add column c int generated always as (a + 1) stored", AddedColumn{Name: "c", Type: "int4", Catalog: true, StoredGenerated: true}},
+		{"alter table t add column c int generated always as (a + 1) stored", AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, StoredGenerated: true}},
 		{"alter table t add column c int generated always as (a + 1) virtual", virtual},
 		{"alter table t add column c int generated always as (a + 1)", virtual},
 		{"alter table t add column c int generated always as (a + 1) not null", virtual},
-		{"alter table t add column c int generated always as identity", AddedColumn{Name: "c", Type: "int4", Catalog: true, Identity: true}},
+		{"alter table t add column c int generated always as identity", AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, Identity: true}},
 	} {
 		t.Run(row.sql, func(t *testing.T) {
 			t.Parallel()
@@ -1236,8 +1285,8 @@ func TestIsSerialTypeNamesEachSerialTypeAsAddedColumnReadsIt(t *testing.T) {
 		if err != nil || len(statements) != 1 {
 			t.Fatalf("ReadStatements(%q) = %#v, %v; want one statement", sql, statements, err)
 		}
-		if column := statements[0].(AddColumn).Column; IsSerialType(column.Type) != serial {
-			t.Errorf("%q reads the type %q, of which IsSerialType says %t, want %t", sql, column.Type, IsSerialType(column.Type), serial)
+		if column := statements[0].(AddColumn).Column; (column.TypeArrayDimensions == 0 && IsSerialType(column.Type)) != serial {
+			t.Errorf("%q reads the type %q with %d dimensions; want serial %t", sql, column.Type, column.TypeArrayDimensions, serial)
 		}
 	}
 }
@@ -1282,7 +1331,7 @@ func TestReadStatementsJoinsAContinuedLiteralAsPostgreSQLDoes(t *testing.T) {
 	ctx := context.Background()
 	conn := connect(t, ctx, testpg.URL(t))
 	tbl := RelationName{Name: "t"}
-	unique := AddColumn{Table: tbl, Column: AddedColumn{Name: "c", Type: "int4", Catalog: true, Unique: true}}
+	unique := AddColumn{Table: tbl, Column: AddedColumn{Name: "c", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, Unique: true}}
 	for _, comment := range []string{"-- it's\n", "-- 'quoted'\n"} {
 		for _, row := range []struct {
 			literal, value string
@@ -1315,7 +1364,8 @@ func TestReadStatementsJoinsAContinuedLiteralAsPostgreSQLDoes(t *testing.T) {
 }
 
 // An insert's on conflict that PostgreSQL runs reads into DML.Conflicts wherever it stands: after a
-// recursive with item's search or cycle clause, in a select … into's or a create table … as's
+// recursive with item's search clause, one whose by list or sequence column is named set among
+// them, or cycle clause, in a select … into's or a create table … as's
 // data-modifying with, whose DML comes before the CreateTable, and in a SQL-standard begin atomic
 // body, as libpg_query reads them.
 func TestReadStatementsReadsEachOnConflictPostgreSQLRuns(t *testing.T) {
@@ -1327,6 +1377,8 @@ func TestReadStatementsReadsEachOnConflictPostgreSQLRuns(t *testing.T) {
 		want []Statement
 	}{
 		{"with recursive r(n) as (select 1 union all select n + 1 from r where n < 3) search depth first by n set ord insert into t select n from r on conflict (k) do nothing", []Statement{onT}},
+		{"with recursive r(set) as (select 1 union all select set + 1 from r where set < 2) search depth first by set set ord insert into t select set from r on conflict (k) do nothing", []Statement{onT}},
+		{`with recursive r(set, n) as (select 1, 1 union all select set + 1, n + 1 from r where set < 2) search breadth first by set, n set "set" insert into t select set from r on conflict (k) do nothing`, []Statement{onT}},
 		{"with recursive r(n) as (select 1 union all select n + 1 from r where n < 3) cycle n set looped using path insert into t select n from r on conflict (k) do nothing", []Statement{onT}},
 		{"with d as (insert into t values (1) on conflict (k) do nothing returning k) select k into t2 from d", []Statement{onT, CreateTable{Table: name("t2")}}},
 		{"create table t2 as with d as (insert into t values (1) on conflict (k) do nothing returning k) select k from d", []Statement{onT, CreateTable{Table: name("t2")}}},
@@ -1338,6 +1390,40 @@ func TestReadStatementsReadsEachOnConflictPostgreSQLRuns(t *testing.T) {
 		t.Run(row.sql, func(t *testing.T) {
 			t.Parallel()
 			requireStatements(t, row.sql, readsAsLibpgQueryDoes(t, row.sql), row.want)
+		})
+	}
+}
+
+// A search clause whose tokens do not fit search breadth | depth first by <columns> set <column> is
+// refused at any size, as an Unclassified: no write or conflict after it is read. PostgreSQL
+// refuses each of these texts, so libpg_query has no reading to compare.
+func TestReadStatementsRefusesAnUnplacedSearchClause(t *testing.T) {
+	t.Parallel()
+	for _, search := range []string{
+		"search first by n set ord",
+		"search sideways first by n set ord",
+		"search depth by n set ord",
+		"search depth first n set ord",
+		"search depth first by set ord",
+		"search depth first by n, set ord",
+		"search depth first by n set",
+		"search depth first by n.x set ord",
+		"search depth first by n set ord.x insert into t values (1) on conflict (k) do nothing",
+		"search depth first by n set ord extra insert into t values (1) on conflict (k) do nothing",
+	} {
+		t.Run(search, func(t *testing.T) {
+			t.Parallel()
+			sql := "with recursive r(n) as (select 1) " + search
+			statements, err := ReadStatements(sql)
+			if err != nil {
+				t.Fatalf("ReadStatements(%q): %v", sql, err)
+			}
+			if len(statements) != 1 {
+				t.Fatalf("read %#v, want one refused statement", statements)
+			}
+			if _, ok := statements[0].(Unclassified); !ok {
+				t.Fatalf("read %#v, want an unclassified statement for the unplaced SEARCH tokens", statements[0])
+			}
 		})
 	}
 }
