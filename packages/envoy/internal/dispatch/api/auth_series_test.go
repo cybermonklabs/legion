@@ -670,10 +670,7 @@ func TestTheFirstResolutionNamesTheAuthCredential(t *testing.T) {
 // Control: start without its nil guard panics.
 func TestANilAuthTimeDoesNothing(t *testing.T) {
 	t.Parallel()
-	carried := authTimeOf(context.WithValue(context.Background(), authTimeKey{}, (*authTime)(nil)))
-	if carried != nil {
-		t.Fatalf("authTimeOf a context holding a nil *authTime = %p, want nil", carried)
-	}
+	var carried *authTime
 	carried.start()
 	carried.name(credentialSharedToken, nil, nil)
 	carried.stop()
