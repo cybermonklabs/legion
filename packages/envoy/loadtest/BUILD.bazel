@@ -214,7 +214,10 @@ go_test(
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
+        "opendocs_series_test.go",
         "pgpoll_test.go",
+        "replay_bundle_requests_test.go",
+        "replay_request_sizes_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
@@ -239,6 +242,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",

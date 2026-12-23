@@ -7,17 +7,6 @@ import (
 	"time"
 )
 
-// render.go writes an answer as the person reads it in the command bar (RenderAnswer): the first
-// link to each issue shows the issue's chip, read from Dispatch, in place of the words the model
-// gave the link; a later link to that issue, and a link to another item with words of its own,
-// shows those words; and a link to another item whose words are its address shows the item, read
-// from Dispatch. A reader of the rendered answer, such as a judge of it, reads a fact the person
-// reads in a chip stated, and not words the chip replaced. A time the model wrote as a link
-// ([5 days ago](dispatch-time:2026-11-18T11:35:00Z)) shows its words and its full date on hover,
-// so the rendered answer holds both; a time link whose words are an issue's key shows the issue's
-// chip in place of its words where it is the first link to that issue, so it holds the chip and
-// the date.
-
 // RenderAnswer is answer, an answer's markdown, as the person reads it in the bar: each link as
 // the bar draws it, and each time link with the date its hover shows.
 // The first link to each issue (dispatch://DEMO-12, /issues/DEMO-12) is the issue's chip, read
@@ -62,21 +51,10 @@ func RenderAnswer(answer string, items Items) string {
 	})
 }
 
-// drawnLinks is what the bar drew of an answer's links so far, read in the order the answer holds
-// them: the key of each issue whose chip it drew.
 type drawnLinks struct {
 	chipped []string
 }
 
-// ownWords reports whether the bar draws the next link of the answer, whose words are words and
-// whose address is href, as those words. The bar draws the first link to each issue as the issue's
-// chip (takeIssueLinks): a link to the issue itself, by its reference or its dashboard path, and a
-// time link whose words are its key (timeLinkKey); a later link to the same issue it draws as the
-// words it was written with. A link to another item - an issue's spec, a tab of its page, a
-// document, an ask, a comment, a message, a block - it draws as its own words where they are not
-// its address (RefLink, which reads such words as the author's by @legion/contracts'
-// referenceReading), and as the item's name where they are. Every other link, a time's words
-// included, is no item's link and is drawn as it is.
 func (d *drawnLinks) ownWords(words, href string) bool {
 	var key string
 	if isTimeAddress(href) {
@@ -101,21 +79,12 @@ func (d *drawnLinks) ownWords(words, href string) bool {
 	return false
 }
 
-// timeScheme is the scheme of the address of a time the model writes as a link.
 const timeScheme = "dispatch-time:"
 
-// timeInstant is an instant as a time link's address writes it, the shape the web reads (its
-// INSTANT): a date, a time to the minute or finer, and its zone.
 var timeInstant = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$`)
 
-// timeLinkKey is an issue's key as Dispatch writes one (issueKey): the words of a time link that
-// the bar draws as the issue's chip, which are the key and nothing else.
 var timeLinkKey = regexp.MustCompile("^(?:" + issueKey.String() + ")$")
 
-// shownWords is a link's words as the page reads them for its chip, the text it draws
-// (textContent): spaces around them, a pair of emphasis or code marks around the whole, and a
-// backslash before a hyphen left out, so `**DEMO-12**` and `DEMO\-12` are the key DEMO-12 there
-// as they are here. A mark that is not one of a pair stays, as Markdown draws it.
 func shownWords(words string) string {
 	shown := strings.ReplaceAll(strings.TrimSpace(words), `\-`, "-")
 	for {
@@ -133,16 +102,6 @@ func shownWords(words string) string {
 	}
 }
 
-// timeLinkWords is what the bar shows for a link whose words are words and whose address is
-// href, and whether href is a time's address at all, of any case and spaces around it, as the
-// web's isTimeAddress reads it. Its words are words, or, where they are an issue's key and nothing
-// else, around spaces (timeLinkKey), and own is not set, the words of the issue's chip read from
-// items (Target.Words) between square brackets, as the bar draws that issue's chip in their place;
-// own says the bar draws the link's own words (drawnLinks.ownWords), as it does a later link to an
-// issue whose chip it drew. For an address that names an instant, the words and then, in
-// parentheses, the instant's full date and time in UTC, as the hover shows it: "5 days ago (18 Nov
-// 2026, 11:35 UTC)", its seconds too where it has some. For an address that names none, such as
-// dispatch-time:last week, the words alone, as the bar draws them.
 func timeLinkWords(words, href string, items Items, own bool) (string, bool) {
 	if !isTimeAddress(href) {
 		return "", false
@@ -166,16 +125,11 @@ func timeLinkWords(words, href string, items Items, own bool) (string, bool) {
 	return words + " (" + at.Format(layout) + ")", true
 }
 
-// isTimeAddress reports whether href is a time's address, of any case and spaces around it, as
-// the web's isTimeAddress reads it.
 func isTimeAddress(href string) bool {
 	href = strings.TrimSpace(href)
 	return len(href) >= len(timeScheme) && strings.EqualFold(href[:len(timeScheme)], timeScheme)
 }
 
-// linkInstant is the instant written, a time link's address after its scheme, names, in UTC, and
-// false where it names none: where it has no time's shape or no such time is, such as a 31 Nov.
-// A time to the minute is read at its minute's start.
 func linkInstant(written string) (time.Time, bool) {
 	match := timeInstant.FindStringSubmatchIndex(written)
 	if match == nil {
