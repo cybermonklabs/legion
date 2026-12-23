@@ -26,6 +26,31 @@ private def withWake {rules : Rules} (p : Prefix rules 13) (next : RuleRunner.St
       rw [mail]
       exact ⟨move, rfl, normal⟩
 
+def wakeCut (merge : OpaqueMerge.State) (drops : Bool) : RuleRunner.State :=
+  wakeResult ((earlyPrefix merge drops).state 13) 0 drops
+
+private theorem wakeEdge (merge : OpaqueMerge.State) (drops : Bool) :
+    RuleRunner.Step (rules drops) ((earlyPrefix merge drops).state 13) .daemon wake (wakeCut merge drops) := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, wait, answered, held⟩ :=
+    authoredAnswerBeforeRegistration merge false
+  have edges := answeredWaitWakeResults ((earlyPrefix merge false).state 13) ⟨0, 0⟩ 2 wait answered held
+    rfl rfl rfl ⟨_, rfl, rfl, rfl, rfl, rfl⟩
+  cases drops
+  · exact edges.1
+  · exact edges.2.1
+
+def wakePrefix (merge : OpaqueMerge.State) (drops : Bool) : Prefix (rules drops) 14 :=
+  withWake (earlyPrefix merge drops) (wakeCut merge drops) (wakeEdge merge drops) rfl
+    (by cases drops <;> exact Or.inr (Or.inl trivial))
+
+theorem wakePrefixEnds (merge : OpaqueMerge.State) (drops : Bool) :
+    (wakePrefix merge drops).state 14 = wakeCut merge drops ∧ (wakePrefix merge drops).sender 14 = {} := by
+  constructor <;> rfl
+
+#print axioms wakeCut
+#print axioms wakePrefix
+#print axioms wakePrefixEnds
+
 /-- The first common edge after the answered wait is a real wake in both
 variants. The original clears the registered wait and the mutant does not. -/
 theorem authoredWakeComparisonPrefix (merge : OpaqueMerge.State) :
