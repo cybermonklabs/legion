@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -135,13 +136,14 @@ func newAdmissionIssuesLive(t *testing.T) *admissionIssuesLive {
 	}
 	r.seedTrees()
 	r.slots, r.deliveries, r.attempts = map[string]api.SlotView{}, map[string]string{}, map[string]string{}
-	r.workers = &stepRecordsRig{liveProof: r.liveProof, rt: r.rt, built: r.built,
+	r.workers = &stepRecordsRig{liveProof: r.liveProof, rt: r.rt, built: r.built, logs: &syncBuffer{},
 		walkIssue: walkIssue{key: r.root}, claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(t)
 	o.taskConfirmedApplied = r.workers.confirmations.add
-	r.d = startDaemonLogging(t, r.cfg, o, r.log())
+	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.workers.logs, nil)))
+	r.d = startDaemonLogging(t, r.cfg, o, logger)
 	r.workers.d = r.d
 	r.architect = r.registerArchitect()
 	return r

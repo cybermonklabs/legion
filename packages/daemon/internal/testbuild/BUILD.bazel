@@ -20,4 +20,5 @@ go_test(
     ],
     embed = [":testbuild"],
     tools = ["go"],  # keep
+    deps = ["//packages/envoy/testexec"],
 )

@@ -88,6 +88,9 @@ func (s *Postgres) MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, wa
 // it has none, preserving an existing force permit and its original grant time, and where it
 // grants one it names the issue's record (noteIssueRecords).
 func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
 	state := s.state.Load()
 	var held *int
 	if state != nil {

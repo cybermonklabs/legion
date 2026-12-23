@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // DispatchIssueRow is one row of the daemon's copy of Dispatch's issues: what the readings of
@@ -345,6 +346,9 @@ func (s *Postgres) HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent st
 func (s *Postgres) WaitsEndedBy(ctx context.Context, tx pgx.Tx, project string, keys []string, keepsSlotIn []phase.Phase) ([]string, error) {
 	if len(keys) == 0 {
 		return nil, nil
+	}
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
 	}
 	rows, err := tx.Query(ctx, `with done as (
 			select key from dispatch_issues where key = any($2) and status = 'done'

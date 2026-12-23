@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // RunPermit is the permission for one generation of an issue to continue its work.
@@ -136,6 +137,9 @@ func (s *Postgres) clearRunPermits(ctx context.Context, tx pgx.Tx, by clearIssue
 // shared database, whose old daemon kept starting runs after the migration granted the others,
 // and a roll forward after a rollback, which finds the migration's version already recorded.
 func (s *Postgres) CutOverRunPermits(ctx context.Context, tx pgx.Tx, project string, at time.Time) ([]string, bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, false, err
+	}
 	tag, err := tx.Exec(ctx, `insert into run_permit_cutovers (project, cut_over_at) values ($1, $2)
 		on conflict (project) do nothing`, project, at)
 	if err != nil {

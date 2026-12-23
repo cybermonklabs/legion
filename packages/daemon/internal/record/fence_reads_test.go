@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -49,6 +50,26 @@ var listedFencedReads = []string{
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
 	blockerMerges := NewStoreWithBlockerMerges(testpg.Project, time.Hour, time.Now)
 	return map[string]readCall{
+		"record Postgres.GrantRunPermit": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.GrantRunPermit(ctx, tx, "A-1", RunPermit{Generation: 1, GrantedAt: time.Now(), Source: RunPermitAdmission})
+			return err
+		},
+		"record Postgres.PutForceStartDecision": func(ctx context.Context, tx pgx.Tx) error {
+			request := dispatch.ForceStartRequest{RequestID: "b812db76-195c-432d-a076-389a9ce25b14",
+				Project: "A", Issue: "A-1", Actor: dispatch.ForceStartActor{Kind: "user", ID: "owner@example.test"}}
+			return records.PutForceStartDecision(ctx, tx, ForceStartDecision{
+				Request: request, Result: dispatch.ForceStartResult{RequestID: request.RequestID, Issue: request.Issue,
+					State: "started", Generation: new(uint64(1))}, Action: "force-start", DecidedAt: time.Now(),
+			})
+		},
+		"record Postgres.WaitsEndedBy": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.WaitsEndedBy(ctx, tx, "A", []string{"A-1"}, nil)
+			return err
+		},
+		"record Postgres.CutOverRunPermits": func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := records.CutOverRunPermits(ctx, tx, "A", time.Now())
+			return err
+		},
 		"record Postgres.AdmitCloseComment": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.AdmitCloseComment(ctx, tx, NewCloseComment("A-1", "acme/widgets", 1, "closed"), time.Now())
 			return err

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // TestABazelRunTakesOnlyItsOwnTreeAsTheCheckout drives bazelBinary with a declared dispatch: with
@@ -19,7 +21,7 @@ func TestABazelRunTakesOnlyItsOwnTreeAsTheCheckout(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(binary, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	tmp := filepath.Join(t.TempDir(), "test-tmp")
