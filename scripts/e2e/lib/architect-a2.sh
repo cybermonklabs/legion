@@ -33,7 +33,7 @@ architect_a2_approve() {
 }
 
 architect_a2_setup() {
-  local request status
+  local status
   (umask 077 && dispatch_human POST me/agent-tokens '{"name":"architect-a2 setup","scopes":["person"]}' |
     jq -er .token >"$work/architect-a2-operator-token")
   if ! architect_a2_operator project-update --project "$project" --default-mode a2 >"$evidence/project-default-mode.txt" 2>&1; then
@@ -42,12 +42,11 @@ architect_a2_setup() {
     fi
     fail "could not set the rig's default mode to a2 (project-default-mode.txt)"
   fi
-  request=$(jq -cn --arg id "$(uuidgen)" \
-    '{request_id:$id,run_epoch:0,mode_epoch:0,expected_revision:0,authority_epoch:null,base_refs:["main"]}')
   status=$(curl -sS --max-time 20 -o "$evidence/protected-bases.json" -w '%{http_code}' \
-    -H "@$work/dispatch-human-header" -H 'Content-Type: application/json' -X PUT --data "$request" \
+    -H "@$work/dispatch-human-header" -H 'Content-Type: application/json' -X PUT --data '{"base_refs":["main"]}' \
     "$dispatch_base/api/v2/repositories/$repo/protected-bases")
   [[ $status == 2* ]] || fail "could not set main as the protected base (HTTP $status, protected-bases.json)"
+  jq -e '.base_refs | index("main") != null' "$evidence/protected-bases.json" >/dev/null
   bun "$root/scripts/e2e/lib/architect-a2-credentials.ts" "$work" "$project"
 }
 
