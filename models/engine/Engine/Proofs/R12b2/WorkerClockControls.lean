@@ -95,17 +95,16 @@ private def naturallyEnded (merge : OpaqueMerge.State) : RuleRunner.State :=
   { s with fleet := f, native := s.native.captureFleet s.fleet ordinaryEnd f }
 
 set_option maxHeartbeats 1200000 in
-/-- The budget guard must arbitrate with ordinary runtime termination. From
-empty boot the worker is live at the budget, but the unclassified end can
-consume that state, leaving exhaustion disabled and the issue unchanged. -/
-theorem naturalEndCanConsumeSpentWorker (merge : OpaqueMerge.State) :
+/-- A correctly classified natural end after one real metered worker turn
+writes the same durable result as exhaustion and ends the exact attempt. -/
+theorem naturalEndClassifiesSpentWorker (merge : OpaqueMerge.State) :
     ∃ before after : RuleRunner.State,
       RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) before ∧
       (world before).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
       ({} : NativeTiming.Limits).workerBudget key.issue ≤ before.native.spent 7 ∧
       RuleRunner.Step Original before .daemon (.fleet ordinaryEnd) after ∧
       (world after).daemon.attempts 7 = some ⟨key, .worker, .ended⟩ ∧
-      after.native.workers.exhausted 7 = none ∧
+      after.native.workers.exhausted 7 = some key ∧
       (world after).dispatch.issues key.issue = (world before).dispatch.issues key.issue ∧
       ∀ p next, ¬ RuleRunner.Step Original after p (.workerClock (.exhaust 7)) next := by
   let s := dueSample merge
@@ -131,7 +130,7 @@ theorem naturalEndCanConsumeSpentWorker (merge : OpaqueMerge.State) :
   have impossible : some ⟨key, .worker, .ended⟩ = (some ⟨exhaustedKey, .worker, .running⟩ : Option Attempt) := running
   cases impossible
 
-#print axioms naturalEndCanConsumeSpentWorker
+#print axioms naturalEndClassifiesSpentWorker
 
 #print axioms bootedHeartbeatFork
 #print axioms bootedBudgetFork

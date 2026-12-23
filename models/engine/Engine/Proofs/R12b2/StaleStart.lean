@@ -1,5 +1,6 @@
 import Engine.Proofs.R12b2.ModeControl
 import Engine.Proofs.R12b2.Violations
+import Engine.Proofs.R12b2.ModeDutyFrame
 import Engine.NativeDrainControls
 
 namespace Engine.V7.Proofs.R12b2
@@ -38,7 +39,15 @@ private theorem fence (rules : Rules) (merge : OpaqueMerge.State) :
   have underlying : NativeDrain.Step s.native.drain s.fleet .dispatch (.fence 0 .a1)
       (fenced merge).native.drain (fenced merge).fleet :=
     .fence _ _ 0 row .a2 .a1 rfl (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl rfl (by decide)
-  exact .drain s rfl underlying (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+  have noDebt : ∀ duty, NativeDutyDrain.source s.fleet duty = none := by intro duty; cases duty <;> rfl
+  have same : rules.afterNativeDutyDrain s 0 (fenced merge).fleet (.fence 0 .a1) = s.native.dutyDrain := by
+    change (if rules.dropsDutyHandover then s.native.dutyDrain else
+      ({} : NativeDutyDrain.State).fence s.fleet 0 .a2 0) = {}
+    rw [emptyDutyFence s.fleet 0 0 noDebt]
+    split <;> rfl
+  have step := RuleRunner.Step.drain (rules := rules) s rfl underlying
+    (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+  simpa only [same] using step
 
 private theorem actualSend (merge : OpaqueMerge.State) :
     TimedFleet.Step (fenced merge).fleet .daemon (.send 3) (sent merge) :=
@@ -466,7 +475,9 @@ private theorem refuseStaleRuntime (merge : OpaqueMerge.State) :
 
 private def disposeNativeRow (s : RuleRunner.State) (addr : NativeDrain.Addr) (d : OpaqueModeDrain.Disposition) :
     RuleRunner.State :=
-  { s with native := { s.native with drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose addr d) } }
+  { s with
+    native := { s.native with drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose addr d) }
+    gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
 
 private theorem completesNativeRow (rules : Rules) {s : RuleRunner.State} {addr effect stamp}
     (unattached : s.modeIssue = none) (inDrain : NativeDrain.InDrain s.native.drain s.fleet 0)
@@ -542,14 +553,20 @@ private theorem finishNativeAfterDispositions (rules : Rules) {s : RuleRunner.St
     (available : (s.native.drain.ledger s.fleet 0).process ≠ .crashed)
     (epoch : (s.native.drain.ledger s.fleet 0).epoch = 1)
     (known : (world s).dispatch.issues 0 = some fencedRow)
+    (typedEmpty : s.native.dutyDrain = {}) (noSource : ∀ duty, NativeDutyDrain.source s.fleet duty = none)
     (covered : s.native.drain.coveredAtSwitch s.fleet 0 1) :
     ∃ t, RuleRunner.Step rules s .dispatch (.drain (.finishSwitch 0 1 .a1)) t ∧
       (t.native.drain.ledger t.fleet 0).phase = .active .a1 := by
   have legal : ∃ d f, NativeDrain.Step s.native.drain s.fleet .dispatch (.finishSwitch 0 1 .a1) d f :=
     ⟨_, _, .finishSwitch _ _ 0 fencedRow .a2 .a1 1 known available draining epoch rfl covered⟩
   obtain ⟨d, f, edge⟩ := legal
+  have duties : rules.permitsNativeDutyDrain s 0 (.finishSwitch 0 1 .a1) := by
+    unfold RuleRunner.Rules.permitsNativeDutyDrain RuleRunner.Rules.permitsDutyConclusion
+    rw [draining, epoch, typedEmpty]
+    exact Or.inr (Or.inr (emptyDutyCoverage s.fleet 0 0 noSource))
   have step : RuleRunner.Step rules s .dispatch (.drain (.finishSwitch 0 1 .a1)) _ :=
     .drain s rfl edge (fun i h => by rw [notAttached] at h; cases h) (Or.inr (Or.inr (by rw [notAttached]; intro h; cases h)))
+      (duties := duties)
   exact ⟨_, step, edge.finishCovered.2.2.2.1⟩
 
 private theorem noGrantLeftPending (fault : Bool) (merge : OpaqueMerge.State) :
@@ -557,12 +574,12 @@ private theorem noGrantLeftPending (fault : Bool) (merge : OpaqueMerge.State) :
       (if fault then afterBadGrant merge else afterGoodGrant merge).fleet 0 id := by
   intro id held
   obtain ⟨res, occupied, same, _, _, _, unanswered, _⟩ := held
-  have idEq : id = 3 := by
-    cases fault <;>
-      have only : res = { id := 3, key, route := .needsGrant } := List.eq_of_mem_singleton occupied <;>
-      exact same ▸ congrArg Admission.Reservation.id only
+  have only : res = ⟨3, key, ⟨1, 0⟩, .needsGrant⟩ := by
+    cases fault <;> exact List.eq_of_mem_singleton occupied
+  have idEq : id = 3 := same.symm.trans (congrArg Admission.Reservation.id only)
   subst id
-  cases fault <;> cases unanswered
+  have impossible : (some (.committed _) : Option Admission.Reply) = none := by cases fault <;> exact unanswered
+  cases impossible
 
 private theorem effectsAreKnown (fault : Bool) (merge : OpaqueMerge.State) (a : NativeDrain.Addr)
     (e : OpaqueModeDrain.Effect)
@@ -611,9 +628,11 @@ theorem nativeStaleBothArmsFinish (merge : OpaqueMerge.State) :
       (t.native.drain.ledger t.fleet 0).phase = .active .a1) := by
   refine ⟨?_, ?_⟩
   · exact finishNativeAfterDispositions Original rfl rfl
-      (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl (allStaleDispositions false merge)
+      (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl rfl
+      (by intro duty; cases duty <;> rfl) (allStaleDispositions false merge)
   · exact finishNativeAfterDispositions unchecked rfl rfl
-      (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl (allStaleDispositions true merge)
+      (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl rfl
+      (by intro duty; cases duty <;> rfl) (allStaleDispositions true merge)
 
 #print axioms nativeStaleBothArmsFinish
 #print axioms bootedStaleStartGrantQueue

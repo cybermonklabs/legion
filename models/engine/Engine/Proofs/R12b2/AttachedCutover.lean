@@ -1,6 +1,7 @@
 import Engine.Proofs.R12b2.Violations
 import Engine.Proofs.FairContinuation.Prefix
 import Engine.Proofs.R12b2.EmptyFleetServices
+import Engine.Proofs.R12b2.ModeDutyFrame
 import Engine.Proofs.Ownership.ModeFence
 
 noncomputable section
@@ -48,7 +49,8 @@ private def attach (s : RuleRunner.State) (event : OpaqueModeDrain.Event) (mode 
   { s with
     fleet := RuleRunner.reflectMode s.fleet 0 mode
     mode
-    native := s.native.afterAttachedMode s.fleet 0 mode event }
+    native := { s.native.afterAttachedMode s.fleet 0 mode event with
+      dutyDrain := Original.afterAttachedDutyDrain s 0 event } }
 
 private def queued (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := created merge
@@ -111,12 +113,26 @@ private theorem emptyNativeSwitch (s : RuleRunner.State)
     rw [noOccupied] at present
     cases present
 
+private theorem attachedDutiesReady (rules : Rules) (s : RuleRunner.State)
+    (phase : s.mode.phase = .draining .a2 .a1) (stamp : s.mode.epoch = 1)
+    (clean : s.native.dutyDrain = {}) (noSource : ∀ duty, NativeDutyDrain.source s.fleet duty = none) :
+    rules.permitsAttachedDutyDrain s 0 (.finishSwitch 1 .a1) := by
+  unfold RuleRunner.Rules.permitsAttachedDutyDrain RuleRunner.Rules.permitsDutyConclusion
+  rw [phase, stamp, clean]
+  exact Or.inr (Or.inr (emptyDutyCoverage s.fleet 0 0 noSource))
+
+private theorem opaqueFenceHasNoTypedDebt (merge : OpaqueMerge.State) :
+    (fenced merge).native.dutyDrain = {} := by
+  change ({} : NativeDutyDrain.State).fence (queued merge).fleet 0 .a2 0 = {}
+  exact emptyDutyFence _ _ _ (by intro duty; cases duty <;> rfl)
+
 private theorem finishStep (v : Variant) (merge : OpaqueMerge.State) :
     RuleRunner.Step { mode := v } (cancel (fenced merge)) .dispatch (.mode (.finishSwitch 1 .a1))
       (finish (cancel (fenced merge))) := by
   exact .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.running ≠ .crashed)) rfl rfl
     (Or.inl (covered rfl rfl))) rfl ⟨_, rfl, rfl, rfl⟩
     ⟨Or.inl (emptyNativeSwitch _ (fun _ => rfl) rfl), fun _ => ⟨rfl, rfl, rfl⟩⟩
+    (attachedDutiesReady _ _ rfl rfl (opaqueFenceHasNoTypedDebt merge) (by intro duty; cases duty <;> rfl))
 
 private theorem crashStep (v : Variant) (merge : OpaqueMerge.State) :
     RuleRunner.Step { mode := v } (fenced merge) .dispatch (.mode .crash) (crash (fenced merge)) :=
@@ -139,12 +155,14 @@ private theorem recoveredFinish (merge : OpaqueMerge.State) :
   .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.recovered ≠ .crashed)) rfl rfl
       (Or.inl (covered rfl rfl))) rfl ⟨_, rfl, rfl, rfl⟩
     ⟨Or.inl (emptyNativeSwitch _ (fun _ => rfl) rfl), fun _ => ⟨rfl, rfl, rfl⟩⟩
+    (attachedDutiesReady _ _ rfl rfl (opaqueFenceHasNoTypedDebt merge) (by intro duty; cases duty <;> rfl))
 
 private theorem skippedFinish (merge : OpaqueMerge.State) :
     RuleRunner.Step { mode := .uncheckedRecoveryDrain } (reboot (crash (fenced merge))) .dispatch
       (.mode (.finishSwitch 1 .a1)) (finish (reboot (crash (fenced merge)))) :=
   .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.recovered ≠ .crashed)) rfl rfl
       (Or.inr ⟨rfl, rfl⟩)) rfl ⟨_, rfl, rfl, rfl⟩ ⟨Or.inr ⟨rfl, rfl⟩, fun _ => ⟨rfl, rfl, rfl⟩⟩
+    (attachedDutiesReady _ _ rfl rfl (opaqueFenceHasNoTypedDebt merge) (by intro duty; cases duty <;> rfl))
 
 private theorem staleCommit (merge : OpaqueMerge.State) :
     RuleRunner.Step { mode := .uncheckedEpoch } (finish (cancel (fenced merge))) .daemon (.mode (.commit oldStart))
@@ -294,6 +312,11 @@ private theorem noneHeld {f : TimedFleet.State} (empty : f.fleet.occupied = []) 
   rw [empty] at present
   cases present
 
+private theorem nativeFenceHasNoTypedDebt (merge : OpaqueMerge.State) :
+    (nativeFence merge).native.dutyDrain = {} := by
+  change ({} : NativeDutyDrain.State).fence (nativeQueued merge).fleet 0 .a2 0 = {}
+  exact emptyDutyFence _ _ _ (by intro duty; cases duty <;> rfl)
+
 private theorem nativeCleanFinish (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (cancelledNative (nativeRecovered merge)) .dispatch (.mode (.finishSwitch 1 .a1))
       (finish (cancelledNative (nativeRecovered merge))) := by
@@ -319,6 +342,7 @@ private theorem nativeCleanFinish (merge : OpaqueMerge.State) :
   exact .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.recovered ≠ .crashed)) rfl rfl
     (Or.inl (by intro _ _ absent; cases absent))) rfl ⟨_, rfl, rfl, rfl⟩
     ⟨Or.inl cover, fun _ => ⟨rfl, rfl, rfl⟩⟩
+    (attachedDutiesReady _ _ rfl rfl (nativeFenceHasNoTypedDebt merge) (by intro duty; cases duty <;> rfl))
 
 private theorem skipsNativeFinish (merge : OpaqueMerge.State) :
     RuleRunner.Step recoveryFault (nativeRecovered merge) .dispatch (.mode (.finishSwitch 1 .a1))
@@ -326,6 +350,7 @@ private theorem skipsNativeFinish (merge : OpaqueMerge.State) :
   .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.recovered ≠ .crashed)) rfl rfl
     (Or.inl (by intro _ _ absent; cases absent))) rfl ⟨_, rfl, rfl, rfl⟩
     ⟨Or.inr ⟨rfl, rfl⟩, fun _ => ⟨rfl, rfl, rfl⟩⟩
+    (attachedDutiesReady _ _ rfl rfl (nativeFenceHasNoTypedDebt merge) (by intro duty; cases duty <;> rfl))
 
 /-- A real terminal submission creates the unresolved row in the native
 ledger while the attached issue's opaque queue remains empty. -/
@@ -467,9 +492,15 @@ private theorem quietTickNative (s : RuleRunner.State) (configured : s.native.li
     funext id
     have absent : s.fleet.fleet.engine.world.daemon.attempts id = none := idle id
     simp [NativeTiming.meters, absent]
+  have release : (s.native.pendingRelease.bind fun queued =>
+      match s.fleet.fleet.release, f.fleet.release with
+      | .ready _, .active _ => none
+      | _, _ => some queued) = s.native.pendingRelease := by
+    rw [pending]
+    rfl
   unfold RuleRunner.NativeState.captureFleet RuleRunner.NativeState.afterFleet
   rw [configured, tickDrainFrame, RuleRunner.NativeState.captureReleasePendingTick,
-    RuleRunner.NativeState.captureReleaseDebtTick, pending]
+    RuleRunner.NativeState.captureReleaseDebtTick, RuleRunner.NativeState.captureWorkerEndTick, release]
   simp [NativeDuties.State.captureFleet, NativeChoice.observesFleet, meter]
 
 private theorem staleClockEdge (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (recover : Bool) :
@@ -536,7 +567,7 @@ private theorem settledNativeNotDrained (fault : Bool) (merge : OpaqueMerge.Stat
   dsimp only
   by_cases h : i = 0
   · subst i
-    cases recover <;> cases fault <;> exact ⟨fun h => by cases h, fun _ _ no => by cases no⟩
+    cases recover <;> cases fault <;> exact ⟨(by intro h; cases h), (by intro _ _ no; cases no)⟩
   · have control : (opaqueStaleSettled fault merge n recover).native.drain.control i = none := by
       cases recover <;> cases fault <;>
         simp [opaqueStaleSettled, opaqueStaleState, reboot, crash, attach, finish, fenced,
@@ -546,7 +577,7 @@ private theorem settledNativeNotDrained (fault : Bool) (merge : OpaqueMerge.Stat
     unfold NativeDrain.State.ledger
     rw [control]
     generalize (NativeDrain.world (opaqueStaleSettled fault merge n recover).fleet).dispatch.issues i = lookup
-    cases lookup <;> exact ⟨fun h => by cases h, fun _ _ no => by cases no⟩
+    cases lookup <;> exact ⟨(by intro h; cases h), (by intro _ _ no; cases no)⟩
 
 private theorem settledNoChoice (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey)
     (since : Nat) (recover : Bool) : ¬ (opaqueStaleSettled fault merge n recover).native.choice.candidate key since := by
@@ -651,9 +682,9 @@ private theorem opaqueFitted {rules : Rules} (r : Runner rules)
       rw [opaqueAt readInput] at typed
       cases typed
     · intro n id
-      exact ⟨fun h => by cases opaqueAt h, fun h => (notIngress n _ h).elim⟩
+      exact ⟨(by intro h; cases opaqueAt h), fun h => (notIngress n _ h).elim⟩
     · intro n stop
-      exact ⟨fun h => by cases opaqueAt h, fun h => (notIngress n _ h).elim⟩
+      exact ⟨(by intro h; cases opaqueAt h), fun h => (notIngress n _ h).elim⟩
     · intro n id h
       unfold Seen at h
       rcases events n with ⟨_, label⟩ | label | ⟨_, label⟩ <;> rw [label] at h <;> cases h
@@ -1010,9 +1041,11 @@ private def nativeAfterSwitch (fault : Bool) (merge : OpaqueMerge.State) : RuleR
 private def nativeRefused (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := nativeAfterSwitch fault merge
   let f := s.fleet
-  let next := f.afterBase (.terminal (.answer 6)) { f.fleet with
-    finalReplies := put f.fleet.finalReplies 6 (some .refused)
-    refusalActs := put f.fleet.refusalActs 6 (some 0) }
+  let next := { f with
+    fleet := { f.fleet with
+      finalReplies := put f.fleet.finalReplies 6 (some .refused)
+      refusalActs := put f.fleet.refusalActs 6 (some 0) }
+    refusalDuties := put f.refusalDuties 6 (some ⟨⟨0, 0⟩, f.now + f.startLimit⟩) }
   { s with fleet := next, native := s.native.captureFleet f refuseNative next }
 
 private theorem nativeRefuseStep (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) :
@@ -1030,10 +1063,10 @@ private theorem nativeRefuseStep (v : Variant) (fault : Bool) (merge : OpaqueMer
     change (0 : Nat) = x.modeEpoch at epoch
     omega
   have step : TimedFleet.Step s.fleet .dispatch refuseNative t := by
-    exact .base s.fleet .dispatch (.terminal (.answer 6)) _
-      (.terminal s.fleet.fleet .dispatch (.answer 6) _
-        (.refuse s.fleet.fleet.terminal 6 nativeRequest (by cases fault <;> rfl) (by cases fault <;> rfl) notReady) trivial)
-      trivial trivial
+    cases fault <;>
+      exact .base _ .dispatch (.terminal (.answer 6)) _
+        (.terminal _ .dispatch (.answer 6) _ (.refuse _ 6 nativeRequest rfl rfl notReady) trivial)
+        trivial trivial
   have keep : s.keepsMode t := by
     intro i attached
     have same : i = 0 := by cases fault <;> exact (Option.some.inj attached).symm
@@ -1219,7 +1252,7 @@ private theorem terminalSettledTick (v : Variant) (fault : Bool) (merge : Opaque
   have gap : s.gap = none := by cases fault <;> rfl
   have move := attachedTick (v := v) s kept configured buffered gap
   have sameNative := quietTickNative s configured (by cases fault <;> rfl)
-    (by cases fault <;> intro _; rfl)
+    (by intro id; cases fault <;> rfl)
   have same : followingTick s = terminalSettledState fault merge (n + 1) := by
     change { s with fleet := (followingTick s).fleet, native := (followingTick s).native } =
       terminalSettledState fault merge (n + 1)
@@ -1264,8 +1297,8 @@ private theorem terminalSettledChoice (fault : Bool) (merge : OpaqueMerge.State)
   have q1 := emptyChoiceCapture (created merge).native.choice (created merge).fleet (nativeQueued merge).fleet
     key since q0 (fun _ => rfl)
   have q2 := emptyChoiceCapture (nativeAfterSwitch fault merge).native.choice (nativeAfterSwitch fault merge).fleet
-    (nativeRefused fault merge).fleet key since (by cases fault <;> exact q1) (by cases fault <;> intro _; rfl)
-  exact q2
+    (nativeRefused fault merge).fleet key since (by cases fault <;> exact q1) (by intro id; cases fault <;> rfl)
+  cases fault <;> exact q2
 
 private theorem terminalSettledWork (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     Contracts.Proofs.R12b2.NoQueuedNativeWork (terminalSettledState fault merge n) := by
@@ -1280,7 +1313,7 @@ private theorem terminalSettledWork (fault : Bool) (merge : OpaqueMerge.State) (
     · cases fault <;>
         change put (fun _ => none) 6 (some nativeRequest) id = some req at stored <;>
         rw [put, ite_eq_right this] at stored <;> cases stored
-  all_goals cases fault <;> first | rfl | (intro _; rfl) | (intro _ _; rfl) | decide
+  all_goals cases fault <;> first | rfl | (intro _; rfl) | (intro _ _; rfl) | (intro h; cases h)
 
 private def terminalSettledView (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) : Cut :=
   ⟨terminalSettledState fault merge n, senderReceived⟩
@@ -1307,13 +1340,13 @@ private theorem terminalSettledTail (v : Variant) (fault : Bool) (merge : Opaque
       by_cases hit : req = nativeRef
       · subst req; intro h; cases h
       · cases req
-        all_goals try (exact False.elim (recorded (by cases fault <;> rfl)))
         case terminal id =>
           have away : id ≠ 6 := fun eq => hit (congrArg RuleRunner.RequestRef.terminal eq)
           have missing : (terminalSettledState fault merge n).fleet.fleet.finalRequests id = none := by
             cases fault <;> change put (fun _ => none) 6 (some nativeRequest) id = none <;>
               rw [put, ite_eq_right away]
           exact (recorded missing).elim
+        all_goals exact False.elim (recorded (by cases fault <;> rfl))
   · intro n
     exact Contracts.Proofs.R12b2.noOfferingWithoutArchitect _
       (by intro key id h; cases fault <;>

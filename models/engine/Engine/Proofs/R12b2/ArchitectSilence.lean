@@ -122,6 +122,8 @@ private theorem deliverStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (nudged merge) .daemon (.dutyInput (.work 9) 3) (delivered merge) :=
   .dutyInput _ (.deliver (.delivery _ _ _ _ _ key ⟨owed, rfl, rfl, rfl⟩ ⟨row, rfl, rfl, Or.inl rfl⟩
     ⟨rfl, rfl⟩ ⟨rfl, trivial⟩)) (by intro i h; cases h)
+    ((nudged merge).intakeOfReader (.work 9) 3 key
+      (Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩))
 
 /-- A real architect gets an idle choice, a real nudge and an exact duty
 receipt. Replacement becomes lawful; only the chosen fault removes it. -/

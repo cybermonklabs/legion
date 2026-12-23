@@ -37,6 +37,10 @@ theorem noScopedHandlerOutsideDrain {rules : Rules} (s : RuleRunner.State)
   | attachedDisposition i ep effect =>
     obtain ⟨_, ⟨old, target, draining⟩, _⟩ := selected
     exact attached old target draining
+  | dutyDisposition i ep duty =>
+    obtain ⟨_, _, allowed⟩ := selected
+    obtain ⟨_, _, _, _, target, draining, _⟩ := allowed
+    exact native i .a2 target draining
   | conclusion i ep =>
     change (∃ target, e = .drain (.finishSwitch i ep target)) ∨ e = .drain (.abortSwitch i ep) ∨
       (s.modeIssue = some i ∧ ((∃ target, e = .mode (.finishSwitch ep target)) ∨ e = .mode (.abortSwitch ep)))
