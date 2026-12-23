@@ -1360,10 +1360,19 @@ func (w *window) judgeHead(head string, members []int, a Answers, baseConflicts 
 	}
 	// For an unshared head, loans only add ranks to a run: checking its highest
 	// possible ranks finds any change to an existing pass or hold.
-	if len(members) == 1 {
+	switch {
+	case len(members) == 1:
 		compare(lenders)
-	} else {
+	case len(lenders) <= maxUnreadLayers:
 		eachLoanCompletion(lenders, compare)
+	default:
+		// Past the limit no set of loans is judged, as past maxUnreadLayers below a pull request.
+		changed = make([]facts, len(members))
+		for k := range members {
+			for _, l := range lenders {
+				changed[k].add(w.lenderFact(l))
+			}
+		}
 	}
 	for k, f := range changed {
 		if len(f.names) > 0 {

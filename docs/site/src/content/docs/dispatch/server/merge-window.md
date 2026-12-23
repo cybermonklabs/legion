@@ -410,6 +410,8 @@ The upper layer must meet the priority rule before its rank can make the lower l
 If an unread fact decides whether the upper layer lends its rank, the window checks whether that rank changes a hold, a landing run's verdict, or the verdict chosen at a shared head.
 The queue cap also checks whether the rank changes who gets a scarce place.
 When the outcome depends on the loan, the window reports Not judged and names the unread fact.
+For a shared head or an allocation of scarce queue places whose order could change, the window tests at most four unread lenders in combination.
+With more than four, it reports Not judged for every member of that head or every candidate with a read rank, and names all the lenders' unread facts.
 The window recomputes this on each pass.
 A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.

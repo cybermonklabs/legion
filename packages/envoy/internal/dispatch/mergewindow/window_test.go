@@ -111,6 +111,54 @@ func verdictOf(t *testing.T, verdicts []mergewindow.HeadVerdict, n int) (mergewi
 	return mergewindow.HeadVerdict{}, mergewindow.PullRequestVerdict{}
 }
 
+func TestUnreadRankLoanLimit(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"shared head", "queue cap"} {
+		t.Run(scenario, func(t *testing.T) {
+			for _, n := range []int{4, 5} {
+				t.Run(fmt.Sprintf("%d lenders", n), func(t *testing.T) {
+					prs := []mergewindow.PullRequest{
+						pull(1, issueAt("ACME", 90), layerOf(5, "main")),
+						pull(2, issueAt("ACME", 50)),
+						pull(3, issueAt("ACME", 1)),
+					}
+					if scenario == "shared head" {
+						atHead(headOf(1))(&prs[1])
+					}
+					var want []string
+					base := "b1"
+					for k := range n {
+						number := 11 + k
+						prs = append(prs, pull(number, issueAt("ACME", 10+k), layerOf(5, base),
+							func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }))
+						base = fmt.Sprintf("b%d", number)
+						want = append(want, fmt.Sprintf("the code owners of #%d", number))
+					}
+					s := window(prs...)
+					subjects := []int{1, 2}
+					stable := 1
+					if scenario == "queue cap" {
+						// Loans can change order between #1 and #2, but #3 outranks every loan.
+						s.QueueCap = 1
+						subjects, stable = []int{1, 2, 3}, 3
+					}
+					heads := mergewindow.Evaluate(s, answer(s)).Heads
+					if n == 4 {
+						requireKind(t, heads, stable, mergewindow.Free, "")
+						return
+					}
+					for _, subject := range subjects {
+						h, v := verdictOf(t, heads, subject)
+						if v.Kind != mergewindow.NotJudged || h.Conclusion != "failure" || !slices.Equal(v.Unread, want) {
+							t.Errorf("#%d = kind %d, %s on %q; want Not judged, failure, on %q", subject, v.Kind, h.Conclusion, v.Unread, want)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestUnreadReadinessVerdicts(t *testing.T) {
 	t.Parallel()
 	codeOwnersUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }

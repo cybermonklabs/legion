@@ -384,6 +384,19 @@ func (w *window) capLenderFacts(known []capCandidate, freed map[int]bool, free, 
 	if len(lenders) == 0 || !w.capOrderCanChange(known, lenders) {
 		return nil
 	}
+	if len(lenders) > maxUnreadLayers {
+		// Past the limit no set of loans is replayed, as past maxUnreadLayers below a pull request.
+		uncertain := make(map[int]facts, len(known))
+		for _, c := range known {
+			var f facts
+			for _, l := range lenders {
+				f.add(w.lenderFact(l))
+			}
+			slices.SortFunc(f.names, compareFacts)
+			uncertain[c.head] = f
+		}
+		return uncertain
+	}
 	base := make(map[int]capChoice, len(known))
 	w.chooseCap(known, maps.Clone(freed), free, limit, func(c capCandidate, result capChoice) { base[c.head] = result })
 	uncertain := make(map[int]facts)
