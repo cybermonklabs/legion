@@ -18,6 +18,10 @@ deadline_test(
         "report_test",
         "live_test",
         "page_data_test",
+        "ledger_inputs_test",
+        "ledger_reconstruct_test",
+        "ledger_test",
+        "screens_test",
     ],
     data = glob(
         ["**"],
