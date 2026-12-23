@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -26,6 +27,7 @@ import (
 // Beside the sweep, and on the same lifetime, the GitHub credential refresher
 // (refreshGitHubCredentials) rewrites every watched pane's gh files as the daemon's leases turn
 // over, so a pane is refreshed exactly while it is watched.
+// A separate worker retries recorded revocations without making a stop wait for Cipher.
 func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	out := make(chan runtime.Observation)
 	go r.refreshGitHubCredentialsEvery(ctx, gitHubRefreshInterval)
@@ -54,26 +56,10 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 func (r *Runtime) revokeStoppedGitHubLaunches(ctx context.Context) {
 	period := r.clock.NewTimer(r.probeInterval)
 	defer period.Stop()
-	var ids []string
 	for ctx.Err() == nil {
-		r.revocationMu.Lock()
-		ids = slices.AppendSeq(ids[:0], maps.Keys(r.githubRevocations))
-		r.revocationMu.Unlock()
-		for _, id := range ids {
-			if ctx.Err() != nil {
-				return
-			}
-			if err := r.revokeGitHubLaunch(ctx, id); err != nil {
-				if ctx.Err() == nil {
-					r.log.Warn("tmux runtime: could not revoke a stopped pane's GitHub enrollment; will retry", "enrollment", id, "err", err)
-				}
-				continue
-			}
-			r.revocationMu.Lock()
-			delete(r.githubRevocations, id)
-			r.revocationMu.Unlock()
+		if err := r.retryGitHubRevocations(ctx); err != nil && ctx.Err() == nil {
+			r.log.Warn("tmux runtime: could not drain the GitHub enrollment revocation journal", "err", err)
 		}
-		clear(ids)
 		select {
 		case <-ctx.Done():
 			return
@@ -81,6 +67,62 @@ func (r *Runtime) revokeStoppedGitHubLaunches(ctx context.Context) {
 			period.Reset(r.probeInterval)
 		}
 	}
+}
+
+func (r *Runtime) pendingGitHubRevocations() (*os.File, []os.DirEntry, error) {
+	r.revocationMu.Lock()
+	defer r.revocationMu.Unlock()
+	dir, err := r.openGitHubRevocationDir()
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		dir.Close()
+		return nil, nil, err
+	}
+	return dir, entries, nil
+}
+
+func (r *Runtime) retryGitHubRevocations(ctx context.Context) error {
+	dir, entries, err := r.pendingGitHubRevocations()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		id := entry.Name()
+		if !entry.IsDir() || !paneuser.ValidGitHubEnrollmentID(id) {
+			continue
+		}
+		if err := r.revokeGitHubLaunch(ctx, id); err != nil {
+			if ctx.Err() == nil {
+				r.log.Warn("tmux runtime: could not revoke a stopped pane's GitHub enrollment; will retry", "enrollment", id, "err", err)
+			}
+			continue
+		}
+		// A daemon can die after recording the revoke and before removing the local key.
+		if err := r.removeGitHubLaunchKey(id); err != nil {
+			r.log.Warn("tmux runtime: could not remove a revoked launch's key", "enrollment", id, "err", err)
+			continue
+		}
+		r.revocationMu.Lock()
+		err := removeGitHubLaunchPath(filepath.Join(dir.Name(), id))
+		if err == nil {
+			err = dir.Sync()
+		}
+		r.revocationMu.Unlock()
+		if err != nil {
+			r.log.Warn("tmux runtime: could not remove a completed GitHub revocation record", "enrollment", id, "err", err)
+		}
+	}
+	return nil
 }
 
 // sweep reports every displaced locator (displacedObservation) and every pane replaced for the
@@ -96,12 +138,15 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 		r.forgetDisplaced(loc)
 	}
 	for _, obs := range r.endedReplacements() {
+		obs = r.finishGoneObservation(obs)
 		select {
 		case <-ctx.Done():
 			return false
 		case out <- obs:
 		}
-		r.forgetReplacement(obs.Locator)
+		if obs.Kind == runtime.Gone {
+			r.forgetReplacement(obs.Locator)
+		}
 	}
 	for _, entry := range r.trackedProcesses() {
 		obs, err := r.Probe(ctx, entry.locator)

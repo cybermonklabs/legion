@@ -300,8 +300,8 @@ type Runtime struct {
 	// The credential refresher checks that it still watches the pane and writes under this lock.
 	launchMu sync.Mutex
 
-	revocationMu      sync.Mutex
-	githubRevocations map[string]struct{}
+	// revocationMu serializes journal updates with the retry worker's reads and removals.
+	revocationMu sync.Mutex
 
 	trackedMu sync.Mutex
 	// tracked is every process the runtime watches, keyed by incarnation: the panes it opened,
@@ -759,7 +759,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 // of the runtime this one takes over (foreign) names no pane here: there is nothing of it this
 // runtime can stop, and it is let go; without runtime.tmux.take_over, such a locator is refused
 // (paneOf).
-func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) (resultErr error) {
+func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	if r.foreign(loc) {
 		r.log.Info("tmux runtime: nothing to stop for a process another runtime recorded", "claim", loc.Claim, "process", loc.Label())
 		r.forgetDisplaced(loc)
@@ -768,13 +768,6 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) (resultErr erro
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
 		return err
-	}
-	if loc.GitHubEnrollmentID != "" {
-		defer func() {
-			if resultErr == nil {
-				resultErr = r.finishStoppedGitHubLaunch(loc.GitHubEnrollmentID)
-			}
-		}()
 	}
 	v, err := r.verifyPane(ctx, pane, inc)
 	if err != nil {
@@ -803,7 +796,9 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) (resultErr erro
 	if res.exitCode != 0 && !paneGoneStderr.MatchString(res.stderr) {
 		return fmt.Errorf("stop %s: kill-pane %s%s", loc.Claim, pane, exited(res))
 	}
-	r.untrack(loc)
+	if err := r.forgetStopped(loc); err != nil {
+		return fmt.Errorf("stop %s: %w", loc.Claim, err)
+	}
 	return nil
 }
 
@@ -817,6 +812,16 @@ func (r *Runtime) settleUnverified(loc runtime.Locator, pane string, inc incarna
 	default:
 		r.log.Warn("tmux runtime: not killing a pane that is not the recorded process; treating it as gone",
 			"claim", loc.Claim, "detail", describeVerdict(pane, inc, v))
+	}
+	if err := r.forgetStopped(loc); err != nil {
+		return fmt.Errorf("stop %s: %w", loc.Claim, err)
+	}
+	return nil
+}
+
+func (r *Runtime) forgetStopped(loc runtime.Locator) error {
+	if err := r.finishStoppedGitHubLaunch(loc.GitHubEnrollmentID); err != nil {
+		return err
 	}
 	r.untrack(loc)
 	return nil

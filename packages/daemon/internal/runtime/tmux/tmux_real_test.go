@@ -8,9 +8,13 @@ package tmux
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -39,6 +43,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -657,6 +662,219 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		return run(ctx, argv)
 	}
 	return rt
+}
+
+func TestTmuxRevokesStoppedLaunchAfterRuntimeRestart(t *testing.T) {
+	t.Parallel()
+	const oldID = "01234567-89ab-4cde-8123-0123456789ab"
+	const newID = "12345678-9abc-4def-8123-0123456789ab"
+	const terminalRefusal = `{"code":"ENROLLMENT_NOT_LIVE","error":"this enrollment is not live"}`
+
+	var recovered, revokedOld, revokedNew atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /v1/enrollments/{id}", func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Proof") == "" {
+			http.Error(w, "missing launcher proof", http.StatusBadRequest)
+			return
+		}
+		if !recovered.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		switch req.PathValue("id") {
+		case oldID:
+			revokedOld.Store(true)
+		case newID:
+			revokedNew.Store(true)
+		default:
+			t.Error("revoke named neither launch")
+			http.NotFound(w, req)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/enrollments/{id}/renew", func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Proof") == "" {
+			http.Error(w, "missing session proof", http.StatusBadRequest)
+			return
+		}
+		id := req.PathValue("id")
+		if id != oldID && id != newID || id == oldID && revokedOld.Load() || id == newID && revokedNew.Load() {
+			http.Error(w, terminalRefusal, http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]time.Time{"lease_expires_at": time.Now().Add(time.Hour)})
+	})
+	broker := httptest.NewServer(mux)
+	t.Cleanup(broker.Close)
+	makeKey := func() *ecdsa.PrivateKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key
+	}
+	launcher := makeKey()
+	client := &cipher.Client{URL: broker.URL, HTTP: broker.Client(), MachineLauncher: func(context.Context) (string, *ecdsa.PrivateKey, error) {
+		return "fixture-launcher", launcher, nil
+	}}
+	binary := testCipherBinary(t)
+	adjust := func(attempts chan<- error) func(*Options) {
+		return func(o *Options) {
+			o.GitHubSession = &GitHubSession{
+				BrokerURL: broker.URL, Binary: binary,
+				Enroll: func(_ context.Context, _ string, generation int64) (string, []byte, error) {
+					id := oldID
+					if generation == 2 {
+						id = newID
+					}
+					key, err := x509.MarshalPKCS8PrivateKey(makeKey())
+					return id, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), err
+				},
+				Revoke: func(ctx context.Context, id string) error {
+					if id != oldID {
+						t.Error("expected a revoke only for the stopped launch")
+					}
+					err := client.Revoke(ctx, id)
+					select {
+					case attempts <- err:
+					case <-ctx.Done():
+					}
+					return err
+				},
+			}
+		}
+	}
+	first := make(chan error, 1)
+	r := newRig(t, adjust(first))
+	ctx := testwait.Context(t)
+	launch := func(rt *Runtime, generation uint64, id string) runtime.Locator {
+		t.Helper()
+		spec := r.spec("ACME-1", "ACME-1", claim.RoleTester)
+		spec.Generation = generation
+		r.daemon.mu.Lock()
+		boot := r.daemon.claims[spec.BootToken]
+		boot.generation = generation
+		r.daemon.claims[spec.BootToken] = boot
+		r.daemon.mu.Unlock()
+		loc, err := rt.Spawn(ctx, spec)
+		if err != nil {
+			t.Fatalf("spawn generation %d: %v", generation, err)
+		}
+		if loc.GitHubEnrollmentID != id || probe(t, rt, loc).Kind != runtime.Alive {
+			t.Fatalf("generation %d did not start with its own enrollment", generation)
+		}
+		r.daemon.awaitReady(t, spec.BootToken)
+		return loc
+	}
+	copyKey := func(id string) string {
+		t.Helper()
+		raw, err := os.ReadFile(paneuser.GitHubLaunchKeyPath(r.stateDir, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var launch shimwire.TmuxGitHubLaunch
+		if err := json.Unmarshal(raw, &launch); err != nil || launch.EnrollmentID != id {
+			t.Fatal("launch file does not contain the expected enrollment")
+		}
+		dir := t.TempDir()
+		for name, data := range map[string][]byte{"key.pem": launch.Key, "enrollment": []byte(id + "\n")} {
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	renew := func(id, dir string, want int) {
+		t.Helper()
+		url := broker.URL + "/v1/enrollments/" + id + "/renew"
+		cmd := exec.CommandContext(ctx, binary, "sign", "--method", http.MethodPost, "--url", url, "--enrollment", id)
+		cmd.Env = []string{"HOME=" + dir, "AGENT_SECRETS_KEY_DIR=" + dir}
+		proof, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("sign renewal: %v", err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Proof", strings.TrimSpace(string(proof)))
+		resp, err := broker.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("renew %s: HTTP %d, want %d", id, resp.StatusCode, want)
+		}
+	}
+	old := launch(r.rt, 1, oldID)
+	oldCopy := copyKey(oldID)
+	renew(oldID, oldCopy, http.StatusOK)
+	if err := r.rt.Suspend(ctx, old); err != nil {
+		t.Fatalf("suspend during Cipher outage: %v", err)
+	}
+	awaitGone(t, r.rt, old, "suspend")
+	if _, err := os.Stat(paneuser.GitHubLaunchKeyPath(r.stateDir, oldID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("suspend did not remove the old launch key: %v", err)
+	}
+	observe := func(rt *Runtime) func() {
+		t.Helper()
+		watch, cancel := context.WithCancel(ctx)
+		out, err := rt.Observe(watch)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		t.Cleanup(cancel)
+		return func() {
+			cancel()
+			for range out {
+			}
+		}
+	}
+	stopObserving := observe(r.rt)
+	var refusal *cipher.APIError
+	if err := testwait.Receive(t, "the stopped launch's first revoke", first); !errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable {
+		t.Fatalf("first revoke = %v, want HTTP 503", err)
+	}
+	stopObserving()
+	renew(oldID, oldCopy, http.StatusOK)
+
+	second := make(chan error, 1)
+	restarted := r.newRuntime(adjust(second))
+	launch(restarted, 2, newID)
+	newCopy := copyKey(newID)
+	recovered.Store(true)
+	stopRestarted := observe(restarted)
+	defer stopRestarted()
+	if err := testwait.Receive(t, "the restarted runtime to revoke the stopped launch", second); err != nil {
+		t.Fatal(err)
+	}
+	renew(oldID, oldCopy, http.StatusUnauthorized)
+	renew(newID, newCopy, http.StatusOK)
+}
+
+func testCipherBinary(t *testing.T) string {
+	t.Helper()
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		path, err := bazelStandin(root, "LEGION_TEST_CIPHER")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	path := filepath.Join(t.TempDir(), "cipher")
+	dir, err := testcheckout.Find()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", path, "github.com/sjawhar/envoy/cmd/cipher")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build Cipher client: %v\n%s", err, out)
+	}
+	return path
 }
 
 func (r *rig) recorded() [][]string {

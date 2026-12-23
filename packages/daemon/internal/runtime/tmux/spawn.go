@@ -609,7 +609,9 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 	case reasonListingFailed:
 		return fmt.Errorf("resume %s: cannot confirm its previous incarnation is gone: %s", loc.Claim, describeVerdict(pane, inc, v))
 	}
-	r.untrack(loc)
+	if err := r.forgetStopped(loc); err != nil {
+		return fmt.Errorf("resume %s: %w", loc.Claim, err)
+	}
 	return nil
 }
 
@@ -841,17 +843,13 @@ func (r *Runtime) endGitHubLaunch(ctx context.Context, id string) error {
 }
 
 func (r *Runtime) finishStoppedGitHubLaunch(id string) error {
-	if r.githubSession == nil || !paneuser.ValidGitHubEnrollmentID(id) {
-		return errors.New("no secrets broker configured for this tmux enrollment")
+	if id == "" {
+		return nil
 	}
-	err := r.removeGitHubLaunchKey(id)
-	r.revocationMu.Lock()
-	if r.githubRevocations == nil {
-		r.githubRevocations = make(map[string]struct{})
+	if err := r.recordStoppedGitHubLaunch(id); err != nil {
+		return fmt.Errorf("record pending GitHub enrollment revocation: %w", err)
 	}
-	r.githubRevocations[id] = struct{}{}
-	r.revocationMu.Unlock()
-	return err
+	return r.removeGitHubLaunchKey(id)
 }
 
 func (r *Runtime) removeGitHubLaunchKey(id string) error {
@@ -1056,7 +1054,9 @@ func (r *Runtime) refuseLiveIncarnation(ctx context.Context, token claim.Token) 
 		case reasonListingFailed:
 			return fmt.Errorf("spawn %s: cannot tell whether the claim's process %s still runs: %s", token, entry.locator.Incarnation, describeVerdict(pane, inc, v))
 		}
-		r.untrack(entry.locator)
+		if err := r.forgetStopped(entry.locator); err != nil {
+			return fmt.Errorf("spawn %s: %w", token, err)
+		}
 	}
 	return nil
 }

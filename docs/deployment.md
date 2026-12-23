@@ -1440,8 +1440,9 @@ current role. The daemon waits for that socket before sending work when the role
 A role with no GitHub profile can receive work, but its GitHub API calls fail.
 The daemon records a delivery's pending Cipher role end when it retires the delivery.
 It retries that end after a restart without making retirement wait for Cipher.
-Once the daemon confirms the pane has stopped, it removes the local launch key.
-The stop does not wait for Cipher. The daemon retries revocation of that pane's enrollment while it is running.
+When the daemon confirms the pane has stopped, it records the exact enrollment to revoke before removing the local launch key.
+Stop and suspension do not wait for Cipher.
+The daemon retries the recorded revocation across restarts and removes the record after Cipher acknowledges it.
 Git continues to use its own credential helper.
 Before turning enrollment off, stop the enrolled panes and confirm their enrollments have been revoked in Cipher.
 Then remove `LEGION_TMUX_GITHUB_BROKER_URL` from the daemon's environment and restart it.

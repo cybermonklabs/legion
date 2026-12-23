@@ -558,6 +558,49 @@ func TestTmuxStopWithCipherUnavailable(t *testing.T) {
 	}
 }
 
+func TestTmuxRecordsGoneEnrollmentBeforeReportingStoppedPane(t *testing.T) {
+	t.Parallel()
+	const id = "01234567-89ab-4cde-8123-0123456789ab"
+	log := slog.New(slog.DiscardHandler)
+	unavailable := &GitHubSession{
+		BrokerURL: "http://127.0.0.1:1", Binary: "/opt/agent-secrets",
+		Enroll: func(context.Context, string, int64) (string, []byte, error) {
+			return id, []byte("old-launch-key"), nil
+		},
+		Revoke: func(context.Context, string) error { return errors.New("Cipher unavailable") },
+	}
+	before := newFakeServerRuntimeWith(t, nil, log, func(o *Options) { o.GitHubSession = unavailable })
+	spec := before.spec(t, claim.RoleTester)
+	loc, err := before.Spawn(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The old daemon died before it could record the revoke. The new daemon adopts the
+	// persisted locator, and its tmux fixture reports that the pane no longer exists.
+	after := newFakeServerRuntimeWith(t, nil, log, func(o *Options) {
+		o.StateDir, o.GitHubSession = before.stateDir, unavailable
+	})
+	if err := after.ReconcileOrphans(t.Context(), []runtime.Known{{Claim: spec.Claim, Locator: &loc}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	watch, stop := context.WithCancel(t.Context())
+	defer stop()
+	out, err := after.Observe(watch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the adopted locator's gone observation", out); got.Kind != runtime.Gone {
+		t.Fatalf("observation = %s, want Gone", got.Kind)
+	}
+	if _, err := os.Stat(paneuser.GitHubLaunchKeyPath(before.stateDir, id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reported Gone before disposing of the stopped launch: %v", err)
+	}
+	stop()
+	for range out {
+	}
+}
+
 // A spawn writes the claim's gh bundle beside its other secret files, from the daemon's function
 // for the pane's role and its repository's owner: a 0700 root `<state_dir>/secrets/<claim>-gh`
 // holding one 0700 directory per owner — acme's with the role's App token for the pane's own
