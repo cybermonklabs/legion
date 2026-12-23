@@ -59,18 +59,33 @@ type ShakeOptions struct {
 
 // Shake is the window items a shake at coversTo opens the next window with, calling no model: the
 // covered items as they stand, less the replies' reasoning, with each call output of MinBytes or
-// more replaced by a placeholder that names the event holding it.
+// more replaced by a placeholder that names the event holding it, and the call's outcome when it
+// was not a plain success. When the covered events revise the notes document, the latest revision
+// replaces the notes message an earlier soft compaction left and closes the items, so no later
+// compaction reads an older revision than the one the model last saved.
 func Shake(w Window, coversTo int64, opts ShakeOptions) ([]event.Item, error) {
-	items, err := Items(covered(w, coversTo), Target{})
+	part := covered(w, coversTo)
+	items, err := Items(part, Target{})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]event.Item, 0, len(items))
+	notes, revised, err := notesRevision(part)
+	if err != nil {
+		return nil, err
+	}
+	outcomes := resultOutcomes(part)
+	out := make([]event.Item, 0, len(items)+1)
 	for _, item := range items {
+		if revised && item.ID == notesID {
+			continue
+		}
 		if item.Type == event.ItemFunctionCallOutput && outputSize(item) >= opts.MinBytes {
-			item.Output = event.Parts{{Type: "input_text", Text: placeholder(item)}}
+			item.Output = event.Parts{{Type: "input_text", Text: placeholder(item, outcomes)}}
 		}
 		out = append(out, item)
+	}
+	if revised && notes != "" {
+		out = append(out, NotesItem(notes))
 	}
 	return out, nil
 }
@@ -83,31 +98,80 @@ func outputSize(item event.Item) int {
 	return n
 }
 
-func placeholder(item event.Item) string {
-	size := outputSize(item)
-	if seq, ok := resultSeq(item); ok {
-		return fmt.Sprintf("[This output, %d bytes, was cleared at a compaction. The history tool reads it: seq %d.]", size, seq)
+// resultOutcomes is the outcome of each tool_result of w that was not a plain success, by seq: its
+// status, or error for a tool that reported one.
+func resultOutcomes(w Window) map[int64]string {
+	outcomes := map[int64]string{}
+	for i, ev := range w.Events {
+		if ev.Kind != event.KindToolResult {
+			continue
+		}
+		switch r := w.body(i).result; {
+		case r == nil:
+		case r.Status != event.StatusOK:
+			outcomes[ev.Seq] = string(r.Status)
+		case r.Result.IsError:
+			outcomes[ev.Seq] = string(event.StatusError)
+		}
 	}
-	return fmt.Sprintf("[This output, %d bytes, was cleared at a compaction. The history tool reads the log it came from.]", size)
+	return outcomes
 }
+
+func placeholder(item event.Item, outcomes map[int64]string) string {
+	size := outputSize(item)
+	seq, ok := resultSeq(item)
+	switch {
+	case !ok:
+		return fmt.Sprintf("[This output, %d bytes, was cleared at a compaction. The history tool reads the log it came from.]", size)
+	case outcomes[seq] != "":
+		return fmt.Sprintf("[This output of a call that ended %s, %d bytes, was cleared at a compaction. The history tool reads it: seq %d.]",
+			outcomes[seq], size, seq)
+	}
+	return fmt.Sprintf("[This output, %d bytes, was cleared at a compaction. The history tool reads it: seq %d.]", size, seq)
+}
+
+// notesRevision is the text of the newest notes revision among w's events, and whether w holds one.
+func notesRevision(w Window) (string, bool, error) {
+	var notes string
+	var revised bool
+	for _, ev := range w.Events {
+		if ev.Kind != event.KindDocRevision {
+			continue
+		}
+		doc, err := event.Decode[event.DocRevision](ev.Body)
+		if err != nil {
+			return "", false, fmt.Errorf("seq %d: %w", ev.Seq, err)
+		}
+		if doc.Doc == event.DocNotes {
+			notes, revised = doc.Text, true
+		}
+	}
+	return notes, revised, nil
+}
+
+// The lead-ins of the summary and notes messages a compaction opens a window with.
+const (
+	summaryLead = "Summary of the conversation before this point:\n\n"
+	notesLead   = "Your notes document, as you last saved it:\n\n"
+)
 
 // SummaryItem is the message that opens a window with a summary of what came before.
 func SummaryItem(summary string) event.Item {
-	item := event.Text(event.RoleUser, "Summary of the conversation before this point:\n\n"+summary)
+	item := event.Text(event.RoleUser, summaryLead+summary)
 	item.ID = summaryID
 	return item
 }
 
 // NotesItem is the message that carries the latest revision of the notes document into a window
-// whose summary replaced the notes tool call that wrote it.
+// whose summary or shake replaced the notes tool call that wrote it.
 func NotesItem(text string) event.Item {
-	item := event.Text(event.RoleUser, "Your notes document, as you last saved it:\n\n"+text)
+	item := event.Text(event.RoleUser, notesLead+text)
 	item.ID = notesID
 	return item
 }
 
-// The ids that mark the summary and notes messages a soft window opens with, so the next soft
-// compaction finds them.
+// The ids that mark the summary and notes messages a window opens with, so the next compaction
+// finds them.
 const (
 	summaryID = "legion-summary"
 	notesID   = "legion-notes"
@@ -123,77 +187,171 @@ const summaryInstructions = `You write the summary that replaces the earlier par
 	`Keep the task, the person's instructions and decisions, what was done and found, the files and commands that matter, ` +
 	`and what is left to do. Drop what no longer matters. Write the summary only.`
 
-// toolOutputLimit is how much of one call's output the compaction model reads.
+// toolOutputLimit is how much of one call's output the compaction model reads: its head and tail.
 const toolOutputLimit = 2048
 
+// SoftOptions bound a soft compaction.
+type SoftOptions struct {
+	// MaxInputTokens bounds each summary request, its instructions included; zero leaves it
+	// unbounded.
+	MaxInputTokens int
+	// TailTokens is how much of the newest covered conversation the next window keeps word for
+	// word after the summary; zero keeps none of it.
+	TailTokens int
+	// Tokens estimates what a request carries of an item; nil counts its text.
+	Tokens func(event.Item) int
+}
+
 // Soft is the window items a soft compaction at coversTo opens the next window with: a summary
-// that sum writes, from the previous summary and the covered range, and then the latest notes
-// revision. The events after coversTo follow the checkpoint word for word.
-// maxInputTokens is the budget for the summary input, including its instructions; zero leaves it unbounded.
-func Soft(ctx context.Context, w Window, coversTo int64, maxInputTokens int, sum Summarizer) ([]event.Item, error) {
+// that sum writes of the covered conversation, updating the previous summary, then the latest
+// notes revision, then the newest covered conversation, up to opts.TailTokens, word for word. The
+// events after coversTo follow the checkpoint word for word too. A covered conversation too large
+// for one summary request is summarized in requests that each fit opts.MaxInputTokens, each
+// updating the summary the one before wrote, so none of it is left out.
+func Soft(ctx context.Context, w Window, coversTo int64, opts SoftOptions, sum Summarizer) ([]event.Item, error) {
 	part := covered(w, coversTo)
 	items, err := Items(part, Target{})
 	if err != nil {
 		return nil, err
 	}
-	var transcript strings.Builder
-	var notes string
+	var previous, notes string
+	var conversation []event.Item
 	for _, item := range items {
-		switch {
-		case item.ID == summaryID:
-			transcript.WriteString("Previous summary:\n" + text(item.Content) + "\n\n")
-		case item.ID == notesID:
-			notes = strings.TrimPrefix(text(item.Content), "Your notes document, as you last saved it:\n\n")
+		switch item.ID {
+		case summaryID:
+			previous = strings.TrimPrefix(text(item.Content), summaryLead)
+		case notesID:
+			notes = strings.TrimPrefix(text(item.Content), notesLead)
 		default:
-			writeItem(&transcript, item)
+			conversation = append(conversation, item)
 		}
 	}
-	for _, ev := range part.Events {
-		if ev.Kind != event.KindDocRevision {
-			continue
-		}
-		doc, err := event.Decode[event.DocRevision](ev.Body)
-		if err != nil {
-			return nil, err
-		}
-		if doc.Doc == event.DocNotes {
-			notes = doc.Text
-		}
+	revision, revised, err := notesRevision(part)
+	if err != nil {
+		return nil, err
 	}
-	const prefix = "The conversation to summarize:\n\n"
-	text := transcript.String()
-	if maxInputTokens > 0 && modelcall.TextTokens(summaryInstructions)+modelcall.TextTokens(prefix)+modelcall.TextTokens(text) > maxInputTokens {
-		// Match the route estimate for ASCII, and leave the original text in the log.
-		const omitted = "\n[… transcript shortened to fit; original entries remain in the session log …]\n"
-		budget := 4*(maxInputTokens-modelcall.TextTokens(summaryInstructions)) - len(prefix) - len(omitted)
-		if budget < 0 {
-			return nil, errors.New("soft compaction: no route can fit the summary instructions")
-		}
-		left, right := budget/2, len(text)-(budget-budget/2)
-		for left > 0 && !utf8.RuneStart(text[left]) {
-			left--
-		}
-		for right < len(text) && !utf8.RuneStart(text[right]) {
-			right++
-		}
-		text = text[:left] + omitted + text[right:]
+	if revised {
+		notes = revision
 	}
-	summary, err := sum(ctx, modelcall.Request{
-		System: summaryInstructions,
-		Input: []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock,
-			Text: prefix + text}}}},
-	})
+	cut := tailStart(conversation, opts)
+	summary, err := summarize(ctx, previous, conversation[:cut], opts.MaxInputTokens, sum)
 	if err != nil {
 		return nil, fmt.Errorf("soft compaction: %w", err)
 	}
-	if strings.TrimSpace(summary) == "" {
-		return nil, errors.New("soft compaction: the compaction model wrote no summary")
+	out := make([]event.Item, 0, 2+len(conversation)-cut)
+	if summary != "" {
+		out = append(out, SummaryItem(summary))
 	}
-	out := []event.Item{SummaryItem(summary)}
 	if notes != "" {
 		out = append(out, NotesItem(notes))
 	}
-	return out, nil
+	return append(out, conversation[cut:]...), nil
+}
+
+// tailStart is where the tail a soft compaction keeps word for word starts in items: the longest
+// end of items within opts.TailTokens that starts at an exchange boundary, where no call before it
+// waits for its output and the item is no call's output. len(items) keeps none.
+func tailStart(items []event.Item, opts SoftOptions) int {
+	if opts.TailTokens <= 0 {
+		return len(items)
+	}
+	tokens := opts.Tokens
+	if tokens == nil {
+		tokens = textTokens
+	}
+	boundary := make([]bool, len(items))
+	open := map[string]bool{}
+	for i, item := range items {
+		boundary[i] = len(open) == 0 && item.Type != event.ItemFunctionCallOutput
+		switch item.Type {
+		case event.ItemFunctionCall:
+			open[item.CallID] = true
+		case event.ItemFunctionCallOutput:
+			delete(open, item.CallID)
+		}
+	}
+	start, size := len(items), 0
+	for i := len(items) - 1; i >= 0; i-- {
+		if size += tokens(items[i]); size > opts.TailTokens {
+			break
+		}
+		if boundary[i] {
+			start = i
+		}
+	}
+	return start
+}
+
+// textTokens estimates what a request carries of an item from its text alone.
+func textTokens(item event.Item) int {
+	return modelcall.TextTokens(text(item.Content)) + modelcall.TextTokens(item.Arguments) + modelcall.TextTokens(text(item.Output))
+}
+
+// summarize is the summary of conversation, updating previous, that sum writes: in one request, or,
+// when the conversation does not fit maxInputTokens (zero for no bound), in requests that each take
+// as much of it as fits, in order, and update the summary the one before wrote. An entry too large
+// for a request of its own is sent with its middle left out. With no conversation it is previous.
+func summarize(ctx context.Context, previous string, conversation []event.Item, maxInputTokens int, sum Summarizer) (string, error) {
+	const prefix = "The conversation to summarize:\n\n"
+	const omitted = "\n[… shortened to fit; the original remains in the session log …]\n"
+	entries := make([]string, len(conversation))
+	for i, item := range conversation {
+		var b strings.Builder
+		writeItem(&b, item)
+		entries[i] = b.String()
+	}
+	summary := previous
+	for len(entries) > 0 {
+		var input strings.Builder
+		input.WriteString(prefix)
+		if summary != "" {
+			input.WriteString("Previous summary:\n" + summary + "\n\n")
+		}
+		used := modelcall.TextTokens(summaryInstructions) + modelcall.TextTokens(input.String())
+		n := 0
+		for n < len(entries) && (maxInputTokens <= 0 || used+modelcall.TextTokens(entries[n]) <= maxInputTokens) {
+			used += modelcall.TextTokens(entries[n])
+			input.WriteString(entries[n])
+			n++
+		}
+		if n == 0 {
+			// The route estimate for ASCII: four bytes a token.
+			budget := 4*(maxInputTokens-used) - len(omitted)
+			if budget <= 0 {
+				return "", errors.New("no route can fit the summary instructions and the previous summary")
+			}
+			input.WriteString(shorten(entries[0], budget, omitted))
+			n = 1
+		}
+		entries = entries[n:]
+		next, err := sum(ctx, modelcall.Request{
+			System: summaryInstructions,
+			Input:  []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input.String()}}}},
+		})
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(next) == "" {
+			return "", errors.New("the compaction model wrote no summary")
+		}
+		summary = next
+	}
+	return summary, nil
+}
+
+// shorten is s within budget bytes: its head and its tail, with omitted between them.
+func shorten(s string, budget int, omitted string) string {
+	if len(s) <= budget {
+		return s
+	}
+	left, right := budget/2, len(s)-(budget-budget/2)
+	for left > 0 && !utf8.RuneStart(s[left]) {
+		left--
+	}
+	for right < len(s) && !utf8.RuneStart(s[right]) {
+		right++
+	}
+	return s[:left] + omitted + s[right:]
 }
 
 func text(parts event.Parts) string {

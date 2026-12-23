@@ -344,7 +344,7 @@ func (s *session) windowItems(method event.Method, coversTo int64) ([]event.Item
 			}
 		}
 		input := max(0, window-output)
-		items, err := reqctx.Soft(s.ctx(), s.window, coversTo, input, func(ctx context.Context, req modelcall.Request) (string, error) {
+		items, err := reqctx.Soft(s.ctx(), s.window, coversTo, reqctx.SoftOptions{MaxInputTokens: input}, func(ctx context.Context, req modelcall.Request) (string, error) {
 			req.OutputTokens = output
 			summary, usage, err := s.summarize(ctx, req)
 			spent = addUsage(spent, usage)
