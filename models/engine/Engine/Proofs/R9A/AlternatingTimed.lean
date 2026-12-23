@@ -93,7 +93,9 @@ private theorem quietTail (merge : OpaqueMerge.State) (n : Nat) : QuietFleet (ti
   have same : f' = f := by
     change { f with fleet := alternatingFleet merge } = f
     rw [← facts.sameFleet]
-  exact same ▸ quiet
+  change QuietFleet f
+  rw [← same]
+  exact quiet
 
 private theorem vacant {α : Type} {o : Option α} {a : α} (noneAt : o = none) (found : o = some a) : False := by
   rw [noneAt] at found
@@ -129,6 +131,7 @@ private theorem noAdmission {f : TimedFleet.State} {part : Part} {e : Admission.
     · have exactRow : rootIssue = x := Option.some.inj (quiet.issue.symm.trans atIssue)
       subst x
       simp at bad
+      exact bad rfl
 
 private theorem noTimedEngine {f : TimedFleet.State} {part : Part} {e : Engine.V7.Action} {t : Engine.V7.State}
     (quiet : QuietFleet f) (service : ServiceTag (.base (.engine e)))
@@ -185,9 +188,9 @@ private theorem noTimedMove {s t : TimedFleet.State} {part : Part} {e : TimedFle
     cases ‹Fleet.Step _ _ _ _›
     cases ‹Engine.V7.Step _ _ (.workerIntent _ _) _›
     exact vacant (quiet.noWork _ _) (by assumption)
-  case send => have missing := quiet.noTicket _; cases missing.symm.trans (‹TimedFleet.State.pending s _ _›).1
-  case timeout => have missing := quiet.noTicket _; cases missing.symm.trans (‹TimedFleet.State.pending s _ _›).1
-  case retire => have missing := quiet.noTicket _; cases missing.symm.trans (‹TimedFleet.State.pending s _ _›).1
+  case send => expose_names; exact vacant (quiet.noTicket id) pending.1
+  case timeout => expose_names; exact vacant (quiet.noTicket id) pending.1
+  case retire => expose_names; exact vacant (quiet.noTicket id) pending.1
   case finishRelease =>
     cases ‹Fleet.Step _ _ _ _›
     cases quiet.release.symm.trans (by assumption : s.fleet.release = .active _)

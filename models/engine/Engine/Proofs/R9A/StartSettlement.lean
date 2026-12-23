@@ -113,10 +113,31 @@ theorem olderRetirementSettlesExactTicket (r : Runner Original) (input : InputTr
     have sameEpoch : ticket.key.epoch = row.row.basis.epoch := congrArg EscalationKey.epoch key
     exact (Nat.ne_of_lt older) sameEpoch
   have obsolete : (timed (r.state (n + 1))).results id = some (.obsolete (timed (r.state n)).now) := by
+    change (r.state (n + 1)).fleet.results id = _
     rw [after]
     exact (NativeTiming.retireOlderExactly _ _ ⟨ticket.key, ticket.role, .pending⟩).2.1
   have noSend : ¬ StartSent r n id ticket.key := notSentFromLabel (by rw [taken]; rfl)
   exact Or.inr (Or.inl ⟨Or.inr (Or.inl ⟨noLonger, obsolete⟩), noSend⟩)
+
+/-- Processing the exact authorized stop feed settles a pending older ticket
+with an obsolete result, regardless of its previous sent bit. -/
+theorem stopReceiptSettlesExactTicket (r : Runner Original) (input : InputTrace) (n id : Nat)
+    (ticket : StartClock) (stop : StopReceipt) (pending : (timed (r.state n)).pending id ticket)
+    (retires : NativeTiming.retires stop ⟨ticket.key, ticket.role, .pending⟩)
+    (invalidated : StartNoLongerOwed r (project r input) n id ticket.key)
+    (taken : r.event n = .applyStop stop) : StartSettled r (project r input) n id ticket := by
+  have step := r.nativeStepAt n _ taken (by intro a impossible; cases impossible)
+  have original : r.policy n = Original := by simp [Runner.policy]
+  rw [original] at step
+  obtain ⟨_, _, after, _⟩ := step.appliesStopReceipt
+  have obsolete : (timed (r.state (n + 1))).results id = some (.obsolete (timed (r.state n)).now) := by
+    change (r.state (n + 1)).fleet.results id = _
+    rw [after]
+    simp [NativeTiming.applyStop, pending.2.2, retires]
+  have noSend : ¬ StartSent r n id ticket.key := notSentFromLabel (by rw [taken]; rfl)
+  exact Or.inr (Or.inl ⟨Or.inr (Or.inl ⟨invalidated, obsolete⟩), noSend⟩)
+
+#print axioms stopReceiptSettlesExactTicket
 
 #print axioms olderRetirementSettlesExactTicket
 #print axioms recoveredReadySettlesSent
