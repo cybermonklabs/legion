@@ -52,7 +52,7 @@ func TestARoleClaimAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadComplete
 	reg.roleWatcher.Start()
 
 	testwait.Receive(t, "the read's consumer to be made", window.Made())
-	if _, err := other.SetRole(sessionID, "m1", role, false); err != nil {
+	if _, _, err := other.SetRole(sessionID, "m1", role, false); err != nil {
 		t.Fatalf("claim %s through the other listener's registry: %v", role, err)
 	}
 	kvwatchtest.FinishHeldRead(t, window, waits, reg.roleWatcher)
