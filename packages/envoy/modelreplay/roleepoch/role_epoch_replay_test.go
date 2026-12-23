@@ -48,10 +48,8 @@ var replayedActions = []string{"grant", "renewal", "adoption", "hand-back mark",
 // model's after every step: the holder, the hand-back mark and the epoch of a claim
 // (RoleClaim.HolderEpoch, read from the bucket stream's leader), the Envoy-Holder-Epoch header of a
 // delete marker, and no message where the model keeps nothing.
-//
-// Not parallel: modelreplay.Quint and repositoryRoot read the working directory, which
-// TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt moves while its fault subtests run.
 func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
+	t.Parallel()
 	root := repositoryRoot(t)
 	entry := readModelEntry(t, root)
 	_, url := testnats.Start(t)
