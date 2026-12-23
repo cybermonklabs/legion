@@ -62,19 +62,7 @@ func Resolve(item contracts.Envelope, sessionID string, entry *SessionEntry, sto
 		return fmt.Errorf("%w for session %s", ErrNoSessionRecord, sessionID)
 	}
 	if entry.ConsumerRelaysStored(captured, storedSeq) {
-		// The session's consumer holds this stored message, and the listener that owns the session
-		// relays it from there: no other path delivers it, and none records anything about it. The
-		// stream stores nothing on a topic it does not capture, so no consumer holds a message
-		// read as uncaptured, and none holds a durable message stored below the consumer's start;
-		// no path of the session's own carries such a message either, so the branch below answers
-		// it.
 		return nil
 	}
-	// The entry records no way of receiving this message: a session receives what its own
-	// consumer delivers and nothing else, so an entry the previous build left on the core receive
-	// path, and one whose consumer cannot carry this message, are both out of reach until the
-	// session registers again. The error is the honest answer, which the fan-out counts as a
-	// failed delivery: a silent skip would hide a session that receives nothing
-	// (dispatch://INFRA-771).
 	return fmt.Errorf("%w for session %s", ErrNoSessionRecord, sessionID)
 }

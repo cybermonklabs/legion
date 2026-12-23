@@ -11,6 +11,5 @@ go_test(
     name = "githubappjwt_test",
     size = "small",  # keep
     srcs = ["githubappjwt_test.go"],
-    tags = ["native-envoy-go"],
     deps = [":githubappjwt"],
 )

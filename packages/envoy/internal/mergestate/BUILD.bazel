@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
     name = "mergestate",
@@ -71,9 +72,11 @@ go_test(
 )
 
 # keep
-step_test(
+with_tools_test(
     name = "formal_model_stall_notice_envoy_quint",
-    command = [
+    size = "medium",
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
         "run",
@@ -81,32 +84,31 @@ step_test(
         "stall-notice-envoy/quint",
     ],
     data = [
-        ":all_files",
-        "//.github/actions/install-model-tools:all_files",
-        "//.github/scripts:ci-tools.sh",
-        "//:go_work",
-        "//packages/envoy/cmd/dispatch:all_files",
-        "//packages/envoy/cmd/listener:all_files",
-        "//packages/envoy/internal/dispatch/githubapp:all_files",
-        "//packages/envoy/internal/webhook:all_files",
-        "//packages/envoy/modelreplay/fixturelock:model_tools_rows",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
+        "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 1500,
+    deadline = 300,
+    env = {"MODELS_JOB_LIMIT": "6"},
     tags = [
+        "block-network",
         "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
+        "resources:memory:20000",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
     ],
 )
 
 # keep
-step_test(
+with_tools_test(
     name = "formal_model_stall_notice_envoy_go_tests",
-    command = [
+    size = "medium",
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
         "run",
@@ -114,24 +116,31 @@ step_test(
         "stall-notice-envoy/go-tests",
     ],
     data = [
-        ":mergestate_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//.github/scripts:ci-tools.sh",
-        "//:go_work",
-        "//packages/envoy/cmd/dispatch:all_files",
-        "//packages/envoy/cmd/listener:all_files",
-        "//packages/envoy/internal/dispatch/githubapp:all_files",
-        "//packages/envoy/internal/webhook:all_files",
-        "//packages/envoy/modelreplay/fixturelock:model_tools_rows",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
+        "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 1500,
+    deadline = 300,
     tags = [
+        "block-network",
         "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
+        "resources:memory:4000",
     ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
+# The source files of the packages the stall-notice-envoy model's Go tests compile and of every
+# package of this repository they import, for the tree of the models targets' declared files
+# (//tests/models:model_reads).
+# keep
+go_srcs(
+    name = "formal_model_go_srcs",
+    testonly = True,
+    visibility = ["//tests/models:__pkg__"],
+    deps = [":mergestate_test"],
 )

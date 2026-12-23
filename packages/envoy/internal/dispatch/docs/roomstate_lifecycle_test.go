@@ -14,6 +14,7 @@ import (
 
 // Every condition unusedLocked names keeps an otherwise detached document state until that holder
 // ends. Removing any clause would let a later operation on that document create a second state.
+// If this test fails because it is brittle, delete it.
 func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

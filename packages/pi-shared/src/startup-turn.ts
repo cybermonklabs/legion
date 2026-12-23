@@ -1,36 +1,15 @@
 import { envoyPluginInterface, readEnvoyPluginInterface } from "./interface";
 
-/** Oh My Pi keeps this non-Dispatch tag on the operator-launched controller's native user turn. */
 export const CONTROLLER_START_TAG = "legion:controller-start";
 
-// The startup-turn mark (`EnvoyPluginInterface.startupTurn`) names a session whose first run has
-// not started while its start is due or on the way: the start message the operator-launched
-// controller's `/legion-controller-start` sends after Oh My Pi's startup, or the daemon's prompt
-// after its controller reports ready. The operator's controller with a start message, and the
-// daemon's controller, mark it at `session_start`.
-// Legion marks it sent just before the start (`markStartupTurnSent`) and clears it from that
-// session's `agent_start` and `session_shutdown`, an unsent one when a controller claim fails
-// before the send with no other claim queued behind it or hands over to a new session, and a sent
-// one when the host fails the start message's send (the operator-launched controller's)
-// (`clearStartupTurn`). A start message queued as a follow-up behind a turn the operator already
-// started is never marked sent: that run, the session's first, has already fired its one
-// `agent_start`, which cleared an unsent mark, and the follow-up runs inside it.
-
-/** Marks `sessionID` as the session whose start is due and not sent yet. */
 export function markStartupTurnPending(sessionID: string): void {
   envoyPluginInterface().startupTurn = { session: sessionID, sentAt: undefined };
 }
 
-/** Marks `sessionID` as the session whose start was sent now. */
 export function markStartupTurnSent(sessionID: string): void {
   envoyPluginInterface().startupTurn = { session: sessionID, sentAt: Date.now() };
 }
 
-/**
- * Clears the mark when it names `sessionID`. A `task` subagent's run has its own session id and
- * clears nothing; nor does any subagent's shutdown. Read only at this build's interface version: a
- * session that is not Legion's may run beside an Envoy entry speaking another.
- */
 export function clearStartupTurn(sessionID: string): void {
   const reading = readEnvoyPluginInterface();
   if (reading.kind !== "present") return;

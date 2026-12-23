@@ -23,8 +23,8 @@ func gate(step string, old, new any) map[string]any {
 // closed and open give one design-gate wait, whose ref is `gate` with no step after it. TL-23's
 // spec gate, closed with no stepless change after it, ends when its phase moves to done. The
 // controls: the view as the timeline migration writes it, which leaves TL-21's and TL-23's spans
-// open and TL-21's wait running; the view with each of the two new ends dropped alone; and the
-// intervals' view that gives every gate `gate/<step>`, which gives TL-22's wait the ref `gate/`.
+// open and extends TL-21's wait to its Dispatch close; the views that drop one of the two ends;
+// and the intervals' view that gives every gate `gate/<step>`, which gives TL-22's wait `gate/`.
 func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	store := migratedStore(t)
 	f := newTimelineFixture(t)
@@ -33,6 +33,9 @@ func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	f.issue("TL-21", "issue.created", d("09:00"), d("09:00"), "todo", proof, []string{}, "")
 	f.state("TL-21", d("09:10"), gate("spec", nil, "closed"))
 	f.state("TL-21", d("09:40"), gate("", "closed", "open"))
+	// Close the issue in Dispatch without a daemon phase change. If the gate span stays open,
+	// the wait ends at this close instead of at the current time, which could also print as 09:40.
+	f.issue("TL-21", "issue.closed", d("09:50"), d("09:00"), "done", proof, []string{}, "")
 	f.issue("TL-22", "issue.created", d("10:00"), d("10:00"), "todo", proof, []string{}, "")
 	f.state("TL-22", d("10:10"), gate("", nil, "closed"))
 	f.state("TL-22", d("10:40"), gate("", "closed", "open"))
@@ -77,12 +80,12 @@ func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	}
 	check("as migrated")
 
-	// The end rule as 20261222150106_design_gate_stepless writes it, and as the timeline migration
-	// did: the next change of the same field, role and step alone.
-	const ends = "j > i AND ((y.1 = x.1 AND y.6 = x.6 AND y.3 = x.3)\n" +
-		"                        OR (x.1 = 'designGate' AND ((y.1 = 'designGate' AND y.3 = '') OR (y.1 = 'phase' AND y.4 = 'done')))),\n" +
-		"                        starts, arrayEnumerate(starts))"
-	const timelineEnds = "j > i AND y.1 = x.1 AND y.6 = x.6 AND y.3 = x.3, starts, arrayEnumerate(starts))"
+	// The end rule as 20261222201500_issue_state_spans_linear writes it: a design gate ends at the
+	// earlier of its own end and its other end (the next designGate change that names no step, or
+	// the next move of the phase to done). The timeline migration's view ended it at its own end
+	// alone: the next change of the same field, role and step.
+	const ends = "if(x.1 = 'designGate' AND gate IS NOT NULL AND (own IS NULL OR gate < own), gate, own)"
+	const timelineEnds = "own"
 	for _, control := range []struct {
 		what         string
 		replacements []string
