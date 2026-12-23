@@ -1,0 +1,159 @@
+import Engine.Contracts
+
+namespace Engine.V7.Contracts.Proofs.R9
+
+open Engine.V6 TimedFleet
+
+private abbrev grantEvent (id : Nat) : TimedFleet.Event := .base (.admission (.reply id))
+private abbrev workEvent (id : Nat) : TimedFleet.Event := .base (.work (.answer id))
+
+private inductive ReplyEvent : TimedFleet.Event → Prop where
+  | grant (id : Nat) : ReplyEvent (grantEvent id)
+  | work (id : Nat) : ReplyEvent (workEvent id)
+
+private def KeepsModes (before after : World) : Prop :=
+  ∀ i x, before.dispatch.issues i = some x →
+    ∃ y, after.dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless
+
+private def CanConsume (s : RuleRunner.State) (f : TimedFleet.State) (e : TimedFleet.Event) : Prop :=
+  ∀ i a, NativeDrain.captureCommit s.fleet f e i a = true →
+    (∀ effect, (s.native.drain.rows i).effects a = some effect →
+      ∃ x, (world s).dispatch.issues i = some x ∧ (s.native.drain.ledger s.fleet i).activeAt x effect ∧
+        (s.native.drain.rows i).receipts a = none ∧ (s.native.drain.rows i).dispositions a = none) ∧
+    ((s.native.drain.rows i).effects a = none → s.native.drain.control i = none)
+
+private theorem liftReply (s : RuleRunner.State) (t : TimedFleet.State) {e : TimedFleet.Event}
+    (kind : ReplyEvent e) (step : TimedFleet.Step s.fleet .dispatch e t)
+    (quiet : s.native.pendingInput = none) (kept : s.keepsMode s.fleet)
+    (modes : KeepsModes (world s) t.fleet.engine.world) (consumes : CanConsume s t e) :
+    ∃ event after, timedEvent event = some e ∧ RuleRunner.Step Original s .dispatch event after ∧
+      RuleRunner.NativeUrgency.permits Original s event ∧ after.fleet = t := by
+  have normal : Original.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, quiet]
+  have keep : s.keepsMode t := by
+    intro i attached
+    obtain ⟨x, found, epoch, mode⟩ := kept i attached
+    obtain ⟨y, after, sameEpoch, sameMode⟩ := modes i x found
+    exact ⟨y, after, sameEpoch.trans epoch, sameMode.trans mode⟩
+  have native : Original.permitsNativeFleet s e t := by
+    unfold RuleRunner.Rules.permitsNativeFleet
+    split
+    · trivial
+    · cases kind <;> exact ⟨normal, trivial⟩
+  have drain : Original.permitsDrainFleet s e t := by
+    unfold RuleRunner.Rules.permitsDrainFleet
+    split
+    · trivial
+    · refine ⟨modes, ?_, ?_⟩
+      · rintro i ⟨tag, id⟩ effect captured
+        cases kind <;> cases tag <;> cases captured
+      · intro i addr captured
+        obtain ⟨known, missing⟩ := consumes i addr captured
+        refine ⟨?_, missing⟩
+        intro effect saved
+        obtain ⟨row, found, active, receipt, disposal⟩ := known effect saved
+        have finalGate : match e with | .send _ | .connected _ => row.stepless = true | _ => True := by
+          cases kind <;> trivial
+        exact ⟨row, found, Or.inl active, receipt, disposal, finalGate⟩
+  cases gap : s.gap with
+  | none =>
+    exact ⟨.fleet e, _, rfl, .fleet s (.native step) (RuleRunner.State.keepsModeAtOfKeepsMode keep)
+      gap (by cases kind <;> trivial) (Or.inl rfl) native drain, Or.inr (Or.inl normal), rfl⟩
+  | some cursor =>
+    have routed : GapControls.Step .original (cursor.withFleet s.fleet) .dispatch (.fleet e)
+        ((cursor.withFleet s.fleet).afterFleet .dispatch t) :=
+      .native _ step (Or.inl (by decide)) (Or.inl (by cases kind <;> trivial))
+    have nativeGap : Original.permitsNativeGap s (.fleet e) t := by
+      unfold RuleRunner.Rules.permitsNativeGap
+      split
+      · trivial
+      · exact native
+    have drainGap : Original.permitsDrainGap s (.fleet e) t := by
+      unfold RuleRunner.Rules.permitsDrainGap
+      split
+      · trivial
+      · exact drain
+    exact ⟨.gap (.fleet e), _, rfl, .gap s gap routed (RuleRunner.State.keepsModeAtOfKeepsMode keep)
+      (Or.inl rfl) nativeGap drainGap, Or.inr (Or.inl normal), rfl⟩
+
+private theorem workAnswerKeepsIssues {s t : WorkState} {part id} (step : WorkStep s part (.answer id) t) :
+    t.engine.world.dispatch.issues = s.engine.world.dispatch.issues := by
+  cases step <;> try rfl
+  case execute =>
+    expose_names
+    cases duty <;> cases commit <;> rfl
+
+/-- Terminally invalid and already-committed work can reply without a new
+native commit. A fresh commit uses its actual typed effect stamp. -/
+theorem workReplyEnabledAtOwnedStamp (s : RuleRunner.State) (id : Nat) (duty : DispatchDuty)
+    (sent : (fleet s).workRequests id = some duty) (pending : (fleet s).workReplies id = none)
+    (quiet : s.native.pendingInput = none) (mode : s.keepsMode s.fleet)
+    (allStamps : ∀ w, WorkStep (fleet s).work .dispatch (.answer id) w →
+      CanConsume s (s.fleet.afterBase (.work (.answer id)) ((fleet s).applyWork w)) (workEvent id)) :
+    ∃ e after, timedEvent e = some (workEvent id) ∧ RuleRunner.Step Original s .dispatch e after ∧
+      RuleRunner.NativeUrgency.permits Original s e ∧ (fleet after).workReplies id ≠ none := by
+  obtain ⟨w, step⟩ := durableWorkRequestIsReadyForAnswer (fleet s).work id duty sent pending
+  let t := s.fleet.afterBase (.work (.answer id)) ((fleet s).applyWork w)
+  have move : TimedFleet.Step s.fleet .dispatch (workEvent id) t :=
+    .base s.fleet .dispatch (.work (.answer id)) ((fleet s).applyWork w)
+      (.work (fleet s) .dispatch (.answer id) w step trivial) trivial trivial
+  have rows : KeepsModes (world s) t.fleet.engine.world := by
+    intro i old present
+    refine ⟨old, ?_, rfl, rfl⟩
+    rw [show t = s.fleet.afterBase (.work (.answer id)) ((fleet s).applyWork w) from rfl,
+      TimedFleet.afterBaseFleet]
+    exact (congrFun (workAnswerKeepsIssues step) i).trans present
+  obtain ⟨e, after, label, actual, urgency, stored⟩ := liftReply s t (.work id) move quiet mode rows (allStamps w step)
+  refine ⟨e, after, label, actual, urgency, ?_⟩
+  change after.fleet.fleet.workReplies id ≠ none
+  rw [stored, TimedFleet.afterBaseFleet]
+  cases step <;> simp [Fleet.State.applyWork, put]
+
+private theorem answerKeepsModes (s : Admission.State) (res : Admission.Reservation) :
+    KeepsModes s.world (s.answer res).2 := by
+  unfold Admission.State.answer
+  split <;> try exact fun _ x known => ⟨x, known, rfl, rfl⟩
+  split <;> try exact fun _ x known => ⟨x, known, rfl, rfl⟩
+  split <;> try exact fun _ x known => ⟨x, known, rfl, rfl⟩
+  expose_names
+  intro i row found
+  by_cases owns : i = res.key.issue
+  · subst i
+    have same := Option.some.inj (found.symm.trans ‹s.world.dispatch.issues res.key.issue = some _›)
+    subst row
+    exact ⟨_, by simp [put], rfl, rfl⟩
+  · exact ⟨row, by simpa [put, owns] using found, rfl, rfl⟩
+
+/-- A reservation's current generation authorizes the real canonical reply;
+this creates only the reply prescribed by admission's current preconditions. -/
+theorem grantReplyEnabledAtOwnedStamp (s : RuleRunner.State) (id : Nat) (res : Admission.Reservation)
+    (sent : (fleet s).grants id = some res) (route : res.route = .needsGrant)
+    (pending : (fleet s).grantReplies id = none) (quiet : s.native.pendingInput = none)
+    (mode : s.keepsMode s.fleet)
+    (stamp : let a := (fleet s).admission
+      let next := (fleet s).applyAdmission { a with world := (a.answer res).2,
+        replies := put a.replies id (some (a.answer res).1) }
+      CanConsume s (s.fleet.afterBase (.admission (.reply id)) next) (grantEvent id)) :
+    ∃ e after, timedEvent e = some (grantEvent id) ∧ RuleRunner.Step Original s .dispatch e after ∧
+      RuleRunner.NativeUrgency.permits Original s e ∧
+        (fleet after).grantReplies id = some ((fleet s).admission.answer res).1 := by
+  let a := (fleet s).admission
+  let target := { a with world := (a.answer res).2, replies := put a.replies id (some (a.answer res).1) }
+  let f := (fleet s).applyAdmission target
+  let t := s.fleet.afterBase (.admission (.reply id)) f
+  have move : TimedFleet.Step s.fleet .dispatch (grantEvent id) t :=
+    .base s.fleet .dispatch (.admission (.reply id)) f
+      (.admission (fleet s) .dispatch (.reply id) target (.answer a id res sent route pending) trivial trivial)
+      trivial trivial
+  have rows : KeepsModes (world s) t.fleet.engine.world := by
+    rw [show t = s.fleet.afterBase (.admission (.reply id)) f from rfl, TimedFleet.afterBaseFleet]
+    exact answerKeepsModes a res
+  obtain ⟨e, after, label, actual, urgency, stored⟩ := liftReply s t (.grant id) move quiet mode rows stamp
+  refine ⟨e, after, label, actual, urgency, ?_⟩
+  change after.fleet.fleet.grantReplies id = _
+  rw [stored, TimedFleet.afterBaseFleet]
+  simp [f, target, Fleet.State.applyAdmission, put]
+
+#print axioms workReplyEnabledAtOwnedStamp
+#print axioms grantReplyEnabledAtOwnedStamp
+
+end Engine.V7.Contracts.Proofs.R9

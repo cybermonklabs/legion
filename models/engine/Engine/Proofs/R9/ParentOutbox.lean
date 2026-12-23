@@ -99,8 +99,7 @@ private theorem coreFrame {s t : V7.State} {p e}
     (sent : s.pending key = some duty) (fresh : s.owed key = none) (waiting : s.refused key = none) :
     (t.pending key = some duty ∧ t.owed key = none ∧ t.refused key = none ∧ e ≠ .commit key ∧ e ≠ .refuseStaleDuty key) ∨
       (t.owed key = some duty ∨ (t.refused key = some () ∧ ¬ key.current s.world)) := by
-  cases step <;> try exact Or.inl ⟨sent, fresh, waiting, by intro impossible; cases impossible,
-    by intro impossible; cases impossible⟩
+  cases step <;> try exact Or.inl ⟨sent, fresh, waiting, (by intro h; cases h), (by intro h; cases h)⟩
   case overdueChild =>
     expose_names
     have other : key ≠ key_1 := by
@@ -144,7 +143,7 @@ private theorem fleetParentFrame {s t : Fleet.State} {part label}
     (move : Fleet.Step s part label t) (key : ParentDutyKey) (duty : ParentDuty) :
     FleetParentFrame s t label key duty := by
   intro old
-  cases move <;> try exact Or.inl ⟨old, by intro h; cases h, by intro h; cases h⟩
+  cases move <;> try exact Or.inl ⟨old, (by intro h; cases h), (by intro h; cases h)⟩
   case engine =>
     expose_names
     rcases coreFrame move key duty old.1 old.2.1 old.2.2 with ⟨sent, fresh, no, notCommit, notRefuse⟩ | done
@@ -172,7 +171,7 @@ private theorem observationParentFrame {s t : TimedFleet.State} {label}
     (move : AdmissionControls.DispatchObservation s label t) (key : ParentDutyKey) (duty : ParentDuty) :
     ParentFrame s.fleet t.fleet (label = commitEvent key) (label = refuseEvent key) key duty := by
   intro old
-  cases move <;> exact Or.inl ⟨old, by intro h; cases h, by intro h; cases h⟩
+  cases move <;> exact Or.inl ⟨old, (by intro h; cases h), (by intro h; cases h)⟩
 
 private theorem admissionParentFrame {s t : TimedFleet.State} {part label}
     (move : AdmissionControls.MoveWith .original s part label t) (key : ParentDutyKey) (duty : ParentDuty) :
@@ -187,11 +186,11 @@ private theorem gapParentFrame {s t : GapControls.State} {part label}
     ParentFrame s.fleet.fleet t.fleet.fleet (label = .fleet (commitEvent key)) (label = .fleet (refuseEvent key))
       key duty := by
   cases move with
-  | native => exact (timedParentFrame ‹TimedFleet.Step _ _ _ _› key duty).lift
-      (fun h => GapControls.Event.fleet.inj h) (fun h => GapControls.Event.fleet.inj h)
-  | retire => exact (timedParentFrame ‹TimedFleet.Step _ _ _ _› key duty).lift
-      (fun h => by cases h) (fun h => by cases h)
-  | _ => exact fun old => Or.inl ⟨old, by intro h; cases h, by intro h; cases h⟩
+  | native =>
+    exact (timedParentFrame ‹TimedFleet.Step _ _ _ _› key duty).lift GapControls.Event.fleet.inj GapControls.Event.fleet.inj
+  | retire =>
+    exact (timedParentFrame ‹TimedFleet.Step _ _ _ _› key duty).lift (by intro h; cases h) (by intro h; cases h)
+  | _ => exact fun old => Or.inl ⟨old, (by intro h; cases h), (by intro h; cases h)⟩
 
 private theorem quietParentFrame {s t : Fleet.State} {c f : Prop} {key duty}
     (frame : OpenEnvelope s key duty → OpenEnvelope t key duty) (noCommit : ¬ c) (noRefuse : ¬ f) :
@@ -218,6 +217,11 @@ private theorem dutyKeepsEnvelope {s next : NativeDuties.State} {z z' : NativeFi
   case finalized =>
     expose_names
     exact finalizationKeepsEnvelope recorded pending
+private theorem gapParentLabel {e : GapControls.Event} {event : TimedFleet.Event}
+    (h : timedEvent (.gap e) = some event) : e = .fleet event := by
+  cases e <;> try cases h
+  exact congrArg GapControls.Event.fleet (Option.some.inj h)
+
 
 private theorem nativeParentFrame {s t : RuleRunner.State} {part label}
     (move : RuleRunner.Step Original s part label t) (key : ParentDutyKey) (duty : ParentDuty) :
@@ -237,12 +241,7 @@ private theorem nativeParentFrame {s t : RuleRunner.State} {part label}
     · exact (observationParentFrame observed key duty).lift Option.some.inj Option.some.inj
   case gap =>
     expose_names
-    cases e <;> try
-      exact quietParentFrame (fun old => by cases move <;> exact old) (by intro h; cases h) (by intro h; cases h)
-    case fleet =>
-      exact (gapParentFrame move key duty).lift
-        (fun h => congrArg GapControls.Event.fleet (Option.some.inj h))
-        (fun h => congrArg GapControls.Event.fleet (Option.some.inj h))
+    exact (gapParentFrame move key duty).lift gapParentLabel gapParentLabel
   case eligibility =>
     expose_names
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
@@ -279,7 +278,7 @@ private theorem nativeParentFrame {s t : RuleRunner.State} {part label}
     expose_names
     apply quietParentFrame (dutyKeepsEnvelope move)
     all_goals
-      cases e with
+      cases ‹NativeDuties.Event› with
       | delivery duty id => cases duty <;> intro h <;> cases h
       | _ => intro h; cases h
   case finalization =>
@@ -314,8 +313,15 @@ private theorem recurringEither {a b : Nat → Prop} (n : Nat)
   classical
   by_cases recur : ∀ k ≥ n, ∃ m ≥ k, a m
   · exact Or.inl recur
-  · push_neg at recur
-    obtain ⟨start, atLeast, noA⟩ := recur
+  · have blocker : ∃ start ≥ n, ∀ m ≥ start, ¬ a m := by
+      apply Classical.byContradiction
+      intro absent
+      apply recur
+      intro k later
+      apply Classical.byContradiction
+      intro missing
+      exact absent ⟨k, later, fun m after offer => missing ⟨m, after, offer⟩⟩
+    obtain ⟨start, atLeast, noA⟩ := blocker
     right
     intro k later
     obtain ⟨m, after, act⟩ := offered (max k start) (by omega)

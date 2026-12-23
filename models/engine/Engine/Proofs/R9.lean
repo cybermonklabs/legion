@@ -19,3 +19,4 @@ import Engine.Proofs.R9.PersonWaitWitness
 import Engine.Proofs.R9.OutboxFrames
 import Engine.Proofs.R9.ChoiceOpening
 import Engine.Proofs.R9.ParentOutbox
+import Engine.Proofs.R9.OutboxEnable

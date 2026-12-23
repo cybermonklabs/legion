@@ -36,7 +36,7 @@ private theorem workCommitFinishes {duty : DispatchDuty} {s t : World}
           subst record
           rename_i old stored _
           refine ⟨old, ?_⟩
-          simpa only [ite_eq_left rfl] using stored
+          simpa using stored
         · cases check
     · cases check
 
