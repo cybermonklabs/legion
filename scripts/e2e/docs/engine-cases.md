@@ -27,6 +27,8 @@ The recovery cases use scratch Dispatch, PostgreSQL and a NATS daemon credential
 - `v-engine-replay` checks boot recovery, publication after Dispatch restarts, and a dropped status event followed by a different issue's event. Add `--control skip-snapshot-after-gap` to make the last check fail on the stale issue.
 - `feed-burst` sends check events on the issue and engine subjects and measures how fast an unrelated eligibility change reaches the daemon.
 - `v-engine-request-answer` drops an architect authority reply after Dispatch commits. It checks that the original request completes once after retry and that a stale request queues one architect notice.
+- `v-engine-run-epoch` keeps an old process alive across a disconnected stop and return. It checks that the daemon refuses its late receipt and stops that process. `--control skip-receipt-epoch` lets the late receipt return without a refusal.
+- `backlog-return` starts an A1 issue's two open tasks again at their previous steps. `--control park-old-cursor` leaves their cursors on the old run.
 
 ## Daemon fault controls
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/enginefault"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -2428,12 +2429,13 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// issue anew there, whose hold begins there, and tells the architect of the tree it is in now
 	// (workflow's putStanding, which begins the plan-sinks hold).
 	written := stored
-	if orphan || returningEpoch {
+	carryBacklog := returningEpoch && !enginefault.ParkOldCursor()
+	if orphan || carryBacklog {
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the open plan of re-admitted %s: %w", stored.Key, err)
 		}
 	}
-	if returningEpoch {
+	if carryBacklog {
 		if err := record.RestoreA1BacklogCursor(ctx, tx, stored.Key, oldGeneration, stored.Generation); err != nil {
 			return fmt.Errorf("restore the parked A1 steps of %s: %w", stored.Key, err)
 		}
