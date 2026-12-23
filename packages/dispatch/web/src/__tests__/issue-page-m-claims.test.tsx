@@ -26,8 +26,6 @@ import { installIntersectionObserver } from "./intersection-observer";
 import { installFakeLiveSockets } from "./live-socket-harness";
 import { userOnFakeClock } from "./user";
 
-// The details read and the creation event share these concrete values. An issue-read
-// fixture's wider types permit null labels that a newly written event does not.
 const ISSUE = {
   advances: [],
   advances_revision: 0,
@@ -110,7 +108,6 @@ const RUNS: IssueSteps = {
     {
       document: null,
       needs: null,
-      // The server's runs are oldest first within each task, not merged across tasks.
       steps: [defaultRuns.implement1, defaultRuns.implement2],
       task: "default",
     },
@@ -130,8 +127,6 @@ function DetailsHost(): ReactNode {
   return <FilledMarginSlot fill={useMarginSlotFill()}>{null}</FilledMarginSlot>;
 }
 
-/** Keep the whole Details panel, including any old card a change might add back, under the real
- * slot fill. Only the enclosing drawer's open state and the server answers come from the test. */
 function DetailsDrawer({ initiallyOpen }: { readonly initiallyOpen: boolean }): ReactNode {
   const [open, setOpen] = useState(initiallyOpen);
   return (
@@ -233,9 +228,6 @@ function expectRefusedSteps(): void {
   expect(runIds(), "the failed steps read invented a run").toEqual([]);
 }
 
-// e2e/issue-page-m.e2e.ts: "the history says when the runs fail to read, with a Retry".
-// Replace the browser's whole Dashboard with its actual Details slot in a closed drawer.
-// The positive read after opening shows the same query path was available while shut.
 test("History makes no steps read while Details is shut", async () => {
   await onFakeClock(async () => {
     setSystemTime(NOON);
@@ -248,7 +240,6 @@ test("History makes no steps read while Details is shut", async () => {
     );
     try {
       await tick(5_000, 100);
-      // The real slot must already have filled the hidden drawer, not be an unmounted control.
       expect(document.querySelector(`[${DETAILS_ATTRIBUTE}] [data-details-row]`)).not.toBeNull();
       expect(document.querySelector(`[${DETAILS_ATTRIBUTE}]`)).toHaveAttribute("hidden");
       expect(view.listSteps.mock.calls, "the runs were read with Details shut").toEqual([]);
@@ -262,9 +253,6 @@ test("History makes no steps read while Details is shut", async () => {
   });
 });
 
-// e2e/issue-page-m.e2e.ts: "the history says when the runs fail to read, with a Retry".
-// Return the three refusals at the API boundary and advance the app's real timers on a
-// controlled clock instead of waiting over the wire. The heading and other entries still draw.
 test("History isolates a refused steps read and catches up after 2 and 5 seconds", async () => {
   await onFakeClock(async () => {
     setSystemTime(NOON);
@@ -290,9 +278,6 @@ test("History isolates a refused steps read and catches up after 2 and 5 seconds
   });
 });
 
-// e2e/issue-page-m.e2e.ts: "the history says when the runs fail to read, with a Retry".
-// Answer the post-Retry read with typed records instead of persisting seed records. Use fixed
-// IDs, dates and literal order so the expected order does not depend on History's sorting.
 test("History Retry reads refused steps once and draws the three runs newest first", async () => {
   await onFakeClock(async () => {
     setSystemTime(NOON);
@@ -331,9 +316,6 @@ test("History Retry reads refused steps once and draws the three runs newest fir
   });
 });
 
-// e2e/issue-page-m.e2e.ts: "the history says when the runs fail to read, with a Retry".
-// Open the /activity route, deliver the near-entry observer notification that scrolling supplied,
-// and return the 500 and body through the API boundary. This case does not measure the viewport.
 test("History Retry reads a refused handoff body once without removing its metadata", async () => {
   await warmMarkdownRenderer();
   const summaryTree = displayTree(SUMMARY);
@@ -400,9 +382,6 @@ test("History Retry reads a refused handoff body once without removing its metad
   });
 });
 
-// e2e/issue-page-m.e2e.ts: "an issue with no run draws no run entry".
-// Return the successful empty result directly rather than seed another issue's runs. Check the
-// completed read, then look for the retired Steps card in the whole Details panel, not History.
 test("History draws no run or failure for an answered empty steps list", async () => {
   await onFakeClock(async () => {
     setSystemTime(NOON);
