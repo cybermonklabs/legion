@@ -21,6 +21,9 @@
 #             builds them and pushes the images into the package, so mirror-ci-images.sh copies
 #             nothing for such a row. Whether the package holds it is read by the gate's package
 #             mode, as it is for every row.
+#             The runner image uses .github as a shared context.
+#             Its Dockerfile-specific allowlist permits only ci-tools.yaml and scripts/ci-tools.sh.
+#             The recipe hash includes those files, the Dockerfile, and the allowlist.
 #   tag       the image's tag in the package. A tag keeps the manifest from being a package
 #             version nothing names, which a retention policy may remove. For a copied row the
 #             rule is the upstream repository's last path element, then the upstream tag when

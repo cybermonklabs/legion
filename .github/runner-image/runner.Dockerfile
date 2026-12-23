@@ -11,15 +11,17 @@ COPY --from=bun /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificate
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=go-sdk /usr/local/go /usr/local/go
 
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+COPY ci-tools.yaml scripts/ci-tools.sh /opt/legion/ci-tools/
+
 ARG TARGETARCH
 ARG DEBIAN_SNAPSHOT=20261222T000000Z
 ARG SOURCE_DATE_EPOCH
-ARG BAZELISK_VERSION=1.31.0
 ARG BAZEL_VERSION
 ARG ZIG_VERSION=0.15.2
 
 # The snapshot pins apt's whole dependency graph, not just the requested packages.
-# The Bazel and Bazelisk digests follow .github/ci-tools.yaml. The Zig digests follow
+# The Bazel digests follow .github/ci-tools.yaml. The Zig digests follow
 # hermetic_cc_toolchain 4.3.0's toolchain/private/zig_sdk.bzl. Bazel checks those
 # digests again when it reads the Zig archive from --distdir.
 # hadolint ignore=DL3008
@@ -36,12 +38,10 @@ RUN set -eu; \
       ca-certificates curl file git jq openssh-client python3 python3-yaml unzip xz-utils zip; \
     rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache; \
     case "$TARGETARCH" in \
-      amd64) machine=x86_64; \
-        bazelisk_sha=37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1; \
+      amd64) machine=x86_64; bazelisk_row=bazelisk; \
         bazel_sha=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8fa; \
         zig_sha=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239 ;; \
-      arm64) machine=aarch64; \
-        bazelisk_sha=202bd85dfd6b427187ffa0cf4892dbae7796ddd37a66f69c75519260492c4aaf; \
+      arm64) machine=aarch64; bazelisk_row=bazelisk-aarch64; \
         bazel_sha=db09df9fffd29e739ec45f2ce1b6e9db8c763e86e0ca95f625863c5c1846194f; \
         zig_sha=958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f ;; \
       *) echo "No tool pins for $TARGETARCH" >&2; exit 1 ;; \
@@ -57,8 +57,10 @@ RUN set -eu; \
       curl -fsSL --retry 3 --max-time 90 "$1" -o "$2"; \
       printf '%s  %s\n' "$3" "$2" | sha256sum --check --strict; \
     }; \
-    fetch "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-${TARGETARCH}" \
-      /usr/local/bin/bazel "$bazelisk_sha"; \
+    CI_TOOLS_MANIFEST=/opt/legion/ci-tools/ci-tools.yaml; \
+    source /opt/legion/ci-tools/ci-tools.sh; \
+    RUNNER_TEMP=/opt/legion/ci-tools ci_tools_fetch "$bazelisk_row" /usr/local/bin/bazel; \
+    rm -rf /opt/legion/ci-tools; \
     fetch "https://releases.bazel.build/${BAZEL_VERSION}/release/bazel-${BAZEL_VERSION}-linux-${bazel_arch}" \
       "$bazel_bin" "$bazel_sha"; \
     fetch "https://ziglang.org/download/${ZIG_VERSION}/zig-${machine}-linux-${ZIG_VERSION}.tar.xz" \

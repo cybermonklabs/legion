@@ -75,6 +75,9 @@ TAR_BUILD=sha256:8293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f98293a4b5c6d7e8f
 TAR_BUILD_NEXT=sha256:93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a
 TAR_DOCKERFILE=.github/tar-build/tar-build.Dockerfile
 TAR_LABEL=legion.tar-build-image.source-sha256
+RUNNER=sha256:a4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1b
+RUNNER_DOCKERFILE=.github/runner-image/runner.Dockerfile
+RUNNER_LABEL=legion.runner-image.source-sha256
 REGISTRY=ghcr.io/cybermonklabs/legion/ci
 # The same package as a job's services: and container: images name it (check-ci-images.sh's
 # RUNNER_REGISTRY): the runner logs in before it pulls from a registry host of exactly ghcr.io.
@@ -228,6 +231,19 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the runner image
 YAML
+  cat > "$root/$RUNNER_DOCKERFILE.dockerignore" <<'IGNORE'
+**
+!ci-tools.yaml
+!scripts/ci-tools.sh
+IGNORE
+  cat > "$root/.github/ci-tools.yaml" <<YAML
+registry: $REGISTRY
+tools: []
+YAML
+  cat > "$root/.github/scripts/ci-tools.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' 'CI tools fixture'
+SH
   cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the CI tools
@@ -454,6 +470,14 @@ browser_row() {
 YAML
 }
 
+runner_row() {
+  cat >> "$1/.github/ci-images.yaml" <<YAML
+  - built: $RUNNER_DOCKERFILE
+    tag: runner-${RUNNER:7:8}
+    digest: $RUNNER
+YAML
+}
+
 # browser_job <root> <digest>: appends a job that runs in a container at that digest, the shape
 # every job that can launch WebKit or Firefox takes.
 browser_job() {
@@ -488,15 +512,7 @@ COPY --from=${4:-tar-checked} /out/tar /usr/bin/tar
 YAML
 }
 
-# recipe <root> [dockerfile]: the sha256 of that tree's build recipe — the
-# Dockerfile's own path, every file of the directory it sits in and the build workflow — which is
-# what the build stamps into the image it pushes and what rule 10 holds that label to. The rule
-# is .github/scripts/ci_images.py's recipe_sha256, the one the check under test reads it with,
-# because a second copy of the rule here would be a hash this test demands and no build ever
-# writes; what the cases below prove is that the hash MOVES when any part of the recipe does,
-# which is the whole of rule 10. The second argument is the row's Dockerfile,
-# .github/docker/browser.Dockerfile where a case gives none: a case naming another file of
-# that directory is what proves the hash tells two Dockerfiles of one context apart.
+# Use the publisher's hash for labels so these cases cannot pass with a recipe no build writes.
 recipe() {
   (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=".github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
     DOCKERFILE="${2:-.github/docker/browser.Dockerfile}" \
@@ -820,6 +836,67 @@ check "fails" "$(is "$status" 1)"
 check "naming the recipe this tree holds" \
   "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and $BUILT_WORKFLOW hash to sha256 $(recipe "$root")")"
 
+echo "case: rule 10 — each runner build input invalidates the published recipe"
+for input in .github/ci-tools.yaml .github/scripts/ci-tools.sh "$RUNNER_DOCKERFILE" \
+  "$RUNNER_DOCKERFILE.dockerignore" "$BUILT_WORKFLOW"; do
+  root=$(fixture "runner-recipe-${input##*/}")
+  runner_row "$root"
+  published=$(recipe "$root" "$RUNNER_DOCKERFILE")
+  printf '\n' >> "$root/$input"
+  edited=$(recipe "$root" "$RUNNER_DOCKERFILE")
+  check "$input: a byte-only edit moves the runner recipe hash" \
+    "$(is "$(is "$published" "$edited")" false)"
+  LABELS="$RUNNER:$RUNNER_LABEL=$published" run_check package "$root"
+  check "$input: the package mode refuses the previous runner recipe" "$(is "$status" 1)"
+  LABELS="$RUNNER:$RUNNER_LABEL=$edited" run_check package "$root"
+  check "$input: the package mode accepts the updated runner recipe" "$(is "$status" 0)"
+done
+
+echo "case: rule 10 — excluded shared-context files leave the runner recipe unchanged"
+root=$(fixture runner-recipe-excluded)
+runner_row "$root"
+published=$(recipe "$root" "$RUNNER_DOCKERFILE")
+printf 'excluded runner input\n' > "$root/.github/unrelated.txt"
+check "an unrelated .github file does not move the runner recipe hash" \
+  "$(is "$(recipe "$root" "$RUNNER_DOCKERFILE")" "$published")"
+LABELS="$RUNNER:$RUNNER_LABEL=$published" run_check package "$root"
+check "the package mode accepts the unchanged runner recipe" "$(is "$status" 0)"
+
+echo "case: rule 10 — a runner platform change moves its recipe"
+platform_changed=$(cd "$root" && PYTHONDONTWRITEBYTECODE=1 \
+  PYTHONPATH=".github/scripts${PYTHONPATH:+:$PYTHONPATH}" DOCKERFILE="$RUNNER_DOCKERFILE" python3 -c '
+import os
+
+from ci_images import BUILT_IMAGES, BUILT_WORKFLOW, recipe_sha256
+
+dockerfile = os.environ["DOCKERFILE"]
+published = recipe_sha256(dockerfile, BUILT_WORKFLOW)
+BUILT_IMAGES[dockerfile] = BUILT_IMAGES[dockerfile]._replace(platforms=("linux/amd64",))
+print(recipe_sha256(dockerfile, BUILT_WORKFLOW) != published)
+')
+check "removing a runner platform invalidates the recipe hash" "$(is "$platform_changed" True)"
+
+echo "case: a shared-context allowlist refuses traversal and glob entries"
+for variant in traversal star question bracket; do
+  root=$(fixture "runner-allowlist-$variant")
+  case "$variant" in
+    traversal) entry=../.bun-version ;;
+    star) entry='scripts/*.sh' ;;
+    question) entry='scripts/ci-tools.?h' ;;
+    bracket) entry='scripts/[c]i-tools.sh' ;;
+  esac
+  if [ "$variant" != traversal ]; then
+    # A literal file keeps a missing-file refusal from concealing an accepted glob entry.
+    printf 'literal glob fixture\n' > "$root/.github/$entry"
+  fi
+  printf '!%s\n' "$entry" >> "$root/$RUNNER_DOCKERFILE.dockerignore"
+  set +e
+  out=$(recipe "$root" "$RUNNER_DOCKERFILE" 2>&1)
+  status=$?
+  set -e
+  check "$variant: the runner recipe refuses the malformed allowlist" "$(is "$status" 1)"
+done
+
 echo "case: rule 10 — a tree holding no build workflow"
 # Half the recipe is that workflow's own text, so a tree without it is a tree this rule cannot
 # hash a row against. It says so, rather than leaving a traceback where a refusal belongs.
@@ -1064,6 +1141,21 @@ build_out refs/heads/main push recipe-tag "$TAR_DOCKERFILE" "$TAR_BUILD_NEXT"
 check "the image a run on main built takes the recipe tag" "$(is "$out" "$recipe_tag")"
 build_out refs/heads/main push recipe-tag "$TAR_DOCKERFILE" "$TAR_BUILD"
 check "and the row's own image, which the run reused, takes none" "$(is "$out" "")"
+
+echo "case: the runner build accepts only its registered shared context"
+root=$(fixture runner-build-outputs)
+runner_row "$root"
+published=$(recipe "$root" "$RUNNER_DOCKERFILE")
+build_out refs/heads/feature workflow_dispatch "$RUNNER_DOCKERFILE" .github
+check "a branch dispatch builds the runner with the .github context" "$(is "$status" 0)"
+check "the runner build reads its row's digest" "$(contains "$out" "^digest=$RUNNER$")"
+check "the runner build selects its own label" "$(contains "$out" "^label=$RUNNER_LABEL$")"
+check "the runner builds on amd64 and arm64" \
+  "$(contains "$out" '^platforms=\["linux/amd64", "linux/arm64"\]$')"
+check "the runner build computes the shared-context recipe" "$(contains "$out" "^source=$published$")"
+build_out refs/heads/feature workflow_dispatch "$RUNNER_DOCKERFILE" .github/runner-image
+check "the runner build refuses its old Dockerfile-directory context" "$(is "$status" 1)"
+check "the refused runner context prints no build outputs" "$(is "$out" "")"
 
 echo "case: a row carrying both upstream: and built:"
 root=$(fixture row-both-kinds)

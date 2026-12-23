@@ -131,13 +131,14 @@ BUILT = "built"
 class BuiltImage(NamedTuple):
     """A Dockerfile's row: the image label its build writes the recipe hash into, the
     platforms the image is built for, each on a runner of its own architecture, the workflow
-    whose attestation of a digest vouches that this repository built it, and the source ref
-    that attestation must name, or None for any ref of the repository."""
+    whose attestation of a digest vouches that this repository built it, the source ref
+    that attestation must name or None for any ref, and the registered build context."""
 
     label: str
     platforms: tuple[str, ...]
     signer: str
     source_ref: str | None
+    context: str
 
 
 # Each registered Dockerfile, its recipe label, the platforms the row must run on, its signer and
@@ -151,25 +152,32 @@ class BuiltImage(NamedTuple):
 BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
 BUILT_IMAGES = {
     ".github/docker/browser.Dockerfile": BuiltImage(
-        "legion.browser-image.source-sha256", ("linux/amd64",), BUILT_WORKFLOW, None
+        "legion.browser-image.source-sha256",
+        ("linux/amd64",),
+        BUILT_WORKFLOW,
+        None,
+        ".github/docker",
     ),
     ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
         "legion.pgvector-textsearch-image.source-sha256",
         ("linux/amd64", "linux/arm64"),
         BUILT_WORKFLOW,
         None,
+        ".github/pgvector-textsearch",
     ),
     ".github/runner-image/runner.Dockerfile": BuiltImage(
         "legion.runner-image.source-sha256",
         ("linux/amd64", "linux/arm64"),
         BUILT_WORKFLOW,
         None,
+        ".github",
     ),
     ".github/tar-build/tar-build.Dockerfile": BuiltImage(
         "legion.tar-build-image.source-sha256",
         ("linux/amd64",),
         BUILT_WORKFLOW,
         "refs/heads/main",
+        ".github/tar-build",
     ),
 }
 
@@ -273,14 +281,16 @@ def recipe_tag(dockerfile: str, recipe: str) -> str:
 # ---------------------------------------------------------------- a built row's build recipe
 def recipe_sha256(dockerfile: str, workflow: str) -> str:
     """The sha256 of the whole recipe a `built:` row's image is built from: the Dockerfile's own
-    path, every file of the build context directory, which is the directory that Dockerfile sits
-    in, the workflow file that runs the build, and the registered platform list if any.
-    Both paths are relative to the repository root, which is where every reader runs.
+    path, its build context inputs, the workflow file that runs the build, and the registered
+    platform list if any. Paths are relative to the repository root, where every reader runs.
 
-    Each file is folded in as its path and the sha256 of its bytes, in the order those paths
-    sort, so a byte changed in any of them moves the hash, and so do a file added to the
-    context and a file renamed inside it — both of which change what the build receives while
-    every file it reads today stays as it was.
+    A Dockerfile builds from its own directory unless its registration names a shared context.
+    A shared context must have a Dockerfile-specific deny-all allowlist of literal file paths,
+    so unrelated files cannot change the image or its recipe hash. The Dockerfile and allowlist
+    are build inputs even when the allowlist excludes them from COPY.
+
+    Each file is folded in as its path and the sha256 of its bytes, in sorted path order,
+    so a changed byte, an added input or a renamed input moves the hash.
 
     The Dockerfile's path is folded in ahead of them because the context is the directory and
     not the file: two rows naming two Dockerfiles of one directory read the same files, so
@@ -293,9 +303,8 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
     it names.
 
     Each of these decides the bytes that get pushed. The Dockerfile and
-    every other file of the context, because the build reads them: a `COPY` takes a context
-    file into the image, and a context file no `COPY` names today is one the next edit of the
-    Dockerfile can name. The workflow, because the build is more than its Dockerfile: its
+    every file the build context permits can be read by a COPY, even when no COPY names it
+    today. The workflow, because the build is more than its Dockerfile: its
     `labels:`, `outputs:`, `platforms:`, `provenance:` and build-args, the pin of the action
     that runs the build and the pin of the BuildKit image it runs in each decide what the push
     leaves in the package while no file of the context has moved.
@@ -316,16 +325,39 @@ def recipe_sha256(dockerfile: str, workflow: str) -> str:
         raise FileNotFoundError(
             f"{dockerfile} is not a file of this tree, so there is no build recipe to hash"
         )
-    context = sorted(
-        (path for path in source.parent.rglob("*") if path.is_file()),
-        key=lambda path: path.as_posix(),
-    )
+    image = built_image(dockerfile)
+    context_root = Path(image.context) if image is not None else source.parent
+    if context_root == source.parent:
+        context = [path for path in context_root.rglob("*") if path.is_file()]
+    else:
+        allowlist = Path(f"{dockerfile}.dockerignore")
+        lines = [
+            line.strip() for line in allowlist.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        if not lines or lines[0] != "**":
+            raise ValueError(f"{allowlist} must start with ** to exclude the shared context")
+        context = [source, allowlist]
+        for line in lines[1:]:
+            relative = PurePosixPath(line[1:])
+            if (
+                not line.startswith("!")
+                or relative.is_absolute()
+                or not relative.parts
+                or ".." in relative.parts
+                or any(character in line[1:] for character in "*?[!")
+            ):
+                raise ValueError(f"{allowlist} must allow only literal file paths after **")
+            path = context_root / relative
+            if not path.is_file():
+                raise FileNotFoundError(f"{allowlist} allows {path}, which is not a file of this tree")
+            context.append(path)
+    context = sorted(set(context), key=lambda path: path.as_posix())
     folded = hashlib.sha256()
     # Which file of the context the build builds, before the files themselves, closed by a NUL
     # like each of them: no path can hold one, so no pair of recipes folds to the same bytes.
     folded.update(source.as_posix().encode())
     folded.update(b"\0")
-    image = built_image(dockerfile)
     if image is not None:
         # A table-only change to the platform list must not reuse the old published digest.
         folded.update(json.dumps(image.platforms).encode())
@@ -375,8 +407,10 @@ def build_outputs(dockerfile: str, context: str) -> None:
     image = BUILT_IMAGES.get(dockerfile)
     if image is None:
         raise SystemExit(f"::error::{dockerfile} is not a Dockerfile registered in BUILT_IMAGES")
-    if context != Path(dockerfile).parent.as_posix():
-        raise SystemExit(f"::error::{context} must be the directory containing {dockerfile}")
+    if context != image.context:
+        raise SystemExit(
+            f"::error::{context} must be {image.context}, the registered build context for {dockerfile}"
+        )
     ref = os.environ.get("GITHUB_REF", "")
     if image.source_ref is not None and ref != image.source_ref:
         raise SystemExit(
