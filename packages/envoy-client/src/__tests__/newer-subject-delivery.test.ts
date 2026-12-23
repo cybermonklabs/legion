@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { settled } from "@legion/test-fixtures/wait";
 import { connect, StringCodec } from "nats";
 import {
   type EnvoyStack,
@@ -275,21 +276,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         body,
       });
       expect(response.status).toBe(200);
-      // The listener and NATS run on real clocks; the timer bounds a delivery that never arrives.
-      const timer = setTimeout(
-        () =>
-          arrived.reject(
-            new Error(
-              `both representations and the receipt did not arrive within ${DELIVERY_BOUND_MS} ms`
-            )
-          ),
-        DELIVERY_BOUND_MS
-      );
-      try {
-        await arrived.promise;
-      } finally {
-        clearTimeout(timer);
-      }
+      await settled("both representations and the receipt", arrived.promise);
       // After the raw copy the listener stores its body-free receipt on the repository's
       // ci.receipt subject, which the session's ci.> topic also follows.
       expect(delivered.map((item) => [item.topic, item.key, item.source])).toEqual([
