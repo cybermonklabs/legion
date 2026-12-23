@@ -528,6 +528,8 @@ const kept: Readonly<Record<string, string>> = {
     "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
   issue_sessions_fill: keptFillOwed,
   session_titles_backfill: keptFillOwed,
+  session_projects_backfill:
+    "the last event before the session project trigger was installed, set only by its migration",
   session_projects_filled: "marks a fill done",
   search_coverage_filled:
     "marks a fill done, without which GET /api/v1/search/coverage answers 503",

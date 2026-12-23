@@ -44,6 +44,8 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		{name: "issue sessions row present", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill"},
 		{name: "issue sessions table absent", change: `drop table issue_sessions_fill`, missing: "pass issue-sessions-fill"},
 		{name: "issue sessions incomplete with no dashboard index", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
+		{name: "session projects marker absent", change: `delete from session_projects_filled`, missing: "pass session-projects-fill"},
+		{name: "session projects marker table absent", change: `drop table session_projects_filled cascade`, missing: "pass session-projects-fill"},
 		{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 		{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
 		{name: "old writer added an ask after the receipt", change: unmarkedAsk},
@@ -87,12 +89,12 @@ func TestReadinessNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := make([]string, 0, len(versions)+8)
+	want := make([]string, 0, len(versions)+9)
 	for _, migration := range versions {
 		want = append(want, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 	}
 	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass version-counts-fill", "pass issue-sessions-fill",
-		"pass decisions-phase-1", "pass parent-status-repair", "pass project-owners", "assets")
+		"pass session-projects-fill", "pass decisions-phase-1", "pass parent-status-repair", "pass project-owners", "assets")
 	requireMissing(t, database, readiness.Build{ReleaseBuild: "release", DashboardBuild: "dashboard", ParentStatusRepair: true}, want...)
 }
 
@@ -140,6 +142,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 		update document_search_backfill set done = true;
 		delete from session_titles_backfill;
 		delete from issue_sessions_fill;
+		insert into session_projects_filled default values;
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'owner');
 		insert into dashboard_assets (path, content, size, sha256)
 			select path, ''::bytea, 0, sha256(''::bytea)

@@ -236,18 +236,99 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 	releaseResult(t, env, 1, "AsksOutsideAnchorArtifactIndex:", "migrate")
 }
 
+func TestMigrateFillsSessionProjectsBeforeMarkingAndDoesNotRefill(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	migrateSQL(t, db, migrateProject)
+	migrateSQL(t, db, `
+		insert into events (project_key, seq, type, actor, payload, notify, created_at) values
+			('REL', 1, 'project.updated', '{"kind":"session","id":"old-unknown"}', '{}', false, now() - interval '6 days'),
+			('REL', 2, 'project.updated', '{"kind":"user","id":"alice","proven":true}', '{}', false, now() - interval '5 days'),
+			('REL', 3, 'project.updated', '{"kind":"session","id":"proved","proven":true}', '{}', false, now() - interval '3 days'),
+			('REL', 4, 'project.updated', '{"kind":"session","id":"roll-unknown"}', '{}', false, now() - interval '108 hours'),
+			('REL', 5, 'project.updated', '{"kind":"session","id":"known-unproved"}', '{}', false, now() - interval '84 hours'),
+			('REL', 6, 'project.updated', '{"kind":"user","id":"alice","act":{"session":"proved-act","session_proven":true}}', '{}', false, now() - interval '1 day');
+		delete from session_projects;
+		update session_projects_backfill set through_event = (select max(id) from events);
+		insert into events (project_key, seq, type, actor, payload, notify, created_at) values
+			('REL', 7, 'project.updated', '{"kind":"session","id":"new-unproved"}', '{}', false, now() - interval '108 hours'),
+			('REL', 8, 'project.updated', '{"kind":"session","id":"proved","proven":true}', '{}', false, now());
+		with doc as (
+			insert into artifacts (project_key, slug, name, kind, created_by)
+			values ('REL', 'standalone', 'standalone.md', 'doc', '{"kind":"user","id":"alice"}') returning id
+		)
+		insert into events (artifact_id, seq, type, actor, payload, notify)
+		select id, 1, 'artifact.created', '{"kind":"session","id":"live","proven":true}', '{}', false from doc;
+		insert into events (seq, type, actor, payload, notify)
+		values (0, 'session.updated', '{"kind":"session","id":"no-project","proven":true}', '{}', false);
+	`)
+	const pairCount = `select count(*) from session_projects`
+	const markerCount = `select count(*) from session_projects_filled`
+	migrateRefuseWrite(t, db, "session_projects", "insert", "new.session_id = 'old-unknown'")
+	releaseResult(t, env, 1, "test refused the write", "migrate")
+	if pairs, marker := migrateRead[int](t, db, pairCount), migrateRead[int](t, db, markerCount); pairs != 2 || marker != 0 {
+		t.Fatalf("after interrupting the fill: %d pairs, %d markers; want only the two live pairs and no marker", pairs, marker)
+	}
+
+	migrateSQL(t, db, `
+		drop trigger refuse_migrate_write on session_projects;
+		create function require_pairs_before_marker() returns trigger language plpgsql as $$
+		begin
+			if (select count(*) from session_projects) <> 5 then
+				raise exception 'completion marker was written before the historical pairs';
+			end if;
+			if current_setting('application_name') = 'interrupted-session-fill' then
+				raise exception 'test interrupted the fill after the pairs';
+			end if;
+			return new;
+		end $$;
+		create trigger require_pairs_before_marker before insert on session_projects_filled
+			for each row execute function require_pairs_before_marker();
+	`)
+	interrupted := maps.Clone(env)
+	interrupted["DATABASE_URL"] = releaseDSN(t, env["DATABASE_URL"], "application_name", "interrupted-session-fill")
+	releaseResult(t, interrupted, 1, "test interrupted the fill after the pairs", "migrate")
+	if pairs, marker := migrateRead[int](t, db, pairCount), migrateRead[int](t, db, markerCount); pairs != 2 || marker != 0 {
+		t.Fatalf("after stopping the fill at the marker: %d pairs, %d markers; want only the two live pairs and no marker", pairs, marker)
+	}
+
+	releaseResult(t, env, 0, "", "migrate")
+	const sessions = `select string_agg(session_id, ',' order by session_id collate "C") from session_projects`
+	if got := migrateRead[string](t, db, sessions); got != "live,old-unknown,proved,proved-act,roll-unknown" {
+		t.Fatalf("filled sessions = %q", got)
+	}
+	if !migrateRead[bool](t, db, `select first_at = (
+			select min(created_at) from events where actor->>'id' = 'proved'
+		) from session_projects where session_id = 'proved' and project_key = 'REL'`) {
+		t.Error("the fill did not recover the earlier time for a project recorded by the live writer")
+	}
+	if got := migrateRead[int](t, db, markerCount); got != 1 {
+		t.Fatalf("successful fill committed %d markers, want 1", got)
+	}
+
+	migrateSQL(t, db, `
+		create trigger no_pair_rewrite before insert or update or delete on session_projects
+			for each statement execute function refuse_migrate_write();
+		create trigger no_marker_rewrite before insert or update or delete on session_projects_filled
+			for each statement execute function refuse_migrate_write();
+	`)
+	releaseResult(t, env, 0, "", "migrate")
+}
+
 // These are the durable conditions readiness reads, with a write each pass must make to restore it.
 // Three passes record receipts in one table, so each refuses only its own row (when). The parent
 // status repair's row asks for a listed project (listRepairProject).
 var undoneReleasePass = map[string]struct{ change, table, verb, when, missing string }{
-	readiness.PassDocumentSearchFill: {`update document_search_backfill set done = false`, "document_search_backfill", "update", "", "pass document-search-fill"},
-	readiness.PassSessionTitlesFill:  {`insert into session_titles_backfill default values`, "session_titles_backfill", "delete", "", "pass session-titles-fill"},
-	readiness.PassVersionCountsFill:  {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
-	readiness.PassIssueSessionsFill:  {`insert into issue_sessions_fill default values`, "issue_sessions_fill", "delete", "", "pass issue-sessions-fill"},
-	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
-	readiness.PassParentStatusRepair: {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
-	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "", "pass project-owners"},
-	readiness.PassDashboardAssets:    {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "", "assets"},
+	readiness.PassDocumentSearchFill:  {`update document_search_backfill set done = false`, "document_search_backfill", "update", "", "pass document-search-fill"},
+	readiness.PassSessionTitlesFill:   {`insert into session_titles_backfill default values`, "session_titles_backfill", "delete", "", "pass session-titles-fill"},
+	readiness.PassVersionCountsFill:   {`delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
+	readiness.PassIssueSessionsFill:   {`insert into issue_sessions_fill default values`, "issue_sessions_fill", "delete", "", "pass issue-sessions-fill"},
+	readiness.PassSessionProjectsFill: {`delete from session_projects_filled`, "session_projects_filled", "insert", "", "pass session-projects-fill"},
+	readiness.PassDecisionsPhase1:     {`delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
+	readiness.PassParentStatusRepair:  {`delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
+	readiness.PassProjectOwners:       {migrateOwnerless, "projects", "update", "", "pass project-owners"},
+	readiness.PassDashboardAssets:     {`delete from dashboard_builds`, "dashboard_build_assets", "insert", "", "assets"},
 }
 
 // migrateRefuseWrite makes every verb on table fail, or only those whose row meets when.

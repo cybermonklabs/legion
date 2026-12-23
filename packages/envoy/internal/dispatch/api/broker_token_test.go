@@ -517,25 +517,33 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 		"kind": "session", "id": brokerTestSession, "proven": true,
 		"act": map[string]any{"session": brokerTestSession, "session_proven": true},
 	}
-	for _, credential := range []struct {
+	for i, credential := range []struct {
 		name                 string
 		title, first, second string
 		actor                map[string]any
 		proven               bool
 		send                 func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
 	}{
-		{"a broker-issued token", "Harbor lighthouse inventory", "Seagulls circle the pier.", "Ferries dock at dawn.", nil, true,
-			func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
-				return rig.serve(caller.presenting(t, method, path, brokerToken, body))
-			}},
 		{"the shared agent token", "Orchard pruning calendar", "Apples ripen in autumn.", "Pears follow in winter.", claimed, false, bearer("agent-token")},
 		{"a personal token", "Volcanic basalt survey", "Lava cools into columns.", "Ash settles downhill.", claimed, false, bearer(personal)},
 		{"a service-account token", "Violin rehearsal notes", "Strings need fresh rosin.", "Bows rest overnight.", claimed, false, bearer(service)},
 		{"the shared agent token with a body that says proven", "Glacier melt telemetry", "Ice retreats each July.", "Meltwater feeds rivers.", forged, false, bearer("agent-token")},
 		{"a personal token with a body that says proven", "Bakery sourdough starter", "Flour ferments slowly.", "Loaves rise by noon.", forged, false, bearer(personal)},
 		{"a service-account token with a body that says proven", "Comet orbit sketch", "Tails point sunward.", "Perihelion arrives soon.", forged, false, bearer(service)},
+		{"a broker-issued token", "Harbor lighthouse inventory", "Seagulls circle the pier.", "Ferries dock at dawn.", nil, true,
+			func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+				return rig.serve(caller.presenting(t, method, path, brokerToken, body))
+			}},
 	} {
 		t.Run(credential.name, func(t *testing.T) {
+			project := brokerTestProject
+			if !credential.proven {
+				project = fmt.Sprintf("BRK%d", i+1)
+				created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project})
+				if created.Code != http.StatusCreated {
+					t.Fatalf("create isolated project: status=%d body=%s", created.Code, created.Body.String())
+				}
+			}
 			write := func(method, path string, body map[string]any) *httptest.ResponseRecorder {
 				if credential.actor != nil {
 					body["actor"] = credential.actor
@@ -543,7 +551,7 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 				return credential.send(t, method, path, body)
 			}
 			issue := write(http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": brokerTestProject, "title": credential.title, "spec": credential.first,
+				"project": project, "title": credential.title, "spec": credential.first,
 			})
 			if issue.Code != http.StatusCreated {
 				t.Fatalf("create the issue: status=%d body=%s", issue.Code, issue.Body.String())
@@ -600,6 +608,19 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 			}
 			if !seen["issue.created"] || !seen["comment.created"] {
 				t.Fatalf("the issue's events hold %v, want issue.created and comment.created", seen)
+			}
+			var pairs int
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select count(*) from session_projects where session_id = $1 and project_key = $2
+			`, brokerTestSession, project).Scan(&pairs); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if credential.proven {
+				want = 1
+			}
+			if pairs != want {
+				t.Errorf("session project rows = %d, want %d", pairs, want)
 			}
 		})
 	}

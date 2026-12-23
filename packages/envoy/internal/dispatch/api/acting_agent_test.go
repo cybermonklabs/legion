@@ -253,6 +253,19 @@ func TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt(t *testing.T) {
 					t.Fatalf("%s = %+v, want session %q with session_proven %t", what, act, answer.session, answer.sessionProven)
 				}
 			}
+			var pairs int
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select count(*) from session_projects where session_id = $1 and project_key = $2
+			`, answer.session, brokerTestProject).Scan(&pairs); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if answer.sessionProven {
+				want = 1
+			}
+			if pairs != want {
+				t.Errorf("acting session project rows = %d, want %d", pairs, want)
+			}
 		})
 	}
 }

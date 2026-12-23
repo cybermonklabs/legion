@@ -954,10 +954,13 @@ func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, n
 // inMigrationLockTx runs fn under migrationLockKey (withSessionKey), inside a transaction of its
 // own on the connection that holds the key.
 //
-// fn follows pgx.BeginFunc's rule: nil commits, an error rolls back.
+// Read committed gives a migration that waits for a writer's lock a fresh snapshot after the
+// writer commits. A repeatable-read default could leave that writer outside a migration's cutoff.
 func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
 	return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
-		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
+		return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+			return fn(ctx, tx)
+		})
 	})
 }
 

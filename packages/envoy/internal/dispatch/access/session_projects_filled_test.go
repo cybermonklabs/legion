@@ -13,7 +13,79 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestConcurrentSessionProjectFillsPublishOnce(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := seedAccess(t)
+	if _, err := db.Pool.Exec(ctx, `
+		insert into events (project_key, seq, type, actor, payload, notify)
+		values ('PUB', 1, 'project.updated', '{"kind":"session","id":"old"}', '{}', false);
+		update session_projects_backfill set through_event = (select max(id) from events)`); err != nil {
+		t.Fatal(err)
+	}
+	first, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Rollback(context.WithoutCancel(ctx)) }()
+	if pairs, err := FillSessionProjects(ctx, first); err != nil || pairs != 1 {
+		t.Fatalf("first fill wrote %d pairs, err=%v; want one", pairs, err)
+	}
+	var pairs, markers int
+	if err := db.Pool.QueryRow(ctx, `select (select count(*) from session_projects), (select count(*) from session_projects_filled)`).Scan(&pairs, &markers); err != nil {
+		t.Fatal(err)
+	}
+	if pairs != 0 || markers != 0 {
+		t.Fatalf("a separate reader saw %d pairs and %d markers before commit", pairs, markers)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+			pairs, err := FillSessionProjects(ctx, tx)
+			if err == nil && pairs != 0 {
+				return fmt.Errorf("second fill wrote %d pairs, want none", pairs)
+			}
+			return err
+		})
+	}()
+	testwait.Until(t, "the second fill to wait on the first fill's lock", func() (bool, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("second fill ended instead of waiting for the first: %v", err)
+		default:
+		}
+		var waiting bool
+		err := db.Pool.QueryRow(ctx, `
+			select exists (select 1 from pg_locks
+				where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())
+					and classid::bigint = $1 and objid = 0 and not granted)
+		`, sessionProjectsFillLockNamespace).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := db.Pool.QueryRow(ctx, `select (select count(*) from session_projects), (select count(*) from session_projects_filled)`).Scan(&pairs, &markers); err != nil {
+		t.Fatal(err)
+	}
+	if pairs != 1 || markers != 1 {
+		t.Fatalf("both fills committed %d pairs and %d markers, want one of each", pairs, markers)
+	}
+}
 
 // TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished: session_projects places every
 // session in the projects it acted in only once the backfill a later slice adds has written

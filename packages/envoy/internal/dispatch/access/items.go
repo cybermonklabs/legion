@@ -41,7 +41,7 @@ func OwnedRowClause(projectExpr, sessionExpr, viewerParam string) string {
 // project (ProjectClause). A projectless post passes every viewer, including restricted members,
 // when it sits on a conversation file (sessionExpr is not null). Without a file it passes no
 // viewer, including the server. It is not OwnedRowClause: a stored file's session can lack a
-// session_owners row, and no writer fills session_projects_filled.
+// session_owners row even after its project pairs are filled.
 func ConversationFilePostClause(projectExpr, sessionExpr, viewerParam string) string {
 	return clause("ConversationFilePostClause", `(case when `+projectExpr+` is null then `+sessionExpr+` is not null
 		else `+ProjectClause(projectExpr, viewerParam)+` end)`)

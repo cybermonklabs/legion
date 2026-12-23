@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch records a session's project activity from verified credentials and fills older project activity before listing other agents while a project is private.
+time: 2026-12-23T16:26:15Z
+custom:
+    Issue: INFRA-9380

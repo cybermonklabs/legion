@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -12,10 +13,80 @@ import (
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestSessionProjectCutIncludesAnOldWriteThatCommitsWhileInstalling(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const installVersion = 20261223161937
+	db := openMigratedTestStore(t, migrationBefore(t, installVersion))
+	runner := storeWithPool(t, db.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+	})
+	if _, err := db.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CUT', 'Cut', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	held, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(context.WithoutCancel(ctx)) }()
+	var event int64
+	if err := held.QueryRow(ctx, `
+		insert into events (project_key, seq, type, actor, payload, notify)
+		values ('CUT', 1, 'project.updated', '{"kind":"session","id":"old-writer","proven":true}', '{}', false)
+		returning id`).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	migrated := make(chan error, 1)
+	go func() { migrated <- runner.Migrate(ctx) }()
+	waitForQueuedLock(t, db, "events", "ShareRowExclusiveLock")
+	if err := held.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-migrated:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	var cut int64
+	if err := runner.Pool.QueryRow(ctx, `select through_event from session_projects_backfill`).Scan(&cut); err != nil {
+		t.Fatal(err)
+	}
+	if event <= 0 || cut != event {
+		t.Fatalf("old event %d committed while trigger installation waited; installation cut is %d", event, cut)
+	}
+}
+
+func TestAReadRoleCannotAttachTheSessionProjectsWriter(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := openTestStore(t)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `set local role pg_read_all_data;
+		create temp table other_event_feed (id bigint)`); err != nil {
+		t.Fatalf("create a table owned by the read role: %v", err)
+	}
+	_, err = tx.Exec(ctx, `create trigger other_writer after insert on other_event_feed for each row
+		execute function public.events_session_projects_inserted()`)
+	var denied *pgconn.PgError
+	if !errors.As(err, &denied) || denied.Code != "42501" || !strings.HasSuffix(denied.Message, "events_session_projects_inserted") {
+		t.Fatalf("read role attached the owner-only trigger or met a different error: %v", err)
+	}
+}
 
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
 // up-migration identities from testdata/older_migrations.txt and body digests from
@@ -205,6 +276,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261222194902_agent_token_scopes_settings": {
 			"agent_tokens": {"AccessExclusiveLock"},
+		},
+		"20261223161937_session_projects_writer": {
+			"events":                  {"ShareRowExclusiveLock"},
+			"session_projects":        {"RowExclusiveLock"},
+			"session_projects_filled": {"RowExclusiveLock"},
 		},
 	}
 

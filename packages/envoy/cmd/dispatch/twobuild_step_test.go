@@ -11,7 +11,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -94,6 +97,75 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 			}
 		}
 	})
+}
+
+func TestThePreviousBuildsSessionProjectWritesUseStoredProof(t *testing.T) {
+	t.Parallel()
+	previous := openPreviousBuild(t)
+	dsn := storetest.Empty(t)
+	db := openReleaseDB(t, dsn)
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	const origin = "https://dispatch-under-test.example"
+	const token = "a-session-project-test-token"
+	const proved, unproved = "ses_old_writer_proved", "ses_old_writer_unproved"
+	const historical = "ses_old_writer_historical"
+	broker.Says(token, ciphertoken.Introspection{
+		Active: true, Session: proved, Person: dispatchTestLogin, ProjectScope: ciphertoken.ProjectScopePerson,
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID,
+		Thumbprint: caller.JKT(),
+	})
+	old := startDispatchProcessWith(t, dsn, dispatchOptions{
+		Binary: previous.path("envoy-dispatch"),
+		Env: map[string]string{
+			"DISPATCH_SERVER_URL":                       origin,
+			"DISPATCH_AGENT_SECRETS_URL":                broker.Server.URL,
+			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "account-token", "fixture-account-token\n"),
+		},
+	})
+	old.waitHealthy(t)
+	if migrateRead[bool](t, db, `
+		select exists (select 1 from pg_trigger where tgrelid = 'events'::regclass and tgname = 'events_session_projects_inserted')`) {
+		t.Skip("the previous release already installed the session projects writer")
+	}
+	old.createProject(t, "ROLL", "Written on an earlier Dispatch build")
+	issue, _ := old.createIssueIn(t, "ROLL", "Comments by two credentials", "# Choose a release train")
+	path := "/api/v1/issues/" + issue + "/comments"
+	shared := http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
+	if answer := old.send(t, http.MethodPost, path, `{"body":"History before trigger installation","actor":{"kind":"session","id":"`+historical+`"}}`,
+		shared); answer.status != http.StatusCreated {
+		t.Fatalf("historical append on the earlier build: %s", answer)
+	}
+	eventID := migrateRead[int64](t, db, `
+		select id from events where issue_key = $1 and type = 'comment.created' and actor->>'id' = $2`, issue, historical)
+	releaseResult(t, migrateEnv(t, dsn), 0, "", "migrate")
+	if got := migrateRead[int](t, db, `select count(*) from session_projects_filled`); got != 1 {
+		t.Fatalf("candidate migrate committed %d fill markers, want 1", got)
+	}
+	if cut := migrateRead[int64](t, db, `select through_event from session_projects_backfill`); eventID <= 0 || cut < eventID {
+		t.Fatalf("historical event %d is outside the installation cut %d", eventID, cut)
+	}
+	signed := caller.Signed(t, http.MethodPost, origin+path, token)
+	if answer := old.send(t, http.MethodPost, path, `{"body":"Verified on the earlier build"}`, signed.Header); answer.status != http.StatusCreated {
+		t.Fatalf("broker-token append on the earlier build: %s", answer)
+	}
+	if answer := old.send(t, http.MethodPost, path, `{"body":"Named by the body on the earlier build","actor":{"kind":"session","id":"`+unproved+`"}}`,
+		shared); answer.status != http.StatusCreated {
+		t.Fatalf("shared-token append on the earlier build: %s", answer)
+	}
+	for _, row := range []struct {
+		id    string
+		proof bool
+		pairs int
+	}{{historical, false, 1}, {proved, true, 1}, {unproved, false, 0}} {
+		proof := migrateRead[bool](t, db, `
+			select coalesce((actor->'proven') = 'true'::jsonb, false)
+			from events where issue_key = $1 and type = 'comment.created' and actor->>'id' = $2`, issue, row.id)
+		pairs := migrateRead[int](t, db, `select count(*) from session_projects where project_key = 'ROLL' and session_id = $1`, row.id)
+		if proof != row.proof || pairs != row.pairs {
+			t.Errorf("previous build event for %s: proof=%t, pairs=%d; want proof=%t, pairs=%d", row.id, proof, pairs, row.proof, row.pairs)
+		}
+	}
 }
 
 //nolint:paralleltest // it restarts the earlier build's process while this tree's runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.

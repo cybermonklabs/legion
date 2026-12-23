@@ -7,6 +7,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -49,6 +52,7 @@ const (
 	sessionTitlesReleasePass
 	versionCountsReleasePass
 	issueSessionsReleasePass
+	sessionProjectsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -133,6 +137,21 @@ var releasePasses = [...]releasePass{
 			filled, err := env.Database.FillIssueSessions(ctx)
 			if err == nil && filled > 0 {
 				slog.Info("dispatch: filled issue_sessions", "rows", filled)
+			}
+			return err
+		},
+	},
+	sessionProjectsReleasePass: {
+		Name: readiness.PassSessionProjectsFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			var filled int64
+			err := pgx.BeginTxFunc(ctx, env.Database.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+				var err error
+				filled, err = access.FillSessionProjects(ctx, tx)
+				return err
+			})
+			if err == nil && filled > 0 {
+				slog.Info("dispatch: filled session_projects", "pairs", filled)
 			}
 			return err
 		},

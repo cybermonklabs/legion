@@ -10,8 +10,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -62,6 +64,71 @@ func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	if rows[0]["capabilities"] == nil || rows[0]["roles"] == nil {
 		t.Fatalf("missing slices must encode as []: %v", rows[0])
 	}
+}
+
+func TestAgentsListUsesSessionSightBeforeAndAfterFill(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedExec(t, database, "projects and session pairs", `
+		insert into projects (key, name, owner, default_assignee, visibility) values
+			('OPEN', 'Open', 'bob', 'bob', 'public'), ('HUSH', 'Hush', 'bob', 'bob', 'private');
+		insert into people (email, member_kind) values ('reader@example.com', 'restricted');
+		insert into session_projects (session_id, project_key) values
+			('public', 'OPEN'), ('private', 'HUSH'), ('fields-private', 'OPEN');
+	`)
+	listenerURL, _ := sessionsListener(t, `[
+		{"session_id":"public","title":"Public","last_seen":200,"projects":["OPEN"]},
+		{"session_id":"private","title":"Private act","last_seen":100,"projects":["OPEN"]},
+		{"session_id":"fields-private","title":"Private current title","last_seen":300,"projects":["HUSH"]},
+		{"session_id":"own","title":"Own","last_seen":400,"projects":["HUSH"]}]`)
+	rig := newBrokerTokenRigOn(t, testServerOptions{store: database, envoyURL: listenerURL})
+	caller := newBrokerCaller(t)
+	const token = "an-agents-list-viewer"
+	viewerToken := personScopedTokenAnswer(caller.jkt)
+	viewerToken.Session = "own"
+	rig.broker.Says(token, viewerToken)
+	check := func(login string, want []string) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/agents"
+			var response *httptest.ResponseRecorder
+			if login == "" {
+				response = rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+			} else {
+				response = dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
+			}
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s agents: status %d: %s", version, response.Code, response.Body.String())
+			}
+			var rows []agentResponse
+			if version == "v1" {
+				rows = decodeBody[[]agentResponse](t, response)
+			} else {
+				rows = decodeBody[page[agentResponse]](t, response).Items
+			}
+			got := make([]string, 0, len(rows))
+			for _, row := range rows {
+				got = append(got, row.SessionID)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s agents = %v, want %v", version, got, want)
+			}
+		}
+	}
+	check("alice", []string{})
+	check("reader@example.com", []string{})
+	check("", []string{"own"})
+	seedExec(t, database, "committed fill marker", `insert into session_projects_filled default values`)
+	viewer, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identityVisible bool
+	if err := database.Pool.QueryRow(t.Context(), `select `+access.SessionClause("'fields-private'", "$1"),
+		access.VisibilityArgument(viewer)).Scan(&identityVisible); err != nil || !identityVisible {
+		t.Fatalf("fields-private must pass session sight but fail only the current-fields rule: visible=%t err=%v", identityVisible, err)
+	}
+	check("alice", []string{"public"})
 }
 
 // GET /api/v1/agents carries the machine label the listener answered for a session, beside its
