@@ -651,7 +651,6 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	deps := r.ctx.apiDeps
 	deps.ReferenceReadGate = r.gateAPIV1Member
 	background := api.Register(mux, r.ctx.lifetime, deps)
-	rumForwardRoute.HandleFunc(mux, accesslog.HandlerFunc(rumForwardRoute.Pattern(), background.DecideServiceToken(r.forwardRUM)))
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
@@ -673,7 +672,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete)))
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami)))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
-	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM)))
+	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), background.DecideServiceToken(r.forwardRUM))))
 	// The proxy's calls to GitHub count under a kind of their own, apart from the API's rows.
 	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)

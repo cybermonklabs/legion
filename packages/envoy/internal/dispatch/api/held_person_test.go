@@ -457,7 +457,7 @@ func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 	broker := newFakeBrokerRig(t)
 	broker.bodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"rec1","kind":"launcher_credential","state":"pending"}`
 	stub := ciphertokentest.NewStubBroker(t)
-	handler, database, _ := newTestServer(t, testServerOptions{
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		agentSecretsURL: broker.server.URL,
 		brokerTokens:    stubBrokerTokens(t, stub),
 		standing:        standingAnswers{},
@@ -497,11 +497,11 @@ func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 	} {
 		for _, route := range decisionRoutes {
 			t.Run(credential.name+", "+route.name, func(t *testing.T) {
-				served := broker.relaysSince(0)
+				priorRelays := broker.relaysSince(0)
 				if response := decideWhileTheBodyArrives(t, handler, credential.request(route), route.body, func() {}); response.Code != http.StatusOK {
 					t.Fatalf("the decision while alice is not held = %d %s, want 200", response.Code, response.Body.String())
 				}
-				if relayed := broker.relaysSince(len(served)); !slices.ContainsFunc(relayed, func(relay credentialRelay) bool { return relay.route == route.relayed }) {
+				if relayed := broker.relaysSince(len(priorRelays)); !slices.ContainsFunc(relayed, func(relay credentialRelay) bool { return relay.route == route.relayed }) {
 					t.Fatalf("the decision while alice is not held reached the broker as %v, want %s among them", relayed, route.relayed)
 				}
 				if credential.whoami != nil {
@@ -511,9 +511,13 @@ func TestAHeldApproverRelaysNoApproval(t *testing.T) {
 				}
 
 				before := len(broker.relaysSince(0))
-				defer releasePerson(t, database, "alice")
+				defer func() {
+					releasePerson(t, database, "alice")
+					served.deps.IdentityCache.ForgetLogin("alice")
+				}()
 				response := decideWhileTheBodyArrives(t, handler, credential.request(route), route.body, func() {
 					holdPerson(t, database, "alice", credential.earlier)
+					served.deps.IdentityCache.ForgetLogin("alice")
 				})
 				refusal := requireHeldRefusal(t, response, "the decision whose body arrived once alice was held")
 				if credential.earlier != "" && !strings.Contains(refusal.Error, "alice") {
