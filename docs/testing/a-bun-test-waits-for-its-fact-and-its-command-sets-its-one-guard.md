@@ -35,6 +35,7 @@
 
 - A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` script of `packages/cipher-client` does. `packages/envoy-client`, `packages/pi-envoy` and `packages/pi-legion` load it through their `bunfig.toml`, so a bare `bun test` there loads it too.
   The preload marks the start of each row, the end of each row's body, the end of each row and the start of a run, so each wait of a row ends before the row's guard, and so does a wait in a `beforeAll` or in a row's first `afterEach`.
+  Under Bazel it also fails, by its name, a row still running a second after the end of the test's budget and a row that starts after that end ([What a Bun test's waits end by under Bazel](running-tests-with-bazel.md#what-a-bun-tests-waits-end-by-under-bazel)).
   Without it a wait counts from its own start, and its failure says so.
   A hook that no mark directly precedes counts from an earlier mark, so its waits end earlier than its own clock would allow, never later (`packages/test-fixtures/src/row-deadline.ts`).
   So a row's second `afterEach` counts from the mark before its first, and the time the first took is gone from it.

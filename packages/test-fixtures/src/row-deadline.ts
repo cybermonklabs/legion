@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, jest } from "bun:test";
-import { markRow } from "./deadline";
+import { markRow, startRow } from "./deadline";
 
 // The row-deadline preload. A `bun test` command whose rows wait through
 // `@legion/test-fixtures/wait` loads it (docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md, "A Bun test waits for its fact, and its
@@ -37,6 +37,13 @@ import { markRow } from "./deadline";
 // mark is one per process, so a concurrent sibling that starts later moves it on: a wait of the
 // earlier row can then end after that row's guard, which Bun's own timeout then reports in its
 // place.
+//
+// Under Bazel each row is also counted from its preload `beforeEach` to its first `afterEach`
+// (`./deadline`'s `startRow`): a row still running a second after the end of the test's budget
+// fails, named, and so does a row that starts after that end, where Bazel's TERM would end the run
+// as a TIMEOUT that names no row. A row blocked in a synchronous call (a `spawnSync` with no
+// timeout, `Atomics.wait`, a loop that never yields) holds the event loop, so no alarm runs and
+// Bazel's TERM still ends it.
 
 function mark(): void {
   if (!jest.isFakeTimers()) markRow();
@@ -51,13 +58,28 @@ function concurrentRefusal(error: unknown): boolean {
   return error instanceof Error && error.message.includes("inside a concurrent test");
 }
 
+/** The ends of concurrent rows, which take no `afterEach` of their own: the preload's ends one
+ *  for each, in turn. */
+const concurrentEnds: (() => void)[] = [];
+
 beforeAll(mark);
 beforeEach(() => {
+  const end = startRow();
   mark();
   try {
-    afterEach(mark);
+    afterEach(() => {
+      end();
+      mark();
+    });
   } catch (error) {
-    if (!concurrentRefusal(error)) throw error;
+    if (!concurrentRefusal(error)) {
+      end();
+      throw error;
+    }
+    concurrentEnds.push(end);
   }
 });
-afterEach(mark);
+afterEach(() => {
+  concurrentEnds.shift()?.();
+  mark();
+});

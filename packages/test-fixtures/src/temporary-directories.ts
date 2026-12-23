@@ -204,6 +204,9 @@ async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
   const bound = budgetBound();
   const part = `the removal of ${directories.join(", ")}`;
+  if (bound !== undefined && bound.leftMs <= 0) {
+    throw new Error(`${part} did not run: ${bound.end}, passed before it started`);
+  }
   const removal = await onHookClock(() =>
     spawnWithinAsync(
       bound === undefined

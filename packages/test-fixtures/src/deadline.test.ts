@@ -224,3 +224,74 @@ test("a row whose directory's removal is held", () => {
   expect(run.output).toContain(NAMED_BUDGET);
   expect(run.output).toContain("did not end within its bound");
 });
+
+test("a temporary directory's removal that would start after the end of Bazel's budget does not run, and its hook says so", async () => {
+  const end = Date.now() - 1_000;
+  const body = `import { test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { temporaryDirectories } from ${TEMPORARY};
+const make = temporaryDirectories("removal-after-budget");
+test("a row whose directory's removal starts after Bazel's budget", () => {
+  writeFileSync(import.meta.path.replace(/\\.test\\.ts$/, ".json"), JSON.stringify({ made: make() }));
+});
+`;
+  const run = await childRun({ late: body }, ["--timeout", "600000"], { [BUDGET]: String(end) });
+  expect(run.exitCode).not.toBe(0);
+  expect(run.output).toContain(
+    `the removal of ${String(run.read("late")["made"])} did not run: the end of the Bazel ` +
+      `test's budget, ${new Date(end).toISOString()} ${NAMED_BUDGET}, passed before it started`
+  );
+  expect(run.output).not.toContain("within its bound");
+});
+
+test("a row hung outside any wait fails by its name a second after the end of Bazel's budget, and a row after it at once", async () => {
+  const end = Date.now() + 3_000;
+  const body = `import { test } from "bun:test";
+test("a hung row", async () => {
+  await new Promise(() => undefined);
+});
+test("a row after the hung one", () => {});
+`;
+  const run = await childRun({ hung: body }, ["--timeout", "15000", ...PRELOAD], {
+    [BUDGET]: String(end),
+  });
+  const named = `the end of the Bazel test's budget, ${new Date(end).toISOString()} ${NAMED_BUDGET}`;
+  expect(run.exitCode).not.toBe(0);
+  expect(run.output).toContain(`this row was still running 1000 ms after ${named}`);
+  expect(run.output).toContain("(fail) a hung row");
+  expect(run.output).toContain(`this row started after ${named}`);
+  expect(run.output).toContain("(fail) a row after the hung one");
+});
+
+test("a row that starts after the end of Bazel's budget fails at once, by its name", async () => {
+  const end = Date.now() - 1_000;
+  const body = `import { test } from "bun:test";
+test("a late row", () => {});
+`;
+  const run = await childRun({ late: body }, ["--timeout", "15000", ...PRELOAD], {
+    [BUDGET]: String(end),
+  });
+  expect(run.exitCode).not.toBe(0);
+  expect(run.output).toContain(
+    `this row started after the end of the Bazel test's budget, ${new Date(end).toISOString()} ` +
+      `${NAMED_BUDGET}, so it fails at once`
+  );
+  expect(run.output).toContain("(fail) a late row");
+});
+
+test("a wait racing the end of Bazel's budget fails its row with its own words, not the hung row's", async () => {
+  const body = `import { test } from "bun:test";
+import { until } from ${WAIT};
+test("a row whose wait races the budget", async () => {
+  await until("a fact that never comes", () => false);
+});
+`;
+  const run = await childRun({ racing: body }, ["--timeout", "15000", ...PRELOAD], {
+    [BUDGET]: String(Date.now() + 3_000),
+  });
+  expect(run.exitCode).not.toBe(0);
+  expect(run.output).toContain(
+    "until gave up waiting for a fact that never comes, at the end of the Bazel test's budget"
+  );
+  expect(run.output).not.toContain("still running");
+});

@@ -155,8 +155,10 @@ Where that value is empty or not whole seconds, the runner counts `TEST_TIMEOUT`
 It exports the end once, so `bun test`, a script's `bun test` and each `--parallel` worker read one moment.
 Each wait of `@legion/test-fixtures/wait`, and `turnsUntil`, ends at the earlier of that end and its row's guard less the guard's margin, and its failure names which of the two it was ([A Bun test waits for its fact, and its command sets its one guard](a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md)).
 Bazel's TERM at `TEST_TIMEOUT` ends a run as a `TIMEOUT` that names no wait, and a small target has 60 s under CI's `--test_timeout=60,300,900,4200`, much less than a guard of several minutes.
-The removal of a temporary directory (`@legion/test-fixtures/temporary-directories`), which runs in a hook of no limit, is killed at that end too, and its hook fails naming the directories.
-A wait that does not go through `@legion/test-fixtures/deadline` (an `await` of its own, a timer) reads none of it.
+The removal of a temporary directory (`@legion/test-fixtures/temporary-directories`), which runs in a hook of no limit, is killed at that end too, and its hook fails naming the directories; a removal that would start after that end does not run, and its hook says so.
+Under the row-deadline preload a row still running 1 s after that end fails by its name, whatever it waits on; that second gives a wait that races the end the time to fail first, in its own words.
+A row that starts after that end fails at once.
+A row blocked in a synchronous call (a `spawnSync` with no timeout, `Atomics.wait`, a loop that never yields) holds Bun's event loop, so nothing in the process can end it, and Bazel's TERM still ends the run as a `TIMEOUT`.
 
 ## Tests that start containers
 

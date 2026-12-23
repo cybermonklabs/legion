@@ -226,6 +226,8 @@ function epochMs(name: string, raw: string): Date {
 interface Budget {
   /** The end on `performance.now()`'s clock. */
   readonly at: number;
+  /** The end in words; `source` is the same words after "at". */
+  readonly end: string;
   readonly source: string;
   readonly alarm: Alarm;
 }
@@ -240,23 +242,77 @@ const budget: Budget | undefined = (() => {
   if (raw === undefined || raw === "") return undefined;
   const end = epochMs(BUDGET_VARIABLE, raw);
   const at = end.getTime() - performance.timeOrigin;
-  return {
-    at,
-    source:
-      `at the end of the Bazel test's budget, ${end.toISOString()} ` +
-      `(${BUDGET_VARIABLE}, which bazel/bun/runner.sh exports)`,
-    alarm: alarmAfter(at - performance.now()),
-  };
+  const words =
+    `the end of the Bazel test's budget, ${end.toISOString()} ` +
+    `(${BUDGET_VARIABLE}, which bazel/bun/runner.sh exports)`;
+  return { at, end: words, source: `at ${words}`, alarm: alarmAfter(at - performance.now()) };
 })();
 
 /**
  * The bound of a wait of this package's that no row's guard holds (`./temporary-directories`'
  * removal, which runs in hooks of no limit): the milliseconds left before the end of the Bazel
- * test's budget, and its words; undefined outside Bazel, where nothing bounds such a wait.
+ * test's budget, and its words.
  */
-export function budgetBound(): { readonly leftMs: number; readonly source: string } | undefined {
+export interface BudgetBound {
+  readonly leftMs: number;
+  readonly end: string;
+  readonly source: string;
+}
+
+/** The budget's bound now; undefined outside Bazel, where nothing bounds such a wait. */
+export function budgetBound(): BudgetBound | undefined {
   if (budget === undefined) return undefined;
-  return { leftMs: Math.floor(budget.at - performance.now()), source: budget.source };
+  return {
+    leftMs: Math.floor(budget.at - performance.now()),
+    end: budget.end,
+    source: budget.source,
+  };
+}
+
+/**
+ * How long after the end of the Bazel test's budget a row still running fails. A wait of `./wait`
+ * that races that end gives up at it, and its own failure, naming what it waited for, ends the row
+ * first: from a wait's throw to the runner's exit took 0.04 s (the margin's measurement in
+ * `bazel/bun/runner.sh`), well inside this second, itself inside that 5 s margin.
+ */
+const ROW_GRACE_MS = 1_000;
+
+/** The rows of the row-deadline preload running now: more than one only beside concurrent rows. */
+let rowsRunning = 0;
+
+if (budget !== undefined) {
+  const { end } = budget;
+  // A throw in this callback fails the row Bun is running, by its name, and Bun goes on to the next
+  // row; measured on Bun 1.4.4, also under `jest.useFakeTimers()`.
+  void alarmAfter(budget.at + ROW_GRACE_MS - performance.now()).reached.then(() => {
+    if (rowsRunning > 0) {
+      throw new Error(
+        `this row was still running ${ROW_GRACE_MS} ms after ${end}, so it fails here, before ` +
+          "Bazel's TERM ends the run as a TIMEOUT that names no row"
+      );
+    }
+  });
+}
+
+/**
+ * The start of a row, for the row-deadline preload; it returns the row's end, which counts once
+ * however often it is called. Under Bazel a row that starts after the end of the test's budget
+ * fails at once.
+ */
+export function startRow(): () => void {
+  if (budget?.alarm.passed === true) {
+    throw new Error(
+      `this row started after ${budget.end}, so it fails at once, before Bazel's TERM ends the ` +
+        "run as a TIMEOUT that names no row"
+    );
+  }
+  rowsRunning += 1;
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    rowsRunning -= 1;
+  };
 }
 
 export function markRow(): void {
