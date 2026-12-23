@@ -51,6 +51,7 @@ go_test(
     name = "mergebotstore_test",
     srcs = [
         "acceptance_gap_regression_test.go",
+        "export_test.go",
         "group_at_test.go",
         "group_database_time_test.go",
         "group_judgement_order_test.go",
@@ -98,6 +99,7 @@ go_test(
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",

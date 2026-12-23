@@ -249,6 +249,7 @@ go_test(
         "main_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
+        "moved_write_checks_test.go",
         "open_heads_owed_test.go",
         "parent_agent_test.go",
         "parent_move_hold_test.go",
