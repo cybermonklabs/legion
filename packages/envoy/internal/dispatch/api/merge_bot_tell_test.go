@@ -54,7 +54,7 @@ func newTellerCaseLeaving(t *testing.T, mode string, leave func(*mergebot.Stagin
 		t.Fatalf("group: %t %v", ok, err)
 	}
 	staging := mergebot.Staging{Repo: group.Repo, ID: uuid.Must(uuid.NewV7()), Group: group.ID, BaseSHA: group.BaseSHA, Members: group.Members}
-	if ok, err := s.StartStaging(ctx, staging); err != nil || !ok {
+	if ok, err := s.StartStaging(ctx, staging, nil); err != nil || !ok {
 		t.Fatalf("staging: %t %v", ok, err)
 	}
 	left := mergebot.StagingLeft{Repo: group.Repo, Staging: staging.ID, Number: 2, Head: group.Members[0].Head, IssueKey: "HIDDEN-1", Reason: mergebot.LeftConflict, Test: "pkg/x.go"}
