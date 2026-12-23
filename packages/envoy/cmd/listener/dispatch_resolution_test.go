@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -68,40 +70,23 @@ const (
 	// this module reaches, so the rig passes a short one; a row reads it only as a lower bound of
 	// when the wake is stored, which a slow machine can only make later.
 	dispatchRigAgentWait = 200 * time.Millisecond
-	// dispatchLookupBound is Dispatch's bound on one listener lookup of a comment's mention
-	// (mentionLookupTimeout in internal/dispatch/api, unexported there), timed on Dispatch's clock.
-	dispatchLookupBound = 250 * time.Millisecond
-	// retryPause is the pause before Dispatch's first take-over retry of a send
-	// (takeoverFirstBackoff in internal/dispatch/api, unexported there); each later pause doubles
-	// the one before, up to retryPauseMax (takeoverPauses).
-	retryPause = 250 * time.Millisecond
-	// retryPauseMax is the longest of Dispatch's take-over pauses (takeoverMaxBackoff in
-	// internal/dispatch/api, unexported there): each pause doubles the one before, from
-	// retryPause, up to it (takeoverPauses).
-	retryPauseMax = 2 * time.Second
+	// rigTakeoverWindow is the listener take-over window of every rig's Dispatch whose API runs on
+	// a fake (DepsInput.ListenerTakeoverWindow, newDispatchRigOn): so short that the relay's first
+	// "no live session" answer settles the attempt. The relay judges the window on the API's clock
+	// (relayNow) from the first try the database stamped (delivery_intents.first_tried_at), and a
+	// fake that stands still never reaches the end of production's twelve seconds; the window
+	// itself is the relay's, proven in internal/dispatch/api.
+	rigTakeoverWindow = time.Millisecond
 )
 
-// takeoverPauses is Dispatch's take-over backoff (takeoverRetry), the pause before each retry of a
-// send in turn: retryPause, and each later one twice the one before until the pauses reach
-// retryPauseMax, which every later pause repeats. Every row here that moves a clock past a pause
-// reads the pause from it (rigClockSteps, dispatchRoleMessageOnClock).
-func takeoverPauses() []time.Duration {
-	pauses := []time.Duration{retryPause}
-	for pause := retryPause; pause < retryPauseMax; {
-		pause = min(2*pause, retryPauseMax)
-		pauses = append(pauses, pause)
-	}
-	return pauses
-}
-
 // rigClockSteps are the spans past its present that a rig's fake clock is moved by
-// (dispatchRig.step), each the bound or the pause one wait of the rig's arms on it: the cold
-// listener's bound on one read of a session (roleHolderReadTimeout), Dispatch's bound on one lookup
-// of a comment's mention (dispatchLookupBound), and Dispatch's pauses between the tries of a send
-// through a listener take-over (takeoverPauses). A listener call's window, Dispatch's bound on one
-// HTTP call to the listener (contracts.ListenerCallTimeout, 5 s), is none of them, so no move ends
-// a call Dispatch has in flight: the listener's own answer ends each.
-var rigClockSteps = append([]time.Duration{roleHolderReadTimeout, dispatchLookupBound}, takeoverPauses()...)
+// (dispatchRig.step), each the bound one wait of the rig's arms on it: the cold listener's bound
+// on one read of a session (roleHolderReadTimeout). A listener call's window, Dispatch's bound on
+// one HTTP call to the listener (contracts.ListenerCallTimeout, 5 s), is not one of them, so no
+// move ends a call Dispatch has in flight: the listener's own answer ends each. The relay's pauses
+// between the tries of a send are none either: the outbox runs on the real clock
+// (relayIntentsBeside).
+var rigClockSteps = []time.Duration{roleHolderReadTimeout}
 
 // dispatchRig is the pair of services one test here drives.
 type dispatchRig struct {
@@ -176,6 +161,9 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 	rig := &dispatchRig{warm: warm, cold: cold, database: migratedDispatchDatabase(t), deliveryLog: deliveryLog, clock: clocked.fake, sessionClock: sessionClock}
 	rig.dispatch = queueingDispatchMux(t, rig.database, listener.URL, warm.client, dispatchClock, func(input *dispatchapi.DepsInput) {
 		presentAccountToken(input, tokenFile)
+		if clocked.fake != nil {
+			input.ListenerTakeoverWindow = rigTakeoverWindow
+		}
 	})
 	return rig
 }
@@ -240,8 +228,8 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
 	machineID := "dispatch-" + id.New()
-	dedupeCache := dedupe.New(10 * time.Minute)
-	attemptCache := dedupe.New(5 * time.Minute)
+	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
+	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(dedupeCache.Stop)
 	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()
@@ -349,8 +337,9 @@ func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 // listener under test as its ENVOY_URL, queueing a person's targeted message for a session no store
 // of the listener's holds through publisher, as cmd/dispatch queues it through its NATS client,
 // and calling the listener with the credential configure gives it, where configure is set. A nil
-// publisher is the deployment with no NATS, which queues none. Its bounds and pauses run on clk
-// (DepsInput.Clock), the real clock when clk is nil, as every deployment's do.
+// publisher is the deployment with no NATS, which queues none. Its bounds run on clk
+// (DepsInput.Clock), the real clock when clk is nil, as every deployment's do; the relay beside it
+// runs on the real clock (relayIntentsBeside).
 func queueingDispatchMux(
 	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, clk clock.Clock, configure func(*dispatchapi.DepsInput),
 ) http.Handler {
@@ -402,14 +391,114 @@ func queueingDispatchMux(
 	mux := http.NewServeMux()
 	// The wait returns once the server's lifetime, t.Context(), is cancelled, which it is just
 	// before the cleanups run, and it must finish before the database pool closes — the cleanup
-	// registered first, so the one registered here runs first.
-	t.Cleanup(dispatchapi.Register(mux, t.Context(), deps).Wait)
+	// registered first, so the one registered here runs first. The relay beside it stops first.
+	background := dispatchapi.Register(mux, t.Context(), deps)
+	t.Cleanup(background.Wait)
+	relayIntentsBeside(t, database, broker, background)
 	return mux
 }
 
+// relayIntentsBeside runs the outbox's relay of the delivery intents the Dispatch API's writes
+// commit beside that API, as cmd/dispatch runs it: no write of Dispatch sends anything itself
+// (dispatch://INFRA-7343). It has no publisher, so it publishes no event: it is the relay-only
+// loop a deployment with NATS off runs. It stops before the API's wait.
+//
+// It runs on the real clock whatever the API's: a try it backs off is due when the database's
+// clock passes the next_attempt_at the try wrote, which no fake of the rig's moves, so its pause
+// is one of production's (retry.Delay). Each try runs the API's own send, whose bounds are the
+// API's clock's.
+//
+// The rig's API has no settle-notice hub (DepsInput.Notices), so a message's create answers the
+// attempt its write committed, pending, and a row reads the attempt the relay settles from the
+// store (awaitTry).
+func relayIntentsBeside(t *testing.T, database *dispatchstore.Store, broker *events.Broker, background dispatchapi.Background) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: database, Broker: broker, Listen: database.Pool.Listener,
+			Intents: background.RelayIntent,
+		}).Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "Dispatch's relay of delivery intents to stop", stopped)
+	})
+}
+
+// relayTry is a post's first attempt as Dispatch's store holds it, with what the relay has
+// recorded of its tries on the attempt's delivery intent: how many it backed off, and the last
+// one's failure; and whether the attempt holds a live claim, which no older build's sender takes.
+type relayTry struct {
+	attempt   rigDelivery
+	tries     int
+	lastError *string
+	claimed   bool
+}
+
+func (try relayTry) String() string {
+	session, failure, last := "", "", ""
+	if try.attempt.SessionID != nil {
+		session = *try.attempt.SessionID
+	}
+	if try.attempt.Error != nil {
+		failure = *try.attempt.Error
+	}
+	if try.lastError != nil {
+		last = *try.lastError
+	}
+	return fmt.Sprintf("attempt %s to %q (error %q, claimed %t), %d tries backed off, the last failing %q",
+		try.attempt.State, session, failure, try.claimed, try.tries, last)
+}
+
+// messageTry and mentionTry read the first attempt of a message, or of a comment's mention of
+// target, beside its delivery intent. The claim is judged as an older build's sender judges it
+// (model.DeliveryClaimFreeRowSQL).
+var (
+	messageTry = `
+		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
+		from message_deliveries d
+		join delivery_intents i on i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt
+		where d.message_id = $1 and d.attempt = 1`
+	mentionTry = `
+		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
+		from comment_deliveries d
+		join delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
+		where d.comment_id = $1 and d.target = $2 and d.attempt = 1`
+)
+
+// tried holds of an attempt the relay has tried: settled, or pending with a try backed off.
+func tried(try relayTry) bool { return try.attempt.State != "pending" || try.tries > 0 }
+
+// settled holds of an attempt the relay has settled.
+func settled(try relayTry) bool { return try.attempt.State != "pending" }
+
+// awaitTry reads the first attempt of the post args name (query, messageTry or mentionTry) from
+// the rig's store until done holds of it, moving the rig's clock past each bound a try of the
+// relay waits on (step), and answers it as it then stands.
+func (rig *dispatchRig) awaitTry(t *testing.T, what, query string, done func(relayTry) bool, args ...any) relayTry {
+	t.Helper()
+	var try relayTry
+	testwait.Until(t, what, func() (string, bool) {
+		try = relayTry{}
+		if err := rig.database.Pool.QueryRow(t.Context(), query, args...).Scan(
+			&try.attempt.SessionID, &try.attempt.State, &try.attempt.Error, &try.tries, &try.lastError, &try.claimed,
+		); err != nil {
+			t.Fatalf("read the first attempt of %v and its delivery intent: %v", args, err)
+		}
+		if done(try) {
+			return try.String(), true
+		}
+		return try.String() + "; " + rig.step(), false
+	})
+	return try
+}
+
 // step moves the rig's fake (newDispatchRigOn) to the earliest deadline pending on it, when that
-// deadline lies one of rigClockSteps past the fake's present: the bound or the pause one of the
-// rig's waits armed there and waits out. It reads the deadlines and moves under one hold of the
+// deadline lies one of rigClockSteps past the fake's present: the bound one of the rig's waits
+// armed there and waits out. It reads the deadlines and moves under one hold of the
 // fake's lock (clocktest.Fake.SetWhen), so nothing is armed between the reading and the move, and
 // it moves past no deadline it did not read: a deadline another span off, a listener call's window
 // among them, holds the fake where it stands until whatever armed it stops it. It answers what it
@@ -745,12 +834,12 @@ type rigFailure struct {
 	Error string `json:"error"`
 }
 
-// mention posts one comment mentioning sessionID and returns its mention's attempt once settled.
-// The create answers with the attempt pending and the mention sender settles it after that, on
-// the server's lifetime, so the comment is read back until the attempt carries its outcome. On a
-// rig with a fake, the create and the sender wait out what they arm on it, and the rig's clock is
-// moved past each (asHumanMovingClock, step).
-func (rig *dispatchRig) mention(t *testing.T, issueKey, sessionID, body string) rigDelivery {
+// mention posts one comment mentioning sessionID and returns its mention's first attempt once
+// done holds of it (awaitTry: tried or settled). The create answers the attempt pending: the relay
+// beside the rig's Dispatch sends it after the commit and settles it, or backs it off
+// (relayIntentsBeside). On a rig with a fake, the create and the relay's try wait out what they arm
+// on it, and the rig's clock is moved past each (asHumanMovingClock, step).
+func (rig *dispatchRig) mention(t *testing.T, issueKey, sessionID, body string, done func(relayTry) bool) relayTry {
 	t.Helper()
 	created := rig.asHumanMovingClock(t, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
 		"body":     body,
@@ -762,25 +851,7 @@ func (rig *dispatchRig) mention(t *testing.T, issueKey, sessionID, body string) 
 			sessionID, created.Code, created.Body.String())
 	}
 	comment := decodeRigBody[rigComment](t, created)
-	var settled rigDelivery
-	testwait.Until(t, "the attempt of the mention of "+sessionID+" to settle", func() (string, bool) {
-		read := rig.asHuman(t, http.MethodGet, "/api/v1/comments/"+comment.ID, nil)
-		if read.Code != http.StatusOK {
-			t.Fatalf("read the comment: status=%d body=%s", read.Code, read.Body.String())
-		}
-		stored := decodeRigBody[struct {
-			Comment rigComment `json:"comment"`
-		}](t, read).Comment
-		if len(stored.Deliveries) != 1 {
-			t.Fatalf("the comment's deliveries = %#v, want the one mention's attempt", stored.Deliveries)
-		}
-		if stored.Deliveries[0].State != "pending" {
-			settled = stored.Deliveries[0]
-			return "settled", true
-		}
-		return fmt.Sprintf("still pending: %#v; %s", stored.Deliveries[0], rig.step()), false
-	})
-	return settled
+	return rig.awaitTry(t, "the relay's try of the mention of "+sessionID, mentionTry, done, comment.ID, "session:"+sessionID)
 }
 
 // A person mentions a session the listener Dispatch asks has not refilled into its cache. Before
@@ -796,7 +867,7 @@ func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
 	planner := rig.registerSession(t, "ses_planner", "Planner")
 	key := rig.issueKey(t, "A mention while the cache refills")
 
-	attempt := rig.mention(t, key, planner.id, "Please take this one.")
+	attempt := rig.mention(t, key, planner.id, "Please take this one.", settled).attempt
 	if attempt.State != "sent" || attempt.Error != nil ||
 		attempt.SessionID == nil || *attempt.SessionID != planner.id {
 		t.Fatalf("the mention's attempt = %#v, want it sent to %s with no failure", attempt, planner.id)
@@ -855,8 +926,10 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 //
 // Dispatch and the cold listener run on one fake clock, as on one machine's: each read of the
 // stalled bucket ends at the listener's own bound (roleHolderReadTimeout) once the rig's clock
-// passes it, the mention's lookup at Dispatch's bound and its sender's tries at Dispatch's
-// take-over pauses, each moved past only once armed at the moment its span names (step). Once the
+// passes it, moved past only once armed at the moment its span names (step). The mention's relay
+// backs its attempt off on that answer, the listener's outage (dispatch://INFRA-7343: a transport
+// failure is tried again for a day), so its attempt stays pending, its try's cause recorded on its
+// delivery intent. Once the
 // broadcast is refused, the stream holds nothing on either session's agent subject
 // (nothingStoredFor), and nothing reaches either session's stand-in before a marker stored after
 // the answer (nothingRelayedTo), which the listener relays behind any copy on any subject the
@@ -890,16 +963,16 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	rig.nothingRelayedTo(t, planner)
 	rig.nothingRelayedTo(t, tester)
 
-	attempt := rig.mention(t, key, planner.id, "Please take this one.")
-	if attempt.State != "failed" || attempt.Error == nil {
-		t.Fatalf("the mention's attempt = %#v, want it failed with a recorded cause", attempt)
+	try := rig.mention(t, key, planner.id, "Please take this one.", tried)
+	if try.attempt.State != "pending" || try.attempt.Error != nil || try.tries < 1 || try.lastError == nil {
+		t.Fatalf("the mention's first try: %s; want its attempt pending, no error on it, and the try backed off with a recorded cause", try)
 	}
 	// "no live session <id>" (contracts.NoLiveSession, then the id) and anything starting with it
-	// alike: that prefix is the contract comment_delivery.go classifies a gone session on, and the
-	// dashboard prints verbatim.
-	if strings.HasPrefix(*attempt.Error, contracts.NoLiveSession+" ") {
-		t.Fatalf("the mention recorded %q, which Dispatch and the dashboard read as a session that has ended",
-			*attempt.Error)
+	// alike: that prefix is the contract the relay retries a gone session on within its take-over
+	// window and then settles the attempt with, and the dashboard prints verbatim.
+	if strings.HasPrefix(*try.lastError, contracts.NoLiveSession+" ") {
+		t.Fatalf("the mention's try recorded %q, which Dispatch and the dashboard read as a session that has ended",
+			*try.lastError)
 	}
 }
 
@@ -1015,11 +1088,12 @@ func (rig *dispatchRig) agentWakesStored(t *testing.T, sessionID string) []bus.S
 // would store nothing and wake nothing, and the person would have to send the message again once
 // the pod is back (#4088).
 //
-// Dispatch tries the listener again through its take-over window before it queues (takeoverRetry:
-// "no live session" may be a listener being replaced), its pauses on its own clock: here a fake,
-// moved past each pause once armed (asHumanMovingClock), so the production window passes with no
-// wall-clock wait. The agent wait is the NATS server's (NakWithDelay), which no clock of this
-// process drives: it is judged by the stream's own record of when it stored the copy and the wake.
+// The create answers the attempt pending: the relay beside Dispatch (relayIntentsBeside) asks the
+// listener, hears "no live session" and queues the message, and the row reads the attempt it
+// settled (awaitTry). The relay's retries through a listener take-over are its own, proven in
+// internal/dispatch/api; this rig's window is rigTakeoverWindow, so the first answer queues. The
+// agent wait is the NATS server's (NakWithDelay), which no clock of this process drives: it is
+// judged by the stream's own record of when it stored the copy and the wake.
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig := newDispatchRigOn(t, rigClock{fake: clocktest.New(time.Now())})
@@ -1050,12 +1124,11 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			t.Fatalf("message %s: status=%d body=%s", tc.session, response.Code, response.Body.String())
 		}
 		message := decodeRigBody[struct {
-			ID         string        `json:"id"`
-			Deliveries []rigDelivery `json:"deliveries"`
+			ID string `json:"id"`
 		}](t, response)
-		if len(message.Deliveries) != 1 || message.Deliveries[0].State != "queued" || message.Deliveries[0].Error != nil ||
-			message.Deliveries[0].SessionID == nil || *message.Deliveries[0].SessionID != tc.session {
-			t.Fatalf("the message's attempt = %#v, want it queued for %s with no failure", message.Deliveries, tc.session)
+		attempt := rig.awaitTry(t, "the relay to settle the message to "+tc.session, messageTry, settled, message.ID)
+		if got := attempt.attempt; got.State != "queued" || got.Error != nil || got.SessionID == nil || *got.SessionID != tc.session {
+			t.Fatalf("the message's attempt: %s; want it queued for %s with no failure", attempt, tc.session)
 		}
 
 		stored, err := rig.warm.client.JS().GetLastMsg(bus.Stream, subject)

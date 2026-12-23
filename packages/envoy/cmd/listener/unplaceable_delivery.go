@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -420,7 +421,7 @@ func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMess
 // cancelled on a shutdown comes back at once, or with a graceful stop's hand-back delay
 // (retryAfter), so the pod that takes the lease next decides it first.
 func sendAgentMessageBack(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	cfg.attemptCache.Clear(item.DedupeKey, sessionID)
+	cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 	cfg.messagesNAKed.Inc()
 	message.retryAfter(cfg.agentWait())
 }

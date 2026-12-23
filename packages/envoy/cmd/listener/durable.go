@@ -354,7 +354,7 @@ const (
 // which the fan-out reports for a stopped or gone follower (reportFollowedWakes), and which this
 // release leaves as it was.
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
-	if bus.ListenerOwnLaneOf(subject) != "" {
+	if bus.ListenerOwnLaneOf(subject) != "" || bus.IsReaderOwnLane(subject) {
 		return durableAcknowledge, 0
 	}
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {

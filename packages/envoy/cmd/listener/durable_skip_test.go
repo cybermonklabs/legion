@@ -110,8 +110,10 @@ func TestTheDurableAcknowledgesARecordOnEveryLaneOfTheListenersOwnUndecoded(t *t
 		}
 		harness.handler(&natsgo.Msg{Subject: subject, Data: undecodable})
 	}
+	rate := contracts.GithubRateSubject(contracts.GithubRateScopeNone, "legion-daemon", "")
+	harness.handler(&natsgo.Msg{Subject: rate, Data: undecodable})
 	if got := decoded(); got != 0 {
-		t.Fatalf("%d records on the listener's own lanes were decoded:\n%s", got, harness.logs.String())
+		t.Fatalf("%d records on non-session lanes were decoded:\n%s", got, harness.logs.String())
 	}
 	harness.handler(&natsgo.Msg{Subject: "notifications.envoy.another", Data: undecodable})
 	if got := decoded(); got != 1 {

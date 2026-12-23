@@ -526,14 +526,15 @@ type PublishResponse struct {
 	RecipientsConnected *int `json:"recipients_connected,omitempty"`
 	// Duplicate reports that the stream already held another request's copy of this message,
 	// under this one's message id, so it stored nothing new and the envelope comes from the copy it
-	// holds (the listener's publishHeld) as a send's does (SendResponse). A publish that names its
-	// idempotency_key gets a message id from its dedupe key whatever the key's form
-	// (bus.PublishAckByKeyOn), and so does one whose dedupe key names its event
-	// (contracts.DedupeKeyNamesTheUpstreamEvent in the listener's module), so a repeat of either
-	// gets it inside DELIVERY_DUPLICATE_WINDOW_MS. A role send's 200 carries it for a forward the
-	// stream already held for its holder (the
-	// listener's roleSend.deliveredHeld), whatever the key's form, since every forward has a
-	// message id, and its 202 for a repeat whose kept copy is another request's (roleSend.kept).
+	// holds (the listener's publishHeld) as a send's does (SendResponse). An explicit
+	// idempotency_key uses the message id of the dedupe key, whatever the caller's key looks like
+	// (bus.PublishAckByKeyOn). Otherwise, the message id uses the topic and a dedupe key that
+	// names its event, a Legion daemon outbox key plus a hash of the payload_summary and payload
+	// (bus.MsgIDKey), or the envelope's event_id. On that default path, a delivery exception gets
+	// no message id. A repeat under the same message id can get this verdict within
+	// DELIVERY_DUPLICATE_WINDOW_MS. A role send's 200 carries it for a forward the stream already
+	// held for its holder (the listener's roleSend.deliveredHeld), and its 202 for a repeat whose
+	// kept copy is another request's (roleSend.kept).
 	// Beside Recipient it reports that the stream already held the hand-off of a role publish
 	// with no live holder, under the MsgId the listener builds from the envelope's dedupe key, a
 	// role publish repeated under one dedupe_key or idempotency_key, and the envelope comes from
