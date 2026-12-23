@@ -239,6 +239,7 @@ go_test(
         "daemon_tls_timeout_test.go",
         "environment_test.go",
         "flow_holds_test.go",
+        "flow_state_test.go",
         "gh_calls_linux_test.go",
         "gh_calls_test.go",
         "gh_capture_test.go",
