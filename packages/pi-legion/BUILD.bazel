@@ -51,8 +51,6 @@ _PACK_DATA = _PLUGIN_SOURCES + [
     "//skills:tree",
 ]
 
-_PACKS = ["//:bun_install_inputs"]
-
 _COMPILED = [
     "//packages/dispatch:e2e_files",
     "//packages/envoy-client:test_support",
@@ -97,8 +95,9 @@ _PLUGIN_TESTS = glob(
     exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS,
 )
 
-_PLUGIN_DATA = _PACK_DATA + _PACKS + _PLUGIN_FIXTURES + [
+_PLUGIN_DATA = _PACK_DATA + _PLUGIN_FIXTURES + [
     "//:.gitignore",
+    "//:package.json",
     "//packages/contracts:reads_pi_legion",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:test_support",
@@ -243,6 +242,7 @@ bun_test(
     bun_args = ["--update-timings"],
     data = _PLUGIN_DATA + [
         "scripts/skill-scenarios/production-dispatch.ts",
+        "//:bun_workspace_manifests",
         "//packages/daemon/internal/prompts:markdown",
     ],
     deadline = 300,
@@ -267,7 +267,7 @@ bun_test(
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
-    data = _GO_DATA + _ROW_PROGRAMS.values(),
+    data = _GO_DATA + ["//:bun_workspace_manifests"] + _ROW_PROGRAMS.values(),
     deadline = 300,
     env = dict(
         _ROW_PROGRAMS_ENV,
@@ -294,7 +294,7 @@ bun_test(
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values(),
+    data = _GO_DATA + ["//:bun_workspace_manifests"] + _RIG_BINARIES.values(),
     deadline = 60,
     env = _RIG_ENV,
     git_index = "objects",
@@ -394,7 +394,10 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA + _PACKS + ["scripts/pack-check.sh"],
+    data = _PACK_DATA + [
+        "scripts/pack-check.sh",
+        "//:bun_workspace_manifests",
+    ],
     tools = ["tar"],
 )
 
