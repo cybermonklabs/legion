@@ -338,6 +338,9 @@ func (c *Cache) TakeTokenUse(hash [sha256.Size]byte) bool {
 		return false
 	}
 	c.usedAt[hash] = c.uses.PushBack(tokenUse{hash: hash, at: now})
+	for c.uses.Len() > identityCacheEntries {
+		delete(c.usedAt, c.uses.Remove(c.uses.Front()).(tokenUse).hash)
+	}
 	return true
 }
 
