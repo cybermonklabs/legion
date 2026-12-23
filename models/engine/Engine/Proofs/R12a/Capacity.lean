@@ -54,8 +54,12 @@ private theorem originalCapacityStep {s t : RuleRunner.State} {p e}
     have move := ‹NativeFinalization.Intake _ _ _ _ _ _›
     rcases move.effectOrUnchanged with effect | ⟨_, rfl⟩
     · cases effect <;> try exact before
-      unfold NativeFinalization.recordFleet
-      split <;> exact before
+      case observeOpen =>
+        unfold NativeFinalization.observeOpenFleet
+        split <;> exact before
+      case record =>
+        unfold NativeFinalization.recordFleet
+        split <;> exact before
     · exact before
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact before
@@ -66,8 +70,12 @@ private theorem originalCapacityStep {s t : RuleRunner.State} {p e}
       split <;> exact before
   case finalization =>
     cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> try exact before
-    unfold NativeFinalization.recordFleet
-    split <;> exact before
+    case observeOpen =>
+      unfold NativeFinalization.observeOpenFleet
+      split <;> exact before
+    case record =>
+      unfold NativeFinalization.recordFleet
+      split <;> exact before
   case eligibility =>
     rcases ‹(_ ∧ _ = _) ∨ (_ ∧ _ = _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact timedBounded (Audit.originalStep (by assumption)) before

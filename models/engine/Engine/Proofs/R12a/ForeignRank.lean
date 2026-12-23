@@ -64,8 +64,10 @@ private theorem rankMove {rules : Rules} {w w' : World} {p e now later}
   have native : s.native.captureFleet s.fleet e t.fleet = t.native := by
     have configured : s.native.limits.isSome = true := rfl
     simp only [RuleRunner.NativeState.captureFleet, configured, ite_true, drain]
-    cases label <;> simp [RuleRunner.NativeState.afterFleet, s, t, rankSnapshot, NativeDuties.State.captureFleet] <;>
-      funext id <;> simp [NativeTiming.meters, noWorkers]
+    cases label <;> simp [RuleRunner.NativeState.afterFleet, s, t, rankSnapshot, NativeDuties.State.captureFleet]
+    all_goals first
+    | (refine ⟨?_, rfl⟩; funext id; simp [NativeTiming.meters, noWorkers])
+    | (funext id; simp [NativeTiming.meters, noWorkers])
   let output : RuleRunner.State := { s with fleet := t.fleet, native := s.native.captureFleet s.fleet e t.fleet }
   have actual : RuleRunner.Step rules s p (.fleet e) output :=
     .fleet _ move (by intro _ missing; cases missing) rfl (by cases label <;> trivial)
@@ -380,23 +382,22 @@ private theorem rankQuietSenderService (bad : Bool) (p : Part) (action : SenderA
   cases move <;> try contradiction
   all_goals
     cases ‹RequestRef› <;>
-      simp [RequestRecorded, DurableReply, rankRun, rankState, rankSnapshot, quietWorld] at *
+      simp [RequestRecorded, rankRun, rankState, rankSnapshot, quietWorld] at *
 
 private theorem handlerDemand {label} (handler : DaemonHandler label ∨ DispatchHandler label) :
     DemandedTimed label := by
-  cases label <;> simp_all [DaemonHandler, DispatchHandler, DemandedTimed]
+  unfold DaemonHandler DispatchHandler at handler
+  unfold DemandedTimed
+  cases label <;> simp_all
   case base e =>
-    cases e <;> simp_all [DaemonHandler, DispatchHandler, DemandedTimed, DemandedBase]
-    case admission action =>
-      cases action <;> simp_all [DaemonHandler, DispatchHandler, DemandedBase]
-    case work action =>
-      cases action <;> simp_all [DaemonHandler, DispatchHandler, DemandedBase]
-    case terminal action =>
-      cases action <;> simp_all [DaemonHandler, DispatchHandler, DemandedBase]
+    unfold DemandedBase
+    cases e <;> simp_all
+    case admission action => cases action <;> simp_all
+    case work action => cases action <;> simp_all
+    case terminal action => cases action <;> simp_all
     case engine action =>
-      cases action <;> simp_all [DaemonHandler, DispatchHandler, DemandedBase]
-      case engine core =>
-        cases core <;> simp_all [DaemonHandler, DispatchHandler, DemandedBase]
+      cases action <;> simp_all
+      case engine core => cases core <;> simp_all
 
 private theorem rankTemporal (bad : Bool) : Temporal (rankRun bad) := by
   refine ⟨?_, ?_, ?_, rankClock bad, rankOperator bad⟩
