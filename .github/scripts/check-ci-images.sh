@@ -89,16 +89,21 @@
 #      image, so every other reference may name the package either way,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
 #      a tag is a name the registry can move, so only a digest names the bytes a job ran. Outside
-#      a Dockerfile the digest need not be a row's: a row's digest moves when its image moves,
-#      and the package keeps the digest it left under the tag it had, so a branch pinned on it
-#      still pulls it. Rule 9 reads that the package holds it, in the change's own run
-#      (//.github/scripts:check_ci_images_package), so a pin a job pulls only after the merge, on
-#      a schedule or by hand is refused before the merge,
-#   6. a FROM of a Dockerfile in CI's reach whose digest no row holds. Rule 7 and
-#      .github/scripts/check-bun-version.sh read a base image's Go or Bun release from its row,
-#      so a FROM on a digest no row holds would build with a release no check read: the package
-#      still serves copies whose rows are gone. A bump keeps the row its FROMs leave for this
-#      reason, and a kept row may go once no pin or FROM names it,
+#      a Dockerfile and a job's `services:` (rule 6), the digest need not be a row's: a row's
+#      digest moves when its image moves, and the package keeps the digest it left under the tag
+#      it had, so a branch pinned on it still pulls it. Rule 9 reads that the package holds it, in
+#      the change's own run (//.github/scripts:check_ci_images_package), so a pin a job pulls only
+#      after the merge, on a schedule or by hand is refused before the merge,
+#   6. a FROM of a Dockerfile in CI's reach, or a job's `services:` image, whose digest no row
+#      holds. Rule 7 and .github/scripts/check-bun-version.sh read a base image's Go or Bun
+#      release from its row, so a FROM on a digest no row holds would build with a release no
+#      check read: the package still serves copies whose rows are gone. A bump keeps the row its
+#      FROMs leave for this reason, and a kept row may go once no pin or FROM names it. A
+#      service is the server a job's tests run against, and .github/scripts/mirror-ci-images.sh's
+#      `pin-built` moves each tracked pin of a built row's digest with the row, so a service on a
+#      row's digest stays on the image that row names. A service on a digest no row holds moves
+#      with no row, and the job tests against a server whose recipe or version no row records.
+#      A job's `container:` image may name any digest the package keeps, as rule 5 says,
 #   7. a FROM of a Dockerfile in CI's reach whose row copies library/golang at a version other
 #      than ARG GO_VERSION of packages/daemon/docker/worker.Dockerfile. Rule 3 asks for one row at
 #      that version and admits a row beside it, so without this rule a FROM could name the
@@ -106,7 +111,7 @@
 #      downloads the ARG's. A bump's second commit moves the ARG and every FROM together, so it
 #      passes, and it keeps the row the ARG left, so a FROM left behind on that row still fails
 #      here. A reference outside a Dockerfile builds no stage, so this rule passes it on any
-#      digest of the package (rule 5), a kept golang row's among them.
+#      digest rules 5 and 6 admit, a kept golang row's among them.
 #      .github/scripts/check-bun-version.sh holds a Bun FROM to .bun-version this way.
 #   8. a `built` row naming a Dockerfile that .github/scripts/ci_images.py's BUILT_IMAGES does
 #      not register. .github/workflows/ci-image-build.yaml builds those files and no other, so
@@ -1251,11 +1256,14 @@ if not workflows:
 problems.extend(unread_reach)
 reach_names = {str(path) for path in reach}
 
-references: list[tuple[str, int, str, str, bool]] = []  # file, line, text, how, the runner pulls it
+# file, line, text, how, the runner pulls it, it is a job's service
+references: list[tuple[str, int, str, str, bool, bool]] = []
 
 
-def note(path: Path, line: int, text: str, how: str, runner: bool = False) -> None:
-    references.append((str(path), line, text, how, runner))
+def note(
+    path: Path, line: int, text: str, how: str, runner: bool = False, service: bool = False
+) -> None:
+    references.append((str(path), line, text, how, runner, service))
 
 
 def package_of(host: str, repository: str) -> str:
@@ -1269,11 +1277,12 @@ def is_dockerfile(path: Path) -> bool:
     return path.name == "Dockerfile" or path.name.endswith(".Dockerfile")
 
 
-def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
+def judge(path: str, line: int, text: str, how: str, runner: bool, service: bool) -> None:
     """Rules 4, 5, 6 and 7: one reference, read against the package and the rows. A reference the
     runner pulls, a job's `services:` or `container:` image, names the package as
     RUNNER_REGISTRY; any other reference names the one package under either spelling, which
-    ci_images.canonical_host reads, and no other registry."""
+    ci_images.canonical_host reads, and no other registry. A FROM and a service name a row's
+    digest."""
     registry = RUNNER_REGISTRY if runner else REGISTRY
     parts = split_reference(text)
     if parts is None:
@@ -1320,11 +1329,21 @@ def judge(path: str, line: int, text: str, how: str, runner: bool) -> None:
             f"a bump keeps the row it leaves for this reason."
         )
         return
+    # Rule 6, for a service: `pin-built` moves each tracked pin of a built row's digest with the
+    # row, so a service on a digest no row holds stays behind when its row moves, and the job
+    # tests against a server no row names.
+    if row is None and service:
+        problems.append(
+            f"{path}:{line}: {how} names {digest}, which no row of {CI_IMAGES} holds. A service "
+            f"must name a row's digest, so that `{MIRROR_SCRIPT} pin-built` moves it with its "
+            f"row. Name its row's digest, or add a row for the image."
+        )
+        return
     # Rule 7. Rule 3 admits a library/golang row beside the one the ARG names, which is what a
     # bump's first commit lands, so the row a Go FROM names is read here against that ARG. Only a
     # FROM builds a stage with the row's Go: a job that runs a golang copy outside a Dockerfile
-    # pins a digest of the package, as rule 5 allows, whatever rows the image list keeps. A built
-    # row is an image this repository builds and never a copy of library/golang.
+    # pins a digest rules 5 and 6 admit, a kept golang row's among them. A built row is an image
+    # this repository builds and never a copy of library/golang.
     if row is None or row.kind != UPSTREAM or not is_dockerfile(Path(path)):
         return
     _, row_repository, carried, _ = upstream_parts(row.source)
@@ -1533,9 +1552,10 @@ SERVICE_IMAGE_IF = re.compile(
 
 
 def scan_workflow(path: Path, lines: list[str]) -> None:
-    """Rules 4 and 5 over a workflow or a composite action (rule 7 holds a Dockerfile FROM alone):
-    runner and service images, buildx driver-opts image=, pull-test-images inputs, and run:
-    scripts."""
+    """Rules 4 to 6 over a workflow or a composite action (rule 7 holds a Dockerfile FROM alone):
+    container and service images, buildx driver-opts image=, pull-test-images inputs, and run:
+    scripts. A service is noted as one, since rule 6 holds a service to a row and a container to
+    no row."""
     try:
         parsed = yaml.load("\n".join(lines), Loader=LineLoader)
     except yaml.YAMLError as error:
@@ -1554,13 +1574,14 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
     if isinstance(runs, dict):
         holders.append(runs)
     for holder in holders:
-        images: list[tuple[int, object, str]] = []
+        # (line, image, how, whether it is a service's)
+        images: list[tuple[int, object, str, bool]] = []
         container = holder.get("container")
         how = "this job's container image"
         if isinstance(container, dict):
-            images.append((key_line(container, "image"), container.get("image"), how))
+            images.append((key_line(container, "image"), container.get("image"), how, False))
         elif container is not None:
-            images.append((key_line(holder, "container"), container, how))
+            images.append((key_line(holder, "container"), container, how, False))
         services = holder.get("services")
         if isinstance(services, dict):
             for name, service in services.items():
@@ -1568,17 +1589,27 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                 if isinstance(service, dict):
                     image = service.get("image")
                     conditional = SERVICE_IMAGE_IF.fullmatch(image) if isinstance(image, str) else None
-                    images.append((key_line(service, "image"), conditional[1] if conditional else image, how))
+                    images.append(
+                        (key_line(service, "image"), conditional[1] if conditional else image, how, True)
+                    )
                 else:
-                    images.append((key_line(services, name), service, how))
-        for line, image, how in images:
+                    images.append((key_line(services, name), service, how, True))
+        elif services is not None:
+            # GitHub takes an expression as the whole of `services:`, and an unread block would
+            # pass rules 4 to 6 with any image it starts.
+            problems.append(
+                f"{path}:{key_line(holder, 'services')}: this job's services are {one_line(services)}, "
+                f"which this check cannot read. Write each service as a mapping whose image is "
+                f"{RUNNER_REGISTRY}@<digest>."
+            )
+        for line, image, how, is_service in images:
             if not isinstance(image, str) or "${{" in image:
                 problems.append(
                     f"{path}:{line}: {how} is {one_line(image)}, which this check cannot read. "
                     f"Write {RUNNER_REGISTRY}@<digest>."
                 )
                 continue
-            note(path, line, image, how, runner=True)
+            note(path, line, image, how, runner=True, service=is_service)
         for step in holder.get("steps", []) or []:
             if not isinstance(step, dict):
                 continue
@@ -1764,7 +1795,7 @@ if MODE == PACKAGE:
     # no row holds, read once, and named at the first reference that names it. A row's digest is
     # read with its row.
     pins: dict[str, tuple[str, int, str]] = {}
-    for path, line, text, how, _ in references:
+    for path, line, text, how, _, _ in references:
         parts = split_reference(text)
         if parts is None:
             continue
@@ -1983,8 +2014,8 @@ if MODE == PACKAGE:
     )
 
 
-for path, line, text, how, runner in references:
-    judge(path, line, text, how, runner)
+for path, line, text, how, runner, service in references:
+    judge(path, line, text, how, runner, service)
 
 for key, why in sorted(IMAGE_FROM.items()):
     if key not in used_image_from:
