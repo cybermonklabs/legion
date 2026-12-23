@@ -4,6 +4,7 @@ namespace Engine.V7.Contracts.Proofs.R12a
 
 open Engine.V6
 open TimedFleet
+open RuleRunner (SenderAction RequestRef RequestRecorded DurableReply)
 
 private def inertRow : V3.IssueRow := ⟨.todo, false, ⟨0, 0⟩⟩
 private def inertIssue : Issue := { row := inertRow }
@@ -63,8 +64,8 @@ private theorem rankMove {rules : Rules} {w w' : World} {p e now later}
   have native : s.native.captureFleet s.fleet e t.fleet = t.native := by
     have configured : s.native.limits.isSome = true := rfl
     simp only [RuleRunner.NativeState.captureFleet, configured, ite_true, drain]
-    cases label <;> simp [RuleRunner.NativeState.afterFleet, s, t, rankSnapshot, NativeTiming.meters,
-      noWorkers, NativeDuties.State.captureFleet]
+    cases label <;> simp [RuleRunner.NativeState.afterFleet, s, t, rankSnapshot, NativeDuties.State.captureFleet] <;>
+      funext id <;> simp [NativeTiming.meters, noWorkers]
   let output : RuleRunner.State := { s with fleet := t.fleet, native := s.native.captureFleet s.fleet e t.fleet }
   have actual : RuleRunner.Step rules s p (.fleet e) output :=
     .fleet _ move (by intro _ missing; cases missing) rfl (by cases label <;> trivial)
@@ -165,6 +166,9 @@ private theorem rankFits (bad : Bool) : FitsInputs (rankRun bad) rankInputs := b
     rcases n with _ | (_ | (_ | n)) <;> cases bad <;>
       simp [rankRun, rankInputs, InputTrace.at, rankEvent, rankOwner, Seen, timedEvent,
         RuleRunner.Event.capturedFleet, nativeInputAt, Input.isNativeIntake, DispatchCommand]
+  all_goals
+    rintro entry typed rfl
+    exact typed
 
 private theorem rankCausal (bad : Bool) : CausalInputs (rankRun bad) rankInputs := by
   refine ⟨rankFits bad, ?_, ?_, ?_⟩
@@ -224,7 +228,7 @@ private theorem rankBaseNeverDemanded {n p e next}
     cases ‹Admission.Step _ _ _ _› <;> try exact demand
     case reserve =>
       have candidate := ‹Admission.State.candidate _ _ _ _›
-      have unmanaged := noManagedRankIssue candidate.1.1
+      have unmanaged := noManagedRankIssue (n := n) candidate.1.1
       cases unmanaged.symm.trans candidate.1.2.1
     case answer => contradiction
     case release => exact List.not_mem_nil (by assumption)
@@ -318,6 +322,9 @@ private def DemandedNative : RuleRunner.Event → Prop
 private theorem rankTailNoNative {bad : Bool} {n p e t}
     (move : RuleRunner.Step (rankPolicy bad) (rankTail n) p e t) (demand : DemandedNative e) : False := by
   cases move <;> try exact demand <;> try contradiction
+  case gap => cases ‹(rankTail n).gap = some _›
+  case request => cases ‹(rankTail n).request = some _›
+  case replaceSilent => cases ‹(world (rankTail n)).dispatch.obligations _ = some _›
   case expireQueue => cases (‹TimedFleet.State.pending _ _ _›).1
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> first | exact demand | contradiction
@@ -326,8 +333,10 @@ private theorem rankTailNoNative {bad : Bool} {n p e t}
     contradiction
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact demand <;> try contradiction
-    cases ‹NativeFinalization.Step _ _ _ _ _ _›
-    contradiction
+    case session => cases ‹(rankTail n).native.duties.failures _ = some _›
+    case finalized =>
+      cases ‹NativeFinalization.Step _ _ _ _ _ _›
+      cases ‹(rankTail n).native.finalization.outcomes _ = some _›
   case finalization =>
     cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> first | exact demand | contradiction
   case creditWrongDelivery =>
@@ -373,24 +382,21 @@ private theorem rankQuietSenderService (bad : Bool) (p : Part) (action : SenderA
     cases ‹RequestRef› <;>
       simp [RequestRecorded, DurableReply, rankRun, rankState, rankSnapshot, quietWorld] at *
 
-private theorem daemonDemand {label} (daemon : DaemonHandler label) : DemandedTimed label := by
-  cases label <;> try exact daemon <;> try exact True.intro
+private theorem handlerDemand {label} (handler : DaemonHandler label ∨ DispatchHandler label) :
+    DemandedTimed label := by
+  cases label <;> simp_all [DaemonHandler, DispatchHandler, DemandedTimed]
   case base e =>
-    cases e <;> try exact daemon
-    case admission action => cases action <;> first | exact daemon | exact True.intro
+    cases e <;> simp_all [DaemonHandler, DispatchHandler, DemandedTimed, DemandedBase]
+    case admission action =>
+      cases action <;> simp_all [DaemonHandler, DispatchHandler, DemandedBase]
+    case work action =>
+      cases action <;> simp_all [DaemonHandler, DispatchHandler, DemandedBase]
+    case terminal action =>
+      cases action <;> simp_all [DaemonHandler, DispatchHandler, DemandedBase]
     case engine action =>
-      cases action <;> try exact daemon <;> try exact True.intro
-      case engine core => cases core <;> first | exact daemon | exact True.intro
-
-private theorem dispatchDemand {label} (dispatch : DispatchHandler label) : DemandedTimed label := by
-  cases label <;> try exact dispatch <;> try exact True.intro
-  case base e =>
-    cases e <;> try exact dispatch
-    all_goals first
-    | cases ‹Admission.Action› <;> first | exact dispatch | exact True.intro
-    | cases ‹WorkAction› <;> first | exact dispatch | exact True.intro
-    | cases ‹TerminalAction› <;> first | exact dispatch | exact True.intro
-    | cases ‹Engine.V7.Action› <;> first | exact dispatch | exact True.intro
+      cases action <;> simp_all [DaemonHandler, DispatchHandler, DemandedBase]
+      case engine core =>
+        cases core <;> simp_all [DaemonHandler, DispatchHandler, DemandedBase]
 
 private theorem rankTemporal (bad : Bool) : Temporal (rankRun bad) := by
   refine ⟨?_, ?_, ?_, rankClock bad, rankOperator bad⟩
@@ -399,7 +405,7 @@ private theorem rankTemporal (bad : Bool) : Temporal (rankRun bad) := by
       fun id attempt => rankQuietDutyService bad (.refusal id) attempt, ?_,
       fun key attempt => rankQuietDutyService bad (.parent key) attempt⟩
     · intro label handled
-      exact rankQuietServices bad fun e seen => Or.inr ⟨label, seen, daemonDemand handled⟩
+      exact rankQuietServices bad fun e seen => Or.inr ⟨label, seen, handlerDemand (Or.inl handled)⟩
     · intro key
       exact rankQuietServices bad fun e ⟨id, seen⟩ => Or.inr ⟨.start key id, seen, trivial⟩
     · intro id
@@ -433,7 +439,7 @@ private theorem rankTemporal (bad : Bool) : Temporal (rankRun bad) := by
         Or.inr ⟨.base (.work (.enqueue id duty)), seen, trivial⟩
   · refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro label handled
-      exact rankQuietServices bad fun e seen => Or.inr ⟨label, seen, dispatchDemand handled⟩
+      exact rankQuietServices bad fun e seen => Or.inr ⟨label, seen, handlerDemand (Or.inr handled)⟩
     · intro id
       exact rankQuietServices bad fun e seen =>
         Or.inr ⟨.base (.engine (.engine (.commitAsk id))), seen, trivial⟩
@@ -485,6 +491,35 @@ theorem foreignRankConfiguredCounterexample :
       (rank := 1) (by decide) (by decide) rfl⟩
   intro n before
   rcases n with _ | (_ | n) <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
+
+private theorem rankOnlyFault : SingleFault { fleet := .writesForeignRank } := by
+  unfold SingleFault
+  left
+  refine ⟨by decide, ?_⟩
+  intro property member
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with same | same | same | same | same | same | same <;>
+    subst property <;> exact fun mismatch => mismatch rfl
+
+/-- Uses the shared original ownership theorem, not a separate authority
+assumption on either of the two runs in the control. -/
+theorem foreignRankControlOfOwnership (ownership : R9Ownership) : r12_04_foreignFact := by
+  unfold r12_04_foreignFact RankWriteControl ExactControl
+  refine ⟨rankOnlyFault, ?_, rankRun false, rankRun true, rankInputs, rankInputs, 2, (0, 1),
+    rankBoot false, rankBoot true, rankCausal false, rankCausal true, rfl, ?_, ?_, ?_, ?_,
+    rankTemporal false, rankTemporal true, ⟨rfl, by decide⟩, ⟨rfl, by decide⟩,
+    ⟨2, Nat.le_refl _, rfl, rfl⟩, ⟨by decide, rfl⟩, ?_, ?_⟩
+  · exact fun r input boot causal _ => ownership r input boot causal trivial
+  · exact ⟨rfl, rfl, fun _ _ => rfl, fun impossible => by cases impossible⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;> rfl
+  · exact fun _ _ => ⟨rfl, rfl⟩
+  · intro n before
+    rcases n with _ | (_ | n) <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
+  · exact ownership _ _ (rankBoot false) (rankCausal false) trivial
+  · exact foreignRankBreaksOwnership (r := rankRun true) (n := 2) (issue := 0) (rank := 1)
+      (by decide) (by decide) rfl
+
+#print axioms foreignRankControlOfOwnership
 
 #print axioms foreignRankConfiguredCounterexample
 

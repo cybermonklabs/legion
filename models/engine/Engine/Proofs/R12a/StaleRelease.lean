@@ -206,6 +206,9 @@ private theorem staleFits (bad : Bool) : FitsInputs (staleRun bad) staleScriptTr
     rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | _))))))) <;> cases bad <;>
       simp [staleRun, staleEvent, staleScript, Seen, timedEvent, RuleRunner.Event.capturedFleet,
         nativeInputAt, Input.isNativeIntake]
+  all_goals
+    rintro entry typed rfl
+    exact typed
 
 private theorem staleCausal (bad : Bool) : CausalInputs (staleRun bad) staleScriptTrace := by
   refine ⟨staleFits bad, ?_, ?_, ?_⟩
@@ -243,7 +246,8 @@ theorem staleCompletionCausalCounterexample :
   have wrong := staleEpisodeBreaksReleaseSafety (r := staleRun true) (n := 6) rfl (by decide : 1 < 2) rfl
   refine ⟨staleRun false, staleRun true, staleScriptTrace, staleBoot false, staleBoot true, staleCausal false,
     staleCausal true, staleClockRuns false, staleClockRuns true, staleOperator false, staleOperator true,
-    ?_, ?_, rfl, by decide, rfl, rfl, ⟨1, rfl⟩, fun good => wrong good.2.1, fun good => wrong good.2.2.2.1⟩
+    ?_, ?_, rfl, (by intro seen; cases seen), rfl, rfl, ⟨1, rfl⟩,
+    fun good => wrong good.2.1, fun good => wrong good.2.2.2.1⟩
   · intro n before
     rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n)))))) <;> first | exact ⟨rfl, rfl⟩ | omega
   · intro n before
