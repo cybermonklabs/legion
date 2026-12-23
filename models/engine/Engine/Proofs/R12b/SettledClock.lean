@@ -116,9 +116,9 @@ theorem settledReboot (s : RuleRunner.State)
       simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg, Option.isSome,
         ite_true, meter, drainFrame, noQueuedRelease, e, NativeChoice.observesFleet, Bool.and_false,
         Bool.false_eq_true, ite_false, NativeDuties.State.captureFleet]
-      change { s.native with pendingRelease := none } = s.native
-      generalize s.native = previous at noQueuedRelease ⊢
+      generalize s.native = previous at cfg noQueuedRelease ⊢
       cases previous
+      cases cfg
       cases noQueuedRelease
       rfl
     have fleetStep : TimedFleet.Step s.fleet .daemon e s.fleet :=
