@@ -1330,6 +1330,9 @@ export interface HostDriver {
   stopSaveFails?(): Promise<void>;
   /** Take the session's saves again, so the Stop's next save lands. A named event. */
   savesLand?(): Promise<void>;
+  /** Restart as `restartWithinBound` does, where the restore's read of the host's transcript
+   *  fails and the next read succeeds. A named event. */
+  restartReadFails?(): Promise<void>;
   /**
    * Call the host's public recovery entry (its heartbeat pass) once, even while another pass
    * runs: the host's own guard decides whether this pass coalesces into the earlier one.
@@ -1493,6 +1496,12 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
         case "saves-land":
           if (driver.savesLand === undefined) throw new Error("The host has no saves that land");
           await driver.savesLand();
+          break;
+        case "restart-read-fails":
+          if (driver.restartReadFails === undefined)
+            throw new Error("The host has no restart whose read fails");
+          dispatch.restartProcess();
+          await driver.restartReadFails();
           break;
         case "stop":
           dispatch.pressStop();
