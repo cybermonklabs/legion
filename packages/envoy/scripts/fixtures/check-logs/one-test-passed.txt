@@ -1,5 +1,0 @@
-=== RUN   TestPlantedOne
-    planted_test.go:35: the one test passes
---- PASS: TestPlantedOne (0.00s)
-=== NAME  
-PASS

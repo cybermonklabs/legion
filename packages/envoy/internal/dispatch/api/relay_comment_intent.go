@@ -15,28 +15,17 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// commentRelay is a mention's attempt (comment_deliveries) as relayIntent drives it
-// (relayedAttempt). Each step records here what the steps after it read.
 type commentRelay struct {
-	s      *server
-	intent model.DeliveryIntent
-	// comment is the mention's comment, re-read once the claim is taken so the send carries an
-	// edit committed before it, and created its comment.created event, the frame's event.
-	comment model.Comment
-	created model.Event
-	// read is the attempt as the claim read it, and actor whom its receipt and graph write name:
-	// the Retry's requester the row records (comment_deliveries.requested_by), else the comment's
-	// author.
-	read  model.CommentDelivery
-	actor model.Actor
-	// superseded is the claim's finding that a later attempt delivered the mention: its settle
-	// gives back claimed_at = null and records no reached tuple, as supersedeCommentDelivery does.
+	s          *server
+	intent     model.DeliveryIntent
+	comment    model.Comment
+	created    model.Event
+	read       model.CommentDelivery
+	actor      model.Actor
 	superseded bool
-	// target is the resolution prepare took, recorded the attempt as that resolution left it,
-	// and renewed the claim it renewed.
-	target   ResolvedMention
-	recorded model.CommentDelivery
-	renewed  attemptClaim
+	target     ResolvedMention
+	recorded   model.CommentDelivery
+	renewed    attemptClaim
 }
 
 func (c *commentRelay) load(ctx context.Context) (bool, error) {
@@ -55,17 +44,7 @@ func (c *commentRelay) load(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// inspectAndClaim checks the mention's attempt row and re-takes the relay's claim in one short
-// transaction (Decision 1):
-//   - if the attempt is already settled, reports done with its state;
-//   - if the claim on it is another sender's and still live, reports heldByOther
-//     (intentClaimHeldHere);
-//   - if the comment was deleted, the mention removed, the document gone, or a later attempt
-//     delivered the mention, re-takes the claim and reports refuseReason, in the order the
-//     delivery sweep settles those causes in (settleUndeliverableMention: the mention gone
-//     before the document gone);
-//   - otherwise renews claimed_at on both comment_deliveries and delivery_intents to the same
-//     now() value and stamps the intent's first try.
+// delivered the mention, re-takes the claim and reports refuseReason, in the order the
 func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
 	intent := c.intent
 	tx, err := c.s.begin(ctx)
@@ -74,11 +53,6 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// The row lock is a statement over comment_deliveries alone, as the Retry's claim
-	// (claimCommentDeliveryAttempt) takes it: a `for update` whose from-list named comments or
-	// artifacts would lock an owner row, which the owner lock's rule refuses
-	// (TestNoForUpdateOnOwnerTables). The facts that decide a refusal are read plainly in the
-	// statement after it, inside the same transaction, so they are read under that lock.
 	var requestedBy *model.Actor
 	var heldUntil *time.Time
 	attempt, err := scanCommentDelivery(tx.QueryRow(ctx, `
@@ -117,8 +91,6 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{}, err
 	}
 
-	// The attempt row is locked by the read above, so the claim this statement reads on the
-	// intent and the one it writes on both rows are one act.
 	var renewed time.Time
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries", "",
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
@@ -151,14 +123,6 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	return state, nil
 }
 
-// prepare re-reads the comment's latest body under the claim, so an edit committed before the
-// send is carried in the frame and the body; resolves the mention through the listener with no
-// transaction held; records that resolution on the attempt (recordCommentIntentResolution); and
-// builds the send. On a retry (AttemptCount > 0) it resolves from a pinned session only, so an
-// earlier try's resolve error does not short-circuit re-resolution. A mention of an unheld Legion
-// role of the comment's own issue resolves to the kept form (commentMentionResolution,
-// keptForIssueRole). A claim another sender or a delete moved while it resolved is settled
-// instead, which reads which (settleRelayIntent).
 func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolvedDelivery, *relaySettle, error) {
 	comment, err := c.s.loadComment(ctx, c.s.deps.Store.Pool, c.intent.PostID)
 	if err != nil {
@@ -210,11 +174,6 @@ func (c *commentRelay) undoStopped(ctx context.Context) error {
 
 func (c *commentRelay) createdAt() time.Time { return c.recorded.CreatedAt }
 
-// answer records the session and resolve error the listener's own answer names where it names
-// one: a send to a redirected session the listener refused records the listener's own session
-// for the route and that answer as its resolve error and failure (refusedMentionAnswer), and a
-// role publish records the session it reached - the role's stopped agent or a live holder -
-// whose reply answers it. Otherwise the attempt keeps what the resolution recorded.
 func (c *commentRelay) answer(_ context.Context, outcome sendOutcome) (relayAnswer, error) {
 	answered := listenerAnswered{sessionID: c.recorded.SessionID, resolveError: c.recorded.ResolveError}
 	if answer := refusedMentionAnswer(c.target, &c.read, outcome.refused); answer != nil {
@@ -286,7 +245,6 @@ func (c *commentRelay) readRow(ctx context.Context, tx pgx.Tx, claim attemptClai
 	return c.settled(row, false), mine, err
 }
 
-// settled is row as a settle reads it, with the receipt read off it.
 func (c *commentRelay) settled(row model.CommentDelivery, reached bool) settledAttempt {
 	session := ""
 	if row.SessionID != nil {
@@ -298,13 +256,6 @@ func (c *commentRelay) settled(row model.CommentDelivery, reached bool) settledA
 	}
 }
 
-// recordCommentIntentResolution records the listener resolution on comment_deliveries and renews
-// claimed_at on both comment_deliveries and delivery_intents in one statement so the claim stays
-// mirrored while the send runs (Decision 1). It takes the attempt while it carries the intent's
-// own claim, renewed by the outbox since the relay's claim or not, or a claim no sender holds
-// (intentClaimHeldHere), as the relay's first claim does, and reads that claim under the attempt
-// row's lock (lockCommentAttemptTx). Another sender's live claim, or a settled attempt, leaves
-// held false, and the settle that follows reads which.
 func (s *server) recordCommentIntentResolution(
 	ctx context.Context,
 	intent model.DeliveryIntent,
@@ -346,13 +297,6 @@ func (s *server) recordCommentIntentResolution(
 	return recorded, renewed, true, nil
 }
 
-// lockCommentAttemptTx locks the mention attempt's row for the rest of tx, as
-// commentRelay.inspectAndClaim's read does, before a write that compares the attempt's claim with
-// the intent's (intentClaimHeldHere). That write then reads both claims after the lock: a renewal
-// by the outbox (renewPendingIntentClaims in internal/dispatch/outbox), which writes the attempt
-// row and then the intent in one statement, has committed before it or waits for tx. Without the
-// lock, a write that waited on the row a renewal held would compare the renewed attempt with the
-// intent's claim as it stood before that renewal, and miss.
 func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target string, attempt int) error {
 	_, err := tx.Exec(ctx, `
 		select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
@@ -360,22 +304,6 @@ func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target stri
 	return err
 }
 
-// undoStoppedMentionResolution puts back, on a mention's attempt, what
-// recordCommentIntentResolution wrote there (recorded) - the mode, the session and the resolve
-// error - to what the relay's claim read (read), once the relay's turn stopped it
-// (model.ErrSendTurnStopped). The relay sends nothing, and its next try, behind the intent before
-// it on its chain, resolves the mention as if this one had never started: a role's holder at
-// that try, not the holder this one found. The claim and the intent's first-try stamp stay: the
-// relay held the attempt, and the listener take-over window counts from that first try.
-//
-// It writes only while the attempt is pending, still holds what the record wrote and carries the
-// intent's own claim - the one the record left, or the outbox's renewal of it while the relay
-// waited for its turn (intentClaimHeldHere) - read under the row's lock (lockCommentAttemptTx);
-// an attempt another sender took or settled meanwhile is left as it is. A record that wrote back
-// what the claim read - a resumed attempt's, resolved from what its row holds - leaves nothing to
-// put back, and the undo writes nothing, as unpinStoppedMessageIntent writes nothing for an
-// attempt pinned before its relay. A failure is logged and returned as the relay's error, the
-// turn having stopped the intents behind it already.
 func (s *server) undoStoppedMentionResolution(
 	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery,
 ) error {

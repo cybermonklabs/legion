@@ -19,13 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A launch still live at a step's end, whose read the fact could not reach, is awaited only where
-// the read marked its final totals as on the way (FactPendingFinals): its shim closed during the
-// read and its final totals' write can still be under way, so a late count ends it once they land.
-// A live launch with no such mark is not awaited, because a later read of it would count calls the
-// launch made after the step's end. One whose final totals are already kept ends at them, mark or
-// no mark. The mark names the live launch by its own key, so a mark for another launch awaits
-// nothing.
 func TestStepSpansAwaitsALiveLaunchWhoseFinalIsOnTheWay(t *testing.T) {
 	t.Parallel()
 	agent := claim.Token("legion-legion-legion-208-planner")
@@ -37,14 +30,10 @@ func TestStepSpansAwaitsALiveLaunchWhoseFinalIsOnTheWay(t *testing.T) {
 	key := func(generation uint64) record.LaunchKey {
 		return record.LaunchKey{Claim: agent, Generation: generation}
 	}
-	// began is the start's own live launch at generation 2, whose read the start kept. The launch
-	// is still live at the end, so its generation now is the start's.
 	began := record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3}
 	liveNoEnd := record.AgentLaunches{Generation: 2, Live: true, Launches: []record.Launch{{Generation: 2}}}
 	liveFinalKept := record.AgentLaunches{Generation: 2, Live: true, Launches: []record.Launch{
 		{Generation: 2, Final: read(3, calls(modelA, 2))}}}
-	// noStartBegan is the same live launch, but the start kept no read of it, so its span has no
-	// start baseline.
 	noStartBegan := record.StartTotals{Generation: 2, Live: true, FromZero: 3}
 	for _, tc := range []struct {
 		name       string
@@ -93,10 +82,6 @@ func TestStepSpansAwaitsALiveLaunchWhoseFinalIsOnTheWay(t *testing.T) {
 	}
 }
 
-// The end of a run keeps a late count for a live launch awaited on its final totals, as it does for
-// one that ended: the run knows a start baseline for the launch but not its end, which only the
-// awaited final totals bring (CountLateFinal ends it then). A live launch with no start baseline
-// keeps no late count, since no final totals could complete a run whose launch it cannot count.
 func TestLateCountCoversALiveLaunchAwaitingItsFinal(t *testing.T) {
 	t.Parallel()
 	write := record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1, Kind: "step",
@@ -120,9 +105,6 @@ func TestLateCountCoversALiveLaunchAwaitingItsFinal(t *testing.T) {
 	})
 }
 
-// pendingFinalEnd applies a fact by ending a step through the engine's real count writer. Embedding
-// Engine gives intake the same ReadFact implementation the daemon uses before the transaction. The
-// run it ends is the agent's run the store holds, with the start totals its start kept.
 type pendingFinalEnd struct {
 	*Engine
 	agent claim.Token
@@ -141,7 +123,7 @@ func (h pendingFinalEnd) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (i
 	return intake.Result{}, h.writeCounts(ctx, tx, run, 0, &write)
 }
 
-// An end fact carries the live launch marked by ReadTotals through ReadFact into writeCounts.
+// If this test fails because it is brittle, delete it.
 func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// privateProjectsClient is a bus client of uri connected as the nkey user seed signs for, closed
-// when t ends: the client whose record of the server's refusals names a refused request at once.
 func privateProjectsClient(t *testing.T, uri, seed, name string) *bus.Client {
 	t.Helper()
 	client, err := bus.Connect([]string{uri}, bus.WithName(name), bus.WithEnvironment(func(key string) (string, bool) {
@@ -72,7 +70,6 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 	require.NoError(t, err, "Dispatch's answer lists the bucket")
 	require.Equal(t, []string{"PRIV"}, entryKeys(held))
 
-	// The same live grant that wrote keys must not change the provisioner's stream.
 	stream, err := adminJS.StreamInfo("KV_" + bus.PrivateProjectsBucket)
 	require.NoError(t, err)
 	changed := stream.Config
@@ -97,7 +94,6 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 	entry, err := read.GetFromLeader(ctx, "PRIV")
 	require.NoError(t, err, "a listener's answer reads a key from the stream's leader")
 	require.Equal(t, "private", string(entry.Value()))
-	// A refused write waits out its context for a stream that takes it, so this one has a short one.
 	putCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	_, err = read.PutWithin(putCtx, "PRIV", []byte("private"))
@@ -113,7 +109,6 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 	})
 }
 
-// requireRefused fails t unless err is the server's refusal of a publish to subject.
 func requireRefused(t *testing.T, err error, subject, who string) {
 	t.Helper()
 	require.ErrorIs(t, err, bus.ErrPublishDenied, "%s was not refused the bucket", who)
@@ -121,7 +116,6 @@ func requireRefused(t *testing.T, err error, subject, who string) {
 	require.True(t, ok && refused == subject, "%s was refused %q, want %q: %v", who, refused, subject, err)
 }
 
-// entryKeys are the keys of entries, in their order.
 func entryKeys(entries []natsgo.KeyValueEntry) []string {
 	keys := make([]string, 0, len(entries))
 	for _, entry := range entries {

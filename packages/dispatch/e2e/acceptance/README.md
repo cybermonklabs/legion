@@ -423,11 +423,11 @@ it, `priority-page-request.json`, holds them: its rows per page, its path and qu
 package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture equal to
 `ISSUE_PAGE_ROWS` and to the request `advancesIssuePage` sends. It sends that request 200 times, one
 at a time, each with the User-Agent `priority-page-production/<probe id>`, and reads back from the
-container logs the `elapsed_ms` of each read. It opens no browser: production signs in no agent's
-browser. It takes the inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe
-steps it shares through `lib.sh`: it stops after 21 reads took over 1,000 ms by `curl`'s clock
-(`PROBE_STOPPED=reads:<n>`), prints `the first rows: p90 N ms over M reads, at most 200 ms` or
-`…, over 200 ms`, and exits as that driver does, and 2 where the fixture holds no first-page
+container logs the `elapsed_ms` of each read. It opens no browser. It uses the same inputs and
+resume values as `priority-list-production.sh`. It stops after 21 reads took more than 1,000 ms
+by curl's clock (`PROBE_STOPPED=reads:<n>`). It prints `the first rows: p90 N ms over M reads,
+at most 200 ms` or `…, over 200 ms`. It uses the same exit codes, including 2 if the fixture
+does not describe a first-page
 request. `BEFORE_DEPLOY=1` sends in place of the fixture's path the one `main`'s page sends first,
 the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's headers.
 

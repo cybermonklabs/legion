@@ -5,15 +5,6 @@ import (
 	"time"
 )
 
-// TestGitHubSnippetAuthorityDeadlines holds the bounds of the evidence a GitHub snippet read
-// stands on to their exact instants, equality included: a repository's visibility decision
-// stands for twenty-four hours, a private reader's proof for one hour and never past the access
-// token it was made with, and a definitive denial or null answer is asked again after one minute.
-// A grant stands strictly before its deadline and not at it, and the validity the snippet route
-// sends a browser (X-Dispatch-Snippet-Validity-Ms) is what remains, rounded down to whole
-// milliseconds, never a fresh lifetime. The real-process lifetime rows of
-// e2e/github-snippet-cache.multiprocess.e2e.ts prove the bounds end to end; this is the
-// supporting record of each boundary.
 func TestGitHubSnippetAuthorityDeadlines(t *testing.T) {
 	t.Parallel()
 	if VisibilityLifetime != 24*time.Hour || ProofLifetime != time.Hour || DenialRetry != time.Minute {

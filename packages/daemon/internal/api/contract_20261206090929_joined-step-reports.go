@@ -33,10 +33,6 @@ package api
 // increase, and the built-in reviewer waits on nothing here.
 const joinedStepReportsContract = 20261206090929
 
-// DaemonAPIReviewRoles is the first pod capability whose role-init prepares the recorded review
-// commits for every role the daemon tells LEGION_REVIEW_HEAD, each role of type review that the
-// deployment or the issue's plan defines among them. It gates only those roles' starts; the
-// project's general API floor and the built-in reviewer stay unchanged.
 func DaemonAPIReviewRoles() int { return entryNumber(joinedStepReportsContract) }
 
 func init() {

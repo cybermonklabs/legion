@@ -9,20 +9,8 @@ import (
 	"testing"
 )
 
-// displayTreeGrowthBound is how much larger an answer carrying the display trees may be than the
-// same answer without them, on its wire bytes and on its gzip -9 bytes alike (INFRA-635's
-// acceptance). The dashboard asks for the trees on every read, so this is what an issue page
-// costs over what it cost before the trees existed.
 const displayTreeGrowthBound = 3.0
 
-// An answer of two hundred comments, and an activity feed of two hundred events, stay inside
-// three times the bytes the same answer costs without the trees - on the wire and gzipped -9,
-// which is the reading a browser gets once the responses are compressed.
-//
-// The corpus below is the shape the bound was measured on: an issue's thread of short replies,
-// most of them carrying a short list. A list is where a tree's blocks come from, and so where
-// its bytes come from: three list items are about 800 bytes of tree against 100 bytes of
-// markdown. Run this with -v for the numbers.
 func TestADisplayTreeAnswerStaysInsideThreeTimesItsBase(t *testing.T) {
 	t.Parallel()
 	bodies := displayBoundBodies()
@@ -52,7 +40,6 @@ func TestADisplayTreeAnswerStaysInsideThreeTimesItsBase(t *testing.T) {
 	}
 }
 
-// gzipBytes is how many bytes answer compresses to at gzip -9, which is what a reader is sent.
 func gzipBytes(t *testing.T, answer []byte) int {
 	t.Helper()
 	var out bytes.Buffer
@@ -69,9 +56,6 @@ func gzipBytes(t *testing.T, answer []byte) int {
 	return out.Len()
 }
 
-// displayBoundBodies is two hundred comment bodies as an issue's thread holds them: short
-// replies, each closing with a list, and each carrying the run detail that keeps a real thread
-// from gzipping away to nothing.
 func displayBoundBodies() []string {
 	leads := []string{
 		"Checked this against the staging stack and the numbers line up. I will run it once more after the next deploy.",
@@ -121,8 +105,6 @@ func displayBoundBodies() []string {
 	return bodies
 }
 
-// commentRow is the JSON one row of `GET /api/v1/issues/{key}/comments` carries: model.Comment
-// with api's shapedComment over it, filled as a thread of plain replies fills it.
 type commentRow struct {
 	ID         string          `json:"id"`
 	IssueKey   string          `json:"issue_key"`
@@ -145,8 +127,6 @@ type commentRow struct {
 	ReplyBlock *string         `json:"reply_block"`
 }
 
-// commentListAnswer is the comment list as it is written, with the display trees for a caller
-// that sent `Dispatch-Trees: 1` and without them for every other caller.
 func commentListAnswer(bodies []string, trees bool) []byte {
 	rows := make([]commentRow, len(bodies))
 	for index, body := range bodies {
@@ -170,8 +150,6 @@ func commentListAnswer(bodies []string, trees bool) []byte {
 	return answer
 }
 
-// feedRow is the JSON one event of an issue's activity feed carries, whose trees ride in the
-// event's own `trees` map keyed by the payload field's path (api's eventDisplayTrees).
 type feedRow struct {
 	ID      string                     `json:"id"`
 	Type    string                     `json:"type"`
@@ -181,7 +159,6 @@ type feedRow struct {
 	At      string                     `json:"at"`
 }
 
-// activityFeedAnswer is the event log of the same thread, one comment.created event per body.
 func activityFeedAnswer(bodies []string, trees bool) []byte {
 	rows := make([]feedRow, len(bodies))
 	for index, body := range bodies {

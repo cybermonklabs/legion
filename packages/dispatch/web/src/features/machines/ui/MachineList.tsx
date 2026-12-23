@@ -6,7 +6,6 @@ import { borderDefault, card, textPrimaryOnCanvas } from "../../../theme/shell-c
 import { buildMachinePath } from "../../refs/routes";
 import { type MachineSummary, sessionCountSentence } from "../machine-model";
 
-/** The machines a live session names, one row each, each a link to its machine's page. */
 export function MachineList({ machines }: { machines: readonly MachineSummary[] }): ReactNode {
   return (
     <ul className="space-y-2" data-testid="machine-list">

@@ -19,16 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// bWorkerLost is the failure of b's implementer's claim in seedSinks' plan, at its attempt of start
-// row 41: the claim of b's open run at entry 1, an agent of its own (implementer-2).
 func bWorkerLost(t *testing.T, root record.Issue) intake.ClaimFailed {
 	t.Helper()
 	return intake.ClaimFailed{Issue: root.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, root.Key, "implementer-2"),
 		Reason: budgetRanOut, StartRow: 41}
 }
 
-// lostPoints is how many points of a lost worker the workflow core keeps on key's generation
-// (workflowcore's lostWorkers: processed_events of source worker-lost).
 func lostPoints(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) int {
 	t.Helper()
 	var points int
@@ -39,23 +35,6 @@ func lostPoints(t *testing.T, pool *pgxpool.Pool, key string, generation uint64)
 	return points
 }
 
-// A lost worker of an issue held for its plan's unrecorded needs starts nothing while the hold
-// stands, and the workflow core is told nothing of it then. seedSinks' plan of two tasks with no
-// needs (a done, b running at its implementer's step with its run open at entry 1), held by the
-// boot; b's implementer's claim fails. The hold keeps the failure once: the architect is told one
-// worker-died, and a report again of the same attempt's failure (a boot's replay of it) is a repeat
-// that tells nothing again. The core keeps no point of it and owes b nothing, so no step obligation
-// of b stands while the hold does, and no entry is sent to a claim, through a boot during the hold
-// too: a held issue starts no session. The version that ends the hold gives the failure to the core
-// (TestTheVersionThatEndsTheHoldSendsTheEntryOfAWorkerLostWhileHeld). Before, the core counted the
-// point while held and owed b's entry again with a step obligation, whose points fell due while
-// nothing could send that entry; and before that, the load of the lost worker was refused for the
-// hold and read as taken: no point was counted, and the report again told the architect a second
-// time.
-//
-// The control is the plan whose b needs a, which the hold does not hold: the same failure is the
-// core's at once, which counts its point and sends b's entry again, so the counts see a point and a
-// start where one is made.
 func TestAWorkerLostOnAHeldIssueIsCountedAndStartsNothingWhileHeld(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -110,15 +89,6 @@ func TestAWorkerLostOnAHeldIssueIsCountedAndStartsNothingWhileHeld(t *testing.T)
 	}
 }
 
-// The version that ends the hold gives the workflow core the failure of the worker lost while the
-// issue was held, which the core counts once and answers by sending b's entry again, once.
-// seedSinks' held plan, b's implementer's claim failed while held (above); version 2 keeps a and b
-// with no needs and adds c, needing a and b, and ends the hold: the core keeps one point of b's lost
-// implementer, b's entry 1 is sent again to its claim, carrying the core's owe, and a boot after the
-// version counts nothing again and sends it no second time. Before, nothing owed b a start: the lost
-// worker's load was refused for the hold, and the version's start of the tasks the hold deferred
-// (startDeferredSteps) passes over b, whose dead worker's run stands open, so b's step kept a dead
-// run that no start would ever replace.
 func TestTheVersionThatEndsTheHoldSendsTheEntryOfAWorkerLostWhileHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -155,11 +125,6 @@ func TestTheVersionThatEndsTheHoldSendsTheEntryOfAWorkerLostWhileHeld(t *testing
 	sent("after the version and a boot")
 }
 
-// sinksDuePoints runs, as the outbox's core-point lane does (internal/daemon's deliverCorePoint),
-// each core_point row of key that is due at engine's clock, and answers each point the workflow
-// core's runner applied, as "<obligation kind> <subject> <point>". A point of an issue the core
-// holds (corerun.ErrPointHeld) is a wait, as the lane reads it: its row stays queued, and runs again
-// once the hold ends. It lists again until no due row it can run is left.
 func sinksDuePoints(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) []string {
 	t.Helper()
 	runner := workflowcore.Runner(corePool(pool), workflowcore.New(adapterStore(engine), engine)).WithClock(engine)
@@ -200,12 +165,6 @@ func sinksDuePoints(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 	}
 }
 
-// stepTells is each tell the obligation table made of a step obligation of task of key, as the
-// outbox holds it, oldest first: the owner's notice after its work point (a notice row of kind
-// core-obligation-owner: the table's OwnerNotice), the alert at its alert point (a
-// controller_notice row of kind core-obligation-alert: IssueAlert) and the join of the outage item
-// at its outage point (a core_outage row whose action is join: OutageJoin), each as "<row kind>
-// <notice kind or action> <obligation subject>".
 func stepTells(t *testing.T, pool *pgxpool.Pool, key, task string) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select kind::text || ' ' || coalesce(payload->>'kind', payload->>'action') || ' ' || (payload->'obligation'->>'subject')
@@ -224,28 +183,8 @@ func stepTells(t *testing.T, pool *pgxpool.Pool, key, task string) []string {
 	return tells
 }
 
-// pastEveryPoint is past the work point, the alert point and the outage point of an obligation
-// opened under the default limits (coredaemon.DefaultLimits): the work limit of a delivery, 120 s,
-// and the budget after it, 1900 s, put the alert point 2000 s and the outage point 2010 s after the
-// open.
 const pastEveryPoint = 4000 * time.Second
 
-// No owner, alert or outage point fires for the entry of a worker lost while its issue was held
-// before the start of that entry is delivered. seedSinks' held plan on a clock the test moves; b's
-// implementer's claim fails while held, and the clock moves past every point of a delivery's
-// obligation (pastEveryPoint) while the hold stands, the core-point lane running each point that is
-// due as the daemon does (sinksDuePoints, which leaves a point of a held issue waiting). Then the
-// version that ends the hold (as in TestTheVersionThatEndsTheHoldSendsTheEntryOfAWorkerLostWhileHeld)
-// sends b's entry 1, and the lane runs the points due at the version's moment, before that start
-// is delivered: no tell of a step obligation of b (stepTells: the owner's notice, the alert and the
-// outage join) is written. Then the start is delivered (deliveredToCore), the clock moves past
-// every point again and the lane runs: none is written then either. Before, the core owed b's entry
-// again with its step obligation while the issue was held, so the work, alert and outage points of
-// that obligation fell due during the hold and, once the version ended it, fired before the start
-// was delivered: the architect was told, the deployment's people alerted and the outage item joined
-// for a start nobody could have sent.
-//
-// Its control is TestTheWorkLimitOfAnUndeliveredEntryOfAnUnheldIssueStillFires.
 func TestAWorkerLostWhileHeldTellsNoOwnerAlertOrOutageBeforeItsStartIsDelivered(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -287,12 +226,6 @@ func TestAWorkerLostWhileHeldTellsNoOwnerAlertOrOutageBeforeItsStartIsDelivered(
 	}
 }
 
-// The control of TestAWorkerLostWhileHeldTellsNoOwnerAlertOrOutageBeforeItsStartIsDelivered: the
-// same lost worker on an issue the hold does not hold (seedSinks' plan whose b needs a) has its
-// entry owed again and sent at once, and while that start stays undelivered past every point of
-// its obligation (pastEveryPoint), the work limit still fires: the lane's points write the owner's
-// notice, the alert and the outage join of b's step obligation (stepTells), one each. So stepTells
-// reads each tell where one is written.
 func TestTheWorkLimitOfAnUndeliveredEntryOfAnUnheldIssueStillFires(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

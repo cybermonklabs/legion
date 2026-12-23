@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/going"
 )
 
-// goingDecisionTime bounds one decision call. R13 holds the measured model's p95 under 500 ms, so
-// a call still running at twice that is an endpoint in trouble rather than a slow answer, and the
-// bar answers without a decision rather than keep the person waiting on it.
 const goingDecisionTime = time.Second
 
 // ErrDecisionModelUnreachable is a decision call that could not be made: the decision model's
@@ -67,12 +64,9 @@ func (d *Decider) Decide(ctx context.Context, questions map[string]agentloop.Que
 	return d.decide(ctx, questions, state, nil)
 }
 
-// decide authorizes each transport attempt after the token source returns.
 func (d *Decider) decide(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage, authorize func(context.Context) error) (agentloop.DecideResult, error) {
 	model := d.model
 	read := model.Endpoint.Token
-	// The transport reads the token on the goroutine of the call, once per attempt, so the
-	// attempts of this one call never read it at once.
 	var unread, unauthorized error
 	model.Endpoint.Token = func(ctx context.Context) (string, error) {
 		token, err := read(ctx)

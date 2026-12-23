@@ -20,6 +20,8 @@ func retag(ctx context.Context, w secretstore.Writer, id string, tags map[string
 	return w.SetTags(ctx, id, held, tags, secretstore.TagCheck{})
 }
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloud's and gcptest.UseIdentity's t.Setenv).
 func TestAMachineIdentitySignsEveryWriteAndNamesItself(t *testing.T) {
 	const machine = "robot@acme-deployment.iam.gserviceaccount.com"
@@ -213,6 +215,8 @@ func TestALentTokenOutranksEveryOtherCredential(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseNoADC's, gcptest.UseGcloud's and gcptest.UseNoGcloud's t.Setenv).
 func TestWithNoCredentialAtAllTheSignInIsRefused(t *testing.T) {
 	for _, row := range []struct {
@@ -286,6 +290,8 @@ func TestACredentialsFileIsNeverPassedOverForTheGcloudLogin(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity's t.Setenv).
 func TestOpenWriterRefusesAnInvalidKMSKeyNameBeforeAnyCall(t *testing.T) {
 	fake := gcptest.NewFakeSecretManager()

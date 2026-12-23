@@ -19,18 +19,8 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// rollbackFloorBuildVariable names the directory build-dispatch-build.sh wrote for the rollback
-// floor, rollbackFloorRelease, which the step rows run as the earlier build that has no migrate
-// step (twobuild_migrate_step_test.go, and forEachEarlierBuild below).
 const rollbackFloorBuildVariable = "DISPATCH_ROLLBACK_FLOOR_BUILD"
 
-// rollbackFloorRelease is the commit of the rollback floor, the release tagged
-// legion-envoy-v35.59.0, the oldest build the deployment may roll back to. It registers owner lock
-// protocol 1 (store.OwnerLockProtocol), and its migrations do not include
-// 20261125163550_asks_node, so the asks rows it writes name no node. The tag is lightweight and can
-// be moved, so the pin is the commit. ROLLBACK_FLOOR_COMMIT in
-// packages/envoy/scripts/dispatch-build-pins.txt, which the targets build it from, holds the same
-// commit.
 const rollbackFloorRelease = "91be99d7ce574e3befc05583bf6e5f4df7208314"
 
 func openRollbackFloorBuild(t *testing.T) previousBuild {
@@ -38,18 +28,12 @@ func openRollbackFloorBuild(t *testing.T) previousBuild {
 	return openPinnedBuild(t, rollbackFloorBuildVariable, rollbackFloorRelease, "rollback floor", "rollbackFloorRelease")
 }
 
-// forEachEarlierBuild runs check beside the previous release and beside the rollback floor, a build
-// with no migrate subcommand, so the step's upgrade and rollback rows still meet an earlier build
-// without the step once the previous release carries it. The same-build lane sets
-// DISPATCH_PREVIOUS_BUILD to this tree's own build and still exercises both transitions against
-// that binary; where DISPATCH_ROLLBACK_FLOOR_BUILD is unset, the floor's row skips.
 func forEachEarlierBuild(t *testing.T, check func(*testing.T, previousBuild)) {
 	t.Helper()
 	t.Run("previous-release", func(t *testing.T) { check(t, openPreviousBuild(t)) })
 	t.Run("rollback-floor", func(t *testing.T) { check(t, openRollbackFloorBuild(t)) })
 }
 
-// unmigratedPair gives the earlier build an empty database to migrate by serving on it.
 func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
 	t.Helper()
 	return &twoBuilds{
@@ -70,8 +54,6 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 			t.Fatalf("registry before migration = %v, want only the earlier build", before)
 		}
 
-		// The candidate waits to publish, so the old build's read and write must finish while
-		// migrate is still running, regardless of how fast the rest of the step is.
 		unlock := holdReleaseAssetLock(t, b.database)
 		page := lanePage(t)
 		step := startLaneMigrate(t, b.executable, b.databaseURL(t), page)
@@ -128,8 +110,6 @@ func laneRegistry(t *testing.T, db *store.Store) []string {
 	return migrateRead[[]string](t, db, `select coalesce(array_agg(instance::text order by instance), '{}') from server_processes`)
 }
 
-// readLaneProjects is the pair's serving verdict, without failing the caller. The planted DDL
-// control exercises this same verdict and checks that the earlier process actually answered 500.
 func readLaneProjects(p *dispatchProcess, want string) (int, error) {
 	answer, err := p.trySend(http.MethodGet, laneReadProjects, "", asUser(dispatchTestLogin))
 	if err != nil {
@@ -147,8 +127,6 @@ func TestTheHarnessSendsMigrateOnlyToABuildThatHasIt(t *testing.T) {
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	dir := t.TempDir()
 	shim, recorded := filepath.Join(dir, "historical-dispatch"), filepath.Join(dir, "argv")
-	// The shim records the exact argument boundaries, rejects every migrate invocation, and
-	// delegates the no-argument serving boot to a real binary.
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 	script := fmt.Sprintf(`#!/bin/sh
 printf '%%s\n' "$#" "$@" >> %s
@@ -161,9 +139,6 @@ exec %s "$@"
 	if err := testexec.WriteFile(shim, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Ask for a migrate step from the shim too. Only the capability probe can stop the
-	// harness sending it the real subcommand. Neither stand-in names a build input, so the
-	// shim's boot is not measured as a build's (migrateInOrder).
 	migrateInOrder(t, dsn, laneStep{twoBuildExecutable{path: shim}, "migrate"}, laneStep{twoBuildExecutable{path: binary}, "migrate"})
 	requireEarlierBuildFirst(t, openReleaseDB(t, dsn), "")
 	got, err := os.ReadFile(recorded)
@@ -191,7 +166,6 @@ func TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair(t *testing.T) {
 
 func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 	t.Parallel()
-	// The exact same binary, including its migrations and commit, stands on both sides.
 	_, commit := twoBuildCurrentSource(t)
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch", commit, serverTag)
 	standIn := twoBuildExecutable{path: binary}
@@ -217,19 +191,8 @@ func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 	}
 }
 
-// plantedMigrationBuildsVariable names the directory of this tree's builds with a planted
-// migration that a Bazel target holds (dispatch_planted_migration_builds,
-// planted_migration_builds.bzl): for each migration a row plants, a directory named by its file
-// name, which holds that file and envoy-dispatch built from this tree with it added to the store's
-// migrations. The target's runner (packages/envoy/scripts/dispatch-build-test.sh --declare) names
-// it by its absolute path.
 const plantedMigrationBuildsVariable = "DISPATCH_PLANTED_MIGRATION_BUILDS"
 
-// candidateWithLaneMigration is this tree with one embedded migration added, a control whose
-// migrate runs are recorded under that file's name. Both controls use a version after the release
-// under test so the earlier build cannot have run it. The binary is the one the target declares
-// (plantedMigrationBuildsVariable), whose planted file must be sql; with none declared, it is
-// built here with go build -overlay, so the checkout is not changed.
 func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutable {
 	t.Helper()
 	file := "20991231235959_twobuild_" + name + ".up.sql"
@@ -248,7 +211,6 @@ func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutab
 		candidate.path = filepath.Join(variant, "envoy-dispatch")
 		return candidate
 	}
-	// The overlay key must name the checkout path that cmdtest's go build reads, not Bazel's runfiles cwd.
 	checkout, err := testcheckout.Find()
 	if err != nil {
 		t.Fatal(err)
@@ -270,8 +232,6 @@ func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutab
 	return candidate
 }
 
-// migrateLane runs binary's migrate step over the pair's database with a lane page and requires it
-// to exit 0 and publish that page.
 func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) {
 	t.Helper()
 	page := lanePage(t)

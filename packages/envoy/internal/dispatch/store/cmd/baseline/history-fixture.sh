@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Fetch the pinned part of main and keep only the Git objects and Go modules the proof reads.
 set -euo pipefail
 
 git=$PWD/$1
@@ -24,10 +23,6 @@ upstream=$work/upstream
 "$git" -C "$upstream" fetch -q --no-tags --depth="$depth" https://github.com/cybermonklabs/legion.git "$main"
 "$git" init -q --bare --template= "$repo"
 
-# Keep the original commits and both Envoy trees. Git archive builds an attribute index from
-# the full tree before applying its path filter, so keep the other directory objects too, but
-# none of their file contents except the ancestors' .gitattributes files. The fetched repo's
-# shallow boundary records where this slice of main ends; the fixture has no remote or alternates.
 {
   "$git" -C "$upstream" rev-list "$main"
   for pin in "$source" "$release"; do
@@ -47,7 +42,6 @@ upstream=$work/upstream
 cp "$upstream/shallow" "$repo/shallow"
 "$git" -C "$repo" update-ref refs/remotes/origin/main "$main"
 
-# Check the exact archive the driver builds from, not only the IDs of the earlier commits.
 check_archive() {
   local commit=$1 sum=$2
   if ! "$git" -C "$repo" -c tar.umask=0002 archive --format=tar "$commit" -- packages/envoy |
@@ -59,13 +53,8 @@ check_archive() {
 check_archive "$source" "$source_sha256"
 check_archive "$release" "$release_sha256"
 
-# A tar keeps HEAD and the rest of the bare repository as real files when Bazel
-# supplies the fixture in the test's runfiles. Git does not accept a runfiles
-# symlink to an ordinary HEAD file as a symbolic ref.
 tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/repo.tar" repo
 
-# The pins have identical module files. The shared downloader checks every Go module against
-# these historical sums. Compare both files before sharing one proxy between the builds.
 for file in go.mod go.sum; do
   "$git" -C "$repo" show "$source:packages/envoy/$file" > "$work/module/$file"
   if ! "$git" -C "$repo" show "$release:packages/envoy/$file" | cmp - "$work/module/$file"; then

@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// A copy of the architect's notice of a pod no path can read takes the record back to no outcome
-// while it waits (ReopenNoReaderNoticeTx): a delivery the publish wrote, and its moment, are
-// cleared on the architect's end of the record alone. The controller's end keeps its delivery,
-// and so does a reopen that names the controller's row, which is never queued again. A row no
-// observation names answers false and changes nothing, and a row that is no row is refused. A
-// reopen that clears the controller's end, or that leaves the architect's delivery or its moment,
-// fails here.
 func TestAReopenClearsTheArchitectsEndOfTheRecordAlone(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

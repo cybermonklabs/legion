@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// New refuses a configuration it cannot work with: no broker, no way to get the operator's token,
-// and no key to verify an answer with, the last of which would read every row as unknown.
 func TestNewRefusesAnIncompleteConfiguration(t *testing.T) {
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -34,10 +32,6 @@ func TestNewRefusesAnIncompleteConfiguration(t *testing.T) {
 	}
 }
 
-// New's refusal of a broker URL that is not an absolute URL prints it through redact.URL, so a
-// password in the URL's user info, or the operator's token pasted where the URL goes, reaches no
-// error, log or terminal; the refusal says the value was not printed. Fails while New prints the
-// value whole with %q, as at a0a2c7622f, where each canary is in the error.
 func TestNewPrintsNoSecretInARefusedBrokerURL(t *testing.T) {
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

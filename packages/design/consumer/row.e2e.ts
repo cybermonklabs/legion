@@ -11,7 +11,6 @@ const part = (root: Locator, name: string) => root.locator(`[data-row-part="${na
 async function openRows(page: Page, width: number, scheme: Scheme = "light") {
   await page.emulateMedia({ colorScheme: scheme });
   await page.setViewportSize({ width, height: 900 });
-  // A fragment-only navigation reuses the document and the host's React state.
   await page.goto(`/?row-proof=${scheme}-${width}#row`);
   await expect(page.getByRole("heading", { name: "Rows and forms" })).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -24,51 +23,47 @@ async function box(locator: Locator) {
   return value;
 }
 
-/** Read the actual CSS paint in sRGB over the face on which it is drawn. */
 function paintWitness(target: Locator, property: "color" | "stroke") {
-  return target.evaluate(
-    (node, property) => {
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 1;
-      const context = canvas.getContext("2d");
-      if (context === null) throw new Error("No sRGB canvas for the Row color witness");
-      const sample = (colors: readonly string[]) => {
-        context.clearRect(0, 0, 1, 1);
-        for (const color of colors) {
-          if (!CSS.supports("color", color)) throw new Error(`Not a visible CSS paint: ${color}`);
-          context.fillStyle = color;
-          context.fillRect(0, 0, 1, 1);
-        }
-        const [red, green, blue, alpha] = Array.from(context.getImageData(0, 0, 1, 1).data);
-        if (alpha !== 255) throw new Error("Row paint has no opaque backdrop");
-        return [red ?? 0, green ?? 0, blue ?? 0];
-      };
-      const luminance = (rgb: number[]) =>
-        rgb.reduce((sum, channel, index) => {
-          const srgb = channel / 255;
-          const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
-          return sum + linear * ([0.2126, 0.7152, 0.0722][index] ?? 0);
-        }, 0);
-      const backgrounds: string[] = [];
-      for (let current: Element | null = node; current !== null; current = current.parentElement) {
-        backgrounds.push(getComputedStyle(current).backgroundColor);
+  return target.evaluate((node, property) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d");
+    if (context === null) throw new Error("No sRGB canvas for the Row color witness");
+    const sample = (colors: readonly string[]) => {
+      context.clearRect(0, 0, 1, 1);
+      for (const color of colors) {
+        if (!CSS.supports("color", color)) throw new Error(`Not a visible CSS paint: ${color}`);
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
       }
-      backgrounds.reverse();
-      const style = getComputedStyle(node);
-      const actual = style.getPropertyValue(property);
-      const paint = actual.toLowerCase() === "currentcolor" ? style.color : actual;
-      const background = sample(backgrounds);
-      const ink = sample([...backgrounds, paint]);
-      const a = luminance(ink);
-      const b = luminance(background);
-      return {
-        ink,
-        background,
-        contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
-      };
-    },
-    property
-  );
+      const [red, green, blue, alpha] = Array.from(context.getImageData(0, 0, 1, 1).data);
+      if (alpha !== 255) throw new Error("Row paint has no opaque backdrop");
+      return [red ?? 0, green ?? 0, blue ?? 0];
+    };
+    const luminance = (rgb: number[]) =>
+      rgb.reduce((sum, channel, index) => {
+        const srgb = channel / 255;
+        const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+        return sum + linear * ([0.2126, 0.7152, 0.0722][index] ?? 0);
+      }, 0);
+    const backgrounds: string[] = [];
+    for (let current: Element | null = node; current !== null; current = current.parentElement) {
+      backgrounds.push(getComputedStyle(current).backgroundColor);
+    }
+    backgrounds.reverse();
+    const style = getComputedStyle(node);
+    const actual = style.getPropertyValue(property);
+    const paint = actual.toLowerCase() === "currentcolor" ? style.color : actual;
+    const background = sample(backgrounds);
+    const ink = sample([...backgrounds, paint]);
+    const a = luminance(ink);
+    const b = luminance(background);
+    return {
+      ink,
+      background,
+      contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
+    };
+  }, property);
 }
 
 test("Proposed text has 4.5:1 contrast in both schemes", async ({ page }, info) => {
@@ -176,7 +171,6 @@ test("the general Row folds without overflow at desktop and phone widths", async
     await unfold.click();
     await expect(fold).toHaveAttribute("aria-expanded", "true");
     await expect(body).toBeVisible();
-    // The last state-setting button precedes Row in the fixture's tab order.
     await page.getByRole("button", { name: "Show Overtaken", exact: true }).focus();
     await page.keyboard.press("Tab");
     await expect(fold).toBeFocused();
@@ -267,7 +261,6 @@ async function foldPaint(page: Page, id: string) {
   const center = { x: x + width / 2, y: y + height / 2 };
   const words = (await box(part(host, "words"))).x;
   const left = Math.floor(center.x - 17);
-  // Keep neighbouring blocks out of the comparison; the fold target is 24 px tall.
   const clip = {
     x: left,
     y: Math.floor(y),
@@ -326,7 +319,6 @@ async function foldPaint(page: Page, id: string) {
           const dx = x - center.x;
           const dy = y - center.y;
           if (Math.abs(dx) >= 8 || Math.abs(dy) >= 8) outsideGlyph++;
-          // Leave one raster pixel at the edge of the circular silhouette for antialiasing.
           if (dx * dx + dy * dy < 7 * 7) insideGlyph++;
           if (x >= words) intoWords++;
         }
@@ -436,8 +428,6 @@ test("the in-progress issue ring has 3:1 boundary contrast in both schemes", asy
 });
 
 test("the copy action copies and says Copied in place", async ({ browserName, page }) => {
-  // WebKit guards clipboard reads behind its native paste prompt. Observe its real write's
-  // resolved promise, without replacing the write; Chromium also reads the actual clipboard.
   await page.addInitScript(() => {
     const clipboard = navigator.clipboard;
     const write = clipboard.writeText.bind(clipboard);
@@ -514,7 +504,9 @@ test("compact Row changes its reading order at 1024 px", async ({ page }) => {
     await expect(first.getByRole("img", { name: "Testing", exact: true })).toBeVisible();
     await expect(first.getByText("P1", { exact: true })).toBeVisible();
     await expect(first.getByText("Blocking", { exact: true })).toBeVisible();
-    await expect(first.getByText("Verification · Awaiting approval", { exact: true })).toBeVisible();
+    await expect(
+      first.getByText("Verification · Awaiting approval", { exact: true })
+    ).toBeVisible();
     await expect(first.getByRole("link", { name: "original note" })).toBeVisible();
     const time = part(first, "age").locator("time");
     await expect(time).toHaveAccessibleDescription("21 December 2026, 10:00 UTC");
@@ -631,7 +623,6 @@ for (const coarse of [false, true]) {
       await expect(host).toHaveText("Opened: none. Linked: none. Marked: 0.");
       await expect(selection).toHaveCSS("opacity", "1");
       if (coarse) {
-        // The label owns the touch hit area; the checkbox still reports the resulting state.
         await selection.locator("label").tap();
       } else {
         await first.focus();

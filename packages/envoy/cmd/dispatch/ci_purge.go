@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -15,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// ciPurge records the potentially lost CI messages before the operator purges the shared stream. It
-// connects as the deployment's operator, presenting the operator's platform identity token from
-// --token-file to the hub's auth service, which answers with the operator's grant for the writer
-// hold's phase (natsgrant.Operator): only the held phase holds the stream's stored-message get and
-// purge, so the command runs under a writer hold. Dispatch's own NATS user holds no purge of the
-// stream.
 func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("ci-purge", flag.ContinueOnError)
 	flags.Usage = func() {

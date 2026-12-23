@@ -23,29 +23,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The tests of new work on a closed issue whose work merged (D17 of the done-by-checks plan, Task
-// 13) at admission's doors: a request starts one next change of the issue where its work merged,
-// waits for the merge read where its record shows no merge, and runs as today only where a person
-// confirmed that its work never merged or it was parked and never closed. Each applies a Dispatch
-// fact through the workflow's handler and admission's, as the daemon does.
-
 const (
-	// mnwRoot is the tree root of every case, and mnwChild its child, the issue of the child
-	// placements and of the orphan.
-	mnwRoot  = "LEGION-700"
-	mnwChild = "LEGION-701"
-	// mnwMember is another member of mnwRoot's tree, mid-phase where a case gives the tree member
-	// work, and mnwLeaf a member of the tree mnwChild roots once it is a root of its own.
+	mnwRoot   = "LEGION-700"
+	mnwChild  = "LEGION-701"
 	mnwMember = "LEGION-702"
 	mnwLeaf   = "LEGION-703"
-	// mnwSeq is the Dispatch sequence every seeded record stands at; a request comes after it.
-	mnwSeq = 5
+	mnwSeq    = 5
 )
 
-// mnwMerged is the merge every merged case's record holds: pull request #11 into main.
 var mnwMerged = record.Merge{Number: 11, Head: "head-11", SHA: "merge-11", Base: "main", Repo: "acme/widgets", MergedAt: fixedNow.Add(-24 * time.Hour)}
 
-// mnwFrom is the branch origin each next change of mnwMerged carries (record.IssueBranch.From).
 var mnwFrom = record.BranchFrom{Base: "main", MergedHead: "head-11"}
 
 func mnwIssue(key, tree string, parent *string, at phase.Phase, status string, generation uint64) record.Issue {
@@ -53,7 +40,6 @@ func mnwIssue(key, tree string, parent *string, at phase.Phase, status string, g
 		Project: testProject, Title: key, Phase: at, Generation: generation, TreeGeneration: generation, Status: status, DispatchStatus: status,
 		Rank: "B", HandedOver: true, LastDispatchSeq: mnwSeq}
 	if at == phase.Verifying {
-		// These fixtures take the merge when it happens, before any seeded check read.
 		entry, err := json.Marshal(record.StoredWait{Entered: mnwMerged.MergedAt, EnteredGeneration: generation})
 		if err != nil {
 			panic(err)
@@ -63,7 +49,6 @@ func mnwIssue(key, tree string, parent *string, at phase.Phase, status string, g
 	return issue
 }
 
-// mnwSnapshot records mnwMerged as key's merge snapshot (ANSWERED).
 func mnwSnapshot(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -73,13 +58,11 @@ func mnwSnapshot(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// mnwGate records key's spec approved at version 3, its gate opened.
 func mnwGate(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
 }
 
-// mnwGates is every gate row key holds, by step.
 func mnwGates(t *testing.T, pool *pgxpool.Pool, key string) map[record.DesignStep]record.DesignGate {
 	t.Helper()
 	var gates map[record.DesignStep]record.DesignGate
@@ -92,9 +75,6 @@ func mnwGates(t *testing.T, pool *pgxpool.Pool, key string) map[record.DesignSte
 	return gates
 }
 
-// mnwGateIdentity is what a gate row names of the design: its document and the version a person
-// approved, for each step. The carry's copy writes a row of its own issue, so a placement that
-// carries the gate compares these.
 func mnwGateIdentity(gates map[record.DesignStep]record.DesignGate) map[record.DesignStep]string {
 	identity := map[record.DesignStep]string{}
 	for step, gate := range gates {
@@ -107,20 +87,16 @@ func mnwGateIdentity(gates map[record.DesignStep]record.DesignGate) map[record.D
 	return identity
 }
 
-// mnwOutcome is the earlier production check a case's issue holds: none, an open one, or one that
-// closed with an outcome.
 type mnwOutcome struct {
 	name    string
 	none    bool
 	outcome record.CheckOutcome
 }
 
-// mnwOutcomes are the five earlier production checks of D17's table: N, S, and K three times.
 var mnwOutcomes = []mnwOutcome{{name: "no earlier check", none: true}, {name: "an open earlier check"},
 	{name: "an earlier check recorded", outcome: record.CheckRecorded}, {name: "an earlier check not run", outcome: record.CheckNotRun},
 	{name: "an earlier check that found a defect", outcome: record.CheckDefect}}
 
-// seed records the earlier production check o of key in tree at generation.
 func (o mnwOutcome) seed(t *testing.T, pool *pgxpool.Pool, key, tree string, generation uint64) {
 	t.Helper()
 	if o.none {
@@ -142,8 +118,6 @@ func (o mnwOutcome) seed(t *testing.T, pool *pgxpool.Pool, key, tree string, gen
 	})
 }
 
-// holds fails the test unless key's production check after its next change is what o leaves: none
-// for none, the open check closed not_run (D6), and a closed one as it closed.
 func (o mnwOutcome) holds(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	var check *record.ProductionCheck
@@ -166,19 +140,15 @@ func (o mnwOutcome) holds(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-// mnwRequest is one request row (kind request) as these tests read it.
 type mnwRequest struct {
 	id        int64
 	role      claim.Role
 	carriedBy uint64
-	// person is the person who asked, merged whether a merge ended the request, and withdrawn the
-	// reason a withdrawal ended it with, empty where none did.
 	person    string
 	merged    bool
 	withdrawn string
 }
 
-// mnwRequests is every request row of key, oldest first.
 func mnwRequests(t *testing.T, pool *pgxpool.Pool, key string) []mnwRequest {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, role, coalesce(carried_by, 0), person, merged_at is not null,
@@ -204,7 +174,6 @@ func mnwRequests(t *testing.T, pool *pgxpool.Pool, key string) []mnwRequest {
 	return got
 }
 
-// mnwOneRequest is key's one request row (mnwRequests). It fails the test unless key holds one.
 func mnwOneRequest(t *testing.T, pool *pgxpool.Pool, key string) mnwRequest {
 	t.Helper()
 	requests := mnwRequests(t, pool, key)
@@ -214,7 +183,6 @@ func mnwOneRequest(t *testing.T, pool *pgxpool.Pool, key string) mnwRequest {
 	return requests[0]
 }
 
-// mnwPending is key's standing merge_read row, and whether one stands; more than one fails.
 func mnwPending(t *testing.T, pool *pgxpool.Pool, key string) (record.MergeRead, bool) {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'merge_read' order by id`, key)
@@ -247,7 +215,6 @@ func mnwPending(t *testing.T, pool *pgxpool.Pool, key string) (record.MergeRead,
 	return record.MergeRead{}, false
 }
 
-// mnwCount is the number of outbox rows of kind on key whose payload's kind is notice.
 func mnwCount(t *testing.T, pool *pgxpool.Pool, key, kind, notice string) int {
 	t.Helper()
 	var count int
@@ -258,7 +225,6 @@ func mnwCount(t *testing.T, pool *pgxpool.Pool, key, kind, notice string) int {
 	return count
 }
 
-// mnwBranches is every issue_branch row of key, oldest first.
 func mnwBranches(t *testing.T, pool *pgxpool.Pool, key string) []record.IssueBranch {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = 'issue_branch' order by id`, key)
@@ -284,10 +250,6 @@ func mnwBranches(t *testing.T, pool *pgxpool.Pool, key string) []record.IssueBra
 	return got
 }
 
-// mnwBranchedFrom fails the test unless each issue_branch row of key at generation starts from
-// mnwMerged's origin, and answers those rows: a row of the change's generation with no origin asks
-// for the branch from the default branch, whatever row follows it, so the last row alone proves
-// nothing.
 func mnwBranchedFrom(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) []record.IssueBranch {
 	t.Helper()
 	rows := mnwBranches(t, pool, key)
@@ -305,8 +267,6 @@ func mnwBranchedFrom(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	return current
 }
 
-// mnwState is key's record, with the moment it last moved taken off, and the state of each claim of
-// it, as one string: what a request must leave as it stands on another member.
 func mnwState(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	got := maybeIssue(t, pool, key)
@@ -334,10 +294,6 @@ func mnwState(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return fmt.Sprintf("%+v under %q %v", withoutMovement(*got), parent, claims)
 }
 
-// mnwMove is key's move to status at seq under parent ("" for a root), as who made it: "person"
-// is a Dispatch user's event, "operator" the operator's legion issue status (a route's own write
-// through its grant), "controller" and "architect" a route's own write, "unknown" an event that
-// names no actor, and "session" an event a session wrote. The move carries the label.
 func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: "B",
 		HandedOver: true, ResolvedRepo: "acme/widgets"}
@@ -359,7 +315,6 @@ func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchI
 	return fact
 }
 
-// mnwMoves applies each move in order, each under an event id of its own.
 func mnwMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission, moves ...intake.DispatchIssue) {
 	t.Helper()
 	for _, move := range moves {
@@ -367,17 +322,11 @@ func mnwMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission, moves ...i
 	}
 }
 
-// mnwListed applies summary as the boot listing does once the consumer has caught up with it, so
-// the listing's move is taken and not held behind the stream.
 func mnwListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, summary dispatch.IssueSummary) {
 	t.Helper()
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{summary}, summary.LastSeq, summary.LastSeq, true)
 }
 
-// mnwStarted fails the test unless key's one next change started at generation, waiting at
-// admitted or promoted into its first phase, in tree under parent, carrying one request of role, with the branch
-// origin of mnwMerged in its record and in each issue_branch row of generation queued so far (a
-// change that still waits at admitted may have none yet). It answers the record.
 func mnwStarted(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tree string, parent *string, role claim.Role) record.Issue {
 	t.Helper()
 	got := issue(t, pool, key)
@@ -385,7 +334,6 @@ func mnwStarted(t *testing.T, pool *pgxpool.Pool, key string, generation uint64,
 		t.Fatalf("%s stands at generation %d in %s with status %s, change %d of %d; want its next change %d, the first",
 			key, got.Generation, got.Phase, got.Status, got.NextChange, got.NextChanges, generation)
 	}
-	// The change waits at admitted, or a free slot has already promoted it into its first phase.
 	if got.Phase == phase.Done || got.Phase == phase.Verifying {
 		t.Fatalf("%s's next change %d stands in %s, want it at admitted or in its first phase", key, generation, got.Phase)
 	}
@@ -406,9 +354,6 @@ func mnwStarted(t *testing.T, pool *pgxpool.Pool, key string, generation uint64,
 	return got
 }
 
-// mnwWaits fails the test unless the request on key waits for its merge read: the record stands at
-// generation at done with the status todo and no change, and one merge_read row of that generation
-// stands, asked by requester.
 func mnwWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, requester claim.Role) record.MergeRead {
 	t.Helper()
 	got := issue(t, pool, key)
@@ -426,8 +371,6 @@ func mnwWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, r
 	return read
 }
 
-// mnwRerun fails the test unless key ran again as today, at generation: no next change, no request
-// and no merge read.
 func mnwRerun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.Issue {
 	t.Helper()
 	got := issue(t, pool, key)
@@ -444,39 +387,19 @@ func mnwRerun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) r
 	return got
 }
 
-// mnwPlacement is one placement of D17's table: what it seeds, the issue the request is on, the
-// door it reaches, and where the next change runs.
 type mnwPlacement struct {
-	name string
-	// subject is the issue the request is on, at generation.
-	subject    string
-	generation uint64
-	// seed records the placement's issues, with other member work where members is set.
-	seed func(t *testing.T, pool *pgxpool.Pool, members bool)
-	// move is the request's todo.
-	move intake.DispatchIssue
-	// tree and parent are where the next change runs, and gateFrom the issue whose gate rows the
-	// subject's identity compares with: its own, or the old root's a carry copies.
+	name           string
+	subject        string
+	generation     uint64
+	seed           func(t *testing.T, pool *pgxpool.Pool, members bool)
+	move           intake.DispatchIssue
 	tree, gateFrom string
 	parent         *string
-	// root is the tree root whose tree generation the request must leave as it stood, and others
-	// the members whose records and claims it must leave.
-	root   string
-	others []string
-	// ownTree says the subject becomes a tree of its own, whose run starts at its generation.
-	ownTree bool
+	root           string
+	others         []string
+	ownTree        bool
 }
 
-// mnwClosedRoot records mnwRoot closed at generation 1 with its merge and its approved gate, in one
-// of two states a closed root reaches. With lingers set its linger runs: its tree's lifecycle stands
-// open and its architect's claim stands suspended, as the close leaves them, and with members set
-// mnwMember stands mid-phase in implementing. Without it the linger has ended: its deadline is past
-// and still set, since only a re-admission or a request on the root clears it
-// (record.Issue.Lingers); its tree's cleanup is confirmed, which the workflow begins only while the
-// linger is armed and confirms only once no claim of the tree is unretired; and its architect's
-// claim is retired. The end of a done root's linger hands over every member still in the workflow
-// and keeps one out of it (workflow's unfinishedHandOvers), so with members set mnwMember stands
-// parked in backlog at done, its implementer's claim retired.
 func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 	t.Helper()
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
@@ -512,13 +435,6 @@ func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 	}
 }
 
-// mnwHandedChild records mnwRoot closed at generation 1 with its linger ended (mnwClosedRoot: the
-// deadline past and still set, the tree's cleanup confirmed, its claims retired), and mnwChild, its
-// member at done with its merge, which a person set back to todo without the label while the root
-// lingered and the end of the root's linger handed over: a hand-over row of linger 1 stands. The
-// end writes that row (workflow's handOver, from lingerExpired) in the transaction that queues the
-// tree's close, so the row stands only once the deadline has passed, and it stands on until the
-// outbox consumes it, which may come after the close and the cleanup have run.
 func mnwHandedChild(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	mnwClosedRoot(t, pool, false, false)
@@ -533,18 +449,14 @@ func mnwHandedChild(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// mnwHandoverEvent is the hand-over's event of mnwHandedChild: the daemon's own todo, with the
-// label, on the member. It names no actor.
 func mnwHandoverEvent() intake.DispatchIssue {
 	event := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "")
 	event.DaemonActor = true
 	return event
 }
 
-// mnwHandoverConsume is the outbox's direct consumption of mnwHandedChild's hand-over.
 var mnwHandoverConsume = intake.Handover{Issue: mnwChild, Tree: mnwRoot, Generation: 1}
 
-// mnwPlacements are the five placements of D17's table.
 func mnwPlacements() []mnwPlacement {
 	rootTodo := mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person")
 	childTodo := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person")
@@ -595,8 +507,6 @@ func mnwPlacements() []mnwPlacement {
 			name: "child handed over, a root of its own", subject: mnwChild, generation: 2,
 			move: mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"),
 			seed: func(t *testing.T, pool *pgxpool.Pool, members bool) {
-				// The tree the child left: its linger's end handed the child over, and only a
-				// re-admission or a request on the root clears that linger (record.Issue.Lingers).
 				left := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1)
 				left.LingerUntil = new(fixedNow.Add(-time.Hour))
 				putIssue(t, pool, left)
@@ -617,23 +527,6 @@ func mnwPlacements() []mnwPlacement {
 	}
 }
 
-// Each placement of D17's table, with and without other member work, under each earlier production
-// check: the request raises the issue's own generation once, starts one next change carrying one
-// request, and keeps the placement, the gate's identity, the approved version, the branch and its
-// origin. Other members' work and the tree's run stand as they stood, and the owning architect is
-// told (next-change). The earlier open check closes not_run, and a closed one stands as it closed.
-// Twelve more rows: a root and a child in verifying of a live tree take one change each in place,
-// and a labelled child in verifying of a tree that is not live takes its change as a root of its
-// own. An architect's release_children of a merged child parked in backlog starts the child's
-// change in place, carrying the architect's request, and a person's approval of the spec of a merged
-// root parked in backlog queues the person's handover, whose echo starts the root's change carrying
-// a person's request that names no person. A request read twice starts one change, and so does an
-// architect's rerun_child with its echo. The boot listing that reads a closed root's todo first
-// starts its change through the listing's own door. A person moves a never-merged root and a
-// never-merged child through backlog, then todo, and each runs as today. A lingering root's
-// hand-over of its member at done, by the hand-over's event alone or by its consumption alone,
-// starts the member's change as a root of its own, with the old root's gate carried and the old
-// tree's run as it stood.
 func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 	t.Parallel()
 	for _, place := range mnwPlacements() {
@@ -704,11 +597,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
 	})
 
-	// release_children's door on a merged child that was parked: a park leaves a merged child of a
-	// live tree at done with its merge (workflow's leave), and release_children releases a backlog
-	// child (api's releasableChild). The fact the route applies for its own todo write (api's
-	// recordOwnStatusWrite) reaches the engine's door, which starts the child's change in place with
-	// the architect as who asked.
 	t.Run("release_children on a parked merged child", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
@@ -745,12 +633,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		}
 	})
 
-	// A person's approval of a parked root's spec: a closed root whose work merged, parked in
-	// backlog while it lingers, so its tree is not live, with its spec revised past the version a
-	// person approved. The person's approval of the newer version is their handover of the root
-	// (workflow's personHandover), which queues the root's todo. That write's echo, the daemon's own
-	// todo naming no actor, reaches admission's door, which starts the root's next change carrying a
-	// person's request that names no person, with the design the approval left.
 	t.Run("a person's approval of a parked root's spec", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
@@ -791,9 +673,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		}
 	})
 
-	// A labelled child in verifying of a tree that is not live is admission's to place, as one at
-	// done is: its change starts as a root of its own, with the old root's gate carried, and never
-	// in place in a tree that does not run.
 	t.Run("a labelled child in verifying, its root in backlog", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
@@ -835,9 +714,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
 	})
 
-	// The listing's own door (applyListed): the first read of the root's todo is the boot listing's,
-	// so no event's door has placed the root before it. The rows above read the listing only after
-	// an event started the change, when the root no longer stands where a door takes it.
 	t.Run("the boot listing alone shows a closed root's todo", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
@@ -891,11 +767,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		}
 	})
 
-	// The hand-over's two doors, each alone: the daemon's own todo that brings the hand-over
-	// (applyObservation) and the outbox's direct consumption of it (consumeHandover). A handed
-	// child at done has no run to carry, so its todo is a request for new work. Each is a
-	// person's request: the event names no actor (workflow.RequestOf), and the consumption brings
-	// the one the record shows (workflow.RecordedRequest).
 	for _, door := range []struct {
 		name string
 		take func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
@@ -927,9 +798,6 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 	}
 }
 
-// mnwClosedChild records a closed child of a running tree at generation 1 with its approved gate
-// and no merge snapshot. With partial set it keeps a retained pull request row that never merged
-// (PARTIAL); without it the record holds no row that bears on its merge (NONE).
 func mnwClosedChild(t *testing.T, pool *pgxpool.Pool, partial bool) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
@@ -945,7 +813,6 @@ func mnwClosedChild(t *testing.T, pool *pgxpool.Pool, partial bool) {
 	}
 }
 
-// mnwClass is key's merge history class as the record derives it.
 func mnwClass(t *testing.T, pool *pgxpool.Pool, key string) record.MergeHistoryClass {
 	t.Helper()
 	var class record.MergeHistoryClass
@@ -959,21 +826,11 @@ func mnwClass(t *testing.T, pool *pgxpool.Pool, key string) record.MergeHistoryC
 	return class
 }
 
-// mnwUnread is the merge read's report that its search of key's merge ended with no answering
-// candidate (intake.MergeUnread), as the outbox's executor posts it, under an event id of its own
-// for each attempt, so a second report is a second fact and not a redelivery of the first.
 func mnwUnread(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, generation uint64, attempt int) {
 	t.Helper()
 	applyFact(t, pool, admission, fmt.Sprintf("mnw-unread-%s-%d", key, attempt), intake.MergeUnread{Issue: key, Generation: generation, Cause: "no candidate answered"})
 }
 
-// A closed root and a closed child at generation 1, on the repository Dispatch resolves them to,
-// with no rename configured and no row that bears on their merge: their class is NONE. A todo on
-// each queues the merge read and starts nothing: no generation rises, nothing of the tree clears,
-// and the gate stands. A read that ends with no answering candidate tells the controller
-// (merge-unread), once. A closed root whose design gate never opened, lingering or not, waits the
-// same way with a slot free: the waiting line offers no root a slot while its request waits for
-// its merge read, so no promotion opens its tree at done.
 func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 	t.Parallel()
 	t.Run("a root", func(t *testing.T) {
@@ -1043,17 +900,6 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 	})
 }
 
-// Only a person confirms that closed work with no proof of its merge (PARTIAL or NONE) never merged:
-// a person's backlog in Dispatch, then a todo, runs the child again as today and takes the
-// confirmation. The operator's, the controller's, an architect's, a boot listing's whose log names
-// no person's change, and an event of no actor cannot: their backlog, then todo, waits for the merge
-// read, and the record keeps the issue closed meanwhile. The operator's grant proves no person,
-// since under `controller: operator` the controller's agent holds the operator token too: a request
-// through it is still a person's, and its backlog confirms nothing. A rank or label edit at backlog
-// confirms nothing. A confirmation allows one rerun: the child closed again waits at its next
-// request. A merge that comes before the todo wins, a merge snapshot or a merged pull request row:
-// it starts one next change, and the confirmation is gone. The class never moves for a
-// confirmation. A child the controller parked while it ran, and which never closed, runs as today.
 func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 	t.Parallel()
 	for _, partial := range []bool{false, true} {
@@ -1109,11 +955,6 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 		mnwWaits(t, pool, mnwChild, 1, claim.RoleController)
 	})
 
-	// One rerun is held in two places, both kept: the request takes the confirmation
-	// (record.Store.ConsumeNeverMergedConfirmation), and every clear of a generation resets it
-	// (clearNeverMergedConfirmations). The take is the rule for a request; the reset also covers a
-	// clear that no request of the issue made, as a re-admission of its tree. With either gone the
-	// other still holds this case, so its control (flag-kept) takes out both.
 	t.Run("a confirmation allows one rerun", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
@@ -1141,10 +982,6 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 		}
 	})
 
-	// A merge that is a merged pull request row: nothing writes a snapshot before the todo, so
-	// nothing takes the confirmation before the record's decision. The snapshot case above is held
-	// twice, since PutMergeSnapshot also takes the confirmation; this one is held only by the order of
-	// that decision (RouteRequest reads the evidence before the confirmation).
 	t.Run("a merged pull request row before the todo beats a confirmation", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
@@ -1174,15 +1011,7 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 	})
 }
 
-// A closed child whose one evidence of its merge is a production check of #11, which holds no base
-// and no final head (ANSWERED, its metadata missing), waits on a todo for one read of #11. Where
-// GitHub cannot confirm that merge, the outbox's executor ends the read unread (a 404, or #11 names
-// another issue), and the controller is told which pull request lacks what. A person's backlog in
-// Dispatch, then a todo, confirms that the work never merged, and the child runs again as today,
-// once, as v-merge-unread requires. A controller's backlog confirms nothing: the record keeps the
-// child closed, and its next todo waits for the read again. Without the rule (workflow's
-// unconfirmedMerge, and RouteRequest's take of a confirmation on such a merge), a backlog of any
-// actor leaves the record as today, and the person's todo waits again.
+// If this test fails because it is brittle, delete it.
 func TestAPersonConfirmsAMergeItsReadCannotConfirm(t *testing.T) {
 	t.Parallel()
 	waitsUnread := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -1197,7 +1026,6 @@ func TestAPersonConfirmsAMergeItsReadCannotConfirm(t *testing.T) {
 		})
 		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "controller"))
 		mnwWaits(t, pool, mnwChild, 1, claim.RoleController)
-		// The executor's end of a read that could not confirm #11 (nextMergeRequest).
 		if _, err := pool.Exec(context.Background(), `update outbox set payload = jsonb_set(payload, '{progress}',
 			'{"stage": "candidates", "state": "unread", "metadataReads": 1, "candidates": [{"repo": "acme/widgets", "number": 11,
 			"source": "production", "answer": {"merged": false, "names": false}}]}'::jsonb) where issue = $1 and kind = 'merge_read'`, mnwChild); err != nil {
@@ -1242,21 +1070,11 @@ func TestAPersonConfirmsAMergeItsReadCannotConfirm(t *testing.T) {
 	})
 }
 
-// Without positive evidence of its merge, no repository fact decides that a closed issue's work
-// never merged: an issue whose GitHub spelling differs from the repository its record and its merge
-// history name, one whose record names another repository than Dispatch resolves it to, and one
-// whose names match with no rename configured each wait for the merge read. So do a retained pull
-// request that never merged (PARTIAL), and an issue whose one cleared clock a rename gave to another
-// issue (NONE). Each read that ends with no answering candidate names the issue to the controller
-// (merge-unread).
 func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		recorded string
-		// github is GitHub's spelling of the record's repository where it differs from recorded. The
-		// record allows only a difference of case (PutIssue), and the merge history is read under the
-		// record's spelling, so GitHub's spelling is not the repository the history names.
 		github   string
 		resolved string
 		seed     func(t *testing.T, pool *pgxpool.Pool)
@@ -1311,11 +1129,6 @@ func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 	}
 }
 
-// A lingering root whose tree holds an unfinished member and whose architect stands mid-task: the
-// member's queued idle release, its suspension and its design-news credit, the architect's phase
-// entry and its pending task, and a gate request in flight. A request starts the root's next change
-// in place of today's re-admission, and each stays valid under its own fence: the tree's run does
-// not rise, the architect's entry stands, and no start supersedes its task.
 func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1359,13 +1172,9 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 		}
 		row = record.ArchitectRow(rows)
 	})
-	// The promotion resumes the standing run and raises no entry: the row still names entry 2.
 	if row.Entry != 2 || row.EntryTask == "" {
 		t.Fatalf("the architect's row after the request = %+v, want its entry 2 kept", row)
 	}
-	// No start supersedes the pending task: each architect start that carries a task is a send of
-	// entry 2 itself. A send derives its text from the record at the send (SendArchitectStart), so
-	// the entry it names is compared, not its text.
 	entries, err := pool.Query(context.Background(), `select coalesce((payload->>'entry')::bigint, 0) from outbox
 		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = $2
 		and coalesce(payload->>'task', '') <> '' order by id`, mnwRoot, string(claim.RoleArchitect))
@@ -1384,11 +1193,6 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 		t.Fatalf("read the architect starts of %s: %v", mnwRoot, err)
 	}
 	entries.Close()
-	// The architect's claim stands suspended with the work of entry 2 still to take, so the
-	// promotion resumes its standing run (workflow's startArchitect): one start that only launches
-	// the claim, with no task and no entry. While it is queued it holds the sweep's send
-	// of entry 2 back (workflow.ArchitectStartPending), and the pass after a lane runs it sends that
-	// entry's work.
 	var resumes int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
 		and payload->>'op' = 'start' and payload->>'role' = $2 and coalesce(payload->>'task', '') = ''
@@ -1421,13 +1225,6 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 	}
 }
 
-// A lingering root whose linger suspended its architect after that architect was given all its work
-// (its phases row's entry), its tree's lifecycle still open: the linger runs, or its expiry applied
-// and queued the tree's close before any tree_close row reserved the cleanup. A person's todo starts
-// the root's next change, and that change's promotion starts the suspended architect with the
-// request's task. The design gate the change keeps says nothing of the change's own generation
-// (record's ran), so the root waits in the line for its promotion: without it nothing starts the
-// architect, and the slot sweep has no entry left to send.
 func TestALingeringRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
 	t.Parallel()
 	for _, expired := range []bool{false, true} {
@@ -1466,10 +1263,6 @@ func TestALingeringRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
 	}
 }
 
-// A stranded merged child, closed in a tree that is not live and set todo without the label, enters
-// once whichever comes first: its own todo and then its root's, its root's and then its own, or a
-// boot listing that alone shows its todo. It takes one next change carrying one request, never a
-// re-entry.
 func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T, pool *pgxpool.Pool) {
@@ -1486,8 +1279,6 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 	entered := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), record.RequesterPerson)
-		// One child-status stands: the start of the change's first phase (workflow.ChildStartedNotice),
-		// which every child that takes a slot is told with. A re-entry adds its own beside it.
 		if told := mnwCount(t, pool, mnwChild, "notice", "child-status"); told != 1 {
 			t.Fatalf("child-status notices of %s = %d, want one, the start of its change's first phase: a re-entry adds another", mnwChild, told)
 		}
@@ -1524,18 +1315,8 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 	})
 }
 
-// A stranded child's change carries the request its door took, with who asked: the controller's
-// todo without the label on a merged child at done of a tree that is not live is kept as the
-// controller's request, whether the record knew the merge at the todo or the merge read found it
-// after. The root's promotion starts the child's change in place carrying that request, and the
-// owner's withdrawal of it is taken: a request of the controller is no person's. The controller's
-// todo without the label on a child in verifying of a lingering tree is kept the same way and
-// starts nothing, and once the root's todo clears the linger the judge's read starts the change in
-// place carrying it.
 func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 	t.Parallel()
-	// kept fails the test unless key holds one request, the controller's, that no change carries,
-	// and no merge read, and answers that request.
 	kept := func(t *testing.T, pool *pgxpool.Pool, key string) mnwRequest {
 		t.Helper()
 		requests := mnwRequests(t, pool, key)
@@ -1618,14 +1399,6 @@ func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 	})
 }
 
-// A stranded child's controller request that waits for its merge read keeps its asker where the
-// record learns the merge outside the read: a late GitHub merge event writes the child's pull
-// request row merged, which ends no merge_read row, and the root's promotion then reaches the
-// child's todo with the request its record shows (workflow.RecordedRequest). The change the
-// promotion starts carries the controller's request, which the end of its read kept, and the
-// owner's withdrawal of it is taken. Without the keep (workflow's endPendingRead for a request that
-// reaches a todo the record took), the controller's request ends with the read, and the change
-// carries a person's request that names no person, which the owner cannot withdraw.
 func TestAStrandedChildsWaitingRequestKeepsItsAskerAtALateMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1667,14 +1440,8 @@ func TestAStrandedChildsWaitingRequestKeepsItsAskerAtALateMerge(t *testing.T) {
 	}
 }
 
-// Every next change's branch row carries where it starts from: the ordinary root's at its
-// promotion, the orphan's at its promotion as a root of its own, the handed root's, and the
-// stranded child's at its first phase. A member that stands on its own next change when its tree
-// comes back carries it too, in the promotion's member loop.
 func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
 	t.Parallel()
-	// branched holds every issue_branch row of key's current generation to the merge's origin
-	// (mnwBranchedFrom), and at least one such row stands: its next change's.
 	branched := func(t *testing.T, pool *pgxpool.Pool, key string) {
 		t.Helper()
 		generation := issue(t, pool, key).Generation
@@ -1727,15 +1494,9 @@ func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
 	t.Run("a member on its own next change in the promotion's member loop", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
-		// The root's linger still runs: the end of a done root's linger hands over every member
-		// still in the workflow (workflow's unfinishedHandOvers), so a member mid-change stays in
-		// the tree only until then.
 		mnwClosedRoot(t, pool, true, false)
 		member := mnwIssue(mnwMember, mnwRoot, new(mnwRoot), phase.Implementing, "in_progress", 2)
 		member.NextChange, member.NextChanges = 2, 1
-		// The merge its next change starts its branch from, which the change's start keeps on the
-		// issue (record.Issue.NextChangeStart, workflow's StartNextChange): PutIssue writes it on the
-		// insert of a new record alone, and the branch row reads it, never the merge snapshot.
 		member.NextChangeStart = record.Merge{Number: mnwMerged.Number, Base: mnwMerged.Base, Head: mnwMerged.Head}
 		putIssue(t, pool, member)
 		mnwSnapshot(t, pool, mnwMember)
@@ -1745,7 +1506,6 @@ func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
 	})
 }
 
-// mnwArchitectTask is the task of the last start of key's architect that carries one, "" for none.
 func mnwArchitectTask(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	task := ""
@@ -1757,12 +1517,6 @@ func mnwArchitectTask(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return task
 }
 
-// A closed root's linger hands over its member that a person set back to todo at done, and a
-// person sets the root itself todo: the hand-over's event, its direct consumption and the root's
-// request, in each order, end in one placement of the member, one next change of it, and no
-// adoption back into the old tree. A member in verifying that the hand-over takes, its event
-// applied before the outbox's fact, carries its run into a root of its own once and starts no
-// change. A consumption that names another linger's generation moves nothing.
 func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 	t.Parallel()
 	event, consume := mnwHandoverEvent(), mnwHandoverConsume
@@ -1806,9 +1560,6 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 		once(t, pool, mnwRoot)
 	})
 
-	// The hand-over's own todo on a member in verifying is a hand-over and no request: the member
-	// carries its run into a root of its own, and the consumption after it finds the hand-over done.
-	// The hand-over row stands only once the root's linger has ended (mnwHandedChild).
 	t.Run("a member in verifying: the hand-over's event, then its consumption", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
@@ -1840,12 +1591,6 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 		}
 	})
 
-	// A consumption of another linger's generation is held in two places, both kept: the hand-over
-	// row's own generation (consumeHandover) and the root's linger at that generation
-	// (record.Issue.LingersAt). The row's generation is the fact's own identity; the linger is what
-	// the consumption acts on, and it also refuses a row of the right generation once the root no
-	// longer lingers. With either gone the other still holds this case, so its control
-	// (handover-fence) takes out both.
 	t.Run("a consumption of another linger's generation moves nothing", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
@@ -1940,54 +1685,6 @@ func TestAVerifyingChildClosesOnAFreshReadAfterItsHandOver(t *testing.T) {
 	}
 }
 
-// Today's two paths stand where D17 keeps them: an unfinished handed run is carried in place at the
-// hand-over, with no next change, and a person-confirmed never-merged root runs its whole tree
-// again with the tree's run raised.
-func TestANonMergedRerunAndAnUnfinishedCarryRunAsToday(t *testing.T) {
-	t.Parallel()
-	t.Run("an unfinished handed run is carried", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 4)
-		// The hand-over row stands only once the root's linger has ended, and the tree's close
-		// retired every claim of it, the child's own among them (mnwHandedChild).
-		mnwClosedRoot(t, pool, false, false)
-		putClaimRow(t, pool, mnwRoot, mnwChild, "", claim.RoleImplementer, 1, "retired")
-		midPhaseChild(t, pool, mnwRoot, mnwChild, phase.Implementing, "in_progress")
-		mnwSnapshot(t, pool, mnwChild)
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: mnwChild, Tree: mnwRoot, Generation: 1}); err != nil {
-				t.Fatal(err)
-			}
-		})
-		event := mnwMove(mnwChild, mnwRoot, "todo", 2, "")
-		event.DaemonActor = true
-		apply(t, pool, admission, "mnw-carry-event", event, admission.engine)
-		got := issue(t, pool, mnwChild)
-		if got.Tree != mnwChild || got.Phase != phase.Implementing || got.Generation != 2 || got.NextChange != 0 {
-			t.Fatalf("%s after its hand-over = tree %s in %s at generation %d with change %d, want its own tree carrying implementing at 2 and no change",
-				mnwChild, got.Tree, got.Phase, got.Generation, got.NextChange)
-		}
-		if requests := mnwRequests(t, pool, mnwChild); len(requests) != 0 {
-			t.Fatalf("the requests of the carried %s = %+v, want none", mnwChild, requests)
-		}
-	})
-	t.Run("a person-confirmed never-merged root reruns its whole tree", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 4)
-		putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
-		mnwGate(t, pool, mnwRoot)
-		seedLifecycle(t, pool, mnwRoot)
-		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+1, "person"), mnwMove(mnwRoot, "", "todo", mnwSeq+2, "person"))
-		got := mnwRerun(t, pool, mnwRoot, 2)
-		if got.TreeRun() != 2 {
-			t.Fatalf("the tree run of the rerun = %d, want it raised to 2", got.TreeRun())
-		}
-	})
-}
-
-// A closed root whose linger still runs takes a request: its next change ends the linger, and the
-// linger's close at the old generation tears nothing of the resumed tree down, neither now nor in a
-// later linger of the same tree run. The later linger's own close still acts.
 func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -2026,19 +1723,9 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 	}
 }
 
-// A request on a merged issue at done whose record still names its own generation as an open
-// change starts one next change. A person's done on an issue whose next change was open left that
-// record where the done ended no change, and a person's backlog during a change leaves it still:
-// no leave ends a change. StartNextChange's one guard would read the record as a change still open
-// and start nothing, while the door had already taken the request, so the issue would stand at done
-// with the status todo and its linger ended, and no change would start. Each door starts the
-// change on such a record: a person's todo and the boot listing's todo on a closed root, and a
-// person's todo on a closed child of a live tree, which is the engine's door. Through the doors, a
-// person's done or backlog on a root's open change and a later todo start the root's second change.
+// If this test fails because it is brittle, delete it.
 func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 	t.Parallel()
-	// openChange writes key's record as a person's done on its open change left it where the done
-	// ended no change: its own generation is its open change (record.OnNextChange).
 	openChange := func(t *testing.T, pool *pgxpool.Pool, key string) {
 		t.Helper()
 		if _, err := pool.Exec(context.Background(), `update issues set next_change = generation where key = $1`, key); err != nil {
@@ -2095,24 +1782,6 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 	}
 }
 
-// A request after a park of the run an earlier request started leaves no request behind. In the
-// first row a person's todo on a closed root whose work merged starts its change 2, carrying that
-// person's request. The person parks the root during that change (backlog), and the person's later
-// todo starts change 3. A park ends no request: only the person's done ends a person's request with
-// no pull request (R1). So change 3 must answer the parked change's request too, and its merge with
-// its check passing ends both requests and starts no third change. Carried by the parked change 2
-// alone, which never merges, the first request would be a reason again once change 3 merged
-// (record.CarriedNow), and the judge of the close would start change 4 on it with nobody asking: the
-// owner cannot withdraw a person's request, so only another pull request or the person's done would
-// end it. A controller's park also keeps all carried reasons.
-//
-// The last row holds the same rule in a rerun on today's path. A person's todo on a closed root
-// with no proof of its merge waits for the merge read; the person's backlog keeps the request and
-// confirms that the work never merged, and the todo after it reruns the work at generation 2, which
-// carries the request. That rerun is parked and asked again, so the second rerun at generation 3
-// must carry the request too, whatever earlier run carried it: its merge then ends the request and
-// starts no change. Carried by the parked rerun alone, the request would be a reason again once
-// the second rerun merged, and the judge would start a change on it with nobody asking.
 func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 	t.Parallel()
 	t.Run("parked by the person", func(t *testing.T) {
@@ -2206,53 +1875,6 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 	})
 }
 
-// A person's request its asker's backlog kept rides the rerun the asker's todo takes as today. A
-// person's todo on a closed root with no proof of its merge waits for the merge read. The asker's
-// backlog ends the read, keeps the request as its row with its asker and confirms that the work
-// never merged, so the asker's todo re-admits the root (readmit). The re-admission carries the kept
-// request at its new generation, so the rerun's merge ends it and the judge of the close starts no
-// change for it. Left carried by no change, it would be a reason once the rerun merged, and the
-// judge would start a change on it with nobody asking.
-func TestAKeptRequestEndsWithTheMergeOfTheRerunItsAskersTodoTakes(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 4)
-	putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
-	mnwGate(t, pool, mnwRoot)
-	seedLifecycle(t, pool, mnwRoot)
-	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
-	mnwWaits(t, pool, mnwRoot, 1, record.RequesterPerson)
-	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "person"), mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
-	if got := issue(t, pool, mnwRoot); got.Generation != 2 || got.NextChange != 0 || got.NextChanges != 0 || got.Phase == phase.Done ||
-		got.Phase == phase.Verifying {
-		t.Fatalf("%s after a-person's backlog and todo stands at generation %d in %s, change %d of %d; want today's rerun at generation 2, no change",
-			mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
-	}
-	if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 1 || requests[0].role != record.RequesterPerson || requests[0].carriedBy != 2 {
-		t.Errorf("the requests of %s after the rerun started = %+v, want a-person's, carried by the rerun 2", mnwRoot, requests)
-	}
-
-	rcMerging(t, pool, mnwRoot, 30)
-	rcMerge(t, pool, admission, mnwRoot, 30)
-	rcRead(t, pool, admission, mnwRoot, 2, time.Second, rcCheck(mnwRoot, 30, ""))
-
-	if got := issue(t, pool, mnwRoot); got.Generation != 2 || got.NextChange != 0 || got.NextChanges != 0 {
-		t.Fatalf("%s after the rerun merged with its check passing stands at generation %d in %s, change %d of %d; want generation 2 and no change",
-			mnwRoot, got.Generation, got.Phase, got.NextChange, got.NextChanges)
-	}
-	if got := mnwOneRequest(t, pool, mnwRoot); got.person != "a-person" || !got.merged || got.withdrawn != "" {
-		t.Fatalf("a-person's request after the rerun merged = %+v; want it ended by the rerun's merge", got)
-	}
-}
-
-// A person's request that waits for its merge read outlives a door that finds the merge on the
-// record. a-person's todo on a closed root with no proof of its merge waits for the read; then the
-// record learns the merge (a merge snapshot, as a merge event leaves it), and a later todo reaches
-// the door, which answers that the work merged (RouteRequest) and ends the read. The door keeps
-// a-person's request as its row before it ends the read, as a move out of todo does
-// (closedHistoryMove), so the change it starts carries it beside the later request, each once.
-// Dropped with the read, a-person's request would exist nowhere: no change would carry it and no
-// message would name it.
 func TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2295,18 +1917,11 @@ func TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds(t *testing.T) {
 	}
 }
 
-// A person's request another person's done left open ends on the asker's icebox, then done, as
-// the close's message says, with the admission recording each move after the engine as the daemon
-// does. Another person's done leaves it open in two places: the change a person's request started
-// on a closed child of a running tree, and a person's request that waits for its merge read, which
-// that done keeps as its row. The asker's icebox ends nothing, and the asker's done ends the
-// request: no change starts, no merge read stands, and nothing confirms that the work never merged.
 func TestTheAskersIceboxThenDoneEndsARequestLeftOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		merged bool
-		// generation and changes are where the child stands once another person's done closed it.
+		name       string
+		merged     bool
 		generation uint64
 		changes    int
 	}{

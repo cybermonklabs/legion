@@ -16,7 +16,6 @@ var (
 	WriterClientsOn = writerClientsOn
 )
 
-// WebIdentityToken is the reader the SDK reads AWS_WEB_IDENTITY_TOKEN_FILE through.
 type WebIdentityToken = webIdentityToken
 
 func SourceWords(sources []aws.CredentialSource) (phrase, another, prefix string) {

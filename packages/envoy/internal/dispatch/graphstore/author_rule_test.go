@@ -12,22 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The root's R19 makes an author the person a credential proved, so the credentials of one
-// person are one author. A session is its own author only where the record says its credential
-// proved it (model.Actor's Proven, which only a broker-issued token sets on a session): two such
-// sessions of one workload stay two authors, because every session of that workload carries the
-// same workload. A session id a request's body named, not proven, proves nothing of itself -
-// anybody can type any id - so beside the workload a pod's
-// token proved it is that workload's, the pod's own token's author, as every other id that pod
-// names is, and another workload is no author of it; with no workload it proves nobody, as the
-// shared bearer proves nobody. This test writes a node under each writer through Write, so its
-// made_by is stored as every write stores it, and reads it back under each reader through
-// AuthorIsSQL bound with ActingCredential, the pair every author-private read binds. It also
-// asks the Go half (SameAuthor, ProvesAuthor and provedAuthor), so the two halves of the one rule
-// cannot answer one pair differently. Last, it holds the write half of the rule: a node reserved
-// for its author is refused on every credential that proves nobody, the shared bearer, a token
-// naming an empty owner and a session only a body named among them, and granted on every
-// credential that proves somebody (graphstoretest.VisibilityFor, handed ProvesAuthor's answer).
 func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -35,7 +19,6 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 	named := func(name string) *string { return &name }
 
 	cookie := model.Actor{Kind: "user", ID: "Alice"}
-	// A personal token records the session its body names beside the person the token proves.
 	token := model.Actor{Kind: "session", ID: "ses_typed_in_the_body", Owner: named("alice")}
 	tokenRead := model.Actor{Kind: "session", ID: "", Owner: named("alice")}
 	verified := model.Actor{Kind: "session", ID: "ses_verified_for_alice", Owner: named(" ALICE ")}
@@ -43,15 +26,11 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 	workload := "system:serviceaccount:legion:legion-worker"
 	podToken := model.Actor{Service: named(workload)}
 	otherPodToken := model.Actor{Service: named("system:serviceaccount:legion:legion-reviewer")}
-	// Two session ids a pod's body named beside the workload its token proved, not proven.
 	workloadSession := model.Actor{Kind: "session", ID: "ses_of_the_workload_1", Service: named(workload)}
 	otherWorkloadSession := model.Actor{Kind: "session", ID: "ses_of_the_workload_2", Service: named(workload)}
-	// Two sessions of that workload the broker proved, and the first one's id named by a body.
 	brokerSession := model.Actor{Kind: "session", ID: "ses_proved_1", Service: named(workload), Proven: true}
 	otherBrokerSession := model.Actor{Kind: "session", ID: "ses_proved_2", Service: named(workload), Proven: true}
 	brokerIDNamed := model.Actor{Kind: "session", ID: "ses_proved_1", Service: named(workload)}
-	// A session the broker proved that names no person and no workload, and session ids only a
-	// body named, with neither.
 	brokerUnowned := model.Actor{Kind: "session", ID: "ses_nobody_owns_proved", Proven: true}
 	unowned := model.Actor{Kind: "session", ID: "ses_nobody_owns_1"}
 	otherUnowned := model.Actor{Kind: "session", ID: "ses_nobody_owns_2"}
@@ -145,11 +124,6 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 		}
 	}
 
-	// The authored_by edge is attribution and the rule is visibility, and they part on a session
-	// that is not proven: a pod's write on a session its body named states its authored_by to that
-	// session (AuthorOf, as this change has it), while the rule counts the workload its
-	// author; a session only a body named, the shared bearer's writes, keeps its authored_by too,
-	// while the rule counts it as nobody. A session the broker proved is its own author under both.
 	for _, row := range []struct {
 		name               string
 		actor              model.Actor
@@ -179,15 +153,6 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 	}
 }
 
-// A run is read by the credential that asked it, whatever its record proves under the one rule.
-// Its predicate compares the whole credential (AuthorCredentialIsSQL), and the bound credential
-// is nil unless the reader proves an author (ActingCredential), so the four-field equality holds
-// the run to one credential; the record is asked only whether it names a credential at all
-// (NamesCredential), as it was before model.Actor's Proven existed. A run a session that names no
-// owner and no workload recorded before then carries no proven mark: the rule counts that record as
-// nobody, and the session, proved by the broker now, reads its run all the same. No other session
-// does, of no workload, nor that session's id named by a body, nor a workload's own token. A run
-// whose author is the shared bearer's empty one is read by nobody, the bearer included.
 func TestARunIsReadByTheCredentialThatAskedItWhateverItsRecordProves(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -241,8 +206,6 @@ func TestARunIsReadByTheCredentialThatAskedItWhateverItsRecordProves(t *testing.
 			if stored != want {
 				t.Errorf("%s, read by %s: AuthorCredentialIsSQL answers %t, want %t", writer.name, reader.name, stored, want)
 			}
-			// The Go twin a run's owner is held to (api's goingRunIsTheCallers), for every reader
-			// a request resolves: no credential resolves to a session that proves nobody.
 			if ProvesAuthor(reader.who) {
 				if inGo := NamesCredential(writer.actor) && writer.actor.SameCredential(reader.who); inGo != want {
 					t.Errorf("%s, read by %s: NamesCredential and SameCredential answer %t, want %t", writer.name, reader.name, inGo, want)

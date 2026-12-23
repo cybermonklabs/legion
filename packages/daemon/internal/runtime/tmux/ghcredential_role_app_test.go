@@ -22,22 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// appLeaseTokens is leaseTokens with each write lease named for its App as well, so a test reads
-// which App a directory's lease was minted as.
 type appLeaseTokens struct{ leaseTokens }
 
 func (appLeaseTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(app) + "-write-" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
-// A pane whose role names no App — the checker, which no plan in force of its issue defines — is
-// passed over by the refresher without a word, and its gh files keep what they hold until it
-// expires: the pane launched as the checker keeps the lease its launch wrote, and an adopted pane
-// whose stored role is checker gets no gh directory. In the same tick the pane of the critic, a
-// role LEGION-52's plan defines of the type review, is refreshed with the review App's lease, its
-// root made again. The runtime's one bundle source is built as the daemon builds it
-// (appauth.GitHubBundles). The fault: the refusal logged for each checker pane at every tick for
-// the pane's life.
 func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -109,8 +99,6 @@ func TestTheRefresherPassesOverAPaneWhoseRoleNamesNoApp(t *testing.T) {
 	}
 }
 
-// Panes whose roles share an App must still receive their own token-command leases. Changing
-// which repository selects the default must not change either owner's lease.
 func TestARefreshKeepsTokenCommandLeasesOfTheSameAppApartByRole(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

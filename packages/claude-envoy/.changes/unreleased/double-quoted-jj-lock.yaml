@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  A failed handoff that encounters a double-quoted jj lock path names the stale lock and its age.
+custom:
+    Issue: pr12580

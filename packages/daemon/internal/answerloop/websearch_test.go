@@ -21,16 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
 
-// webSearchToolsFunc opens each answer's web_search tool with a function of the test's own.
 type webSearchToolsFunc func(question string) (answer.WebSearch, error)
 
 func (f webSearchToolsFunc) Open(question string) (answer.WebSearch, error) { return f(question) }
 
-// anthropicStandIn is the Anthropic Messages endpoint every model call goes to, the agent's own
-// session's, an answer's and its web searches': it answers each request with the next of its
-// replies, a model call an event stream and a search a Messages response, and records each
-// request's body. A token count and a model listing are answered and not recorded: neither is a
-// model call.
 type anthropicStandIn struct {
 	*httptest.Server
 	mu      sync.Mutex
@@ -73,14 +67,12 @@ func newAnthropicStandIn(t *testing.T, replies ...string) *anthropicStandIn {
 	return s
 }
 
-// requestBodies are the bodies of the model calls and searches the stand-in got so far.
 func (s *anthropicStandIn) requestBodies() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.bodies)
 }
 
-// requestToolNames are the names of the tools a Messages request offers the model, sorted.
 func requestToolNames(t *testing.T, body string) []string {
 	t.Helper()
 	var request struct {
@@ -99,8 +91,6 @@ func requestToolNames(t *testing.T, body string) []string {
 	return names
 }
 
-// anthropicEvents is the event stream of one Messages call whose one content block is block (a
-// text block or a tool_use block), stopping for stopReason, with input and output its tokens.
 func anthropicEvents(stopReason string, input, output int, block map[string]any) string {
 	var b bytes.Buffer
 	event := func(name string, v map[string]any) {
@@ -127,12 +117,6 @@ func anthropicEvents(stopReason string, input, output int, block map[string]any)
 	return b.String()
 }
 
-// An answer whose model calls web_search posts its reply as any answer does, the real engine on
-// the pinned Oh My Pi and the real web_search tool against a stand-in Anthropic endpoint: the loop
-// opens the answer's web_search tool for the question and hands it to the engine beside gh, the
-// model is offered it, the search is recorded as the question's web_search call, and the day's
-// spend holds the answer's whole cost, its model calls' tokens and its search's, tokens and fee. A
-// loop with no web_search tool, a daemon whose answers configures none, hands the engine none.
 func TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee(t *testing.T) {
 	search, err := json.Marshal(map[string]any{
 		"id": "msg_search", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "stop_reason": "end_turn",
@@ -206,10 +190,6 @@ func TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee(t *te
 	}
 }
 
-// A question the daemon stopped while a web search ran is answered again on restart with that
-// call recorded as of unknown outcome, in the web_search tool's own words, neither made again by
-// the loop nor looked up on GitHub, which holds nothing of a search: the gh call of unknown
-// outcome beside it is looked up as before.
 func TestARestartRecordsAnUnknownSearchAndLooksNothingUp(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)

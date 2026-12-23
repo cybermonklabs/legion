@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// presented records each service token the auth service was presented, in order.
 type presented struct {
 	mu     sync.Mutex
 	tokens []string
@@ -58,9 +57,6 @@ func renewalOf(t *testing.T, token string) time.Time {
 	return expiry.Add(-natscred.ServiceRenewBefore)
 }
 
-// awaitRenewalOf waits until a service's keeper, past a reconnect that presented token, waits on
-// fake for token's renewal. The keeper may still be in a ServicePoll wait for the reconnect to
-// present it, so the fake is moved one poll on: that ends such a wait and fires no renewal.
 func awaitRenewalOf(t *testing.T, fake *clocktest.Fake, token string) {
 	t.Helper()
 	fake.AwaitArmed(t, "the keeper's wait past its reconnect", 1)
@@ -218,8 +214,6 @@ func TestTheOperatorsRenewalIsDecidedAsTheOperator(t *testing.T) {
 		later:  platformToken(operatorAccount, fake.Now().Add(50*time.Minute)),
 	})
 
-	// Released's and prepare's grants do not publish the stream list, so its answer shows the
-	// reconnect was given held's.
 	list := "$JS.API.STREAM.LIST"
 	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased).Publish, list)
 	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhasePrepare).Publish, list)
@@ -236,12 +230,8 @@ func TestTheOperatorsRenewalIsDecidedAsTheOperator(t *testing.T) {
 	require.Equal(t, "io.nats.jetstream.api.v1.stream_list_response", answer.Type)
 }
 
-// stepdownAccount is the service account the step-down tests' tokens name, listed in a stepdown
-// entry alone.
 const stepdownAccount = "system:serviceaccount:example-ns:example-stepdown"
 
-// userInfo is the CONNECT user and password option sends, read as nats.go reads them at each
-// CONNECT: the option applied to nats.go's default options, and their UserInfo handler called.
 func userInfo(t *testing.T, option nats.Option) (string, string) {
 	t.Helper()
 	opts := nats.GetDefaultOptions()
@@ -315,30 +305,14 @@ func TestTheStepDownKeeperProbesAndRenewsAsTheStepDownUser(t *testing.T) {
 	require.Zero(t, rig.refused(t, "service_not_listed"), "a connection of the step-down credential asked for an entry other than its stepdown entry")
 }
 
-// keptService is a service's connection that renewedOnce opens, keeps with its keeper and watches
-// renew once.
 type keptService struct {
-	// who names the service in a failure message; name and inbox are the connection's name and
-	// inbox prefix (nats.Name, nats.CustomInboxPrefix), probe the name the keeper's probe
-	// connects with, and user the name the hub authorizes the connection, the probe and the
-	// reconnect as.
 	who, name, inbox, probe, user string
-	// option and keeper are the service's credential, whose token reader reads file: first when
-	// the connection is made, and later once it is up.
-	option             nats.Option
-	keeper             natscred.Keeper
-	fake               *clocktest.Fake
-	file, first, later string
+	option                        nats.Option
+	keeper                        natscred.Keeper
+	fake                          *clocktest.Fake
+	file, first, later            string
 }
 
-// renewedOnce opens service's connection to the rig's hub, closed when the test ends, keeps it
-// with its keeper until then, and returns it once the keeper has renewed it: the
-// connection is admitted as service.user; ServiceRenewBefore ahead of the first token's expiry
-// the keeper's probe, presenting the later token, is admitted as service.user; and the keeper
-// reconnects once with the later token, which the auth service is then presented twice (seen),
-// by the probe and by the reconnect, as a new client of the hub's, admitted as service.user
-// again. It fails naming the probe, each user the hub closed it as and why, when the probe is
-// never admitted as service.user.
 func (r *rig) renewedOnce(t *testing.T, seen *presented, service keptService) *nats.Conn {
 	t.Helper()
 	require.NoError(t, os.WriteFile(service.file, []byte(service.first+"\n"), 0o600))
@@ -388,10 +362,6 @@ func (r *rig) renewedOnce(t *testing.T, seen *presented, service keptService) *n
 	return nc
 }
 
-// connection is one client connection as a server's monitoring endpoint reports it: auth=1 adds
-// the user it was authorized as, which for a user the auth service admitted is the name its
-// decision gave (nats-server sets the connection's user to the callout's user name), and for one
-// it refused the CONNECT's own user.
 type connection struct {
 	CID            uint64 `json:"cid"`
 	Name           string `json:"name"`
@@ -399,7 +369,6 @@ type connection struct {
 	Reason         string `json:"reason"`
 }
 
-// connections is each client connection server's monitoring endpoint reports at /connz?query.
 func connections(t *testing.T, server *testnats.Server, query string) []connection {
 	t.Helper()
 	response, err := http.Get(server.MonitorURL() + "/connz?" + query)
@@ -414,7 +383,6 @@ func connections(t *testing.T, server *testnats.Server, query string) []connecti
 	return connz.Connections
 }
 
-// authorizedUser is the user server authorized its open client connection cid as.
 func authorizedUser(t *testing.T, server *testnats.Server, cid uint64) string {
 	t.Helper()
 	open := connections(t, server, "auth=1&cid="+strconv.FormatUint(cid, 10))
@@ -423,8 +391,6 @@ func authorizedUser(t *testing.T, server *testnats.Server, cid uint64) string {
 	return open[0].AuthorizedUser
 }
 
-// closedNames is the name of each client connection server has closed, as its monitoring endpoint
-// reports them (/connz?state=closed).
 func closedNames(t *testing.T, server *testnats.Server) []string {
 	t.Helper()
 	closed := connections(t, server, "state=closed")

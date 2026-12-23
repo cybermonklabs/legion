@@ -273,6 +273,7 @@ describe("createTmuxPlaceCache", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("refreshes itself between heartbeats, so a drawing stays inside the stale bound", async () => {
     const clock = fakeClock();
     const reader = stampedReader(clock);

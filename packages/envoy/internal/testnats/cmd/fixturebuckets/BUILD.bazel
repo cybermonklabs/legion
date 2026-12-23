@@ -38,6 +38,7 @@ go_binary(
 
 go_test(
     name = "fixturebuckets_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":fixturebuckets_lib"],
     deps = [

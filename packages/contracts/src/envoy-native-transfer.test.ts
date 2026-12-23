@@ -36,10 +36,6 @@ import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors
 import { NO_PROJECT, SUBJECT_MAX_BYTES } from "./subject";
 import { subjectProject } from "./subject-project";
 
-// The transfer vectors, fixtures/envoy-native/transfer.json, which the Go twins run too
-// (packages/envoy/listenerwire/native's transfer_vectors_test.go and transfer_roundtrip_test.go):
-// each state's exact bytes, which both encoders write, its key and its topic keys.
-
 interface State {
   name: string;
   sid: string;
@@ -75,7 +71,6 @@ const transfer = JSON.parse(
   transfer_key_refused: { name: string; sid: string }[];
 };
 
-/** The field order every state's encoding keeps, each field present in its state. */
 const FIELD_ORDER = [
   "v",
   "state",
@@ -91,8 +86,6 @@ const FIELD_ORDER = [
   "role_cut",
 ];
 
-// Each section held at least this many rows when this was written: a read that finds a handful,
-// or none, passes while covering nothing.
 test("the shared transfer vectors hold every section", () => {
   expect(transfer.valid.length).toBeGreaterThanOrEqual(10);
   expect(transfer.refused.length).toBeGreaterThanOrEqual(49);
@@ -126,7 +119,6 @@ test("each transfer state decodes to its record and encodes to its committed byt
       fields: FIELD_ORDER.filter((field) => fields.includes(field)),
     });
     expect(Object.keys(decoded.profile)).toEqual(["name", "version"]);
-    // A state names the source stream and the profile version by their SHA-256 digests.
     expect({ name: row.name, source_stream: decoded.source_stream }).toEqual({
       name: row.name,
       source_stream: envoyTransferDigest(row.source_stream_id),
@@ -171,10 +163,6 @@ test("a transition reason names its transfer, and any other form names none", ()
   }
 });
 
-// The twin of TestTransferTopicKeyVectors: each topic key is t.<tkey>.<topic>, its tkey the
-// length-prefixed digest of the session id and the transfer id and its topic the subject's topic
-// digest, 151 bytes as a subject whatever the session id's length, and its value the subject; the
-// transfer key stays the session id.
 test("each transfer topic key is t.<tkey>.<topic> of its subject, 151 bytes as a subject, its value the subject", () => {
   const sessionBytes = new Set<number>();
   for (const row of transfer.topic_keys) {
@@ -202,7 +190,6 @@ test("each transfer topic key is t.<tkey>.<topic> of its subject, 151 bytes as a
   for (const bytes of [1, ENVOY_SESSION_ID_MAX_BYTES + 1, ENVOY_NATIVE_SESSION_ID_MAX_BYTES]) {
     expect(sessionBytes).toContain(bytes);
   }
-  // Two subjects of one transfer share its tkey; two transfers of one session do not.
   const tkeys = new Map<string, Set<string>>();
   for (const row of transfer.topic_keys) {
     tkeys.set(
@@ -245,7 +232,6 @@ test("a committed, open or activated state's topics are the digests of its follo
       name: row.name,
       topics: row.followed.map(({ subject }) => envoyTopicDigest(subject)),
     });
-    // The same state naming its followed subjects in place of their digests is refused.
     if (row.followed.length > 0) {
       const named = { ...row.record, topics: row.followed.map(({ subject }) => subject) };
       expect(() => decodeEnvoyTransfer(JSON.stringify(named)), row.name).toThrow();
@@ -264,9 +250,6 @@ test("a committed, open or activated state's topics are the digests of its follo
   expect(longest).toBe(SUBJECT_MAX_BYTES);
 });
 
-// The size case: the largest legal committed, open and activated states, built with the real
-// encoder, each fit its exported maximum, and one topic or one role-side cut byte more, or a
-// session id a byte past the native bound, is refused.
 test("the largest legal committed, open and activated states fit their exported maxima", () => {
   expect(ENVOY_TRANSFER_COMMITTED_MAX_BYTES).toBe(41_880);
   expect(ENVOY_TRANSFER_ACTIVATED_MAX_BYTES).toBe(
@@ -305,7 +288,6 @@ test("the largest legal committed, open and activated states fit their exported 
   expect(sizes.committed).toBeLessThanOrEqual(ENVOY_TRANSFER_COMMITTED_MAX_BYTES);
   expect(sizes.open).toBeLessThanOrEqual(ENVOY_TRANSFER_OPEN_MAX_BYTES);
   expect(sizes.activated).toBeLessThanOrEqual(ENVOY_TRANSFER_ACTIVATED_MAX_BYTES);
-  // The role-side cut adds its field at its longest, each byte written as two.
   expect(sizes.activated - sizes.committed).toBe(
     ENVOY_TRANSFER_ACTIVATED_MAX_BYTES - ENVOY_TRANSFER_COMMITTED_MAX_BYTES
   );
@@ -323,8 +305,6 @@ test("the largest legal committed, open and activated states fit their exported 
   ] as const) {
     expect(() => encodeEnvoyTransfer(over as EnvoyTransferCommitted), name).toThrow(/^transfer/);
   }
-  // A value of ENVOY_TRANSFER_MAX_BYTES, the largest legal activated state padded with the white
-  // space JSON allows, decodes, and one byte more is refused, as the Go twin's round trip holds.
   const activated = encodeEnvoyTransfer({ ...committed, state: "activated", role_cut: cut });
   const padded = activated + " ".repeat(ENVOY_TRANSFER_MAX_BYTES - utf8Bytes(activated));
   expect(utf8Bytes(padded)).toBe(ENVOY_TRANSFER_MAX_BYTES);

@@ -15,16 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestWindowReconcileFindsEveryOpenPullRequest proves that one reconcile pass finds the window's
-// subjects in GitHub's list of open pull requests, two pages of it here, where none of them is in
-// the search (StaleSearch) or in Dispatch's review rows: each approval is GitHub's alone
-// (GitHub.Edit), and no review event brought it. #1, approved at its head, gets a verdict, is
-// ready and holds the lower-ranked #2, whose change to s.txt conflicts with its own. #102, which
-// the list answers on its second page behind 98 pull requests that no one approved and Dispatch
-// holds no row of, gets a verdict on an earlier standing approval. Its change to u.txt would
-// conflict with #2's, but #102 cannot hold #2 until it has a review at its head. #3, open and no
-// draft, with its reviews read, no approval at any commit and no queue place, gets no verdict.
-// The pass's log line names the two pages of the list it read.
+// If this test fails because it is brittle, delete it.
 func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -38,8 +29,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	head3 := h.Commit(base, "head 3", map[string]string{"w.txt": "three\n"})
 	earlier := h.Commit(base, "head 102, approved", map[string]string{"x.txt": "one hundred and two\n"})
 	head102 := h.Commit(earlier, "head 102, after its approval", map[string]string{"u.txt": "one hundred and two\n"})
-	// approve is alice's approval of pull request n at commit as GitHub holds it, alice an account
-	// that can write to the repository; no review event reaches Dispatch.
 	approve := func(n int, commit string) {
 		h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
 			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: commit, WriteAccess: true}}
@@ -68,8 +57,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	}
 	h.Pass()
 
-	// verdict is the run the window posted at head, of the pull request name, which must be a
-	// verdict: a run, and no "Not judged: " one.
 	verdict := func(t *testing.T, name, head string) mergewindowtest.PostedCheckRun {
 		t.Helper()
 		run, ok := h.GitHub.LatestCheckRun(head)
@@ -81,7 +68,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 		}
 		return run
 	}
-	// lineOf is pull request n's line of run's summary, or "" where the summary has none.
 	lineOf := func(run mergewindowtest.PostedCheckRun, n int) string {
 		for line := range strings.SplitSeq(run.Summary, "\n\n") {
 			if strings.HasPrefix(line, fmt.Sprintf("#%d (", n)) {
@@ -90,7 +76,6 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 		}
 		return ""
 	}
-	// heldBy is the holders run's title names, none where it is no hold.
 	heldBy := func(run mergewindowtest.PostedCheckRun) []string {
 		names, held := strings.CutPrefix(run.Title, "Held by ")
 		if !held {

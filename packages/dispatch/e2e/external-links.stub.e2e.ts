@@ -20,12 +20,9 @@ const test = stubbed(async () => {
 
 test("an unsafe stored external link is rendered as inert text", async ({ page, scene }) => {
   await page.goto(`/issues/${scene.issue}`);
-  // The issue's links are a row of the header's Details.
   await openIssueDetails(page);
 
   const unsafeLink = page.getByText(unsafeUrl);
-  // Text no click opens; its title holds the whole address and why it is no link
-  // (dispatch://INFRA-5200, c-review F4).
   await expect(unsafeLink).toHaveAttribute(
     "title",
     `Unsafe external link, not opened: ${unsafeUrl}`

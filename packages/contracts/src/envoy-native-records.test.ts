@@ -27,15 +27,6 @@ import {
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
-// The record vectors, fixtures/envoy-native/presence.json and position.json, which the Go codecs
-// run too (packages/envoy/listenerwire/native's presence_vectors_test.go and
-// position_vectors_test.go); the transfer vectors run in envoy-native-transfer.test.ts. Each valid
-// vector's value is the bytes Go's encoder writes, which the presence and native position encoders
-// here write too, and its record what both decoders read from them, as text and as bytes. Each
-// refused vector is refused, for its reason where it names one: a body that is not UTF-8, which a
-// lenient decoder would read with U+FFFD in place of the bytes, and two unknown fields, of which the
-// refusal names the first in the byte order of their UTF-8, as Go's does.
-
 interface Valid {
   name: string;
   sid?: string;
@@ -94,8 +85,6 @@ const position = vectors<{
   predecessor_key_refused: Omit<PredecessorKey, "key" | "subject">[];
 }>("position");
 
-// Each section held at least this many rows when this was written: a read that finds a handful,
-// or none, passes while covering nothing.
 test("the shared record vectors hold every section", () => {
   expect(presence.valid.length).toBeGreaterThanOrEqual(4);
   expect(presence.refused.length).toBeGreaterThanOrEqual(22);
@@ -164,10 +153,6 @@ test("each position decodes to its record, every sequence in its own field", () 
   }
 });
 
-// A native context's key is n.<pkey>, the length-prefixed digest of envoy-position-key-v1, the
-// session id and the context id: 94 bytes as a subject and 140 as a direct get at a one-byte, a
-// 254-byte and a bound-length session id, two contexts of one session apart. A session id a byte
-// past the native bound is refused; the legacy key, <sid>.legacy, refuses a 254-byte one.
 test("a native position key is n.<pkey>, 94 bytes as a subject and 140 as a direct get", () => {
   const built = position.native_keys.map((row) => ({
     name: row.name,
@@ -209,14 +194,6 @@ test("a native position key is n.<pkey>, 94 bytes as a subject and 140 as a dire
   }
 });
 
-// registrationStream builds each committed registration_stream from its identity, the SHA-256 of
-// the identity's bytes in lowercase hexadecimal with no domain tag and no length prefix, at a
-// one-byte and a STREAM_ID_MAX_BYTES identity and one holding `.`, `_` and `-`, and refuses each
-// identity isStreamId refuses, one a byte past STREAM_ID_MAX_BYTES among them. Each native position
-// holds registration_stream, one registrationStream builds, beside its registration_seq: a
-// registration-time position and a later registration's among them, each apart from its
-// source_stream_id. A position with none, with one in upper case or with one of 63 characters is
-// refused.
 test("each native position decodes its registration_stream, and a malformed one is refused", () => {
   expect(
     position.registration_streams.map(({ name, identity }) => ({
@@ -267,11 +244,6 @@ test("each native position decodes its registration_stream, and a malformed one 
   }
 });
 
-// The predecessor-progress key is p.<pred>, the length-prefixed digest of envoy-pred-progress-v1,
-// the successor's session id and context id and the predecessor's session id: a 94-byte subject for
-// every pair of a one-byte, a 254-byte and a bound-length successor and predecessor. Two contexts of
-// one successor, a pair and the same pair swapped, and two triples whose plain concatenations are
-// equal each get two keys; a successor or a predecessor a byte past the native bound is refused.
 test("a predecessor-progress key is p.<pred>, 94 bytes as a subject, apart for each triple", () => {
   const keyOf = new Map<string, string>();
   for (const row of position.predecessor_keys) {
@@ -315,12 +287,6 @@ test("a predecessor-progress key is p.<pred>, 94 bytes as a subject, apart for e
   }
 });
 
-// Go's encoding/json, with the HTML escaping its encodeRecord turns off, writes every string a
-// record can hold as JSON.stringify does but for U+2028 and U+2029, which it escapes. The valid
-// presence vectors hold both, a quote, a backslash, <, > and &, so an encoder that writes any of
-// them another way, or a field in another order, misses a vector. A native position's strings
-// (stream identities, a mailbox subject of a session id and a context id, an outcome, a time) hold
-// none of them; its vectors hold the session id's punctuation, which JSON writes as it is.
 test("each presence and native position encodes back to the exact bytes Go's encoder writes", () => {
   for (const written of ["\\u2028", "\\u2029", '\\"', "\\\\", "<", ">", "&"]) {
     expect(
@@ -369,11 +335,6 @@ test("an empty layout and an empty accounted_at are left out, as Go's omitempty 
   ).toBe(unaccounted.value);
 });
 
-// Each encoder decodes what it wrote, as its Go twin does, so it refuses what its decoder refuses
-// and no writer stores a record a reader cannot read: a backspace, a form feed and a C1 control
-// character, which no text field holds; a lone surrogate, which has no UTF-8 encoding and which Go
-// refuses before it writes; a session id holding a line separator, which is white space; and each
-// record's own rules.
 test("each encoder refuses what its decoder refuses", () => {
   const placed = presence.valid.find((row) => row.value.includes('"tmux_place"'));
   const accounted = position.native.find((row) => row.value.includes('"accounted_at"'));

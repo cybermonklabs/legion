@@ -18,16 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A failure reported at a step with no earlier implementation step returns the task to that same
-// step, one pass on, as the workflow core decides. The core's entry into the place clears the
-// place's rows, among them the row of the report the return carries, in the same apply that then
-// starts the step again with that report; the carrier reads the report from the row the entry
-// cleared. Task a has two custom testing steps, other at 1 and next at 2, and stands at 2, with
-// its own pull request open (its work is not on main); task z runs a step of next at its own place,
-// so next runs elsewhere too. Before the carrier read the cleared row, the route answered 500
-// FACT_APPLY_FAILED ("the record holds no completed row of that report") and nothing moved, so the
-// worker's retry met the same 500. A replay of the same report returns the task no second time.
 func TestAFailAtAStepWithNoEarlierImplementationStepReturnsTheTaskToItOnce(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	roles := plan.BuiltinRoles()
 	roles["other"] = plan.RoleDef{Name: "other", Type: plan.TypeTesting}

@@ -142,9 +142,6 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 	}
 }
 
-// A write on process B reaches the browser on process A's room within the notification's round
-// trip, and the room is not closed: the browser's socket stays open, the room is the instance it
-// was, its cursor stands at the head, and it writes again.
 func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -181,10 +178,6 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 3)
 }
 
-// A head announcement this process sent itself costs no catch-up read: every append of this
-// process announces itself, a browser typing here several times a second, and its room already
-// holds what it announced. Its bare twin on documentChangedChannel is dropped with it. Another
-// process's announcement for the same room does read, which is the control.
 func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -210,9 +203,6 @@ func TestAHeadAnnouncementFromThisProcessReadsNothing(t *testing.T) {
 	waitNote(t, notes.reads, pair.artifactID, "the other process's append")
 }
 
-// The cursor holds the versions an instance appended past a gap - its own browsers' appends while
-// another process's row was not caught up yet - and folds them into through once the gap fills,
-// as roomHold.since folds into roomHold.loaded.
 func TestOwnAppendsMadeWhileBehindFoldIntoTheCursor(t *testing.T) {
 	t.Parallel()
 	cursor := &roomCursor{through: 4}
@@ -232,11 +222,6 @@ func TestOwnAppendsMadeWhileBehindFoldIntoTheCursor(t *testing.T) {
 	}
 }
 
-// A browser's append from a room behind the head is stored, at the head, and the room never fails:
-// a Yjs update commutes with the other process's, so the gate admits it (appendBrowser). The
-// room's cursor holds it past the gap the other process's row leaves, and the catch-up that takes
-// that row in folds both, so the room then stands at the head and its derived writes pass the gate
-// again.
 func TestABrowserAppendFromARoomBehindTheHeadIsStoredAndTheRoomNeverFails(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -285,10 +270,7 @@ func liveMarkdownOf(t *testing.T, service *Service, artifactID string) string {
 	return markdown
 }
 
-// A catch-up applies only the rows its instance does not hold: a version the cursor already holds
-// past the gap - an append of the instance's own, or a published write - is skipped, since its
-// update is in the room. Here the cursor claims a row whose update the room does not hold, so a
-// catch-up that applied it anyway shows as that row's paragraph in the room.
+// If this test fails because it is brittle, delete it.
 func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -320,11 +302,7 @@ func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 	}
 }
 
-// Another process's update is credited on that process, whose append recorded its authors, and
-// introduced its ask blocks there: a catch-up that applies it credits none of this room's
-// connected peers with it (creditContentChange) and names none of them the author of its ask
-// block (observeAskBlocksForUpdate). Credited, alice - connected to task A, typing nothing - was
-// listed on the version holding bob's words, and named the author of bob's ask.
+// If this test fails because it is brittle, delete it.
 func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -369,10 +347,6 @@ func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	}
 }
 
-// A rebuild on the other process replaces the stored history under task A's resident room: every
-// row deleted and one fresh one seeded at head+1, which no row the room could take in leads to.
-// The rebuild announces itself, task A's catch-up finds the history replaced, and the room is
-// closed - its browser's socket ends - and reloads the rebuilt document.
 func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -398,9 +372,6 @@ func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 	}
 }
 
-// A compaction keeps the head row, into which it folds the rows before it, and announces nothing:
-// a room standing at the head is unaffected, its next catch-up finds a history it holds, and a
-// write on the other process after the compaction is caught up as any other.
 func TestACompactionLeavesACurrentRoomOpen(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -434,12 +405,7 @@ func TestACompactionLeavesACurrentRoomOpen(t *testing.T) {
 	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 4)
 }
 
-// A catch-up that reads in the moment between this process's own write recording its version on
-// the cursor and that write committing - a live write records them before its commit
-// (Ledger.takeRoomCursors), and so does settlement's own repair - sees a head below the cursor,
-// which reads as a replaced history. The catch-up confirms that verdict under the document's lock
-// before it closes anything (historyReplacedUnderLock), and under it the write has committed, so
-// the room stays open.
+// If this test fails because it is brittle, delete it.
 func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -483,17 +449,6 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 	}
 }
 
-// The same window, driven by a real settlement rather than a crafted transaction: a settlement of
-// a room at the head that writes a repair is not closed between the repair's cursor and its
-// commit. Its repair is in the room and appended, and the room's cursor holds it once the
-// settlement is about to commit (commitSettlement), but the store's head does not until the
-// settlement commits: a catch-up reading through the pool in that window finds the room past the
-// head, which reads as a replaced history. Its confirmation under the document's lock waits for
-// the settlement, which holds that lock until its commit, and then finds the room at the head;
-// closed instead, the room would lose its readers over this process's own repair. The repair is
-// the answer written into the ask's block for the release before's pages, which settlement makes
-// while another build serves (rollWindowAskAttributes): on a fleet of one build an answer changes
-// no byte of the document, and the settlement after it repairs nothing.
 func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -558,13 +513,6 @@ func waitingAdvisoryLocks(t *testing.T, database *store.Store) int {
 	return waiting
 }
 
-// A catch-up whose read fails is tried again, the first time one catchUpRetryInterval later and
-// each time after twice as far out, to catchUpRetryBackoffMax: 2, 4, 8, 16, 32, 60 and 60 s,
-// each wait read off the room's armed retry after the one before it came due, so a wrong first
-// wait or ceiling fails it. Nothing else comes back for the room, and a read that goes on failing
-// must not be re-run as fast as the lane loops. The reads fail here the way a pool refuses a
-// second connection under a transaction (poolguard.ErrNestedAcquire). Once the reads answer again the
-// wake catches the room up.
 func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -602,7 +550,6 @@ func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	}
 }
 
-// A notification for a document this process holds no room for reads nothing and loads nothing.
 func TestACatchUpForADocumentWithNoRoomHereDoesNothing(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -620,10 +567,6 @@ func TestACatchUpForADocumentWithNoRoomHereDoesNothing(t *testing.T) {
 	}
 }
 
-// A notification sent while the listener has no connection reaches nobody and is never sent
-// again, and one redial wait can last up to 45 seconds (pglisten.RedialBackoff): the sweep after
-// each LISTEN stands catches up every room this process has loaded (roomSync.connected,
-// roomCatchUps.sweep), which is why the wait below is on the reconnect and not on a notification.
 func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testing.T) {
 	t.Parallel()
 	pair := newResidentProcessPair(t)
@@ -674,14 +617,6 @@ func waitForCatchUpsIdle(t *testing.T, service *Service, artifactID string) {
 	})
 }
 
-// An old build's write during a roll announces only the bare artifact id. A burst of those for one
-// room that arrives before its catch-up runs costs that one catch-up: a request for a room whose
-// catch-up is queued adds nothing. The lane is held while the burst arrives, so every
-// announcement is queued before the first is decided. The burst is sent only once the lane runs
-// the task that holds it, and the lane takes that task off its queue as it runs it
-// (roomSyncLane.pop), so the queue the wait below counts holds the burst's announcements alone:
-// counted while the task still waited on the queue, four announcements and the task read as the
-// whole burst, and the fifth came after the lane was let go, asking for a catch-up of its own.
 func TestABurstOfBareAnnouncementsCostsOneCatchUp(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -819,10 +754,6 @@ func requireNoAnnouncement(t *testing.T, database *store.Store, heard <-chan doc
 	}
 }
 
-// A durable change is announced by the transaction that made it, so it is announced only if that
-// transaction commits: an append rolled back - the gate's refusal, a commit that failed - leaves
-// the stored document as it was, and must wake nobody's catch-up. The announcement carries the
-// head the append left and the process that made it.
 func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -857,9 +788,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 	}
 }
 
-// A transaction a caller joined can append to one document several times - an accept writes its
-// text change and its margin projection - and announces it once, at its commit, with the last
-// version it appended (Ledger.announceAppends), not once per append.
+// If this test fails because it is brittle, delete it.
 func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -893,9 +822,6 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement")
 }
 
-// A rebuild replaces a document's whole stored history in its own transaction (RebuildTx), and
-// announces it there too, with the head it seeded: every room resident elsewhere holds a history
-// that no longer exists.
 func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

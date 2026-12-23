@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// commenting is a fake GitHub over g's real repository that also takes a comment on a pull request,
-// the one call g leaves to its caller: it keeps each comment's body, in order, answers each its id,
-// 7 for the first and one more for each after it, and keeps each request's method and path.
 func commenting(t *testing.T, g *githubtest.GitRepo) (api string, comments, requests func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -63,7 +60,6 @@ func commenting(t *testing.T, g *githubtest.GitRepo) (api string, comments, requ
 	return api, read(&bodies), read(&seen)
 }
 
-// openPull opens the pull request #1 of legion/ACME-1.e against main on the fake at api.
 func openPull(t *testing.T, g *githubtest.GitRepo, api string) {
 	t.Helper()
 	g.Commit(t, "legion/ACME-1.e", map[string]string{"e.txt": "e\n"}, "e")
@@ -72,8 +68,6 @@ func openPull(t *testing.T, g *githubtest.GitRepo, api string) {
 	}
 }
 
-// PullRequestOpen answers whether GitHub shows a pull request open: true for an open one, false
-// once it is closed, and a pull request GitHub lacks is an error naming it, wrapping GitHub's 404.
 func TestPullRequestOpenReadsWhetherGitHubShowsItOpen(t *testing.T) {
 	g := githubtest.GitRepository(t, "acme", "widgets", "main")
 	api, _, _ := commenting(t, g)
@@ -97,9 +91,6 @@ func TestPullRequestOpenReadsWhetherGitHubShowsItOpen(t *testing.T) {
 	}
 }
 
-// PostComment writes the comment with its hidden marker at its end, the form `legion gh` gives an
-// agent's comment, so a read of the pull request's comments finds it by its key, and answers the id
-// GitHub gave it. Only the comment is sent.
 func TestPostCommentSendsTheCommentWithItsMarkerAndAnswersItsID(t *testing.T) {
 	g := githubtest.GitRepository(t, "acme", "widgets", "main")
 	api, comments, requests := commenting(t, g)
@@ -121,10 +112,6 @@ func TestPostCommentSendsTheCommentWithItsMarkerAndAnswersItsID(t *testing.T) {
 	}
 }
 
-// A comment is published on GitHub as a pull request's body is, so a comment the rules the caller
-// hands CheckComment or PostComment match is refused before anything is sent: with the fixture's
-// rules (leakguardtest), a comment naming the fixture's invented host asks GitHub for nothing, and
-// the refusal shows the comment the rule matched. Nil rules check nothing.
 func TestACommentTheRulesMatchIsRefusedBeforeAnythingIsSent(t *testing.T) {
 	rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
 	if err != nil {
@@ -156,10 +143,6 @@ func TestACommentTheRulesMatchIsRefusedBeforeAnythingIsSent(t *testing.T) {
 	}
 }
 
-// FindComment reads every page of a pull request's comments updated since a moment, the moment sent
-// in UTC, and answers the id of the comment that ends with the key's marker. A comment that only
-// holds the marker before its end, and one of another key, are not it. The fault it catches is a
-// read of the first page alone, which misses the marked comment on the second.
 func TestFindCommentReadsEveryPageForTheMarkedComment(t *testing.T) {
 	marker := CommentMarker("0123456789abcdef")
 	pages := map[string]string{
@@ -199,7 +182,6 @@ func TestFindCommentReadsEveryPageForTheMarkedComment(t *testing.T) {
 	}
 }
 
-// ClosePullRequest closes a pull request (PATCH state closed) and sends nothing else.
 func TestClosePullRequestClosesIt(t *testing.T) {
 	g := githubtest.GitRepository(t, "acme", "widgets", "main")
 	api, comments, requests := commenting(t, g)
@@ -219,16 +201,6 @@ func TestClosePullRequestClosesIt(t *testing.T) {
 	}
 }
 
-// OpenPullRequest opens a pull request of a branch against a base and answers its number. A second
-// open of the same branch, which GitHub refuses with 422 because a pull request of it is open ("A
-// pull request already exists for acme:legion/ACME-1.e."), answers the number of the one that is
-// open, and opens none. The open of a branch that holds no commit its base lacks, which GitHub
-// refuses with 422 too ("No commits between main and legion/ACME-1.d"), is an error that says so,
-// wrapping GitHub's 422, and opens none: the two refusals are told apart by errors[].message.
-//
-// The fault it catches is an open made again that fails its row, or that GitHub's refusal of a
-// branch with no work turns into the number of some other pull request (its control:
-// OpenPullRequest answering every 422 as an error, under which the second open answers no number).
 func TestOpenPullRequestAnswersTheOneThatIsOpen(t *testing.T) {
 	g := githubtest.GitRepository(t, "acme", "widgets", "main")
 	api, _ := serveRepo(t, g)
@@ -262,10 +234,6 @@ func TestOpenPullRequestAnswersTheOneThatIsOpen(t *testing.T) {
 	}
 }
 
-// A pull request's title and body are published on GitHub as a comment is, so a text the rules the
-// caller hands OpenPullRequest match is refused before anything is sent: with the fixture's rules
-// (leakguardtest), a body naming the fixture's invented host asks GitHub for nothing, and the
-// refusal shows the body the rule matched.
 func TestOpenPullRequestRefusesATextTheRulesMatch(t *testing.T) {
 	rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
 	if err != nil {

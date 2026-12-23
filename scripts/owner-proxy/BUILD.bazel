@@ -33,6 +33,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -50,6 +51,7 @@ bun_script_test(
         "//packages/test-fixtures:srcs",
     ],
     directory = "",
+    tools = ["node"],
 )
 
 all_files()

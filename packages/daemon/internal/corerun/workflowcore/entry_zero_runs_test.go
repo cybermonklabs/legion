@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// testerRuns is each run of the tester in s.
 func testerRuns(s workflow.State) []workflow.Run {
 	var runs []workflow.Run
 	for _, run := range s.Runs {
@@ -20,10 +19,6 @@ func testerRuns(s workflow.State) []workflow.Run {
 	return runs
 }
 
-// A run whose start raised no entry keeps entry 0 (R20), and the loader reads it as its place's
-// current run where it is the only run of that task,
-// place and role in the generation. The seed opens the tester's run of the issue's one task with no
-// entry raised, and nothing else runs there, so the state holds that run.
 func TestAnEntryZeroRunAloneAtItsPlaceIsItsCurrentRun(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)
@@ -33,9 +28,6 @@ func TestAnEntryZeroRunAloneAtItsPlaceIsItsCurrentRun(t *testing.T) {
 	}
 }
 
-// Where a later run of the same task, place and role stands, the later run is current, and the
-// entry-0 run is not read beside it: the entry's raise ends the seed's run and starts the place
-// again at entry 1.
 func TestAnEntryZeroRunGivesWayToALaterRunOfItsPlace(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)

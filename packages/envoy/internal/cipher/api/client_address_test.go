@@ -1,5 +1,3 @@
-// This file is package api rather than api_test because it calls clientAddress, the broker's own
-// address's reading of a caller's address, which is not exported.
 package api
 
 import (

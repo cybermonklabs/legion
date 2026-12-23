@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// completionsOf is each row of rows that holds a completion, a handoff Commit or a handoff Record,
-// and, of those, each whose Completed is not above 0.
 func completionsOf(rows []workflow.Row) (held, uncompleted []workflow.Row) {
 	for _, row := range rows {
 		if row.Commit == "" && row.Record == "" {
@@ -30,16 +28,6 @@ func completionsOf(rows []workflow.Row) (held, uncompleted []workflow.Row) {
 	return held, uncompleted
 }
 
-// Every row the loader keeps that holds a completion is completed. The core writes a row's handoff
-// commit, its handoff record and its completion time together (Core.saveRows, clockOf), and the
-// loader reads that time back as the row's Completed (rowAt, TimeOf). The planner's completion
-// goes through the route's handler inside its fact (intake.ApplyFact, Completion), so the core
-// writes the row itself, and the state a new adapter loads holds that row, with no row whose
-// completion has a Completed of 0.
-//
-// The check can fail: a row that holds a handoff commit or a handoff record beside the column's
-// zero completion time, the default migration 0026 gave the rows it found, loads with Completed 0,
-// and the same check reports each such row and not the planner's.
 func TestEveryLoadedRowWithACompletionIsCompleted(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)

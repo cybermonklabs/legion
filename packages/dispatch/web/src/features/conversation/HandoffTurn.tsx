@@ -21,18 +21,8 @@ import type { DwellRef } from "../shell/useDwell";
 import { AvatarTurn, TurnPin, UnreadMark } from "./ConversationCards";
 import { type Conversation, handoffFields } from "./conversation-model";
 
-/** How a handoff shows JSON: an array or object field. */
 const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
-/** A handoff's body, fetched when the reader expands its card: each top-level field a labelled
- *  row, the `proof` list one row per entry. A version never changes once written, so the read
- *  is kept for the page's life. The words a session wrote - a field's string, a proof entry, or
- *  a body that is not a JSON object - are drawn by the renderer from the reading the server
- *  sends for each (`field_trees`, keyed by the text's JSON Pointer into the body, `""` for the
- *  whole of it), so a reference in them reads as its target's name and the page parses none of
- *  them. A tree is looked up among the answer's own keys alone, so no key reads a member every
- *  object inherits. A field of JSON is the session's data and is shown as the JSON it is (the
- *  reading list's `conversation-handoff-data`). */
 function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
   const handoff = useQuery({
     queryKey: ["handoff", handoffId],
@@ -86,15 +76,12 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
                 wholeText
               />
             ) : shape === "json" ? (
-              // The session's data, as the JSON it is: the reading list's
-              // `conversation-handoff-data`.
               <ScrollingText className={handoffPre} name={HANDOFF_DATA_TEXT_LABEL}>
                 {text}
               </ScrollingText>
             ) : (
               <span className="break-words whitespace-pre-wrap">
-                {/* A number, a boolean or null, as its JSON text: the reading list's
-                    `conversation-handoff-data`. */}
+                {}
                 {text}
               </span>
             )}
@@ -105,9 +92,6 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
   );
 }
 
-/** One version of a phase handoff: which phase and version, the session that wrote it and when.
- *  Nobody replies to a handoff, so the card's only control besides its pin is the disclosure
- *  that reads its body. */
 export function HandoffTurn({
   current,
   item,
@@ -122,7 +106,6 @@ export function HandoffTurn({
   register?: DwellRef;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
-  // The card a handoff's page address names opens its fields for the reader who followed it.
   useEffect(() => {
     if (current) setExpanded(true);
   }, [current]);
@@ -139,7 +122,7 @@ export function HandoffTurn({
     >
       <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
         <AgentName actor={author} className="font-semibold" inline />
-        {/* A flex item, so the box that holds the time's text: the first card's mark. */}
+        {}
         <span {...firstScreen}>
           <Timestamp at={item.handoff.created_at} />
         </span>

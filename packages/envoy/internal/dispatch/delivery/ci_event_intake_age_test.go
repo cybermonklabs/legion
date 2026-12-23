@@ -41,11 +41,6 @@ func TestCIGapWatchKeepsOldestWhenPendingMessagesAreMissing(t *testing.T) {
 	}
 }
 
-// A watch whose oldest uncommitted message is younger than MaxAge records no gap, however close it
-// is: within one fetch wait of MaxAge the message is still in the stream, so a row from its publish
-// time to the expiry boundary would run backwards and count a loss of nothing. The next watch,
-// within a fetch wait, records the gap if the message is then lost. Mutant: the fetch wait's early
-// trigger kept (a row whose from is later than its to; fails).
 func TestAGapWatchRecordsNoGapForAMessageNotYetPastMaxAge(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -64,8 +59,6 @@ func TestAGapWatchRecordsNoGapForAMessageNotYetPastMaxAge(t *testing.T) {
 	}
 }
 
-// hubAtClocks answers the watch's hub reads: the stream at each of clocks in turn (the last one
-// again after them), consumer, and oldest as the oldest pending message's publish time.
 type hubAtClocks struct {
 	clocks   []time.Time
 	reads    int
@@ -87,12 +80,6 @@ func (h *hubAtClocks) FirstStoredAfter(context.Context, uint64, []string) (time.
 	return h.oldest, !h.oldest.IsZero(), nil
 }
 
-// The watch reads the stream's clock, then the durable and the oldest pending message, up to a
-// read bound later. The stored oldest uncommitted message, published at t, can expire between the
-// first read and the oldest read: that read then finds a later message, or none pending. The time
-// rule judges t by a clock read after the oldest read, so the loss records one gap, from t; a
-// message the oldest read still finds records none. Mutant: the time rule takes the first clock
-// read (the expiry rows record no gap; fails).
 func TestAMessageThatExpiresBetweenTheClockAndTheOldestReadRecordsAGap(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -131,11 +118,6 @@ func TestAMessageThatExpiresBetweenTheClockAndTheOldestReadRecordsAGap(t *testin
 	}
 }
 
-// A quiet check stamps behind_since with the clock read before the durable: every copy published
-// before it was in the stream when the durable read nothing pending, while one published between
-// the durable read and the second clock read was never seen, and a stamp after it would start the
-// next check's time rule after a copy that may still be lost. Mutant: the quiet stamp takes the
-// second clock read (fails).
 func TestAQuietCheckStampsBehindSinceWithTheClockReadBeforeTheDurable(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -152,9 +134,6 @@ func TestAQuietCheckStampsBehindSinceWithTheClockReadBeforeTheDurable(t *testing
 	}
 }
 
-// A changed created time records one unknown-size gap from the next sequence, starting at the
-// oldest uncommitted message where that is older than the last applied one: a delete removed every
-// message above the floor. Mutant: the gap starts at the last applied publish time.
 func TestCIGapWatchRecordsConsumerRecreation(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -174,7 +153,6 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGapUnit(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 10, lastAppliedSeq: 10,
 		consumerCreated: 7, behindSince: now.Add(-time.Minute)}
-	// The stream's first sequence can move past unrelated, acknowledged subjects.
 	reading := ciStreamReading{epoch: 1, firstSeq: 100, lastSeq: 101, consumerCreated: 7,
 		now: now, maxAge: time.Hour, oldestFound: true, oldest: now.Add(-time.Second)}
 	got := findCIGaps(stored, reading, now)
@@ -242,9 +220,6 @@ func TestOpenMessagesBecomeQuietAfterLostHandbackIsRecorded(t *testing.T) {
 	}
 }
 
-// A gap row another process writes, as envoy-dispatch ci-purge does (inserted closed), counts once,
-// at the intake's next check; the checks after it count it no more. Mutant: count only the rows the
-// intake inserts itself (the purge's row never counts; fails).
 func TestAGapRowWrittenOutsideTheIntakeCountsAtTheNextCheck(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool

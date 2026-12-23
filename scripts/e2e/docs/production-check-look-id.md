@@ -68,5 +68,7 @@ What the proof stands in for lies outside the rule:
 the broker is a native `nats-server`, GitHub is the REST stand-in the whole-daemon drivers share (`liveGitHub`, in `internal/daemon/live_issue_proof_test.go`), Dispatch is their board (`liveDispatch`), Envoy's listener is the package's `noticeListener`, the two Apps' tokens are placeholders, and no agent runs:
 every claim is launched by the package's fake runtime, whose sweep of the claims' processes the driver makes itself, and each role the proof acts as is driven over the daemon's own worker stream and HTTP routes.
 The configuration, the store and its migrations, the HTTP API, the claim supervision with its worker stream and its timers, `openWorkflow`, the boot's repair of the open checks, the JetStream consumers and the outbox lanes are the real ones.
+The worker runs inside the driver, so each send has a one-second deadline.
+The driver watches for unwanted sends for three full deadlines.
 `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's output, and with `--base-commit` the base run's and the negative control's own transcript;
 the run's work directory, the driver binary among it, is under `TMPDIR` too.

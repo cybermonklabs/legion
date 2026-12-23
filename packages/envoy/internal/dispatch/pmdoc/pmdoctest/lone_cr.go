@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// StoredTextReaders are pmdoc's exported readers of stored text that answer a tree, each under its
-// name: Parse, ParseRendering, ParseRenderingWithBlockIDs with a mint that counts the ids it gives,
-// and ParseWithSourceStarts with its source starts dropped. RequireStoredWithoutLoneCR reads a
-// stored text with each of them.
 var StoredTextReaders = []struct {
 	Name string
 	Read func(markdown string) (*pmdoc.Node, error)
@@ -31,12 +27,6 @@ var StoredTextReaders = []struct {
 	}},
 }
 
-// RequireStoredWithoutLoneCR fails t unless stored, the markdown a version stores, holds no carriage
-// return that no line feed follows, and each of StoredTextReaders reads it as the tree pmdoc.Parse
-// reads want as. The two trees are compared with their block ids taken off and with
-// pmdoc.Node.EqualOutsideServerState, so the server's own attributes of a typed block are set
-// aside too: settlement writes an ask block's state into the version it writes after the write's
-// own.
 func RequireStoredWithoutLoneCR(t testing.TB, stored, want string) {
 	t.Helper()
 	if strings.Contains(strings.ReplaceAll(stored, "\r\n", ""), "\r") {
@@ -62,7 +52,6 @@ func RequireStoredWithoutLoneCR(t testing.TB, stored, want string) {
 	}
 }
 
-// withoutBlockIDs takes every block id off node and the nodes under it.
 func withoutBlockIDs(node *pmdoc.Node) {
 	node.Attrs.BlockID = pmdoc.Attr[string]{}
 	for _, child := range node.Children {

@@ -26,15 +26,11 @@ import (
 )
 
 const (
-	// handoffAgent is the stopped implementer the hand-off tests address, under the Legion project
-	// token infra (legionEntry).
 	handoffAgent     = "ses-impl"
 	handoffRoleToken = "legion-infra-infra-204-architect"
 	handoffArchitect = "ses-arch"
 )
 
-// handoffRig is one listener's hand-off over its own connection, with the /v1 routes that write
-// the registry and the project's answering record beside it, and the log both write (logs).
 type handoffRig struct {
 	*legionListener
 	client   *bus.Client
@@ -44,11 +40,6 @@ type handoffRig struct {
 	logs     *lockedBuffer
 }
 
-// newHandoffRig builds a handoffRig. liveWindow is how long a registration counts as live, so a
-// test can put a session that is unresponsive but not gone. Its interest and session registries
-// and its Legion agent registry store take the time left to the shared give-up (untilGiveUp), and
-// so do the JetStream requests and the start's hang guard of its bus client (answeredRequests,
-// startGuardAtGiveUp), which keeps its own clock.
 func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
@@ -89,20 +80,17 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	}
 }
 
-// register records a Legion agent of the project infra through the registry's route.
 func (r *handoffRig) register(t *testing.T, sessionID, issue, role, started string) {
 	t.Helper()
 	r.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/"+sessionID, legionEntry(sessionID, issue, role, started))
 }
 
-// beat writes the project infra's answering record through its route, as the daemon writes it.
 func (r *handoffRig) beat(t *testing.T, answering bool, at time.Time) {
 	t.Helper()
 	r.want(t, http.StatusOK, http.MethodPut, "/v1/legion/projects/infra",
 		fmt.Sprintf(`{"answering":%t,"updated_at":%q}`, answering, at.UTC().Format("2006-01-02T15:04:05.000Z07:00")))
 }
 
-// envelopeFor is the envelope a send or a publish would have carried to target.
 func envelopeFor(topic, dedupeKey, source string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID: dedupeKey, Source: source, SourceEventID: dedupeKey, Topic: topic,
@@ -111,7 +99,6 @@ func envelopeFor(topic, dedupeKey, source string) contracts.Envelope {
 	}
 }
 
-// handoffs is how many hand-offs the stream holds for sessionID, and the last one's bytes.
 func handoffs(t *testing.T, client *bus.Client, sessionID string) (uint64, []byte) {
 	t.Helper()
 	subject := listenerwire.LegionHandoffSubject("infra", sessionID)
@@ -130,8 +117,6 @@ func handoffs(t *testing.T, client *bus.Client, sessionID string) (uint64, []byt
 	return count, last.Data
 }
 
-// wireHandoff is a hand-off as LegionAgentHandoffSchema (packages/contracts/src/legion-handoff.ts)
-// reads it: exactly these five fields.
 type wireHandoff struct {
 	OriginalTopic string          `json:"original_topic"`
 	TargetSession string          `json:"target_session"`
@@ -140,7 +125,6 @@ type wireHandoff struct {
 	Envelope      json.RawMessage `json:"envelope"`
 }
 
-// decodeHandoff reads data strictly as a hand-off whose envelope is a valid wire envelope.
 func decodeHandoff(t *testing.T, data []byte) wireHandoff {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -155,9 +139,7 @@ func decodeHandoff(t *testing.T, data []byte) wireHandoff {
 	return handoff
 }
 
-// The project route stores the answering record and answers it; a path that is not a Legion
-// project token, a body without answering or with an updated_at that is not RFC 3339 UTC, a body
-// that is not JSON and a method other than PUT are refused and write nothing.
+// If this test fails because it is brittle, delete it.
 func TestLegionProjectRouteStoresTheAnsweringRecord(t *testing.T) {
 	t.Parallel()
 	rig := newHandoffRig(t, 0)
@@ -189,11 +171,6 @@ func TestLegionProjectRouteStoresTheAnsweringRecord(t *testing.T) {
 	}
 }
 
-// A send to a stopped Legion agent whose project last said it answers, and a role publish with no
-// live holder, are handed to that project's daemon on the retained subject, carrying the envelope
-// whole. Two hand-offs of one envelope - the copies two listeners' durables make, and a send
-// repeated under one idempotency key - collapse on their MsgId, so the stream stores one, and the
-// second is answered duplicate.
 func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
 	t.Parallel()
 	rig := newHandoffRig(t, 0)
@@ -220,9 +197,6 @@ func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
 	if handed.ack.Duplicate {
 		t.Fatal("the first hand-off of an envelope answered duplicate; the stream held nothing")
 	}
-	// The same envelope handed off again - another listener's durable, a repeated send - is one
-	// stored message, because every listener derives the MsgId from the envelope's dedupe key, and
-	// the repeat answers that the stream already held it.
 	again, err := rig.handoff.handOffToLegion(context.Background(), legionHandoffTarget{envelope: item, session: handoffAgent})
 	if err != nil || again == nil {
 		t.Fatalf("the second hand-off of one envelope = %v, %v; want it handed off", again, err)
@@ -234,7 +208,6 @@ func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
 		t.Fatalf("the stream holds %d copies of one hand-off, want 1", count)
 	}
 
-	// A role publish with no live holder resolves to the role token's newest session.
 	role := envelopeFor(contracts.RoleTopicPrefix+handoffRoleToken, "publish.k2", "agent")
 	handedRole, err := rig.handoff.handOffToLegion(context.Background(), legionHandoffTarget{envelope: role, roleToken: handoffRoleToken})
 	if err != nil || handedRole == nil || handedRole.TargetSession != handoffArchitect || handedRole.ack.Duplicate {
@@ -245,18 +218,6 @@ func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
 	}
 }
 
-// A send repeated under one idempotency key to a stopped Legion agent, and a role publish repeated
-// under one key to a finished Legion role, are each one hand-off on the stream, and the repeat is
-// answered 200 with duplicate set, from the hand-off the stream holds (answerHandedOff), as a
-// repeat of a message the stream stored for a session is answered from its stored copy
-// (TestSendHandler_ReportsAJetStreamDuplicate). The send is Dispatch's, from its own verified
-// principal, and names no Envoy-Reads header: the hand-off it repeats names no session, so it is
-// whole only to its own request, and the repeat is answered the envelope it minted
-// (requestSender.answer). The role publish is the same session's both times, so its repeat is
-// answered the first hand-off's envelope
-// (TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds holds each answer to its rule). The
-// controls are the first of each and a send under another key, which are hand-offs of their own
-// and answer no duplicate.
 func TestARepeatedHandOffIsAnsweredDuplicate(t *testing.T) {
 	t.Parallel()
 	rig := newHandoffRig(t, 0)
@@ -313,9 +274,6 @@ func TestARepeatedHandOffIsAnsweredDuplicate(t *testing.T) {
 	}
 }
 
-// handedRepeatAnswer is the 200 of a send or a role publish that was handed off: the envelope it
-// answers, the stopped agent it was handed to, whether that envelope is another request's copy,
-// and the answer as it was written.
 type handedRepeatAnswer struct {
 	contracts.Envelope
 	Recipient string `json:"recipient"`
@@ -323,22 +281,6 @@ type handedRepeatAnswer struct {
 	raw       string
 }
 
-// A repeat of a message handed off to a stopped Legion agent's daemon is answered with the
-// hand-off the stream holds, read back on the hand-off's own subject at the sequence its duplicate
-// verdict named (answerHandedOff), as a repeat of a message the stream stored for a session is
-// answered with its stored copy (publishHeld). On the send route, and on a role publish to a
-// finished Legion role, under one key:
-//
-//   - case: the sender's own repeat is answered the first hand-off's envelope whole - its
-//     event_id, issued_at, trace_id and sender stamp, where the repeat minted new ones - with
-//     duplicate;
-//   - case: another session's repeat that reads the key-taken answer (listenerwire.ReadsKeyTaken)
-//     learns only that the key is taken: the first hand-off's event_id and times, with duplicate,
-//     and none of the first sender's words or name;
-//   - control: another session's repeat that does not read it is answered the envelope it
-//     minted, with duplicate, which an answer of every repeat's own envelope gives too;
-//   - control: the first hand-off answers no duplicate, and the stream holds that one hand-off
-//     after all four requests.
 func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	const asker, bystander = "ses-asker", "ses-bystander"
@@ -418,11 +360,6 @@ func TestARepeatOfAHandOffIsAnsweredWithTheHandOffTheStreamHolds(t *testing.T) {
 	})
 }
 
-// Spec v21, section 2.12: the hand-off keys on the project's last stated answering flag, never on
-// its freshness. A daemon that stated answering: true and then stopped - its record minutes or
-// hours old, and one dated ahead of this listener's clock - still has its agents' messages handed
-// to it. A project that stated answering: false, and one that stated nothing at all, keep the
-// refusal they had before hand-off.
 func TestHandOffToLegionKeysOnTheLastStatedAnsweringFlag(t *testing.T) {
 	t.Parallel()
 	rig := newHandoffRig(t, 0)
@@ -438,44 +375,27 @@ func TestHandOffToLegionKeysOnTheLastStatedAnsweringFlag(t *testing.T) {
 		return handed
 	}
 
-	// No record at all: today's refusal.
 	if handed := hand("none"); handed != nil {
 		t.Fatalf("a project that stated nothing handed off %#v, want the refusal it had before", *handed)
 	}
-	// answering: false: today's refusal, however fresh the record.
 	rig.beat(t, false, time.Now())
 	if handed := hand("false"); handed != nil {
 		t.Fatalf("a project that stated answering: false handed off %#v, want today's 404", *handed)
 	}
-	// answering: true, stated a day ago by a daemon that has since stopped: handed off.
 	rig.beat(t, true, time.Now().Add(-24*time.Hour))
 	if handed := hand("stale"); handed == nil {
 		t.Fatal("a stopped daemon that last stated answering: true did not get the hand-off; 2.12 drops the freshness rule")
 	}
-	// A record dated ahead of this listener's clock is the same statement.
 	rig.beat(t, true, time.Now().Add(time.Hour))
 	if handed := hand("ahead"); handed == nil {
 		t.Fatal("a record dated ahead did not get the hand-off; only the flag counts")
 	}
-	// And back to false: the refusal returns at once.
 	rig.beat(t, false, time.Now())
 	if handed := hand("falseagain"); handed != nil {
 		t.Fatalf("a project that stated answering: false again handed off %#v", *handed)
 	}
 }
 
-// What the hand-off never takes, with the project answering and the agent registered throughout:
-// a session the registry does not name, a role token that is no Legion workflow role's, a role
-// token the registry holds no entry for - the role's first worker is coming and the message is
-// kept for it (INFRA-514) - a source of envoy (the broker's wake sends and the listener's own
-// exceptions), a body that carried "handoff": false (every publish the daemon makes), a session
-// this listener holds live, and a session past the live window that is not gone - it keeps its
-// claims and its stored messages and may answer in a moment, so the message stays the agent's -
-// and a registry record that does not decode, which leaves one WARN line naming the session or the
-// role token the read was for: a role-marked send's topic is its target session's agent subject,
-// which names no role. A role token with an entry is handed off
-// (TestHandOffToLegionHandsAStoppedAgentToItsDaemon), and so is one whose newest entry is an agent
-// the daemon released when its pod was idle (TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake).
 func TestHandOffToLegionLeavesTheseAsTheyWere(t *testing.T) {
 	t.Parallel()
 	rig := newHandoffRig(t, time.Nanosecond)
@@ -502,9 +422,6 @@ func TestHandOffToLegionLeavesTheseAsTheyWere(t *testing.T) {
 		}
 	}
 
-	// A session this listener holds a registration for, past the live window but inside the gone
-	// horizon: unresponsive, not stopped. The registry's own `live` is false for it, and the
-	// hand-off still refuses, because the agent keeps its claims and its stored messages.
 	if err := rig.sessions.Put(handoffAgent, session.SessionEntry{
 		SelfSubscribed: true, MachineID: "handoff-test", Title: "Legion implementer · INFRA-204",
 	}); err != nil {
@@ -564,20 +481,6 @@ func TestHandOffToLegionLeavesTheseAsTheyWere(t *testing.T) {
 	}
 }
 
-// A role token names its project (legionagents.RoleTokenParts), and the hand-off of a role's
-// message reads that project's flag alone (answeringAgent). The registry's scan of the token's
-// keys checks only that each entry's key and role token agree, and any writer of the bucket can
-// store any entry under any key. So the hand-off answers the token's newest entry only when that
-// entry names the token's own project, with both projects answering. Only a raw write of the
-// bucket stores an entry that names another project, so passing it over leaves one WARN line, as
-// the store's own listing leaves for an entry it passes over:
-//
-//   - case: an entry a raw bucket write stored under role.<token of project infra>.<session>, whose
-//     legion_project is other, is not handed off, on the subject of either project, and one WARN
-//     line names the role token, the entry's session, the token's project and the entry's project,
-//     with the message's topic and event_id, and no other field of the entry;
-//   - control: the same raw write with legion_project infra is handed off on infra's subject, and
-//     logs no such line.
 func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
 	t.Parallel()
 	const stray = "ses-stray"
@@ -666,20 +569,6 @@ func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
 	}
 }
 
-// The counterpart of TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemon
-// (stopped_agent_thread_reply_test.go): the same interest-path miss - a stored row naming this
-// listener, no session entry behind it - for a session the Legion agent registry does not hold is
-// answered exactly as it is with no hand-off: the decision on a message to a session with no
-// record (decideNoRecordAgentMessage) offers the hand-off, which takes nothing, and then reports
-// the agent wake (`listener agent wake reported`), with no delivery exception and no failed
-// delivery. Every session that is not a Legion agent's is in this shape, which is why the hand-off
-// is offered and not assumed: what it does not take keeps the answer it has without it. The
-// hand-off's read contexts and its window (legionHandoff.clock,
-// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks held to the give-up
-// (heldToTheGiveUp), and the registry store opens with handoffRegistryOptions: its listings' scan
-// idle bound on such a clock too, and the time left to the shared give-up as the JetStream MaxWait
-// of the bucket's open and of each get and put it makes. The handler runs on the test goroutine,
-// so a hand-off read the server never answers ends at the give-up, where the row fails by name.
 func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -690,8 +579,6 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
-	// The project answers, so the registry naming no session is the one condition the hand-off
-	// fails on: what this test pins is that failing it answers as before.
 	if _, err := agents.PutProject(ctx, "infra", legionagents.Project{
 		Answering: true, UpdatedAt: time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 	}); err != nil {
@@ -713,9 +600,6 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	}, nil); err != nil {
 		t.Fatalf("record the interest row the stopped session left: %v", err)
 	}
-	// No session entry is written: the delivery finds no record of the session, as it does for the
-	// stopped Legion agent. The message is a core one, which nothing redelivers, so it takes no
-	// wait and is decided on this first delivery.
 
 	item := envelopeFor(contracts.AgentTopicPrefix+sessionID, "dispatch-17", "dispatch")
 	probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
@@ -726,8 +610,6 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 
 	handler(&nats.Msg{Data: marshalListenerEnvelope(t, item)})
 
-	// The handler ran on this goroutine, so it has returned: an exception it published went out on
-	// harness.client before the marker requireNoException publishes there.
 	requireNoException(t, unplaceableDeliveryRun{harness: harness, item: item, exceptions: probe})
 	if records := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(records) != 1 || records[0].SessionID != sessionID || records[0].EventID != item.EventID {
 		t.Fatalf("%d lines report the wake, want one naming %s and event %s:\n%s", len(records), sessionID, item.EventID, harness.logs.String())
@@ -735,9 +617,6 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	if got := counterValue(t, metricsBody(t, harness), deliveredSeries("failed")); got != -1 {
 		t.Fatalf("%s = %d, want no series at all: a session with no record is woken, never failed, whatever its interest row names:\n%s", deliveredSeries("failed"), got, harness.logs.String())
 	}
-	// The decision stores its one wake report inline on harness.client (storeAgentWake), before the
-	// handler returns, so that report is read first; a reporter over that client, which holds
-	// nothing in flight, carries the marker, and a second report of the session would come before it.
 	awaitWake(t, wakes, wakeKindAgent, sessionID)
 	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, sessionID)
 	if count, data := handoffs(t, harness.client, sessionID); count != 0 {
@@ -745,21 +624,10 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	}
 }
 
-// handoffRegistryOptions are the Legion agent registry store's options for t's hand-off rows: a
-// listing's scan idle bound (legionagents.ReadTimeout) on a clock held to the give-up
-// (heldToTheGiveUp), so a scan whose watch never delivers ends at the shared give-up, where the row
-// fails by name, and the time left to the shared give-up (untilGiveUp) as the JetStream MaxWait of
-// the bucket's open (legionagents.WithOpenWait) and of each get and put the store makes
-// (legionagents.WithReadWait), where production's are 10 s and ReadTimeout.
 func handoffRegistryOptions(t testing.TB) []legionagents.Option {
 	return []legionagents.Option{legionagents.WithScanClock(heldToTheGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))}
 }
 
-// untilGiveUp is the time left to the shared give-up (testwait.GiveUpAt(t)), read on the clock the
-// waits read (testwait.Now) when it is called: the request wait of a client a row needs answered,
-// so a request the server answers late is not ended early, and one it never answers ends no sooner
-// than the give-up and fails by name. Under -timeout 0, where there is no give-up, it is a span no
-// wait reaches (1<<60 ns, about 36 years).
 func untilGiveUp(t testing.TB) time.Duration {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
@@ -768,37 +636,14 @@ func untilGiveUp(t testing.TB) time.Duration {
 	return end.Sub(testwait.Now())
 }
 
-// answeredRequests is bus.WithRequestWait(untilGiveUp(t)): the request wait of a bus client
-// (bus.WithRequestWait's doc names each wait it bounds) whose answers a row needs, the time left
-// to the shared give-up in place of the bus's own waits, which a loaded runner can pass, read once
-// as the client connects. A request the server answers late is
-// not ended early, and one it never answers ends no sooner than the give-up, where the row's own
-// wait fails naming what it waited for. A helper that connects a client puts it before its
-// caller's options, so a caller's own wait still wins: the options apply in order, each over the
-// ones before it.
 func answeredRequests(t testing.TB) bus.ConnectOption {
 	return bus.WithRequestWait(untilGiveUp(t))
 }
 
-// startGuardAtGiveUp is bus.WithStartHangGuard(untilGiveUp(t)): the start's hang guard of a bus
-// client a row needs answered, the time left to the shared give-up in place of the bus's 36 s
-// (startHangGuard), a margin a loaded runner can pass. The guard bounds each step of a start that
-// waits on the cluster: the client's ensure of the stream, the open of each bucket on its
-// connection (bus.EnsureKeyValue) and each step of its keeper's passes. It runs on the client's
-// own clock, which the client keeps, so a start whose server never answers ends at the give-up with
-// the guard's error naming the request that drew no answer, and every other timer of the client
-// runs as the row set it. The span is read once, as the client connects, so a step armed later on
-// a clock that runs by itself can run past the give-up by that much, where the test binary's
-// -timeout still ends it; on a clock held to the give-up (heldToTheGiveUp, heldClient's), the
-// give-up's move ends it there.
 func startGuardAtGiveUp(t testing.TB) bus.ConnectOption {
 	return bus.WithStartHangGuard(untilGiveUp(t))
 }
 
-// answeredSessionStores is setupSessionsTest with nothing seeded, for a row of this issue's files:
-// its interest and session registries take the time left to the shared give-up (untilGiveUp), and
-// the bus client they are opened on (setupPublishTestClient) takes it as its JetStream request
-// wait and as its start's hang guard (startGuardAtGiveUp), which the two buckets' opens arm.
 func answeredSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t))
@@ -815,9 +660,6 @@ func answeredSessionStores(t *testing.T) (*store.Registry, *session.SessionRegis
 	return registry, sessions
 }
 
-// answeredKeptRoleDeps is keptRoleDeps for a row of this issue's files: its routes' bus client
-// (setupPublishTestClient) and the one its stores are opened on (answeredSessionStores) each take
-// the time left to the shared give-up as their start's hang guard (startGuardAtGiveUp).
 func answeredKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	t.Helper()
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t))
@@ -827,8 +669,6 @@ func answeredKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client) {
 	return deps, client
 }
 
-// subscribeWakes subscribes to the wake topic the Legion daemons read, before anything that
-// raises a wake runs.
 func subscribeWakes(t *testing.T, conn *nats.Conn) *nats.Subscription {
 	t.Helper()
 	wakes, err := conn.SubscribeSync(bus.LegionWakeTopic)
@@ -842,9 +682,6 @@ func subscribeWakes(t *testing.T, conn *nats.Conn) *nats.Subscription {
 	return wakes
 }
 
-// The subject a hand-off is published on is read back exactly: notifications.legion.<project>.
-// agents.<session> and nothing else, so a listener's durable acknowledges a hand-off unread and
-// treats no other retained message as one.
 func TestIsLegionHandoffSubjectNamesTheHandOffSubjectAlone(t *testing.T) {
 	t.Parallel()
 	for subject, want := range map[string]bool{

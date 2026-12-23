@@ -16,6 +16,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -31,6 +32,7 @@ bun_script_test(
     ],
     data = glob(["**"]),
     directory = "",
+    tools = ["node"],
 )
 
 all_files()

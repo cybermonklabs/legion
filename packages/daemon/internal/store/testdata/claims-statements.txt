@@ -41,6 +41,7 @@ internal/record Postgres.LiveIssues 1 token
 internal/record Postgres.Plan 1 token
 internal/record Postgres.PlansOf 1 token
 internal/record Postgres.ProjectClaims 1 issues
+internal/record Postgres.ProjectIssues 1 token
 internal/record Postgres.PublicationIssues 1 token
 internal/record Postgres.QueuedRootsUnder 1 token
 internal/record Postgres.RecentClaimIssues 1 shown

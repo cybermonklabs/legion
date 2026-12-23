@@ -10,9 +10,6 @@ import (
 
 const resultFormsResult = "6f1d2c3b-4a5e-4f60-8172-93a4b5c6d7e8"
 
-// settleResultFormsAsTheReleaseBeforeDoes runs the previous release's two settlement statements:
-// it deletes the forms row, then clears the Decisions and store forms rows that delete relays.
-// It knows nothing of the result forms queue.
 func settleResultFormsAsTheReleaseBeforeDoes(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
 	execAll(t, tx, []any{kind, id}, `
@@ -31,9 +28,6 @@ func settleResultFormsAsTheReleaseBeforeDoes(t *testing.T, tx pgx.Tx, kind, id s
 	}
 }
 
-// The previous release removes a result reference from a comment's blocks and settles every
-// forms queue it knows. Only the result queue keeps the comment owed. Both a write of this build
-// and that queue's drain restore the comment's reference and its block's reference.
 func TestAnOlderBuildsSettleLeavesTheTextOwedInTheResultFormsQueue(t *testing.T) {
 	t.Parallel()
 	tx := formsOwedFixture(t)
@@ -91,9 +85,6 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheResultFormsQueue(t *testing.T)
 	restored("the drain of the result forms queue")
 }
 
-// A previous build can keep the document's refs edge while deleting only its result block edge.
-// Its settlement still leaves the document owed in the result queue, and the next version this
-// build writes restores that block edge and settles every queue in the same transaction.
 func TestThisBuildsDocumentWriteRestoresTheResultBlockEdge(t *testing.T) {
 	t.Parallel()
 	tx := formsOwedFixture(t)

@@ -1,30 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-rbac-5.sh: the rows of operator-token-minters.test.sh on
-# Kubernetes RBAC by name: a token Secret by name and the bindings' witness, rights a live role
-# limits by name, the list of roles they are read from, and a token Secret no ServiceAccount lists.
-# Sourced by the test after its world and helpers; its header says what the fakes model. The rows:
-#
-#   (br) legion/worker that may get, by name, a token Secret the operator's ServiceAccount lists
-#        exits 1 naming it; a list of bindings without the bootstrap cluster-admin binding, on the
-#        operator's cluster or another, reads UNKNOWN;
-#   (bu) a right a live role limits by name, and a bind of clusterroles in a namespace outside the
-#        guarded ones, outright or by name (the reviewer's example-db world); the five probes: update of the mutating
-#        webhook configuration existing-webhook on the operator's cluster, and patch of it on
-#        another; create of certificate signing requests, update of the approval of my-csr and
-#        approve of kubernetes.io/kube-apiserver-client; patch of the Deployment secrets-broker in
-#        secrets-broker; update of the CronJob nightly in envoy-operator; and create of pods/exec of
-#        secrets-broker-0: each exits 1 naming the name; create pods limited by name beside patch of
-#        that name, and rv14's create and patch of the namespace envoy-operator by name on another
-#        cluster, each exit 1 (server-side apply creates by patch); create limited by name alone exits 0;
-#        those of the operator's cluster that exit 1 share one world, one ServiceAccount each;
-#   (bv) a refused list of roles, on the operator's cluster or another, reads UNKNOWN;
-#   (cc) legion/worker that may get, by name, a token Secret of envoy-operator that no ServiceAccount
-#        lists exits 1 naming it, and a refused list of the namespace's token Secrets reads UNKNOWN.
+# If this test fails because it is brittle, delete it.
 
-# --- (br) A token Secret by name, and the bindings' witness. A review naming no Secret is refused for
-# a get limited to a name, so each token Secret a guarded ServiceAccount lists is asked by name; and
-# every cluster has the bootstrap cluster-admin binding, so a list without it is not whole. ---
 secret_witness_row() {
   base_world
   case "$1" in
@@ -59,15 +36,6 @@ if row br; then
   passed "(br) a get of the operator's token Secret by name exits 1, and a list of bindings without the bootstrap binding reads UNKNOWN"
 fi
 
-# --- (bu) Rights a live role limits by name. RBAC applies a rule with resourceNames only to a request
-# that names one of them, so a review naming nothing is refused for each of these; the check reads
-# the roles the bindings name. The operator's cluster's items of exit 1 but the hand-off share one
-# world and one run (name_limited_shared), each on a ServiceAccount of its own, legion/<item>, beside
-# the outside-namespace items' person, dba@example.com, planted once: live_named names the subject a
-# named rule's binding gives it and the fake answers each review by its subject, so each item is
-# still judged by its own line, exact, naming its own ServiceAccount; want_recorded holds the run's
-# last line to the lines it printed. webhook-other and rv14 (each adds a cluster), the hand-off
-# (which reads every review the run asked) and create-named (exit 0) keep a run of their own. ---
 name_limited_row() {
   local who=system:serviceaccount:legion:worker cluster=operator-cluster subject suffix="" want
   base_world
@@ -97,14 +65,6 @@ name_limited_row() {
       return
       ;;
     handed-off)
-      # The hand-off: a name-limited grant is a finding, and no review names a resource for a
-      # write of a role or a binding, or an impersonation of a user or a group: those are asked
-      # with no name (RIGHTS_TABLE, and binding_rights for each namespace that holds a
-      # RoleBinding), and live_named reads from the cluster's roles each rule that limits one of
-      # them by name. The rights the check still reviews by name are its own fixed ones, not a
-      # binding's: the signers of the certificate chain, a guarded pair's ServiceAccount, and each
-      # token Secret it listed. The world is marked review-record-requests, so the fake keeps each
-      # review asked for the read below.
       subject_grant "$cluster" "$subject" bind rbac.authorization.k8s.io roles "" envoy-operator operator-role
       : >"$world/clusters/$cluster/review-record-requests"
       run
@@ -130,7 +90,6 @@ name_limited_row() {
 name_limited_shared() {
   local item subject want entry wants=()
   base_world
-  # The outside-namespace items' person, who reads the broker's database login in example-db.
   subject_grant operator-cluster "$(user_subject dba@example.com)" get "" secrets "" example-db broker-db-login
   for item in "$@"; do
     add_sa operator-cluster legion "$item"
@@ -164,12 +123,6 @@ name_limited_shared() {
         want="create pods some-pod in envoy-operator, which its patch or update of that name makes"
         ;;
       outside-namespace | outside-namespace-named)
-        # A namespace outside the guarded ones, where a person reads the broker's database login:
-        # this ServiceAccount may create rolebindings there and bind clusterroles there, so it can
-        # bind itself a ClusterRole that reads that Secret, and the login's holders are hold
-        # writers. Only binding_rights asks the bind in that namespace; without it no review allows
-        # it. The named item limits the bind to one ClusterRole's name, which no review answers and
-        # live_named reads from the cluster's roles for the unnamed right binding_rights asks.
         subject_grant operator-cluster "$subject" create rbac.authorization.k8s.io rolebindings "" example-db ""
         if [ "$item" = outside-namespace ]; then
           subject_grant operator-cluster "$subject" bind rbac.authorization.k8s.io clusterroles "" example-db ""

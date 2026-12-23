@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// BenchmarkLiveDocumentRead measures what a read of a resident room costs by each way it can be
-// taken: walking the live tree with no lock (walk, which races the room's peers), through a copy
-// taken under the document's lock (copy), and through the live-document read (crdt.Doc.View, view).
 func BenchmarkLiveDocumentRead(b *testing.B) {
 	for _, size := range []int{51 << 10, 200 << 10} {
 		live := benchmarkLiveDocument(b, size)
@@ -81,14 +78,6 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 	}
 }
 
-// BenchmarkKeystrokeBesideReads measures how long a peer's keystroke holds up the room's other
-// browsers while reads of the room run beside it: none, one every 250 ms, or one after another,
-// each through a copy or through readLive (crdt.Doc.View). ygo broadcasts a peer's update only
-// once the room's update observer has returned, so a keystroke's latency here is its transaction
-// on the live document, under whose lock the room's commit note classifies it (roomRendering.note:
-// a splice of the block it changed), and the observer's whole turn with the room's log
-// (roomRendering.observe). 120 keystrokes 20 ms apart on a 200 KiB document; each run reports the
-// latencies' percentiles in milliseconds.
 func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	live := benchmarkLiveDocument(b, 200<<10)
 	texts := paragraphTexts(live)

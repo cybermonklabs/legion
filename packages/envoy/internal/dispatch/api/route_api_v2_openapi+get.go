@@ -8,7 +8,6 @@ import (
 
 const openAPIV2Pattern = "/openapi"
 
-// OpenAPIV2Path is the mounted path of the server's OpenAPI document.
 const OpenAPIV2Path = "/api/v2" + openAPIV2Pattern
 
 var _ = declareRow(func(s *server) routeRow {

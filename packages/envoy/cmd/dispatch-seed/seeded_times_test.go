@@ -37,8 +37,6 @@ func timeHoldOf(dataType string) (timeHold, bool) {
 	return 0, false
 }
 
-// String names the hold in a line of the assertion: whether the time is the column's own or one
-// a value holds.
 func (hold timeHold) String() string {
 	switch hold {
 	case heldAsColumn:

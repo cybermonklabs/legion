@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// decidingHandler answers every fact with refusal, nil for none, and counts the facts it was
-// given: the workflow as intake sees it.
 type decidingHandler struct {
 	refusal *Refusal
 	applied int
@@ -22,13 +20,6 @@ func (h *decidingHandler) Apply(context.Context, pgx.Tx, Fact) (Result, error) {
 	return Result{Refusal: h.refusal}, nil
 }
 
-// A production check report is one fact id — the issue, the check, the look and the verdict — so a
-// refusal recorded under it would answer the implementer's next send of the same report as one
-// already received, and the report of the deploy it drove would never be recorded. A refused
-// report leaves its event unmarked instead, and applies when it is sent again
-// (dispatch://INFRA-714/spec R12). Every other refusal stands, except one its handler leaves
-// unspent (Result.Unspent): an unmarked refusal of any other kind would make a refused handoff
-// apply on its next delivery.
 func TestARefusedCheckReportAppliesWhenItIsSentAgain(t *testing.T) {
 	t.Parallel()
 	pool := testpg.ForProject(migratedPool(t))
@@ -64,9 +55,6 @@ func TestARefusedCheckReportAppliesWhenItIsSentAgain(t *testing.T) {
 	}
 }
 
-// A refusal of any other fact is recorded under its id, unless its handler leaves it unspent
-// (Result.Unspent), so the fact is not applied again: the handoff refusals exist to stop a
-// completion of an ended run from being taken on its redelivery.
 func TestARefusedFactThatIsNoCheckReportStaysRecorded(t *testing.T) {
 	t.Parallel()
 	pool := testpg.ForProject(migratedPool(t))

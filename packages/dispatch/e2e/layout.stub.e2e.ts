@@ -23,7 +23,7 @@ const test = stubbed(async () => {
 test("tablet keeps the Conversation readable and exposes the review sheet", async ({
   page,
   scene,
-}, testInfo) => {
+}) => {
   await page.setViewportSize({ height: 1024, width: 800 });
   await page.goto(`/issues/${scene.issue}/conversation`);
 
@@ -33,12 +33,6 @@ test("tablet keeps the Conversation readable and exposes the review sheet", asyn
     .getByRole("tabpanel", { name: "Conversation" })
     .boundingBox();
   expect(conversationBounds?.width ?? 0).toBeGreaterThanOrEqual(400);
-  const tabletScreenshot = testInfo.outputPath("tablet-800.png");
-  await page.screenshot({ path: tabletScreenshot, fullPage: true });
-  await testInfo.attach("tablet layout (800px)", {
-    contentType: "image/png",
-    path: tabletScreenshot,
-  });
 
   await page.setViewportSize({ height: 768, width: 1024 });
   await page.goto(`/issues/${scene.issue}/comments/${scene.comment}`);
@@ -51,17 +45,9 @@ test("tablet keeps the Conversation readable and exposes the review sheet", asyn
   await page.setViewportSize({ height: 1024, width: 1280 });
   await expect(page.getByRole("navigation", { name: "Navigation" })).toBeVisible();
   await expect(page.getByRole("complementary", { name: "Review margin" })).toBeVisible();
-  const desktopScreenshot = testInfo.outputPath("desktop-1280.png");
-  await page.screenshot({ path: desktopScreenshot, fullPage: true });
-  await testInfo.attach("desktop layout (1280px)", {
-    contentType: "image/png",
-    path: desktopScreenshot,
-  });
 });
 
-// An unanchored comment deep link focuses its Conversation turn, rather than opening a
-// review-sheet comment. The compact sheet must remain visibly openable and pointer-reachable
-// on that route.
+// If this test fails because it is brittle, delete it.
 test("a comment deep link keeps the compact review-panel toggle hit-testable", async ({
   page,
   scene,

@@ -1,9 +1,3 @@
-/** The real-stack controls run before collecting witness records. They use the harness's normal
- *  settlement delay, real signed-in editors, raw authenticated observers, the stored Yjs history
- *  and fresh reader contexts. No test hook shortens or suspends settlement. Every observation is
- *  attached even if a control fails. The baseline Job runs these named rows first and starts
- *  witness collection only after both pass. */
-
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -29,7 +23,17 @@ import {
   proxiedSockets,
 } from "./surfaces";
 
-/** A control reads words as the judge does, including words typed beside existing text. */
+export const storeGateControl: RealStackControl = {
+  agent: "GATEAGENT",
+  fixture: { boxes: [], marks: [], words: ["Intro", "GATEONE", "GATETWO"] },
+  id: "store-gate",
+  seed: "witness-control-store-gate",
+  typed: [
+    { after: "GATEONE", word: "GATEPAGEA", writer: "A" },
+    { after: "GATETWO", word: "GATEPAGEB", writer: "B" },
+  ],
+};
+
 function missingWords(tree: DocumentJSON, wanted: readonly string[]): string[] {
   const words = expectationOf(tree).words;
   return wanted.filter((word) => !holdsWord(words, word));
@@ -41,7 +45,6 @@ export async function runStackControl(
   processes: 1 | 2
 ): Promise<void> {
   const startedAt = Date.now();
-  // Leave time to attach observations and close the lock-holder before Playwright ends the row.
   const deadline = startedAt + testInfo.timeout - 20_000;
   const targets: readonly DispatchProcess[] = processes === 2 ? ["a", "b"] : ["a"];
   const pages = new Map<"A" | "B", DocumentPage>();
@@ -91,8 +94,6 @@ export async function runStackControl(
       expect(probe.scope(), `observer ${probe.process}`).toBe("read-write");
       expect(missingWords(probe.tree(), control.fixture.words)).toEqual([]);
     }
-    // Before opening any editor, each document socket is a raw observer. The proxy log proves
-    // which process each observer reached without relying on relative timestamps.
     if (processes === 2) {
       const sockets = (await proxiedSockets()) as ProxiedSocket[];
       observations.observerSockets = sockets;
@@ -223,7 +224,6 @@ export async function runStackControl(
     for (const probe of probes) {
       expect(probe.failure()).toBeUndefined();
       expect(probe.closes).toEqual([]);
-      // An observer may send its public schema token and SyncStep1 only. Neither carries content.
       expect(probe.sent.map((entry) => entry.frame.kind)).toEqual(["auth", "sync"]);
       expect(
         probe.sent.flatMap((entry) => (entry.frame.kind === "sync" ? [entry.frame.step] : []))
@@ -260,7 +260,6 @@ export async function runStackControl(
     }
     observations.errors = errors;
     observations.endedAt = Date.now();
-    // Under Playwright's outputDir, e2e/test-results, which a run keeps for every row it ran.
     const path = testInfo.outputPath(`stack-control-${control.id}-${processes}-process.json`);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, `${JSON.stringify(observations, null, 2)}\n`);

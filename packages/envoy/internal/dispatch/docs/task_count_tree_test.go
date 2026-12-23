@@ -69,20 +69,6 @@ func taskCountDocument(t *testing.T, database *store.Store, key string, number i
 	return artifactID
 }
 
-// TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree holds that a creation and an
-// upload of a primary document count its task items from the tree the write rendered the markdown
-// it stored from (Stored), and never read that markdown again. Each write runs through
-// WriteDocumentText on a service that starts no loop of its own (newShutdownTestService), with the
-// documents argument wrapped so that two reads of pmdoc.ScanWork bracket the stage that queues the
-// version and records the count (taskCountWrites). The two reads are equal, so that stage parsed
-// no markdown, and the stored tasks_total and tasks_done are those of the write's tree, at the
-// version the write queued.
-//
-// The text both writes store holds an ask block whose server-owned attributes the write takes
-// off, so the ledger holds no read-back of the stored markdown (WrittenText.ReadBack is nil): a
-// count of that markdown has to parse it, and the second read is the larger.
-//
-// The test is adapted from cybermonklabs/legion#6887 (INFRA-7366).
 func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) {
 	// Not parallel: pmdoc.ScanWork counts the whole process.
 	database := storetest.Open(t)

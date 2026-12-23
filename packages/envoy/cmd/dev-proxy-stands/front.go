@@ -1,24 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/front.go
-// The `front` subcommand: one TCP address in front of several, so a client reaches whichever
-// process answers. The airlock's local stack (scripts/dev-airlock.sh) runs two brokers, and a
-// check that drives "two broker processes behind one address" needs one address for their API
-// ports and one for their proxy ports. socat and nginx are not in a Legion issue pod, and nginx
-// would not do for the proxy port anyway: it passes no CONNECT. This is a few lines of Go
-// instead.
-//
-// It is a byte-for-byte TCP relay, so it carries HTTP/1.1, a CONNECT tunnel and the TLS inside
-// one alike: nothing here reads a request. A connection is handed to one backend and stays
-// there for its life, chosen round-robin - the next backend in the list for each new connection.
-// Round-robin per connection is enough for what the checks ask of it: they ask that both
-// processes serve, not that the load is even, and the two brokers share one database, so either
-// answers any call.
-//
-// The listening socket is bound before anything else and its address printed, so a caller may
-// name the front in a broker's own BROKER_PUBLIC_URL and BROKER_AIRLOCK_PROXY_URL before that
-// broker exists. The backends are therefore allowed to arrive later: --backends-file names a
-// file of one address per line, read again whenever it has changed, so the stack writes the two
-// brokers' bound addresses into it once they report them. A connection that arrives while no
-// backend is known is closed, with one line saying so.
 package main
 
 import (

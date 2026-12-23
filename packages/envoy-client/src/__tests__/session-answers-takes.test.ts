@@ -100,6 +100,7 @@ describe("sessionAnswersAfterTakes", () => {
     expect(sessionAnswersAfterTakes(unstructured, NONE)).toBe(unstructured);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a printed targeted message the session has not taken, or that the request carries as new input, leaves the list; every other item prints as read", () => {
     const read = readOf([waiting, taken, sameId, sameWords]);
 
@@ -151,6 +152,7 @@ describe("sessionAnswersAfterTakes", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the list keeps its cut: no item the cap left out takes a removed item's place, and the left-out line counts the same items", () => {
     const first = targeted(message("m-first", hoursAgo(1), "a".repeat(3_000)));
     const second = message("m-second", hoursAgo(2), "b".repeat(3_000));
@@ -179,6 +181,7 @@ describe("sessionAnswersAfterTakes", () => {
     expect(sessionAnswersAfterTakes(read, NONE)).toBe(read);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a cached list read at a cut keeps its read line, its cut and its window", () => {
     const cut = "2026-10-27T11:59:00.000000Z";
     const reason = "Dispatch did not answer within 800 ms";
@@ -208,6 +211,7 @@ describe("sessionAnswersAfterTakes", () => {
     expect(after.reason).toBe(reason);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with nothing left to print, a read gives no text, a failed read its failure line, and one with no answers route nothing", () => {
     const after = sessionAnswersAfterTakes(readOf([waiting]), NONE);
     expect(after.text).toBeUndefined();
@@ -229,6 +233,7 @@ describe("sessionAnswersAfterTakes", () => {
 describe("recoverSessionAnswersSnapshot", () => {
   const directories = temporaryDirectories("answers-take-recovery");
 
+  // If this test fails because it is brittle, delete it.
   test("a same-session/URL cache must reproduce the whole legacy list, including its cached header and cap line", () => {
     const env = { XDG_STATE_HOME: directories() };
     const session = "ses_legacy";

@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// 20261116165926's partial index holds one role-holders publish row per issue
-// (record.RoleHoldersPublish), which is what lets the enqueue make the pending row due again rather
-// than queue beside it (EnqueueRoleHolders). It holds this kind's rows alone, so another issue's
-// publish and another kind's second row of the same issue are both untouched by it.
 func TestTheOutboxHoldsOneRoleHoldersPublishOfAnIssueWith20261116165926(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

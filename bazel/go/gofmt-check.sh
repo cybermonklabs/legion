@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# gofmt-check.sh <path>...: check Go files and directories relative to the tree of declared files.
-# with-tools.sh sets LEGION_TEST_CHECKOUT to that tree and puts the SDK's gofmt first on PATH.
-# Exit 1 when gofmt lists files to change, and 2 when a path is missing or none holds a Go file.
 set -euo pipefail
 
 [ "$#" -gt 0 ] || { echo "usage: gofmt-check.sh <path>..." >&2; exit 2; }

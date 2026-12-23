@@ -10,20 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// A bundle holds a lease minted on every owner the role's App is installed on, whatever a
-// configured pair moved away from one of them. The pair moves one repository, not the account,
-// so the owner's repositories are reached by that owner's own
-// installation token, and the repository the pair moved is reached by the token of the owner
-// GitHub holds it under.
-//
-// The case: the project serves cybermonklabs/legion, sjawhar/oh-my-pi and sjawhar/tools, the pair
-// sjawhar/legion -> cybermonklabs/legion resolves, the App is installed on both accounts, and the
-// issue is recorded on sjawhar/oh-my-pi. The sjawhar directory then holds sjawhar's own lease,
-// which reaches sjawhar/tools too. The fault this test caught: the bundle's leases
-// were cut for the owner mintOwner answered for the owner serving the role's repository, which
-// for an owner a pair moved a repository away from was the owner it moved to even where that
-// account had an installation of its own, so `legion gh` on sjawhar/tools picked the sjawhar
-// directory, which was minted on another owner's installation, and GitHub refused it.
 func TestTheBundleReachesEveryOwnerTheAppIsInstalledOn(t *testing.T) {
 	served := servesOneOf("cybermonklabs/legion", "sjawhar/oh-my-pi", "sjawhar/tools")
 	credential := GitHubCredential(sourceOf(ownerTokens{}, installedOnOwners("cybermonklabs", "sjawhar")), served,
@@ -55,9 +41,6 @@ func TestTheBundleReachesEveryOwnerTheAppIsInstalledOn(t *testing.T) {
 	}
 }
 
-// When the old owner of a moved repository also has an installation, its directory keeps its
-// own installation-wide lease even if the issue names only the moved repository. Routing the
-// moved repository still selects the new owner's directory.
 func TestAMovedAwayOwnerWithAnInstallationKeepsItsOwnLease(t *testing.T) {
 	served := servesOneOf("cybermonklabs/legion")
 	installed := NewInstalled()
@@ -80,7 +63,6 @@ func TestAMovedAwayOwnerWithAnInstallationKeepsItsOwnLease(t *testing.T) {
 	}
 }
 
-// leaseOwner is the owner a fake lease token is minted on.
 func leaseOwner(token string) (string, bool) {
 	for _, mark := range []string{"-token-for-", "-read-for-"} {
 		_, owner, found := strings.Cut(token, mark)
@@ -92,7 +74,6 @@ func leaseOwner(token string) (string, bool) {
 	return "", false
 }
 
-// dirNames is the keys of m, for a failure that says what the bundle held.
 func dirNames[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for key := range m {

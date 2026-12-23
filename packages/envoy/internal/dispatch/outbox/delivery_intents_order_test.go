@@ -136,3 +136,35 @@ func TestARoleMentionReachesTheHolderAtDeliveryNotTheHolderAtTheWrite(t *testing
 		t.Fatalf("the role mention's intent settled as %+v, want sent", settled)
 	}
 }
+
+func TestPostIntentCopyRefusesAnInvalidStoredClaimant(t *testing.T) {
+	t.Parallel()
+	const valid, dotted = "s-mentioned", "TT.victim"
+	const dottedSubject = "notifications.agent.TT.victim"
+	listener := newStandInListener(t, map[string]string{valid: answersStored}, nil)
+	rig := newRelayRig(t, listener)
+	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: dotted})
+	comment := rig.mention(t, "s-mentioned, a word.", nil, "session:"+valid)
+	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
+	eventID := eventOfPost(t, rig.database, "comment.created", comment)
+
+	rig.runRelay(t, nil)
+	if settled := awaitIntentSettled(t, rig.database, intent.ID); settled.State != model.IntentSent {
+		t.Fatalf("the mention intent settled as %s, want sent", settled.State)
+	}
+	waitFor(t, "the event to finish publishing", func() bool {
+		return publishedAt(t, rig.database, eventID) != nil
+	})
+	if rig.published.tookOn(dottedSubject, eventID) {
+		t.Errorf("the event sent a post-intent copy to %s", dottedSubject)
+	}
+	var reason *string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select refused_destinations ->> $2 from events where id = $1
+	`, eventID, dottedSubject).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason == nil || *reason != invalidDirectSubject {
+		t.Fatalf("the stored claimant's refusal reason is %v, want an invalid direct subject", reason)
+	}
+}

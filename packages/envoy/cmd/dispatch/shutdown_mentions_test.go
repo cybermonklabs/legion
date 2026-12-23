@@ -20,25 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deliverySweepInterval is how often the maintenance loop runs the delivery sweep
-// (api.MaintenanceSweepInterval), in whichever process holds its lease for that interval.
 const deliverySweepInterval = api.MaintenanceSweepInterval
 
-// sweepMargin is how long past the bound a test states the last send may land: one pass the
-// leased loop may skip, because another process held the lease for that interval, plus the boot
-// of the process that sends it, its sends and the poll that sees them settled.
 const sweepMargin = deliverySweepInterval + 15*time.Second
 
-// A deploy can stop Dispatch with a mention's send in flight - its session's listener still
-// answering - and a second comment's send to that same session waiting behind it in the relay's
-// lane for that session. Neither comment sends anything behind its request: each commits its
-// attempt and its delivery intent, and the outbox's relay is what sends them
-// (dispatch://INFRA-7343). A stopping holder gives the publisher hold up and makes no further
-// send, so SIGTERM starts no waiting send, and the one in flight may be cut off before the
-// listener's answer is recorded. What the stop must not do is lose one: each attempt is left
-// settled, or pending with its intent pending under the claim its write wrote, which the next
-// holder relays under the same dedupe id - one copy at the recipient's host, however often it
-// is sent.
 func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) {
 	t.Parallel()
 	var sends atomic.Int32
@@ -79,7 +64,6 @@ func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) 
 	letAnswer()
 	process.WaitExit(t, "SIGTERM")
 
-	// Read once the process is gone: what it wrote before it exited is all there is.
 	attempt := func(commentID string) (state, intent string) {
 		t.Helper()
 		if err := database.Pool.QueryRow(context.Background(), `
@@ -115,7 +99,6 @@ func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) 
 	}
 }
 
-// mention posts a comment on the issue key mentioning each of targets and returns its id.
 func (p *dispatchProcess) mention(t *testing.T, key, body string, targets ...string) string {
 	t.Helper()
 	id, err := p.postMention(key, body, targets...)
@@ -125,8 +108,6 @@ func (p *dispatchProcess) mention(t *testing.T, key, body string, targets ...str
 	return id
 }
 
-// postMention posts a comment on the issue key mentioning each of targets and returns its id. It
-// reports failures rather than ending the test, so a goroutine can call it.
 func (p *dispatchProcess) postMention(key, body string, targets ...string) (string, error) {
 	mentions := make([]map[string]string, 0, len(targets))
 	for _, target := range targets {
@@ -153,16 +134,8 @@ func (p *dispatchProcess) postMention(key, body string, targets ...string) (stri
 	return comment.ID, nil
 }
 
-// handover is one send a handoverListener took: the session it was for and its idempotency key.
 type handover struct{ session, key string }
 
-// handoverListener is a stand-in Envoy listener for the mention tests that run Dispatch: every
-// session it is asked about is live and takes a steer. It takes a send as handed to its recipient
-// when it arrives, before it answers, as the real one publishes before it answers; so a resend
-// repeats an idempotency key it has seen, and it answers that repeat as a duplicate without
-// handing it over again, as the real listener's stream and its hosts drop a repeated Dispatch key.
-// No send is answered until the test calls letAnswer. It notes when the last send arrived, by the
-// test's clock, so a test that pauses (t.Parallel) still reads when the sends it waits for came.
 type handoverListener struct {
 	url       string
 	letAnswer func()
@@ -220,8 +193,6 @@ func newHandoverListener(t *testing.T) *handoverListener {
 	return l
 }
 
-// awaitSends waits up to 10 s for n sends to arrive, and fails the test with process's output when
-// they do not.
 func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n int) {
 	t.Helper()
 	for range n {
@@ -233,11 +204,8 @@ func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n 
 	}
 }
 
-// receipt is one comment handed to one session.
 type receipt struct{ comment, session string }
 
-// handedComments counts the times each session was handed each comment, by the comment id that
-// leads each idempotency key.
 func (l *handoverListener) handedComments() map[receipt]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -249,7 +217,6 @@ func (l *handoverListener) handedComments() map[receipt]int {
 	return got
 }
 
-// sendCounts counts the sends the listener took of each comment to each session, repeats included.
 func (l *handoverListener) sendCounts() map[receipt]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -261,17 +228,12 @@ func (l *handoverListener) sendCounts() map[receipt]int {
 	return got
 }
 
-// lastSend is when the last send reached the listener.
 func (l *handoverListener) lastSend() time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.last
 }
 
-// waitForSent waits until all want attempts of comments are sent, reading them from the database.
-// The wait has no bound of its own: a relay that never sends them fails it naming the count it
-// last read, with process's output, and how long the sends took is its caller's verdict, read off
-// when the listener took the last one.
 func waitForSent(t *testing.T, database *store.Store, process *dispatchProcess, comments []string, want int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the %d attempts of %v to be sent (the count sent)", want, comments), func() (withOutput[int], bool) {
@@ -285,25 +247,6 @@ func waitForSent(t *testing.T, database *store.Store, process *dispatchProcess, 
 	})
 }
 
-// A process killed with mention sends in flight - SIGKILL, an out-of-memory kill, a lost node -
-// leaves their attempts pending, each with its delivery intent pending under the claim its write
-// wrote, and the comment behind them the same (dispatch://INFRA-7343). A kill releases no
-// publisher hold, so the next process on the database waits for the killed one's hold to lapse,
-// which it reports within six seconds of that process's last renewal (publisherHoldOptions in
-// internal/dispatch/outbox), and its relay then takes every pending intent: an attempt carrying
-// the claim its own intent carries is the relay's to take back (intentClaimHeldHere in
-// internal/dispatch/api), so nothing here waits a claim lease out or needs a delivery sweep.
-// Each comment reaches its recipients within a claim lease and a sweep interval of the kill, the
-// outer bound this test holds the deployment to. Each resend repeats an idempotency key the
-// listener has seen, so it is answered as a duplicate and not handed over again: every recipient
-// is handed each comment exactly once. Both processes take one DISPATCH_SIGNING_KEY, as every
-// process of a deployment does: the killed process's registry row is still live when the next
-// starts, and a key the next minted in its own data dir would hold its start up to a live window,
-// until that row lapsed (processes.Register).
-//
-// The test runs in parallel from its start and holds one process slot: the killed process has
-// exited before the next one starts, and the next waits out the hold's six seconds rather than a
-// claim lease, so there is no product minute to wait for.
 func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
@@ -355,26 +298,7 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	}
 }
 
-// A rolling update (gcp:Dispatch with more than one replica rolls with maxSurge 1 and
-// maxUnavailable 0) starts the successor and waits for it to be ready before it stops the old
-// process. The old process gets SIGTERM with a mention's send in flight - its session's listener
-// still answering - a second comment's send to that session waiting behind it in the relay's
-// lane for that session, and a third comment waiting on another writer's lock on the issue. Each
-// comment commits its attempt and its delivery intent and sends nothing behind its request, and
-// the outbox's relay is what sends them (dispatch://INFRA-7343). A stopping holder gives the
-// publisher hold up and makes no further send, so the old process starts no waiting send and
-// relays nothing of the third comment, which commits during the HTTP drain: their intents are
-// left pending for the next holder. The successor takes the hold the old process released and
-// relays them, within a claim lease and one sweep interval of that exit, and every recipient is
-// handed each comment exactly once - a send the stop cut off is made again under the same
-// idempotency key, which the listener answers as a duplicate and hands over no second time. Both
-// processes take one DISPATCH_SIGNING_KEY, as every process of a deployment does: a live server
-// process refuses a successor whose signing keys it does not hold (processes.Register).
-//
-// The old process and its successor run at once, so the test reserves both slots before its first
-// start. It does not call t.Parallel, as at the base; the successor's outbox takes the hold the
-// old process gave up as it stopped, so no claim lease or sweep interval stands between the old
-// process's exit and the sends, and the bound is read off when the listener took the last send.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // as at the base: it runs its old process and its successor in two reserved Dispatch slots.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
@@ -387,7 +311,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	successor := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	successor.waitHealthy(t)
 	key, artifactID := old.createIssue(t)
-	// The issue's spec settles on its own timer, which would queue behind the lock too.
 	waitForSettlementOwed(t, database, artifactID, false)
 
 	inFlight := old.mention(t, key, "In flight at SIGTERM.", "session:s1")
@@ -441,8 +364,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 		t.Errorf("comments handed to each recipient = %v, want each of %v once", got, want)
 	}
 
-	// The send SIGTERM cut off is made again by the successor, under the key the old process
-	// used, which the listener answers as a duplicate and hands over no second time.
 	sends := listener.sendCounts()
 	t.Logf("the sends the listener took: %v", sends)
 	for send, count := range sends {

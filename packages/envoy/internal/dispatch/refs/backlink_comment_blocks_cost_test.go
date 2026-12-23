@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The current blocks are read as a set rather than by a primary-key probe per link.
 func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

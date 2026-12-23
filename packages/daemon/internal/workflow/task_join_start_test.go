@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// joinRowsOf is each task_branch row of the outbox of key, oldest first, as `<task> at <generation>`.
 func joinRowsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select (payload->>'task') || ' at ' || (payload->>'generation') from outbox
@@ -33,10 +32,6 @@ func joinRowsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return named
 }
 
-// joinEnds applies the end of task's join on its stored branch, needs, attempt and source heads,
-// with no conflict, as the executor of its task_branch row applies it. In attestation mode its
-// head is the fixture's task pull request head, or head-<task> before that pull request exists.
-// The fact is applied raw (applyFactsRaw), so the end of one join does not end another.
 func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -66,10 +61,6 @@ func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string
 	joinFactSpent(t, "the end of the join of task "+task, applyFactsRaw(t, pool, engine)(id, joined))
 }
 
-// joinsEnd applies the end of the join of each task of key whose step waits for its join (joinEnds),
-// in task id order, skipping any task whose start is held by its issue's wait on open Dispatch
-// children (record.StartHeldByChildren), as the outbox applies the end of each join it ran: what a
-// test whose act starts tasks on branches of their own reads once those joins ended.
 func joinsEnd(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -99,9 +90,6 @@ func joinsEnd(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	}
 }
 
-// joinsEndAll is joinsEnd for each issue of the store that holds a running task whose step waits
-// for its join, in key order: what a test that applies a fact of any issue reads once the joins the
-// fact queued ended (applyFacts).
 func joinsEndAll(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select distinct t.issue from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
@@ -118,28 +106,10 @@ func joinsEndAll(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	}
 }
 
-// roleBlock is the plan_task block of task id as a version gives it: "Do <id>." with text added,
-// one step of role whose agent key is id, and needs.
 func roleBlock(id, role, text string, needs ...string) plan.Task {
 	return plan.Task{ID: id, Text: "Do " + id + "." + text, Needs: needs, Steps: []plan.Step{{Role: role, Key: id}}}
 }
 
-// Each start of a task joins its needs at the one place that starts a step (Engine.start): the
-// move of a task into running from waiting or stopped writes that its step waits for its join
-// (Engine.moveTask, record.Store.WaitForJoin) where its branch is not the issue's own or it needs
-// other tasks, and the start queues the task's task_branch row and keeps the wait, so nothing of
-// the step starts until the end of the join (intake.TaskJoined) starts it. A task that holds the
-// issue's own branch and needs none queues no row, and its step starts at once, as the one task of
-// a plan of one does (TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch).
-//
-// The fault it catches is a first step whose entry is raised before the join of its needs ended
-// (its control: Engine.moveTask without its write of the wait for a join, so d's step starts at once
-// and the assertion that it waits fails), and a step that waits for a join where it joins nothing:
-// a move back (its control: Engine.moveTask writing the wait on every move into running), or the
-// start of the task that holds the issue's branch and needs none (its control: joinsNeeds answering
-// true). Under either control that step queues a task_branch row, starts nothing and waits, and
-// each of the three assertions of its case fails: the two cases end no join after their act
-// (taskMovesRaw, firstStepRaw), and assert the rows and the starts before the wait.
 func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 	t.Parallel()
 	t.Run("the first start of a task with needs waits for its join", func(t *testing.T) {
@@ -181,8 +151,6 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 	})
 	t.Run("a start again waits for its join, and its step is told why and moves back", func(t *testing.T) {
 		t.Parallel()
-		// z, needing a, c and x and never started, is each version's one task that no task needs,
-		// as intake requires (record.HoldPlanSinks).
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)
@@ -196,8 +164,6 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 
-		// c's own tester attests it, so the version's change of c's text is no change of a task no
-		// step attests (plan.UnattestedSince).
 		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
 			roleBlock("a", "reviewer", ""), keyed(t, "c", " Again.", []string{"implementer:c", "tester:c"}, "x"), roleBlock("x", "tester", ""),
 			roleBlock("z", "reviewer", "", "a", "c", "x"))))
@@ -265,16 +231,6 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 	})
 }
 
-// A join that waited at a re-admission starts again: task d, which needs c, runs at its first
-// step, which waits for its join, and the task_branch row of its join at generation 1 has not run.
-// The re-admission of the issue carries its run to generation 2, d's wait among it, and the row of
-// generation 1 will finish without acting (the outbox's taskBranch), so the settle of the
-// re-admission's fact queues d's join at generation 2 (the workflow core's joinCarried), and d
-// keeps its wait: nothing of its step starts. The end of the join of generation 1 changes nothing;
-// the end of the join of generation 2 starts d's step.
-//
-// The fault it catches is a join that nothing queues again, so its task waits for ever (its
-// control: the settle without the core's joinCarried: no row at generation 2, and the test fails).
 func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -325,17 +281,6 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	}
 }
 
-// The one task of a plan of one starts at its first step at once, on the issue's own branch: it
-// needs none and takes that branch at its first start (record.Store.AssignTaskBranch), so the start
-// queues no task_branch row and its step waits for no join, the outcome of a task of several that
-// holds the issue's branch and needs none.
-//
-// It is the twin of TestEachStartOfATaskWaitsForItsJoin's last case on a plan of one task, and
-// ends no join after the start (firstStepRaw), so a step that waited is read waiting.
-//
-// The fault it catches is the one task of a plan of one waiting for a join (its control:
-// joinsNeeds answering true, under which a's start queues a task_branch row, starts nothing and
-// waits, and the assertions of the rows, the starts and the wait each fail).
 func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

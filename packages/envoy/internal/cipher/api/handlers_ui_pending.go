@@ -1,10 +1,3 @@
-// handlers_ui_pending.go: GET /v1/pending — lists the credential-request records naming an
-// approver that nobody has decided, each with its state, pending or expired, and its deadline.
-// With no ?state=, the list is every record still pending by what is stored, newest first, as it
-// was before a record had a state; each ?state=pending or ?state=expired asks for the records of
-// that state, the expired ones nobody has dismissed, the pending ones first. Part of the routes a
-// listed service calls with its own ServiceAccount token (accountAuth), relaying a person's own
-// page: each secret request names the broker's own page where that person decides it.
 package api
 
 import (

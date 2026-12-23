@@ -13,16 +13,12 @@ import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
 
 interface TitleFieldsProps {
-  /** The label the submit carries while a press is in flight. */
   readonly busyLabel: string;
-  /** What the form is called, which a reader reaches it by. */
   readonly formLabel: string;
   readonly onCancel: () => void;
   readonly pending: boolean;
-  /** What the write answered, or undefined while it has answered nothing. */
   readonly problem?: string;
   readonly refusal: string | null;
-  /** The id of the line on screen that already says `refusal`. */
   readonly refusalShownBy?: string;
   readonly submitLabel: string;
 }
@@ -38,11 +34,9 @@ type TitleControl =
       readonly title?: never;
       readonly onSubmit?: never;
       readonly onTitleChange?: (title: string) => void;
-      /** The locally held title, trimmed before the host receives it. */
       readonly onTitleSubmit: (title: string) => void;
     };
 
-/** Mounted only while open: a create starts with a fresh draft each time. */
 function TitleFields({
   busyLabel,
   formLabel,
@@ -60,7 +54,6 @@ function TitleFields({
   formRef,
 }: TitleFieldsProps &
   TitleControl & {
-    /** The form's own hand-off as it leaves (`TitleForm`'s `useFormFocusHandOff`). */
     readonly formRef: RefCallback<HTMLElement>;
     readonly titleBox: Ref<HTMLInputElement>;
   }): ReactNode {
@@ -120,31 +113,6 @@ function TitleFields({
   );
 }
 
-/**
- * The strip one title control holds, in both its states: closed it shows `idle`, the single
- * button the host offers; open it takes the line it is on and shows the form that types a title
- * and submits it. The control that makes a document (`CreateDocument`) and the one that corrects
- * a title (`CorrectTitle`) write the same form, and differ only in what it is called, the words
- * on its submit, and what each does with the title, all of which stay with the host.
- *
- * `problem` is the answer to the press the host has, shown where the person pressed; `refusal` is
- * why no press is taken at all, which the submit says (`RefusableButton`). `children` is what the
- * host holds in the strip beside the control, in either state.
- *
- * Opening the form puts the focus in the Title box, so a keyboard reader types at once; a form
- * drawn open takes no focus. Closing it gives the focus back to the control that opened the
- * form - `opener`'s, where that control stands outside the strip (the Artifacts tab's control
- * bar), else `idle`, the strip's first button - where the focus was inside the form as it left,
- * or after a press of the reader's in the form, where Safari's pointer press of Cancel or Save
- * leaves it: on the page's main element or the nearest element above the form with a
- * `tabindex`, or on the page's body where there is none (`useFormFocusHandOff`). The reader's own
- * act closes it: Cancel, a submit the host writes nothing for, or a write of theirs that lands.
- * While that write is out the submit is held (`aria-disabled`) and the Title box stays enabled,
- * so the focus stays where the press left it until it lands unless the reader moves it. A focus
- * that the reader has moved out of the form by then stays where it is: one on another control,
- * and one on the page's body that a live update left there after taking away the control they
- * moved to, which no act of theirs caused.
- */
 export function TitleForm({
   children,
   idle,
@@ -153,19 +121,13 @@ export function TitleForm({
   ...fields
 }: {
   readonly children?: ReactNode;
-  /** The control the strip holds while the form is closed: none where the control that opens it
-   *  stands outside the strip (`opener`). */
   readonly idle: ReactNode;
   readonly open: boolean;
-  /** Where the control that opened the form stands outside the strip, the way to find it as the
-   *  form closes: the focus goes back to it rather than to `idle`. */
   readonly opener?: () => HTMLElement | null;
 } & TitleFieldsProps &
   TitleControl): ReactNode {
   const strip = useRef<HTMLDivElement>(null);
   const titleBox = useRef<HTMLInputElement>(null);
-  // The control that opened the form is read once the close is drawn, which is when `idle` is on
-  // the page again.
   const formLeft = useFormFocusHandOff(() => opener?.() ?? strip.current?.querySelector("button"));
   const wasOpen = useRef(open);
   useEffect(() => {
@@ -175,8 +137,6 @@ export function TitleForm({
   }, [open]);
 
   return (
-    // A strip with nothing to show - closed, its control drawn elsewhere (`opener`), and nothing
-    // the host holds beside it - takes no room, so it adds no gap under the bar it stands under.
     <div
       className={`flex min-w-0 flex-wrap items-center gap-2 empty:hidden ${open ? "w-full" : "shrink-0"}`}
       ref={strip}

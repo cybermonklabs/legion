@@ -14,30 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The two notices of a pod no path can read each write how they ended on the store's record of
-// that read, since the outbox deletes a row it finishes and the record is what says who was told.
-// The store records the read of LEGION-1's pod pod-a with its two rows, as the workspace check does
-// (store.IdleReleaseDecline.NoReader), and each row then runs through its own executor:
-//
-//   - its_architect_holds_its_role: the architect's row publishes to the architect's role topic and
-//     writes delivered, with the moment, on the architect's record alone; the controller's row,
-//     while no registered controller holds its role, waits and writes nothing; once the controller
-//     holds it live, it publishes and writes delivered on the controller's record alone;
-//   - its_architect_will_not_hold_its_role_again: the architect failed and no start of it is
-//     queued, so the architect's row ends undelivered and writes that reason, with no moment, and
-//     no copy of it goes to the controller, whose own row is the controller's word.
-//
-// A record of the controller's row on the architect's side, a delivered outcome for a row that
-// ended undelivered, or an outcome for a row that waits fails the case.
 func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-		// absent is whether the architect's role topic has no live holder.
-		absent bool
-		// architect is the outcome the architect's row writes, and delivered whether it writes the
-		// moment of a delivery.
+		name      string
+		state     supervise.ClaimState
+		absent    bool
 		architect string
 		delivered bool
 	}{

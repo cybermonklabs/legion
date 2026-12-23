@@ -1,6 +1,3 @@
-/** Reads graph excerpts from API answers and from the Referenced by list, picker and search
- *  palette; asserts each task's tree and drawing, and records the log events the server owes. */
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { treeHead } from "../../web/src/features/refs/tree-fragment";
@@ -28,28 +25,18 @@ import { latestText } from "./seed";
 import { shownText, type WatchedAnswers } from "./surfaces";
 import { COMMENT, type FormInput, formInputOf, htmlOccurrences } from "./trees";
 
-/** How many characters of an answer's text an ask hit draws (`ANSWER_PREVIEW_CHARS`,
- *  `AskHitStatus.tsx`), which cuts the answer's tree (`treeHead`). */
 const ANSWER_PREVIEW_CHARS = 280;
-/** The word the answered ask's question and answer hold, which the palette searches for. */
 const ANSWER_QUERY = "zqanswerhead";
 
-/** The two lines the server logs of a graph excerpt (`graphExcerptCommentEvent` and
- *  `graphExcerptMissEvent`, `graph_excerpt_comments.go`), each a `log/slog` message. */
 const GRAPH_EXCERPT_COMMENT_EVENT =
   "dispatch: a graph excerpt's cut holds the task form's empty comment";
 const GRAPH_EXCERPT_MISS_EVENT =
   "dispatch: a graph excerpt keeps the task form's empty comment with no whole text to decide it";
 
-/** The Referenced by list a page draws (`ReferencedBy`). */
 export function referencedByPanel(page: Page): Locator {
   return page.getByRole("region", { name: "Referenced by" });
 }
 
-/** Asserts what decided the comment of `mention`'s excerpt in the reads `found`, as the store holds
- *  it at the read, and answers it for the row's evidence. `seedCalloutMention` in `excerpt-seeds.ts`
- *  explains the saved text, stored cut and proof available for each callout. This read checks the
- *  unindexed mention's stamped cut or the indexed block's latest recorded text and its SHA-256. */
 export async function expectCalloutProvenance(
   mention: CalloutMention,
   target: ExcerptTarget,
@@ -60,9 +47,6 @@ export async function expectCalloutProvenance(
   }
   const { markdown } = await latestText(mention.artifactId);
   if (mention.indexing === "unindexed") {
-    // refs keys the citing document by its uuid and the cited one by its reference key
-    // (`text.TargetID`, `text/refs.go`, on either build), which the route's `StoredExcerpts`
-    // reads it by, so the target's key is read from its row of artifacts.
     const raw = await sql(
       `select json_build_object('text', excerpt_text, 'version', excerpt_version) from refs
        where from_kind = 'artifact' and from_id = ${sqlLiteral(mention.artifactId)}
@@ -129,14 +113,8 @@ export async function expectCalloutProvenance(
   };
 }
 
-/** The sentence a read of the mention fails on where its excerpt is any block of the document but
- *  the heading that holds the mention, such as the list or the task around it, which hold the
- *  task's box and its comment. */
 const MENTION_ALONE = "the mention's excerpt is the form's heading that holds the mention, alone";
 
-/** Asserts each read of the mention answers the heading that holds it, alone: that block's text
- *  byte for byte, with no task's box and no comment, in a tree that holds no list item and no
- *  `html` node. */
 export function expectMentionExcerpt(
   found: readonly FoundExcerpt[],
   mention: SeededMention,
@@ -172,16 +150,11 @@ export interface FoundExcerpt {
   readonly endedAt: number;
 }
 
-/** Which graph reads a surface makes: the Referenced by list's of its node (no `kind`), and the
- *  picker's of a holder's parts (`kind=part_of`), each of the node whose address `to` ends with
- *  `of`. */
 export interface GraphReadOf {
   readonly kind: "part_of" | null;
   readonly of: string;
 }
 
-/** Every excerpt of `excerpt`'s node in the graph reads `answers` holds that `read` names, each
- *  with its text and tree; the excerpt's text must be its own, and there must be one. */
 export async function foundExcerpts(
   answers: WatchedAnswers,
   excerpt: SeededExcerpt,
@@ -193,7 +166,6 @@ export async function foundExcerpts(
     if (answer.path !== "/api/v1/references") continue;
     const query = new URLSearchParams(answer.query);
     const to = query.get("to") ?? "";
-    // A read that names no kind may still spell the parameter, empty.
     const kind = query.get("kind") || null;
     if (kind !== read.kind || !to.endsWith(read.of)) continue;
     const body = answer.body;
@@ -201,8 +173,6 @@ export async function foundExcerpts(
       body !== null && typeof body === "object" && "edges" in body ? body.edges : undefined;
     for (const edge of Array.isArray(edges) ? edges : []) {
       if (edge === null || typeof edge !== "object" || !("node" in edge)) continue;
-      // A graph read's node, of which these rows read the kind, the id, the block id and the
-      // parent (`model.GraphNode`); any of them it lacks reads as absent.
       const node: ReadNode = edge.node ?? {};
       if (!excerpt.is(node)) continue;
       const drawn: { text?: unknown; text_tree?: unknown } | undefined =
@@ -235,8 +205,6 @@ export async function foundExcerpts(
   return found;
 }
 
-/** The first task item of `tree`: its state, what its first paragraph holds and each block after
- *  that paragraph, with its words. */
 function taskOf(tree: DocumentJSON):
   | {
       readonly checked: boolean;
@@ -260,10 +228,6 @@ function taskOf(tree: DocumentJSON):
   return undefined;
 }
 
-/** Asserts `tree`, a read's tree of `excerpt` from the head's server, keeps the task's checked
- *  state and the block after its comment, and holds the comment as the head draws it: left out
- *  where it hides it, the node alone in the task's first paragraph where it keeps it, and no
- *  `html` node at all in the body mode. */
 export function expectExcerptTree(tree: DocumentJSON, excerpt: SeededExcerpt, what: string): void {
   const task = taskOf(tree);
   expect(task, `${what}: the tree holds the task`).toBeDefined();
@@ -292,13 +256,6 @@ export function expectExcerptTree(tree: DocumentJSON, excerpt: SeededExcerpt, wh
   ).toEqual([{ type: "html", value: COMMENT }]);
 }
 
-/** What the server owes the log for each read that drew `excerpt` (`logExcerptComments`), made
- *  here from the seed and the read, never read from the server: one comment event naming the
- *  node, how many comments its cut holds and how many task-form comments classification hides,
- *  and one miss event of its cause where it misses; nothing for a cut holding no `<!-- -->`.
- *  Body drawing already drops HTML comments, so its event owes no classification hides or miss.
- *  Request identities and browser timing let the log reader attribute events without treating
- *  a duplicate event in an earlier read as evidence of a later read. */
 export function owedExcerptLog(
   excerpt: SeededExcerpt,
   found: readonly FoundExcerpt[]
@@ -336,8 +293,6 @@ export function owedExcerptLog(
   };
 }
 
-/** The words `root` projects beside what it shows: the `title`, `aria-label` and `alt` of it and
- *  of each element in it. */
 function projectedWords(root: Locator, what: string): Promise<string[]> {
   return settledValue(`the words ${what} projects`, () =>
     root.evaluate((element) =>
@@ -348,7 +303,6 @@ function projectedWords(root: Locator, what: string): Promise<string[]> {
   );
 }
 
-/** Asserts no word of `words` holds a character of the comment. */
 export function expectNoCommentWords(words: readonly string[], what: string): void {
   expect(
     words.filter((word) => word.includes("<!--") || word.includes("-->")),
@@ -356,8 +310,6 @@ export function expectNoCommentWords(words: readonly string[], what: string): vo
   ).toEqual([]);
 }
 
-/** One drawing of an excerpt in the Referenced by list: its row, the element it draws into, how
- *  that element finished, what it shows and what it projects. */
 export interface DrawnExcerpt {
   readonly row: Locator;
   readonly root: Locator;
@@ -367,7 +319,6 @@ export interface DrawnExcerpt {
   readonly projected: readonly string[];
 }
 
-/** The element `row` draws its excerpt into: the clamped preview, or the whole body. */
 function excerptRoot(row: Locator, presentation: "clamped" | "full"): Locator {
   return presentation === "clamped"
     ? row.locator("[data-markdown-preview]")
@@ -392,9 +343,6 @@ async function drawnIn(
   };
 }
 
-/** Each drawing of `excerpt` in the Referenced by list `panel`, every one finished from its tree:
- *  one for each of its rows, clamped where the list clamps it - a row holding a Show more and no
- *  whole body - and whole otherwise - a row holding no preview and no Show more. */
 export async function drawnExcerpts(
   panel: Locator,
   excerpt: SeededExcerpt,
@@ -423,15 +371,12 @@ export async function drawnExcerpts(
   return drawn;
 }
 
-/** A clamped excerpt opened by its Show more, drawn whole. */
 export async function openedExcerpt(drawn: DrawnExcerpt, what: string): Promise<DrawnExcerpt> {
   await drawn.row.getByRole("button", { name: "Show more" }).click();
   await expect(drawn.row.getByRole("button", { name: "Show less" })).toHaveCount(1);
   return drawnIn(drawn.row, "full", `${what}, opened`);
 }
 
-/** One block row of the `[[` picker: its excerpt, its element's id, its label's words
- *  (`RefRowLabel`, drawn through `PlainText`) and the whole row's. */
 export interface PickedExcerpt {
   readonly excerpt: SeededExcerpt;
   readonly id: string | null;
@@ -439,9 +384,6 @@ export interface PickedExcerpt {
   readonly row: string;
 }
 
-/** Requires the picked row to be the block row of the node the part_of read answered for its
- *  excerpt, which `excerpt.is` has held to its owner: `useRefPicker`'s `ref-picker-block-<id>` of
- *  that node's block. Answers the block's id. */
 export function expectPickedBlock(picked: PickedExcerpt, found: readonly FoundExcerpt[]): string {
   const block = found[0]?.node.block_id;
   expect(typeof block, `${picked.excerpt.name}: the read names the part's block`).toBe("string");
@@ -451,12 +393,6 @@ export function expectPickedBlock(picked: PickedExcerpt, found: readonly FoundEx
   return String(block);
 }
 
-/** Each block row of `holder` in the `[[` picker of the Comment box of the Conversation `page`
- *  shows: the picker opened in the emptied box with the holder's query, and the holder's parts by
- *  the Blocks control of its one row, which reads them (`kind=part_of`). Each row is read once its
- *  label is drawn from the excerpt's tree: until the engine answers, the label is the row's source
- *  words, which open with the task's box as the source writes it, and a projection never writes
- *  that box. */
 export async function pickerParts(
   page: Page,
   holder: PickerHolder,
@@ -486,8 +422,6 @@ export async function pickerParts(
   return picked;
 }
 
-/** A holder whose parts the `[[` picker lists: how it is searched for and picked, the graph read
- *  of its parts, and each of its excerpts with its row. */
 export interface PickerHolder {
   readonly kind: "document" | "comment" | "ask";
   readonly query: string;
@@ -499,8 +433,6 @@ export interface PickerHolder {
   }[];
 }
 
-/** The citing document as a holder of parts, found by the word its text holds, each block's row
- *  named by the block's id (`useRefPicker`'s `blockRows`, `ref-picker-block-<id>`). */
 export function documentParts(citing: CitingDocument): PickerHolder {
   return {
     excerpts: citing.excerpts.map((excerpt) => ({
@@ -514,8 +446,6 @@ export function documentParts(citing: CitingDocument): PickerHolder {
   };
 }
 
-/** The comment as a holder of parts, found by its form's word, its one block's row the one row of
- *  a comment's block the list holds. */
 export function commentParts(
   comment: SeededExcerpt & { readonly commentId: string }
 ): PickerHolder {
@@ -533,9 +463,6 @@ export function commentParts(
   };
 }
 
-/** The ask as a holder of parts, found by its question's words, its question's one block the one
- *  row of an ask's part the list holds (`blockKindOf`'s `ask-part`): a block excerpt of an ask's
- *  part. The picker draws no item's head as a graph excerpt: its ask row draws a search snippet. */
 export function askParts(
   part: SeededExcerpt & { readonly askId: string; readonly words: string }
 ): PickerHolder {
@@ -553,10 +480,6 @@ export function askParts(
   };
 }
 
-/** Asserts each tree the probed function `name` was handed on `page` is one a response of
- *  `answers` carried, unchanged by the drawing, and that each tree of `drawn`, the excerpts' own,
- *  was drawn, every time under the empty cut (`EMPTY_CUT`): the server's tree says what to hide,
- *  and the page hides nothing of its own. Answers the scopes, for the row's evidence. */
 export async function expectDrawnUnderEmptyCut(
   page: Page,
   name: ProbedFunction,
@@ -574,9 +497,6 @@ export async function expectDrawnUnderEmptyCut(
   return Object.fromEntries(scopes);
 }
 
-/** The start of the answered ask's answer as the palette draws it under the ask's hit
- *  (`AskHitStatus`): the hit's second preview, the first being its snippet, once it has finished
- *  drawing from its tree. */
 export async function answerPreview(page: Page, askId: string): Promise<Locator> {
   await searchable(ANSWER_QUERY, "ask", askId);
   const dialog = await openSearch(page, ANSWER_QUERY);
@@ -588,9 +508,6 @@ export async function answerPreview(page: Page, askId: string): Promise<Locator>
   return preview;
 }
 
-/** Every tree any answer of `answers` carries, in a member named `*_tree`, labelled by where it
- *  was read: what a page may draw beside the excerpts a row names, such as a search row's snippet
- *  or an ask's question in a margin. */
 function responseTrees(answers: WatchedAnswers): Carried[] {
   const trees: Carried[] = [];
   for (const [index, answer] of answers.answers.entries()) {
@@ -616,21 +533,15 @@ function responseTrees(answers: WatchedAnswers): Carried[] {
   return trees;
 }
 
-/** Whether `value` is a display tree: an object whose `type` is a document's. Only the root of a
- *  tree is read, which is all a member named `*_tree` holds. */
 function isTree(value: unknown): value is DocumentJSON {
   return value !== null && typeof value === "object" && "type" in value && value.type === "doc";
 }
 
-/** The start of an answer an ask hit draws (`AskHitStatus`'s `treeHead`), cut from the answer's
- *  tree the hit carries. */
 export function answerHead(answer: DocumentJSON): DocumentJSON {
-  // `treeHead` keeps the nodes of the tree it is handed, so its answer is a document's too.
   const head = treeHead(answer, ANSWER_PREVIEW_CHARS);
   return head as DocumentJSON;
 }
 
-/** The answer's tree of an ask hit, as the search answered it. */
 export function answerTreeOf(hit: Readonly<Record<string, unknown>>): DocumentJSON {
   const ask = hit.ask;
   const answer =
@@ -643,9 +554,6 @@ export function answerTreeOf(hit: Readonly<Record<string, unknown>>): DocumentJS
   return tree;
 }
 
-/** What the start of an ask hit's answer drew, where the answer's tree holds a task form's
- *  comment: the start's tree, labelled for `expectConsumed`, the eligible ordinals it must be
- *  drawn under, its evidence and the words it shows. */
 export interface AnswerStart {
   readonly carried: Carried;
   readonly eligible: readonly number[];
@@ -653,8 +561,6 @@ export interface AnswerStart {
   readonly shown: string;
 }
 
-/** The words the start of an ask hit's answer shows: the hit's second preview (`AskHitStatus`),
- *  drawn to completion. */
 export async function answerStartShown(option: Locator, what: string): Promise<string> {
   const previews = option.locator("[data-markdown-preview]");
   await expect(previews, `${what}: the hit draws its snippet and its answer's start`).toHaveCount(
@@ -665,13 +571,6 @@ export async function answerStartShown(option: Locator, what: string): Promise<s
   return shownText(preview, what);
 }
 
-/** Asserts the start of `hit`'s answer where the answer's tree holds a task form's comment: the
- *  start's tree, a cut of the answer's (`treeHead`), keeps the task's checked state and the block
- *  after its first paragraph, and the start draws each such comment as nothing, every other
- *  `html` value in order, and the words of each block after the list. Where `wanted` names the
- *  state and block the answer was written with, both the answer's tree and its start's hold that
- *  state and that block, which must be one. Answers nothing for a hit with no answer or whose
- *  answer holds no such comment, which `excerpt-kept` holds. */
 export async function expectAnswerStart(
   name: string,
   hit: Readonly<Record<string, unknown>>,

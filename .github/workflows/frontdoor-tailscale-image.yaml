@@ -24,6 +24,12 @@ on:
       - .github/workflows/frontdoor-tailscale-image.yaml
   workflow_dispatch:
 
+# New commits replace a pull request's image build. Pushes and manual runs
+# keep their own groups and still use the build job's per-commit lock.
+concurrency:
+  group: frontdoor-tailscale-image-run-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

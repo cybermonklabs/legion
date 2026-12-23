@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// WithClickHouseMigrationKey runs its function only while its session holds
-// clickHouseMigrationLockKey, and frees the key when it returns. While another session holds the
-// key the runner polls and has not run the function; once that session lets the key go, the
-// function runs with the key held, so a third session is refused it, while the Postgres runner's
-// own key stays free, since the two never wait on each other; after the return the key is free.
-// Control: a runner that took no key would run the function while the holder still had it, which
-// the first check fails on.
 func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -60,7 +53,6 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	}
 }
 
-// keyFree reports whether conn's session can take key at once, and gives it back if it did.
 func keyFree(t *testing.T, conn *pgx.Conn, key int64) bool {
 	t.Helper()
 	var granted bool

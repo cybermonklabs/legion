@@ -7,21 +7,10 @@ import (
 	"testing"
 )
 
-// agentResumeGenerationVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const agentResumeGenerationVersion = 20261120042902
 
-// agentResumeGenerationRelease names the release whose way back the migration's header carries, as
-// a failure to read that block names it.
 const agentResumeGenerationRelease = "the release that marks a launch that had Oh My Pi resume a claim's session by its id"
 
-// 20261120042902 adds claims.agent_resume_generation at its default, 0, and its release queues
-// session-forgotten notices, a kind no earlier release decodes. Its way back, the last paragraph of
-// the migration's header (migrations.WayBack), deletes the queued session-forgotten notices of both
-// notice kinds. It drops the column and deletes the migration's version row. Every other column of
-// claims, every claim and every other outbox row stays as it was. So the store is as it stood
-// before the migration. The roll-forward's Migrate applies the file again and adds the column again
-// at 0. The negative control is the store before the migration, whose claims hold no such column.
 func TestTheAgentResumeGenerationsWayBackLeavesTheStoreAsBeforeTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

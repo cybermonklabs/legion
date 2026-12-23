@@ -23,10 +23,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"at that version of its document. An ask_id no ask has is 404 NOT_FOUND, a document no document is 404 " +
 			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. A deleted document, the " +
 			"one document names or the one the ask is held in, anchored to or owned by, is 410 ARTIFACT_DELETED, naming who " +
-			"deleted it and when, before any model call, and no definition is stored. Answers 201 at once " +
-			"with the definition read from Dispatch's record, of every selection: {id, person, ask_id, artifact_id, version, " +
-			"words, inputs, definitions, failure?, agent, calls, created_at}, definitions each {words, meaning, links} and " +
-			"failure why the model gave none. The selections the ask's own text holds also send the session that asked it one " +
+			"deleted it and when, before any model call, and no definition is stored. Answers 201 once the definition " +
+			"and its use are stored, without waiting for the model. The initial read has state defining; read its " +
+			"draft with GET /definitions/{id}/stream and its final result (defined or failed) with GET /definitions/{id}. " +
+			"The selections the ask's own text holds also send the session that asked it one " +
 			"side question, what it means by those words, when Envoy reads that session live and its host advertises btw. " +
 			"That text is the ask's question and options, and a rewrite's original question and options, each as stored and " +
 			"as shown, a dispatch:// reference also as the card draws it (an issue's as its key), each run of " +
@@ -53,17 +53,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:        requestBody{Kind: bodyJSON, Type: defineInput{}},
 		Shape:       routeShape{Status: http.StatusCreated, Response: definitionRead{}},
 		OAuthScopes: v2PersonScope,
-		// A definition is the calling person's own, as the `me` rows are: it reads the ask or the
-		// document it names as any read does, and writes nothing of theirs (definitions.go).
-		Scope: scopeSession,
-		// A repeat whose key kept an answer is answered that answer, unless the definition
-		// committed and the key kept no success - its answer lost, or a 5xx after the commit -
-		// when it is answered the definition the key's recovery point names, read now
-		// (replayDefinition), at both /api/v1 and /api/v2.
-		Replay: replayKeptOrRecovered(s, s.replayDefinition),
+		Scope:       scopeSession,
+		Replay:      replayRecovered(s, s.replayDefinition),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
-			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal,
+			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal, definitionMissingRefusal,
 		},
 	}
 })

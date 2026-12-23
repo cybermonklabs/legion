@@ -1,14 +1,5 @@
 package workflow
 
-// The readers of a pull request for a role's agent, for a conflict notice and for a task's scope
-// read the pull request of the task they act for, never the pull request of the task that merges,
-// on plans whose tasks' steps are of two roles, so each fact of a role reaches the step of one
-// task: a merge forward is withdrawn, held, asked again, named and dropped on the pull request of
-// the task whose step the role's agent holds (mergeForwardOnEntry, holdSentWorker, askAgain,
-// owedAskClause); a conflict notice is told again at a launch, fenced and ended on the pull
-// request of its own task (conflictNoticesAtLaunch, ConflictNoticeAt, ConflictNoticeEnded); and
-// the retry of a held task starts its worker told its own task's pull request (scopePullRequest).
-
 import (
 	"context"
 	"encoding/json"
@@ -27,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// retriedBy says whether starts holds a retry of a held step (record.SuperviseRequest.ResendEntry)
-// that stands for agent's claim on key (startClaim: a start of a role's own claim names none),
-// whose task names the pull request number.
 func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent claim.Agent, number string) bool {
 	t.Helper()
 	token := agentClaim(t, key, agent)
@@ -38,16 +26,6 @@ func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent
 	})
 }
 
-// otherRoleIssue seeds LEGION-208 standing in at, implementing or testing, at generation 1, whose
-// plan holds task b, `implementer tester`, running at the step of at, and task a, `reviewer`, which
-// needs b and waits, so a is the task that merges and b is not, and no role of b's steps is a's. a
-// took the issue's own branch, whose pull request is #42 at ownTaskHeadA, and b
-// legion/LEGION-208.b, whose pull request is #45 at ownTaskHeadB: each is open and its head
-// confirmed conflicting with main. Where ask is given, the record of each holds it, made of its own
-// head; where it is nil, the record of each holds the notice of its conflict (otherRoleNotice). The
-// phases row of each step of b up to at names its role's claim, as b's entries wrote them, and
-// each such step ran under that claim, the step at at open and the earlier one ended; the copy of
-// where the issue stands is where those rows put it (standAsRows).
 func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
@@ -67,8 +45,6 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 		}
 		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stepPlace(step), record.TaskRunning)
 	})
-	// Each pull request is recorded before the runs of b's steps start, so each run names b's own
-	// pull request from its start (insertRun), the ended one of b's implementer too.
 	for _, row := range []struct {
 		number       int
 		branch, head string
@@ -96,24 +72,17 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 	return returnEngine()
 }
 
-// otherRoleNotice is the notice of the conflict of head in at, owned by the claim of at's role and
-// delivered at launch 1, as otherRoleIssue seeds it on each pull request.
 func otherRoleNotice(t *testing.T, at phase.Phase, head string) record.ConflictNoticeState {
 	t.Helper()
 	return record.ConflictNoticeState{Head: head, Generation: 1, Phase: at, Owner: agentClaim(t, "LEGION-208", claim.Agent(recordtest.LineRole(at))),
 		Delivered: true, SentLaunch: 1}
 }
 
-// otherRoleMessage is the merge-forward message of step to role about b's #45 at ownTaskHeadB,
-// naming testing.
 func otherRoleMessage(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: role, Step: step, Head: ownTaskHeadB, Base: "main", Phase: phase.Testing, Repo: "sjawhar/legion", PullRequest: 45,
 		Why: record.ConflictCheckNotGreen}
 }
 
-// effectiveRepos clones messages and reads their effective repositories with
-// record.MergeForwardMessage.RepoOf under issueRepo. Older stored rows can omit Repo to name
-// the issue's repository; every other field and each nonempty repository stays as stored.
 func effectiveRepos(messages []record.MergeForwardMessage, issueRepo string) []record.MergeForwardMessage {
 	read := slices.Clone(messages)
 	for i := range read {
@@ -122,13 +91,11 @@ func effectiveRepos(messages []record.MergeForwardMessage, issueRepo string) []r
 	return read
 }
 
-// b45Notice is the delivery of the notice of b's conflict on #45 in implementing, at launch.
 func b45Notice(launch uint64) record.ConflictDelivery {
 	return record.ConflictDelivery{Generation: 1, Phase: phase.Implementing, Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB,
 		SentLaunch: launch}
 }
 
-// conflictDeliveries is the conflict of each conflict notice queued for LEGION-208, oldest first.
 func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDelivery {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = $1 and issue = 'LEGION-208'
@@ -155,31 +122,6 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 	return deliveries
 }
 
-// Tasks a, which merges, and b, which does not, of LEGION-208 each have a pull request whose head
-// conflicts with main, and a's step is the reviewer's while b's are the implementer's and the
-// tester's (otherRoleIssue). Each row acts for b alone, through a fact of one of b's roles, and
-// leaves a's #42 as it was:
-//   - b's step enters testing at its head while the ask of implementing stands
-//     (mergeForwardOnEntry): the tester's round withdraws b's implementer's ask, naming #45, and
-//     holds nobody (withdrawUnowed), and b's record keeps that ask, made in implementing,
-//     withdrawn;
-//   - the ready of the tester, b's held worker, holds it again for b's head (holdSentWorker);
-//   - the ready of the implementer's launch 2, which owes the ask made in testing while b stands at
-//     its tester's step, asks it again for b's head at that launch (askAgain);
-//   - the failure of the implementer's claim names the merge of b's head as owed to it, and the
-//     tester as held for it (owedAskClause);
-//   - b's tester's fail moves b back into implementing, which drops b's ask alone
-//     (mergeForwardOnEntry);
-//   - the ready of the implementer's launch 2, which owns the notice of each conflict delivered at
-//     launch 1 while b stands at its implementer's step, tells it b's conflict on #45 again at that
-//     launch (conflictNoticesAtLaunch);
-//   - the executor's fence of b's queued notice answers b's #45 (ConflictNoticeAt);
-//   - the end of that notice's delivery at launch 2 records it on b's #45 (ConflictNoticeEnded).
-//
-// The fault it catches is a reader of the issue's pull request, which is the pull request of the
-// task that merges (its controls: each of the eight readers reading the pull request on the
-// issue's own branch, so each row withdraws, holds, asks, names, drops, tells, fences or ends on
-// a's #42, or on nothing, and a's record changes where a row writes it).
 func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	askedInImplementing, askedInTesting := ownTaskAsk(phase.Implementing), ownTaskAsk(phase.Testing)
@@ -305,16 +247,6 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 	})
 }
 
-// A retry of a task held for a failed claim starts its worker told the pull request of its own
-// task: task a, `implementer`, runs at its step, task b, `reviewer`, runs at its review, and c,
-// `tester`, which needs both, waits. b took the branch legion/LEGION-208.b, whose pull request is
-// #45, and a the issue's own, whose pull request is #42, which stepRoot seeds on that branch. The
-// claim of b's reviewer fails: b is held at its review and a runs on. The owner's retry releases b
-// and starts its reviewer again, told b's #45.
-//
-// The fault it catches is a retry whose task is composed from the issue's pull request (its
-// control: scopePullRequest reading the pull request on the issue's own branch, under which the
-// reviewer is told a's #42).
 func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

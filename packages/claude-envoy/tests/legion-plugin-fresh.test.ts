@@ -38,8 +38,10 @@ test("generated plugins expose the canonical task agents", async () => {
 })
 
 // If this test fails because it is brittle, delete it.
-test("each role gets one plugin per skill source, named as that source, holding the skills of its row and nothing of a community package but its skills and LICENSE", async () => {
+test("each generated role plugin carries its row but does not duplicate skills installed in the base plugin", async () => {
   expect((await readdir(join(scratch, "roles"))).sort()).toEqual([...ROLE_SKILL_ROWS].sort())
+  const baseSkills = new Set(await readdir(resolve(import.meta.dir, "..", "skills")))
+  expect(baseSkills.has("sdd")).toBe(true)
   for (const row of ROLE_SKILL_ROWS) {
     const sources = (await readdir(join(scratch, "roles", row))).sort()
     expect(sources, row).toEqual([...SKILL_SOURCES].sort())
@@ -49,7 +51,9 @@ test("each role gets one plugin per skill source, named as that source, holding 
         await readFile(join(root, ".claude-plugin", "plugin.json"), "utf8"),
       ) as { readonly name: string; readonly version?: string }
       expect(manifest.name, `${row}/${source}`).toBe(source)
-      const skills = roleSkills(row)[source]
+      const skills = roleSkills(row)[source].filter(
+        (name) => source !== "legion" || !baseSkills.has(name),
+      )
       const entries =
         source === "legion" ? [".claude-plugin", "agents", "hooks"] : [".claude-plugin", "LICENSE"]
       if (skills.length > 0) entries.push("skills")
@@ -141,6 +145,7 @@ test("the implementer's executing-plans task-start, run by its path, runs subage
   }
 }, 30_000)
 
+// If this test fails because it is brittle, delete it.
 test("an agent's tools take Claude Code's names, and its autoloaded skills its skills field", () => {
   const source = [
     "---",
@@ -176,6 +181,7 @@ test("an agent's tools take Claude Code's names, and its autoloaded skills its s
   )
 })
 
+// If this test fails because it is brittle, delete it.
 test("an agent naming a tool with no Claude Code mapping, or keeping none, is refused", () => {
   expect(() => claudeAgent("a.md", "---\nname: a\ntools: read, lsp\n---\n")).toThrow(
     "a.md lists the tool lsp, which CLAUDE_TOOL_NAMES does not map",

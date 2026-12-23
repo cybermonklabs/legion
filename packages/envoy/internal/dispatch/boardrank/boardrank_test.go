@@ -16,7 +16,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// collidingProjects finds two project names whose board rank keys are one key.
 func collidingProjects(t *testing.T, database *store.Store) (string, string) {
 	t.Helper()
 	var pair []string
@@ -31,7 +30,6 @@ func collidingProjects(t *testing.T, database *store.Store) (string, string) {
 	return pair[0], pair[1]
 }
 
-// heldKeys is the board rank keys of projects that tx's backend holds, in key order.
 func heldKeys(t *testing.T, tx pgx.Tx, projects ...string) []int64 {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `select distinct k from (
@@ -72,9 +70,6 @@ func begin(t *testing.T, database *store.Store) pgx.Tx {
 	return tx
 }
 
-// Lock holds its one project's key alone; TryRankKeys takes each distinct key once, also for two
-// names of one key and a name named twice, and answers the lowest held key and holds no key above
-// it.
 func TestRankKeysAreTakenOnceEachInKeyOrder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -119,8 +114,6 @@ func TestRankKeysAreTakenOnceEachInKeyOrder(t *testing.T) {
 	}
 }
 
-// WaitKey returns once the key is free, and holds nothing when it returns; a cancelled context
-// ends its wait.
 func TestWaitKeyWaitsForTheKeyAloneAndReleasesIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -153,8 +146,6 @@ func TestWaitKeyWaitsForTheKeyAloneAndReleasesIt(t *testing.T) {
 	}
 }
 
-// awaitWaiter waits for one backend to queue behind holder's lock, and fails the test at once
-// where the WaitKey call that should queue there returns first: it never waited.
 func awaitWaiter(t *testing.T, holder pgx.Tx, waited chan error) {
 	t.Helper()
 	testwait.Eventually(t, "WaitKey to queue behind the held key", func() bool {

@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// interleaving is the daemon's Dispatch client with one act of a person between the status row's
-// read of the issue and its write: the race the row's sequence fence exists for. It acts once, so
-// the read the row makes after Dispatch refuses the write sees the person's issue, not a third
-// state.
 type interleaving struct {
 	dispatch.Client
 	act  func()
@@ -45,18 +41,10 @@ func (d *interleaving) IssueRow(ctx context.Context, key string) (dispatch.Issue
 	return issue, err
 }
 
-// IssueEvent reads back through the scratch Dispatch's client the fake wraps, which stores the
-// events it publishes.
 func (d *interleaving) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return d.Client.IssueEvent(ctx, key, id)
 }
 
-// A daemon deployed over a tree already running finds issues whose Dispatch status is not their
-// phase's — a child Legion has been planning for hours that Dispatch still shows `todo` — and its
-// boot queues the write that corrects each (dispatch://INFRA-714/spec R4). The write carries the
-// sequence of the read the row makes as it runs, and Dispatch moves that sequence on every event,
-// its own messages included, so a refusal says only that the read was overtaken: the row reads
-// again and writes, and Dispatch ends at the phase's status.
 func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -68,8 +56,6 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	bootQueuesTheWrite(t, pool, issue, engine)
 
-	// A person leaves a comment while the row is between its read and its write; the status is
-	// untouched, but Dispatch has moved the issue's sequence on.
 	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 	}}
@@ -90,10 +76,6 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 	}
 }
 
-// detailRefusing is a transport that refuses, with an error, every read of issue's detail — any
-// GET /api/v1/issues/<issue>, and GET /api/v2/issues/<issue> with any query but exclude=artifacts —
-// and counts those reads and the reads of the issue's row, which it sends on through base, as it
-// sends every other request.
 type detailRefusing struct {
 	issue         string
 	base          http.RoundTripper
@@ -111,10 +93,6 @@ func (d *detailRefusing) RoundTrip(r *http.Request) (*http.Response, error) {
 	return d.base.RoundTrip(r)
 }
 
-// The boot's status write reads the issue from the real server's read of its row alone, and the
-// write Dispatch fences on that read's sequence lands: Dispatch shows the phase's status, with no
-// read of the issue's detail made, so the write lands as well on an issue whose detail Dispatch
-// cannot answer.
 func TestAStatusWriteLandsOnScratchDispatchWithNoDetailRead(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -146,17 +124,6 @@ func TestAStatusWriteLandsOnScratchDispatchWithNoDetailRead(t *testing.T) {
 	}
 }
 
-// The same write must never land over a change Dispatch recorded after the row's read. A person
-// who closes the issue in that moment has ended the work, and the status the row carries is of a
-// workflow the issue has left: Dispatch keeps the close and the row finishes having written
-// nothing (dispatch://INFRA-714/spec R4).
-//
-// What the row does not do is tell the engine what it read. That read carries no actor, so the
-// engine could only take every change it shows for a person's, and two of the daemon's own rows
-// are queued precisely because a change was not a person's — a session's own close or park, which
-// the re-assert undoes, would end the tree as if a person had. The close reaches the record
-// through its own event, with its actor; until that event arrives the record stands where the
-// workflow left it, which is what this case reads.
 func TestABootStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -189,11 +156,6 @@ func TestABootStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t 
 	}
 }
 
-// A person's move within the workflow is as much a change made after the row's read as a close
-// is: the row's first attempt writes only while Dispatch shows the status the row observed, and
-// the read it makes after the refusal is held to the same comparison. A person who moves the
-// issue to another lifecycle status in that moment keeps it, and the row finishes having written
-// nothing (dispatch://INFRA-714/spec A6).
 func TestABootStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -222,15 +184,6 @@ func TestABootStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing
 	}
 }
 
-// seedPlanningRoot records key as a tree of its own that the older daemon left planning while
-// Dispatch still shows it todo: the state the boot corrects. The tree's lifecycle stands open
-// under the workflow, because the boot corrects an issue only while its tree runs, and what says
-// a tree runs is that lifecycle rather than a slot (record.TreeRuns): a slot counts one issue at
-// work now, and a running tree holds none of its own while its issues wait in the line. A root in
-// a phase whose tree never opened is a root waiting for its promotion, carrying the phase a
-// hand-over left it, and the correction leaves it alone so that `todo` keeps it in the waiting
-// line (correctStatuses). The slot is kept beside the lifecycle: this root is at work, so it
-// holds one.
 func seedPlanningRoot(t *testing.T, pool *store.Pool, records record.Store, key string) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -255,8 +208,6 @@ func seedPlanningRoot(t *testing.T, pool *store.Pool, records record.Store, key 
 	}
 }
 
-// bootQueuesTheWrite applies the daemon's boot and holds it to the one status write it queues for
-// issue: in_progress, conditional on the todo the record holds.
 func bootQueuesTheWrite(t *testing.T, pool *store.Pool, issue string, engine *workflow.Engine) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), pool, "daemon", "boot", intake.DaemonBooted{}, engine); err != nil {
@@ -272,7 +223,6 @@ func bootQueuesTheWrite(t *testing.T, pool *store.Pool, issue string, engine *wo
 	}
 }
 
-// dispatchStatusOf is the status Dispatch itself shows for key.
 func dispatchStatusOf(t *testing.T, baseURL, token, key string) string {
 	t.Helper()
 	issue, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).IssueRow(context.Background(), key)
@@ -282,7 +232,6 @@ func dispatchStatusOf(t *testing.T, baseURL, token, key string) string {
 	return issue.Status
 }
 
-// recordOf is the daemon's own record of key.
 func recordOf(t *testing.T, pool *store.Pool, records record.Store, key string) record.Issue {
 	t.Helper()
 	var issue *record.Issue
@@ -299,7 +248,6 @@ func recordOf(t *testing.T, pool *store.Pool, records record.Store, key string) 
 	return *issue
 }
 
-// statusRowsOf is how many status writes of issue the outbox still holds.
 func statusRowsOf(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
 	var rows int

@@ -1,16 +1,6 @@
 # shellcheck shell=bash
-# packages/envoy/scripts/lib/daemon-release-gate-read-developer-box.sh
-#
-# The --clients reader of the developer box and of its versions, which daemon-release-gate.sh
-# sources; it is not run on its own. It reads the gate's dotfiles (--dotfiles, default ~/.dotfiles),
-# work, unknown, printable, first_line and last_line, its compare_revision, and its python3 reader
-# (gate_python for a program, gate_reader_call for a question about a path). Text it reads from
-# the dotfiles, a marketplace or npm is printed through printable.
 # shellcheck disable=SC2154 # dotfiles and work are the gate's
 
-# release_commit <package> <version>: sets $tag to <package>-v<version>, the release tag of that
-# version, and $tag_commit to the commit it names in cybermonklabs/legion; GitHub's error into
-# $work/err.
 release_commit() {
   tag="$1-v$2"
   mkdir -p "$work/tags"
@@ -26,13 +16,8 @@ release_commit() {
   printf '%s' "$tag_commit" >"$work/tags/$tag"
 }
 
-# A release version, as Semantic Versioning writes one with no build metadata: no leading zero in a
-# number, no empty identifier in a pre-release. It is the one grammar of a version here.
 readonly release_version='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
 
-# The node program that prints npm-package-arg's type of the spec GATE_SPEC names (range, version,
-# tag, directory, file, git, remote or alias), with the npm-package-arg npm ships, which resolves
-# from npm's own npm-cli.js (npm_execpath); a spec it refuses prints its message and exits 1.
 # shellcheck disable=SC2016 # JavaScript, kept as text
 readonly spec_type_js='
 const path = require("path");
@@ -44,10 +29,6 @@ try {
   process.exit(1);
 }'
 
-# judge_release <label> <package> <version> [<note>]: compares the commit <package>'s release
-# <version> was tagged at, and prints <label>'s line. A version that is not one exact release
-# version (a pre-release one counts; a range or a build suffix does not), or one no release tag
-# names, is UNKNOWN.
 judge_release() {
   local label=$1 package=$2 version=$3 note=${4:-}
   if ! [[ $version =~ $release_version ]]; then
@@ -63,13 +44,6 @@ judge_release() {
   compare_revision "$label" "$package $version from $tag at $tag_commit" "$tag_commit" "$note"
 }
 
-# installed_claude_envoy <out> <installed_plugins.json> [<configuration>]: writes one line
-# (`<plugin>\t<version>`) per install of a claude-envoy@<marketplace> the plugin record holds, in
-# either of its two shapes (a plugin's value an install, or a list of them). Given the Claude Code
-# configuration the record is its own, each install's installPath must be a directory inside it holding the
-# @sjawhar/claude-envoy manifest, and the version printed is that manifest's, the copy a session
-# loads, not the record's word for it; the record's follows when the two differ. A record or an
-# install that cannot be read as one fails, naming why.
 installed_claude_envoy() {
   gate_python "$1" "${@:2}" <<'PY'
 import json
@@ -119,12 +93,6 @@ for name, installs in record["plugins"].items():
 PY
 }
 
-# entry_state <path>: prints present when something is at <path>, a link whose target is gone
-# included; absent when nothing is and the directory that would hold it was searched; and unknown
-# and why otherwise, as for an ancestor the gate may not search or a link along the way whose target
-# is gone, so a surface the gate cannot see is never read as one that is not there. A name that is
-# no UTF-8, a link's target among them, is written with its bytes escaped, as Python writes an
-# error, never a write that fails and stops the gate with no verdict.
 entry_state() {
   if ! gate_reader_call state "$1" || [ "${reader_answer[0]-}" != ok ]; then
     printf 'unknown %s: the gate'"'"'s path reader did not answer\n' "$1"
@@ -133,21 +101,10 @@ entry_state() {
   printf '%s\n' "${reader_answer[1]}"
 }
 
-# utf8 <text>: true when <text> is UTF-8. It is false too when the reader does not answer, which is
-# no proof either way, so the caller reads reader_answer: no when the reader answered that <text> is
-# no UTF-8, and anything else when it gave no such answer.
 utf8() {
   gate_reader_call utf8 "$1" && [ "${reader_answer[0]-}" = yes ]
 }
 
-# unresolved <link>: sets why to how resolving <link>, a link something is at, fails, as the words
-# after "a link to <its target>, which", and to nothing when <link> resolves. When nothing is at the
-# end of its chain, it does not exist when nothing is at its target either, read from the link's own
-# directory, and does not resolve when its target is there (a link whose target is gone). Any other
-# error, such as a directory along the way the gate may not search or a loop, is named: does not
-# resolve: <error>. A test of what is at the target reads each such error as nothing there. It
-# fails when the reader does not answer, so the caller names the link UNKNOWN and reads no silence
-# as either answer.
 unresolved() {
   why=
   gate_reader_call unresolved "$1" || return 1
@@ -158,13 +115,6 @@ unresolved() {
   esac
 }
 
-# plugin_trees <out>: the Oh My Pi plugin trees of this box, ~/.omp/plugins and each profile's, one
-# per NUL-terminated entry, into <out>; a profiles directory it cannot list, a link there whose
-# target is gone among them, fails, naming why. The reader sends each tree back as its own bytes;
-# it still refuses a profile whose name is no UTF-8, as the gate did when it handed paths to its
-# programs as arguments, so the gate's output for such a box is unchanged. A failure still writes
-# the trees found before it, ~/.omp/plugins, so the caller reads that tree too and names every
-# surface it could not see in one line.
 plugin_trees() {
   local tree failed=0 trees=()
   : >"$1"
@@ -186,9 +136,6 @@ plugin_trees() {
   return 1
 }
 
-# dotfiles_clients: the pi-envoy and claude-envoy of this developer box's dotfiles: the pins, and
-# the copies installed from them. Every plugin tree it must hold to the dotfiles is under HOME, so a
-# run with no HOME reads none of it.
 dotfiles_clients() {
   if [ -z "${HOME:-}" ]; then
     echo "UNKNOWN: dotfiles: HOME is not set, so this box's plugin trees (~/.omp, ~/.claude) cannot be found"
@@ -196,17 +143,6 @@ dotfiles_clients() {
     return
   fi
   local root=$dotfiles tree state own home outside="" unread="" pin installed label problem name path why
-  # The Python reader gets each path name unchanged over its pipe, the records under HOME and
-  # CLAUDE_CONFIG_DIR among them (entry_state, installed_claude_envoy). jq gets paths under the
-  # dotfiles directory and "$work/marketplace.json" in the gate's temporary directory. A launcher
-  # that reads its arguments as text (a mise shim) hands on each byte that is no UTF-8 as U+FFFD:
-  # jq then fails on a path where nothing is, and the gate prints UNKNOWN. printable's python3
-  # still takes non-ASCII text as an argument. A HOME, dotfiles directory or CLAUDE_CONFIG_DIR
-  # whose name is no UTF-8 is still UNKNOWN by name, and plugin_trees still refuses such a profile,
-  # as when the gate handed every path to its programs as arguments, so the gate's output for such
-  # a box is unchanged. Under that launcher with a TMPDIR whose name is no UTF-8, python3 cannot
-  # open its reader program, "$work/gate-reader.py". No question gets an answer. Each is UNKNOWN
-  # naming the reader, and python3's own error goes to the gate's stderr.
   for name in HOME "the dotfiles directory" CLAUDE_CONFIG_DIR; do
     case "$name" in
       HOME) path=$HOME ;;
@@ -225,9 +161,6 @@ dotfiles_clients() {
   done
   local package="$root/omp/plugins/node_modules/@sjawhar/pi-envoy"
   label="dotfiles omp/plugins/package.json"
-  # Each copy an Oh My Pi plugin tree holds must be the dotfiles' own, a directory inside the
-  # dotfiles once every link is resolved: `omp plugin link` puts a link to a checkout at that path,
-  # and a tree linked to the dotfiles would carry it inside them.
   home=$(readlink -f "$root" || true)
   own=$(readlink -f "$package" || true)
   state=$(entry_state "$package")
@@ -268,8 +201,6 @@ dotfiles_clients() {
     unknown=$((unknown + 1))
   else
     judge_release "$label" pi-envoy "$pin"
-    # The copy installed from the pin is what a new session loads; one left behind the pin by an
-    # install that did not finish is read on its own.
     if [ -e "$package" ]; then
       label="dotfiles omp/plugins installed @sjawhar/pi-envoy"
       if ! installed=$(jq -er 'select(.name == "@sjawhar/pi-envoy") | .version | strings' "$package/package.json" 2>/dev/null); then
@@ -283,10 +214,6 @@ dotfiles_clients() {
   dotfiles_claude_envoy "$root"
 }
 
-# dotfiles_claude_envoy <dotfiles>: the claude-envoy the dotfiles' Claude Code settings enable: each
-# copy installed in the dotfiles' Claude Code configuration, and the version the marketplace
-# legion-plugins serves to a new install. A copy recorded in any other Claude Code configuration,
-# ~/.claude or the CLAUDE_CONFIG_DIR this run is given, is UNKNOWN.
 dotfiles_claude_envoy() {
   local root=$1 label="dotfiles .claude/settings.json" record state own_record=absent name version enabled others marketplace repo ref query plugin range packed served
   local extra blank_key unread_value file shown_file shown_range shown_plugin registry kind
@@ -305,9 +232,6 @@ dotfiles_claude_envoy() {
       own_record=present
       continue
     fi
-    # A record is the dotfiles' own only when something is there and both paths resolve to it. A
-    # link that loops, or whose target is gone, is read below and fails naming why, even one that
-    # names the dotfiles' own path: two paths that resolve to one name where nothing is are no record.
     if [ -e "$record" ] && [ "$(readlink -f "$record")" = "$(readlink -f "$root/.claude/plugins/installed_plugins.json" || true)" ]; then
       continue
     fi
@@ -352,21 +276,11 @@ dotfiles_claude_envoy() {
     printf 'SKIPPED: %s enables no claude-envoy@legion-plugins\n' "$label"
     return
   fi
-  # Claude Code reads a github marketplace's repo, ref and path (the marketplace file's path in the
-  # repository, .claude-plugin/marketplace.json when none is set), and an npm plugin's package,
-  # version and registry (https://code.claude.com/docs/en/plugins/marketplace-reference). The gate
-  # reads each as Claude Code does, and a key it does not read is UNKNOWN, since it may move what is
-  # installed.
   if ! marketplace=$(jq -c '.extraKnownMarketplaces["legion-plugins"].source // {}' "$root/.claude/settings.json" 2>"$work/err"); then
     printf 'UNKNOWN: %s: cannot read the marketplace legion-plugins it names: %s\n' "$label" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
     return
   fi
-  # Bash drops NULs and trailing newlines from jq -r output in a command substitution. The path
-  # rule and the type checks read raw values. The path rule itself refuses a path the shell would
-  # change. Other field checks read the shell form, so they print the same lines as when each
-  # field had its own jq -r. The gate refuses any other value the shell would change, or a key it
-  # would read as empty, just before the fetch. NULs delimit the fields.
   local jq_fields='
     # Start only at the first newline of a run to avoid rescanning it.
     def shell_value: if type == "string" then split("\u0000") | join("") | sub("(?<!\n)\n+\\z"; "") else . end;
@@ -422,8 +336,6 @@ dotfiles_claude_envoy() {
     unknown=$((unknown + 1))
     return
   fi
-  # A `..` or `.` segment, or an empty one, would let GitHub's API (or the URL it is sent as) read a
-  # file the path does not name in the repository Claude Code clones.
   if [ "$path_ok" != true ]; then
     printf 'UNKNOWN: %s: the marketplace legion-plugins it names sets path %s, which is no plain path inside its repository\n' "$label" "$(printable "$path_json")"
     unknown=$((unknown + 1))
@@ -440,8 +352,6 @@ dotfiles_claude_envoy() {
     return
   fi
   shown_file=$(printable "$file")
-  # The ref is one query value and each segment of the path one path segment, so every character a
-  # URL reserves in them is percent-encoded.
   query=""
   [ -z "$ref" ] || query="?ref=$(jq -rn --arg ref "$ref" '$ref | @uri')"
   if ! gh api -H "Accept: application/vnd.github.raw+json" "repos/$repo/contents/$(jq -rn --arg file "$file" '$file | split("/") | map(@uri) | join("/")')${query}" >"$work/marketplace.json" 2>"$work/err"; then
@@ -486,22 +396,12 @@ dotfiles_claude_envoy() {
   fi
   shown_range=$(printable "$range")
   registry_args=()
-  # Claude Code takes a registry other than the box's default only over https, and npm answers from
-  # its default registry, with a warning on stderr, for a value it cannot read as a URL.
   if [ -n "$registry" ] && ! [[ $registry =~ ^https://[^[:space:]]+$ ]]; then
     printf 'UNKNOWN: %s: %s %s serves claude-envoy from registry %s, which is no https URL\n' "$label" "$repo" "$shown_file" "$(printable "$registry")"
     unknown=$((unknown + 1))
     return
   fi
   [ -z "$registry" ] || registry_args=("--registry=$registry")
-  # The marketplace's version is the spec npm installs from, and only a registry spec (a range, an
-  # exact version or a dist-tag) names a release. npm builds any other spec (a directory, a git
-  # repository, a tarball URL, an alias) from its source, running its `prepare` script even under
-  # --ignore-scripts (pacote 19.0.2, lib/dir.js:30-45, in npm 10.9.7), and its version comes from
-  # that source, not from a release; so such a spec is UNKNOWN before npm fetches it. npm's own
-  # parser classifies it: the npm-package-arg npm ships, found beside npm's npm-cli.js, which npm
-  # exec gives a command as npm_execpath, run by the node npm runs on, npm_node_execpath
-  # (@npmcli/config lib/set-envs.js:104-105).
   # shellcheck disable=SC2016 # npm exec's shell expands them, with the values npm gives it
   if ! kind=$(cd "$work" && env GATE_SPEC="@sjawhar/claude-envoy@$range" GATE_SPEC_TYPE="$spec_type_js" \
     npm exec --offline --yes=false -c '"$npm_node_execpath" -e "$GATE_SPEC_TYPE"' 2>"$work/err"); then
@@ -528,20 +428,11 @@ dotfiles_claude_envoy() {
     unknown=$((unknown + 1))
     return
   fi
-  # npm picks the version, as an install on this box does: `npm pack <spec> --dry-run --json` runs
-  # npm's own pick (npm-pick-manifest) under this box's npm configuration — the dist-tag its `tag`
-  # setting names, `before` (and on npm 11 `min-release-age`), deprecation, and the engines of the
-  # node and npm it runs on — and answers the one version an install takes, so the gate keeps no
-  # pick of its own to fall behind npm's rules. It runs in $work, a directory with no package.json
-  # or .npmrc, so no project's npm configuration applies: a plugin is installed outside any
-  # project. The dry run fetches the tarball into npm's cache and writes nothing else, and
-  # --ignore-scripts keeps npm from running any script of the package.
   if ! packed=$(cd "$work" && npm pack "@sjawhar/claude-envoy@$range" --dry-run --ignore-scripts --json "${registry_args[@]}" 2>"$work/err"); then
     printf 'UNKNOWN: %s: npm cannot resolve @sjawhar/claude-envoy@%s: %s\n' "$label" "$shown_range" "$(first_line "$work/err")"
     unknown=$((unknown + 1))
     return
   fi
-  # npm answers a list of the one package it packed, holding its name and version.
   if ! served=$(jq -er 'if type == "array" and length == 1 and (.[0] | type == "object")
       and .[0].name == "@sjawhar/claude-envoy" then .[0].version | strings else empty end' <<<"$packed" 2>/dev/null); then
     printf 'UNKNOWN: %s: npm answers no version of @sjawhar/claude-envoy for %s\n' "$label" "$shown_range"

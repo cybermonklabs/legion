@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// armedClock is a clocktest.Fake that records the wall-clock instant of the most recent
-// WithTimeout call since construction or resetArm, before delegating to the embedded Fake. Because
-// the record is written before the Fake arms the timer, any observer that sees the timer in
-// Fake.Armed() is guaranteed to see that arm's exact wall instant in armWall (not the later moment
-// when the observer noticed it).
 type armedClock struct {
 	*clocktest.Fake
 
@@ -56,9 +51,6 @@ func (c *armedClock) armWall() (time.Time, bool) {
 	return c.wall, c.armed
 }
 
-// startedTransport is an http.RoundTripper that records, for the first RoundTrip since
-// construction or reset, the wall instant when RoundTrip began, the request context's deadline,
-// and the wall instant when the response body first reached io.EOF or was closed.
 type startedTransport struct {
 	base http.RoundTripper
 
@@ -156,14 +148,6 @@ func (b *doneBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-// holdCallersTimeout holds an external caller to its own wall-clock deadline less the route bound
-// the fake stands for. Each row's first caller to give up is another process in production
-// (agent-secrets, Dispatch, an OAuth provider caller, or an edge listener) whose HTTP client
-// timeout runs on its own wall clock with no broker event reaching it, while the broker's route
-// bound runs on a clocktest.Fake that the test advances at once. While the fake stands in for the
-// bound, the caller's own client timeout would otherwise still have nearly its whole wall-clock
-// span left after the fake moves, hiding a broker that takes longer than the margin between bound
-// and caller timeout to write its failure.
 type holdCallersTimeout struct {
 	t        *testing.T
 	caller   string

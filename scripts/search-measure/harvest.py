@@ -22,11 +22,11 @@ import os
 from corpus import JsonlWriter, say, write_json, write_jsonl
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, pmap, require_under_tmpdir
 
-# A harvest holds the answers of one chunk at a time - the markdown of CHUNK documents, or the
-# comments, asks and messages of CHUNK issues - and writes each row as it comes: a deployment's
-# documents alone are more than a gigabyte of markdown, and a harvest that held every answer until
-# the last one came passed the memory of the pod it ran in. The rows, and their order, are the same
-# whatever the chunk.
+
+
+
+
+
 CHUNK = 400
 
 
@@ -54,9 +54,9 @@ def main():
     write_json(out, "projects.json", [{"key": p["key"], "name": p["name"]} for p in projects])
     say(f"{len(projects)} projects")
 
-    # Each project's issues in one unpaged request: without limit or offset the route answers every
-    # matching issue as one array from one query, where offset pages over a list that sorts by
-    # status and rank would skip or repeat an issue that a write moves across a page boundary.
+
+
+
     issues = []
     for project in projects:
         rows = dispatch.get(f"/api/v1/issues?project={project['key']}")
@@ -69,9 +69,9 @@ def main():
     keys = [issue["key"] for issue in issues]
     loaded = set(keys)
 
-    # Every artifact of a project, in one list per project: the route answers an issue's
-    # documents as well as the project's own, so a corpus of 13,000 documents costs one request
-    # per project rather than one per issue.
+
+
+
     artifacts, seen = [], set()
     project_lists = pmap(
         lambda key: dispatch.get(f"/api/v1/projects/{key}/artifacts"),
@@ -91,9 +91,9 @@ def main():
             seen.add(artifact["id"])
     say(f"{len(artifacts)} documents from the project lists")
 
-    # An issue's primary document - its spec, the one document a search for a sentence of a spec
-    # has to find - is the one artifact that list leaves out (`and not is_primary`), so it is
-    # read from the issue's own list.
+
+
+
     with_primary = [issue["key"] for issue in issues if issue.get("primary_artifact_id")]
     issue_lists = pmap(
         lambda key: dispatch.get(f"/api/v1/issues/{key}/artifacts"), with_primary, workers, "primary documents", every=1000

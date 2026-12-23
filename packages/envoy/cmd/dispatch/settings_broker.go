@@ -25,17 +25,8 @@ var _ = declareSettingGroup(settingGroup{
 	},
 })
 
-// brokerSettings are the merge bot's broker settings in the order a refusal names them.
 var brokerSettings = []string{"DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE"}
 
-// mergeBotBroker is the three broker settings as the boot takes them: none set is no broker, and
-// all three set the broker whose profiles the merge bot writes with. A partial set is refused under
-// each setting left unset; a URL that is no absolute http(s) URL, or carries a credential, and a
-// certificate file that cannot be read or holds no certificate, are each refused under their own
-// setting and never print its value. Under the test hooks, DISPATCH_TEST_BROKER_IAM_URL names where
-// the broker's identity token is minted; beside no broker it would configure nothing, and is
-// refused. Each broker setting that is set, and DISPATCH_TEST_BROKER_IAM_URL beside any of them, is
-// judged on its own, in a partial set as well, so config check names every one that is wrong.
 func mergeBotBroker(env settingValues, testHooksEnabled bool, problems *settingProblems) brokertokens.Config {
 	values := make([]string, len(brokerSettings))
 	var unset []string
@@ -88,8 +79,6 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool, problems *settingP
 	return cfg
 }
 
-// brokerURLSetting is DISPATCH_BROKER_URL's value as the broker session takes it, or why it is
-// refused.
 func brokerURLSetting(raw string) (string, error) {
 	broker, err := httpURLSetting("DISPATCH_BROKER_URL", "the secrets broker's URL", raw)
 	if err != nil {
@@ -98,15 +87,12 @@ func brokerURLSetting(raw string) (string, error) {
 	if !cipherclient.TrustedBrokerURL(broker) {
 		return "", errors.New("DISPATCH_BROKER_URL must be an https URL, or http on a loopback host: Dispatch sends its identity token there")
 	}
-	// The session builds every broker route, and the audience its identity token is minted for, on
-	// this URL, so a path would break every request.
 	if parsed, err := url.Parse(broker); err != nil || parsed.Path != "" {
 		return "", fmt.Errorf("DISPATCH_BROKER_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(broker))
 	}
 	return broker, nil
 }
 
-// brokerCAFileRefusal is why DISPATCH_BROKER_CA_FILE's file is refused, or nil, naming no path.
 func brokerCAFileRefusal(path string) error {
 	if _, _, err := brokertokens.ReadCertificates(path); err != nil {
 		if errors.Is(err, brokertokens.ErrNoCertificate) {

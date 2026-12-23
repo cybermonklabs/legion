@@ -15,9 +15,6 @@ func validationInputs(t *testing.T, root string) []string {
 	return inputs
 }
 
-// Each model's share of the inputs is its own paths, each with its role, in
-// the manifest's order of the models, and ValidationInputs is those shares'
-// paths one after another.
 func TestValidationInputsByModelGivesEachModelItsOwnInputs(t *testing.T) {
 	f := newFixture(t)
 	f.addLean()
@@ -44,10 +41,6 @@ func TestValidationInputsByModelGivesEachModelItsOwnInputs(t *testing.T) {
 	}
 }
 
-// A Go comparison's paths carry their roles too: its module's go.mod, its
-// package directory, each other module of its workspace, the root go.work's
-// members and the module a local replacement names alike, and the path each
-// local replacement declares.
 func TestValidationInputsByModelGivesAGoComparisonsPathsTheirRoles(t *testing.T) {
 	f := newFixture(t)
 	test := f.addGo(f.model, "replay")
@@ -73,8 +66,6 @@ func TestValidationInputsByModelGivesAGoComparisonsPathsTheirRoles(t *testing.T)
 	}
 }
 
-// A model that names no code, fault, input or Go test still reads its
-// directory, so no model's share is empty.
 func TestAModelThatNamesNothingElseReadsItsDirectory(t *testing.T) {
 	f := newFixture(t)
 	f.model["faults"] = []fields{}

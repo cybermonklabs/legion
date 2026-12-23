@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/going"
 )
 
-// transformIssues is the rows of one list read of a run: seven issues of DEMO, with a status, an
-// estimate (one with none), the time each closed (two still open) and their labels.
 var transformIssues = []map[string]any{
 	{"key": "DEMO-1", "status": "done", "estimate": 3, "closed_at": "2026-11-02T10:00:00Z", "labels": []string{"bug"}},
 	{"key": "DEMO-2", "status": "done", "estimate": 5, "closed_at": "2026-11-04T09:00:00Z", "labels": []string{"bug", "ui"}},
@@ -24,16 +22,11 @@ var transformIssues = []map[string]any{
 	{"key": "DEMO-7", "status": "done", "estimate": 0.5, "closed_at": "2026-11-12T08:00:00Z", "labels": []string{"ui"}},
 }
 
-// issuePage is the saved result of step, call 1: the issues of DEMO from offset, at most limit of
-// them, as the issue list answers a paged read, {issues, total, limit, offset} (listPage).
 func issuePage(t *testing.T, step, offset, limit int) going.Result {
 	t.Helper()
 	return listPage(t, transformIssues, step, offset, limit)
 }
 
-// listPage is the saved result of step, call 1: the rows of issues, the issues of DEMO, from
-// offset, at most limit of them, as the issue list answers a paged read, {issues, total, limit,
-// offset}, read with that offset and that limit.
 func listPage(t *testing.T, issues []map[string]any, step, offset, limit int) going.Result {
 	t.Helper()
 	end := min(offset+limit, len(issues))
@@ -45,7 +38,6 @@ func listPage(t *testing.T, issues []map[string]any, step, offset, limit int) go
 	return going.Result{Step: step, Call: 1, Tool: "dispatch_issues", Arguments: arguments, Status: 200, Body: body}
 }
 
-// draw parses spec and draws it from results, answering its rows as JSON.
 func draw(t *testing.T, spec string, results ...going.Result) (string, error) {
 	t.Helper()
 	block, err := going.ParseRunBlock(json.RawMessage(spec))
@@ -178,8 +170,6 @@ func TestEachTransformMakesItsNumber(t *testing.T) {
 		}
 	})
 
-	// Pages of one list whose arguments differ only in all or json, which say how the list is read
-	// or printed, are pages of one read.
 	t.Run("pages of one list read with all or json as well are one read", func(t *testing.T) {
 		first, second, last := issuePage(t, 2, 0, 3), issuePage(t, 4, 3, 3), issuePage(t, 6, 6, 3)
 		first.Arguments = json.RawMessage(`{"project":"DEMO","limit":3,"offset":0,"json":true}`)
@@ -204,8 +194,6 @@ func TestEachTransformMakesItsNumber(t *testing.T) {
 	})
 }
 
-// runChain runs chain, written as a block spec writes it, over rows, a JSON list of objects read as
-// a saved result is, and answers the rows it leaves as JSON, or its refusal.
 func runChain(t *testing.T, chain, rows string) (string, error) {
 	t.Helper()
 	var steps going.Chain
@@ -257,7 +245,6 @@ func TestAGroupHoldsEachRowOnce(t *testing.T) {
 	}
 
 	t.Run("a refusal cuts the value it names where a character starts", func(t *testing.T) {
-		// {"name":" is 9 bytes and each é 2, so the 80th byte falls inside an é.
 		_, err := runChain(t, `[{"op":"group","field":"owner"},{"op":"count"}]`, `[{"owner":{"name":"`+strings.Repeat("é", 60)+`"}}]`)
 		if err == nil || !strings.Contains(err.Error(), "which no group is made of") || !utf8.ValidString(err.Error()) {
 			t.Fatalf("a group by an object was answered %q, want it refused in valid UTF-8", err)
@@ -468,8 +455,6 @@ func TestASecondGroupSplitsEachGroup(t *testing.T) {
 func TestALaterAggregateReadsTheRowsOfTheGroups(t *testing.T) {
 	const rows = `[{"key":"A","status":"done","estimate":1},{"key":"B","status":"done","estimate":1},{"key":"C","status":"todo","estimate":2},` +
 		`{"key":"D","status":"todo","estimate":6},{"key":"E","status":"todo","estimate":6},{"key":"F","status":"in_progress","estimate":6},{"key":"G","status":"todo"}]`
-	// By estimate, the rows make the groups 1 (A and B), 2 (C), 6 (D, E and F) and none (G). The
-	// filter keeps the first three, whose estimates are 1, 2 and 6.
 	const counted = `{"op":"group","field":"estimate"},{"op":"count","as":"n"},`
 	const kept = `{"op":"filter","field":"estimate","is_not":"none"},`
 	for _, row := range []struct{ op, groups, members string }{
@@ -497,7 +482,6 @@ func TestALaterAggregateReadsTheRowsOfTheGroups(t *testing.T) {
 		})
 	}
 
-	// By status, the rows make the groups done (A and B), todo (C, D, E and G) and in_progress (F).
 	for _, row := range []struct{ name, chain, want string }{
 		{
 			name:  "a sum of the column a count wrote, straight after the count, reads the rows of the groups",
@@ -528,9 +512,6 @@ func TestALaterAggregateReadsTheRowsOfTheGroups(t *testing.T) {
 		})
 	}
 
-	// The blocked issues of a project: DEMO-31 alone is blocked, by DEMO-30. A sum of the column a
-	// count wrote, after a filter that keeps the groups with a blocker, adds the counts those groups
-	// hold, whatever the count's column is named; the control counts the kept groups with no sum.
 	const blocked = `[{"key":"DEMO-29","blocked_by":[]},{"key":"DEMO-30","blocked_by":[]},{"key":"DEMO-31","blocked_by":["DEMO-30"]},{"key":"DEMO-32","blocked_by":null}]`
 	for _, row := range []struct{ name, chain, want string }{
 		{
@@ -591,8 +572,6 @@ func TestAnySplitOfAListIntoPagesReadsAsWholeAndWithAPageLeftOutIsRefused(t *tes
 		for index := range issues {
 			issues[index] = map[string]any{"key": fmt.Sprintf("DEMO-%d", index+1), "status": statuses[random.IntN(len(statuses))]}
 		}
-		// Each row past the first starts a page at a share of the split's own, so the splits run
-		// from one page to a page a row.
 		share := random.Float64()
 		starts := []int{0}
 		for at := 1; at < len(issues); at++ {

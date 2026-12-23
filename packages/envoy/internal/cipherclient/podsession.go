@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// ReadPodIdentity reads the projected token and its claimed pod UID. Only the broker authenticates it.
 func (t ProjectedToken) ReadPodIdentity(ctx context.Context) (token, uid string, err error) {
 	token, _, err = t.Token(ctx)
 	if err != nil {
@@ -61,13 +60,11 @@ func (s *AccountSession) registerPod(ctx context.Context) (*accountSession, erro
 	if err != nil {
 		return nil, err
 	}
-	// A restarted process has no key for its predecessor's slot, which can outlive it.
 	return s.enroll(ctx, key, launcher, login.CredentialID, map[string]string{
 		"kind": "pod", "runtime_id": uid, "pod_token": token, "slot": "session-" + strings.ToLower(rand.Text()),
 	})
 }
 
-// Check compact encoding only. The broker verifies the token and binds the runtime to the pod.
 func projectedPodUID(token string) (string, error) {
 	header, payload, ok := strings.Cut(token, ".")
 	payload, signature, signed := strings.Cut(payload, ".")

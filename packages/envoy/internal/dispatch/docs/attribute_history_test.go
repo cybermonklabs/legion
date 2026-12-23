@@ -131,22 +131,6 @@ func requireStatedBy(t *testing.T, what string, tuple graphstore.Tuple, cause ve
 	}
 }
 
-// An attribute's history and a relation's are one read, and that holds for what the production
-// writer states and not only for tuples a test writes by hand. One block of a document is
-// written through the real version write path four times: the request that creates the document
-// (api's storeArtifact, IndexDocumentReferences), then three named versions (NamedVersion, the
-// version's event, graphstore.Caused). The block index states the block's state
-// attribute three times - live, gone when a version drops it, live when the next brings it
-// back - and its part_of relation three times - the document asserted, then retracted, and the
-// block that comes to hold it asserted. graphstore.History reads both.
-//
-// The attribute's history is three values, in the order they were written, each with the time,
-// the writer and the event of the version that stated it, and the relation's history is the
-// same read: the two are compared row by row for their shape. The node row's state column is
-// the newest value. No statement of the run updates or deletes a tuple row, which is read off
-// the tuple log's row count, highest sequence and every earlier row before and after each
-// write. And a value is no node, so with every cutover row on, the view's tuple arm answers the
-// block's own edge and no edge whose far end is one of its values.
 func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

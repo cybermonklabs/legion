@@ -2,12 +2,10 @@ import { dispatchToolSpecs } from "@legion/contracts";
 import type { CommandSurface, FieldInfo } from "./dispatch-command-types";
 
 export interface CommandFlagRow {
-  /** The flag as written, with its value placeholder: `--issue <text>`. */
   readonly flag: string;
   readonly text: string;
 }
 
-/** The command's flags with their value placeholders and what each sends, for help and docs. */
 export function renderFlagTable(
   tool: string,
   surface: CommandSurface,
@@ -30,7 +28,6 @@ export function renderFlagTable(
   return [...positionals, ...flags];
 }
 
-/** One command's help: its description, each flag, and an example. */
 export function renderCommandHelp(
   tool: string,
   surface: CommandSurface,
@@ -56,9 +53,6 @@ export function renderCommandHelp(
   ].join("\n");
 }
 
-/** Every command, each spec's and then each outside the specs, with the first sentence of what it
- *  does, and the commands of `hostless`, the tools that also run where no host is found
- *  (`hostlessTools` of the command table, which `dispatch-command.ts` cannot import). */
 export function renderCommandsHelp(
   outside: readonly { readonly name: string; readonly sentence: string }[],
   commandName: (tool: string) => string,

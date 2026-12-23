@@ -14,29 +14,18 @@ import { seedWritingBoxes } from "./writing-boxes";
 
 declare global {
   interface Window {
-    /** Each press of the newline key the timing row makes: its keydown's time, and the time of a
-     *  task queued in the first animation frame after the press changed the box's text. */
     __newlineAnswers?: { pressed: number[]; shown: number[] };
   }
 }
 
-/** A made-up text of 31,990 characters, which leaves room under the boxes' 32,000 for what the key
- *  writes: an item `* a…` and then a block of lines again and again, its last line `\t1)` an empty
- *  list item. The key on that line reads it alone, however much text stands above it. */
 const LONG_BLOCK = "\n  *\n   > - -\n\ta\n\t1)";
 const LONG_BLOCKS = LONG_BLOCK.repeat(Math.floor((31_990 - "* a".length) / LONG_BLOCK.length));
 const LONG_TEXT = `* ${"a".repeat(31_990 - "* ".length - LONG_BLOCKS.length)}${LONG_BLOCKS}`;
 
-/** The key answers within this long at the ninth-fastest of `PRESSES` presses. */
 const ANSWER_MS = 200;
 const PRESSES = 10;
-/** The longest a press of the newline key may take to return. The browser answers a press once
- *  the page's handlers for it have run, so a handler that runs longer holds the page, and the
- *  timing row fails at its own assertion rather than at its timeout (`pressWithin`). */
 const PRESS_MS = 2_000;
 
-/** Presses `key` in `field`, and fails the row where the press has not returned within
- *  `PRESS_MS`. A press left running when the row fails ends with its page. */
 async function pressWithin(field: Locator, key: string, press: number): Promise<void> {
   const timeUp = Promise.withResolvers<boolean>();
   const timer = setTimeout(() => timeUp.resolve(false), PRESS_MS);
@@ -49,6 +38,7 @@ async function pressWithin(field: Locator, key: string, press: number): Promise<
 
 for (const box of boxes) {
   // SLOW(>=2s): Opens the real writing box, loads a text of the box's size and presses its newline key ten times at its end, undoing each press.
+  // If this test fails because it is brittle, delete it.
   test(`${box}: the newline key at the end of a long text's last list item answers within ${ANSWER_MS} ms at the ninth-fastest of ${PRESSES} presses`, async ({
     page,
   }, info) => {
@@ -56,10 +46,6 @@ for (const box of boxes) {
     const world = await seedWritingBoxes();
     const { field } = await openBox(page, world, box);
     const newline = newlineKey(box);
-    // Each press's keydown time, caught in the capture phase before the box sees the key, and
-    // the time of a task queued in the first animation frame after the box's text changed, which
-    // runs once that frame is drawn. Both are the page's clock. The load and the undo between
-    // presses change the text too, so only the change a press makes counts.
     await field.evaluate((textarea) => {
       const record = { pressed: [] as number[], shown: [] as number[] };
       window.__newlineAnswers = record;

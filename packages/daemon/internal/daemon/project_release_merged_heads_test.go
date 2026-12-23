@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// mergedHeadsRelease releases, or dry-runs, the one pod of LEGION-208, in which no role process
-// runs, so its launcher reads its workspace (launcherRead), over a record whose merged heads are
-// heads or whose read of them fails with err.
 func mergedHeadsRelease(t *testing.T, pods *releasePods, heads []string, err error, dryRun bool) api.ReleasedSandbox {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -42,12 +39,6 @@ func mergedHeadsRelease(t *testing.T, pods *releasePods, heads []string, err err
 	return releaseLine(t, view, launcherReadPod)
 }
 
-// The release reads a pod in which no role process runs through its launcher with the merged
-// heads the issue's record names, as the idle release's check of a pod no claim owns does
-// (readWithMergedHeads): a squash merge leaves the merged branch's commits on no remote branch,
-// and without its heads the launcher would count them as work that no push keeps, so the pod of a
-// merged issue would be deleted as one that lost work. A record whose merged heads cannot be read
-// is a read not made, so the pod is deleted unread and the line says why.
 func TestProjectReleaseLauncherReadLeavesOutTheMergedHeadsTheRecordNames(t *testing.T) {
 	t.Parallel()
 	merged := []string{"0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"}
@@ -58,8 +49,7 @@ func TestProjectReleaseLauncherReadLeavesOutTheMergedHeadsTheRecordNames(t *test
 		err     error
 		outcome api.ReleaseOutcome
 		reason  string
-		// sent is the merged heads the one launcher read is sent; nil where no read is made.
-		sent [][]string
+		sent    [][]string
 	}{
 		{name: "the record names the heads of the merged pull request", heads: merged, outcome: api.ReleaseDeletedClean,
 			reason: releaseLauncherRead, sent: [][]string{merged}},

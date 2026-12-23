@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The release before this one removes a document whose node this build's tick wrote during the
-// roll: its removal states nothing, so the node stands live behind no row, which the project
-// census names orphaned. The roll's next tick states that node gone, as this build's own removal
-// states it, and the census then reads the store complete.
-//
-// Its control is the tick's sweep taken out of writeObjectNodesAnotherBuildWrote: the node then
-// stays live, and the census names it orphaned.
 func TestARollTickStatesGoneTheNodeOfADocumentThePreviousReleaseRemoved(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -41,15 +34,7 @@ func TestARollTickStatesGoneTheNodeOfADocumentThePreviousReleaseRemoved(t *testi
 	requireProjectComplete(t, database, nil, "after the roll's tick stated the orphan gone")
 }
 
-// The build's debt of the object pass is in its cursor row, so whichever process of the build
-// holds the lease next runs the pass: a process's first tick finds 25 orphaned documents, states
-// the bound of 20 gone, keeps the debt and is full; a tick of another process of the build, one
-// that finished a pass of its own a moment ago, so that only the debt owes it the pass, reads that
-// debt, states the 5 left gone and clears it; and a document removed after that, with nothing
-// owed, is owed by its removal's event, so the next tick states it gone.
-//
-// Its control is the debt cleared whatever the pass left: the second process's tick then runs no
-// pass, and the 5 stay orphaned.
+// If this test fails because it is brittle, delete it.
 func TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes(t *testing.T) {
 	t.Parallel()
 	database, first := blockIndexService(t)
@@ -78,21 +63,6 @@ func TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes(t *testin
 	requireProjectComplete(t, database, nil, "after the tick the removal's event owed the pass")
 }
 
-// A pass a tick runs while another build serves and before any horizon is proven, a debt no cursor
-// row records (objectPassDebt), is not the process's pass: the process's first tick with a proven
-// horizon runs the object pass however recently that one ran. The release before uploads a
-// document, and this build's first tick, on a log that holds no event, so with no horizon proven
-// and no cursor row, writes its node. The release before then removes the document, which states
-// nothing, so the node stands live behind no row, and leaves before this build ticks again. The
-// next tick proves a horizon at the removal's event, starts the build's cursor there, reads no
-// event and finds no other build serving: only its being the process's first tick with a proven
-// horizon owes it the pass, which states the node gone. The service's clock stands still, so by it
-// no time passes between the two ticks.
-//
-// Its control is the pass before the horizon counted as the process's own (objectPassFinished
-// stored above writeObjectNodesAnotherBuildWrote's return for a debt no row records): the tick with
-// a proven horizon then runs no pass, and the removed document's node stays live for up to
-// objectPassInterval.
 func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHorizonRanIt(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

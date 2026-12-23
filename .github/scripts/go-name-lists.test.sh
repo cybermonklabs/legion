@@ -633,9 +633,12 @@ printf 'package telemetry\n\nimport "testing"\n\nfunc TestOneRecord(t *testing.T
   > "$root/$telemetry_dir/telemetry_test.go"
 telemetry_part() {
   local name=$1 tags=$2 run=$3 inner_tags=${4:-ci-inner,manual}
-  RULE_ENV="TELEMETRY_STORE_IMAGE_HELPER=helper" rule "$telemetry_pkg:$name" sh_test - "$tags" \
-    "$telemetry_pkg:${name}_inner" 900 "\$(rootpath :${name}_inner)" -test.run "$run"
-  RULE_ENV="TELEMETRY_STORE_IMAGE_HELPER=helper" rule "$telemetry_pkg:${name}_inner" go_test auto "$inner_tags" \
+  RULE_SERVICE="$telemetry_pkg:${name}_service" rule "$telemetry_pkg:$name" timed_service_test - "$tags" \
+    "$telemetry_pkg:${name}_service,$telemetry_pkg:${name}_inner" 900 "\$(rootpath :${name}_service)" -test.run "$run"
+  RULE_TEST="$telemetry_pkg:${name}_run" rule "$telemetry_pkg:${name}_service" service_test - "manual,ci-service-inner" \
+    "$telemetry_pkg:${name}_inner" -test.run "$run"
+  rule "$telemetry_pkg:${name}_run" sh_test - "manual,ci-service-inner" "$telemetry_pkg:${name}_inner"
+  rule "$telemetry_pkg:${name}_inner" go_test auto "$inner_tags" \
     "$telemetry_pkg:all_files" -test.run "$run"
 }
 defaults
@@ -643,22 +646,22 @@ extra="$(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all
 run_check telemetry_no_parts
 check "an empty set of telemetry container parts exits 1" "$(is "$status" 1)"
 check "the error names the missing parts" "$(contains "$out" "$telemetry_pkg: no container parts were found")"
-extra="$(telemetry_part telemetry_containers_one_record_test 'requires-docker,resources:memory:1500' '^(TestOneRecord)$$')
-$(telemetry_part telemetry_containers_1_test 'requires-docker' '^(TestAnother)$$' 'ci-inner,manual,resources:memory:1500')"$'\n'
+extra="$(telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$')
+$(telemetry_part telemetry_containers_1_test 'block-network' '^(TestAnother)$$' 'ci-inner,manual,resources:memory:1500')"$'\n'
 run_check telemetry_missing_memory
 check "a reservation on the inner, but not the public part, exits 1" "$(is "$status" 1)"
 check "the error names the unreserved public part" \
   "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
 check "the reserved part is not named" "$(is "$(grep -c . <<<"$out")" 1)"
-extra="$(telemetry_part telemetry_containers_one_record_test 'requires-docker,resources:memory:1500' '^(TestOneRecord)$$')
-$(telemetry_part telemetry_containers_1_test 'requires-docker,resources:memory:1499' '^(TestAnother)$$')"$'\n'
+extra="$(telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$')
+$(telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1499' '^(TestAnother)$$')"$'\n'
 run_check telemetry_small_memory
 check "a smaller reservation exits 1" "$(is "$status" 1)"
 check "the error names the part with the smaller reservation" \
   "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
-extra="$(telemetry_part telemetry_containers_one_record_test 'requires-docker,resources:memory:1500' '^(TestOneRecord)$$')
-$(telemetry_part telemetry_containers_1_test 'requires-docker,resources:memory:1500' '^(TestAnother)$$')
-$(telemetry_part telemetry_containers_no_loss_test 'requires-docker,resources:memory:3000' '^(TestNoLoss)$$')
+extra="$(telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$')
+$(telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1500' '^(TestAnother)$$')
+$(telemetry_part telemetry_containers_no_loss_test 'block-network,resources:memory:3000' '^(TestNoLoss)$$')
 $(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files")"$'\n'
 run_check telemetry_reserved
 check "the control: every part reserves 1,500 MB or more, a two-replica part's more, and the ordinary test needs no reservation" "$(is "$status" 0)"

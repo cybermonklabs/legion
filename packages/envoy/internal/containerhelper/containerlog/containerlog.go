@@ -1,7 +1,3 @@
-// Package containerlog writes what a container logs to a file as it comes, for the image helper
-// commands (internal/testnats/cmd/natsimage, internal/eventstoreimage), whose starts hand their
-// containers' output to the file a start names (containerhelper's Starter). It links
-// testcontainers-go, which containerhelper does not, so only those commands import it.
 package containerlog
 
 import (
@@ -11,7 +7,6 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
-// To is a testcontainers log consumer that appends each line a container logs to file.
 func To(file *os.File) testcontainers.LogConsumer { return &consumer{file: file} }
 
 type consumer struct {

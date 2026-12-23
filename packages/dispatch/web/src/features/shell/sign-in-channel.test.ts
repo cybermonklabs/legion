@@ -9,9 +9,6 @@ import {
   type UnsentChange,
 } from "./sign-in-channel";
 
-/** A browser's tabs on one channel name: each channel it opens hears what every other posts, at
- *  once, as a `BroadcastChannel` hears its siblings - only sooner, so the fake clock decides every
- *  timing here. */
 function browser() {
   const channels = new Set<EventTarget>();
   return (): BroadcastChannel => {
@@ -28,10 +25,6 @@ function browser() {
   };
 }
 
-/** A browser's Web Locks, as `navigator.locks` grants them: one holder at a time per name, and
- *  every other request for that name queued in the order it was made, granted as the holder
- *  before it lets go. A request called off through its `signal` leaves the queue. `requested`
- *  records every name asked for, in order. */
 function browserLocks(): { locks: LockManager; requested: string[] } {
   const queues = new Map<string, (() => void)[]>();
   const held = new Set<string>();
@@ -80,9 +73,6 @@ function browserLocks(): { locks: LockManager; requested: string[] } {
   };
 }
 
-/** A tab on `open`'s browser: its channel, its page, and what its listener was told, each
- *  `[what, login]`; it answers a sign-out's question with `unsent`. `locks` is the browser's lock
- *  manager, as the page passes `navigator.locks`; with none, holds live on the renewal lease. */
 function tab(
   open: () => BroadcastChannel,
   unsent: readonly UnsentChange[] = [],
@@ -104,7 +94,6 @@ function tab(
   return { channel, heard, leave: () => page.dispatchEvent(new Event("pagehide")), signIns };
 }
 
-/** Runs `body` on the fake clock. */
 async function onFakeClock(body: () => Promise<void> | void): Promise<void> {
   jest.useFakeTimers();
   try {
@@ -114,12 +103,6 @@ async function onFakeClock(body: () => Promise<void> | void): Promise<void> {
   }
 }
 
-// W51, W58. Where the browser has no `navigator.locks` - a page outside a secure context - a
-// sign-out's hold on the person's writes in another tab is a lease: the signing-out tab says so
-// again every 2 s while its sign-out is out, and a holding tab lifts a hold it has not heard
-// renewed for 6 s, so a tab that crashes or is killed with its sign-out out holds nothing for
-// good. A tab that went that way said nothing of how its sign-out ended, so the hold ends as a
-// holder gone (`holderGone`), not as a sign-out refused.
 test("with no lock manager a sign-out's hold lapses 6 s after its tab last said so", async () => {
   await onFakeClock(() => {
     const open = browser();
@@ -131,14 +114,11 @@ test("with no lock manager a sign-out's hold lapses 6 s after its tab last said 
     signer.signIns.signingOut("alice");
     expect(holder.heard).toEqual([["signingOut", "alice"]]);
     jest.advanceTimersByTime(SIGN_OUT_RENEW_MS * 9);
-    // Said again every 2 s, it holds for as long as the sign-out is out, and is told once.
     expect(said.filter((data) => Reflect.get(Object(data), "signingOut") === "alice")).toHaveLength(
       10
     );
     expect(holder.heard).toEqual([["signingOut", "alice"]]);
 
-    // The signing tab dies without a word, just after its last renewal: nothing it posts reaches
-    // the others any more, and the hold lapses 6 s after that renewal.
     Object.assign(signer.channel, { postMessage: () => {} });
     jest.advanceTimersByTime(SIGN_OUT_LEASE_MS - 1);
     expect(holder.heard).toEqual([["signingOut", "alice"]]);
@@ -150,11 +130,6 @@ test("with no lock manager a sign-out's hold lapses 6 s after its tab last said 
   });
 });
 
-// W58. Where the browser has locks, the hold is the signing-out tab's lock: it lives as long as
-// that tab does, however late its timers run. A tab frozen or throttled with its sign-out out -
-// Chrome wakes a tab hidden over five minutes about once a minute - says so again far too
-// rarely for the lease, and must hold the person's writes all the same; only the browser taking
-// its lock back, when the tab closes, crashes or is discarded, ends the hold.
 test("with the browser's locks a hold outlives the lease, and ends when the lock is released", async () => {
   await onFakeClock(async () => {
     const open = browser();
@@ -166,15 +141,11 @@ test("with the browser's locks a hold outlives the lease, and ends when the lock
     await Promise.resolve();
     expect(holder.heard).toEqual([["signingOut", "alice"]]);
 
-    // The tab is frozen with its sign-out out: it says nothing again for minutes, and its lock
-    // keeps the hold anyway.
     Object.assign(signer.channel, { postMessage: () => {} });
     jest.advanceTimersByTime(SIGN_OUT_LEASE_MS * 20);
     await Promise.resolve();
     expect(holder.heard).toEqual([["signingOut", "alice"]]);
 
-    // The browser takes the lock back, as it does when the tab goes: the hold ends, and what
-    // became of the writes it held is the whoami read's to decide (`holderGone`).
     signer.leave();
     await Promise.resolve();
     await Promise.resolve();
@@ -185,11 +156,6 @@ test("with the browser's locks a hold outlives the lease, and ends when the lock
   });
 });
 
-// W58. Each sign-out's lock is its own tab's (`dispatch-sign-out:<login>:<tab>`), so two tabs
-// signing the same person out in the same instant neither wait on nor hold each other's: the
-// third tab waits on both, and the person's writes go out in no tab until both of those
-// sign-outs are over. One tab dying with the other's still out must leave the hold exactly where
-// it was.
 test("two tabs signing the same person out hold a third tab's writes until both are gone", async () => {
   await onFakeClock(async () => {
     const open = browser();
@@ -202,12 +168,9 @@ test("two tabs signing the same person out hold a third tab's writes until both 
     second.signIns.signingOut("alice");
     await Promise.resolve();
     expect(holder.heard).toEqual([["signingOut", "alice"]]);
-    // Four requests, two names: each tab's own lock, taken by it and waited on by the holder.
     expect(new Set(requested).size).toBe(2);
     for (const name of requested) expect(name.startsWith("dispatch-sign-out:alice:")).toBe(true);
 
-    // The first tab dies without a word: the browser takes back its lock alone, and the second
-    // tab's sign-out still holds the writes here.
     Object.assign(first.channel, { postMessage: () => {} });
     first.leave();
     jest.advanceTimersByTime(SIGN_OUT_LEASE_MS * 4);
@@ -215,7 +178,6 @@ test("two tabs signing the same person out hold a third tab's writes until both 
     await Promise.resolve();
     expect(holder.heard).toEqual([["signingOut", "alice"]]);
 
-    // The second goes too: only now are the writes nobody's to hold.
     Object.assign(second.channel, { postMessage: () => {} });
     second.leave();
     await Promise.resolve();
@@ -227,9 +189,6 @@ test("two tabs signing the same person out hold a third tab's writes until both 
   });
 });
 
-// W56. A tab that loads, or reloads, while another tab's sign-out is out hears of it on the
-// channel before its app mounts and its listener attaches. The hold must reach that listener all
-// the same: otherwise the tab resumes the very writes the person confirmed discarding.
 test("a listener attaching while a sign-out is out is told to hold at once", async () => {
   await onFakeClock(() => {
     const open = browser();
@@ -249,8 +208,6 @@ test("a listener attaching while a sign-out is out is told to hold at once", asy
     });
     expect(heard).toEqual([["signingOut", "alice"]]);
 
-    // The hold is the one it already had: it ends once, when that tab says how its sign-out
-    // ended, and is not held twice by the renewals in between.
     jest.advanceTimersByTime(SIGN_OUT_RENEW_MS * 2);
     signer.signIns.stillSignedIn("alice");
     expect(heard).toEqual([
@@ -265,7 +222,6 @@ test("a hold lifts at once when its tab goes, or says how its sign-out ended", a
     const open = browser();
     const holder = tab(open);
 
-    // A tab that goes says nothing of how its sign-out ended: it does not know.
     const gone = tab(open);
     gone.signIns.signingOut("alice");
     gone.leave();
@@ -286,13 +242,11 @@ test("a hold lifts at once when its tab goes, or says how its sign-out ended", a
       ["signingOut", "alice"],
       ["signedOut", "alice"],
     ]);
-    // An ended sign-out renews nothing, so nothing is held again or lifted twice.
     jest.advanceTimersByTime(SIGN_OUT_LEASE_MS * 2);
     expect(holder.heard).toHaveLength(6);
   });
 });
 
-// Each hold is its tab's: one tab's sign-out ending lifts nothing another tab's still holds.
 test("a hold is its tab's: the person's writes go on once no tab's holds them", async () => {
   await onFakeClock(() => {
     const open = browser();
@@ -312,18 +266,12 @@ test("a hold is its tab's: the person's writes go on once no tab's holds them", 
   });
 });
 
-// W53. A tab that does not answer a sign-out's question in time is taken for gone - closed
-// without a word, it would otherwise hold every later sign-out for the whole wait and add "any
-// unsent changes in your other Dispatch tabs" for good - until it next speaks: a late answer, or
-// its hello as it comes back from the back/forward cache.
 test("a tab that misses a question is dropped until it next speaks", async () => {
   await onFakeClock(async () => {
     const open = browser();
     const asker = tab(open);
-    // A tab whose app has not mounted, or whose page is frozen: it answers nothing.
     const page = new EventTarget();
     new SignInChannel(open(), page);
-    // A slow tab: it answers, but only once the question has been given up on.
     const slow = open();
     const asked: string[] = [];
     slow.addEventListener("message", (event) => {
@@ -335,13 +283,11 @@ test("a tab that misses a question is dropped until it next speaks", async () =>
     const first = asker.signIns.unsentElsewhere("alice");
     jest.advanceTimersByTime(OTHER_TABS_ANSWER_MS);
     expect(await first).toEqual({ unanswered: true, unsent: [] });
-    // Both taken for gone: the next question waits for no one.
     expect(await asker.signIns.unsentElsewhere("alice")).toEqual({
       unanswered: false,
       unsent: [],
     });
 
-    // The slow tab's late answer is it speaking again, and so is the frozen tab's hello.
     slow.postMessage({ answer: asked[0], tab: "slow", unsent: [] });
     const second = asker.signIns.unsentElsewhere("alice");
     jest.advanceTimersByTime(OTHER_TABS_ANSWER_MS);
@@ -357,9 +303,6 @@ test("a tab that misses a question is dropped until it next speaks", async () =>
   });
 });
 
-// W53. Each tab answers with its writes' keys, so a tab duplicated from another - which copied its
-// kept writes, and resumed them under the same keys - can be told apart from a tab with writes of
-// its own.
 test("every tab answers with the key and name of each write it would discard", async () => {
   await onFakeClock(async () => {
     const open = browser();

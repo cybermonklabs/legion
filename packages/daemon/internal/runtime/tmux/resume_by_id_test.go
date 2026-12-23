@@ -1,10 +1,5 @@
 package tmux
 
-// A claim can record the session its agent registered and no file of it (dispatch://INFRA-4108).
-// Under tmux its launch resumes the session by its id, from the file the daemon's own host finds
-// for it in the pane's sessions directory; a fresh agent names no session, and no pane resolves an
-// id on its own.
-
 import (
 	"context"
 	"errors"
@@ -19,22 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// resumeSessionID is the id of the session a pod's PI_SESSION_FILE named, captured in the
-// planner's pod on 2026-11-19, and resumeFolder the folder Oh My Pi kept it in, named for that
-// pod's working directory.
 const (
 	resumeSessionID = "01a1f5de-4835-7667-b005-e99e3e17edd3"
 	resumeFolder    = "--legion-workspaces-cybermonklabs-legion-infra-4108--"
 )
 
-// homed is a fake server runtime whose panes' HOME is under its state directory, so the pane's Oh
-// My Pi sessions directory (Launcher.SessionsDir) is paneSessions(f).
 func homed(t *testing.T) *fakeServerRuntime {
 	t.Helper()
 	return homedLogging(t, nil)
 }
 
-// homedLogging is homed with the runtime logging to log.
 func homedLogging(t *testing.T, log *slog.Logger) *fakeServerRuntime {
 	t.Helper()
 	return newFakeServerRuntimeWith(t, staticCredential, log, func(o *Options) {
@@ -42,7 +31,6 @@ func homedLogging(t *testing.T, log *slog.Logger) *fakeServerRuntime {
 	})
 }
 
-// openedCommand is the command of the pane the fake server opened, "" for none.
 func openedCommand(f *fakeServerRuntime) string {
 	for _, argv := range f.argvs {
 		if verb(argv) == "new-window" {
@@ -52,13 +40,6 @@ func openedCommand(f *fakeServerRuntime) string {
 	return ""
 }
 
-// A claim that records its session and no file of it is resumed from a folder of the pane's own
-// sessions directory (Launcher.SessionsDir), where Oh My Pi keeps the sessions of every working
-// directory: the newest regular file `*_<id>.jsonl` one folder down, which the pane's command
-// resumes as it resumes a recorded file, logged as the file found by its id. A directory of that
-// name, a session whose id shares the first 30 characters, a subagent's file and a file two
-// folders down are none of it. With no such file the Resume answers runtime.ErrSessionFileMissing,
-// naming the id and the directory, and opens no pane.
 func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -88,7 +69,6 @@ func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 		newest := filepath.Join(sessions, "--state-workspaces-acme-widgets-legion-43--", "2026-11-19T23-12-27-829Z_"+resumeSessionID+".jsonl")
 		writeSession(t, older, written)
 		writeSession(t, newest, written.Add(time.Hour))
-		// Each written after the newest, and none of them the session's file one folder down.
 		later := written.Add(2 * time.Hour)
 		writeSession(t, filepath.Join(sessions, resumeFolder, "2026-11-20T00-12-27-829Z_"+resumeSessionID[:30]+"28aa01.jsonl"), later)
 		writeSession(t, filepath.Join(strings.TrimSuffix(older, ".jsonl"), "0-scout.jsonl"), later)
@@ -126,9 +106,6 @@ func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 	})
 }
 
-// The lookup by the id matches the sessions directory and the id as written (sessionFileByID): a
-// sessions directory whose path holds glob characters is searched as it is, and finds the session
-// by its id, and an id holding `*` finds no other session's file.
 func TestTheLookupByIDMatchesTheSessionsDirectoryAndTheIDAsWritten(t *testing.T) {
 	t.Parallel()
 	sessions := filepath.Join(t.TempDir(), "home*[legion?", ".omp", "agent", "sessions")
@@ -144,22 +121,10 @@ func TestTheLookupByIDMatchesTheSessionsDirectoryAndTheIDAsWritten(t *testing.T)
 	}
 }
 
-// legacySessions is the Oh My Pi sessions directory under `<state_dir>/home/.local/share/omp`
-// (legacySessionsDir): the one a pane whose XDG_DATA_HOME is `<state_dir>/home/.local/share`
-// keeps its sessions in, as a homed runtime's panes did while the runtime set that variable
-// itself. A launch searches it only once it holds a session: with no `omp` directory under that
-// data home, Oh My Pi roots the profile at the config root instead, which is the pane's own
-// directory.
 func legacySessions(f *fakeServerRuntime) string {
 	return filepath.Join(f.stateDir, "home", ".local", "share", "omp", "sessions")
 }
 
-// A claim that records only a session id resumes a session this daemon's panes left in the
-// sessions directory under `<state_dir>/home/.local/share/omp`, which a launch searches after the
-// pane's own: the pane resumes the file where it is, and the launch warns once, naming that
-// directory. The pane's own directory comes first, so a copy there is resumed though the
-// directory under `<state_dir>/home` holds a newer one, and nothing is warned of it. A session in
-// neither directory is runtime.ErrSessionFileMissing naming both, and opens no pane.
 func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
 	t.Parallel()
 	const warning = "tmux runtime: the session is in the sessions directory under <state_dir>/home/.local/share/omp; resuming it there"
@@ -213,8 +178,6 @@ func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
 
 	t.Run("a session in neither", func(t *testing.T) {
 		f := homed(t)
-		// Another session's file, so the directory under <state_dir>/home is there to be searched
-		// and named.
 		writeSession(t, filepath.Join(legacySessions(f), resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID[:30]+"28aa01.jsonl"), time.Now())
 
 		err := resume(t, f)
@@ -228,10 +191,6 @@ func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
 	})
 }
 
-// A pane sessions directory the daemon cannot read may hold the session, so a resume by the id
-// whose search cannot read it is a failure to look, not the session found nowhere: its error wraps
-// no runtime.ErrSessionFileMissing, which the claim's machine would answer by forgetting the
-// session, and it opens no pane. The machine charges it as a launch failure and tries again.
 func TestAResumeByIDThatCannotReadThePanesSessionsDirectoryIsNoMissingSession(t *testing.T) {
 	t.Parallel()
 	f := homed(t)
@@ -251,12 +210,6 @@ func TestAResumeByIDThatCannotReadThePanesSessionsDirectoryIsNoMissingSession(t 
 	}
 }
 
-// A folder of the pane's sessions directory that the search cannot read holds no session Oh My Pi
-// could resume, since the search runs as the user Oh My Pi runs as, so the search skips it and
-// the launch goes on as it would without the folder, whether it names the session by its id or by
-// a recorded file that is gone: it resumes the session's file from another, readable folder, or,
-// with the session nowhere else, answers runtime.ErrSessionFileMissing and opens no pane. Either
-// way it logs one warning naming the claim and the folder it skipped, with why.
 func TestAResumeWhoseSearchSkipsAFolderItCannotReadNamesItInAWarning(t *testing.T) {
 	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
@@ -306,8 +259,6 @@ func TestAResumeWhoseSearchSkipsAFolderItCannotReadNamesItInAWarning(t *testing.
 	}
 }
 
-// A fresh agent names no session: a Spawn naming one by its id, or asking the agent's own command
-// to resolve one, is refused as one naming a session file is, and opens no pane.
 func TestTmuxSpawnRefusesAResumeSession(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(*runtime.SpawnSpec){
@@ -328,10 +279,6 @@ func TestTmuxSpawnRefusesAResumeSession(t *testing.T) {
 	}
 }
 
-// The tmux runtime looks a session up by its id on the daemon's own host, so it never answers
-// runtime.ErrSessionLookupUnavailable and no pane's agent resolves an id itself: a Resume asking
-// for that (ResumeByAgent) is refused, whether it names the session by its id or by its file, and
-// opens no pane, though the session's file is there to resume.
 func TestTmuxResumeRefusesAResumeByAgent(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(spec *runtime.SpawnSpec, file string){

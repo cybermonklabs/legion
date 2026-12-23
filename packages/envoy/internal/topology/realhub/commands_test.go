@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the changes an initial fixed-mode apply must report, in table order.
 var madeLines = []string{
 	"made stream ENVOY_CI_REVISIONS",
 	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
@@ -44,9 +43,6 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 	}
 	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment(), nil)
 	version.want(t, 0, "nats-server: v2.15.4")
-	// The operator-made case and its control exist only where calloutd takes
-	// -streams-operator-made. This test holds neither, so it fails where the calloutd it was given
-	// takes that flag, and the change that brings the flag adds both.
 	t.Run("step_10_owed_where_calloutd_takes_streams_operator_made", func(t *testing.T) {
 		if slices.Contains(calloutFlags(t, bin.callout), "streams-operator-made") {
 			t.Fatal("calloutd takes -streams-operator-made, so case (10) of rev-v-surface and its control are cases of this test, and both are missing")
@@ -107,20 +103,6 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		require.Contains(t, invalid.stderr, "ENVOY_CONSUMER_NAMES")
 		require.Contains(t, invalid.stderr, `"Fresh"`)
 	})
-	// The apply's three-copy creates come right after member i's route pools register again on
-	// its peers, while each holds i's record with no statistics until i's next STATSZ
-	// (internal/topology's IsMomentary). Each peer holds the larger of the two pool sizes
-	// (effectivePoolSize, server/route.go:2196 of v2.15.4), so 4, against nats-server's default of 3
-	// (DEFAULT_ROUTE_POOL_SIZE). A forcing stops i right then, so i sends no STATSZ and the meta
-	// leader answers "peer offline" for as long as i stays stopped, and continues i hold after
-	// apply's first such answer: apply is taken only by waiting on that answer the whole hold. i's
-	// election timer, 4 to 9 s (minElectionTimeoutDefault and maxElectionTimeoutDefault,
-	// server/raft.go), runs out while it is stopped, so as it continues it can call an election,
-	// which the hub answers as "temporarily unavailable" until a leader is chosen; apply waits on
-	// that answer too. i is never the meta leader, and apply connects through the other two members
-	// alone. A STATSZ of i that reaches the meta leader between the reset and the stop leaves apply
-	// no 10005 answer to meet: that forcing missed and decides nothing, and a later forcing, each on
-	// a fresh hub, decides instead.
 	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
 		const poolSize, hold, offline = 4, 15 * time.Second, "peer offline (status 400, error code 10005)"
 		end, bounded := testwait.GiveUpAt(t)
@@ -181,8 +163,6 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// The legacy streams remain readable as jsread. Intake's settings must be inspected as admin,
-// not by making the serving grants broader. Read only the two measured byte limits from the table.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
 	durables := map[string][]string{}
@@ -465,7 +445,6 @@ func stepAdmissionRecovers(t *testing.T, h *hub) {
 		require.NoError(t, err)
 		stamps = append(stamps, at)
 	}
-	// A slow connect can make the second request the first one past the 25 s window.
 	require.NotEmpty(t, stamps)
 	require.LessOrEqual(t, len(stamps), 3)
 	for i := 1; i < len(stamps); i++ {
@@ -519,7 +498,6 @@ func controlDirectGet(t *testing.T, bin binaries) {
 	payload := "known-direct-revision"
 	admin := h.open(t, user("admin"))
 	seq := admin.publishRevision(t, revisionSubject("direct"), payload)
-	// A copy subscribes the direct-get subject only once it has applied the update.
 	reads := testnats.NewReadLimit()
 	testwait.Until(t, "admin direct get returns the known payload", func() (string, bool) {
 		data := body(t, map[string]any{"seq": seq})
@@ -663,8 +641,6 @@ func (h *hub) awaitCount(t *testing.T, want uint64) {
 	})
 }
 
-// settle waits until each declared stream and ClickHouse's durable, which an apply makes in both
-// consumer-name modes, and Dispatch's durable if withConsumer, hold settled copies.
 func (h *hub) settle(t *testing.T, withConsumer bool) {
 	t.Helper()
 	js, err := h.open(t, user("admin")).conn.JetStream()

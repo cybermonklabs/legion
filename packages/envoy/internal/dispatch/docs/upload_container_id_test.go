@@ -18,20 +18,6 @@ import (
 
 const containerListItems = 1980
 
-// The store half of the untyped container rule (pmdoc's test of the same name holds the four rules
-// of the id carry itself): a one-item edit of a flat list of 1,980 items, uploaded through the
-// document upload path, leaves the list's id as it was, every unchanged sibling keeps its parent,
-// and the edit appends no parent tuple for one, where the commit before this child minted the list
-// afresh and appended 3,968 tuples for that edit. A block pointer naming the list still resolves
-// after the edit.
-//
-// The upload is the function the upload route calls: api's uploadArtifactFor hands a document to
-// storeArtifact, which writes a new version of an existing document with Docs.ReplaceText, then
-// the version row (Ledger.QueueVersion), then Docs.IndexDocumentReferences, in one transaction
-// (uploadDocumentVersion). The test drains the block-index reconciliation after each version as
-// well, so the edit's blocks are read once indexed, whether the write indexed them or left them to
-// the reconciliation (deferBlockIndexBlocks).
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv). A claim whose serves points at any block, so a pointer may name the list.
 func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(pmdoc.BlockAttributes{{

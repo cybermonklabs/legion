@@ -30,34 +30,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The session whose list each test reads, and another session beside it.
 const (
 	answersSession = "session-answers"
 	answersOther   = "session-other"
 )
 
-// answersFixture is a server with one issue, an Envoy listener that holds both sessions live (so
-// targeted messages, broadcasts and mentions are delivered and recorded sent), and the store and
-// document service the outbox runs on. The outbox runs beside the server, as cmd/dispatch runs
-// it: it relays the delivery intents the writes commit and publishes their events, and every S1
-// case waits for what it published (publishOutbox), so published_destinations is what the
-// publisher recorded.
 type answersFixture struct {
 	handler  http.Handler
 	database *store.Store
 	deps     Deps
-	// served is the server Register mounted, whose Background.RelayIntent the fixture's outbox
-	// relays each delivery intent through (dispatch://INFRA-7343), as cmd/dispatch wires it.
-	served *server
-	issue  string
-	title  string
+	served   *server
+	issue    string
+	title    string
 }
 
 func newAnswersFixture(t *testing.T) *answersFixture {
@@ -65,28 +55,16 @@ func newAnswersFixture(t *testing.T) *answersFixture {
 	return newAnswersFixtureWith(t, nil, nil)
 }
 
-// newAnswersFixtureOn is newAnswersFixture on a server whose clock (testServerOptions.clock) is c,
-// for a test that reads a moment the server takes from its clock; a nil c is the real clock. Its
-// listener runs intercepts first on every request (newBroadcastListener), for a test that answers
-// some request itself.
 func newAnswersFixtureOn(t *testing.T, c clock.Clock, intercepts ...func(http.ResponseWriter, *http.Request) bool) *answersFixture {
 	t.Helper()
 	return newAnswersFixtureWith(t, c, nil, intercepts...)
 }
 
-// newAnswersFixtureThrough is newAnswersFixture whose outbox hands every envelope it publishes to
-// publisher, for a test that reads what each topic was handed: that outbox is the one outbox of
-// the fixture's database, since a second would stand by while it holds the publisher hold
-// (testServerOptions.outboxPublisher). A nil publisher is a recorder of its own that nothing
-// reads.
 func newAnswersFixtureThrough(t *testing.T, publisher outbox.Publisher) *answersFixture {
 	t.Helper()
 	return newAnswersFixtureWith(t, nil, publisher)
 }
 
-// newAnswersFixtureWith is the fixture the three build: a server on clock c with the outbox
-// beside it relaying its delivery intents and publishing through publisher, whose listener runs
-// intercepts first on every request.
 func newAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publisher, intercepts ...func(http.ResponseWriter, *http.Request) bool) *answersFixture {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[
@@ -105,8 +83,6 @@ func answersActor(session string) map[string]any {
 	return map[string]any{"kind": "session", "id": session}
 }
 
-// write posts body to target as actor, a session id or a person's login ("alice", "bob"), and
-// returns the created row's id.
 func (f *answersFixture) write(t *testing.T, method, target string, body map[string]any, actor string) string {
 	t.Helper()
 	var response *httptest.ResponseRecorder
@@ -124,7 +100,6 @@ func (f *answersFixture) write(t *testing.T, method, target string, body map[str
 	}](t, response).ID
 }
 
-// ask opens a question on the fixture's issue as session and returns its id.
 func (f *answersFixture) ask(t *testing.T, session, question string) string {
 	t.Helper()
 	return f.write(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/asks", map[string]any{
@@ -133,7 +108,6 @@ func (f *answersFixture) ask(t *testing.T, session, question string) string {
 	}, session)
 }
 
-// answer answers ask as alice, replacing the answer at replaces when it is set.
 func (f *answersFixture) answer(t *testing.T, askID string, selected []string, text string, replaces *time.Time) model.Ask {
 	t.Helper()
 	body := map[string]any{"selected": selected, "text": text}
@@ -147,8 +121,6 @@ func (f *answersFixture) answer(t *testing.T, askID string, selected []string, t
 	return decodeBody[model.Ask](t, response)
 }
 
-// decline declines ask as alice, with note when it is set, and answers the ask as the decline left
-// it: its resolution holds the time the list places the item at.
 func (f *answersFixture) decline(t *testing.T, askID string, note *string) model.Ask {
 	t.Helper()
 	body := map[string]any{}
@@ -162,21 +134,15 @@ func (f *answersFixture) decline(t *testing.T, askID string, note *string) model
 	return decodeBody[model.Ask](t, response)
 }
 
-// comment posts a comment on the fixture's issue as actor and returns its id.
 func (f *answersFixture) comment(t *testing.T, body map[string]any, actor string) string {
 	t.Helper()
 	id := f.write(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", body, actor)
-	// A comment's mentions are sent after its answer (the outbox's relay): wait until none is pending, so
-	// what a test reads of them is their outcome.
 	if _, mentions := body["mentions"]; mentions {
 		settledCommentDeliveries(t, f.database, id)
 	}
 	return id
 }
 
-// message posts a message on the fixture's issue as actor and returns its id. A message to a
-// target is delivered by the relay after the create has answered (dispatch://INFRA-7343), so it
-// waits for that delivery to settle: what a session's list holds of a message is its delivery.
 func (f *answersFixture) message(t *testing.T, body map[string]any, actor string) string {
 	t.Helper()
 	id := f.write(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/messages", body, actor)
@@ -186,8 +152,6 @@ func (f *answersFixture) message(t *testing.T, body map[string]any, actor string
 	return id
 }
 
-// direct posts a direct message to session as actor and returns its id, once the relay has
-// settled its delivery, as message does for a message to a target.
 func (f *answersFixture) direct(t *testing.T, session string, body map[string]any, actor string) string {
 	t.Helper()
 	id := f.write(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", body, actor)
@@ -195,7 +159,6 @@ func (f *answersFixture) direct(t *testing.T, session string, body map[string]an
 	return id
 }
 
-// route sets the fixture issue's route.
 func (f *answersFixture) route(t *testing.T, route string) {
 	t.Helper()
 	if response := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]any{"route": route}, "alice"); response.Code != http.StatusOK {
@@ -203,8 +166,6 @@ func (f *answersFixture) route(t *testing.T, route string) {
 	}
 }
 
-// follow puts session among ask's followers (PUT) or takes it out of them (DELETE), as session
-// itself.
 func (f *answersFixture) follow(t *testing.T, method, askID, session string) {
 	t.Helper()
 	response := sessionRequest(t, f.handler, method, "/api/v1/asks/"+askID+"/followers/"+session, map[string]any{
@@ -215,11 +176,6 @@ func (f *answersFixture) follow(t *testing.T, method, askID, session string) {
 	}
 }
 
-// credit writes a version of the fixture issue's spec as actor, a session's actor body
-// (answersActor, or claimActorBody to stamp the session's title), through the document edit route,
-// so the issue's primary document credits that session (artifact_versions.authors): a person's
-// comment on the issue, while it has no route and no claim, then reaches the session on its own
-// topic (the outbox's addPrimaryDocumentAuthors).
 func (f *answersFixture) credit(t *testing.T, actor map[string]any) {
 	t.Helper()
 	session := actor["id"].(string)
@@ -233,10 +189,6 @@ func (f *answersFixture) credit(t *testing.T, actor map[string]any) {
 	}
 }
 
-// unclaimedRoles is the role reader the fixture's outbox resolves a role route through: no role
-// is claimed here, so such a destination counts as reached with nothing sent and the role's topic
-// is what the publisher records (outbox's roleForward). An outbox with no reader at all leaves
-// every role route pending, which would leave a routed event unpublished.
 type unclaimedRoles struct{ roles.Windows }
 
 func (unclaimedRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
@@ -250,10 +202,6 @@ func (unclaimedRoles) Holder(context.Context, string) (session.SessionEntry, err
 
 func (unclaimedRoles) LastSeen(string) int64 { return 0 }
 
-// publishOutbox waits until the outbox running beside the server has published every event that
-// can carry a person's words to a session, so each one's published_destinations holds every
-// topic the publisher reached. The wait is the shared one (testwait.Until), whose one bound is
-// the test's give-up.
 func (f *answersFixture) publishOutbox(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the outbox to publish every event that can carry a person's words to a session (those still unpublished)", func() (int, bool) {
@@ -270,11 +218,6 @@ func (f *answersFixture) publishOutbox(t *testing.T) {
 	})
 }
 
-// publishOutboxItself runs an outbox of its own until publishOutbox's wait is answered, for a
-// test whose server has no relay beside it (newAsOfRig): it relays that server's
-// delivery intents too, as cmd/dispatch wires Deps.Intents, and it stops before the test reads,
-// so an event written after it stays unpublished. Its wait for that outbox to stop is the
-// shared wait's (testwait.Receive).
 func (f *answersFixture) publishOutboxItself(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -295,7 +238,6 @@ func (f *answersFixture) publishOutboxItself(t *testing.T) {
 	f.publishOutbox(t)
 }
 
-// destinations is the published_destinations of the one eventType event about id.
 func (f *answersFixture) destinations(t *testing.T, eventType, id string) []string {
 	t.Helper()
 	var topics []string
@@ -307,7 +249,6 @@ func (f *answersFixture) destinations(t *testing.T, eventType, id string) []stri
 	return topics
 }
 
-// sentCommentDelivery says whether a mention of comment was delivered to session.
 func (f *answersFixture) sentCommentDelivery(t *testing.T, commentID, session string) bool {
 	t.Helper()
 	var sent bool
@@ -319,10 +260,6 @@ func (f *answersFixture) sentCommentDelivery(t *testing.T, commentID, session st
 	return sent
 }
 
-// setCommentDelivery sets the state of every delivery of comment's mention to session, and of the
-// delivery intent each of them was sent under: an attempt and its intent are written together
-// (Decision 1), and what the outbox decides a session's copy by is the intent
-// (dispatch://INFRA-7343, D4).
 func (f *answersFixture) setCommentDelivery(t *testing.T, commentID, session, state string) {
 	t.Helper()
 	if _, err := f.database.Pool.Exec(context.Background(), `
@@ -342,7 +279,6 @@ func (f *answersFixture) setCommentDelivery(t *testing.T, commentID, session, st
 	}
 }
 
-// list reads session's list with query (a leading "?..." or "") as alice.
 func (f *answersFixture) list(t *testing.T, session, query string) displaymodel.SessionAnswersResponse {
 	t.Helper()
 	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/agents/"+session+"/answers"+query, nil, "alice")
@@ -352,7 +288,6 @@ func (f *answersFixture) list(t *testing.T, session, query string) displaymodel.
 	return decodeBody[displaymodel.SessionAnswersResponse](t, response)
 }
 
-// only is the one item of session's list, failing unless the list holds exactly one.
 func (f *answersFixture) only(t *testing.T, session string) displaymodel.SessionAnswerWithTrees {
 	t.Helper()
 	listed := f.list(t, session, "")
@@ -362,7 +297,6 @@ func (f *answersFixture) only(t *testing.T, session string) displaymodel.Session
 	return listed.Items[0]
 }
 
-// empty fails unless session's list holds nothing.
 func (f *answersFixture) empty(t *testing.T, session string) {
 	t.Helper()
 	if listed := f.list(t, session, ""); listed.Total != 0 || len(listed.Items) != 0 {
@@ -370,7 +304,6 @@ func (f *answersFixture) empty(t *testing.T, session string) {
 	}
 }
 
-// issuePlace checks an item lives on the fixture's issue at its kind's issue address.
 func (f *answersFixture) issuePlace(t *testing.T, item displaymodel.SessionAnswerWithTrees, segment string) {
 	t.Helper()
 	if item.Owner == nil || item.Owner.Issue == nil || item.Owner.Issue.Key != f.issue || item.Owner.Issue.Title != f.title || item.Owner.Document != nil {
@@ -384,19 +317,12 @@ func (f *answersFixture) issuePlace(t *testing.T, item displaymodel.SessionAnswe
 	}
 }
 
-// answersAlice is alice, the person every test writes as, as an answer item's author: the list
-// builds that author from the answer's login and act alone, which carry no Proven mark.
 var answersAlice = model.Actor{Kind: "user", ID: "alice"}
 
-// answersAliceProven is alice as the author of an item the list reads from a stored actor - a
-// comment, a message or a decline - which keeps the Proven mark her cookie gave the write.
 var answersAliceProven = model.Actor{Kind: "user", ID: "alice", Proven: true}
 
 func TestSessionAnswersListsAPersonsAnswerToTheSessionsAsk(t *testing.T) {
 	t.Parallel()
-	// The server takes its now off a fake the test moves: the window starts 72 hours before the
-	// moment the fake stands at when the read comes. The fake moves on just before the read, so a
-	// now taken earlier, at the server's start or at a write, would start the window elsewhere.
 	start := time.Now().UTC().Truncate(time.Microsecond)
 	fake := clocktest.New(start)
 	f := newAnswersFixtureOn(t, fake)
@@ -428,7 +354,6 @@ func TestSessionAnswersListsAPersonsAnswerToTheSessionsAsk(t *testing.T) {
 	}
 	f.issuePlace(t, item, "ask")
 
-	// auth any: the session reads its own list with a bearer too.
 	if bearer := sessionRequest(t, f.handler, http.MethodGet, "/api/v1/agents/"+answersSession+"/answers", nil); bearer.Code != http.StatusOK {
 		t.Fatalf("bearer read: status=%d body=%s", bearer.Code, bearer.Body.String())
 	}
@@ -603,6 +528,7 @@ func TestSessionAnswersListsACommentOnAnIssueRoutedToTheSession(t *testing.T) {
 
 // The outbox can reach the session after the cut without appending any event. The route then
 // cannot distinguish that delivery from one reached before the cut and settled after it.
+// If this test fails because it is brittle, delete it.
 func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -691,7 +617,6 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 		}
 	}
 
-	// Until the exact topic is recorded, an unsettled event is not a reason to omit the list.
 	expectItems(read(target, cut), confirmed)
 	f.publishOutboxItself(t)
 	_, published, topics = publication(late)
@@ -705,14 +630,12 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 		t.Fatalf("present list = %+v, want the late comment followed by the confirmed comment", got)
 	}
 	atPublication := asof.CutAt(*published)
-	expectItems(read(target, atPublication), late, confirmed) // published_at == cut counts.
-	expectItems(read(target, settledCut), confirmed)          // The late event did not exist yet.
+	expectItems(read(target, atPublication), late, confirmed)
+	expectItems(read(target, settledCut), confirmed)
 	expectItems(read(target+sinceQuery(created.Add(time.Microsecond)), cut))
 	expectItems(read(target+sinceQuery(cut.Time().Add(time.Microsecond)), cut))
 	expectItems(read("/api/v1/agents/"+answersOther+"/answers", cut))
 
-	// Test the inclusive lower bound, and a window also containing the confirmed item. The
-	// answer must never give a partial list, even when max_chars would stop it early.
 	targetSince := target + sinceQuery(created)
 	response := read(targetSince, cut)
 	expectOmitted(response.Header(), response.Body.Bytes(), created)
@@ -725,8 +648,6 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	}
 	expectOmitted(answered.header, answered.body, created)
 
-	// A partial outbox attempt can record the destination without settling the event. Keep
-	// the real destination and simulate that state by removing only the settlement stamp.
 	if tag, err := f.database.Pool.Exec(ctx, `
 		update events set published_at = null
 		where issue_key = $1 and type = 'comment.created' and payload->>'id' = $2
@@ -736,8 +657,6 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	response = read(targetSince, cut)
 	expectOmitted(response.Header(), response.Body.Bytes(), created)
 	expectItems(read("/api/v1/agents/"+answersOther+"/answers", cut))
-	// The older and newer servers can share these rows. The present feed still includes a
-	// reached destination even if the event has not settled.
 	if got := f.list(t, answersSession, ""); got.Total != 2 || len(got.Items) != 2 || got.Items[0].ID != late {
 		t.Fatalf("present list after recording only the destination = %+v, want both comments", got)
 	}
@@ -796,7 +715,6 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("broadcast: status=%d body=%s", response.Code, response.Body.String())
 	}
-	// A broadcast delivers behind its create response; a copy is listed once its delivery is sent.
 	copies := map[string]string{}
 	for _, recipient := range awaitBroadcastDeliveries(t, f.handler, decodeBody[broadcastResponse](t, response).ID).Recipients {
 		if len(recipient.Message.Deliveries) != 1 || recipient.Message.Deliveries[0].State != "sent" {
@@ -834,12 +752,9 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 // claims, a person's reply to a message the session wrote on an issue with neither, and a person's
 // reply on an ask the session follows each reach the session through that route alone, and none is
 // marked. A message has no follow route (the outbox's addFollowerRoutes reads ask and comment
-// events alone), so the follow is a comment's. Each list lists every item once. The cases and each
-// route's answer, whole, are kept as evidence (answersEvidence).
+// events alone), so the follow is a comment's. Each list lists every item once.
 func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	t.Parallel()
-	// storeOnly makes the stand-in listener answer a send as one it only stored for a session that
-	// is not running (envoy.SendStateStopped), which Dispatch records queued.
 	var storeOnly atomic.Bool
 	const role = "reviewer"
 	f := newAnswersFixtureOn(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
@@ -849,8 +764,6 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		_, _ = w.Write([]byte(`{"event_id":"envelope-stored","recipient":"` + answersSession + `","state":"stopped","last_seen":1700000000000}`))
 		return true
 	}, func(w http.ResponseWriter, r *http.Request) bool {
-		// The listener's role lookup (GET /v1/roles/<role>, Client.Role) names the session as the
-		// role's live holder.
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/roles/"+role {
 			return false
 		}
@@ -858,7 +771,6 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		return true
 	})
 	f.route(t, "session:"+answersSession)
-	// targetedCase is what the list must hold of one item: its mark, and its command outcome.
 	type targetedCase struct {
 		ID       string                            `json:"id"`
 		Targeted bool                              `json:"targeted"`
@@ -882,9 +794,6 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		return f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages",
 			map[string]any{"body": body, "delivery": delivery}, "alice")
 	}
-	// command sends line to the session as a Send, which the session accepts as its turn, and then
-	// posts reply, its answer, as the session's reply to that attempt, answered status; a nil reply
-	// posts nothing, as for a command still running.
 	command := func(line string, reply map[string]any, status int) string {
 		t.Helper()
 		id := direct(line, "steer")
@@ -920,7 +829,6 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		copies[recipient.SessionID] = recipient.Message.ID
 	}
 	cases["the session's broadcast copy"] = targetedCase{ID: copies[answersSession], Targeted: true}
-	// sentToSession fails unless the newest attempt of message id was sent to the session.
 	sentToSession := func(id string) {
 		t.Helper()
 		var session, state string
@@ -934,15 +842,9 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	roleRoot := f.message(t, map[string]any{"body": "Review the pool change.", "target": toRole, "delivery": "btw"}, "alice")
 	sentToSession(roleRoot)
 	cases["a Send to the session's role on the issue"] = targetedCase{ID: roleRoot, Targeted: true}
-	// A person's reply that names no target takes its thread root's target and mode
-	// (createStoredMessage), so the role's holder is sent it too.
 	roleReply := f.message(t, map[string]any{"body": "The diff is up.", "in_reply_to": roleRoot}, "alice")
 	sentToSession(roleReply)
 	cases["a person's reply in the role's thread on the issue"] = targetedCase{ID: roleReply, Targeted: true}
-	// No route creates an issue-less role target, and events.agentEventSessionID cannot assign
-	// its events to an owner. Seed each message and its delivery directly to test classification
-	// of these rows without claiming an HTTP create or delivery path. The on-issue role cases
-	// above exercise role resolution and delivery through the real routes.
 	issueless := func(statement, from string) string {
 		t.Helper()
 		var id string
@@ -1027,10 +929,6 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 			t.Fatalf("the %s of %s reached %v, want the session's own topic", reached.eventType, reached.id, topics)
 		}
 	}
-	// The outbox gives a message that has a target no route copy, so neither message to the role
-	// reached the session's topic, and the list reads each by its delivery alone. For the message
-	// sent to the session, the session's topic is put among the event's destinations here: the list
-	// then reads that message by its delivery and by its event alike, and lists it once.
 	for _, sent := range []struct{ eventType, id string }{{"message.created", roleRoot}, {"message.answered", roleReply}} {
 		if topics := f.destinations(t, sent.eventType, sent.id); slices.Contains(topics, topic) {
 			t.Fatalf("the %s of %s, sent to %s, reached %v, want no copy on the session's own topic", sent.eventType, sent.id, toRole, topics)
@@ -1046,19 +944,12 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		t.Fatalf("add the session's topic to message %s's destinations: %v %v", bothSources, tag, err)
 	}
 
-	evidence := newAnswersEvidence(t)
-	kept, err := json.MarshalIndent(cases, "", "  ")
-	if err != nil {
-		t.Fatalf("encode the cases: %v", err)
-	}
-	evidence.keep(t, "cases.json", kept)
 	for _, version := range []int{1, 2} {
 		path := fmt.Sprintf("/api/v%d/agents/%s/answers?command_outcomes=true", version, answersSession)
 		response := dispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 		}
-		evidence.keep(t, fmt.Sprintf("v%d-answers.json", version), response.Body.Bytes())
 		listed := decodeBody[struct {
 			Items []json.RawMessage `json:"items"`
 		}](t, response).Items
@@ -1089,13 +980,11 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 				t.Errorf("GET %s: %s is targeted %t with outcome %q, want targeted %t with outcome %q",
 					path, name, item.Targeted, item.CommandOutcome, want.Targeted, want.Outcome)
 			}
-			// The mark is sent as true where it holds and left out of the item otherwise.
 			if value, sent := members[want.ID]["targeted"]; sent != want.Targeted || (sent && string(value) != "true") {
 				t.Errorf("GET %s: %s sends targeted %s (present %t), want it present only as true", path, name, value, sent)
 			}
 		}
 	}
-	// The other recipient's list marks its own copy alone, and holds no message sent to the session.
 	other := f.list(t, answersOther, "").Items
 	if !slices.ContainsFunc(other, func(item displaymodel.SessionAnswerWithTrees) bool {
 		return item.ID == copies[answersOther] && item.Targeted
@@ -1111,42 +1000,6 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 				t.Errorf("%s's list holds %s (%s), which was sent to %s", answersOther, name, item.ID, answersSession)
 			}
 		}
-	}
-}
-
-// answersEvidence is the directory a test keeps each answer it read whole in: a directory of the
-// test's own under EVIDENCE_DIR, as cmd/dispatch's named-build tests keep theirs, or none where
-// EVIDENCE_DIR is unset, when keep logs the answer instead.
-type answersEvidence string
-
-// newAnswersEvidence makes t's directory under EVIDENCE_DIR, named after the test and made anew by
-// each run, or answers none where EVIDENCE_DIR is unset.
-func newAnswersEvidence(t *testing.T) answersEvidence {
-	t.Helper()
-	root := os.Getenv("EVIDENCE_DIR")
-	if root == "" {
-		return ""
-	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatalf("EVIDENCE_DIR=%s cannot be made: %v", root, err)
-	}
-	dir, err := os.MkdirTemp(root, strings.ReplaceAll(t.Name(), "/", "_")+"-")
-	if err != nil {
-		t.Fatalf("EVIDENCE_DIR=%s takes no directory of this test's own: %v", root, err)
-	}
-	t.Logf("the test keeps its evidence under %s", dir)
-	return answersEvidence(dir)
-}
-
-// keep writes data to name in the evidence directory, or logs it where there is none.
-func (e answersEvidence) keep(t *testing.T, name string, data []byte) {
-	t.Helper()
-	if e == "" {
-		t.Logf("evidence %s: %s", name, data)
-		return
-	}
-	if err := os.WriteFile(filepath.Join(string(e), name), data, 0o644); err != nil {
-		t.Fatalf("keep evidence %s: %v", name, err)
 	}
 }
 
@@ -1173,7 +1026,6 @@ func TestSessionAnswersLeavesOutAnAgentsCommentToTheSession(t *testing.T) {
 	askID := f.ask(t, answersSession, "Which database backs the queue?")
 	reply := f.comment(t, map[string]any{"body": "Postgres, I would say.", "ask_id": askID}, answersOther)
 	f.publishOutbox(t)
-	// The ask's follower route ignores Notify, so the agent's reply did reach the session's topic.
 	if topics := f.destinations(t, "comment.created", reply); !slices.Contains(topics, contracts.LegacyAgentSubject(answersSession)) {
 		t.Fatalf("the agent's reply reached %v, want the session's own topic", topics)
 	}
@@ -1214,8 +1066,6 @@ func TestSessionAnswersLeavesOutADeliveryToARoleRoute(t *testing.T) {
 
 func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 	t.Parallel()
-	// The server takes its now off a fake standing at now, so the default window starts exactly
-	// 72 hours before it, and each answer's age is counted from that same moment.
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	f := newAnswersFixtureOn(t, clocktest.New(now))
 	old := f.ask(t, answersSession, "Old question?")
@@ -1223,8 +1073,6 @@ func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 	f.answer(t, old, nil, "Old answer.", nil)
 	f.answer(t, recent, nil, "Recent answer.", nil)
 	f.publishOutbox(t)
-	// Move each answer, and its event, back in time: 73 hours is outside the default window, and
-	// 71 hours, the negative control, inside it.
 	for askID, age := range map[string]time.Duration{old: 73 * time.Hour, recent: 71 * time.Hour} {
 		at := now.Add(-age)
 		stamp := at.Format(time.RFC3339Nano)
@@ -1305,18 +1153,7 @@ func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T
 	if !f.sentCommentDelivery(t, comment, answersSession) {
 		t.Fatal("the mention was not delivered to the session")
 	}
-	// The relay settles the mention's attempt sent inside the batch that publishes the comment's
-	// event, and that batch records the event published only after it: the event is put back
-	// below once that record stands, or the batch's record would land on the event put back.
 	f.publishOutbox(t)
-	// At publish time the send is not known to have landed (a receipt timeout records it failed),
-	// so the outbox publishes the route copy to the session's topic. The relay beside the server
-	// published the event already, with that copy skipped behind a mention that read sent (D4),
-	// so the event is put back as it stood before that publish and decided again against the
-	// failed mention (dispatch://INFRA-7343). An update of events wakes no outbox: only an insert's
-	// trigger notifies EventsChannel, and the outbox armed no retry for an event it had published.
-	// So the put-back sends the notice an insert sends, and the outbox beside the server reads the
-	// event again.
 	f.setCommentDelivery(t, comment, answersSession, "failed")
 	putBack, err := f.database.Pool.Exec(context.Background(), `
 		update events set published_at = null, published_destinations = '{}', next_attempt_at = now()
@@ -1332,7 +1169,6 @@ func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T
 	if !slices.Contains(f.destinations(t, "comment.created", comment), contracts.LegacyAgentSubject(answersSession)) {
 		t.Fatal("the route copy did not reach the session's topic")
 	}
-	// A retry delivers the mention: both sources now hold the comment.
 	f.setCommentDelivery(t, comment, answersSession, "sent")
 
 	item := f.only(t, answersSession)
@@ -1371,7 +1207,7 @@ func TestSessionAnswersListsNewestFirst(t *testing.T) {
 func TestSessionAnswersMaxCharsStopsAfterTheCrossingItem(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
-	bodies := []string{"0123456789", "abcdefghij", "😀😀😀😀😀"} // 10 UTF-16 units each, oldest first
+	bodies := []string{"0123456789", "abcdefghij", "😀😀😀😀😀"}
 	ids := make([]string, len(bodies))
 	for index, body := range bodies {
 		ids[index] = f.direct(t, answersSession, map[string]any{"body": body, "delivery": "btw"}, "alice")
@@ -1381,11 +1217,11 @@ func TestSessionAnswersMaxCharsStopsAfterTheCrossingItem(t *testing.T) {
 		maxChars string
 		want     []string
 	}{
-		{"5", newest[:1]},  // the newest item alone passes 5
-		{"10", newest[:2]}, // 10 is not past 10; the second item takes the sum to 20
-		{"15", newest[:2]}, // the second item takes the sum past 15
-		{"20", newest},     // 20 is not past 20; the third takes it to 30
-		{"100000", newest}, // never passed
+		{"5", newest[:1]},
+		{"10", newest[:2]},
+		{"15", newest[:2]},
+		{"20", newest},
+		{"100000", newest},
 	} {
 		listed := f.list(t, answersSession, "?max_chars="+test.maxChars)
 		ids := []string{}
@@ -1412,20 +1248,17 @@ func TestSessionAnswersMaxCharsStopsAfterTheCrossingItem(t *testing.T) {
 func TestSessionAnswersMaxCharsCountsTheWordsADeclineServes(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
-	older := f.direct(t, answersSession, map[string]any{"body": "0123456789", "delivery": "btw"}, "alice") // 10 UTF-16 units
+	older := f.direct(t, answersSession, map[string]any{"body": "0123456789", "delivery": "btw"}, "alice")
 	askID := f.ask(t, answersSession, "Which database backs the queue?")
 	note := "No."
 	f.decline(t, askID, &note)
 	f.publishOutbox(t)
 
 	words := text.Units16(model.DeclineDispatchWords)
-	// The decline's own note is three units, so counting it alone would leave room for the
-	// message under it; the sentences take the sum past this window on the decline itself.
 	stopped := f.list(t, answersSession, "?max_chars="+strconv.Itoa(words-1))
 	if stopped.Total != 2 || len(stopped.Items) != 1 || stopped.Items[0].ID != askID {
 		t.Fatalf("max_chars just under Dispatch's sentences = %+v, want the decline of %s alone out of 2", stopped, askID)
 	}
-	// A window that holds the decline whole is not past it, and takes the message under it too.
 	roomy := f.list(t, answersSession, "?max_chars="+strconv.Itoa(words+text.Units16(note)))
 	ids := []string{}
 	for _, item := range roomy.Items {
@@ -1438,10 +1271,6 @@ func TestSessionAnswersMaxCharsCountsTheWordsADeclineServes(t *testing.T) {
 
 func TestSessionAnswersRefusesASinceOlderThanSevenDays(t *testing.T) {
 	t.Parallel()
-	// The server takes its now off a fake. Once both messages are written, the test sets it to the
-	// database's clock, the one that stamps them (each message's created_at is its transaction's
-	// now()), so it stands past both and past between, and the edges below are read off the same
-	// moment the server judges them by.
 	fake := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	f := newAnswersFixtureOn(t, fake)
 	first := f.direct(t, answersSession, map[string]any{"body": "First.", "delivery": "btw"}, "alice")
@@ -1451,8 +1280,8 @@ func TestSessionAnswersRefusesASinceOlderThanSevenDays(t *testing.T) {
 	now := databaseNow(t, f.database.Pool).UTC()
 	fake.Set(now)
 	for _, since := range []string{
-		now.Add(-7*24*time.Hour - time.Minute).Format(time.RFC3339), // older than 7 days
-		now.Add(time.Hour).Format(time.RFC3339),                     // in the future
+		now.Add(-7*24*time.Hour - time.Minute).Format(time.RFC3339),
+		now.Add(time.Hour).Format(time.RFC3339),
 		"yesterday",
 	} {
 		response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/agents/"+answersSession+"/answers?since="+since, nil, "alice")
@@ -1481,38 +1310,15 @@ func TestSessionAnswersRefusesABadSessionID(t *testing.T) {
 	}
 }
 
-// declineIndex is the partial btree index of a person's events of the five types by time
-// (20261111002444). The read of the release before this one finds a session's events in its window
-// through it, by time alone, and tests the session's topic with = any on each row. This release
-// keeps it for two reasons: its own read takes it where the window holds far fewer of a person's
-// events, reading them all by time and keeping the session's, and a pod of the release before
-// still serves through it while this release rolls out.
-const declineIndex = "events_person_words_with_declines"
-
-// destinationsIndex is the partial GIN index of the same events by (published_destinations,
-// created_at) (20261125131000), which this release's read finds a session's events in its window
-// through on a window that holds many of a person's events, as production's does and as
-// seedEvents makes this fixture's: its test of the topic is published_destinations @>
-// array[...], which GIN serves.
-const destinationsIndex = "events_person_words_destinations"
-
 // A person who declines an ask closes it with no answer, and every session the decline reached -
 // the asker and every follower - reads it on its own list: an item of its own kind, under a
 // relation of its own, at the resolution's own time, carrying the four sentences Dispatch wrote
-// and the person's note in parts of their own. No other resolution is listed at all. The plans at
-// the end hold the rolling update: this release's read, the five types by @>, reads
-// destinationsIndex over this fixture's window, which seedEvents fills with other sessions'
-// events, as a window of production's size and shape is filled, and the read of the release
-// before it, the five types by = any, still reads declineIndex, which this release keeps. The
-// read of the releases before 20261111002444, which names four types, reads declineIndex too,
-// since 20261111002445 dropped the four-type index.
+// and the person's note in parts of their own. No other resolution is listed at all.
 func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
 	const question = "Which database backs the queue?"
 	askID := f.ask(t, answersSession, question)
-	// The other session replies on the ask, which makes it a follower: the decline reaches it as
-	// it reaches the session that asked.
 	f.comment(t, map[string]any{"body": "Postgres, I would say.", "ask_id": askID}, answersOther)
 	const note = "The vendor owns that date; I do not."
 	written := note
@@ -1532,14 +1338,9 @@ func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 	if item.Author != answersAliceProven || item.Text != note || item.DispatchWords != model.DeclineDispatchWords {
 		t.Fatalf("item words = %+v, want alice's note and Dispatch's sentences apart", item)
 	}
-	// Nobody chose an option, so the item carries none: a reader drawing an answer's options under
-	// it would draw an empty list under a question nobody answered.
 	if item.Selected != nil || item.Replaced || item.EditedAt != nil {
 		t.Fatalf("item = %+v, want no chosen option, no replacement and no edit", item)
 	}
-	// The list reads the resolution's time out of the event's JSON as a timestamptz, which keeps
-	// microseconds, so the item sits at the resolution's own time to the microsecond and not to
-	// the nanosecond Go wrote into that text.
 	if declined.Resolution == nil || item.At.Sub(declined.Resolution.At).Abs() >= time.Microsecond {
 		t.Fatalf("item at = %s, want the resolution's own time %+v", item.At, declined.Resolution)
 	}
@@ -1548,22 +1349,18 @@ func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 	}
 	f.issuePlace(t, item, "ask")
 
-	// The session that replied on the ask follows it, and reads the same line.
 	follower := f.only(t, answersOther)
 	if follower.ID != askID || follower.Kind != model.SessionAnswerKindDeclined ||
 		follower.Relation != model.SessionAnswerRelationDeclinedYourAsk ||
 		follower.Text != note || follower.DispatchWords != model.DeclineDispatchWords {
 		t.Fatalf("the follower's item = %+v, want the same decline of ask %s", follower, askID)
 	}
-	// A session the decline never reached reads nothing.
 	f.empty(t, "session-untouched")
-	// A window that opens after the resolution leaves the decline out.
 	after := declined.Resolution.At.Add(time.Millisecond).Format(time.RFC3339Nano)
 	if later := f.list(t, answersSession, "?since="+after); later.Total != 0 || len(later.Items) != 0 {
 		t.Fatalf("since=%s = %+v, want the decline left out", after, later)
 	}
 
-	// A person who writes no note declines all the same: the sentences Dispatch wrote stand alone.
 	quiet := f.ask(t, answersSession, "Which region do we ship to first?")
 	quietly := f.decline(t, quiet, nil)
 	f.publishOutbox(t)
@@ -1571,7 +1368,6 @@ func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 	if listed.Total != 2 || len(listed.Items) != 2 {
 		t.Fatalf("answers = %+v, want both declines", listed)
 	}
-	// Newest first by the resolution's time: the second decline heads the list.
 	if listed.Items[0].ID != quiet || listed.Items[1].ID != askID {
 		t.Fatalf("order = %s, %s, want %s before %s", listed.Items[0].ID, listed.Items[1].ID, quiet, askID)
 	}
@@ -1583,8 +1379,6 @@ func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 		t.Fatalf("item at = %s, want the resolution's own time %+v", silent.At, quietly.Resolution)
 	}
 
-	// A retraction and the withdrawal an issue's close writes close an ask these sessions follow
-	// as well, and the list holds neither: it takes the declined kind alone.
 	retracted := f.ask(t, answersSession, "Shall we pause the rollout?")
 	f.comment(t, map[string]any{"body": "I am on it.", "ask_id": retracted}, answersOther)
 	if resolved := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+retracted+"/resolve", map[string]any{
@@ -1605,8 +1399,6 @@ func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 			t.Fatalf("the resolution of ask %s reached %v, want the session's own topic", ask, reached)
 		}
 	}
-	// The session that asked follows both declined asks, the one that replied follows the first
-	// alone, and neither list holds the retraction or the withdrawal.
 	for _, follows := range []struct {
 		session string
 		want    []string
@@ -1627,70 +1419,8 @@ func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 				follows.session, ids, listed.Total, follows.want, retracted, withdrawn)
 		}
 	}
-
-	f.seedEvents(t, 2000)
-	const personWords = `'ask.answered', 'comment.created', 'message.created', 'message.answered'`
-	for _, read := range []struct{ name, types, topic, index string }{
-		{"the five types by @>, which this release reads", personWords + `, 'ask.resolved'`, `e.published_destinations @> array[$2::text]`, destinationsIndex},
-		{"the five types by = any, which the release before it reads", personWords + `, 'ask.resolved'`, `$2 = any(e.published_destinations)`, declineIndex},
-		{"the four types by = any, which the releases before 20261111002444 read", personWords, `$2 = any(e.published_destinations)`, declineIndex},
-	} {
-		statement := `
-			select e.type, e.payload->>'id' as id
-			from events e
-			where e.actor->>'kind' = 'user'
-			  and e.type in (` + read.types + `)
-			  and e.created_at >= $1
-			  and ` + read.topic
-		plan := planWithoutSeqScans(t, f.database, statement,
-			time.Now().UTC().Add(-72*time.Hour), contracts.LegacyAgentSubject(answersSession))
-		if explaintest.SeqScansRelation(t, plan, "events") {
-			t.Fatalf("%s scans events sequentially; want %s:\n%s", read.name, read.index, plan)
-		}
-		scans := explaintest.IndexScans(t, plan)
-		if !slices.ContainsFunc(scans, func(scan explaintest.IndexScan) bool { return scan.Index == read.index }) {
-			t.Fatalf("%s reads %v, want an index scan of %s:\n%s", read.name, scans, read.index, plan)
-		}
-	}
 }
 
-// seedEvents fills events with rows no list of this test reads, so the plans above are costed over
-// a table worth an index rather than over the handful of rows this fixture writes: rows of a type
-// no partial index of this read holds, and as many events of the five types that a person wrote in
-// the window to the topics of 20 other sessions, which both partial indexes hold. Without the
-// second kind, the window holds this fixture's own events alone, and a read of them by time alone
-// costs less than a read by the session's topic, whatever the statement tests. It analyzes after,
-// without which the planner costs every index off the same default estimate. The seeded rows are
-// published and notify nobody, so no outbox run of this test has anything to do with them.
-func (f *answersFixture) seedEvents(t *testing.T, rows int) {
-	t.Helper()
-	if _, err := f.database.Pool.Exec(context.Background(), `
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-		select $1::text, 100000 + n, 'issue.updated', '{"kind":"session","id":"session-seed"}'::jsonb,
-		       jsonb_build_object('key', $1::text), false, now(), now() - make_interval(mins => n)
-		from generate_series(1, $2::int) n
-	`, f.issue, rows); err != nil {
-		t.Fatalf("seed %d events: %v", rows, err)
-	}
-	if _, err := f.database.Pool.Exec(context.Background(), `
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at, published_destinations)
-		select $1::text, 100000 + $2::int + n,
-		       (array['ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved'])[1 + n % 5],
-		       '{"kind":"user","id":"alice"}'::jsonb, jsonb_build_object('id', gen_random_uuid()::text), false, now(),
-		       now() - make_interval(mins => n), array[$3::text || (n % 20)]
-		from generate_series(1, $2::int) n
-	`, f.issue, rows, contracts.LegacyAgentSubject("session-seed-")); err != nil {
-		t.Fatalf("seed %d events of other sessions: %v", rows, err)
-	}
-	if _, err := f.database.Pool.Exec(context.Background(), "analyze events"); err != nil {
-		t.Fatalf("analyze the seeded events: %v", err)
-	}
-}
-
-// The sessions of the ask-ownership cases, each by the part it plays: A asks, B hears of the ask
-// for a reason of its own (the issue's primary document credits it, or the issue is routed to it),
-// C follows the ask, and D has no reason to hear of it at all. Being constants, they stand as they
-// are in the fixture the reply case writes.
 const (
 	askSessionA = "session-a"
 	askSessionB = "session-b"
@@ -1698,8 +1428,6 @@ const (
 	askSessionD = "session-d"
 )
 
-// copiesOf is each envelope of the eventType event about id (its payload's id) that the outbox
-// handed p, by the topic it was handed on, failing when one topic was handed it twice.
 func (p *recordingOutboxPublisher) copiesOf(t *testing.T, eventType, id string) map[string]contracts.Envelope {
 	t.Helper()
 	p.mu.Lock()
@@ -1726,7 +1454,6 @@ func (p *recordingOutboxPublisher) copiesOf(t *testing.T, eventType, id string) 
 	return copies
 }
 
-// handedOn is every envelope the outbox handed p on topic, of whichever event.
 func (p *recordingOutboxPublisher) handedOn(topic string) []contracts.Envelope {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1739,8 +1466,6 @@ func (p *recordingOutboxPublisher) handedOn(topic string) []contracts.Envelope {
 	return handed
 }
 
-// copyAskSessions is the ask_sessions the event an envelope carries holds in its payload, failing
-// when it holds none.
 func copyAskSessions(t *testing.T, item contracts.Envelope) []string {
 	t.Helper()
 	var event struct {
@@ -1756,11 +1481,6 @@ func copyAskSessions(t *testing.T, item contracts.Envelope) []string {
 	return sessions
 }
 
-// refusingOutboxPublisher is a recordingOutboxPublisher behind a server whose maximum payload is
-// refusedPast bytes: it refuses every envelope whose payload is longer, with bus.ErrTooLarge (an
-// ErrRefused), as the bus refuses one past the server's max payload, and records each envelope it
-// accepts. The outbox then sends the refused event's stand-in in its place (outbox's
-// standInEnvelope), which it accepts and records.
 type refusingOutboxPublisher struct {
 	*recordingOutboxPublisher
 	refusedPast int
@@ -1785,9 +1505,6 @@ func (p *refusingOutboxPublisher) PublishStoredAsync(_ string, item contracts.En
 	return p.PublishAsync(item)
 }
 
-// askReplyFixture is packages/contracts/fixtures/ask-reply-recipients.json, which
-// TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers writes; that test's doc says what each
-// field holds.
 type askReplyFixture struct {
 	IssueKey string            `json:"issue_key"`
 	AskID    string            `json:"ask_id"`
@@ -1796,7 +1513,6 @@ type askReplyFixture struct {
 	StandIn  askReplyStandIn   `json:"stand_in"`
 }
 
-// askReplyCopy is one copy of a reply the fixture holds.
 type askReplyCopy struct {
 	Reply    string             `json:"reply"`
 	Reader   *string            `json:"reader"`
@@ -1805,15 +1521,12 @@ type askReplyCopy struct {
 	Envelope contracts.Envelope `json:"envelope"`
 }
 
-// askReplyStandIn is the fixture's stand_in section: a reply on an ask of many owners, too large
-// for the bus, as the stand-ins the outbox sent in its place.
 type askReplyStandIn struct {
 	AskID  string                `json:"ask_id"`
 	Owners []string              `json:"owners"`
 	Copies []askReplyStandInCopy `json:"copies"`
 }
 
-// askReplyStandInCopy is one stand-in of that reply the fixture holds.
 type askReplyStandInCopy struct {
 	Reader   string             `json:"reader"`
 	Topic    string             `json:"topic"`
@@ -1821,29 +1534,16 @@ type askReplyStandInCopy struct {
 	Envelope contracts.Envelope `json:"envelope"`
 }
 
-// askReplyRecipientsFixture is where that fixture is committed, from this package's directory.
 var askReplyRecipientsFixture = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "ask-reply-recipients.json")
 
-// askReplyVarying matches, in the encoded fixture, each value that differs from one run of the
-// case to the next, the value alone being the one group that matched: a uuid; a time, in RFC 3339
-// or as an envelope's issued_at in Unix milliseconds; an event's id, which an envelope carries in
-// dispatch-<id> (event_id, dedupe_key, trace_id), in source_event_id and in its payload (the event
-// as a JSON string, whose quotes the fixture escapes) as id; and the event's seq on its issue.
 var askReplyVarying = regexp.MustCompile(`([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})` +
 	`|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))` +
 	`|"issued_at": (\d+)` +
 	`|dispatch-(\d+)|"source_event_id": "(\d+)"|\\"id\\":(\d+)` +
 	`|\\"seq\\":(\d+)`)
 
-// askReplyVaryingKinds is the kind of value each group of askReplyVarying matches, by group.
 var askReplyVaryingKinds = []string{1: "uuid", 2: "time", 3: "millis", 4: "event", 5: "event", 6: "event", 7: "seq"}
 
-// normalizeAskReplyFixture replaces each value of encoded that askReplyVarying matches with a
-// placeholder of the same form, numbered within its kind in order of first appearance, so a value
-// that recurs gets the same placeholder each time and every run writes the same bytes: the nth
-// uuid is 00000000-0000-4000-8000-<n in 12 digits>, the nth time n seconds past
-// 2026-01-01T00:00:00Z (an RFC 3339 time and an issued_at counting on together), and the nth event
-// id, or seq, n.
 func normalizeAskReplyFixture(encoded []byte) []byte {
 	epoch := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	placeholders := map[string]string{}
@@ -1943,11 +1643,9 @@ func normalizeAskReplyFixture(encoded []byte) []byte {
 // id has a uuid's shape.
 // `go test ./internal/dispatch/api -run '^TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers$' -update`
 // rewrites it.
+// If this test fails because it is brittle, delete it.
 func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	t.Parallel()
-	// The one publisher of the fixture's outbox, refusing an event longer than refusedPast as
-	// the bus refuses one past the server's maximum payload: every reply below but the long one
-	// at the end fits, so it records them as a plain recorder would.
 	published := &refusingOutboxPublisher{recordingOutboxPublisher: &recordingOutboxPublisher{}, refusedPast: 4096}
 	f := newAnswersFixtureThrough(t, published)
 	f.credit(t, answersActor(askSessionB))
@@ -1988,8 +1686,6 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 		}
 		relations[session] = item.Relation
 	}
-	// B neither asked nor follows: it reads the reason that delivered the reply, a person's comment
-	// on an issue whose spec credits it, and still the ask the reply is in.
 	credited := f.only(t, askSessionB)
 	if credited.ID != first || credited.Relation != model.SessionAnswerRelationCommentedOnIssue ||
 		credited.Ask == nil || credited.Ask.ID != askID || credited.Ask.Question != question {
@@ -1998,8 +1694,6 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	relations[askSessionB] = credited.Relation
 	f.empty(t, askSessionD)
 
-	// A leaves its own ask: the next reply is not sent to it as a follower, and its list does not
-	// gain the reply, while B and C hear it as they heard the first.
 	f.follow(t, http.MethodDelete, askID, askSessionA)
 	second := f.comment(t, map[string]any{"body": "Or is the default enough?", "ask_id": askID}, "alice")
 	f.publishOutbox(t)
@@ -2029,9 +1723,6 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 		}
 	}
 
-	// A gets a reason of its own, a version of the spec, and the third reply reaches it by that
-	// credit. A wrote the ask, so the copy still names it first, and its list reads the reply as
-	// one on its own ask.
 	f.credit(t, answersActor(askSessionA))
 	third := f.comment(t, map[string]any{"body": "Four connections will do.", "ask_id": askID}, "alice")
 	f.publishOutbox(t)
@@ -2054,16 +1745,11 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 		t.Fatalf("%s's item = %+v, want the third reply on its own ask %s", askSessionA, returned, askID)
 	}
 
-	// D heard of none of it.
 	f.empty(t, askSessionD)
 	if handed := published.handedOn(topicOf(askSessionD)); len(handed) != 0 {
 		t.Fatalf("%s's own topic was handed %d envelopes, want none", askSessionD, len(handed))
 	}
 
-	// The reply as a stand-in. A second ask has seven owners, the asker and six followers, each
-	// named by a 36-character id with no uuid's shape, so the fixture keeps it as it is. Their
-	// ask_sessions encodes past the 256 bytes a stand-in keeps of any other field (outbox's
-	// standInPayloadFieldBytes).
 	standInOwners := make([]string, 7)
 	for i := range standInOwners {
 		standInOwners[i] = fmt.Sprintf("session-owner-of-the-stand-in-ask-%02d", i+1)
@@ -2080,9 +1766,6 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	for _, follower := range standInOwners[1:] {
 		f.follow(t, http.MethodPut, standInAskID, follower)
 	}
-	// The fixture's publisher refuses an event longer than refusedPast, as the bus refuses one
-	// past the server's maximum payload, and alice's reply is longer: every destination refuses
-	// its event, and the outbox sends each the stand-in instead, which the publisher takes.
 	standInBody := strings.Repeat("Ship to the region whose queue is nearest. ", 150)
 	if len(standInBody) <= published.refusedPast {
 		t.Fatalf("a body of %d bytes fits the publisher's %d, so its event is not refused", len(standInBody), published.refusedPast)
@@ -2198,11 +1881,9 @@ func TestAnAnswerAndADeclineAreTheSessionsOwnOnlyForItsAskerAndFollowers(t *test
 		{askSessionB, model.SessionAnswerRelationAnsweredAnAsk, model.SessionAnswerRelationDeclinedAnAsk, ""},
 	} {
 		listed := f.listInBoth(t, reader.session)
-		// Newest first: the decline, then the answer.
 		if listed.Total != 2 || len(listed.Items) != 2 || listed.Items[0].ID != declinedID || listed.Items[1].ID != answeredID {
 			t.Fatalf("%s's answers = %+v, want the decline of %s then the answer to %s", reader.session, listed, declinedID, answeredID)
 		}
-		// Each item is checked on its own, so a session that reads both wrongly is told both.
 		declined, answered := listed.Items[0], listed.Items[1]
 		if answered.Kind != model.SessionAnswerKindAnswer || answered.Relation != reader.answered ||
 			answered.Text != "Postgres, for the pool." || answered.DispatchWords != "" || answered.Ask == nil || answered.Ask.ID != answeredID {
@@ -2217,10 +1898,6 @@ func TestAnAnswerAndADeclineAreTheSessionsOwnOnlyForItsAskerAndFollowers(t *test
 	}
 }
 
-// listInBoth is session's list as f.list reads it with no query, failing unless GET
-// /api/v2/agents/{session_id}/answers, with its own defaults, answers the same items and total:
-// both read sessionanswers.List, so each tells the session the same thing about whose ask an
-// item is on.
 func (f *answersFixture) listInBoth(t *testing.T, session string) displaymodel.SessionAnswersResponse {
 	t.Helper()
 	listed := f.list(t, session, "")

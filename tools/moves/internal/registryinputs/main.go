@@ -1,13 +1,16 @@
-// Command registryinputs projects the Git facts the registry test needs without reading move maps.
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -63,15 +66,23 @@ type projection struct {
 	Mode         string        `json:"mode,omitempty"`
 	Entries      *[]comparison `json:"entries,omitempty"`
 	ObjectFormat string        `json:"object_format,omitempty"`
+	sums         map[string][]byte
+}
+
+type addedMap struct {
+	Kind        string   `json:"kind"`
+	PatchesBase string   `json:"patches_base"`
+	Sources     []string `json:"sources"`
 }
 
 type gitRepo struct {
 	checkout string
+	git      string
 	env      []string
 }
 
 func (r gitRepo) command(args ...string) *exec.Cmd {
-	cmd := exec.Command("git", append([]string{"-C", r.checkout, "-c", "core.attributesFile=" + os.DevNull}, args...)...)
+	cmd := exec.Command(r.git, append([]string{"-C", r.checkout, "-c", "core.attributesFile=" + os.DevNull}, args...)...)
 	cmd.Env = append(r.env[:len(r.env):len(r.env)], "GIT_NO_LAZY_FETCH=1")
 	return cmd
 }
@@ -99,6 +110,40 @@ func (r gitRepo) line(args ...string) (string, error) {
 
 func (r gitRepo) commit(ref string) (string, error) {
 	return r.line("rev-parse", "--verify", ref+"^{commit}")
+}
+
+func (r gitRepo) file(rev, path string) ([]byte, bool, error) {
+	if !filepath.IsLocal(path) {
+		return nil, false, nil
+	}
+	entry, err := r.line("--literal-pathspecs", "ls-tree", rev, "--", path)
+	fields := strings.Fields(entry)
+	if err != nil || len(fields) < 2 || fields[0] == "120000" || fields[1] != "blob" {
+		return nil, false, err
+	}
+	args := []string{"cat-file", "blob", rev + ":" + path}
+	cmd := r.command(args...)
+	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, false, gitError(args, err)
+	}
+	return out, true, nil
+}
+
+func (r gitRepo) readAdded(head string, added map[string]bool) ([]addedMap, error) {
+	var out []addedMap
+	for _, id := range slices.Sorted(maps.Keys(added)) {
+		raw, present, err := r.file(head, registry+id+"/manifest.json")
+		if err != nil {
+			return nil, err
+		}
+		var m addedMap
+		if present && json.Unmarshal(raw, &m) == nil {
+			out = append(out, m)
+		}
+	}
+	return out, nil
 }
 
 func (r gitRepo) watch(mode string, paths io.Writer) error {
@@ -268,7 +313,8 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 		return paths, err
 	}
 	entries := []comparison{}
-	trees := map[string]bool{}
+	trees, commits := map[string]bool{}, map[string]bool{}
+	sums := map[string][]byte{}
 	for _, span := range ranges {
 		atBase, err := ids(span.before)
 		if err != nil {
@@ -334,28 +380,65 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 				return data, err
 			}
 			trees[entry.BaseTree], trees[entry.HeadTree] = true, true
+			read, err := r.readAdded(span.after, added)
+			if err != nil {
+				return data, err
+			}
+			for _, m := range read {
+				patchesBase := ""
+				if oid.MatchString(m.PatchesBase) {
+					if found, err := r.commit(m.PatchesBase); err == nil && found == m.PatchesBase {
+						commits[found], patchesBase = true, found
+					}
+				}
+				if m.Kind != "module_merge" {
+					continue
+				}
+				reads := [][2]string{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
+				if patchesBase != "" {
+					reads = append(reads, [2]string{patchesBase, "go.work.sum"})
+				}
+				for _, source := range m.Sources {
+					reads = append(reads, [2]string{span.before, path.Join(source, "go.sum")})
+					if patchesBase != "" {
+						reads = append(reads, [2]string{patchesBase, path.Join(source, "go.sum")})
+					}
+				}
+				for _, at := range reads {
+					raw, present, err := r.file(at[0], at[1])
+					if err != nil {
+						return data, err
+					}
+					if present && len(raw) > 0 {
+						if raw[len(raw)-1] != '\n' {
+							raw = append(raw, '\n')
+						}
+						key := sha256.Sum256(raw)
+						sums[hex.EncodeToString(key[:])] = raw
+					}
+				}
+			}
 		}
 		entries = append(entries, entry)
 	}
-	data = projection{State: "base", Mode: mode, Entries: &entries}
+	data = projection{State: "base", Mode: mode, Entries: &entries, sums: sums}
 	if len(trees) != 0 {
 		data.ObjectFormat, err = r.line("rev-parse", "--show-object-format")
 		if err != nil {
 			return data, err
 		}
-		if err := r.writePack(pack, trees); err != nil {
+		if err := r.writePack(pack, trees, commits); err != nil {
 			return data, err
 		}
 	}
 	return data, nil
 }
 
-func (r gitRepo) writePack(out io.Writer, trees map[string]bool) error {
-	ids := make([]string, 0, len(trees))
-	for tree := range trees {
-		ids = append(ids, tree)
+func (r gitRepo) writePack(out io.Writer, trees, commits map[string]bool) error {
+	ids := slices.Sorted(maps.Keys(trees))
+	for _, commit := range slices.Sorted(maps.Keys(commits)) {
+		ids = append(ids, "--shallow "+commit, commit)
 	}
-	slices.Sort(ids)
 	args := []string{"pack-objects", "--stdout", "--revs", "--threads=1", "--no-reuse-object", "--no-reuse-delta"}
 	cmd := r.command(args...)
 	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
@@ -396,7 +479,11 @@ func project(checkout string, pack io.Writer) (projection, error) {
 	if selectedHead == "" && named {
 		return data, fmt.Errorf("REGISTRY_MODE=%s needs REGISTRY_HEAD_SHA", mode)
 	}
-	r := gitRepo{checkout: checkout, env: append(slices.DeleteFunc(os.Environ(), func(value string) bool {
+	git := os.Getenv("LEGION_REGISTRY_GIT")
+	if git == "" {
+		git = "git"
+	}
+	r := gitRepo{checkout: checkout, git: git, env: append(slices.DeleteFunc(os.Environ(), func(value string) bool {
 		return strings.HasPrefix(value, "GIT_")
 	}), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")}
@@ -436,6 +523,15 @@ func run(checkout, out string) error {
 	data, err := project(checkout, pack)
 	if err := errors.Join(err, pack.Close()); err != nil {
 		return err
+	}
+	for key, content := range data.sums {
+		dir := filepath.Join(out, "modules", key)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "go.sum"), content, 0o644); err != nil {
+			return err
+		}
 	}
 	raw, err := json.Marshal(data)
 	if err != nil {

@@ -18,11 +18,6 @@ import (
 
 const noCredentialMsg = "no machine credential; run: agent-secrets machine login, and have a human approve it"
 
-// TestNoCredentialReasonNamesWhyTheHelperHoldsNone: every state login-status can report with no
-// credential held has its own reason, which the helper's journal and `machine login-status` both
-// print: a login in flight outranks a dropped credential, a dropped credential names the cause the
-// helper recorded, and a helper from before credential_dropped, which sets login_refused only for
-// a broker refusal, reads as that refusal.
 func TestNoCredentialReasonNamesWhyTheHelperHoldsNone(t *testing.T) {
 	t.Parallel()
 	const refusal = "the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch)"
@@ -51,7 +46,6 @@ func TestNoCredentialReasonNamesWhyTheHelperHoldsNone(t *testing.T) {
 	}
 }
 
-// waitForRecord waits for a JSON log record in out whose msg is msg, and returns it.
 func waitForRecord(t *testing.T, out *syncBuffer, msg string) map[string]any {
 	t.Helper()
 	return testwait.Until(t, "the log line "+msg, func() (map[string]any, bool) {
@@ -63,9 +57,6 @@ func waitForRecord(t *testing.T, out *syncBuffer, msg string) map[string]any {
 	})
 }
 
-// TestASessionKeyTheHelperCannotEnrollIsAnError: an enroll-session-key the helper cannot attempt
-// for want of a launcher credential fails, as before, and logs the same ERROR and reason as the
-// helper's own session's enrollment does.
 func TestASessionKeyTheHelperCannotEnrollIsAnError(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -84,7 +75,6 @@ func TestASessionKeyTheHelperCannotEnrollIsAnError(t *testing.T) {
 	}
 }
 
-// noErrors fails t if out holds a record at ERROR other than the drop line itself.
 func noErrors(t *testing.T, out *syncBuffer, dropMsg string) {
 	t.Helper()
 	for _, rec := range logRecords(t, out) {
@@ -94,11 +84,6 @@ func noErrors(t *testing.T, out *syncBuffer, dropMsg string) {
 	}
 }
 
-// TestARefusalOfAReplacedCredentialIsAnOrdinaryRetry: a session's enroll is in flight, signed with
-// the credential the helper holds, when a newer login installs another; the broker then refuses
-// the old one. The helper drops nothing, since it no longer holds the refused credential, and no
-// session is short of one: the failure is the ordinary retry WARN naming the broker's refusal, and
-// the retry the login woke enrolls the session with the new credential at once.
 func TestARefusalOfAReplacedCredentialIsAnOrdinaryRetry(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -138,8 +123,6 @@ func TestARefusalOfAReplacedCredentialIsAnOrdinaryRetry(t *testing.T) {
 	noErrors(t, &out, "")
 }
 
-// onDrop is a slog handler that runs do, once, as the helper logs that it dropped its launcher
-// credential, before the drop's caller goes on.
 type onDrop struct {
 	slog.Handler
 	do atomic.Pointer[func()]
@@ -154,10 +137,6 @@ func (h *onDrop) Handle(ctx context.Context, rec slog.Record) error {
 	return h.Handler.Handle(ctx, rec)
 }
 
-// TestALoginBetweenARefusalAndItsLineIsAnOrdinaryRetry: the broker refuses the credential a
-// session's enroll was signed with, and a login installs a new one before the enroll loop logs
-// the failure. The helper holds a credential by then, so the line is the ordinary retry WARN, not
-// an ERROR that the session cannot enroll, and the retry the login woke enrolls it at once.
 func TestALoginBetweenARefusalAndItsLineIsAnOrdinaryRetry(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -190,10 +169,6 @@ func TestALoginBetweenARefusalAndItsLineIsAnOrdinaryRetry(t *testing.T) {
 	noErrors(t, &out, dropRefused+"; cleared: no session can enroll under this machine's credential; run: agent-secrets machine login, and have a human approve it")
 }
 
-// TestALoginWakesTheEnrollmentOfASessionRegisteredWithoutACredential: a session registered while
-// the helper holds no credential keeps retrying its enrollment with a backoff that grows to a
-// minute. The login that installs a credential must wake that retry, so the session can sign
-// within about a second of the login instead of whenever its backoff comes round.
 func TestALoginWakesTheEnrollmentOfASessionRegisteredWithoutACredential(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
@@ -209,12 +184,6 @@ func TestALoginWakesTheEnrollmentOfASessionRegisteredWithoutACredential(t *testi
 	})
 }
 
-// TestSignAnswersNoCredentialWhileTheHelperHoldsNone: sign and sign-request for a registered
-// session with no enrollment answer NO_CREDENTIAL while the helper holds no launcher credential
-// (never logged in, or its credential refused), and NOT_ENROLLED only while it holds one and the
-// session is still enrolling; a register reply for that session is OK either way and carries
-// NO_CREDENTIAL in the same case. Every enrollment this fake broker sees fails, so the session
-// never enrolls and the credential alone decides the answer.
 func TestSignAnswersNoCredentialWhileTheHelperHoldsNone(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "")
@@ -266,14 +235,6 @@ func TestSignAnswersNoCredentialWhileTheHelperHoldsNone(t *testing.T) {
 	expect("after the broker refused the credential", CodeNoCredential)
 }
 
-// TestARegisterWaitWaitsForAConfirmationThatNeedsNoCredential: a renew of an inherited enrollment
-// is signed by the session's own key alone, so a session that comes back for a parked identity
-// still becomes enrolled on a helper holding no launcher credential. A caller that asked to wait
-// must be given that answer, not the snapshot from before it: a register that does not wait here
-// answers NO_CREDENTIAL and `agent-secrets register --wait N` exits 1 for a session the broker
-// confirms milliseconds later. The fake holds the confirming renew at its renew gate until the
-// waiting call is blocked in registerReply, so what the row reads is its own ordering and not how
-// fast the host is.
 func TestARegisterWaitWaitsForAConfirmationThatNeedsNoCredential(t *testing.T) {
 	t.Parallel()
 	r, _, _, release := reclaimedIdentityRig(t)
@@ -292,13 +253,6 @@ func TestARegisterWaitWaitsForAConfirmationThatNeedsNoCredential(t *testing.T) {
 	}
 }
 
-// TestARegisterWaitAnswersAtOnceOnceTheBrokerRefusesTheInheritedEnrollment: the broker answers
-// that it will not honour the enrollment the session took from its record, so that confirmation
-// is over, and the enroll the session falls through to wants a launcher credential nobody has
-// installed. NO_CREDENTIAL is then the whole answer, and no wait can change it: `register --wait
-// N` must give it at once, or the launcher gate's unconditional `--wait 10`
-// (scripts/agent-secrets-session) stalls every launch ten seconds for the rest of the session's
-// life.
 func TestARegisterWaitAnswersAtOnceOnceTheBrokerRefusesTheInheritedEnrollment(t *testing.T) {
 	t.Parallel()
 	r := reclaimedIdentityRigRefusingRenew(t)
@@ -317,12 +271,6 @@ func TestARegisterWaitAnswersAtOnceOnceTheBrokerRefusesTheInheritedEnrollment(t 
 	}
 }
 
-// TestARegisterWaitAnswersAtOnceWhenNoConfirmationIsInFlight: the wait a register takes on a
-// helper holding no launcher credential is for ONE confirmation attempt, the one in flight when
-// it arrives, and a register that finds none waits for nothing. Two rows hold that line, the
-// cases either side of a wait that is earned: a session whose confirmation keeps failing to
-// reach the broker, whose attempts the enroll loop retries for as long as the outage lasts, and
-// a session that never had a record to inherit an enrollment from at all.
 func TestARegisterWaitAnswersAtOnceWhenNoConfirmationIsInFlight(t *testing.T) {
 	t.Parallel()
 	t.Run("the broker cannot answer the confirming renew", func(t *testing.T) {
@@ -354,16 +302,6 @@ func TestARegisterWaitAnswersAtOnceWhenNoConfirmationIsInFlight(t *testing.T) {
 	})
 }
 
-// TestARegisterWaitAnswersAtOnceWhenALapsedIDBlocksTheConfirmation: a session can come back
-// holding BOTH an enrollment to reclaim and a lapsed one to revoke (reclaimIdentity's Revoke,
-// and Recover's re-pin). enrollLoop revokes that lapsed id BEFORE it reaches confirmInherited,
-// so the lapsed id is revoked before the confirmation is ever sent — and Broker.Revoke signs
-// through signingAuthority, which tries a person's sign-in before the machine credential,
-// while this rig holds neither. So nothing lets that revoke through, no confirming renew is
-// ever sent, and nothing can ever answer a wait taken for one. The register
-// must say so at once: waiting would spend the caller's whole N and then answer NO_CREDENTIAL
-// all the same, which the launcher gate's unconditional `--wait 10`
-// (scripts/agent-secrets-session) would pay on every launch for the rest of the session's life.
 func TestARegisterWaitAnswersAtOnceWhenALapsedIDBlocksTheConfirmation(t *testing.T) {
 	t.Parallel()
 	r := reclaimedIdentityRigWithLapsedID(t)
@@ -378,15 +316,6 @@ func TestARegisterWaitAnswersAtOnceWhenALapsedIDBlocksTheConfirmation(t *testing
 	}
 }
 
-// TestARegisterWaitAnswersWithinTheBoundWhenTheBrokerNeverAnswers: the outage a 503 does not
-// cover. A broker that ACCEPTS the connection and never answers holds the confirming renew
-// for as long as the helper lets it, and unbounded that is the helper's whole client timeout
-// (leasetime.RenewClientTimeout, 30 s): every launch of this session's process tree is a new
-// pid that reclaims afresh, gets its own first renew, and pays its whole `--wait` — 10 s at
-// the dotfiles launcher gate (scripts/agent-secrets-session) — for as long as the outage
-// lasts. So the first confirming renew is bounded (DefaultFirstConfirmBound): when the bound
-// expires that attempt has answered as one that did not reach the broker, the wait ends, and
-// the enroll loop retries on its own schedule, exactly as it does for a 503.
 func TestARegisterWaitAnswersWithinTheBoundWhenTheBrokerNeverAnswers(t *testing.T) {
 	t.Parallel()
 	r := reclaimedIdentityRigNeverAnswering(t)
@@ -418,16 +347,6 @@ func TestARegisterWaitAnswersWithinTheBoundWhenTheBrokerNeverAnswers(t *testing.
 	}
 }
 
-// TestARegisterWaitAnswersWithinTheBoundWhenTheCredentialWentAwayUnderTheRenew: the bound above
-// is the register's promise, but the register and the renew read the helper's machine
-// credential at different moments, so no gate on that credential can keep it — whichever of
-// them reads first can be right about a state the other no longer sees. Here the first
-// confirming renew BEGINS while a credential is held (a re-pin or a reclaim on a logged-in
-// helper), the credential is then refused and cleared, and a register on that same session
-// arrives reading none: it waits on the renew in flight, and only a renew bounded whatever the
-// credential was when it started can answer it. Unbounded, that wait is the launcher gate's
-// whole `--wait 10` (scripts/agent-secrets-session) on every launch for as long as the outage
-// lasts, which is what the bound exists to prevent.
 func TestARegisterWaitAnswersWithinTheBoundWhenTheCredentialWentAwayUnderTheRenew(t *testing.T) {
 	t.Parallel()
 	r := reclaimedIdentityRigLoggedInNeverAnswering(t)
@@ -461,15 +380,6 @@ func TestARegisterWaitAnswersWithinTheBoundWhenTheCredentialWentAwayUnderTheRene
 	}
 }
 
-// TestANameTakenDuringAnEnrollRetryConfirmsItsInheritedEnrollmentAtOnce: a launcher cannot name
-// a fresh session before its exec, so a resumed one registers unnamed first and is named
-// seconds later. That first registration starts an enroll the helper cannot make for want of a
-// launcher credential, and its retry backs off towards a minute; the name then brings a parked
-// identity with it, whose inherited enrollment a renew signed by the session's own key confirms
-// with no credential at all. The `register --wait N` carrying the name is already waiting for
-// that renew (Session.confirmSettled), so the rename's wake must start it at once: a retry
-// woken by a login alone leaves the renew unsent until the backoff comes round, and the
-// launcher gate spends its wait on a backoff this confirmation has no part in.
 func TestANameTakenDuringAnEnrollRetryConfirmsItsInheritedEnrollmentAtOnce(t *testing.T) {
 	t.Parallel()
 	r, _, _, release := reclaimedIdentityRig(t)

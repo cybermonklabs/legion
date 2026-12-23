@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The listener's durable and queue group keep the names of every machine id NATS takes, so no
-// deployed durable is renamed, and give a machine id with a dot names NATS takes: a real server
-// creates the durable of host.example.internal, and its queue group is one subject token.
-// cmd/listener's test of this name runs a listener with that id.
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Parallel()
 	t.Run("a plain machine id keeps its names", func(t *testing.T) {
@@ -48,8 +44,6 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Run("a dotted machine id names a durable NATS creates", func(t *testing.T) {
 		const machineID = "host.example.internal"
 		durable, queue := bus.ListenerDurable(machineID), bus.ListenerQueue(machineID)
-		// nats-server refuses these in a consumer name (server/jetstream.go isValidAssetName),
-		// and nats.go refuses a dot (jsm.go checkConsumerName).
 		if strings.ContainsAny(durable, " \t\r\n\f.*>\\/") || len(durable) > 255 {
 			t.Errorf("ListenerDurable(%q) = %q, which is no consumer name NATS takes", machineID, durable)
 		}

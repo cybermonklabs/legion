@@ -23,64 +23,36 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// senderTestSessions are the live sessions the relay's stand-in listener knows in these tests, each
-// able to receive a steer, and s1 a BTW too, so a Retry of its mention in another mode resolves
-// (TestARetryInAnotherModeThatTimedOutLeavesTheRecipientOneCopy).
 const senderTestSessions = `[{"session_id":"s1","title":"planner","capabilities":["steer","btw"]},` +
 	`{"session_id":"s2","title":"reviewer","capabilities":["steer"]},` +
 	`{"session_id":"s3","title":"tester","capabilities":["steer"]}]`
 
-// mentionListener is a stand-in Envoy listener for the relay's mention tests. It answers for
-// senderTestSessions, resolves role:reviewer to s1, records every send in the order the sends
-// arrive, holds a send to a held session until the test releases it, and holds a lookup of a held
-// path the same way.
 type mentionListener struct {
-	mu          sync.Mutex
-	sends       []mentionListenerSend
-	held        map[string]chan struct{}
-	heldLookups map[string]chan struct{}
-	// refused holds the sessions whose sends the listener answers 503: a send the recipient's
-	// host refuses, which fails its attempt.
-	refused map[string]struct{}
-	// stalls holds the next send to a session before the listener records it at all, so a send
-	// the test has not released has not reached the recipient yet.
-	stalls map[string]*mentionStall
-	// answers holds the ANSWER to the next send to a session, which the listener records first:
-	// that send reached the recipient and only its receipt is outstanding (holdAnswer).
-	answers map[string]*mentionStall
-	// dedupe makes the listener answer duplicate for a send repeating the key of one it already
-	// took for that session, as the stream does inside contracts.DeliveryDuplicateWindow
-	// (dropRepeats); delivered holds the keys it has taken.
-	dedupe    bool
-	delivered map[string]struct{}
-	// landed, when set, is called with each send the listener hands its recipient - recorded,
-	// neither refused nor answered as a repeat - while the listener's lock is held, so a test can
-	// place it in one order with copies that reach the recipient some other way.
-	landed  func(mentionListenerSend)
-	arrived chan string
-	// lookupsHeld counts the lookups the listener is holding (holdLookups), and lookupsAnswered the
-	// lookups it has answered - every GET it wrote an answer to, a held one once released - both
-	// under mu, for a test that reads how far a comment's lookups have come.
+	mu              sync.Mutex
+	sends           []mentionListenerSend
+	held            map[string]chan struct{}
+	heldLookups     map[string]chan struct{}
+	refused         map[string]struct{}
+	stalls          map[string]*mentionStall
+	answers         map[string]*mentionStall
+	dedupe          bool
+	delivered       map[string]struct{}
+	landed          func(mentionListenerSend)
+	arrived         chan string
 	lookupsHeld     int
 	lookupsAnswered int
 }
 
-// mentionStall is one held-back send: reached is closed when that send arrives at the listener,
-// and release when the test lets it be recorded and answered.
 type mentionStall struct {
 	reached chan struct{}
 	release chan struct{}
 }
 
-// mentionListenerSend is one send the listener took: the session it was for, its body, the
-// idempotency key it went under, and whether the listener answered it as a repeat of a key it
-// already held for that session, which means the recipient was not handed it again (dropRepeats).
 type mentionListenerSend struct {
 	session, body, key string
 	duplicate          bool
 }
 
-// is reports whether the send carried body to session.
 func (s mentionListenerSend) is(session, body string) bool {
 	return s.session == session && s.body == body
 }
@@ -122,7 +94,6 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 				}
 				heldDone()
 			}
-			// Counted once the switch below has written the lookup's answer.
 			defer func() {
 				state.mu.Lock()
 				defer state.mu.Unlock()
@@ -135,16 +106,12 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
 			_, _ = w.Write([]byte(`{"role":"reviewer","holder":"s1","title":"planner","capabilities":["steer"]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/unheld":
-			// The listener's own refusal for a role no session claims (writeRoleHolderError).
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"no holder for role unheld","reason":"unclaimed"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/lapsed":
-			// The listener's own refusal for a role whose holder the registry calls gone
-			// (writeRoleHolderError, reason holder_lapsed).
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"holder ses_gone of role lapsed is gone","reason":"holder_lapsed","holder":"ses_gone","holder_state":"gone"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/unreadable":
-			// The listener's 500 for a claim record it cannot decode (writeRoleClaimUnreadable).
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"error":"envoy: the claim record of role unreadable is unreadable: decode role claim"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/broken":
@@ -176,7 +143,6 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 			}
 			state.mu.Lock()
 			_, refused := state.refused[request.TargetSession]
-			// A refused send is handed to nobody, so it leaves the recipient's host no key.
 			repeat := false
 			if state.dedupe && !refused {
 				frame := request.TargetSession + " " + request.IdempotencyKey
@@ -230,8 +196,6 @@ func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 	return listener, state
 }
 
-// hold makes every send to sessions wait until the returned release is called; release may be
-// called more than once.
 func (l *mentionListener) hold(sessions ...string) func() {
 	gate := make(chan struct{})
 	l.mu.Lock()
@@ -242,10 +206,6 @@ func (l *mentionListener) hold(sessions ...string) func() {
 	return sync.OnceFunc(func() { close(gate) })
 }
 
-// holdAnswer holds the ANSWER to the next send to session: the listener records that send, so the
-// frame reached the recipient, and only its receipt waits. landed is closed when it is recorded;
-// release lets the listener answer it, and may be called more than once. Every other send is
-// answered as usual, so a lane behind it is not held with it.
 func (l *mentionListener) holdAnswer(session string) (landed <-chan struct{}, release func()) {
 	answer := &mentionStall{reached: make(chan struct{}), release: make(chan struct{})}
 	l.mu.Lock()
@@ -254,19 +214,12 @@ func (l *mentionListener) holdAnswer(session string) (landed <-chan struct{}, re
 	return answer.reached, sync.OnceFunc(func() { close(answer.release) })
 }
 
-// dropRepeats makes the listener answer duplicate for a send that repeats the key of one it has
-// already taken for that session, as the stream and the hosts do inside
-// contracts.DeliveryDuplicateWindow: that frame is not handed to the recipient a second time, and
-// the attempt behind it records a duplicate.
 func (l *mentionListener) dropRepeats() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.dedupe = true
 }
 
-// stall holds the next send to session before the listener records it - a send that has not
-// reached the recipient at all - and lets every later send through. reached is closed when that
-// send arrives; release lets it be recorded and answered, and may be called more than once.
 func (l *mentionListener) stall(session string) (reached <-chan struct{}, release func()) {
 	stall := &mentionStall{reached: make(chan struct{}), release: make(chan struct{})}
 	l.mu.Lock()
@@ -275,8 +228,6 @@ func (l *mentionListener) stall(session string) (reached <-chan struct{}, releas
 	return stall.reached, sync.OnceFunc(func() { close(stall.release) })
 }
 
-// holdLookups makes every GET of path wait until the returned release is called; release may be
-// called more than once.
 func (l *mentionListener) holdLookups(path string) func() {
 	gate := make(chan struct{})
 	l.mu.Lock()
@@ -285,8 +236,6 @@ func (l *mentionListener) holdLookups(path string) func() {
 	return sync.OnceFunc(func() { close(gate) })
 }
 
-// listenerLookupPath is the path the mention stand-in answers a lookup of target on: a role's
-// holder for role:<name>, else the session's registry record.
 func listenerLookupPath(target string) string {
 	if role, isRole := strings.CutPrefix(target, "role:"); isRole {
 		return "/v1/roles/" + role
@@ -294,14 +243,8 @@ func listenerLookupPath(target string) string {
 	return "/v1/registry/" + strings.TrimPrefix(target, "session:")
 }
 
-// pastAnyRun is a listener client window no test run reaches: a server built with it leaves the
-// end of each such call to the listener's answer, never to the machine's speed.
 const pastAnyRun = 24 * time.Hour
 
-// postMentionedCommentInBackground posts the comment as postMentionedComment does, on a goroutine
-// of its own, and answers the channel its response arrives on, for a test that waits for that
-// response with testwait.Receive. The request is built here, on the test's goroutine, so the one
-// that serves it calls nothing that can fail the test.
 func postMentionedCommentInBackground(
 	t *testing.T, handler http.Handler, issueKey string, input map[string]any,
 ) <-chan *httptest.ResponseRecorder {
@@ -322,8 +265,6 @@ func postMentionedCommentInBackground(
 	return answered
 }
 
-// awaitSend waits for the next send to arrive and returns the session it is for. Its one bound is
-// the test binary's deadline (testwait.Receive).
 func (l *mentionListener) awaitSend(t *testing.T) string {
 	t.Helper()
 	return testwait.Receive(t, "a mention send to reach the listener", l.arrived)
@@ -335,7 +276,6 @@ func (l *mentionListener) sent() []mentionListenerSend {
 	return slices.Clone(l.sends)
 }
 
-// bodiesTo is the body of every send the listener took for session, in the order it took them.
 func (l *mentionListener) bodiesTo(session string) []string {
 	bodies := []string{}
 	for _, send := range l.sent() {
@@ -346,9 +286,6 @@ func (l *mentionListener) bodiesTo(session string) []string {
 	return bodies
 }
 
-// unclaimedPending reports whether the comment's attempt for target is pending with no sender's
-// claim on it: the shape of an attempt an older build's sender refused, and of one whose
-// claim lapsed.
 func unclaimedPending(t *testing.T, database *store.Store, commentID, target string) bool {
 	t.Helper()
 	var unclaimed bool
@@ -361,9 +298,6 @@ func unclaimedPending(t *testing.T, database *store.Store, commentID, target str
 	return unclaimed
 }
 
-// claimedPending reports whether the comment's attempt for target is pending under a live claim:
-// committed and claimed, which is how a write commits an attempt beside its delivery intent, and
-// how the relay holds the attempt its send is in flight for.
 func claimedPending(t *testing.T, database *store.Store, commentID, target string) bool {
 	t.Helper()
 	var claimed bool
@@ -376,7 +310,6 @@ func claimedPending(t *testing.T, database *store.Store, commentID, target strin
 	return claimed
 }
 
-// allSent reports whether every attempt settled sent.
 func allSent(attempts []model.CommentDelivery) bool {
 	for _, attempt := range attempts {
 		if attempt.State != "sent" {
@@ -513,26 +446,6 @@ func TestABlockedMentionRecipientDoesNotHoldBackAnother(t *testing.T) {
 	}
 }
 
-// lapsedStore is a store on a database of the row's own (storetest.Open) whose every connection
-// judges a delivery claim on lapse, the lease it answers, rather than on model.DeliveryClaimLapse:
-// its pool (storetest.Reopened, closed after the row ends) opens each connection with
-// dispatch.delivery_claim_lapse as a startup parameter, which model.DeliveryClaimLapseInterval
-// reads. The separate pools store.Pool opens - the listener, lease and outbox pools among them -
-// copy that pool's configuration, so their connections carry it too. The row hands the store to its
-// server (testServerOptions.store), so the server, its delivery sweep and the row's own reads all
-// judge claims on the window the row sets. The lease is read back on the pool, as the setting and
-// through the predicates' own interval, before anything runs on the store.
-//
-// lapse is claimLapseSpans claimRunSpans, whole seconds as the span is, so no claim written in the
-// row lapses before the row ends. It is the window the row's claims are judged in: a claim the
-// product wrote in the past is live through it, one moved back past it has lapsed, and a defect
-// that judged a claim lapsed as soon as it was written shows in the row.
-//
-// The setting is a startup parameter of a pool of the row's own rather than `alter database ...
-// set` on the clone: the pod's test role may not write a placeholder setting on a database, even
-// one it owns (`ERROR:  permission denied to set parameter "dispatch.delivery_claim_lapse"`). Nor
-// is it a session SET on a pooled connection, which a connection the pool opens later would not
-// carry.
 func lapsedStore(t *testing.T) (*store.Store, time.Duration) {
 	t.Helper()
 	lapse := claimLapseSpans * claimRunSpan(t)
@@ -556,17 +469,8 @@ func lapsedStore(t *testing.T) (*store.Store, time.Duration) {
 	return lapsed, lapse
 }
 
-// claimLapseSpans is how many claimRunSpans a row's claim lease (lapsedStore) is.
 const claimLapseSpans = 4
 
-// claimRunSpan is the span a row's claim lease is a multiple of: the time left until every wait of
-// the row gives up (testwait.GiveUpAt), or pastAnyRun under -timeout 0, which sets no such moment,
-// rounded up to whole seconds. Nothing in the row is judged past that moment, so a claim that is
-// still live a span after the row began is live whenever the row judges it. The span is at most an
-// eighth of model.MentionSweepWindow (9 h, which no run takes), so every lease a row writes stays
-// inside the delivery sweep's window under any -timeout, and the sweep takes only an attempt
-// created within model.MentionSweepWindow (OwedMentionAttemptSQL); pastAnyRun (24 h) would age an
-// attempt 96 h back, out of the 72 h window, and the sweep would take nothing.
 func claimRunSpan(t *testing.T) time.Duration {
 	t.Helper()
 	left := pastAnyRun
@@ -576,9 +480,6 @@ func claimRunSpan(t *testing.T) time.Duration {
 	return min((left+time.Second-1)/time.Second*time.Second, model.MentionSweepWindow/8)
 }
 
-// runOutboxBeside runs the outbox beside the test, as a Dispatch process runs it beside its API,
-// publishing through publisher every event it decides on and writing its lines to the server's
-// logger (deps.Logger), until the test ends.
 func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -596,10 +497,6 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 	})
 }
 
-// ageAttempts moves the creation of the comments' attempts a claim lease and a second into the
-// past - the lease the database judges claims on, the row's own on a lapsedStore: a pass that
-// takes an attempt only once it has waited that long takes these (the relay's adoption of an
-// attempt an older build left, the delivery sweep's settle passes).
 func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -610,7 +507,6 @@ func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
 	}
 }
 
-// postMentionOfS1 posts a comment on the issue mentioning s1 and answers its id.
 func postMentionOfS1(t *testing.T, handler http.Handler, issueKey, body string) string {
 	t.Helper()
 	return decodeMentionedComment(t, postMentionedComment(t, handler, issueKey, map[string]any{
@@ -618,25 +514,16 @@ func postMentionOfS1(t *testing.T, handler http.Handler, issueKey, body string) 
 	})).ID
 }
 
-// asAnOlderBuildsAttempts makes every pending attempt of the comment one a build before the
-// delivery intents left: it drops the delivery intents the write committed, gives the claim each
-// attempt committed under back, and moves the attempts' creation back by age (zero leaves it). A
-// write of this build commits each attempt claimed and with its intent, and sends nothing itself
-// (dispatch://INFRA-7343), so a test of what that older build left seeds it this way.
 func asAnOlderBuildsAttempts(t *testing.T, database *store.Store, commentID string, age time.Duration) {
 	t.Helper()
 	anOlderBuildsAttempts(t, database, commentID, 0, age)
 }
 
-// asAnOlderBuildsAttempt is asAnOlderBuildsAttempts for one attempt number of the comment: the
-// attempt a Retry opened, where the attempts beside it wait on a lane and must stay as that lane
-// left them. Only that attempt's intent is dropped.
 func asAnOlderBuildsAttempt(t *testing.T, database *store.Store, commentID string, attempt int, age time.Duration) {
 	t.Helper()
 	anOlderBuildsAttempts(t, database, commentID, attempt, age)
 }
 
-// anOlderBuildsAttempts is the seed both make: attempt 0 is every pending attempt of the comment.
 func anOlderBuildsAttempts(t *testing.T, database *store.Store, commentID string, attempt int, age time.Duration) {
 	t.Helper()
 	ctx := context.Background()
@@ -703,17 +590,11 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 	if !unclaimedSettled(t, database, retried, "session:s1", 1) {
 		t.Fatal("the superseded attempt kept the claim its queued send held")
 	}
-	// The first comment's send left before the Retry was written - the relay sends each mention
-	// behind its own write, where the base held it on a lane until the stall ended
-	// (dispatch://INFRA-7343) - so the listener was handed it first and stalled on it, and the
-	// Retry's copy of the retried comment came next. Each comment reached s1 once.
 	if sent := state.sent(); len(sent) != 2 || sent[0].body != "first" || sent[1].body != "retried" {
 		t.Fatalf("sends = %#v, want the first comment's copy, stalled at the listener, and the Retry's one copy of the retried comment", sent)
 	}
 }
 
-// unclaimedSettled reports whether the comment's attempt for target is settled with its claim
-// given back: the shape of an attempt a sender settled without sending it.
 func unclaimedSettled(t *testing.T, database *store.Store, commentID, target string, attempt int) bool {
 	t.Helper()
 	var unclaimed bool

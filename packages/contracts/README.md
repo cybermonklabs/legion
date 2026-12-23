@@ -9,11 +9,12 @@ each stays readable as the fragment file that holds it, under `.changes/unreleas
 Run each from this directory.
 
 - `bun test`; one file: `bun test src/dispatch-tools.test.ts`.
+  Run `bun run gen:api` first if the OpenAPI documents are missing or their source entries changed.
 
 - `bun run typecheck` and `bun run lint`.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
-  `bun run check:go` names a stale one and writes nothing.
+  `bun run check:go` names a stale one without changing any generated files in the checkout.
 
 - `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` again;
   a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.
@@ -57,6 +58,8 @@ Change the source and regenerate; never edit these by hand.
   on every machine, so `//packages/contracts:api_generated` runs `scripts/gen-api.ts` once, in a
   cached action, and each Bun target that reads an assembled document takes its output as the
   overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
+  `//packages/contracts:typecheck` takes that overlay and runs only `tsc`.
+  The local `bun run typecheck` script still regenerates the API first.
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
 
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add a route never edit one generated file.

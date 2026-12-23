@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An ask of the implementer that stands at a conflicting head when the issue moves into reviewing
-// is withdrawn there, since the daemon defers the conflict for the round (workflow's
-// mergeForwardOnEntry, withdrawUnowed): the record keeps the ask marked withdrawn and the reviewer
-// is held by nothing. The ask is the tester's round's (legacyRoundAsk), and the tester's pass
-// naming no head moves the issue into reviewing.
 func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
@@ -45,11 +40,6 @@ func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {
 	}
 }
 
-// The daemon excuses from the pair's count and its hooks only a move with an
-// open ask of a merge forward (workflow's openMergeForHead).
-// The record holds the conflict confirmed from implementing with no ask (marksConflicting), then
-// the tester fails the head and, at it again, the review App requests changes: the fail counts
-// its pair and fires the hook.
 func TestAMoveAtAConflictingHeadWithNoAskCounts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

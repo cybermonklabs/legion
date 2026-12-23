@@ -1,10 +1,3 @@
-// Each launch's role profile on the daemon's records and answers: the claim_launches row of the
-// launch, the daemon's answers about the claim — the operator's claims route, which reads the
-// claim's machine (supervise.Machine.View), and the state route's claim view, which reads the
-// store — and the record of each run of the step the claim's agent works, as Dispatch holds it.
-//
-// Each row walks one issue on the whole daemon over the real Dispatch (stepRecordsRig), its
-// planner playing the agent. New launches always record rebuilt; old stored rows stay readable.
 package daemon
 
 import (
@@ -32,12 +25,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Every new process records rebuilt, while held or refused tries add no launch row.
-// Relaunches on the same catalog keep one step run. Old launch rows and Claude Code transcripts
-// retain their historical profile, and a legacy Claude Code transcript is never resumed.
 func TestLaunchProfileTracksActualRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("a launch with no setting", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		r.wantProfileAnswers("the planner's launch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
@@ -46,6 +37,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 1})
 	})
 	t.Run("a relaunch keeps its session and run", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		r.restart()
@@ -59,6 +51,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 	})
 	for _, refused := range []int{0, 1} {
 		t.Run(fmt.Sprintf("%d refused tries before a held launch", refused), func(t *testing.T) {
+			t.Parallel()
 			r := newProfileRig(t, nil)
 			planner, first := r.plannerTakes()
 			release := r.holdResumes(refused)
@@ -81,6 +74,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		})
 	}
 	t.Run("a legacy Claude Code transcript starts a fresh rebuilt session", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		oldSession := planner.session
@@ -100,11 +94,8 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(fresh.Generation, "rebuilt"))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
-	// A relaunch on another role profile ends the planner's run at its launch fact (workflow's
-	// splitAtProfile), which waits for no write of the ended launch's final totals. Here that write
-	// is held until the split has ended planning attempt 1 not knowing its calls. Once it lands, the
-	// daemon counts it into that record (supervision.countLateFinal).
 	t.Run("a profile split counts the ended launch's final totals kept after it", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		kept := make(chan struct{})
@@ -113,8 +104,6 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.tune = func(o *overrides) {
 			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
 		}
-		// The restart boots the daemon with that seam; the planner's first launch now reads as an
-		// earlier release's legacy launch, so its relaunch on rebuilt changes the profile.
 		r.restartWith(func() { r.asLegacyTranscript(planner.token, first) })
 		planner.exit(true)
 		r.relaunchTakes(planner)
@@ -138,6 +127,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
 	t.Run("a Claude Code migration survives a crash before its locator write", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		oldSession := planner.session
@@ -182,6 +172,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
 	t.Run("an unknown final preserves a rebuilt Claude Code transcript", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
 		planner, first := r.plannerTakes()
 		session := planner.session
@@ -211,6 +202,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
 	t.Run("a process dies before registration or ready", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		planner.exit(true)
@@ -225,6 +217,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", unknown: true})
 	})
 	t.Run("a launch's final totals before its locator write", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		release := r.holdResumes(0)
@@ -242,6 +235,7 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		r.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 2})
 	})
 	t.Run("a stored launch from before profile recording stays unknown", func(t *testing.T) {
+		t.Parallel()
 		r := newProfileRig(t, nil)
 		planner, first := r.plannerTakes()
 		r.restartWith(func() { r.asTheReleaseBefore(planner.token, first) })
@@ -256,10 +250,6 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 	})
 }
 
-// newProfileRig walks one issue on the whole daemon, with every launch on the current catalog.
-// Claude backends use boot-resolution stand-ins; the fake runtime starts none of them. Their
-// daemon environment is the launcher-first one every tmux boot here reads (tmuxBootEnviron),
-// with the stand-ins after it.
 func newProfileRig(t *testing.T, backends map[claim.Role]runtime.Backend) *stepRecordsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -273,8 +263,6 @@ func newProfileRig(t *testing.T, backends map[claim.Role]runtime.Backend) *stepR
 	return newStepRecordsRigOn(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, environ)
 }
 
-// asLegacyTranscript leaves a stopped daemon's claim and launch as an earlier legacy release
-// recorded them, without asking this daemon to launch a legacy catalog.
 func (r *stepRecordsRig) asLegacyTranscript(token claim.Token, generation uint64) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -291,8 +279,6 @@ func (r *stepRecordsRig) asLegacyTranscript(token claim.Token, generation uint64
 	}
 }
 
-// plannerTakes is the planner's launch taking its task, its model answering once, and the
-// generation of that launch.
 func (r *stepRecordsRig) plannerTakes() (*stepClaimant, uint64) {
 	r.t.Helper()
 	planner := r.worker(claim.RolePlanner)
@@ -301,16 +287,12 @@ func (r *stepRecordsRig) plannerTakes() (*stepClaimant, uint64) {
 	return planner, first
 }
 
-// relaunchTakes is c's pane coming up in its claim's latest launch (relaunched) and taking the task
-// the daemon sends it again there, its model answering once.
 func (r *stepRecordsRig) relaunchTakes(c *stepClaimant) {
 	r.t.Helper()
 	c.relaunched()
 	c.take()
 }
 
-// launchCallOf is the runtime's call that launched token's claim at generation, the zero call where
-// it made none.
 func (r *stepRecordsRig) launchCallOf(token claim.Token, generation uint64) fake.Call {
 	r.t.Helper()
 	for _, call := range r.rt.Calls() {
@@ -321,7 +303,6 @@ func (r *stepRecordsRig) launchCallOf(token claim.Token, generation uint64) fake
 	return fake.Call{}
 }
 
-// wantResumedOn is the latest launch, a Resume of the recorded session on rebuilt.
 func (r *stepRecordsRig) wantResumedOn(c *stepClaimant) uint64 {
 	r.t.Helper()
 	spec := lastLaunch(r.t, r.rt, c.token)
@@ -332,7 +313,6 @@ func (r *stepRecordsRig) wantResumedOn(c *stepClaimant) uint64 {
 	return spec.Generation
 }
 
-// awaitResumePast waits for a Resume of token's claim past generation, and answers its generation.
 func (r *stepRecordsRig) awaitResumePast(token claim.Token, generation uint64) uint64 {
 	r.t.Helper()
 	var next uint64
@@ -348,7 +328,6 @@ func (r *stepRecordsRig) awaitResumePast(token claim.Token, generation uint64) u
 	return next
 }
 
-// awaitActualLaunch waits for the runtime result and locator write, not merely the recorded call.
 func (r *stepRecordsRig) awaitActualLaunch(token claim.Token, generation uint64) runtime.Locator {
 	r.t.Helper()
 	var loc runtime.Locator
@@ -366,9 +345,6 @@ func (r *stepRecordsRig) awaitActualLaunch(token claim.Token, generation uint64)
 	return loc
 }
 
-// exitsAtOnce sends an authenticated final frame while the runtime still holds its start result.
-// It waits for that frame's first insert, then closes the shim. The caller releases the start,
-// waits for the exact locator write, and emits that process's death without a scripted probe.
 func (r *stepRecordsRig) exitsAtOnce(c *stepClaimant, launch runtime.SpawnSpec) {
 	r.t.Helper()
 	r.built.mu.Lock()
@@ -382,9 +358,6 @@ func (r *stepRecordsRig) exitsAtOnce(c *stepClaimant, launch runtime.SpawnSpec) 
 	_ = sh.conn.Close()
 }
 
-// asTheReleaseBefore leaves token's launch at generation as the release before the profile left
-// it, which a read of its totals recorded: the launch's row added by that read alone, naming no
-// profile. It runs with no daemon up.
 func (r *stepRecordsRig) asTheReleaseBefore(token claim.Token, generation uint64) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -399,8 +372,6 @@ func (r *stepRecordsRig) asTheReleaseBefore(token claim.Token, generation uint64
 	}
 }
 
-// launchAt is one claim_launches row as launchRows spells it: its generation and the profile it
-// names, `-` for none ("").
 func launchAt(generation uint64, profile string) string {
 	if profile == "" {
 		profile = "-"
@@ -408,7 +379,6 @@ func launchAt(generation uint64, profile string) string {
 	return strconv.FormatUint(generation, 10) + ":" + profile
 }
 
-// launchRows is each claim_launches row of token, by generation, as launchAt spells it.
 func (r *stepRecordsRig) launchRows(token claim.Token) []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select generation, coalesce(role_profile, '') from claim_launches where claim = $1 order by generation`, string(token))
@@ -431,7 +401,6 @@ func (r *stepRecordsRig) launchRows(token claim.Token) []string {
 	return launches
 }
 
-// wantLaunchRows fails unless token's claim_launches rows are want, each launchAt's.
 func (r *stepRecordsRig) wantLaunchRows(token claim.Token, want ...string) {
 	r.t.Helper()
 	if got := r.launchRows(token); !slices.Equal(got, want) {
@@ -439,17 +408,10 @@ func (r *stepRecordsRig) wantLaunchRows(token claim.Token, want ...string) {
 	}
 }
 
-// profileAnswers is what the daemon answers of a launch's profile: the planner's claim on the
-// operator's claims route (OperatorClaim.LaunchProfile, from the claim's machine) and on the state
-// route (ClaimView.LaunchProfile, from the store), and the walk's root architect's claim on the
-// state route. "" is an answer that names none.
 type profileAnswers struct {
 	operator, state, architect string
 }
 
-// wantProfileAnswers waits for the daemon to answer want of the planner and the root architect,
-// once what the walk did last has reached both of its routes, and fails naming what it answered
-// last, after when.
 func (r *stepRecordsRig) wantProfileAnswers(when string, want profileAnswers) {
 	r.t.Helper()
 	var got profileAnswers
@@ -466,8 +428,6 @@ func (r *stepRecordsRig) wantProfileAnswers(when string, want profileAnswers) {
 	}
 }
 
-// planningRun is what one record of the walk's planning must say: its attempt, its result, the
-// role profile it names ("" for none) and the calls its one model answered.
 type planningRun struct {
 	attempt         int
 	result, profile string
@@ -475,8 +435,6 @@ type planningRun struct {
 	unknown         bool
 }
 
-// waitPlanningRuns waits for Dispatch to hold exactly the records of the walk's planning that want
-// gives, each ended, and fails naming the first difference.
 func (r *stepRecordsRig) waitPlanningRuns(want ...planningRun) {
 	r.t.Helper()
 	r.waitSteps("the records of planning", func(read stepRecordsRead) error {

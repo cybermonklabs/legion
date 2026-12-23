@@ -40,8 +40,6 @@ func TestKindsNamedReadsTheTypedWords(t *testing.T) {
 	}
 }
 
-// issueList is the saved result of step, call 1: a read of every issue of a project at once
-// (dispatch_issues with all), whose answer is the list of its issues.
 func issueList(t *testing.T, step int, project string, issues []map[string]any) going.Result {
 	t.Helper()
 	body, err := json.Marshal(issues)
@@ -52,7 +50,6 @@ func issueList(t *testing.T, step int, project string, issues []map[string]any) 
 	return going.Result{Step: step, Call: 1, Tool: "dispatch_issues", Arguments: arguments, Status: 200, Body: body}
 }
 
-// issuesOf is count issues of project, each with status and priority, nil for none.
 func issuesOf(project string, count int, status string, priority any) []map[string]any {
 	issues := make([]map[string]any, count)
 	for index := range issues {
@@ -61,9 +58,6 @@ func issuesOf(project string, count int, status string, priority any) []map[stri
 	return issues
 }
 
-// openIssues is the saved lists of DEMO (step 4) and OPS (step 5): 10 open issues of DEMO at P0
-// or P1 and 6 of OPS, beside open issues at other priorities and done ones at P0 and P1, and each
-// of more among DEMO's.
 func openIssues(t *testing.T, more ...map[string]any) []going.Result {
 	demo := slices.Concat(issuesOf("DEMO", 4, "todo", 0), issuesOf("DEMO", 6, "in_progress", 1), issuesOf("DEMO", 3, "todo", 2),
 		issuesOf("DEMO", 2, "done", 0), issuesOf("DEMO", 1, "triage", nil), more)
@@ -160,8 +154,6 @@ func TestAChartOrATableTakesTheColumnsItsChainMakes(t *testing.T) {
 		}
 	}
 
-	// The saved results hold each priority as the server answered it, and no priority_shown,
-	// which the agent gives its model beside it: a group by it is refused, naming priority.
 	shown := `{"kind":"chart","title":"Open issues by priority",` + steps + `,"chain":[{"op":"group","field":"priority_shown"},{"op":"count","as":"issues"}]}`
 	if _, err := draw(t, shown, openIssues(t)...); err == nil || !strings.Contains(err.Error(), "no row holds priority_shown") || !strings.Contains(err.Error(), "such as priority") {
 		t.Errorf("the chart grouped by priority_shown was answered %v, want it refused, naming priority", err)
@@ -222,7 +214,6 @@ func TestAOnePointChartIsToldWhatToDrawInstead(t *testing.T) {
 	}
 }
 
-// eachStatus is the issues of DEMO and OPS in each status, as the eval's seed holds them.
 var eachStatus = []struct {
 	status    string
 	demo, ops int
@@ -327,8 +318,6 @@ func TestAColumnItsChainDoesNotWriteIsToldTheColumnsItDoes(t *testing.T) {
 		t.Errorf("the table of the group's column drew %s, %v; want %s", got, err, want)
 	}
 
-	// A metric is held to its chain's columns too; a chain that neither groups nor counts answers
-	// the rows it reads, so a table of their own fields is drawn as before.
 	if _, err := going.ParseRunBlock(json.RawMessage(`{"kind":"metric","title":"Issues","steps":[{"step":2,"call":1}],"chain":[{"op":"count","as":"issues"}],"field":"count"}`)); err == nil ||
 		!strings.Contains(err.Error(), `the metric draws "count", and its chain's answer holds no such column: it holds the columns issues`) {
 		t.Errorf("the metric of count over a count named issues was answered %v, want it refused, naming the column issues", err)

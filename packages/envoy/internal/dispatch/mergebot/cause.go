@@ -133,6 +133,8 @@ type FailedTargetsFile struct {
 	GlobalDirs     []string       `json:"global_dirs"`
 	Packages       []string       `json:"packages"`
 	Targets        []FailedTarget `json:"targets"`
+	BazelOptions   []string       `json:"bazel_options,omitempty"`
+	LegDefects     *[]string      `json:"leg_defects,omitempty"`
 }
 
 type FailedTargetEvidence struct {
@@ -227,6 +229,10 @@ type FailedTarget struct {
 	Infrastructure  bool     `json:"infrastructure,omitempty"`
 	Log             string   `json:"log,omitempty"`
 	Exit            int32    `json:"exit,omitempty"`
+	WholeTree       bool     `json:"whole_tree,omitempty"`
+	Records         []string `json:"records,omitempty"`
+	NamedPaths      []string `json:"named_paths,omitempty"`
+	Defects         []string `json:"defects,omitempty"`
 }
 
 // MemberChange is one pull request of a group and the files its change touches, as GitHub lists a

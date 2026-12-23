@@ -161,6 +161,8 @@ Cancel from the session that made the request. If neither the caller nor its enr
 a session, the CLI can cancel another request of the same owner. Calls without a body also keep
 the owner check. The owner is the person, Legion claim or machine that made the request
 ([Concepts](/legion/broker/concepts/#requests-and-grants)). A mismatch is `NOT_YOURS`.
+When a caller of the same owner names a different session, the `NOT_YOURS` message names the request's session if it has one.
+The broker does not disclose the session ID on an owner or project-access mismatch.
 A request of a private Dispatch project also requires project access when the caller uses a
 different enrollment. If the caller's credential does not name the project for a person still
 on its list, the broker returns `NOT_FOUND`, as it does for an unknown ID.

@@ -22,9 +22,6 @@ func init() {
 
 const launcherScratchMount = "LAUNCHER_TEST_SCRATCH_MOUNT"
 
-// The sandbox gives the action a writable TEST_TMPDIR, but its absolute path can already
-// fill sun_path. Bind just the fixture directory at a short path outside the mounts role-init
-// replaces. The extra user namespace grants the mount without changing the tests' UID or GID.
 func runWithLinuxScratch() error {
 	tmp := os.Getenv("TEST_TMPDIR")
 	if !filepath.IsAbs(tmp) {
@@ -91,8 +88,6 @@ func execWithLauncherScratch() error {
 	if err := os.Unsetenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH"); err != nil {
 		return err
 	}
-	// Both Go and child tools make their scratch here. The short spelling also keeps
-	// socket fixtures from falling back to the runner's /tmp.
 	for _, name := range []string{launcherScratchRoot, "TMPDIR", "GOTMPDIR"} {
 		if err := os.Setenv(name, mount); err != nil {
 			return err
@@ -101,25 +96,6 @@ func execWithLauncherScratch() error {
 	return unix.Exec(stageSelf, os.Args, os.Environ())
 }
 
-// ownTemporaries is what a role-init the package's role layout starts (useRoleLayout) does before
-// role-init's own body: it holds its mounts to itself and covers every directory role-init carries
-// mounts under (RoleCover.replaced's carried: /tmp, /var/tmp, the lock directories, /dev/shm) with
-// a memory filesystem of its own, as the stage of TestARoleRunsInNamespacesOfItsOwn covers its own
-// /tmp and /dev/shm (runStage).
-//
-// The launcher under test runs in the test process, so role-init's mount namespace starts as a copy
-// of the machine's, and role-init carries every mount it finds under those directories into the
-// role (carryOver). A machine's /tmp may carry a mount of another process's at any moment, one this
-// user cannot even stat (a `runsc do` network namespace's was one), and a role-init that met one
-// failed the role's start, and with it a case about something else. An issue pod's container holds
-// only the mounts its pod spec names; this is the test's container, which should hold none.
-//
-// The memory filesystem hides what the machine's directory held, but the mounts under it stay
-// listed in this namespace's table, locked where the kernel copied them. Each gets a memory
-// filesystem of the case's own at its path, parents first, as runStage's own does, so a role-init
-// that carries every listed mount from its path (carryOver, mountsUnder) carries empty ones and
-// nothing of the machine's. The mounts are read from mountinfo itself, so the stand-ins do not
-// depend on which mounts mountsUnder answers.
 func ownTemporaries(cover RoleCover) error {
 	if err := privateMounts(); err != nil {
 		return fmt.Errorf("hold the test role-init's mounts to itself: %w", err)
@@ -147,8 +123,6 @@ func ownTemporaries(cover RoleCover) error {
 	})
 }
 
-// mountPointsUnder is every mount point this namespace's mountinfo lists strictly under dir, read
-// whole (ownMountLines), sorted so each comes after every point above it, and each once.
 func mountPointsUnder(dir string) ([]string, error) {
 	mounts, err := ownMountLines()
 	if err != nil {

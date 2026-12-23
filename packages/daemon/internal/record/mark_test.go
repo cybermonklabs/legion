@@ -5,11 +5,8 @@ import (
 	"time"
 )
 
-// Two sequences compare as sequences. A mark without one, which a read of a Dispatch that does not
-// give the sequence produces, is ordered against a sequenced start by their times when both carry
-// one, as before Dispatch kept the sequence; against a registration's read, which has a sequence
-// and no time, it is never after. Two marks without a sequence fall back to their times.
 func TestAnActWithNoSequenceIsOrderedByTimeAgainstASequencedStart(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name  string
@@ -33,8 +30,8 @@ func TestAnActWithNoSequenceIsOrderedByTimeAgainstASequencedStart(t *testing.T) 
 	}
 }
 
-// Two reads of one review merge into the fuller mark, whichever gave less.
 func TestMergedKeepsWhatEitherReadGave(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	if got := (EventMark{At: at}).Merged(EventMark{Seq: 9, At: at}); got != (EventMark{Seq: 9, At: at}) {
 		t.Fatalf("time-only read merged with the sequenced one = %#v, want both parts", got)

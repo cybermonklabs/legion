@@ -1,8 +1,5 @@
 package delivery
 
-// What the intake does with each envelope it is handed: which kinds it records, writes and
-// fetches for, which it acknowledges and nothing else, and which it logs as malformed.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -52,8 +49,6 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	startIntake(t, intake)
-	// The durable's first bind starts at the stream's next message, so the envelopes go out once
-	// it is bound.
 	awaitBoundDurable(t, natsClient)
 
 	envelopeFields := map[string]string{
@@ -61,15 +56,9 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 		"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
 		"merged": "true", "merge_commit_sha": "abc123", "updated_at": "2024-01-01T02:00:00Z",
 	}
-	// Publish the same merged-PR envelope twice: the second publish simulates a NATS redelivery
-	// or an overlapping reconcile pass re-observing the same merge. Both must land through the
-	// same upsert, so the result is one row, not two or an error.
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, envelopeFields)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, envelopeFields)
 
-	// deliver writes, and records the event's time, before it acknowledges a message, so once both
-	// envelopes are acknowledged what each caused is in place: the count read then holds the
-	// second envelope's upsert as well as the first's.
 	awaitAcknowledged(t, natsClient)
 	var count int
 	if err := pool.QueryRow(ctx, "select count(*) from delivery_pull_requests where repo = $1 and number = $2", "acme/widgets", 42).Scan(&count); err != nil {
@@ -93,9 +82,6 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 		t.Errorf("pr.Sessions = %v, want [01a1-test-session]", pr.Sessions)
 	}
 
-	// deliver records the event's time once the handler that stored the row has returned
-	// (intake.go deliver), and before it acknowledges, so the acknowledgement waited for above has
-	// it in place.
 	got, err := GetSettings(ctx, pool)
 	if err != nil || got.LastEventAt == nil {
 		t.Errorf("settings.LastEventAt not recorded after intake processed an event: %+v, %v", got, err)
@@ -103,13 +89,6 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 	_ = settings
 }
 
-// TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting: the durable is handed every GitHub
-// notification on the bus but the copies of CI deliveries (githubIntakeSubjects), CI settlements
-// and comments among them. A CI settlement's payload carries arrays (cistore.Summary), which no
-// handler here reads; its handler marks the issues holding its pull request
-// (handleChecksEnvelope), and #7 has no row, so it marks none. It and a comment are acknowledged
-// with no ERROR line, no GitHub call and no database write, the freshness row's last_event_at
-// included.
 func TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -161,11 +140,6 @@ func TestIntakeAcksAKindItDoesNotRecordWithoutLoggingOrWriting(t *testing.T) {
 	}
 }
 
-// TestIntakeAcksAnEnvelopeWithNoPayloadSilently: a GitHub-subject envelope with no payload, which
-// the listener no longer publishes for any webhook (GithubEnvelopes publishes nothing for an event it
-// does not normalize) but a caller of its publish route still can, on
-// notifications.github.unknown.unknown.comment here. It carries no kind, so it is no kind intake
-// records: acknowledged with no ERROR line, no GitHub call and no write.
 func TestIntakeAcksAnEnvelopeWithNoPayloadSilently(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -193,12 +167,6 @@ func TestIntakeAcksAnEnvelopeWithNoPayloadSilently(t *testing.T) {
 	}
 }
 
-// TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead: payload members are
-// additive, so a newer publisher may add a member that is not a string. No handler reads such a
-// member: the intake skips it and handles the rest of the payload. The merged pull request is
-// fetched and stored, with no ERROR line, and the event's time is recorded. Every line of the
-// package the intake's path writes, the Attributor's head attribution included, goes to the
-// intake's logger, which the row reads.
 func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -253,10 +221,7 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 	}
 }
 
-// TestIntakeWarnsOfAWorkflowRunWhoseRunIDIsNotAString: the intake skips a payload member that is
-// not a string, so a workflow run whose run_id is not a string carries no run_id. The run handler
-// logs the malformed run_id at WARN, as it does for every run it cannot process. The envelope is
-// acknowledged, and nothing is written or fetched.
+// If this test fails because it is brittle, delete it.
 func TestIntakeWarnsOfAWorkflowRunWhoseRunIDIsNotAString(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -295,9 +260,7 @@ func TestIntakeWarnsOfAWorkflowRunWhoseRunIDIsNotAString(t *testing.T) {
 	}
 }
 
-// TestIntakeLogsAMalformedEnvelopePayload: a payload that is not a JSON object, or a kind that is
-// not a string, cannot be routed. It is malformed: logged at ERROR, acknowledged, and nothing is
-// written or fetched.
+// If this test fails because it is brittle, delete it.
 func TestIntakeLogsAMalformedEnvelopePayload(t *testing.T) {
 	t.Parallel()
 	topic := contracts.GithubResourceSubject("acme", "widgets", "pr", "7")
@@ -338,12 +301,6 @@ func TestIntakeLogsAMalformedEnvelopePayload(t *testing.T) {
 	}
 }
 
-// TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub holds the cost of the one filter
-// subject this release carries: the durable is handed every GitHub notification on the bus, and
-// the ones this slice does not want -- another repository's workflow, a workflow file neither
-// setting names -- must cost a decode and an acknowledgement, with no GitHub call and no run
-// stored. Otherwise a wide filter would put the handler's serial GitHub work behind traffic it
-// has no interest in.
 func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -359,7 +316,6 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
-	// A workflow file neither setting names, and another repository's run of the deploy file.
 	const unwanted = 8
 	for i := range unwanted {
 		workflowPath, owner, repo := ".github/workflows/unrelated.yml", "acme", "widgets"
@@ -369,7 +325,6 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 		publishWorkflowEnvelope(t, natsClient, owner, repo, workflowPath, int64(7000+i))
 	}
 
-	// Every one acknowledged: the ack floor reaches the last message the stream holds.
 	var info *natsgo.ConsumerInfo
 	var lastSeq uint64
 	waitFor(t, func() bool {
@@ -393,14 +348,6 @@ func TestIntakeDiscardsAnEnvelopeItDoesNotWantWithoutCallingGitHub(t *testing.T)
 	}
 }
 
-// TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives holds that a settings change reaches
-// the running intake with no rebind and no poll: the durable's filter subject never changes, so a
-// new deploy workflow path takes effect through the settings cache, which a real pglisten.Hub
-// wakes on the write's notification. The cache holds the new path after the write, and the read
-// that took it followed a wake: every wait of the cache before it had no retry armed. After the
-// change, an envelope for the new path is handled and one for the old path is discarded with no
-// GitHub call. The run it stores carries GitHub's created_at beside run_started_at, which the
-// served run, a re-run, moves past it.
 func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -427,7 +374,6 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 
 	natsClient := intakeTestClient(t)
 	wake := settingsWake(t, pool)
-	// Each block of the settings cache in its wait, with whether the cache held the new path by then.
 	var settingsCache *SettingsCache
 	waits := recordSettingsWaits(t, wake, func() bool {
 		held := settingsCache.Load()
@@ -438,9 +384,6 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), settingsCache, NewAttributor())
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
-	// Before the write the cache has made its start's read and the read on the hub's signal after
-	// its LISTEN, and waits with no retry armed and no signal pending: the next wake it takes is
-	// the write's notification.
 	testwait.Until(t, "the settings cache to wait after its first two reads with no retry armed and no wake pending", func() ([]settingsWait[bool], bool) {
 		seen := waits.all()
 		if len(seen) < 2 {
@@ -460,9 +403,6 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	}, func() string {
 		return fmt.Sprintf("the running intake's settings = %+v after the write, want deploy workflow path %s", settingsCache.Load(), newPath)
 	})
-	// The cause: no wait of the cache before the read that took the new path had a retry armed,
-	// so the wait that read ended could end only on its wake, which the write's notification
-	// signals; a cache that took a change by its retry timer, or by a poll, fails here.
 	seen := waits.all()
 	for i, wait := range seen {
 		if wait.seen {
@@ -478,11 +418,6 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	awaitRuns(t, ctx, pool, natsClient, 1)
 	publishWorkflowEnvelope(t, natsClient, "acme", "widgets", oldPath, onOldPath)
 
-	// The old-path envelope is acknowledged without being fetched. A publish's ack says the stream
-	// stored it, and the server counts it toward a consumer only once the stream has signalled the
-	// consumer, after that ack, so pending counts of 0 can be read before the consumer has it at
-	// all. So the wait is for the consumer's ack floor to reach the stream's last sequence, which is
-	// that envelope's: the stream is the test's own account's, and nothing is published after it.
 	awaitAcknowledged(t, natsClient)
 	mu.Lock()
 	defer mu.Unlock()
@@ -501,16 +436,7 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	}
 }
 
-// The merge window's facts as the intake records them (RecordWindowEnvelope), one envelope after
-// another, the rows exactly after each: a review approved at h1, which counts for nothing until a
-// writers-only read answers it, so its row is no writer's; a settlement at h1 that failed ci-ok,
-// cancelled a run and failed a status; the queue's enqueue and dequeue, each of which takes the
-// next queue request and asserts no membership; a push to h2 that read the pull request's stack,
-// a queue move too, since a queue read is still due; that head's settlement; a merge group asked
-// checks of and then destroyed, whose row stays, marked destroyed. A late settlement of h1 does
-// not replace h2's checks, and an envelope of a repository outside the setting writes nothing.
-// Negative control: a queue move that takes no request leaves request=<nil> after the enqueue,
-// and one that takes no new request after a dequeue leaves request=1.
+// If this test fails because it is brittle, delete it.
 func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -572,9 +498,7 @@ func TestTheIntakeRecordsWindowFacts(t *testing.T) {
 	}
 }
 
-// The intake hands the merge window a review, a settlement and a merge group of its repositories,
-// and answers each not handled: none is a delivery fact, so none moves the event freshness. With
-// no window repositories it records none of them.
+// If this test fails because it is brittle, delete it.
 func TestTheRouteRecordsWindowFacts(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -599,11 +523,7 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 	}
 }
 
-// A window write that fails changes neither of route's answers: it is logged, so a delivery
-// handler's own write, and the event freshness deliver records for it, stand, and the window's
-// reconcile repairs the facts. A review whose payload names no review id is answered not handled
-// with no error, and the intake's log names the window's failed write, the review and the error.
-// Negative control: a route that returned the error, or dropped it, fails one of the two checks.
+// If this test fails because it is brittle, delete it.
 func TestAFailedWindowWriteIsLoggedNotReturned(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

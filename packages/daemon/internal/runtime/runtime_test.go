@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The table of every role's identity reads back as it was written: one JSON object, keys sorted,
-// each value the role's name and email. The reader passes over a field of an identity it does not
-// know, since a role's image may run a `legion` of another release than the daemon's, and refuses
-// every other value it cannot use with a reason that names none of the value's names or emails.
 func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 	identities := map[claim.Role]runtime.GitIdentity{
 		claim.RoleReviewer:    {Name: "rev", Email: "rev@x"},
@@ -30,8 +26,6 @@ func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 	if read, why := runtime.ReadRoleIdentities(later); why != "" || !maps.Equal(read, want) {
 		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want %v: a field it does not know is passed over", later, read, why, want)
 	}
-	// A key of the role grammar outside Legion's six is a role of the table: the process that reads
-	// it may run a `legion` of another release than the daemon that wrote it.
 	outside := `{"checker":{"name":"a","email":"b"}}`
 	if read, why := runtime.ReadRoleIdentities(outside); why != "" || read["checker"] != (runtime.GitIdentity{Name: "a", Email: "b"}) {
 		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want the checker's identity", outside, read, why)

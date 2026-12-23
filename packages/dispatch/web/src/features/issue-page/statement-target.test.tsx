@@ -27,15 +27,6 @@ import {
 } from "./outline-writer";
 import { publishedTree } from "./projection-fixture";
 
-/**
- * A statement as a target of the page's writer: `r` on a focused
- * statement aims the writer at it, with the anchor the box's comment carries, and no other
- * target stands beside it. The tree is drawn under the writer as `slots/body.tsx` draws it, so
- * the key is the tree's own `r` (`useTreeKeymap.ts`) and not a call made for it.
- */
-
-/** The question `id` as the asks read sends it: the record `changeAnswer` reads the reader's own
- *  answer from. */
 function askRecord(id: string, answer: Ask["answer"]): Ask {
   return {
     anchor: null,
@@ -60,13 +51,11 @@ function askRecord(id: string, answer: Ask["answer"]): Ask {
   };
 }
 
-/** The page's own `issue` scope, which every one of the tree's keys is registered in. */
 function IssueScope(): ReactNode {
   useKeymapScope("issue");
   return null;
 }
 
-/** The tree as the body slot draws it, handing back the writer above it. */
 function PageBody({ held, root }: { held: { writer?: OutlineWriter }; root: TreeNode }): ReactNode {
   held.writer = useOutlineWriter();
   return (
@@ -87,9 +76,6 @@ function PageBody({ held, root }: { held: { writer?: OutlineWriter }; root: Tree
   );
 }
 
-/** The tree under the page's writer, every read of the writer's answered before it mounts, so
- *  nothing asks the network. Drawn with an earlier page's `client`, it is that page mounted again
- *  in the same tab, its held sends with it. */
 function renderPage(
   root: TreeNode,
   asks: readonly Ask[],
@@ -130,11 +116,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// R11 and decision 74: a statement is a target of the writer. Its item names the document by
-// the slug its node id holds and the block, with the words its row draws; the writer holds the
-// anchor's quote, the statement's whole words as the server matches them, and no reply, answer
-// or edit beside it. Every other aim, and setting the line back to the issue, ends it; and while
-// a send of the line's own is out, nothing moves it, as nothing moves a reply.
 test("r on a statement aims the writer at it, and every other aim ends it", async () => {
   const user = userEvent.setup();
   const tree = displayTree(STATEMENT_WORDS);
@@ -148,7 +129,6 @@ test("r on a statement aims the writer at it, and every other aim ends it", asyn
     tree,
     type: "requirement",
   });
-  // A statement the coverage read sent no reading of: its stored words are all there is.
   const unread = node({
     id: "spec#b-r2",
     reference: `dispatch://${KEY}/spec#b-r2`,
@@ -191,8 +171,6 @@ test("r on a statement aims the writer at it, and every other aim ends it", asyn
     kind: "statement",
     text: "The box takes the focus.",
   });
-  // A statement whose row carries an author hands it on with the item, for the box's target line
-  // to name; one whose row carries none hands none.
   expect(replyItemOf({ ...unread, author: BOB })).toEqual({
     artifact: "spec",
     author: BOB,
@@ -201,8 +179,6 @@ test("r on a statement aims the writer at it, and every other aim ends it", asyn
     text: "The box takes the focus.",
   });
   expect(replyItemOf(statement)).not.toHaveProperty("author");
-  // The statement's words with no mark of markdown, its two paragraphs one space apart, and its
-  // row, which a comment on it lands on. Its row carries no author, so the writer holds none.
   const aimed: StatementTarget = {
     artifact: "spec",
     quote: "The page draws one box. It sits at the foot.",
@@ -231,7 +207,6 @@ test("r on a statement aims the writer at it, and every other aim ends it", asyn
       await act(async () => row.focus());
       await user.keyboard(key);
     };
-    /** `r` on the statement: the writer holds it and nothing beside it. */
     const aimAtStatement = async () => {
       await press("spec#b-r1", "r");
       await waitFor(() => expect(writer().statement).toEqual(aimed));
@@ -244,7 +219,6 @@ test("r on a statement aims the writer at it, and every other aim ends it", asyn
     await press("spec#b-r2", "r");
     await waitFor(() => expect(writer().statement?.quote).toBe("The box takes the focus."));
 
-    // Each other aim ends the statement, and `r` on the statement then ends that aim.
     const aims: readonly {
       readonly aim: () => Promise<void>;
       readonly name: string;
@@ -292,7 +266,6 @@ test("r on a statement aims the writer at it, and every other aim ends it", asyn
     });
     await aimAtStatement();
 
-    // While the line's own send is out, a Reply elsewhere and `clear` keep the statement.
     const request: SentRequest = {
       anchor: undefined,
       ask: { multiple: false, options: [], urgency: "med" },
@@ -305,7 +278,6 @@ test("r on a statement aims the writer at it, and every other aim ends it", asyn
       sendKey: "send-1",
       statement: { artifact: aimed.artifact, quote: aimed.quote, row: aimed.row },
     };
-    // The send stays out: Dispatch never answers it.
     const createComment = spyOn(api, "createComment").mockImplementation(
       () => new Promise<never>(() => {})
     );
@@ -327,14 +299,6 @@ test("r on a statement aims the writer at it, and every other aim ends it", asyn
   }
 });
 
-// The reviewer's finding 4593511280: while a comment on a statement Dispatch refused is held,
-// every other aim - a Reply on another row or on another statement, an Answer, an option, a
-// change of answer, an Edit - leaves the writer on that statement, so the refused words are
-// neither replaced by another target's seed nor sent under another target, as a refused reply
-// holds its reply (`redirectedReplyTarget`). A writer that mounts again over the refused send
-// takes its statement up from it - the document, the words and the row the send keeps, and no
-// author - and a Reply on that same statement takes its row's whole target again, the author its
-// row names with it.
 test("a refused comment on a statement holds the writer on it, and a writer mounted again takes it up", async () => {
   const tree = displayTree(STATEMENT_WORDS);
   if (tree === undefined) throw new Error("the engine read no statement");
@@ -404,7 +368,6 @@ test("a refused comment on a statement holds the writer on it, and a writer moun
     statement: { artifact: aimed.artifact, quote: aimed.quote, row: aimed.row },
   };
   const user = userEvent.setup();
-  // Dispatch refuses the comment.
   const createComment = spyOn(api, "createComment").mockRejectedValue(
     new ApiError(400, { code: "INVALID_INPUT", error: "The comment was refused." })
   );
@@ -445,7 +408,6 @@ test("a refused comment on a statement holds the writer on it, and a writer moun
       expect(first.writer().editing, name).toBeUndefined();
     }
 
-    // The writer mounted again in the same tab, over the send Dispatch refused.
     first.view.unmount();
     const again = renderPage(root, asks, first.client);
     const held = { artifact: aimed.artifact, quote: aimed.quote, row: aimed.row };
@@ -461,10 +423,6 @@ test("a refused comment on a statement holds the writer on it, and a writer moun
   }
 });
 
-// The reviewer's finding 5942007779 and decision 152: only a `requirement` block of the spec is
-// a statement. The plan's own `requirement` block is a block and nothing more, so its focused row
-// draws no Reply - Copy reference alone - and `r` on it leaves the writer aimed at nothing: no
-// comment is anchored to the plan from the box.
 test("a requirement block of the plan draws no Reply, and r on it aims the writer at nothing", async () => {
   const user = userEvent.setup();
   const planned = node({

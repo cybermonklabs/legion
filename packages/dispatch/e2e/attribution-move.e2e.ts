@@ -7,7 +7,6 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 // SLOW(>=2s): creates two issues, seeds and reads both event histories, then opens Activity and
-// pins both events on each issue to exercise the margin's separate event description renderer.
 test("both issues explain an attribution move in Activity and Pinned, and retain older events", async ({
   browser,
 }, testInfo) => {
@@ -83,7 +82,6 @@ test("both issues explain an attribution move in Activity and Pinned, and retain
       const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
       const movement = `from ${departed.key} to ${reached.key}, decided by title_body`;
       for (const payload of [old, moved]) {
-        // Select by the PR identity, never by the explanation being tested.
         const row = rows.filter({ hasText: `moved pull request acme/widgets#${payload.number} ` });
         await expect(row).toHaveCount(1);
         await expect(row).toBeVisible();
@@ -98,8 +96,6 @@ test("both issues explain an attribution move in Activity and Pinned, and retain
       }
       await page.screenshot({ fullPage: true, path: testInfo.outputPath(`${side}-activity.png`) });
 
-      // PinnedTab -> EventBody -> eventDescription is the existing timeline-style reader;
-      // ActivityLine uses activityDescription instead. Pin through the real button above.
       const margin = page.getByTestId("margin-sheet");
       await margin.getByRole("tab", { name: "Pinned", exact: true }).click();
       const cards = margin.getByRole("article");

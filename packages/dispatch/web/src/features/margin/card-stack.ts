@@ -6,18 +6,8 @@ import { EDITOR_SELECTOR } from "../doc/editor-attributes";
 import { usePlacementReports } from "./margin-context";
 import type { MarkPlacement } from "./useMarginItems";
 
-/** The room between two cards one region of the margin stacks, in pixels. */
 const CARD_GAP = 8;
 
-/**
- * Where the anchored region's own content starts, in viewport terms, with the margin's scroll
- * taken back out. A card's `top` is an offset inside that content, so measuring a mark against
- * the region's *current* box folds the margin's scroll into the placement: the margin scrolls a
- * linked card into view, the next relayout places the card that much lower, the column grows,
- * and the correction scrolls further still. Subtracting the scroll of every scrollport above the
- * region leaves the mark's offset in the document's own layout, which is all a placement may
- * depend on. One read per layout pass: the answer is the same for every card in it.
- */
 function regionOrigin(region: HTMLElement): number {
   let scrolled = 0;
   const root = region.ownerDocument.documentElement;
@@ -27,22 +17,13 @@ function regionOrigin(region: HTMLElement): number {
   return region.getBoundingClientRect().top + scrolled;
 }
 
-/** One region's stack of cards (`useCardStack`). */
 export interface CardStack {
-  /** The ref of each card's box, by its key, which the stack reads the card's height from. */
   readonly cardRef: (key: string) => (element: HTMLDivElement | null) => void;
-  /** How tall the region stands: the bottom of its lowest card plus the gap below it
-   *  (`CARD_GAP`). */
   readonly height: number;
-  /** The ref of the region the cards are stacked in, whose origin each card is placed from. */
   readonly region: RefObject<HTMLElement | null>;
-  /** A card's top inside the region, by its key: where the stack placed it, and the region's top
-   *  for a card it has not placed yet, for the one commit before its pass, which runs before the
-   *  page is painted. One rule for every region, so none places a card by a read of its own. */
   readonly topOf: (key: string) => number;
 }
 
-/** A drawn anchor's offset inside its editor, independent of the editor and margin origins. */
 interface MeasuredAnchor {
   element: Element;
   editor: HTMLElement;
@@ -51,34 +32,6 @@ interface MeasuredAnchor {
   top: number;
 }
 
-/**
- * One region's cards, in the order the caller passes them (`cards`): the stack does not sort
- * them into document order. Each card sits at its wanted top, moved down only to leave 8 px
- * (`CARD_GAP`) below the preceding card. A card with no placement yet stacks below the card
- * before it, and one whose anchor is not drawn wants its report's own `top`.
- *
- * A card is placed by the element `elementOf` gives it, or, where folds hide that element, by
- * the element's outermost ancestor-or-self that a fold hides (`foldAnchor`), so that no box read
- * lays out what a fold hides. A placement pass runs after every commit and at each editor
- * placement report, including a report that keeps the margin's placements unchanged. While the
- * region is drawn, the pass reads its current origin. An anchor drawn inside a document editor,
- * the element that places its card, is read again only when that element, its editor or its
- * reported `pos`/`top` changes; a fold that closes or opens over a strict ancestor of the card's
- * element changes the element that places it, and one that closes or opens over the element
- * itself moves its reported `top`, so its box is read again in either case. Otherwise the pass
- * keeps its offset inside the editor and adds the editor's current top, so moving the editor or
- * the region still moves the card. The offset is kept so that a remote character reads at most
- * one block box for each card (R3).
- *
- * Existing cards keep their last drawn heights during a placement pass: Markdown layout effects
- * can replace portal text before a nested commit restores it, so that pass can see intermediate
- * heights. `cardRef` keeps one ref for each key: a new ref on each render would detach the box,
- * drop its kept height and seed that height again from such an intermediate layout. The
- * lifetime ResizeObserver's own callback reads only the card boxes and restacks the cards from
- * the wanted tops of the last placement pass. It commits changed tops synchronously, before
- * that frame is painted, since an ordinary React update there can leave the old tops on screen
- * with the new heights. That commit runs a placement pass, as every commit does.
- */
 export function useCardStack<Card>(
   cards: readonly Card[],
   keyOf: (card: Card) => string,

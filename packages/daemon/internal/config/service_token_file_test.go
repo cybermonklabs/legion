@@ -6,18 +6,10 @@ import (
 	"testing"
 )
 
-// `nats_daemon_service_token_file` names the file of the projected ServiceAccount token the
-// daemon's own NATS connection presents to the hub's auth service (natsauth.DaemonCredential), and
-// is read as every other path key is: a relative path is resolved against the configuration file's
-// directory, as `nats_daemon_nkey_seed_file`'s is, so the setting does not depend on the directory
-// the daemon was started from, and an absolute one is kept as written. A file that names none
-// leaves it empty. A value written blank is refused at load naming the key (readNonEmptyString),
-// rather than resolved into the configuration file's directory, which holds no token.
 func TestLoadReadsTheDaemonServiceTokenFileUnderTheConfigDirectory(t *testing.T) {
 	for _, tc := range []struct {
 		name, line string
-		// want is the path, where the configuration file's directory stands for {dir}.
-		want string
+		want       string
 	}{
 		{name: "none"},
 		{name: "a relative path, under the file's directory", line: "nats_daemon_service_token_file: secrets/nats-token", want: "{dir}/secrets/nats-token"},

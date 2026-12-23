@@ -1,33 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2034,SC2154 # the world, its names, its helpers and the output and status a run sets are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-fence-2.sh: the rows of operator-token-minters.test.sh on the
-# broker's pod fence (broker-fence.sh), the admission refusal the check credits: each way the fence
-# fails. Sourced by the test after its world and helpers; its header says what the fakes model. The
-# row's world (fence_world) puts the broker in dispatch, guarded as --broker-workload
-# dispatch/envoy-broker with --db-secret dispatch/envoy-broker-db, with the fence of fence_objects
-# (the reviewed rules broker-fence.json holds, and example workload policies), and gives the three
-# grants the fence answers: comment-delivery's exec (create and get) and dispatch-measure's exec in
-# dispatch, and legion/worker's port forward there, live, and comment-delivery's exec declared by
-# the render. The row runs fence_check, the check whose contract holds the example workload
-# policies' digests. The rows:
-#
-#   (fb) each way the fence fails credits nothing, each grant a finding again, and says why: the
-#        fence removed, a binding of Warn, a policy of failurePolicy Ignore, a binding whose
-#        selector misses dispatch, a policy whose own selector does, an exception added to the
-#        connect rule, the cluster's fence differing from the renders', a list of admission
-#        policies or of pods that cannot be read or is answered empty (UNKNOWN), a pod outside the
-#        fence's names running as envoy-broker or taking --db-secret, a pod outside them taking
-#        another Secret a broker pod takes (its NATS issuer seed), a list with no broker pod, a
-#        webhook backed by a Service in dispatch, one whose selector misses the guarded namespaces
-#        but whose rule matches a cluster-scoped object, one whose selector names an unguarded
-#        namespace alone and whose rules are namespaced, a list of webhooks that cannot be read or
-#        is answered empty or as `{}`, one whose webhook's Service webhook-backends.jq cannot read
-#        (its jq error printed above the NO CREDIT), and another guarded pair in dispatch.
-#
-# Its control is its own other half: (fa), in test-rows-fence-1.sh, the same world without the
-# fault. The check as at 9d08e087406 is the other control of fb's webhook-unguarded, and as at
-# 01c4044b4e5 of fb's webhook-malformed (it prints the NO CREDIT with no UNKNOWN above naming jq's
-# error), which each fails.
+# If this test fails because it is brittle, delete it.
 
 fence_fail_row() {
   local want
@@ -94,8 +67,6 @@ fence_fail_row() {
       want="a webhook calls a Service in dispatch, whose pods the fence does not keep anyone from entering: MutatingWebhookConfiguration hooks/inject.example.com calls the Service dispatch/hook"
       ;;
     webhook-cluster)
-      # A validating webhook backed in dispatch whose selector names legion alone, but whose rule
-      # matches ClusterRoleBindings, which have no namespace for a selector to hold back.
       jq -n '[{apiVersion: "admissionregistration.k8s.io/v1", kind: "ValidatingWebhookConfiguration", metadata: {name: "hooks"},
         webhooks: [{name: "rbac.example.com", clientConfig: {service: {namespace: "dispatch", name: "hook"}},
           namespaceSelector: {matchExpressions: [{key: "kubernetes.io/metadata.name", operator: "In", values: ["legion"]}]},
@@ -104,9 +75,6 @@ fence_fail_row() {
       want="a webhook calls a Service in dispatch, whose pods the fence does not keep anyone from entering: ValidatingWebhookConfiguration hooks/rbac.example.com calls the Service dispatch/hook"
       ;;
     webhook-unguarded)
-      # A mutating webhook backed in dispatch whose selector names an unguarded namespace alone and
-      # whose rules are namespaced: webhook-backends.jq leaves it out, but whoever enters its backend
-      # changes every pod made in that namespace, so the fence's credit still stands on its absence.
       jq -n '[{apiVersion: "admissionregistration.k8s.io/v1", kind: "MutatingWebhookConfiguration", metadata: {name: "hooks"},
         webhooks: [{name: "pods.example.com", clientConfig: {service: {namespace: "dispatch", name: "hook"}},
           namespaceSelector: {matchExpressions: [{key: "kubernetes.io/metadata.name", operator: "In", values: ["unguarded"]}]},
@@ -129,9 +97,6 @@ fence_fail_row() {
       return
       ;;
     webhook-malformed)
-      # A webhook webhook-backends.jq does not judge (an unguarded namespace, namespaced rules), whose
-      # Service is a string where an object belongs: the walk that lists every webhook's Service
-      # cannot read it, and jq's error must be the UNKNOWN the NO CREDIT points above to.
       jq -n '[{apiVersion: "admissionregistration.k8s.io/v1", kind: "MutatingWebhookConfiguration", metadata: {name: "hooks"},
         webhooks: [{name: "pods.example.com", clientConfig: {service: "dispatch/hook"},
           namespaceSelector: {matchExpressions: [{key: "kubernetes.io/metadata.name", operator: "In", values: ["unguarded"]}]},

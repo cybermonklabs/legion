@@ -18,22 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A registration's confirm of its session's consumer (confirmRegistered) whose record read the
-// close of the listener's main connection cut off makes no second pass before the reconnect hook
-// has moved the session registry to the connection the client dialled in place of the closed one:
-// its relock (relockAfterReconnect) lets the session's lock go and waits in the bus until a run of
-// the hooks has ended (bus.Reconnected), and only then reads again, on the moved handle, and
-// creates the consumer a delete took away. The row registers the hook as main does
-// (rewatchListenerKVWatchers over listenerCaches) and holds it. Inside the confirm's first pass it
-// deletes the session's consumer and closes the main connection; once the hooks' run on the
-// replacement has begun it lets the pass read. It requires the confirm to wait in the bus with one
-// pass made, one WARN logged and the session's lock free, then lets the hook move the stores and
-// requires 200, a second pass and the consumer back. The listener's clock is a fake nothing moves,
-// so no budget of the registration ends while the row holds the hook.
-//
-// The control is bus.Reconnected without that wait (awaitHandleMoved): it reports true once the
-// client is connected, and the confirm makes pass after pass on the closed connection's handle,
-// each logging the WARN, until the hook runs; the row fails at the second pass.
 func TestARegistrationsConfirmCutOffByAReplacedConnectionMakesNoPassBeforeItsStoresMove(t *testing.T) {
 	t.Parallel()
 	rig, _, client := mainHeldRig(t)
@@ -123,9 +107,6 @@ func TestARegistrationsConfirmCutOffByAReplacedConnectionMakesNoPassBeforeItsSto
 	requireFilters(t, rig, sessionID)
 }
 
-// waitingForHandleMove reports whether a goroutine whose stack holds caller waits in the bus for a
-// run of the reconnect hooks to end before it calls a bucket handle again (bus.Reconnected's
-// awaitHandleMoved), with that goroutine's trace.
 func waitingForHandleMove(caller string) (string, bool) {
 	for _, trace := range goroutinetest.Traces() {
 		if strings.Contains(trace, ".(*Client).awaitHandleMoved(") && strings.Contains(trace, caller) {

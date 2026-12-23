@@ -11,15 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
-// StoreRig is the store contract's rig over client, a client of vault: each fixture is an API
-// Credential item it makes under prefix through client, its value the credential and its tags the
-// cipher section's fields, archived for one scheduled for deletion. A fixture written again is read
-// first and its new title, value and tags written onto what was read (onepassword.ErrUnreadPut).
-// Every item of a vault is on that vault's own encryption, and no create leaves an item waiting for
-// its value, so the rig sets neither OffKey nor Unfilled: it can hold neither an off-key nor an
-// Unfilled secret. The registry runs it over the fake on every push, with a fake clock; the live
-// run gives it the SDK client and the wall clock, so the rig a real vault meets is the one every
-// push proves.
 func StoreRig(client onepassword.Client, vault, prefix string, now func() time.Time, pass func(t *testing.T, d time.Duration)) secretstoretest.StoreRig {
 	ids := map[string]string{}
 	return secretstoretest.StoreRig{
@@ -52,8 +43,6 @@ func StoreRig(client onepassword.Client, vault, prefix string, now func() time.T
 	}
 }
 
-// putFixture makes an item titled title where id names none, and otherwise reads the item of id
-// and writes title, value and tags onto what it read.
 func putFixture(ctx context.Context, client onepassword.Client, id, title, value string, tags map[string]string) (onepassword.Item, error) {
 	if id == "" {
 		return client.Create(ctx, onepassword.Item{Title: title, Credential: value, Cipher: maps.Clone(tags)})

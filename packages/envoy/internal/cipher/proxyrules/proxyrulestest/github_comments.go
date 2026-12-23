@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/github_comments.go
-// The GitHub stand-in's issue comments: POST /repos/{o}/{r}/issues/{n}/comments makes one and GET
-// of the same path lists them, paged as GitHub pages a list, and GraphQL's addComment makes one on
-// the pull request or issue its subjectId names. A pull request's conversation comments are its
-// issue's, as on GitHub. DropNextWrite makes the next comment and then cuts its answer before a
-// byte of it is sent, which is the lost answer a write's key must survive: the comment exists and
-// its caller never learns so.
 package proxyrulestest
 
 import (

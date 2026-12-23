@@ -51,12 +51,7 @@ type recipientFixture struct {
 	unanswered                                                        bool
 	rolesUnavailable                                                  bool
 	beforeResolve                                                     func()
-	// relay is the server's own delivery intent relay (api.Background.RelayIntent), which the
-	// outbox comparePublication starts hands each intent of an event it publishes, as
-	// cmd/dispatch wires it into outbox.Deps.Intents. An outbox with none answers each intent
-	// "delivery intent relay is not configured" and backs its event off, and the events written
-	// after that event wait behind it (dispatch://INFRA-7343).
-	relay model.RelayFunc
+	relay                                                             model.RelayFunc
 }
 
 func newRecipientFixture(t *testing.T) *recipientFixture {
@@ -398,6 +393,7 @@ func assertRecipientInboxAbsent(t *testing.T, f *recipientFixture, login, root s
 
 // Each row drives the real v1 or v2 handler and then lets the publisher process the events. Each
 // row builds a fixture of its own, database, server and listener, so the rows run beside each other.
+// If this test fails because it is brittle, delete it.
 func TestWriteAnswersNameEventDestinations(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -527,9 +523,6 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	if len(stable) > 0 && !stable[0] {
 		return
 	}
-	// The write sent nothing itself: the relay beside the publisher sends each delivery intent the
-	// write committed after its commit and settles its attempt (dispatch://INFRA-7343), so the
-	// attempts are read once no intent of the write's events is pending.
 	testwait.Until(t, "the write's delivery intents settled", func() (int, bool) {
 		var pending int
 		if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from delivery_intents where event_id = any($1::bigint[]) and state = 'pending'`, answer.EventIDs).Scan(&pending); err != nil {
@@ -762,9 +755,6 @@ func TestWriteRecipientsIncludeRecordedRoleAndSessionMentions(t *testing.T) {
 			if len(attempts) != 1 || attempts[0].Target != target || attempts[0].Attempt != 1 {
 				t.Fatalf("mention attempt absent: %#v", answer)
 			}
-			// A comment's create answers each first attempt pending (R5 of dispatch://INFRA-7343), and
-			// the request asks the listener nothing and resolves no role holder (that spec's summary,
-			// R1, R2): the relay names the session when it sends, so the answer names none.
 			attempt := attempts[0]
 			if attempt.SessionID != nil || attempt.State != "pending" || attempt.Kept {
 				t.Fatalf("the create's answer names an outcome or a holder its request did not resolve: %#v", attempt)

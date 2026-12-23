@@ -1,1 +1,1 @@
-export const COMMAND_GUARD_MS = 266_000;
+export const COMMAND_GUARD_MS = 50_000;

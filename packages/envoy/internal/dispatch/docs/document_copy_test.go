@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A browser whose client id is lower than the server's writes 150,000 blocks into a paragraph the
-// server created. A room's whole state lists its clients in ascending order, so the decoder meets
-// every one of the browser's blocks before the paragraph it lands in. The room holds and serves
-// that document, so every copy the service takes of it - the snapshot a read renders, and the fork
-// a write starts from - holds it too, item for item.
 func TestACopyHoldsEveryItemOneClientWroteAheadOfItsParent(t *testing.T) {
 	t.Parallel()
 	const blocks = 150_000
@@ -64,13 +59,6 @@ func TestACopyHoldsEveryItemOneClientWroteAheadOfItsParent(t *testing.T) {
 
 const storedHistoryBlocks = 150_000
 
-// The same shape of document, in a document's stored history rather than a copy of its room. A
-// server client writes a paragraph; a browser numbered lower writes storedHistoryBlocks paragraphs
-// ahead of it in two updates, each of which the store takes on its own, as a room persists them.
-// The merged history meets the browser's paragraphs before the one they lean on, and the room that
-// wrote it served it. That document is whole: a read with no room resident serves it, a room opens
-// on it, and a rebuild, which would replace its history with its latest saved version, refuses it
-// as a document that loads and leaves its history as it was.
 func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -153,14 +141,6 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 
 const browserUpdateBlocks = 75_000
 
-// A browser sends, in one update, paragraphs written ahead of one the document already holds, each
-// with its block id. The room holds that paragraph and applies the update. The room's own append
-// decodes the update alone, where the first paragraph's neighbour is missing, so ygo defers it and
-// parks every later item of the update behind it; at ygo's default queue that check refused the
-// update once 100,000 were parked, which failed the room and dropped the edit. The store takes it,
-// the room keeps it, and so does the room loaded again from the store. A transaction's append takes
-// the same update and reads its item count from the update's own header, deciding it without a
-// decode at all where one client wrote it (`refuseUpdateItemCap`, sjawhar/legion#2519).
 func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -253,11 +233,6 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 	})
 }
 
-// A browser's two edits reach the room out of order: the one that leans on the other lands first
-// and parks, waiting for it, and the one it waits for lands next. Read points and forks read the
-// live room directly (crdt.Doc.View), so both hold what the room holds, the structs and deletions
-// that commit parked included: caught up with the edit that fills the gap, as the room is, they
-// show the room's text with the parked edit integrated.
 func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

@@ -55,7 +55,6 @@ func TestEveryWriteToolNamesItsRoutes(t *testing.T) {
 				if want.relation != "" && !slices.Contains(row.Relations, want.relation) {
 					t.Errorf("row %d has relations %v, want %q", index, row.Relations, want.relation)
 				}
-				// Keep the red control compilable before E1 introduces the typed metadata.
 				undoRoutes := reflect.ValueOf(row).FieldByName("UndoRoutes")
 				if !undoRoutes.IsValid() || !reflect.DeepEqual(undoRoutes.Interface(), want.undoRoutes[index]) {
 					t.Errorf("row %d undo routes = %v, want %v", index, undoRoutes, want.undoRoutes[index])
@@ -106,7 +105,6 @@ func TestTheAgentsCatalogueHoldsNoWriteTool(t *testing.T) {
 	for _, item := range fieldRegistryCases {
 		tool, found := goingtools.Lookup(item.tool)
 		if !found {
-			// TestEveryWriteToolNamesItsRoutes independently fails on a missing binding.
 			continue
 		}
 		if _, err := candidateReadForTest(t.Context(), doer, item.tool, tool.Spec.Example); err == nil {

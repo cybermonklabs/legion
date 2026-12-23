@@ -21,9 +21,6 @@ import testing from "./fixtures/legion-issue/testing.json";
 import unrecorded from "./fixtures/legion-issue/unrecorded.json";
 import { legionRuns, type PhaseTrack, phaseTrack, TRACK_STEPS } from "./phase-track";
 
-/** One row of the plan's phase table: the body the server at this branch's head answered for
- *  the case (`fixtures/README.md`), the `configured` and `state.phase` it holds, and the track
- *  Dashboard draws for it - none, or the step it marks and the words beside it. */
 interface PhaseRow {
   readonly row: string;
   readonly body: LegionIssueResponse;
@@ -48,26 +45,16 @@ const EACH_STEP: readonly PhaseRow[] = STEPS_MARKED.map((row) => ({
   row: `each step: ${row.phase}`,
 }));
 
-/** `awaiting_children`, the phase a parent waits in while a child of it is open. No captured body
- *  holds it, so this one is the captured `another` with only its phase changed, as
- *  `waiting-items.test.ts` changes one member of a captured body for a case the seed does not
- *  hold (`fixtures/README.md`). */
 const awaitingChildren: LegionIssueResponse = {
   ...another,
   state: { ...another.state, phase: "awaiting_children" },
 };
 
-/** `step`, a step of a role the issue's plan defines, which may stand at any place of the plan, so
- *  it marks no step of the track. No captured body holds it, so this one is the captured `another`
- *  with only its phase changed, as `awaitingChildren` is. */
 const atDeploymentStep: LegionIssueResponse = {
   ...another,
   state: { ...another.state, phase: "step" },
 };
 
-/** `verifying`, the phase a merged issue waits in while its close is pending. No captured body
- *  holds it, so this one is the captured `another` with only its phase changed, as
- *  `awaiting_children` above is (`fixtures/README.md`). */
 const verifying: LegionIssueResponse = {
   ...another,
   state: { ...another.state, phase: "verifying" },
@@ -128,7 +115,6 @@ const PHASE_TABLE: readonly PhaseRow[] = [
     configured: true,
     phase: "awaiting_children",
     row: "awaiting_children",
-    // R3's step and words as written, not through the page's list.
     track: { marked: "admitted", words: "Waiting on children" },
   },
   {
@@ -154,10 +140,8 @@ const PHASE_TABLE: readonly PhaseRow[] = [
 describe("the phase table", () => {
   for (const { body, configured, phase, row, track } of PHASE_TABLE) {
     test(row, () => {
-      // The captured body is the case the row names.
       expect(body.configured).toBe(configured);
       expect(body.state?.phase ?? null).toBe(phase);
-      // "An issue Legion runs" (R3) is one that draws a track, and no other.
       expect(legionRuns(body)).toBe(track !== undefined);
       expect(phaseTrack(body)).toEqual(track);
     });

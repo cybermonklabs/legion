@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// laterRig is the refresher's backfill (backfillLater) of one record that carries no repository,
-// which Dispatch resolves to acme/widgets and GitHub spells Acme/Widgets, over a faulted pool: what
-// it publishes to GitHub intake and how often it asks for a read of the live records.
 type laterRig struct {
 	w       *workflowRuntime
 	direct  *store.Pool
@@ -61,8 +58,6 @@ func newLaterRig(t *testing.T) *laterRig {
 	return r
 }
 
-// run is one run of the refresher's backfill job, with a record still left, and its failure: the
-// warning backfillLater logs in place of an error.
 func (r *laterRig) run() error {
 	before := count(r.logs, backfillRetryLine)
 	r.w.backfillPending.Store(true)
@@ -79,9 +74,6 @@ func (r *laterRig) work() map[string]int {
 	return map[string]int{"GitHub intake publications of Acme/Widgets": r.publish, "live record reads asked": len(r.w.liveWake)}
 }
 
-// backfillLaterOwner is the refresher's backfill, whose hear of the GitHub spelling the record now
-// keeps, and whose ask for a read of the live records, are hooks of its write's commit
-// (backfillRecords).
 func backfillLaterOwner(t *testing.T) *ownerRig {
 	r := newLaterRig(t)
 	return &ownerRig{
@@ -98,9 +90,6 @@ func backfillLaterOwner(t *testing.T) *ownerRig {
 	}
 }
 
-// A refresher's backfill whose write's outcome the store cannot say publishes nothing and asks for
-// no read yet, and stays pending. Once the store says the write committed, the record's repository
-// is heard and the read asked for, once; the next run finds no record left and adds nothing.
 func backfillLaterUnknown(t *testing.T) {
 	r := newLaterRig(t)
 	fired := r.fault.Cut("update issues set repo =", testdb.CutAfterCommitRefusing)
@@ -130,7 +119,6 @@ func backfillLaterUnknown(t *testing.T) {
 	wantLater(t, r, 1, "after the store answered and the next run, but")
 }
 
-// wantLater fails the test for each kind of the refresher backfill's work not counted want times.
 func wantLater(t *testing.T, r *laterRig, want int, when string) {
 	t.Helper()
 	work := r.work()

@@ -28,12 +28,6 @@ const (
 	documentAnswerChannel    = "dispatch_doc_answer"
 )
 
-// ListenerApplicationPrefix and roomSyncSenderApplicationPrefix begin the application_name of a
-// process's shared LISTEN connection (its pglisten.Hub, which cmd/dispatch dials under this
-// prefix and Service.ProcessID) and of its NOTIFY sender; each is followed by the process's id.
-// The membership query matches the listener's prefix, space included, so the sender
-// ("dispatch-sender ...") is never counted as a member. Postgres truncates an application_name
-// past 63 bytes; the listener's, a 36-byte uuid included, is 54, and the sender's 52.
 const (
 	ListenerApplicationPrefix       = "dispatch-listener "
 	roomSyncSenderApplicationPrefix = "dispatch-sender "
@@ -89,20 +83,10 @@ func newRoomSync(service *Service) *roomSync {
 	return &roomSync{service: service, awareness: service.awarenessRelay.received}
 }
 
-// ProcessID is this process's id among the envoy-dispatch processes on its database, minted once
-// when the service is built. cmd/dispatch names the process's listener connection with it, after
-// ListenerApplicationPrefix, which is what makes the process a member (roomSyncMembers).
 func (s *Service) ProcessID() string {
 	return s.processID
 }
 
-// RegisterRoomSync registers every room-sync channel on hub, the process's one shared listener,
-// and returns run, which runs the handlers off it. hub must not be running yet (pglisten.Hub
-// takes no registration once Run starts). run does the handlers' work until ctx ends and returns
-// once every one of them has stopped; the caller runs it beside hub.Run. Notifications the hub
-// hears before run starts wait on their lanes for it. It is per-process by design: it serves the
-// rooms resident in this process, and the hub's connection is this process's membership
-// (roomSyncMembers).
 func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Context)) {
 	return newRoomSync(s).register(hub)
 }
@@ -257,10 +241,6 @@ func newRoomSyncSender(service *Service) *roomSyncSender {
 	}
 }
 
-// Notify sends payload on channel through the sender's connection. A send that fails on a
-// connection an earlier send opened is sent once more on a new one: that connection may have
-// died while idle, and the error is the first anyone hears of it. A refusal from Postgres itself
-// (a payload over its limit) keeps the connection and is not retried.
 func (s *roomSyncSender) Notify(ctx context.Context, channel, payload string) error {
 	select {
 	case s.turn <- struct{}{}:
@@ -339,25 +319,6 @@ func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
 
 const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
-// AnnounceDocumentRemoved tells every envoy-dispatch process to close its room of artifactID, the
-// document whose row tx deletes (api's removeArtifact, the removal of an untouched document) or
-// that tx just retired (RetireDocument), whose mark keeps its row and refuses its socket. The
-// removal's transaction is package api's, so this is the seam it sends through: a package
-// function taking that transaction, as other document work a route runs inside its own
-// transaction is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and
-// no state of this process, which is what the API interface's methods are for. The notification
-// is a write (write): queued on ctx's ledger when the caller joined one, so it goes in the
-// transaction's write phase in the order the caller made it, beside the removal's own writes.
-//
-// Inside that transaction, for the first of the two reasons announceDocumentChange gives:
-// Postgres delivers a notification only if the transaction that sent it commits, so a removal
-// refused, or one whose commit failed, closes nobody's room - nothing announces the removal of a
-// document whose row is still live.
-//
-// The removing process hears its own announcement, and that is wanted rather than merely
-// tolerated: it needs no process id in the payload and no filter, and the removal closes its own
-// room after the commit anyway (Service.Evict), which is the ordering the person at that process
-// is owed. Whichever close runs second finds the name holding no room and closes nothing.
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return writeExec(ctx, tx, "announce the document's removal", announceDocumentRemovedStatement, artifactID)
 }

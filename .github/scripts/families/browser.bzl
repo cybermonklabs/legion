@@ -69,6 +69,7 @@ def browser_targets():
             "dispatch-browser-reading-rows.sh",
             "test-lib.sh",
             "//:.github/workflows/dispatch-browser.yaml",
+            "//packages/dispatch:e2e/playwright.merge.config.cjs",
         ],
     )
 

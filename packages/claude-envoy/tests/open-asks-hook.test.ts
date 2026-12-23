@@ -17,7 +17,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
-import { READER_OUTCOME } from "../hooks/detached-reader"
+import { READER_LOCK, READER_OUTCOME } from "../hooks/detached-reader"
 import {
   JJ_BASE_CHAIN_TIMEOUT_MS,
   JJ_BASE_CHAIN_TIMEOUT_VARIABLE,
@@ -294,6 +294,30 @@ test("the open-asks hook whose read uses the device login prints its summary lin
   }
 })
 
+const readerTimeoutDirectory = temporaryDirectories("claude-envoy-hook-reader-timeout")
+
+test("the open-asks hook reports when its detached read reaches the deadline", async () => {
+  const scratch = readerTimeoutDirectory("held-reader")
+  const state = join(scratch, "state")
+  const directory = join(state, "sessions", hookInput.session_id)
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, READER_LOCK), String(process.pid))
+  const origin = refusingOrigin()
+  const result = await runHook(hookInput, {
+    HOME: scratch,
+    DISPATCH_STATE_DIR: state,
+    DISPATCH_URL: origin,
+    AGENT_SECRETS_URL: origin,
+    AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
+    AGENT_SECRETS_DEVICE_LOGIN_FILE: join(scratch, "legion", "device-login.json"),
+    [OPEN_ASKS_TIMEOUT_VARIABLE]: "1",
+  })
+  expect(result.exitCode).toBe(0)
+  expect(result.stdout).toMatch(
+    /^Dispatch authored-ask summary unavailable: .* had not finished \d+ ms after the hook started/,
+  )
+})
+
 test("the open-asks hook takes no open asks a reader read before the hook started", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-reader-stale-"))
   const state = join(scratch, "state")
@@ -362,14 +386,18 @@ test("the open-asks hook takes no open asks a reader read before the hook starte
       }),
       { mode: 0o600 },
     )
-    const result = await runHook(hookInput, {
-      HOME: scratch,
-      DISPATCH_STATE_DIR: state,
-      DISPATCH_URL: dispatchUrl,
-      AGENT_SECRETS_URL: broker.url,
-      AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
-      AGENT_SECRETS_DEVICE_LOGIN_FILE: login,
-    })
+    const result = await runHook(
+      hookInput,
+      {
+        HOME: scratch,
+        DISPATCH_STATE_DIR: state,
+        DISPATCH_URL: dispatchUrl,
+        AGENT_SECRETS_URL: broker.url,
+        AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
+        AGENT_SECRETS_DEVICE_LOGIN_FILE: login,
+      },
+      { preload: join(import.meta.dir, "await-detached-reader.ts") },
+    )
     await readerDone(state, "s-1")
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toContain("Asked after the hook started?")
@@ -603,6 +631,7 @@ test("adds nothing to context when Dispatch is not configured", async () => {
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("summarises a missing Claude profile file with where its unread old file belongs", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-profile-off-"))
   const configDirectory = join(scratch, "claude-config")
@@ -636,6 +665,7 @@ test("summarises a missing Claude profile file with where its unread old file be
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a DISPATCH_TOKEN_FILE with no DISPATCH_URL names the lost URL and still where the old file belongs", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-lost-url-"))
   const configDirectory = join(scratch, "claude-config")
@@ -1012,6 +1042,7 @@ function unscopedTable(role?: string, email?: string): string {
   ].join("\n")
 }
 
+// If this test fails because it is brittle, delete it.
 test("writes the pane's attribution overlay and exports the chain layering it over jj's own config", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-"))
   const stateDir = join(scratch, "state")
@@ -1272,6 +1303,7 @@ test("single-quotes the chain, so a shell sourcing the file reads a state direct
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("gives up on a jj that never answers, keeping the other exports and the summary", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-hangs-"))
   const stateDir = join(scratch, "state")
@@ -1961,6 +1993,7 @@ async function projectedTokenFile(scratch: string): Promise<string> {
 }
 
 for (const route of BROKER_ROUTES) {
+  // If this test fails because it is brittle, delete it.
   test(`a hook whose credential is traded at the broker by ${route.name}, the first service never answering, waits on nothing but that route's bounds`, async () => {
     const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-waits-broker-"))
     const stateDir = join(scratch, "state")

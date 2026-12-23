@@ -1,0 +1,26 @@
+diff --git a/private/itest.bzl b/private/itest.bzl
+--- a/private/itest.bzl
++++ b/private/itest.bzl
+@@ -508,3 +508,10 @@
+ )
+-
++
++service_test_binary = rule(
++    implementation = _service_test_impl,
++    attrs = _service_test_attrs,
++    executable = True,
++    doc = "Builds an executable service fixture that a separate test rule runs.",
++)
++
+ def _create_version_file(ctx, inputs):
+diff --git a/itest.bzl b/itest.bzl
+--- a/itest.bzl
++++ b/itest.bzl
+@@ -8,3 +8,4 @@
+     _itest_task = "itest_task",
+     _service_test = "service_test",
++    _service_test_binary = "service_test_binary",
+ )
+@@ -112,1 +113,2 @@
+ service_test = _service_test
++service_test_binary = _service_test_binary

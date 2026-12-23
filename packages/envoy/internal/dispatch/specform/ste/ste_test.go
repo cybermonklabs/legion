@@ -12,8 +12,6 @@ import (
 	"unicode/utf8"
 )
 
-// sameFindings reports whether got and want hold the same findings in the same order, a nil
-// list and an empty one alike.
 func sameFindings(got, want []Finding) bool {
 	if len(got) == 0 && len(want) == 0 {
 		return true
@@ -21,9 +19,6 @@ func sameFindings(got, want []Finding) bool {
 	return reflect.DeepEqual(got, want)
 }
 
-// TestLintFindsEachHardRule holds Lint to ste-lint's own hard findings, in ste-lint's order: each
-// input string of `ste-lint --selftest` (the findings ste-lint.py at the pinned commit gives
-// them, advisory ones left out), then the cases of the plan.
 func TestLintFindsEachHardRule(t *testing.T) {
 	for _, test := range []struct {
 		text string
@@ -87,7 +82,6 @@ func TestLintFindsEachHardRule(t *testing.T) {
 		{"Check the config file. Then verify the output. Verify twice.", []Finding{{"synonym-rotation", "verify"}}},
 		{"Check the config. Check the output.", []Finding{}},
 		{"a; b", []Finding{{"semicolon", ";"}}},
-		// The cases of the plan.
 		{"Perform an analysis of the seamless log; spin up the job.", []Finding{{"nominalization", "Perform an analysis"}, {"marketing-adjective", "seamless"}, {"semicolon", ";"}, {"phrasal-verb", "spin up"}}},
 		{strings.TrimSpace(strings.Repeat("word ", 30)) + ".", []Finding{{"long-sentence", "30 words"}}},
 		{"Check the config file. Then verify the output.", []Finding{{"synonym-rotation", "verify"}}},
@@ -98,24 +92,16 @@ func TestLintFindsEachHardRule(t *testing.T) {
 	}
 }
 
-// TestLintLeavesAdvisoryRulesOut holds the port to the seven hard rules: passive voice and the
-// present perfect are ste-lint's advisory findings, which never fail a run.
 func TestLintLeavesAdvisoryRulesOut(t *testing.T) {
 	if got := Lint("The panel is removed. We have received the report."); len(got) != 0 {
 		t.Fatalf("Lint gave %v for two advisory findings, want none", got)
 	}
 }
 
-// TestLintSplitsLinesAsPythonDoes holds the two splits whose Go defaults differ from Python's: a
-// line ends at every separator of str.splitlines, and a sentence ends at a run of Python's \s,
-// which takes \x1f where Go's \s does not.
 func TestLintSplitsLinesAsPythonDoes(t *testing.T) {
-	// "\u0085" is NEL, the character; a Go "\x85" is one byte that is no UTF-8.
 	if got, want := Lint("Check the file.\u0085Then verify it."), []Finding{{"synonym-rotation", "verify"}}; !sameFindings(got, want) {
 		t.Errorf("two lines split at NEL: Lint = %v, want %v", got, want)
 	}
-	// A rotation spans lines, so it holds one document of two lines; a list item ends at its
-	// line, so it shows the split itself.
 	for _, separator := range []string{"\v", "\f", "\x1c", "\x1d", "\x1e", "\u0085", "\u2028", "\u2029", "\r"} {
 		if got, want := Lint("- Read the file and"+separator+"- Write the file."), []Finding{{"dangling-conjunction", "Read the file and"}}; !sameFindings(got, want) {
 			t.Errorf("two list items split at %q: Lint = %v, want %v", separator, got, want)
@@ -125,18 +111,11 @@ func TestLintSplitsLinesAsPythonDoes(t *testing.T) {
 	if got := Lint(half + "\x1f" + half); len(got) != 0 {
 		t.Errorf("two sentences of 21 words split at \\x1f: Lint = %v, want none", got)
 	}
-	// The control: with no space between them the two are one sentence.
 	if got, want := Lint(half+"_"+half), []Finding{{"long-sentence", "41 words"}}; !sameFindings(got, want) {
 		t.Errorf("one sentence of 41 words: Lint = %v, want %v", got, want)
 	}
 }
 
-// TestRotationsJoinTheVerbsOfTexts holds the carry of the rule synonym-rotation from the texts that
-// a text holds into it: LintVerbs gives the verbs of the synonym groups that a text uses, and
-// Rotations gives each group whose verbs the texts use two of together, with every verb of the
-// group that one of them uses, where neither the text nor one text that it holds uses them all. A
-// group that one text alone rotates is that text's own finding (Lint, which TestLintFindsEachHardRule
-// holds), and the same verb in two texts is no rotation.
 func TestRotationsJoinTheVerbsOfTexts(t *testing.T) {
 	verbs := func(text string) Verbs {
 		_, used := LintVerbs(text)
@@ -172,15 +151,7 @@ func TestRotationsJoinTheVerbsOfTexts(t *testing.T) {
 	}
 }
 
-// Rotations is each synonym group whose verbs the text and the texts it holds use two or more of
-// together, and that neither the text's own words nor one held text uses each of: a group the own
-// words use each of is Lint's finding of the text, and one a held text uses each of is that text's
-// finding. The rows below read it as the rule reads it, group by group, where Rotations reads the
-// verbs of every group at once: for 20,000 sets of own verbs and of 0 to 40 held texts, drawn at
-// random from the verbs of the synonym groups, the two agree. The cases hold groups that a held
-// text uses each verb of and groups that none does (counted), so both answers of the rule are read.
 func TestRotationsAreTheGroupsNoOneTextUsesEachVerbOf(t *testing.T) {
-	// byGroup is the rule read one group at a time, which Rotations answers for every group at once.
 	byGroup := func(own Verbs, held []Verbs) Verbs {
 		all := own
 		for _, each := range held {
@@ -238,12 +209,6 @@ func TestRotationsAreTheGroupsNoOneTextUsesEachVerbOf(t *testing.T) {
 	}
 }
 
-// TestWordsAreWhatSteLintLints holds Words to the text that ste-lint's line loop lints, as words:
-// inline code is left out, a table's cells are pieces of their own, and Python's white space splits
-// the words. No line is a fence, as a text of Dispatch is no document
-// (TestTheReadersOfATextOfDispatchReadNoFence). A stop ends no piece. Each word takes the bytes of
-// the text from its first character to its last, so those bytes without their inline code are the
-// word, and a word with inline code inside it takes that code too.
 func TestWordsAreWhatSteLintLints(t *testing.T) {
 	for _, test := range []struct {
 		text  string
@@ -283,11 +248,6 @@ func TestWordsAreWhatSteLintLints(t *testing.T) {
 	}
 }
 
-// A text of Dispatch is no markdown document: Dispatch joins the lines of a text into one and
-// reads it with each fence marker written as white space (NoFences,
-// TestNoFencesWritesEachFenceMarkerAsWhiteSpace), so a sentence of it can start with three
-// backticks of code font. So LintVerbs and Words read no line as a fence, where Lint,
-// the port of ste-lint, still does (the control, and TestPortMatchesSteLintOnTheCorpus).
 func TestTheReadersOfATextOfDispatchReadNoFence(t *testing.T) {
 	const piece = "```x``` a; b"
 	if got := Lint(piece); len(got) != 0 {
@@ -307,8 +267,6 @@ func TestTheReadersOfATextOfDispatchReadNoFence(t *testing.T) {
 	}
 }
 
-// TestSpaceIsPythonsWhitespace holds the two definitions of Python's whitespace the port uses,
-// the rune test and the class its patterns embed, to each other over every rune.
 func TestSpaceIsPythonsWhitespace(t *testing.T) {
 	class := spacePattern()
 	for r := rune(0); r <= unicode.MaxRune; r++ {
@@ -329,25 +287,8 @@ func TestSpaceIsPythonsWhitespace(t *testing.T) {
 	}
 }
 
-// walksOfALine is how many times Lint may count each character of a line that is no table row and
-// no list item: each walk counts a character at most once (columns), and Lint walks such a line at
-// most five times, for the semicolons, for each of the three patterns and for the first places of
-// the members of the synonym groups. A walk that counts each finding's column from the start of
-// its line again counts about n*n/2 characters for n findings, which no constant times the line
-// meets.
 const walksOfALine = 5
 
-// TestEachRuleThatWalksMatchesCountsEachCharacterOfALineOnce holds Lint to a bounded count of the
-// characters it counts on a line, for each hard rule that walks its matches: each semicolon, each
-// phrasal verb, marketing adjective and nominalization, and the first place of each member of a
-// synonym group, which stand after words of "é" here. An agent's document can hold such a line,
-// and the approval request holds its transaction while Lint reads it. The test counts the
-// characters that Lint counts through runes, which no load of the machine changes. It is the one
-// test that holds a count of a column spelled through runes: specform's work table
-// (specform.TestTheWorkOfAJudgmentGrowsInProportionToItsText) counts the statements a judgment
-// executes with coverage counters, which the standard library has none of, so a call of runes,
-// utf8.RuneCountInString, counts there as one statement whatever it reads, and a column counted
-// again from the start of the line through it grows that count no faster than the findings.
 func TestEachRuleThatWalksMatchesCountsEachCharacterOfALineOnce(t *testing.T) {
 	var data ruleData
 	if err := json.Unmarshal(rulesJSON, &data); err != nil {

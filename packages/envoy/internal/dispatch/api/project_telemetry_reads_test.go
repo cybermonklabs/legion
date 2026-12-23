@@ -15,16 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// fakeTelemetryStore stands in for ClickHouse's HTTP interface: it answers each statement the
-// reader sends with the rows answer gives it, in JSONEachRow, or refuses it as ClickHouse refuses
-// a statement, and keeps every statement it was sent.
 type fakeTelemetryStore struct {
 	mu         sync.Mutex
 	statements []string
 }
 
-// newFakeTelemetryStore is a reader of a fake store whose answer to a statement is answer's: the
-// rows, one JSON object a line, or false for a refusal.
 func newFakeTelemetryStore(t *testing.T, answer func(statement string) (string, bool)) (*telemetry.Reader, *fakeTelemetryStore) {
 	t.Helper()
 	store := &fakeTelemetryStore{}
@@ -54,7 +49,6 @@ func newFakeTelemetryStore(t *testing.T, answer func(statement string) (string, 
 	return reader, store
 }
 
-// sent is every statement the store was sent that reads view.
 func (store *fakeTelemetryStore) sent(view string) []string {
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -67,12 +61,8 @@ func (store *fakeTelemetryStore) sent(view string) []string {
 	return statements
 }
 
-// jsonLines is rows as JSONEachRow writes them, one object a line.
 func jsonLines(rows ...string) string { return strings.Join(rows, "\n") + "\n" }
 
-// The rows the fake store answers: two of events.project_lead_times, four of
-// events.project_ci_runs (a day and the whole window of two workflows), and
-// events.project_ci_jobs over the seven days and over the last 24 hours.
 var (
 	fakeLeadTimes = jsonLines(
 		`{"project":"BRK","period":"day","period_start":"2026-12-07","merged":2,"p50_minutes":30.5,"p90_minutes":41.25,"max_minutes":44}`,
@@ -100,8 +90,6 @@ var (
 	)
 )
 
-// fakeTelemetryAnswer answers each project view's statement with its fake rows, the jobs of the
-// 24 hours before 2026-12-07T12:00:00Z apart from those of the seven days.
 func fakeTelemetryAnswer(statement string) (string, bool) {
 	switch {
 	case strings.Contains(statement, "events.project_lead_times("):
@@ -116,8 +104,6 @@ func fakeTelemetryAnswer(statement string) (string, bool) {
 	return "", false
 }
 
-// servedRows is the rows of a JSON list member of answer, each written again by encoding/json, so
-// two rows of one value compare equal whatever the order of their members.
 func servedRows(t *testing.T, answer map[string]json.RawMessage, member string) []string {
 	t.Helper()
 	var rows []any
@@ -135,9 +121,6 @@ func servedRows(t *testing.T, answer map[string]json.RawMessage, member string) 
 	return written
 }
 
-// telemetryRows is the rows of rows, JSONEachRow, that keep holds (every row for a nil keep), each
-// written again as servedRows writes a served row, with its last_failed_at, a stored DateTime64,
-// as the API writes a time.
 func telemetryRows(t *testing.T, rows string, keep func(row map[string]any) bool) []string {
 	t.Helper()
 	var written []string
@@ -161,8 +144,6 @@ func telemetryRows(t *testing.T, rows string, keep func(row map[string]any) bool
 	return written
 }
 
-// jobsNamed is the rows of rows, JSONEachRow, of the jobs names names, in names' order, each
-// written as telemetryRows writes it.
 func jobsNamed(t *testing.T, rows string, names ...string) []string {
 	t.Helper()
 	picked := make([]string, 0, len(names))

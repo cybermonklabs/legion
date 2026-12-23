@@ -1,13 +1,3 @@
-// packages/envoy/cmd/cipher-devrelay/main_test.go
-//
-// This test mounts the real broker handlers (api.Register) on a real Postgres test store — no
-// fakes — and walks the dev stack's two decisions a human makes: devrelay's own run() function
-// (in-process, exactly the argv a subprocess would receive) relays the typed-code machine login
-// that enrolls a box, and the box's secret request is approved by the operator signed in to the
-// broker's own approval page (ciphertest.Decide), which no relay can stand in for. The machine
-// and requester sides (signed request objects, launcher and session proofs) are built directly
-// with record.Sign, proof.SignLauncher and proof.Sign — the calls agent-secrets and its helper
-// make.
 package main
 
 import (
@@ -161,8 +151,6 @@ func tokenFile(t *testing.T, token string) string {
 	return path
 }
 
-// TestATokenFileItCannotUseSendsNothing pins that a missing or empty account token file is an
-// error naming the file, before any request: the broker is never sent an empty bearer to refuse.
 func TestATokenFileItCannotUseSendsNothing(t *testing.T) {
 	var reached atomic.Bool
 	broker := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Store(true) }))
@@ -184,10 +172,6 @@ func TestATokenFileItCannotUseSendsNothing(t *testing.T) {
 	}
 }
 
-// TestABrokerItCannotReachNamesNoCredentialTheURLCarries: devrelay's refusal for a broker that
-// never answers, or a --broker URL that does not parse, names a URL redact.URL will not print as
-// redact.NotPrinted with the failure's class alone, and a clean URL as net/http wrote it. The
-// call it cannot make is machine-approve's first one, the lookup of the typed code.
 func TestABrokerItCannotReachNamesNoCredentialTheURLCarries(t *testing.T) {
 	token := tokenFile(t, "caller-token")
 	np := `"` + redact.NotPrinted + `": `
@@ -222,10 +206,6 @@ func TestABrokerItCannotReachNamesNoCredentialTheURLCarries(t *testing.T) {
 	}
 }
 
-// TestABrokerRefusalPrintsNoCredentialItsWordsRepeat: the broker, or whoever answers at its
-// address, refuses the lookup in its error envelope with words that repeat the credential
-// --broker carries. Beside that address devrelay's refusal names the status and none of what the
-// answerer wrote, its words or its code; beside a clean address it prints the words and the code.
 func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	token := tokenFile(t, "caller-token")
 	var words string
@@ -263,9 +243,6 @@ func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	}
 }
 
-// TestUsageNamesNoCredentialTheEnvironmentURLCarries: a bad flag prints the usage text, which
-// prints each flag's default; AGENT_SECRETS_URL is read after parsing, so its credential is not
-// one of them.
 func TestUsageNamesNoCredentialTheEnvironmentURLCarries(t *testing.T) {
 	t.Setenv("AGENT_SECRETS_URL", userinfoURL("https", "tokuser9f3", "hunter2pw", "broker.invalid"))
 	var stdout, stderr bytes.Buffer
@@ -277,11 +254,6 @@ func TestUsageNamesNoCredentialTheEnvironmentURLCarries(t *testing.T) {
 	}
 }
 
-// TestDevStackEnrollsRequestsApprovesAndReleases runs the dev stack's whole story end to end: a
-// machine logs in and devrelay approves its typed code by the operator's login, the resulting
-// launcher credential enrolls a box, the box asks for an approval-required secret, the operator
-// signs in to the broker's own page and approves that record there (no relay can decide it), and
-// the grant releases the memory store's value.
 func TestDevStackEnrollsRequestsApprovesAndReleases(t *testing.T) {
 	brokerURL, callerToken, issuer := newDevrelayTestServer(t)
 

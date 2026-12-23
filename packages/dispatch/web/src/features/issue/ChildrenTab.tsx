@@ -12,18 +12,10 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
 import { GitHubLink } from "./GitHubLink";
 
-/** The map has its own chunk, fetched only while the Children tab is visible and has children.
- *  The tab's list stays mounted across tab switches, but the map's read does not. */
 const IssueMap = lazy(() =>
   import("../issue-map/IssueMap").then((it) => ({ default: it.IssueMap }))
 );
 
-/**
- * The issue's children, one row each, under the map of its tree. A row's groups, in this order:
- * the child (its key and title, which wrap inside the link), its state (the status pill and how
- * much of its subtree is done, one group that does not split), when it was last active, and its
- * links (at most 10, then "+N"). When a line is too narrow, a group moves to the next line whole.
- */
 export function ChildrenTab({
   issue,
   visible,

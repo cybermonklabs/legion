@@ -179,8 +179,6 @@ func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {
 	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
 }
 
-// AppendGuardedUpdate stores newly guarded page structs and their markers in one transaction.
-// The append reads refusals only after acquiring the same durable room lock as RefuseGuarded.
 func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
 	ranges, err := insertedRanges(update)
 	if err != nil {
@@ -328,9 +326,6 @@ func landedGuardRewrites(ctx context.Context, q store.Queryer, room string, land
 	return statements, nil
 }
 
-// RefuseGuarded durably removes the refused clients' suffixes from every stored blob, under the
-// same advisory lock as their appends. Only a client's first inserter rewrites or reports it.
-// Rewriting a folded row changes xmin, invalidating any compaction that read it before this.
 func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []crdt.ID, cause error) ([]crdt.ID, error) {
 	tx, err := p.pool().Begin(ctx)
 	if err != nil {

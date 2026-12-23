@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// The one place each prompt of a delivery is composed (Delivery.message) ends each task of the
-// reviewer with the daemon's sentence of its review round. A task that says it holds it
-// (RoundNamed), as each the workflow queues for the reviewer does, is sent as it stands; a task of
-// the reviewer that does not say so is given it naming no commit, though its own text ends with
-// words of the same shape: a task the release before queued, or an operator's. A task of another
-// role, and the relaunch's record, which is no task, are sent as they are.
 func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 	t.Parallel()
 	const task = "Continue. Phase: reviewing. Reason: as requested. Last reviewed commit: 5ab0c1d2e3f405162738495a6b7c8d9e0f1a2b3c."

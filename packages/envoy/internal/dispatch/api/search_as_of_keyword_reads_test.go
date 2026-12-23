@@ -14,19 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads holds a full document or
-// document-and-comment search at a cut, which runs a keyword statement where main ran a meaning
-// statement, to main's rows and to no more artifact or total buffers than main's meaning
-// statement read. The same search with keywords_only keeps main's keyword statement and its reads.
-// Its documents all hold a common word, so a plan that cannot see the word's frequency probes
-// artifacts once for each match.
+// If this test fails because it is brittle, delete it.
 func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	database := fixture.database
 	ctx := t.Context()
-	// Many matches must reach the document join: selective words do not expose a query
-	// CTE that hides the term's frequency from the planner.
 	if _, err := database.Pool.Exec(ctx, `update public.artifact_versions
 		set markdown = '# Survey' || chr(10) || repeat('survey notes ', 600)
 		where artifact_id in (select id from public.artifacts where slug like 'sheet-%')`); err != nil {

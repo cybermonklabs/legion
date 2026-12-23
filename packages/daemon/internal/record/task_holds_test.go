@@ -7,18 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A task queued for the claim of a step of a join holds while that step runs. The steps of
-// `tester+reviewer` stand at testing, the phase of the join's first step, so the issue stays in it
-// after one of them has reported (PlanTask.JoinReported), and the step that reported is no running
-// step: a task still queued for its claim, one a provider error took back among them, is the work
-// it reported and holds no longer, while the other step's task holds. The claim is read to its
-// step by its agent (RunningStep.RunsAsAgent), so a task of a second agent of the tester's role
-// holds nothing while only the role's own tester runs. A task of a role no join takes holds by the
-// issue's phase and generation, whatever runs beside it, and so does a task of no issue; a task
-// of another phase or generation does not hold.
-//
-// The fault it catches is a task judged by the phase alone, under which the tester whose pass the
-// join holds is sent its testing task again on the ladder.
 func TestATaskOfAJoinsStepHoldsOnlyWhileItsStepRuns(t *testing.T) {
 	t.Parallel()
 	at := TaskPlace{Kind: PlaceStep, Position: 3}

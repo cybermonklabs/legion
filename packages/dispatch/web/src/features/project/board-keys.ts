@@ -1,6 +1,5 @@
 import { type BoardColumn, type IssueStatus, issueStatuses, statusLabel } from "./board-model";
 
-/** Where keyboard focus sits on the board: `index: null` is the column or rail itself. */
 export interface BoardFocus {
   readonly status: IssueStatus;
   readonly index: number | null;
@@ -9,8 +8,6 @@ export interface BoardFocus {
 export type RoveKey = "j" | "k" | "h" | "l";
 export type MoveDirection = "down" | "up" | "prev" | "next";
 
-/** The card at `index` of `status`, clamped into the column; the column itself when it is empty
- *  or collapsed (a rail renders no cards). */
 function landIn(
   columns: readonly BoardColumn[],
   isCollapsed: (status: IssueStatus) => boolean,
@@ -24,14 +21,6 @@ function landIn(
   return { status, index: Math.min(Math.max(index ?? 0, 0), count - 1) };
 }
 
-/**
- * The next focus target for a roving key. `j`/`k` clamp within the column; `h`/`l` step to the
- * adjacent lifecycle status (rails included) keeping the index, clamped into the shorter column,
- * and land on the column or rail itself when it holds no card to focus. At the board's ends the
- * focus stays. With nothing focused, `j`/`l` pick the first card of the first non-empty
- * non-collapsed column and `k`/`h` the last card of the last such column; with no card to pick
- * they land on the first or last column itself.
- */
 export function focusTarget(
   columns: readonly BoardColumn[],
   isCollapsed: (status: IssueStatus) => boolean,
@@ -69,13 +58,6 @@ export function focusTarget(
   }
 }
 
-/**
- * Where a keyboard move sends `key`, in `moveIssue`'s convention: the insertion index counts the
- * column without the moving card. `down`/`up` shift one place and stop at the column's ends;
- * `prev`/`next` land at the TOP of the adjacent status (Linear's rule for keyboard status moves;
- * into Done closes and out of Done reopens on the server, as a drag would) and stop at Triage and
- * Done. Undefined when there is nothing to do - no request, no announcement.
- */
 export function keyboardMove(
   columns: readonly BoardColumn[],
   key: string,
@@ -102,8 +84,6 @@ export function keyboardMove(
   }
 }
 
-/** What the live region reads after a move: `"CORE-12 → Todo, position 2 of 5"`, or
- *  `"CORE-12 → Done, closed"` since a card moved into Done is closed rather than ranked. */
 export function announceMove(
   key: string,
   status: IssueStatus,

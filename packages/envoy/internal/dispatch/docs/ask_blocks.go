@@ -489,9 +489,6 @@ func (r *settlementReconciliation) nameVersion(
 	return nil
 }
 
-// ErrInvalidAskBlock refuses a write that would leave an ask it writes or changes unreadable: an
-// upload (a spec at issue creation, a new document or version) or an edit whose ask breaks the
-// content rule paragraph+ bullet_list?, or an edit whose ask settlement cannot read.
 type ErrInvalidAskBlock struct {
 	Reason error
 }
@@ -500,16 +497,8 @@ func (e *ErrInvalidAskBlock) Error() string { return e.Reason.Error() }
 
 func (e *ErrInvalidAskBlock) Unwrap() error { return e.Reason }
 
-// SettlementActor writes what a document decides on its own rather than any one person: the
-// retraction of an ask whose block left the document, and an approval request's move when the
-// version credits no writer or several. Crediting the room's last editor instead would put a
-// change nobody made in their name. It is also the actor of each repair event a settlement of a
-// closed issue's document appends (planRepairs): a system actor's event notifies nobody, and such
-// a settlement wakes nobody.
 var SettlementActor = model.Actor{Kind: "system", ID: "document-settlement"}
 
-// SettlementRetractionReason opens the reason of every retraction settlement writes, followed by
-// the version the block left in.
 const SettlementRetractionReason = "removed from the document in version"
 
 func settlementRetracted(ask model.Ask) bool {

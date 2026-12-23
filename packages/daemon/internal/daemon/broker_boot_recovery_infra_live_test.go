@@ -40,8 +40,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The fixture's identities. Each is a fixture of the run's own issuer, whose signing key lives in
-// that process alone, and none names a deployment.
 const (
 	bootRegistrarAccount  = "system:serviceaccount:fixture-system:fixture-daemon"
 	bootUnlistedAccount   = "system:serviceaccount:fixture-system:fixture-unlisted"
@@ -54,27 +52,13 @@ const (
 	bootRegistrationPath  = "/v1/oauth/exchange/pod-sessions"
 	bootIntrospectionPath = "/v1/oauth/introspect"
 	bootTokenPath         = "/v1/oauth/token"
-	// The fixed source addresses: the daemon's one address, so its writes share one bucket of
-	// the broker's per-address account limit, Dispatch's own, and the authorization control's.
-	// Each fixture pod has an address of its own (bootRole.source).
-	bootDaemonSource   = "198.18.0.1"
-	bootDispatchSource = "198.18.0.2"
-	bootControlSource  = "198.18.0.3"
-	// bootDispatchDeadline is the window Dispatch gives one introspection (introspectTimeout in
-	// packages/envoy/internal/ciphertoken/introspect.go), which no header carries to the broker.
-	bootDispatchDeadline = 5 * time.Second
-	// bootDeadlineSlack is how much earlier than its deadline a call that ended may have ended
-	// and still be counted as one the deadline ended: Dispatch starts its 5 s before the run's
-	// pass-through starts the call's clock, by as much as the box's scheduling delays it, so an
-	// introspection that ended in an error 4.5 s or more after it began counts as a deadline.
-	bootDeadlineSlack = 500 * time.Millisecond
+	bootDaemonSource      = "198.18.0.1"
+	bootDispatchSource    = "198.18.0.2"
+	bootControlSource     = "198.18.0.3"
+	bootDispatchDeadline  = 5 * time.Second
+	bootDeadlineSlack     = 500 * time.Millisecond
 )
 
-// bootRequest is one call to the broker as one observer saw it. Phase offered is the caller's
-// side, before the TLS sidecars admit the call or not; phase received is the broker's side, after
-// nginx and before cipherd. It holds no body, no Authorization and no proof: only the operation,
-// who called, when, how long, its deadline, its status and code, and for a registration the pod,
-// session, key and generation its body named.
 type bootRequest struct {
 	ID                                              int64
 	Phase, Operation, Caller, Process, Source, Code string
@@ -85,7 +69,6 @@ type bootRequest struct {
 	Held, DeadlineReached                           bool
 }
 
-// bootTraffic is every call both observers saw, in the order each landed.
 type bootTraffic struct {
 	mu       sync.Mutex
 	requests []bootRequest
@@ -104,8 +87,6 @@ func (b *bootTraffic) snapshot() []bootRequest {
 	return append([]bootRequest(nil), b.requests...)
 }
 
-// save writes one CSV row for each call: operation, caller class, start, duration, deadline and
-// status first, as K9 names them, then what else the observer read.
 func (b *bootTraffic) save(t *testing.T, path string) {
 	t.Helper()
 	f, err := os.Create(path)
@@ -135,7 +116,6 @@ func (b *bootTraffic) save(t *testing.T, path string) {
 	}
 }
 
-// bootOperation names the broker route a path is.
 func bootOperation(path string) string {
 	switch path {
 	case bootRegistrationPath:
@@ -149,11 +129,6 @@ func bootOperation(path string) string {
 	}
 }
 
-// bootTransport is a caller's side of the broker: it gives each call its caller's fixed source
-// address as the one X-Forwarded-For entry, which the sidecars pass through to cipherd untouched
-// (BROKER_TRUSTED_PROXY_HEADER), and records the call as offered. Session and key name the role a
-// role's trades are for. limit is the call's deadline where its context carries none, as
-// Dispatch's introspections reach the broker through a proxy of the run's own (bootDispatchDeadline).
 type bootTransport struct {
 	base                                  http.RoundTripper
 	traffic                               *bootTraffic
@@ -211,20 +186,12 @@ func (b bootTransport) RoundTrip(in *http.Request) (*http.Response, error) {
 	return response, err
 }
 
-// bootFault is what the hop does with one session's registrations: answer 503 itself (outage),
-// or hold each until release closes or its caller gives up (hold), telling arrived of each held
-// call.
 type bootFault struct {
 	mode    string
 	release <-chan struct{}
 	arrived chan<- string
 }
 
-// bootBrokerHop is the one recording hop on the broker leg, after each sidecar's TLS and before
-// its cipherd: it records each call as received, and its modes are the fixture's faults, the
-// stall control's hold of every introspection and the outage and hold of a session's
-// registrations. No mode answers a call as the broker would: a held call reaches cipherd only once
-// released, and an outage is a 503 the hop writes in its own words.
 type bootBrokerHop struct {
 	traffic *bootTraffic
 	mu      sync.Mutex
@@ -248,8 +215,6 @@ func (b *bootBrokerHop) stalling(on bool) {
 	b.mu.Unlock()
 }
 
-// bootPodOf is the pod uid a projected token's claims name (kubernetes.io's pod uid), read for
-// the record alone: cipherd verifies the token, and nothing here does.
 func bootPodOf(token string) string {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -280,7 +245,6 @@ func (b *bootBrokerHop) handler(target string) http.Handler {
 	forward := &httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.SetURL(upstream)
-			// Rewrite drops the inbound X-Forwarded-For; the caller's one entry goes on as it came.
 			p.Out.Header["X-Forwarded-For"] = p.In.Header["X-Forwarded-For"]
 		},
 		Transport:    &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 256},
@@ -331,7 +295,6 @@ func (b *bootBrokerHop) handler(target string) http.Handler {
 		switch {
 		case stall:
 			entry.Held = true
-			// Past the deadline Dispatch gives the call, so Dispatch is the one that ends it.
 			select {
 			case <-r.Context().Done():
 				return
@@ -358,8 +321,6 @@ func (b *bootBrokerHop) handler(target string) http.Handler {
 	})
 }
 
-// bootProcess is one external component the run starts: its output, kept whole and in the
-// evidence directory, and its end.
 type bootProcess struct {
 	name        string
 	command     *exec.Cmd
@@ -372,10 +333,6 @@ type bootProcess struct {
 	stopping    atomic.Bool
 }
 
-// bootStartProcess starts binary with env beside the test's own environment less every BROKER_
-// and DISPATCH_ setting and KUBERNETES_SERVICE_HOST, so a component runs as the fixture sets it
-// and as the local process it is. Its output goes to the evidence file <name>.log too. The test's
-// end stops it.
 func bootStartProcess(t *testing.T, diagnostics *bootDiagnostics, sidecar *int, dir, name, binary string, args, env []string) *bootProcess {
 	t.Helper()
 	log := bootEvidenceFile(t, dir, name+".log")
@@ -432,7 +389,6 @@ func (p *bootProcess) observeExit() {
 	})
 }
 
-// exited says whether the component has ended, and how.
 func (p *bootProcess) exited() (bool, error) {
 	select {
 	case <-p.done:
@@ -443,8 +399,6 @@ func (p *bootProcess) exited() (bool, error) {
 	}
 }
 
-// await is the first value found answers in the component's output within two minutes; the test
-// fails as a setup failure where none comes or the component ends first.
 func (p *bootProcess) await(t *testing.T, what string, found func(output string) string) string {
 	t.Helper()
 	until := time.Now().Add(2 * time.Minute)
@@ -461,7 +415,6 @@ func (p *bootProcess) await(t *testing.T, what string, found func(output string)
 	return ""
 }
 
-// bootJSONLines is every line of output that is one JSON object, as cipherd writes each line.
 func bootJSONLines(output string) []map[string]any {
 	var lines []map[string]any
 	for _, line := range strings.Split(output, "\n") {
@@ -476,7 +429,6 @@ func bootJSONLines(output string) []map[string]any {
 	return lines
 }
 
-// bootEvidenceFile creates name in the evidence directory, closed at the test's end.
 func bootEvidenceFile(t *testing.T, dir, name string) *os.File {
 	t.Helper()
 	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
@@ -491,7 +443,6 @@ func bootEvidenceFile(t *testing.T, dir, name string) *os.File {
 	return f
 }
 
-// bootWriteFile writes value to name in dir, 0600, and answers its path.
 func bootWriteFile(t *testing.T, dir, name, value string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -501,9 +452,6 @@ func bootWriteFile(t *testing.T, dir, name, value string) string {
 	return path
 }
 
-// bootTLS writes a fixture certificate authority and the sidecars' leaf for 127.0.0.1 into dir,
-// both ECDSA P-256 keys, as the deployed sidecar's certificate is, and answers the client side's
-// trust of that authority.
 func bootTLS(t *testing.T, dir string) *tls.Config {
 	t.Helper()
 	now := time.Now()
@@ -544,10 +492,6 @@ func bootTLS(t *testing.T, dir string) *tls.Config {
 	return &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 }
 
-// bootInfrastructure is the broker side of the fixture: the issuer, the broker's database, the
-// two cipherd processes behind one source-routed hop and their nginx sidecars on a bridge network.
-// Every client signs its DPoP proofs for one origin, BROKER_PUBLIC_URL, while its dialer connects
-// directly to alternating sidecars, where nginx does the whole TLS handshake.
 type bootInfrastructure struct {
 	origin, issuer, database, registrar, dispatchToken string
 	tls                                                *tls.Config
@@ -562,9 +506,6 @@ type bootInfrastructure struct {
 	dialer                                             *bootSidecarDialer
 }
 
-// bootBinaries are the three external executables, by the name K9_BINARY lines give them, and
-// the setting broker-boot-recovery.sh names each one's path with: the script builds them once
-// from the head and hands both sides the same files.
 var bootBinaries = []struct{ name, setting string }{
 	{"cipherd", "BROKER_BOOT_RECOVERY_CIPHERD_BIN"},
 	{"dispatch", "BROKER_BOOT_RECOVERY_DISPATCH_BIN"},
@@ -722,7 +663,6 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 	return b
 }
 
-// running says whether each sidecar's container is still running.
 func (b *bootInfrastructure) running() error {
 	for i, container := range b.containers {
 		output, err := exec.Command("docker", "inspect", "--format", "{{.State.Running}}", container).CombinedOutput()
@@ -739,7 +679,6 @@ func (b *bootInfrastructure) running() error {
 	return nil
 }
 
-// Each sidecar has its own reader, so one stalled Docker call cannot delay the other's reads.
 type bootCPUWatch struct {
 	t                    *testing.T
 	start                time.Time
@@ -764,7 +703,6 @@ func (b *bootInfrastructure) watchCPU(t *testing.T, dir string, start time.Time)
 		netFiles[i] = bootEvidenceFile(t, dir, fmt.Sprintf("nginx-%d-net.stat", i))
 	}
 	for i, evidence := range files {
-		// Starting the ticker before the first read keeps Docker's delay out of its cadence.
 		ticker := time.NewTicker(time.Minute)
 		w.done.Add(1)
 		go func() {
@@ -785,7 +723,6 @@ func (b *bootInfrastructure) watchCPU(t *testing.T, dir string, start time.Time)
 	return w
 }
 
-// Keep the raw output even when parsing fails, so a missing figure can be diagnosed.
 func (w *bootCPUWatch) read(i int, evidence, netEvidence *os.File, end bool) {
 	read := bootCPURead{at: time.Now(), end: end}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -813,7 +750,6 @@ func (w *bootCPUWatch) read(i int, evidence, netEvidence *os.File, end bool) {
 	w.readNet(ctx, i, netEvidence)
 }
 
-// The net read shares the CPU read's existing bound; it adds no call timeout of its own.
 func (w *bootCPUWatch) readNet(ctx context.Context, i int, evidence *os.File) {
 	read, output := bootReadNet(ctx, w.samplers[i])
 	record := fmt.Sprintf("read %s second %.3f\n", read.at.UTC().Format("2006-01-02T15:04:05.000000000Z07:00"), read.at.Sub(w.start).Seconds())
@@ -832,8 +768,6 @@ func (w *bootCPUWatch) readNet(ctx context.Context, i int, evidence *os.File) {
 	}
 }
 
-// stop takes each sidecar's end read and returns once every read is recorded; a later stop
-// does nothing.
 func (w *bootCPUWatch) stop() {
 	w.once.Do(func() {
 		close(w.stopping)
@@ -851,8 +785,6 @@ func (w *bootCPUWatch) snapshot() [][]bootCPURead {
 	return reads
 }
 
-// mint is a projected ServiceAccount token of subject for audience, bound to pod, from the run's
-// issuer (its loopback POST /_dev/mint): RS256, as the cluster's issuer signs.
 func (b *bootInfrastructure) mint(t *testing.T, subject, audience, pod string) string {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{"subject": subject, "audience": audience, "pod_uid": pod})

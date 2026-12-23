@@ -79,8 +79,7 @@ export function ComposerDeliveryNotices({
           {titlesOf(unsupportedOptions)}
           {unsupportedWords.before[oneOrMany(unsupportedOptions)]}
           {outboundMode === undefined ? null : MODE_LABELS[outboundMode]}
-          {/* The issue page includes alternatives in its warning sentence; other surfaces put
-              them in a sentence after the warning. */}
+          {}
           {hasOutlineAnswers && alternatives.length > 0 ? null : unsupportedWords.after}
           {alternativeDeliveryText(alternatives, unsupportedWords.instead)}
         </p>

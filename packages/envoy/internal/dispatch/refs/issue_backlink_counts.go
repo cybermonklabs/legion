@@ -1,6 +1,5 @@
 package refs
 
-// IS TRUE keeps the generic plan from turning pair membership into repeated scans of links.
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 	return `select r.to_id from (
 		with links as materialized (
@@ -18,8 +17,6 @@ func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 	) r`
 }
 
-// issueCommentBlockVisibility takes the non-project nodes that can hide one of links.
-// A missing or project-visible node is visible to every reader.
 func issueCommentBlockVisibility() string {
 	return `r.from_node not in (select hidden.id from graph_nodes hidden
 		where hidden.kind = 'comment_block' and ` + MayBeRefusedRow("comment_block", "hidden") + `
@@ -27,8 +24,6 @@ func issueCommentBlockVisibility() string {
 		and hidden.id = any(array(select from_node from links)))`
 }
 
-// The offset fence keeps visibility checks after held mentions have been removed;
-// otherwise the planner can repeat those checks for rows the count discards.
 func heldIssueMentionsArm(target backlinkTarget, exclude string) string {
 	addressed := target.addressed()
 	held := `select 'artifact'::text as from_kind, artifact_id::text as from_id, to_id

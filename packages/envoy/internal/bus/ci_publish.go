@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ciPublishBound bounds a CI publish with every send of it: the webhook route answers GitHub only
-// once it returns, and GitHub waits 10 s for a delivery's answer, so the publish and its sends
-// again must end well inside that, before the route's other work.
 const ciPublishBound = 2 * time.Second
 
 // PublishCI publishes item, a CI-lane envelope (contracts.GithubCIEnvelope or

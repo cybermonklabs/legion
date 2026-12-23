@@ -2,9 +2,6 @@ import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
 import { holdSection } from "./pane-placement";
 
-// The hold's two clocks are timers of the test's own process, so every row runs them on Bun's
-// fake clock and moves it to the millisecond a clock should end the hold, and to the one
-// before: no row waits real time, and no load can make a slow machine read as a settled drawing.
 beforeEach(() => {
   jest.useFakeTimers();
 });
@@ -15,7 +12,6 @@ afterEach(() => {
 const QUIET_MS = 150;
 const BOUNDS = { limitMs: 2_000, quietMs: QUIET_MS };
 
-/** A column with something drawn in it, which is where a reader's press lands. */
 function column(): { box: HTMLElement; inside: HTMLElement } {
   const box = document.createElement("div");
   const inside = document.createElement("p");
@@ -28,8 +24,6 @@ test("a column nobody has touched is written while it draws, and is let go at th
   const { box } = column();
   const hold = holdSection(box, BOUNDS);
   try {
-    // The document drawing itself is not the reader moving: the placement is applied again for
-    // every block that lands above the heading, which is the defect this hold exists for.
     hold.drawing();
     expect(hold.writes()).toBe(true);
     jest.advanceTimersByTime(QUIET_MS - 1);
@@ -46,9 +40,6 @@ test("a hold nothing has drawn in writes on, however long it waits", () => {
   const { box } = column();
   const hold = holdSection(box, { limitMs: QUIET_MS, quietMs: QUIET_MS });
   try {
-    // No drawing pass has started the clocks, so neither can end the hold: none is armed, and
-    // the pane writes the column only from the pass that tells the hold, and its own cleanup
-    // releases it.
     expect(jest.getTimerCount()).toBe(0);
     jest.advanceTimersByTime(QUIET_MS * 10);
     expect(hold.writes()).toBe(true);
@@ -65,8 +56,6 @@ test("a drawing pass inside the quiet keeps the hold", () => {
     hold.drawing();
     jest.advanceTimersByTime(QUIET_MS - 1);
     hold.drawing();
-    // The second pass started the quiet again: the hold outlives the moment the first pass's
-    // quiet would have ended, and ends a whole quiet after the second.
     jest.advanceTimersByTime(QUIET_MS - 1);
     expect(hold.writes()).toBe(true);
     jest.advanceTimersByTime(1);
@@ -79,8 +68,6 @@ test("a drawing pass inside the quiet keeps the hold", () => {
 
 test("a document that keeps drawing is let go at the limit", () => {
   const { box } = column();
-  // A quiet longer than this row takes: the limit is the only clock that can end this hold, and
-  // it counts from the first pass, whatever passes come after it.
   const hold = holdSection(box, { limitMs: 100, quietMs: 2_000 });
   try {
     hold.drawing();
@@ -124,8 +111,6 @@ for (const action of ["pointerdown", "wheel", "touchstart", "keydown"]) {
   });
 }
 
-// Selecting another row is a press in the list beside the column, and the column it opens is
-// placed at its section like any other.
 test("a press outside the column leaves it held", () => {
   const { box } = column();
   const elsewhere = document.createElement("button");

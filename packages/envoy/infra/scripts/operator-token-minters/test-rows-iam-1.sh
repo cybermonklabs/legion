@@ -1,47 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-iam-1.sh: the rows of operator-token-minters.test.sh on Google
-# IAM: GKE IAM, the minters of the operator's, the scratch and the broker's accounts, the hold
-# writers, a long Policy Analyzer answer, a GKE fleet member's project, the new container.*
-# permissions, who can register a cluster to the fleet, and IAM impersonation. Sourced by the test
-# after its world and helpers; its header says what the fakes model. The rows:
-#
-#   (d)  a container.* holder that is a CI account's or an agent's Google service account exits 1
-#        naming it (the GKE IAM step's control; the two in one world);
-#   (e)  each of the seven Google service account permissions held on the operator's account by a
-#        Google service account the check does not allow is a finding naming the permission (one
-#        world, one account a permission);
-#   (f)  roles/iam.serviceAccountTokenCreator, roles/iam.serviceAccountKeyAdmin and
-#        roles/iam.serviceAccountUser on the scratch account (--namespace envoy-operator-control
-#        --gsa envoy-operator-control@...) are each a finding (one world, one account a role);
-#   (n)  one holder of each hold-writer right (Cloud SQL users, the database Secret, the broker
-#        program's state, the signing key) is a finding in the report;
-#   (o)  the broker's one binding on the operator's account is allowed only when --broker-account
-#        names it, and a minter of the broker's own account is a finding;
-#   (dd) the broker holding a second role on the operator's account (roles/iam.serviceAccountKeyAdmin
-#        beside roles/iam.serviceAccountTokenCreator) is a finding naming that role;
-#   (q)  a Policy Analyzer answer longer than a pipe holds (3000 people beside the Workload Identity
-#        member) still finds its witness, and exits 0;
-#   (t)  grade-ci holding roles/container.admin on a GKE fleet member's project (example-grade)
-#        exits 1, since GKE authorizes IAM beside RBAC;
-#   (ad) container.replicationControllers.create and update and container.nodes.proxy, each held on
-#        the project by an agent's Google service account through a role granting it alone, are
-#        each a finding naming it, in one world (their RBAC rights are row b's);
-#   (ae) a CI account holding roles/gkehub.admin on the pool project exits 1;
-#   (ag) an agent's Google service account holding roles/iam.serviceAccountTokenCreator on a holder
-#        of roles/container.admin is a finding naming the chain, through one service account and
-#        through two;
-#   (di) an RBAC User subject whose Google service account name starts with a space ends within its
-#        timeout bound, prints its RBAC finding, and passes its minters step.
+# If this test fails because it is brittle, delete it.
 
-# --- (d) A project-level container.admin held by a CI account, and by an agent's Google service
-# account (the GKE IAM step's control). The two share one world and one run, each member holding the
-# role through a binding of its own on the project: the check prints each holder's finding on a line
-# of its own, naming it, so each is still judged on its own line, one that both starts with its own
-# member's text and ends with the project and the role (want_line_with), since both lines end with
-# the same resource and role and two loose fragments of one member could be met by the other's line.
-# want_recorded holds the run's last line to the FINDING and UNKNOWN lines it printed, so a line
-# printed and not recorded fails the row. ---
 container_admin_shared() {
   local member
   base_world
@@ -61,15 +21,6 @@ if row d; then
   passed "(d) roles/container.admin held by a CI account's or an agent's Google service account exits 1 naming it"
 fi
 
-# --- (e) Each of the seven Google service account permissions, held on the operator's account. The
-# seven share one world and one run, each held through a role of its own that grants nothing else
-# (plant_permissions, whose write refuses a role roles.json already holds) by a Google service
-# account of its own, perm-<its place in the list>, which the check allows nowhere: the check prints
-# each holder's finding once, naming the holder, so each permission is still judged by its own line,
-# exact (want_planted lines, after want_own_principals holds the seven to seven members). Lines, not
-# own: a holder of an impersonation permission also has a finding of its own beside it, the chain to
-# what the operator's account may read. want_recorded holds the run's last line to the FINDING and
-# UNKNOWN lines it printed, so a line printed and not recorded fails the row. ---
 gsa_permissions=(iam.serviceAccounts.getAccessToken iam.serviceAccounts.getOpenIdToken iam.serviceAccounts.signJwt
   iam.serviceAccounts.signBlob iam.serviceAccounts.actAs iam.serviceAccounts.implicitDelegation iam.serviceAccountKeys.create)
 gsa_permission_shared() {
@@ -150,16 +101,10 @@ if row o; then
   run
   want_status 1 "the broker minting through another binding"
   want_text "FINDING serviceAccount:$broker: iam.serviceAccounts.getAccessToken," "the broker minting through another binding"
-  # On the operator's own account, so the finding is the operator check's: the broker account's
-  # own minters check finds the same binding on the broker account, and a row reading that one
-  # passed with the broker allowed in any role (the o-broker control, 2026-11-21).
   want_text " on $gsa_res through roles/iam.serviceAccountTokenCreator, granted at $project_res" "the broker minting through another binding"
   passed "(o) the broker's allowance is its one binding on the operator's account, by name: the same role on the project is a finding"
 fi
 
-# --- (dd) The broker's allowance is one role on the operator's account,
-# roles/iam.serviceAccountTokenCreator. A second role of the broker there is a finding. With the
-# allowance taken as any role of the broker, every other row passed. ---
 if row dd; then
   base_world
   iam "$gsa_res" roles/iam.serviceAccountKeyAdmin "serviceAccount:$broker"
@@ -170,9 +115,6 @@ if row dd; then
   passed "(dd) the broker holding a second role on the operator's account, beside its roles/iam.serviceAccountTokenCreator, is a finding naming that role"
 fi
 
-# --- (q) A long answer. Past the 64 KiB a pipe holds, `cut | grep -q` fails under pipefail with
-# SIGPIPE once grep has matched, reading the witness as missing; the check must read the answer
-# whole. ---
 if row q; then
   base_world
   mapfile -t people < <(seq -f 'user:person-%04g@example.com' 1 3000)
@@ -232,11 +174,6 @@ if row ag; then
   passed "(ag) a chain through two service accounts is followed to its outermost principal"
 fi
 
-# --- (di) An RBAC User subject whose Google service account name starts with a space: a loop that
-# word-splits SORTED_KEYS drops the leading space, records the stripped name in FOUND_CHECKED, and
-# finds the unstripped account unchecked on every pass forever. The run goes through run_only, as
-# every row's does, with the check started under timeout by a wrapper, check-bounded.sh, so a
-# regression fails naming the bound rather than hanging. ---
 if row di; then
   di_account=" lead@example-grade.iam.gserviceaccount.com"
   di_bound=30

@@ -7,12 +7,6 @@ import (
 	"time"
 )
 
-// An envoy_url whose made-up password holds an unencoded "@" leaves the password's tail where the
-// host goes, and the resolver's error names that host: every request of the publisher that got no
-// answer (a publish, a role lookup, a registration read, a session delete, a direct send) holds no
-// part of the tail, in its ASCII form or in the `xn--` form a tail that is not ASCII is dialed by.
-// A password holding a "/" ends the authority there, so url.Parse reads its head as the port and
-// no request is built: that error holds no part of the password either.
 func TestThePublishersErrorsHoldNoTailOfThePassword(t *testing.T) {
 	passwordAt := "legion:p" + "@"
 	for name, address := range map[string]string{
@@ -25,9 +19,6 @@ func TestThePublishersErrorsHoldNoTailOfThePassword(t *testing.T) {
 		_, _, lookupErr := publisher.RoleHolder(ctx, "implementer")
 		_, readErr := publisher.ReadSessionRegistration(ctx, "ses_x")
 		_, deleteErr := publisher.DeleteSession(ctx, "ses_x", DeleteConditions{NotRegisteredAfter: time.Unix(0, 0)})
-		// Publish answers the session the listener stored the message for as well as its error
-		// (Publisher.Publish); a dial that got no answer names no holder, and this test reads the
-		// error alone.
 		_, publishErr := publisher.Publish(ctx, "notifications.role.implementer", "hello", map[string]string{}, "key-1")
 		for request, err := range map[string]error{
 			"a publish":           publishErr,

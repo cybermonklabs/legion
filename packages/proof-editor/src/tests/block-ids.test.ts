@@ -131,7 +131,7 @@ await test("ids never reach markdown: the round-trip is byte-identical with and 
   const stamped = await createHeadlessProof({ blockId: counter("b") });
   const doc = stamped.parseMarkdown(corpus);
   const withIds = stamped.serializeMarkdown(doc);
-  const stripped = withBlockIds(doc, () => "x"); // no-op: nothing missing
+  const stripped = withBlockIds(doc, () => "x");
   assert(stripped === doc, "withBlockIds must return the same doc when nothing is missing");
   assert(!withIds.includes("b-1") && !withIds.includes("blockId"), "markdown leaked a block id");
   const plain = await createHeadlessProof({ blockId: counter("other") });
@@ -277,9 +277,6 @@ await test("a batch that deletes a block and copies another stamps the copy", as
     const { schema, parseMarkdown } = await createHeadlessProof({ blockId: counter("b") });
     const doc = parseMarkdown("first\n\nsecond\n\nthird\n");
     const state = EditorState.create({ schema, doc, plugins: [createBlockIdsPlugin()] });
-    // Two steps in one transaction: the first block goes, and the second is copied to the end.
-    // The copy duplicates `b-2`, so the pass must stamp it. Each step's old span is read in the
-    // document that step saw, which is the one before it, not the one the whole batch produced.
     const second = state.doc.child(1);
     assert(blockIdOf(second) === "b-2", `second block id = ${blockIdOf(second)}`);
     const tr = state.tr.delete(0, state.doc.child(0).nodeSize);

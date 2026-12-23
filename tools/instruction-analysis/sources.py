@@ -23,6 +23,15 @@ _PG_PASSWORD = re.compile(r'(?i)\b(postgres(?:ql)?://[^/\s:@]+:)[^/\s@]+(@)')
 FIELD_LIMIT = 256 * 1024
 FIELD_OVERLAP = 32 * 1024
 WITHHELD_FIELD = '[redacted oversized field]'
+_INSTRUCTION_OMISSION = re.compile(
+    r'\[redacted(?:[ :\]])|^[ \t]*(?:\d+:[ \t]*)?(?:…|\.{3})[ \t]*(?:\r?$|[0-9]+ (?:lines?|chars?)\b)',
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def incomplete_instruction_text(text):
+    """Markers inserted by transcript redaction or by a shortened tool result."""
+    return bool(_INSTRUCTION_OMISSION.search(text))
 
 
 def redact_field(text, scan, *, limit=FIELD_LIMIT, overlap=FIELD_OVERLAP):

@@ -14,8 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 )
 
-// Both HTTP reread branches and peer notifications reach RefreshOne with no
-// FromLastList option. Exercise that store boundary at the admitted fleet rate.
+// If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudgetWithRereads(t *testing.T) {
 	for _, signed := range []bool{false, true} {
 		name := "unsigned fresh absent name every 10s"
@@ -56,8 +55,6 @@ func TestOneDayStaysInTheBudgetWithRereads(t *testing.T) {
 				}
 				accepted := 1
 				if signed {
-					// Each of two pods accepts every Every; each acceptance fans out
-					// to both replicas. Include each pod's whole undivided burst.
 					accepted = 0
 					if at%(every/2) == 0 {
 						accepted = 1

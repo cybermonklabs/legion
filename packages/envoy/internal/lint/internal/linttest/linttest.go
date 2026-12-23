@@ -1,4 +1,3 @@
-// Package linttest runs analyzer fixtures and checks the diagnostics across package variants.
 package linttest
 
 import (
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Recorder takes analysistest's complaints in place of a *testing.T, so a test can judge them.
 type Recorder struct {
 	Complaints []string
 }
@@ -29,11 +27,6 @@ func (r *Recorder) Errorf(format string, args ...any) {
 
 var missing = regexp.MustCompile(`^(\S+):(\d+): no diagnostic was reported matching `)
 
-// RunTestPass runs a over the package path of the tree at dir, and holds that its rule is judged
-// in the package's test pass alone. analysistest checks each pass against the // want rows of its
-// own files, so the test pass, whose files are the package's and its test files, matches every
-// row, and the plain pass, which reports nothing, leaves each row of a non-test file unmatched
-// once: exactly those complaints, and no other, are what a right answer gives.
 func RunTestPass(t *testing.T, dir string, a *analysis.Analyzer, path string) {
 	t.Helper()
 	var complaints Recorder
@@ -95,31 +88,17 @@ func RunTestPass(t *testing.T, dir string, a *analysis.Analyzer, path string) {
 	}
 }
 
-// A Filter picks the diagnostics of a pass that Reported answers: unmatched is whether no // want
-// row of the pass's own files matches the diagnostic, so that analysistest takes it for
-// unexpected.
 type Filter func(pass *analysis.Pass, diagnostic analysis.Diagnostic, unmatched bool) bool
 
-// Unmatched picks each diagnostic no // want row matches. It is the filter of a root that reports
-// in a file a package of the same run reads too (api's own test variant and the plain api pass),
-// held here rather than by // want rows the other pass would miss.
 func Unmatched(_ *analysis.Pass, _ analysis.Diagnostic, unmatched bool) bool {
 	return unmatched
 }
 
-// Elsewhere picks each diagnostic in a file of another package than the pass's: analysistest
-// matches a diagnostic to the // want rows of the reporting pass's own files alone, so it takes
-// each of those for unexpected.
 func Elsewhere(pass *analysis.Pass, diagnostic analysis.Diagnostic, _ bool) bool {
 	name := pass.Fset.Position(diagnostic.Pos).Filename
 	return !slices.ContainsFunc(pass.Files, func(file *ast.File) bool { return pass.Fset.File(file.Pos()).Name() == name })
 }
 
-// Reported runs a over patterns of dir, holding each // want row of a pass's own files as
-// analysistest holds it, and returns each diagnostic keep picks as "<pass>: <file>:<line>:
-// <message>", the pass named by its package's ID and the file by its path in the module, each
-// less the module's path, sorted. analysistest's complaint of each such diagnostic, when it makes
-// one, is taken as that diagnostic, and any other complaint fails the test.
 func Reported(t *testing.T, dir string, a *analysis.Analyzer, keep Filter, patterns ...string) []string {
 	t.Helper()
 	var complaints Recorder
@@ -161,7 +140,6 @@ func Reported(t *testing.T, dir string, a *analysis.Analyzer, keep Filter, patte
 	return got
 }
 
-// Expect holds got to want, line by line, each line of want the start of its line of got.
 func Expect(t *testing.T, got []string, want ...string) {
 	t.Helper()
 	matches := len(got) == len(want)

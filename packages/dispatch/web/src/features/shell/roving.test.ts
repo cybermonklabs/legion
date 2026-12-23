@@ -2,8 +2,6 @@ import { expect, test } from "bun:test";
 
 import { watchFocusLeaving } from "./roving";
 
-/** A page as the app draws one: its main element, which takes a focus (`app.tsx`), holding the
- *  watched place with a button in it, and a button beside the place. */
 function page(): {
   readonly beside: HTMLButtonElement;
   readonly button: HTMLButtonElement;
@@ -23,7 +21,6 @@ function page(): {
   return { beside, button, main, place };
 }
 
-/** Watches `place` (`watchFocusLeaving`) and counts the moves the watch sees, until `end`. */
 function watch(place: HTMLElement): { readonly end: () => void; readonly moves: () => number } {
   let moves = 0;
   const end = watchFocusLeaving(
@@ -35,7 +32,6 @@ function watch(place: HTMLElement): { readonly end: () => void; readonly moves: 
   return { end, moves: () => moves };
 }
 
-/** Sends `type`, a pointer event or a mouse event of a press, to `target`. */
 function send(target: Element, type: "mouseup" | "pointerdown" | "pointerup"): void {
   const init = { bubbles: true, cancelable: true };
   target.dispatchEvent(
@@ -43,10 +39,6 @@ function send(target: Element, type: "mouseup" | "pointerdown" | "pointerup"): v
   );
 }
 
-// Safari focuses no button a pointer press lands on: at the press's `mousedown` it walks up from
-// the button to the first element that takes a mouse focus, here the page's main element, and
-// focuses that. That focus is the press's own, and the watch goes on; once the press has ended
-// at its `mouseup`, a focus that comes to the main element is a move of the reader's again.
 test("a press in the place whose focus lands on an element above the node it pressed keeps the watch", () => {
   const { button, main, place } = page();
   const watched = watch(place);
@@ -67,9 +59,6 @@ test("a press in the place whose focus lands on an element above the node it pre
   }
 });
 
-// On iOS a tap sends its mouse events only after its `pointerup`, and runs the walk at its
-// `mousedown`, so the walk's focus comes between the press's `pointerup` and its `mouseup`. It
-// is the press's own there too.
 test("a tap in the place whose focus lands above the node it pressed after its pointerup keeps the watch", () => {
   const { button, main, place } = page();
   const watched = watch(place);
@@ -86,8 +75,6 @@ test("a tap in the place whose focus lands above the node it pressed after its p
   }
 });
 
-// A focus that comes to an element above the place with no press before it is no press's walk,
-// as a skip link moves the focus to the main element, and the reader has moved.
 test("a focus on an element above the place with no press ends the watch", () => {
   const { main, place } = page();
   const watched = watch(place);
@@ -101,8 +88,6 @@ test("a focus on an element above the place with no press ends the watch", () =>
   }
 });
 
-// A press in the place makes only a focus above the node it pressed its own: a focus that comes
-// to an element beside the place while the press lasts is the reader moving on.
 test("a press in the place followed by a focus beside it ends the watch", () => {
   const { beside, button, main, place } = page();
   const watched = watch(place);

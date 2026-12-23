@@ -42,7 +42,6 @@ func TestDepartureKeepsItsFirstConcludedAttempt(t *testing.T) {
 					rerun.Conclusion = ""
 					rerun.CompletedAt = time.Time{}
 				}
-				// GitHub's list is not the selection order: put the rerun first.
 				gh.runs["g"] = []mergebot.GroupRun{rerun, original}
 			}
 			gh.changes[1] = change(1, "a/a.go")
@@ -124,8 +123,6 @@ func TestConcludedDepartureDoesNotCompareGitHubAndDatabaseClocks(t *testing.T) {
 	s := mergebotstore.New(pool)
 	gh := newFakeReads(t)
 	gone := botPassAt.Add(-30 * time.Minute)
-	// Both GitHub timestamps are after the database's observed exit. Only
-	// their order relative to each other can establish the failed-check cause.
 	completedAt := botPassAt.Add(time.Hour)
 	queueRead(t, pool, botRepo, botPassAt.Add(-time.Hour), group("g", 1, 1))
 	queueRead(t, pool, botRepo, gone)

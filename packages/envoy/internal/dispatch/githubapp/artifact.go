@@ -14,30 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// ArtifactZip reads the zip of Actions artifact id of owner/repo with GitHub's download of it
-// (`GET /repos/{owner}/{repo}/actions/artifacts/{id}/zip`, under an installation token that reads
-// actions), which GitHub answers with a redirect to a URL of its storage that lasts a minute, on
-// another host. The token goes to GitHub alone: this read follows no redirect through the client's
-// http, which would, but asks storage for the location GitHub names with a request of its own that
-// carries no Authorization header. Go drops the header on a redirect only to a host that is
-// neither the first one nor a subdomain of it, and compares hosts without their ports
-// (net/http's shouldCopyHeaderOnRedirect), so it would hand the token to a storage that shares
-// GitHub's host, as a stand-in on the loopback address does.
-//
-// Where GitHub redirects, the answer is storage's: its body, read within limit (a body past limit
-// is a *ResponseTooLargeError), at status 200, with its header. Any other status of storage's is
-// an error, as is a redirect of storage's own. Where GitHub answers anything but a redirect, its
-// answer is returned as Read returns one, body, status and header with no error, for the caller to
-// read: GitHub answers 404 for an artifact it does not hold or a repository the installation
-// cannot see, 410 for an artifact past its retention, and 403 for a refusal or a rate limit
-// (RateLimit). A 2xx of GitHub's own is an error, since GitHub's download answers with a
-// redirect, and so is a redirect that names no location.
-//
-// Both requests make one round trip. The GitHub request goes through the REST transport,
-// so it obeys the shared hold and records the attempt and any rate limit. Neither request
-// uses http.Client.Do, which can quote a malformed Location before CheckRedirect runs.
-// Storage receives no Authorization, does not use an API budget, and may not redirect.
-// Errors name the artifact, not the signed storage URL.
 func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
@@ -112,9 +88,6 @@ func (c *Client) fromStorage(ctx context.Context, what, location string, limit i
 	return body.Bytes(), response.StatusCode, response.Header, nil
 }
 
-// withoutLocation is err as ShownErr shows it, less the URL a *url.Error quotes: a storage
-// location's query is the signature that grants its read, and an error is logged, and noted where
-// GET /healthz serves it to whoever reaches it.
 func withoutLocation(err error) error {
 	var located *url.Error
 	if errors.As(err, &located) {

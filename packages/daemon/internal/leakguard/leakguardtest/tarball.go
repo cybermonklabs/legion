@@ -9,28 +9,16 @@ import (
 	"testing"
 )
 
-// TarballPrefix is the one directory a GitHub tarball holds every member under, named as GitHub
-// names one, `<owner>-<repo>-<sha>/`. The install reads each member by its path below it, whatever
-// that directory's name (leakguard's memberPath).
 const TarballPrefix = "example-org-deployment-84d835ba5d00f97212253ffa221898f1f234a772/"
 
-// checkDirectory is the directory of the check's repository the check's files are under. The
-// guard spells it for itself (leakguard.checkDirectory, unexported).
 const checkDirectory = "leak-check"
 
-// Member is one member of a test tarball: a regular file holding Body, or a symbolic link to Link
-// where Link is set, at Mode.
 type Member struct {
 	Body string
 	Mode int64
 	Link string
 }
 
-// GitHubTarball is a gzipped tarball shaped as GitHub's tarball of the check's repository: under
-// TarballPrefix, the leak-check directory's own entry, one file of the repository outside that
-// directory (CONTRIBUTING.md, a name the check's own directory does not hold), and every member of
-// check under the directory at its path, in path order. A path that leaves the directory is written
-// as it is, so a test can hand the pack one.
 func GitHubTarball(t testing.TB, check map[string]Member) []byte {
 	t.Helper()
 	return gzipTar(t, func(archive *tar.Writer) {
@@ -44,8 +32,6 @@ func GitHubTarball(t testing.TB, check map[string]Member) []byte {
 	})
 }
 
-// Tarball is a gzipped tarball of members alone, each at its own whole path, in path order: the
-// shape of a tarball GitHub's is not, such as one with no leak-check directory.
 func Tarball(t testing.TB, members map[string]Member) []byte {
 	t.Helper()
 	return gzipTar(t, func(archive *tar.Writer) {
@@ -55,7 +41,6 @@ func Tarball(t testing.TB, members map[string]Member) []byte {
 	})
 }
 
-// gzipTar writes a gzipped tarball whose members write adds, and answers its bytes.
 func gzipTar(t testing.TB, write func(*tar.Writer)) []byte {
 	t.Helper()
 	var raw bytes.Buffer
@@ -70,7 +55,6 @@ func gzipTar(t testing.TB, write func(*tar.Writer)) []byte {
 	return raw.Bytes()
 }
 
-// writeMember adds m to archive under name.
 func writeMember(t testing.TB, archive *tar.Writer, name string, m Member) {
 	t.Helper()
 	header := &tar.Header{Name: name, Mode: m.Mode, Size: int64(len(m.Body))}

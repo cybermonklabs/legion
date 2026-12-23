@@ -16,18 +16,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// DrainLimit leaves two seconds before Cloud Run sends SIGKILL.
 const DrainLimit = 8 * time.Second
 
-// The HTTP/1 parser can read up to 8 KiB past its header setting with read-ahead.
-// HTTP/2 counts the decoded header list, including per-field overhead. A receipt
-// copies each selected request field once, including a status receipt's App ID,
-// and adds under 1 KiB of its own headers. It fits NATS's 65,535-byte header block
-// without a separate cap on an App ID.
 const maxRequestHeaderBytes = 48 << 10
 
-// Server owns the receiver's listeners and service-specific stop order. The
-// program bounds Stop with serviceboot.Run; this type installs no signal handler.
 type Server struct {
 	public, observations *http.Server
 	clock                clock.Clock
@@ -75,8 +67,6 @@ func NewServer(public, observations string, registry *metrics.Registry, logger *
 	return s
 }
 
-// Open serves health before dependencies are opened. Public requests get 503
-// until Ready installs the verified, durable-store handler.
 func (s *Server) Open() error {
 	observations, err := net.Listen("tcp", s.observations.Addr)
 	if err != nil {
@@ -107,7 +97,6 @@ func (s *Server) Open() error {
 	return nil
 }
 
-// Errors reports a listener that stopped unexpectedly; normal shutdown reports nothing.
 func (s *Server) Errors() <-chan error { return s.errors }
 
 func (s *Server) heartbeat() {
@@ -146,8 +135,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	handler.ServeHTTP(w, r)
 }
 
-// recordServerRefusal reports an HTTP/1 refusal from requestConnection.
-// Before Ready installs a counter, it writes the refusal line only.
 func (s *Server) recordServerRefusal(route delivery.Route, status int) {
 	s.mu.RLock()
 	refused := s.refusedByServer
@@ -160,7 +147,6 @@ func (s *Server) recordServerRefusal(route delivery.Route, status int) {
 	s.logger.Warn(RefusedLine, "sender_id", "", "route", route, "hook", UnverifiedHook, "reason", reason, "error", err)
 }
 
-// Waiting names the dependency currently being opened without declaring readiness.
 func (s *Server) Waiting(reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -169,8 +155,6 @@ func (s *Server) Waiting(reason string) {
 	}
 }
 
-// Ready installs the routes and the HTTP/1 refusal recorder after startup checks.
-// A stop that won the boot race cannot become ready again. connected does no network I/O.
 func (s *Server) Ready(handler http.Handler, refusedByServer func(delivery.Route, int), connected func() bool, drain func() error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -183,8 +167,6 @@ func (s *Server) Ready(handler http.Handler, refusedByServer func(delivery.Route
 	return true
 }
 
-// HealthHandler serves the shared health wire contract and the metrics registry.
-// Liveness includes starting and degraded states; readiness requires healthy.
 func (s *Server) HealthHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", s.registry.Handler())
@@ -215,8 +197,6 @@ func (s *Server) serveHealth(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(health)
 }
 
-// Stop removes readiness, immediately drains HTTP then NATS, and closes observations last.
-// serviceboot.Run enforces DrainLimit even if a dependency ignores its context.
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	s.stopping = true

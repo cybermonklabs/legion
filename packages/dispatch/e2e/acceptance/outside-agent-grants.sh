@@ -1,26 +1,7 @@
 # shellcheck shell=bash
 # shellcheck source-path=SCRIPTDIR
 # shellcheck disable=SC2154,SC2034 # the leg that sources this file sets what it reads, and reads what it sets
-# The browser gate's grants control: OUTSIDE_GRANTS_SELF_COMMAND reads `agent-secrets self --json`
-# through an already-authorized key-dir identity in an existing service pod. The trusted adapter
-# verifies `agent-secrets identity --source` starts with `key-dir:` and prints only the self JSON.
-# Nothing here enrolls, renews, requests a secret or changes a grant. outside-agent-tailnet.sh
-# sources this file after outside-agent-lib.sh and supplies `work` and `tab`; the control retains
-# `grants_enrollment` and `grants_probe` from the first read and requires both in the second.
-#
-# The adapter is whitespace-split argv with globbing disabled, not shell text. Bun parses the real
-# selfResponse JSON: a pod with explicitly null operator and a live grant with explicitly null
-# approver is a safe negative revoke control. A former person's pod still names that person on
-# self, so it is ineligible. Missing fields never count as null.
-#
-# Run alone, `bash outside-agent-grants.sh` needs only OUTSIDE_GRANTS_SELF_COMMAND and Bun. It
-# prints `grant <id>` (exit 0), `no grant with no approver and no operator` (exit 1), or
-# `UNKNOWN: <why>` (exit 2). Only its own scratch directory is written and removed.
-# full_token_get and token_setup are the independent read sweep's token helpers.
 
-# full_token_get PATH OUT: GET PATH at Dispatch's private origin with the full member's personal
-# token, which reaches curl in a header file of mode 0600 alone, never on a command line; prints the
-# answer's status, 000 when none came, and leaves its body in OUT.
 full_token_get() {
   local status
   status=$(curl -q -sS -g --noproxy '*' --max-time 15 -o "$2" -w '%{http_code}' -H "@$token_header" \
@@ -29,8 +10,6 @@ full_token_get() {
   printf '%s' "$status"
 }
 
-# token_setup: writes the full member's token into token_header, mode 0600; prints why it could
-# not, or nothing.
 token_setup() {
   local problem
   problem=$(lacking OUTSIDE_SWEEP_FULL_TOKEN_FILE OUTSIDE_TAILNET_DISPATCH_URL)
@@ -44,13 +23,6 @@ token_setup() {
   printf '%s' "$problem"
 }
 
-# grants_read LABEL [ENROLLMENT GRANT]: run the same read-only adapter each time, and validate its
-# JSON with Bun. The parser classifies valid evidence with exit 0 and exactly one line in
-# grants-LABEL.probe: `none`, or the safe enrollment and grant ids, tab-separated. Any other parser
-# exit or output is no evidence. Returns 0 for a validated pair (the given ENROLLMENT and GRANT
-# where they are given), 1 for `none`, which means no eligible control, and 2 for unavailable or
-# malformed evidence. Only fixed diagnostics are printed: adapter stdout/stderr and parser errors
-# may contain private metadata.
 grants_read() {
   local label=$1 status parsed='' extra='' enrollment grant
   if [ -z "${OUTSIDE_GRANTS_SELF_COMMAND:-}" ]; then
@@ -117,7 +89,6 @@ grants_read() {
     printf 'the holder self parser exited %s %s the run (output is not quoted)' "$status" "$label"
     return 2
   fi
-  # One newline-ended line and nothing after it; a line cut short or a second line is no result.
   if ! { IFS= read -r parsed && ! IFS= read -r extra && [ -z "$extra" ]; } <"$work/grants-$label.probe"; then
     parsed=''
   fi
@@ -135,7 +106,6 @@ grants_read() {
   fi
 }
 
-# grants_read_before: retain the real holder and safe probe, never a person-facing grant list.
 grants_read_before() {
   grants_problem=$(grants_read before)
   grants_status=$?
@@ -143,7 +113,6 @@ grants_read_before() {
   IFS="$tab" read -r grants_enrollment grants_probe <"$work/grants-before.probe"
 }
 
-# The preflight, where this file runs alone.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
   # shellcheck source=outside-agent-lib.sh

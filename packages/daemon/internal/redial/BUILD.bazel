@@ -9,8 +9,8 @@ go_library(
 
 go_test(
     name = "redial_test",
+    size = "small",
     srcs = ["redial_test.go"],
-    deadline = 900,  # keep
     embed = [":redial"],
     tags = ["x86_64"],
 )

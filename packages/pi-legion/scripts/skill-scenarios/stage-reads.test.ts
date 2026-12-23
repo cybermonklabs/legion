@@ -17,9 +17,6 @@ import { RebuildCase, StagedCase } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
-/** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one
- *  shared PARSER_BUILD allowance for the kept-build wait and any cold Go build after a holder dies.
- *  A run that selects no row of this file builds nothing. */
 let parser: DispatchBlocks;
 beforeAll(
   ...rowWithLimit(() => {
@@ -65,9 +62,6 @@ const document = (id: string, kind = "doc") => ({
   versions: [{ number: 1 }],
 });
 
-/** The same issue and document sets the stage already follows, including a file and an ancestor's
- *  document, each issue's bare events, and an empty documents list. The turn's own filing has no
- *  captured issue. */
 function world(): Map<string, unknown> {
   const answers = new Map<string, unknown>();
   for (const [key, parent, artifacts] of [
@@ -181,7 +175,7 @@ async function stage(dispatchReads: string[] = []) {
   return { bundle, requested };
 }
 
-// Catches missing reads, a present-time read, a lost blocks query, or a missing asks-reader header.
+// If this test fails because it is brittle, delete it.
 test("the stage captures each followed document's blocks and each followed issue's asks at the turn start", async () => {
   const { bundle, requested } = await stage();
   const added = requested.filter(
@@ -207,10 +201,6 @@ test("the stage captures each followed document's blocks and each followed issue
   expect(requested.some(({ route }) => route.startsWith("/api/v1/issues/DEMO-22"))).toBe(false);
 });
 
-// Catches: a walked ancestor's documents list or its document's text left out of the capture, so
-// a child owner's read of its root's spec meets REBUILD_NOT_CAPTURED, as run (b) at b42a587f met
-// it; the owner's documents list left out; or an issue's bare events route, the page
-// `dispatch api --path` reads, left out for an issue the fixed reads read.
 test("the stage captures each read issue's documents list and bare events, and each walked ancestor's documents' texts", async () => {
   const { bundle } = await stage();
   const keys = ["DEMO-21", "DEMO-20", "DEMO-24", "DEMO-1", "DEMO-2"];
@@ -226,7 +216,6 @@ test("the stage captures each read issue's documents list and bare events, and e
   }
 });
 
-// Catches companion reads being restricted to fixed planning keys instead of the turn's own reads.
 test("the stage closes turn-specific reads over outside-fixed-set document blocks and issue asks", async () => {
   const reads = [
     "/api/v1/artifacts/outside/text",
@@ -253,9 +242,6 @@ test("the stage closes turn-specific reads over outside-fixed-set document block
   expect(requested.some(({ route }) => route === "/api/v1/artifacts/outside")).toBe(false);
 });
 
-// Catches a captured artifact read Dispatch answered otherwise than 200 read as the artifact, so
-// a body that names a document's kind has the stage follow the text of an artifact Dispatch did
-// not answer. The control is the same read answered 200.
 test("the stage follows a document's text only from an artifact read Dispatch answered 200", () => {
   const artifact = (id: string, status: number): CapturedRead => ({
     path: `/api/v1/artifacts/${id}`,
@@ -268,7 +254,6 @@ test("the stage follows a document's text only from an artifact read Dispatch an
   expect(reads).not.toContain("/api/v1/artifacts/unanswered/text?blocks=true");
 });
 
-// Catches a stage that leaves Dispatch's ids out, so an edit anchored on an earlier read misses.
 test("a staged blocks read names Dispatch's blocks and an edit anchored on those ids succeeds", async () => {
   const { bundle } = await stage();
   const writes = new ReplayWrites(bundle.dispatch, { at }, parser);

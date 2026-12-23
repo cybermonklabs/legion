@@ -20,35 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
-// an issue's claims reaches a second claim of one role, not the role's own token alone: two claims
-// of one issue can hold one role, a numbered agent `…-implementer-2` beside the
-// role's own claim. Each row stores an issue's role's own claim and a second agent's and asserts the
-// walk acts on the second claim.
-//
-// This package's rows are the cancel of a release that did not finish (CancelIssueRelease resumes
-// every claim it suspended that is still released, stillReleasedClaims, and tells again the start
-// of each wake taken under the release's mark of a claim it keeps released while the project is
-// paused or of one another path took over, retellWakesOf), the wake that brings one claim back
-// (TakePodWake records a resume naming the claim), the cancel's read of a release row that names
-// no claim (unrecordedStops reads it as the role's own token, not every claim of the role), the
-// slot holders' read (HolderClaims keys a start and a wake by claim), the finish of a replacement
-// that took a pod a pause held (endTakenPodHold retells the start of each wake still coming back,
-// read by the start's own claim, startNamesClaim), and a project's pause's stops of its live
-// claims (the pause's transaction and the boot's pass read them, liveClaimsOf; the daemon's
-// catch-up and the boot's pass ask each stop the pause has not asked, askPauseStopsTx). They are
-// also the release's record and the give-up's settle of a release whose record failed, which each
-// tell again the start of each wake taken under the release's mark (RecordPodRelease and
-// SettleUnrecordedRelease, through retellWakesUnderRelease, which reads each start by the claim it
-// names, startNamesClaimIn), and two guards that wait for every claim before the issue's disk or
-// the tree goes: a close's wait for each stored claim of its issue that may still run
-// (IssueSuspension, through issueStopFences) and the reserved cleanup's wait for each claim of the
-// tree that has not retired (CleanupReservedTree, through pendingTreeClaims). A row's control reads
-// the claim by role — the role's own token alone where the walk must reach a second claim, or every
-// claim of the role where it must leave one alone — under which the walk acts on the wrong set of
-// claims. The two guards' reads and the retell's read of the starts are SQL over the claims or the
-// starts and resolve no role to a claim, so their control keeps only the role's own token at that
-// read (ownTokenSQL, startOwnTokenSQL), under which the read sees no second claim.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -70,9 +41,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	}
 }
 
-// secondAgentClaimToken is the token of a numbered agent of role on the root issue, the role's
-// numbered name `<role>-<n>` (claim.NumberedAgentName): a second claim of the role beside its own
-// token.
 func secondAgentClaimToken(t *testing.T, role claim.Role) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken("legion", rootIssue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
@@ -82,8 +50,6 @@ func secondAgentClaimToken(t *testing.T, role claim.Role) claim.Token {
 	return token
 }
 
-// releasedClaimOf is one claim of the root issue the daemon's release left suspended as `released`,
-// by its token, with its role, the state a cancel and a wake act on.
 func releasedClaimOf(t *testing.T, st *Store, token claim.Token, role claim.Role) {
 	t.Helper()
 	if err := st.PutClaim(context.Background(), supervise.Claim{
@@ -93,9 +59,6 @@ func releasedClaimOf(t *testing.T, st *Store, token claim.Token, role claim.Role
 	}
 }
 
-// markReleaseTokens is the mark ReleaseIdleIssue leaves for a release whose stops suspended the
-// claims tokens, written by hand so the cancel can be driven on its own: the ids of the release's
-// first row, its boundary and its last, and the tokens in its suspended set.
 func markReleaseTokens(t *testing.T, st *Store, first, boundary, last int64, tokens ...claim.Token) {
 	t.Helper()
 	strs := make([]string, 0, len(tokens))
@@ -109,10 +72,6 @@ func markReleaseTokens(t *testing.T, st *Store, first, boundary, last int64, tok
 	}
 }
 
-// keyedResumeRow builds the resume row a cancel queues for one claim, as the daemon's own builder
-// does: a `start` of the claim's role at the generation a start of it serves on the issue as the
-// cancel read it (IssueRun.StartOf), naming the claim where it is not its role's own token
-// (record.SuperviseClaimNamed), which the executor reads back (record.SuperviseRequest.ClaimOf).
 func keyedResumeRow(token claim.Token, role claim.Role, run IssueRun, _ DroppedWake) (IdleReleaseRow, error) {
 	named, err := record.SuperviseClaimNamed("legion", rootIssue, role, token)
 	if err != nil {
@@ -125,8 +84,6 @@ func keyedResumeRow(token claim.Token, role claim.Role, run IssueRun, _ DroppedW
 	return IdleReleaseRow{Kind: "supervise", Payload: payload}, nil
 }
 
-// resumeNamesClaim is whether a `start` row queued for the root issue names want, the claim it
-// resumes, as the executor reads it (record.SuperviseRequest.ClaimOf).
 func resumeNamesClaim(t *testing.T, st *Store, want claim.Token) bool {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select payload from outbox
@@ -156,10 +113,6 @@ func resumeNamesClaim(t *testing.T, st *Store, want claim.Token) bool {
 	return found
 }
 
-// cancelResumesSecondClaim seeds a release that suspended two claims of the implementer role — the
-// role's own and a numbered agent's — both still `released`, and checks that the cancel queues a resume
-// naming the second claim (stillReleasedClaims reaches every such claim). A read narrowed to the
-// role's own token would name it in no resume, and the second claim would stay released for ever.
 func cancelResumesSecondClaim(t *testing.T) {
 	t.Parallel()
 	const first, boundary, last = 18, 20, 22
@@ -181,10 +134,6 @@ func cancelResumesSecondClaim(t *testing.T) {
 	}
 }
 
-// wakeNamesSecondClaim seeds two claims of the implementer role left `released` and a recorded
-// release, takes a wake of the second claim, and checks that the wake records a resume naming it
-// (TakePodWake records the resume for the claim the wake brings back). A take narrowed to the role's
-// own token would record the resume under the own claim, and leave the second claim with no resume.
 func wakeNamesSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -210,9 +159,6 @@ func wakeNamesSecondClaim(t *testing.T) {
 	}
 }
 
-// queueNoClaimReleaseRow queues the outbox `release` row of a role that names no claim, one stop of
-// the role's own claim (record.SuperviseRequest.ClaimOf), with id in the release mark's range so
-// unrecordedStops reads it.
 func queueNoClaimReleaseRow(t *testing.T, st *Store, id int64) {
 	t.Helper()
 	if _, err := st.Pool().Exec(context.Background(), `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error)
@@ -222,12 +168,6 @@ func queueNoClaimReleaseRow(t *testing.T, st *Store, id int64) {
 	}
 }
 
-// cancelLeavesASecondClaimAnEarlierReleaseLeft seeds a second claim of the implementer role that an
-// earlier release left `released`, and a later release whose mark records the role's own claim and
-// whose stop row — one stop of the role naming no claim — is still in the outbox. The cancel of the
-// later release must queue no resume for the second claim: unrecordedStops reads a release row that
-// names no claim as the role's own token, not every claim of the role. The claims join reads the
-// second claim too, and the cancel resumes a claim nobody asked for.
 func cancelLeavesASecondClaimAnEarlierReleaseLeft(t *testing.T) {
 	t.Parallel()
 	const first, boundary, last = 18, 20, 22
@@ -249,12 +189,6 @@ func cancelLeavesASecondClaimAnEarlierReleaseLeft(t *testing.T) {
 	}
 }
 
-// holderClaimsReadEachClaimsOwnStartAndWake seeds two claims of the implementer role — the role's
-// own and a numbered agent's — on a slot-holding issue, with a start queued for the role's own
-// claim (named by no claim, read as the own token) and an open resume of the second claim.
-// HolderClaims keys a start and a wake by claim, so the own claim reads its start and no wake and
-// the second reads its wake and no start. The role join puts the start and the wake on both, so a
-// start queued for one claim is read on the other and a stranded issue could keep its slot.
 func holderClaimsReadEachClaimsOwnStartAndWake(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -302,14 +236,6 @@ func holderClaimsReadEachClaimsOwnStartAndWake(t *testing.T) {
 	}
 }
 
-// endTakenPodHoldReachesSecondClaim seeds the implementer role's own claim (servingReleasedClaim)
-// and, for a numbered agent of the role, a token alone — no claims row, only a queued start of a
-// wake (wakeStartRow) and an open pod_resume. The own claim gets a queued start and no open resume.
-// The finish of an act that took the issue's held pod (FinishPodReplacement through endTakenPodHold)
-// retells the start of each wake still coming back, read by the start's own claim (startNamesClaim
-// over the resume's claim): so it retells the second claim's start, whose resume is open, and leaves
-// the own claim's, whose is not. The role join — a resume read by the start's role, every claim of
-// the role — would retell the own start too, on the second claim's resume.
 func endTakenPodHoldReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -320,9 +246,6 @@ func endTakenPodHoldReachesSecondClaim(t *testing.T) {
 	pause, _ := pauseLegion(t, st, pausedAt)
 	stopAndHold(t, st, pause, pausedAt.Add(time.Minute))
 	endPause(t, st, pause.ID, pausedAt.Add(2*time.Minute))
-	// The pause's stop covers pod-a (stopAndHold names no pod), so the record is written over the
-	// clean read of every head of its disk, which no stop refuses (RecordPodReplacement's
-	// allHeadsClean).
 	r := PodReplacement{Operation: "round", Issue: rootIssue, PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: []byte(`{}`)}
 	if err := st.RecordPodReplacement(ctx, "legion", r, true); err != nil {
 		t.Fatalf("record the replacement: %v", err)
@@ -345,9 +268,6 @@ func endTakenPodHoldReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// queueClaimWakeStart queues the outbox start of a wake of the implementer (wakeStartRow) for the
-// root issue, carrying task, and naming token where it is not empty (record.SuperviseRequest.Claim);
-// an empty token queues a start that names no claim, the role's own.
 func queueClaimWakeStart(t *testing.T, st *Store, token claim.Token, task string) {
 	t.Helper()
 	if _, err := st.Pool().Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
@@ -359,8 +279,6 @@ func queueClaimWakeStart(t *testing.T, st *Store, token claim.Token, task string
 	}
 }
 
-// wakeStartTaskOf is the task the queued start of the implementer's wake that names token carries;
-// an empty token reads the start that names no claim.
 func wakeStartTaskOf(t *testing.T, st *Store, token claim.Token) string {
 	t.Helper()
 	var task string
@@ -372,11 +290,6 @@ func wakeStartTaskOf(t *testing.T, st *Store, token claim.Token) string {
 	return task
 }
 
-// claimNamingPauseStopRow is the `pause_stop` row of one claim as the daemon's own builder writes
-// it (pause.StopRow, which this package's tests cannot import): pauseStopRow's row, naming the
-// claim it stops where that claim is not its role's own token (record.SuperviseClaimNamed), which
-// the executor reads back (record.SuperviseRequest.ClaimOf). The claims it is handed are of the
-// pause's project's issues, so each row is keyed by its claim's issue.
 func claimNamingPauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error) {
 	project, err := claim.ProjectToken(pause.Project)
 	if err != nil {
@@ -394,8 +307,6 @@ func claimNamingPauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error)
 	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
 }
 
-// pauseStopNamesClaim is whether a `pause_stop` row of pause the outbox holds names want, the
-// claim it stops, as the executor reads it (record.SuperviseRequest.ClaimOf over its ClaimIssue).
 func pauseStopNamesClaim(t *testing.T, st *Store, pause int64, want claim.Token) bool {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select issue, payload from outbox
@@ -425,19 +336,6 @@ func pauseStopNamesClaim(t *testing.T, st *Store, pause int64, want claim.Token)
 	return found
 }
 
-// pauseStopsReachSecondClaim seeds the implementer role's own claim of the root issue, live, and a
-// numbered agent's, and checks that each stop a project's pause asks reaches the second claim: the
-// pause's own transaction, which asks the stop of every live claim it reads (Pause over
-// liveClaimsOf); the daemon's catch-up once the pause committed, which asks the stop of each claim
-// its machines hold live that the pause asked none of (AskPauseStops, through askPauseStopsTx); and
-// the boot's pass while the project is paused, which reads the live claims itself
-// (AskLivePauseStops: liveClaimsOf, then askPauseStopsTx). For the catch-up and the boot's pass the
-// second claim stands suspended when the pause reads the claims and launching after it, as a
-// launch that passed the gate before the pause's flag was set does. Each asks the second claim's
-// stop, a stop row and a `pause_stop` row that names the claim, and the role's own claim's once,
-// in the pause's transaction. A read of the claim by role — the live claims read as the role's own
-// token alone, or the stop already asked read by the role's own token — asks no stop of the
-// second claim, which runs on through the pause.
 func pauseStopsReachSecondClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -505,13 +403,6 @@ func pauseStopsReachSecondClaim(t *testing.T) {
 	}
 }
 
-// releaseTwoClaimsOfTheImplementer marks a release of the root's pod as the idle tick does
-// (ReleaseIdleIssue, as releaseTwoRolesThroughTheStore marks one), over two live claims of the
-// implementer: the role's own, whose stop names no claim and is the boundary, and second, whose
-// stop names it. It then runs each stop to its end, as stoppedByTheRelease does: the claim
-// suspended as `released`, its record on the mark (ReleaseSuspendedClaim) and its row gone from
-// the outbox, as is the workspace check's. Every row queued after it lies above the release's
-// last row.
 func releaseTwoClaimsOfTheImplementer(t *testing.T, st *Store, second claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -556,18 +447,6 @@ func releaseTwoClaimsOfTheImplementer(t *testing.T, st *Store, second claim.Toke
 	}
 }
 
-// cancelRetellsSecondClaimsWake seeds a release of the root's pod that suspended two claims of the
-// implementer, the role's own and a numbered agent's (releaseTwoClaimsOfTheImplementer), a wake's
-// own start of each queued after it (queueClaimWakeStart) and an open resume of the second claim
-// alone, as a wake of it taken under the mark leaves it. It checks that the cancel's retell of the
-// starts of the wakes taken under the mark (retellWakesOf, which joins each start to a resume read
-// by the start's own claim, startNamesClaim, among the claims it tells, startNamesClaimIn) tells
-// the second claim's start again in the words of the cancel's rule and leaves the own claim's,
-// whose claim no wake brought back. The cancel tells two sets of claims: those it keeps released
-// while the project is paused (ReleaseCancelPause.WakeTask) and, paused or not, those another
-// path took over (ReleaseCancelPause.TakenOverWakeTask; here an operator took both over). A join
-// that read the resume by the role's own token would tell neither start again; the role join,
-// every claim of the role, would tell the own claim's start on the second claim's resume.
 func cancelRetellsSecondClaimsWake(t *testing.T) {
 	t.Parallel()
 	retold := func(kind, detail, task string) string {
@@ -625,18 +504,6 @@ func cancelRetellsSecondClaimsWake(t *testing.T) {
 	}
 }
 
-// releaseRecordRetellsSecondClaimsWake seeds a release of the root's pod that suspended two claims
-// of the implementer, the role's own and a numbered agent's (releaseTwoClaimsOfTheImplementer), a
-// wake's own start of each queued after it (queueClaimWakeStart) and an open resume of the second
-// claim alone, as a wake of it taken under the mark leaves it. Each write that ends the release
-// tells again the start of each wake taken under its mark (retellWakesUnderRelease): the release's
-// record (RecordPodRelease) and the give-up's settle of a release whose record failed
-// (SettleUnrecordedRelease). Each reads the claims of the resumes taken under the mark
-// (wakeTakenUnderMark), here the second claim's alone, and their starts by the claim each start
-// names, or by its role's own claim where it names none (startNamesClaimIn). So each tells the
-// second claim's start again in the release's words and leaves the own claim's, whose claim no wake
-// brought back. A read of the starts by the role's own token alone tells the second claim's start
-// nothing, and the woken agent reads that a pause kept the pod the release took.
 func releaseRecordRetellsSecondClaimsWake(t *testing.T) {
 	t.Parallel()
 	retold := func(kind, detail, task string) string {
@@ -691,13 +558,6 @@ func releaseRecordRetellsSecondClaimsWake(t *testing.T) {
 	}
 }
 
-// issueStopFencesWaitsForSecondClaim seeds the lingering root's two claims of the implementer: the
-// role's own, suspended with no process recorded, and a numbered agent's, still working. A close's
-// authorizer (IssueSuspension) waits, before the issue's Sandbox and its disk are deleted, for each
-// stored claim of the issue that may still hold a process (issueStopFences, claimMayRun), so it
-// waits on the second claim and authorizes nothing. A read of the issue's claims narrowed to the
-// role's own token finds no claim that may run, and the close deletes the disk under the second
-// claim's turn.
 func issueStopFencesWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -721,12 +581,6 @@ func issueStopFencesWaitsForSecondClaim(t *testing.T) {
 	}
 }
 
-// pendingTreeClaimsWaitsForSecondClaim admits two claims of the implementer of the lingering tree,
-// the role's own and a numbered agent's, retires the own claim, and reserves the tree's cleanup. The
-// cleanup (CleanupReservedTree) waits, releasing nothing, for each claim of the tree that has not
-// retired (pendingTreeClaims), so it waits on the second claim, still queued. A census narrowed to
-// the role's own token sees only the retired own claim, and the release deletes the tree's
-// resources under the second claim.
 func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

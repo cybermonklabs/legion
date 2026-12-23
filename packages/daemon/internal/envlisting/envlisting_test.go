@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// A variable is read whole wherever it sits in the listing, the first line included. A planted
-// Unique value is found inside a longer value, and a machine path that holds the plain word the
-// test once searched for is not taken for it.
 func TestAListingIsReadByWholeVariables(t *testing.T) {
 	seed := Unique("seed-")
 	if !strings.HasPrefix(seed, "seed-") || len(seed) != len("seed-")+16 || seed == Unique("seed-") {

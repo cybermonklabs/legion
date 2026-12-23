@@ -21,17 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The daemon's own close — the done a merge writes, and the done an architect's close_root writes
-// — is queued in the very transaction that takes the record out of the workflow, so the ordinary
-// rule cannot judge its retry: that rule drops a row whose issue has left the workflow, which is
-// every close. One refusal is enough to meet it, and refusals are ordinary here: Dispatch moves an
-// issue's sequence on every event, the agent's next comment and the done reason the row itself
-// posts included. The row would then be dropped, the tree would linger and free its slot, and
-// Dispatch would show the issue open for good — nothing writes that status again, since the linger
-// writes none and a later event only keeps the status the record holds.
-//
-// Both closes are driven here against the real Dispatch server, each with one unrelated event
-// between the row's read and its write, and each must end with Dispatch showing done.
 func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -50,10 +39,6 @@ func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t 
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			tc.close(t, pool, records, engine, issue, baseURL)
 
-			// A person leaves a comment while the row is between its read and its write: the
-			// status is untouched, and Dispatch has moved the issue's sequence on. The merge's
-			// close carries no reason, so its write is refused ISSUE_CHANGED and its retry decides;
-			// close_root's posts its reason and reads the issue after it, so its write lands first.
 			client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 				dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 			}}
@@ -76,10 +61,6 @@ func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t 
 	}
 }
 
-// The close is owed only for the run it ended. A person who reopens the issue takes it back into
-// the workflow in a generation of its own, and the done this row carries is of the run before
-// that one: writing it would close the issue the person just reopened. The row names the
-// generation it closed, so its retry reads the record and finishes having written nothing.
 func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseWritesNothing(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -110,9 +91,6 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseWritesNothing(t *
 	}
 }
 
-// failingStatus is the daemon's Dispatch client with the status write refused by the server's own
-// failure — a 5xx, which no fence of the row's answers — so the row's attempt ends having written
-// nothing and waits for a fresh one.
 type failingStatus struct {
 	dispatch.Client
 	failed bool
@@ -123,23 +101,14 @@ func (d *failingStatus) SetStatusAt(context.Context, dispatch.Issue, string) (di
 	return dispatch.Issue{}, &dispatch.Error{Status: http.StatusBadGateway, Code: "BAD_GATEWAY"}
 }
 
-// IssueEvent reads back through the scratch Dispatch's client the fake wraps, which stores the
-// events it publishes.
 func (d *failingStatus) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	return d.Client.IssueEvent(ctx, key, id)
 }
 
-// SetStatusMarked is refused as SetStatusAt is: without it the embedded client would write.
 func (d *failingStatus) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-// A row's first attempt is not its first chance to be stale. An attempt that ended in a backoff —
-// Dispatch answering 5xx, the daemon restarting before the write — leaves the close to a fresh
-// attempt, which begins at the first attempt's own path and never reaches the retry's rule. A
-// person who reopens the issue in between has taken it back into the workflow, so that fresh
-// attempt must write nothing: the close it carries is of the run before the reopen, and writing
-// it would close the issue the person just took back.
 func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -150,10 +119,6 @@ func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	mergeClosesTheIssue(t, pool, records, engine, issue, baseURL)
 
-	// The attempt that failed: Dispatch answered 5xx, so the row wrote nothing and waits. The run
-	// itself answers no error — a row whose attempt failed is recorded and backed off, which is
-	// what keeps one issue's failure from ending the pass — so what the attempt did is read from
-	// the row it left and from the client it reached.
 	failing := &failingStatus{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))}
 	first := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: failing,
 		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -170,8 +135,6 @@ func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 		t.Fatalf("Dispatch shows %s at %q after the failed attempt, want testing: nothing was written", issue, got)
 	}
 
-	// The person's reopen, as a re-admission leaves it, and the row's backoff let go: the daemon
-	// that takes the row next is a fresh process, so this is the row's first attempt again.
 	reopenTheIssue(t, pool, records, issue)
 	setDispatchStatus(t, baseURL, issue, "in_progress")
 	if _, err := pool.Exec(context.Background(), "update outbox set next_at = now() where issue = $1", issue); err != nil {
@@ -192,8 +155,6 @@ func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	}
 }
 
-// reopenTheIssue is a person's reopen as a re-admission leaves it: the issue back in the workflow
-// in a generation of its own, which is what tells a close of the run before it from the record's.
 func reopenTheIssue(t *testing.T, pool *store.Pool, records record.Store, issue string) {
 	t.Helper()
 	reopened := recordOf(t, pool, records, issue)
@@ -207,11 +168,6 @@ func reopenTheIssue(t *testing.T, pool *store.Pool, records record.Store, issue 
 	}
 }
 
-// mergeClosesTheIssue drives the close the daemon makes of a merged issue: the merge of its pull
-// request stands it in verifying, and the read of its checks after the merge, which finds nothing
-// to wait for, closes it. Every row the merge queued is taken as run, its status write testing
-// among them, which Dispatch then shows. The close's rows of the checks' read and of close-wait.md
-// are taken as run too, so the one status row left is the close's, writing done over testing.
 func mergeClosesTheIssue(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, issue, baseURL string) {
 	t.Helper()
 	ctx := context.Background()
@@ -242,7 +198,6 @@ func mergeClosesTheIssue(t *testing.T, pool *store.Pool, records record.Store, e
 	wantsOneCloseRow(t, pool, issue, "testing")
 }
 
-// finishRowsOf deletes every outbox row of issue, as their executors finishing them does.
 func finishRowsOf(t *testing.T, pool *store.Pool, issue string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), "delete from outbox where issue = $1", issue); err != nil {
@@ -250,8 +205,6 @@ func finishRowsOf(t *testing.T, pool *store.Pool, issue string) {
 	}
 }
 
-// architectClosesTheRoot drives the close an architect makes of a root that has started no phase,
-// and holds it to the one close row that leaves.
 func architectClosesTheRoot(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, issue, _ string) {
 	t.Helper()
 	ctx := context.Background()
@@ -271,10 +224,6 @@ func architectClosesTheRoot(t *testing.T, pool *store.Pool, records record.Store
 	wantsOneCloseRow(t, pool, issue, "in_progress")
 }
 
-// wantsOneCloseRow holds the close to the row it queues: one status row, of the close kind, writing
-// done over observed, the status Dispatch shows, fenced on the generation it closed. A wrong kind
-// is reported and the case runs on, since what the kind costs is the write itself and the run that
-// follows is where that shows.
 func wantsOneCloseRow(t *testing.T, pool *store.Pool, issue, observed string) {
 	t.Helper()
 	var kind, status, over string

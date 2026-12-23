@@ -10,17 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A relay restart filters a session's consumer on its stored interest row less every topic that
-// reaches a private stream subject that is not the session's own (sessionDelivery.storedRowFilter),
-// the rule a registration applies (store.MergedTopics). The row here is the session's own, under
-// its key and naming its key, machine and time, as any writer of the interest bucket can store it,
-// with another session's inbox in both forms and another project's controller notice lane beside
-// the lane of the controller role the session holds. After the restart the consumer filters on the
-// session's own agent subject and its own lane only, and no message to the other session or on the
-// other lane reaches it: the session's own message, stored after those, is its first frame. The
-// lane of the role it holds is the control in the same row, which the restart keeps, so the rule
-// reads the role's claim and does not drop every lane. Without the rule the restart filters on the
-// other session's inbox and hands its messages to this session.
 func TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRig(t)
@@ -54,8 +43,6 @@ func TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames(t *testing.
 		t.Fatalf("store %s's row naming %s's inbox: %v", sessionID, victim, err)
 	}
 
-	// A new epoch registered after the run's restart replaces the run; its restart reads the row
-	// under the session's lock and writes the consumer's filter before it lets the lock go.
 	unlock := rig.deps.consumers.locks.lock(sessionID)
 	rig.relays.registered(sessionID, true, rig.deps.consumers.mark())
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)

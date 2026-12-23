@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// neverEndingBody replaces each request's body with a pipe that writes an opening and is never
-// closed, with ContentLength -1, so the transport's write of the request body never ends:
-// WroteRequest cannot fire, and the only trace facts left are GotConn and, where the server
-// answers, GotFirstResponseByte.
 type neverEndingBody struct{ base http.RoundTripper }
 
 func (t neverEndingBody) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -28,9 +24,6 @@ func (t neverEndingBody) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(clone)
 }
 
-// pointBrokerAtHTTP2 starts an HTTP/2 httptest server running handler, points r's Broker at it
-// with the never-ending-body transport, and returns a channel carrying the protocol the server
-// spoke, so a row can prove the request reached it over HTTP/2.0.
 func pointBrokerAtHTTP2(t *testing.T, r *rig, handler http.HandlerFunc) <-chan string {
 	t.Helper()
 	proto := make(chan string, 1)
@@ -49,10 +42,6 @@ func pointBrokerAtHTTP2(t *testing.T, r *rig, handler http.HandlerFunc) <-chan s
 	return proto
 }
 
-// wantHTTP2 waits for the protocol the stand-in spoke and fails the row unless it was HTTP/2.0,
-// so a row that quietly fell back to HTTP/1 — where the clause under test is never reached —
-// fails rather than passes for the wrong reason. A request the stand-in never saw fails the row
-// at the shared wait's bound: the clause under test was not reached.
 func wantHTTP2(t *testing.T, proto <-chan string) {
 	t.Helper()
 	p := testwait.Receive(t, "the stand-in to see the request", proto)
@@ -62,15 +51,6 @@ func wantHTTP2(t *testing.T, proto <-chan string) {
 	t.Logf("the stand-in spoke %s", p)
 }
 
-// TestAnEnrollWhoseBodyIsStillBeingWrittenAtTheBoundIsUnknown holds settle's `connected && ended`
-// clause: the stand-in reads the body and never answers, so when the op's bound ends the request,
-// WroteRequest has not fired and the broker has not answered — `sent` is false, only GotConn
-// fired, and the context ended. Nothing but that clause makes the outcome unknown, so
-// enroll-session-key must answer ENROLL_OUTCOME_UNKNOWN with settle's cause once the server's
-// clock reaches the bound, while brokerCall's timer, a second later, has not fired. With the
-// clause removed (mutation C, `false && ended`), the row answers ENROLL_FAILED; with the op's
-// context left running past the bound, nothing answers until the timer, which the row never
-// reaches.
 func TestAnEnrollWhoseBodyIsStillBeingWrittenAtTheBoundIsUnknown(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
@@ -88,15 +68,6 @@ func TestAnEnrollWhoseBodyIsStillBeingWrittenAtTheBoundIsUnknown(t *testing.T) {
 	wantSettled(t, what, replyOf(t, replies, what), CodeEnrollUnknown)
 }
 
-// TestAnEnrollWhoseAnswerBeginsBeforeItsBodyIsWrittenIsUnknown holds settle through
-// GotFirstResponseByte alone: the stand-in answers 200 at once, without reading the body, with a
-// body that is not JSON. WroteRequest never fires (the request body never ends) and the context
-// does not end, so GotFirstResponseByte is the only fact that says the request was sent, and the
-// failure is a decode error. enroll-session-key must answer ENROLL_OUTCOME_UNKNOWN with settle's
-// cause, before the bound: the server's clock never moves in this row, so neither the op's bound
-// nor brokerCall's timer can end the op, and no answer can be the `connected && ended` clause's
-// or the timer's. With traceReach's GotFirstResponseByte line removed, the row answers
-// ENROLL_FAILED.
 func TestAnEnrollWhoseAnswerBeginsBeforeItsBodyIsWrittenIsUnknown(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")

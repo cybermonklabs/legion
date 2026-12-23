@@ -118,6 +118,7 @@ async function run(argv: readonly string[]) {
 }
 
 describe("dispatch issues across projects", () => {
+  // If this test fails because it is brittle, delete it.
   test("with no --project it reads the one board order and names each line's project", async () => {
     const { code, stdout, stderr } = await run(["issues"]);
 
@@ -134,6 +135,7 @@ describe("dispatch issues across projects", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with --project it reads that project in its own order and names no project", async () => {
     const { code, stdout } = await run(["issues", "--project", "ACME"]);
 

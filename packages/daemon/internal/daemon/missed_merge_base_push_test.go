@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// seedMergingChild records CAPTURE-1 with its architect's plan of one task, child, of an
-// implementer's step and a reviewer's, standing at its merge with its merger's run open, as
-// seedObservationMerge stands an issue there. child's own pull request is #86, on the task's branch
-// legion/CAPTURE-1, at head code, with no base recorded yet: GitHub's first read records it.
 func seedMergingChild(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	version := record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
@@ -37,7 +33,6 @@ func seedMergingChild(t *testing.T, pool *store.Pool) {
 	seedObservationMerge(t, pool)
 }
 
-// childTask is task child of CAPTURE-1's plan at generation 1, as the record holds it.
 func childTask(t *testing.T, pool *store.Pool) record.PlanTask {
 	t.Helper()
 	var child record.PlanTask
@@ -57,26 +52,6 @@ func childTask(t *testing.T, pool *store.Pool) record.PlanTask {
 	return child
 }
 
-// A merge GitHub made while its task stood in merging is recorded from the read that the next push
-// onto the pull request's base asks for (workflow's basePush), when the merge's closed never
-// arrives: whoever merges, GitHub pushes the base, so that push is the one event a merge always
-// comes with. CAPTURE-1's plan is one task, child, standing at its merge with its merger's run
-// open, and #86 on the task's branch is child's own pull request. GitHub's read before the merge
-// answers #86 open and clean at code on main, which records its base and moves nothing. GitHub then
-// merges #86 at code, and every read after that answers the merge. A push onto release, where no
-// pull request is recorded, reads nothing, and child stays in merging. A push onto main reads #86
-// once, in main's batch, by number, and the answer applies GitHub's merge as its closed would
-// (intake.PullRequestMerged) and nothing else: the head, merge commit, base and merged_at are
-// GitHub's, not the push's, whose commit is a later one of main. child is done and its issue has
-// left merging. Each push comes in both shapes a push of main reaches the workflow in: the
-// intake.BasePush the decoder makes of a branch that is no issue's, and the intake.Push it makes
-// where main is a linked pull request's head, which workflow's push applies as a base push too.
-//
-// The faults it catches: a base push that owes a task in merging no read (mergeStateOwed,
-// classify.MergeStateReadOnce), a batch read that applies a MERGED answer as anything but the merge
-// (readChunk, recordReadEnd), and a merge of a plan task's own pull request that leaves the task in
-// merging (merged, ownOfTask). The push onto release is its control: the push onto the pull
-// request's own base, and no other, recovers the merge.
 func TestABasePushRecoversAMissedTaskMerge(t *testing.T) {
 	t.Parallel()
 	for _, shape := range []struct {
@@ -130,7 +105,6 @@ func TestABasePushRecoversAMissedTaskMerge(t *testing.T) {
 				testwait.Receive(t, "the merge-state reader stopping", stopped)
 			})
 
-			// GitHub has merged #86 from here on, and its closed never arrives.
 			onRelease := shape.push("release", "release-1", "release-2")
 			applyFact(t, rig.pool, "github", "push-onto-release", onRelease, rig.w.handlers...)
 			if running, waiting := ladders(rig.w); running != 0 || waiting != 0 || rig.requests.counts()["/graphql"] != 0 {

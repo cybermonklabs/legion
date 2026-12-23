@@ -17,19 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A stored publish the server denies under the connection's publish permissions is answered
-// ErrPublishDenied once the client has recorded the denial, not when the acknowledgement wait runs
-// out: the stream acknowledges a denied publish with nothing, so a publish that read the record only
-// after its wait spent that whole wait, publishBound or its caller's own bound (the listener's wake
-// report, cmd/listener's publishWithinBudget), on a send the server had refused at once.
-//
-// The acknowledgement bound runs on a fake clock the row never moves, and the publish's own
-// context never ends, so a publish that waited for its acknowledgement before it named the denial
-// would never answer, and the shared wait fails it by name. The client's JetStream requests and its
-// start's hang guard wait to the shared give-up too (bus.Answered), in place of the bus's 10 s and
-// 36 s, margins a loaded runner can pass: a start or a request the server never answers ends at the
-// give-up and fails by name. The seed is the connect's own (testnats.SeedOnly), so the row sets no
-// environment and runs beside the others.
 func TestAStoredPublishNATSDeniesIsAnsweredAtTheDenial(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.ACME-1.message.created"

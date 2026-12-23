@@ -14,14 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
-const reviewRefLimit = 4096 // Linux's path limit, including the symbolic target.
+const reviewRefLimit = 4096
 
-// reviewPackedRefsLimit is the most bytes of the clone's packed-refs the negotiation tip scans: a
-// few megabytes for a repository of hundreds of thousands of refs.
 const reviewPackedRefsLimit = 64 << 20
 
-// reviewNegotiationTip reads only the clone's HEAD and the branch it names.
-// Its result can reduce a fetch, but cannot select or verify review evidence.
 func reviewNegotiationTip(gitDir string) string {
 	fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, gitDir, gitDir)
 	if err != nil {

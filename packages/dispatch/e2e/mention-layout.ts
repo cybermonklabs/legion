@@ -21,9 +21,6 @@ declare global {
   }
 }
 
-/** Counts placement attempts at their first geometry read: an active option's `getClientRects`
- *  in any list with this field's controlled id, including a remounted list. Every native read and
- *  write reaches the browser unchanged. The probe neither supplies geometry nor scrolls a row. */
 export async function measureMentionLayout(field: Locator) {
   await field.evaluate((element) => {
     if (!(element instanceof HTMLTextAreaElement)) throw new Error("Comment is not a textarea");
@@ -118,8 +115,6 @@ export async function measureMentionLayout(field: Locator) {
   };
 }
 
-/** The actual selected option, including its id, order and position inside its own scrollport.
- *  Geometry reads here bypass no runtime behavior and never move the option into view. */
 export function selectedPickerGeometry(list: Locator) {
   return list.evaluate((element) => {
     const options = [...element.querySelectorAll<HTMLElement>('[role="option"]')];
@@ -146,7 +141,6 @@ export function selectedPickerGeometry(list: Locator) {
   });
 }
 
-/** A real fitted textarea, including its natural overflow and the CSS height cap. */
 export function mentionFieldGeometry(field: Locator) {
   return field.evaluate((element) => {
     if (!(element instanceof HTMLTextAreaElement)) throw new Error("Comment is not a textarea");
@@ -161,7 +155,6 @@ export function mentionFieldGeometry(field: Locator) {
   });
 }
 
-/** Checks both the field's control and the list's real selection, without scrolling either. */
 export async function expectPickerSelection(
   field: Locator,
   list: Locator,

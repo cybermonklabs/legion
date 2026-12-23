@@ -1,8 +1,3 @@
-// The files the file views draw (e2e/fixtures/file-kinds/) and the helpers that upload them and
-// time a view, shared by each e2e/file-views-*.e2e.ts. `types.tsv` names each fixture's declared
-// type and the check of INFRA-3895's verification.md it serves; e2e/acceptance/file-views.sh reads
-// the same file, so a fixture is uploaded under one type in the browser rows and against a
-// deployed server.
 import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 
@@ -17,7 +12,6 @@ export interface FixtureType {
   readonly type: string;
 }
 
-/** Each line of types.tsv, `<name>\t<declared type>\t<check id>`, by name. */
 export function fixtureTypes(): ReadonlyMap<string, FixtureType> {
   const lines = readFileSync(new URL("types.tsv", FIXTURES), "utf8").split("\n");
   const types = new Map<string, FixtureType>();
@@ -35,8 +29,6 @@ export function fixtureText(name: string): string {
   return readFileSync(new URL(name, FIXTURES), "utf8");
 }
 
-/** What an upload answers of the file it stored: the id its version address names and the slug
- *  its page address names. */
 export interface UploadedFile {
   readonly id: string;
   readonly name: string;
@@ -53,9 +45,6 @@ async function upload(
   return { id: answered.artifact.id, name, slug: answered.artifact.slug };
 }
 
-/** Uploads the fixture `name` to `issue` under its declared type, as `uploadName` (default
- *  `name`). Each `replacements` key in the fixture's text, such as `__RECORDER__`, is replaced by
- *  its value first; a fixture uploaded with no replacements is sent as its bytes. */
 export async function uploadFixture(
   issue: string,
   name: string,
@@ -73,8 +62,6 @@ export async function uploadFixture(
   return upload(issue, uploadName, bytes, declared.type);
 }
 
-/** Writes a text file of exactly `bytes` bytes of ASCII lines under the row's output directory and
- *  uploads it to `issue` as text/plain. */
 export async function generatedText(
   testInfo: TestInfo,
   issue: string,
@@ -88,9 +75,6 @@ export async function generatedText(
   return upload(issue, name, new Uint8Array(readFileSync(path)), "text/plain");
 }
 
-/** Writes a CSV file of `rows` rows under a head row of `columns` columns under the row's output
- *  directory and uploads it to `issue` as text/csv. With `bytes`, its last cell is padded so that
- *  the file is exactly `bytes` long. */
 export async function generatedCsv(
   testInfo: TestInfo,
   issue: string,
@@ -123,12 +107,6 @@ export function versionPath(file: UploadedFile, version = 1): string {
   return `/api/v1/artifacts/${encodeURIComponent(file.id)}/versions/${version}`;
 }
 
-/** Loads the page again and answers the milliseconds from the end of the answer whose address ends
- *  in `versionPath` (its `performance` resource entry's `responseEnd`) to the end of the first frame
- *  after a `MutationObserver`, installed before the page loads, first sees an element marked
- *  `data-file-view-drawn`: the time a view takes to draw a file whose bytes have arrived, its
- *  layout and paint included. A task after the frame's animation callback runs once the browser
- *  has laid out and painted that frame. */
 export async function measureDraw(page: Page, versionPath: string): Promise<number> {
   await page.addInitScript(() => {
     performance.setResourceTimingBufferSize(100_000);

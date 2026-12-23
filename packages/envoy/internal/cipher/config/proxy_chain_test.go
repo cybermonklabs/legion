@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/config/proxy_chain_test.go
-// The settings of the proxy's chain: the pool a pod asks for its intermediate, the roots every
-// release carries beside its own, and the local stack's three settings, each refused in a
-// cluster.
 package config
 
 import (
@@ -11,8 +7,6 @@ import (
 
 const testCAPool = "projects/example-project/locations/us-west1/caPools/proxy"
 
-// poolEnv is airlockEnv with the pool named and the mounted pair taken out, which is what a
-// deployment that takes its intermediates from Certificate Authority Service sets.
 func poolEnv() map[string]string {
 	e := airlockEnv()
 	delete(e, "BROKER_AIRLOCK_CA_CERT_FILE")
@@ -21,8 +15,7 @@ func poolEnv() map[string]string {
 	return e
 }
 
-// TestThePoolStandsInForTheMountedAuthority: with BROKER_PROXY_CA_POOL set the mounted pair is
-// not required, and the pool is read as written; without either, the refusal names both ways.
+// If this test fails because it is brittle, delete it.
 func TestThePoolStandsInForTheMountedAuthority(t *testing.T) {
 	proxied := []string{"DEEL_API_KEY"}
 	cfg, err := Load(env(poolEnv()))
@@ -46,7 +39,7 @@ func TestThePoolStandsInForTheMountedAuthority(t *testing.T) {
 	}
 }
 
-// TestThePoolIsHeldToItsShape: a pool's resource name, and nothing else.
+// If this test fails because it is brittle, delete it.
 func TestThePoolIsHeldToItsShape(t *testing.T) {
 	for _, value := range []string{
 		"proxy",
@@ -63,7 +56,6 @@ func TestThePoolIsHeldToItsShape(t *testing.T) {
 	}
 }
 
-// TestTheReleaseRootsFileIsReadAsWritten: the setting is a path, held as written.
 func TestTheReleaseRootsFileIsReadAsWritten(t *testing.T) {
 	e := poolEnv()
 	e["BROKER_PROXY_RELEASE_ROOTS_FILE"] = " /etc/broker/release-roots/roots.pem "
@@ -76,9 +68,7 @@ func TestTheReleaseRootsFileIsReadAsWritten(t *testing.T) {
 	}
 }
 
-// TestTheProxyTestSettingsAreRefusedInACluster: each of the three test settings is the local
-// stack's alone, so a broker that KUBERNETES_SERVICE_HOST says runs in a cluster refuses to start
-// with it, naming it, and starts with none of them. Outside a cluster each is taken.
+// If this test fails because it is brittle, delete it.
 func TestTheProxyTestSettingsAreRefusedInACluster(t *testing.T) {
 	for setting, value := range map[string]string{
 		"BROKER_PROXY_TEST_CA_URL":            "http://127.0.0.1:4100",

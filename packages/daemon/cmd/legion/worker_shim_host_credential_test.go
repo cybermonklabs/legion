@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// `legion worker-shim host configure-credential` passes over what a pane left below the shared
-// clones and configures every clone beside it. The helper runs as the pane user over
-// `repos/github.com`, which that user writes at every level, so a pane may leave there a symlink
-// at a clone's name or an owner's, a file at either, a directory with no `.git`, an empty `.git`,
-// a name that is no repository's, and a clone whose `.git/config` git cannot read. The helper
-// follows no symlink and takes only a directory holding a `.git` directory under a repository's
-// name: it answers a passed line for each such entry, naming it and why, a clone line for the
-// one clone it rewrote, and a done line with no error, so the daemon's boot goes on. What a
-// symlink leads to and the repository under a name that is no repository's keep the
-// configuration they had.
 func TestTheHelpersCredentialFixUpPassesWhatAPaneLeftBelowTheClones(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)

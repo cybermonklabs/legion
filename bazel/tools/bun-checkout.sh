@@ -60,6 +60,41 @@ archive() {
   fi
 }
 
+layout() {
+  python3 - "$@" <<'PY'
+import os
+import sys
+
+root, *members = sys.argv[1:]
+
+
+def walk(relative):
+    entries = []
+    has_link = False
+    with os.scandir(os.path.join(root, relative)) as children:
+        for child in sorted(children, key=lambda child: child.name):
+            path = f"{relative}/{child.name}"
+            if child.is_symlink():
+                entries.append(("link", path))
+                has_link = True
+            elif child.is_dir(follow_symlinks=False):
+                linked, descendants = walk(path)
+                entries.extend(descendants if linked else [("tree", path)])
+                has_link |= linked
+            elif child.is_file(follow_symlinks=False):
+                entries.append(("file", path))
+            else:
+                sys.exit(f"bun-checkout.sh: unsupported archive entry {path}")
+    return has_link, entries
+
+
+for member in members:
+    has_link, entries = walk(member)
+    for kind, path in entries if has_link else [("tree", member)]:
+        print(f"{kind}\t{path}")
+PY
+}
+
 refuse() {
   echo "bun-checkout.sh: $*" >&2
   exit 2
@@ -137,12 +172,17 @@ case "${1:-}" in
     [ "$#" -ge 3 ] || refuse "usage: bun-checkout.sh archive DIR OUT MEMBER..."
     archive "$@"
     ;;
+  layout)
+    shift
+    [ "$#" -ge 2 ] || refuse "usage: bun-checkout.sh layout DIR MEMBER..."
+    layout "$@"
+    ;;
   publish)
     shift
     [ "$#" -ge 1 ] && [ "$#" -le 2 ] || refuse "usage: bun-checkout.sh publish INSTALL [ROOT]"
     publish "$@"
     ;;
   *)
-    refuse "usage: bun-checkout.sh archive DIR OUT MEMBER... | publish INSTALL [ROOT]"
+    refuse "usage: bun-checkout.sh archive DIR OUT MEMBER... | layout DIR MEMBER... | publish INSTALL [ROOT]"
     ;;
 esac

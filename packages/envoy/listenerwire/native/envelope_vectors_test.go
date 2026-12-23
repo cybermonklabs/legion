@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// senderVector is a stated-sender vector. Its body is Body, or the shared base body with With's
-// members put in place of the base's or after them, each a key as it stands between the quotes and
-// a value's JSON text, so an escape reaches the reader unread. Splice then puts raw bytes, which a
-// fixture string cannot hold, in place of its marker, and Nest that many arrays opened and closed.
 type senderVector struct {
 	Name, Body, Sender string
 	With               map[string]string

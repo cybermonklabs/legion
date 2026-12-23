@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rewritesRig is a sessionRewrites over a session registry of its own: its waits on a fake clock
-// the row moves, each compare-and-swap of its session handle seen by sends and counted on its own
-// envoy_session_consumer_repair_rewrites_total, and its lines in the harness's log. raw is the
-// session bucket on the same connection, past the handle's wrapper.
 type rewritesRig struct {
 	harness  listenerDeliveryHarness
 	clock    *clocktest.Fake
@@ -56,12 +52,8 @@ func newRewritesRigOn(t *testing.T, client *bus.Client) *rewritesRig {
 	return r
 }
 
-// session names a session of the row's.
 func (r *rewritesRig) session(name string) string { return "ses_rewrites_" + name + "_" + id.New() }
 
-// entry writes a writer's entry of sessionID through the raw handle - its registration time an hour
-// before the fake's moment and a key this build does not know beside its own - and answers it as
-// the bucket holds it.
 func (r *rewritesRig) entry(t *testing.T, sessionID string) storedEntry {
 	t.Helper()
 	value := fmt.Appendf(nil, `{"session_id":%q,"machine_id":"test-machine","updated_at":%d,"projects":null,"rewrite_row_unknown":{"kept":true}}`,
@@ -91,8 +83,6 @@ func (r *rewritesRig) warned(line, sessionID string) int {
 	return len(edgeSessionLogLines(r.harness.logs.String(), "WARN", line, sessionID))
 }
 
-// requireLanded fails the row unless the entry of sessionID holds before's bytes at a revision
-// written since.
 func (r *rewritesRig) requireLanded(t *testing.T, sessionID string, before storedEntry, what string) {
 	t.Helper()
 	after := r.stored(t, sessionID)
@@ -104,8 +94,6 @@ func (r *rewritesRig) requireLanded(t *testing.T, sessionID string, before store
 	}
 }
 
-// A failed leader read sends no compare-and-swap. Causes that arrive during its backoff are all
-// covered by the first write once the connection returns.
 func rewritesRowBeforeFirstSend(t *testing.T) {
 	url := testnats.URL(t)
 	proxy := testnats.StartProxy(t, url)
@@ -134,8 +122,6 @@ func rewritesRowBeforeFirstSend(t *testing.T) {
 	r.requireLanded(t, sessionID, before, "causes before the first send")
 }
 
-// A cause that comes while a write is in flight queues one more write, and two such causes queue
-// one between them: the first compare-and-swap is held before it is sent while they come.
 func rewritesRowInFlight(t *testing.T) {
 	r := newRewritesRig(t)
 	sessionID := r.session("in-flight")
@@ -164,8 +150,6 @@ func rewritesRowInFlight(t *testing.T) {
 	r.requireLanded(t, sessionID, before, "a rewrite with two causes during its write")
 }
 
-// Causes that come while a rewrite waits to try again, after a refused write, fold into the one
-// write its retry sends.
 func rewritesRowFoldPending(t *testing.T) {
 	r := newRewritesRig(t)
 	sessionID := r.session("fold")
@@ -196,10 +180,6 @@ func rewritesRowFoldPending(t *testing.T) {
 	r.requireLanded(t, sessionID, before, "a rewrite with two causes while it waited to try again")
 }
 
-// A refused write, one whose answer was lost after it landed, and a refused write again are each
-// tried again, after 1, 2 and 4 seconds, and the fourth lands; each failed attempt writes its line
-// naming the session, and none is sent before its time. Once it has landed, the next cause of the
-// session sends a write of its own.
 func rewritesRowBackoff(t *testing.T) {
 	r := newRewritesRig(t)
 	sessionID := r.session("backoff")
@@ -254,9 +234,6 @@ func rewritesRowBackoff(t *testing.T) {
 	r.requireLanded(t, sessionID, landed, "a cause after the rewrite landed")
 }
 
-// An entry that is gone - a key with no message, and a key whose last message is a delete marker -
-// ends the rewrite with no write and no line of a failed attempt. Once the entry stands, the next
-// cause of the session sends a write of its own.
 func rewritesRowGone(t *testing.T) {
 	r := newRewritesRig(t)
 	never, deleted := r.session("never"), r.session("deleted")
@@ -287,9 +264,6 @@ func rewritesRowGone(t *testing.T) {
 	r.requireLanded(t, never, before, "a cause once the entry stands")
 }
 
-// stopping cuts the waits of two rewrites short and tries each at once, with the fake clock never
-// moved: one lands, and the other, refused twice more, is tried again each time with no wait. A
-// cause after stopping and before close is taken.
 func rewritesRowStopping(t *testing.T) {
 	r := newRewritesRig(t)
 	first, second := r.session("stopping-first"), r.session("stopping-second")
@@ -335,9 +309,6 @@ func rewritesRowStopping(t *testing.T) {
 	r.requireLanded(t, third, thirdBefore, "a cause after stopping and before close")
 }
 
-// await ends at its bound while a rewrite keeps failing, writing the stop's line for it; a cause
-// that comes while await waits, before close, is taken and lands; and a cause after close is turned
-// away with the stop's line and sends nothing.
 func rewritesRowAwaitAndClose(t *testing.T) {
 	r := newRewritesRig(t)
 	failing, otherFailing, taken, late := r.session("failing"), r.session("other-failing"), r.session("taken"), r.session("late")

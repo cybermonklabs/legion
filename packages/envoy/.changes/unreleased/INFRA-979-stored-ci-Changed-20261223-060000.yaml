@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The event store's `events.issue_ci_waits_public`, `events.issue_ci_totals_public` and
+  `events.stage_visit_segments_public` read each issue's stored rows and take no parameters: a
+  reader names the issue in its `WHERE`. A CI refresh of its own (`events.issue_ci_rows_refresh`,
+  250 issues every 30 seconds) stores each issue's CI in `events.issue_ci_rows`, marked changed by
+  CI deliveries and by an open job's or run's time limit; the one-issue CI views read set forms of
+  the same rules. REFERENCE.md gives the one-time statements after the apply.
+time: 2026-12-23T06:00:00Z
+custom:
+    Issue: INFRA-979

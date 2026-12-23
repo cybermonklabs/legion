@@ -20,18 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// secondBase is the base the second open pull request of legion/CAPTURE-1 is opened onto, as
-// INFRA-1276's branch in the deployment repository held #3654 onto main and then the draft #3955
-// onto legion/INFRA-1276-ci-base.
 const secondBase = "legion/CAPTURE-1-ci-base"
 
-// twoOnTheBranch is GitHub's REST API for acme/widgets holding two open pull requests of one
-// branch, legion/CAPTURE-1, both of acme/widgets itself: #86 onto main, CAPTURE-1's own, and #87,
-// opened after it, onto secondBase. GitHub shows both at head, the head of their one branch, last
-// updated at updated, mergeable and clean, with no reviews. Listed by the branch (GET
-// /pulls?head=acme:legion/CAPTURE-1&state=open), it answers both newest first, as GitHub orders
-// its list of pull requests (sort created, direction desc), so the first it lists is #87. It
-// answers the branch's activity, newest first, with activity. Every request is counted in reads.
 type twoOnTheBranch struct {
 	head     string
 	updated  time.Time
@@ -74,9 +64,6 @@ func (g *twoOnTheBranch) serve(t *testing.T) *httptest.Server {
 	}})
 }
 
-// twoOnTheBranchRecords is #86 and #87 as the record holds them open on legion/CAPTURE-1 at head
-// code, the head their one branch stood at when their records last moved, each onto its own base,
-// #86 first: the order GitHub opened them in.
 func twoOnTheBranchRecords() []record.PullRequest {
 	var prs []record.PullRequest
 	for _, pr := range []struct {
@@ -91,9 +78,6 @@ func twoOnTheBranchRecords() []record.PullRequest {
 	return prs
 }
 
-// seedTwoOnTheBranch records CAPTURE-1 in testing, with no plan rows, its implementer's and its
-// tester's claims, and #86 and then #87 open on its branch (twoOnTheBranchRecords), each written
-// as its open records it, the second after the first.
 func seedTwoOnTheBranch(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	records := record.NewStore()
@@ -121,8 +105,6 @@ func seedTwoOnTheBranch(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// assertOpenOnItsBase fails the test unless the record holds #number open onto base at head, read
-// by its repository and its number, after what.
 func assertOpenOnItsBase(t *testing.T, pool *store.Pool, after string, number int, base, head string) {
 	t.Helper()
 	pr := linkedRow(t, pool, "acme/widgets", number)
@@ -135,33 +117,6 @@ func assertOpenOnItsBase(t *testing.T, pool *store.Pool, after string, number in
 	}
 }
 
-// Every read of the daemon that has only a branch takes each open pull request on it
-// (dispatch://INFRA-5910/spec#b-d1: "A push, which carries a branch and no number, applies to each
-// open pull request on that branch, and so does each read that has only a branch"). This is the
-// daemon's part of the inventory of those reads, rows b6 to b9 of the plan's decision 20; the
-// workflow's (b1 to b5) and the API's (b10) hold a test of this name in their own packages. In each
-// row CAPTURE-1, an issue with no plan rows, has two open pull requests on its branch
-// legion/CAPTURE-1 (twoOnTheBranch): #86 onto main and #87, opened after it, onto
-// legion/CAPTURE-1-ci-base, as INFRA-1276's branch in the deployment repository held #3654 onto
-// main and the draft #3955 onto legion/INFRA-1276-ci-base. Both are read, and neither takes the
-// place of the other.
-//   - b6, the per-issue read's list of the branch (issuePullRequest, openPullRequestsOn): with no
-//     pull request recorded, the read records each open pull request GitHub lists on the branch,
-//     and the pull request of the issue's work is #86, the first opened (the plan's decision 5),
-//     though GitHub lists #87 first.
-//   - b7, the per-issue read's pull request of the task (issueRecords.pullRequest): with both
-//     recorded, the read judges #86, the task's pull request by decision 5, and reads it on GitHub.
-//   - b8, the pushes the read rebuilds from the branch's activity (lostPushes): GitHub shows the
-//     branch moved by a push whose webhook was lost, and the push the read rebuilds reaches each
-//     open pull request on the branch, as a push's webhook does.
-//   - b9, the follow of a head (followHead, openRecord): the follow of #86 to the head GitHub shows
-//     reads #86's record by its repository and its number, so it moves #86 and leaves #87 at its
-//     own head.
-//
-// The fault it catches is a read by the branch that answers one pull request (the first GitHub
-// lists of githubrest.Client.OpenPullRequestsOn's), a pick of the wrong row of a task
-// (issueRecords.pullRequest, openRecord's record.Store.PullRequestRow), and a record keyed by the
-// issue and the branch, so the second pull request's row takes the place of the first's.
 func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)

@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
-// TestLoadRefusesAnAudienceEqualToANamedIssuersURL holds the refusal of an audience equal to the
-// issuer of the clusters' tokens to every issuer BROKER_K8S_OIDC_ISSUER names, the second of two as
-// well as the first: an audience BROKER_K8S_OIDC_AUDIENCE lists beside another,
-// BROKER_EXCHANGE_K8S_AUDIENCE, BROKER_NATS_K8S_AUDIENCE and BROKER_POD_REGISTRATION_AUDIENCE, each
-// equal to an issuer's URL, a trailing / on either side aside, is refused naming its setting,
-// BROKER_K8S_OIDC_ISSUER and the issuer's name, and never the URL. Every audience of its own that
-// begins with an issuer's URL loads, and a bare BROKER_K8S_OIDC_ISSUER is refused in the words it
-// always was.
 func TestLoadRefusesAnAudienceEqualToANamedIssuersURL(t *testing.T) {
 	const first, second = "https://oidc.first.example", "https://oidc.second.example"
 	own := func(set map[string]string) map[string]string {
@@ -31,10 +23,8 @@ func TestLoadRefusesAnAudienceEqualToANamedIssuersURL(t *testing.T) {
 		return e
 	}
 	for _, row := range []struct {
-		name string
-		env  map[string]string
-		// refused is the setting the refusal names beside BROKER_K8S_OIDC_ISSUER, and issuer the
-		// name it gives the issuer; none for the environment that loads.
+		name            string
+		env             map[string]string
 		refused, issuer string
 	}{
 		{name: "a listed audience beside another", env: own(map[string]string{"BROKER_K8S_OIDC_AUDIENCE": "agent-secrets " + second}), refused: "BROKER_K8S_OIDC_AUDIENCE lists", issuer: "second"},

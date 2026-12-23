@@ -18,12 +18,8 @@ type MergedPullRequestReport struct {
 	MergeCommit string `json:"mergeCommit"`
 }
 
-// mergeReportNotCurrent is the refusal of a merge report from a claim that is not the merger on its
-// current merge run (MERGE_REPORT_NOT_CURRENT).
 const mergeReportNotCurrent = "only the merger on its current merge run can report a merge"
 
-// takeReportedMerge does not use the caller's commits to advance the workflow. The normal
-// GitHub merge path supplies the merge fact and decides which task, if any, the merge completes.
 func (s *server) takeReportedMerge(w http.ResponseWriter, r *http.Request, position completionPosition, head string, report MergedPullRequestReport) (complete, recorded bool) {
 	pr, own, ok := s.reportedPullRequest(w, r, position, head, report)
 	if !ok {
@@ -46,13 +42,6 @@ func (s *server) takeReportedMerge(w http.ResponseWriter, r *http.Request, posit
 	return completesTheMerge(position, own), true
 }
 
-// repeatsRecordedMerge says whether report, sent by a merger whose claim serves no run, names the
-// merge the record holds as GitHub reported it: the pull request whose report completes the
-// merger's step (completesTheMerge), merged at head with the reported merge commit. Only such a
-// report goes on, to the workflow core, which answers it from the merger's receipt of the
-// completion at head in this generation or refuses it. GitHub is not asked, so a claim that serves
-// no run records no merge; and the receipt names the claim and the commit alone, so it never
-// vouches for another pull request or merge commit. Any other report is refused.
 func (s *server) repeatsRecordedMerge(w http.ResponseWriter, r *http.Request, position completionPosition, head string, report MergedPullRequestReport) bool {
 	pr, own, ok := s.reportedPullRequest(w, r, position, head, report)
 	if !ok {
@@ -65,16 +54,10 @@ func (s *server) repeatsRecordedMerge(w http.ResponseWriter, r *http.Request, po
 	return true
 }
 
-// completesTheMerge says whether a merge of the reported pull request completes the merger's step:
-// the task's own pull request, or a linked one when the task has none. A linked pull request can
-// merge while the task's own pull request still needs the merger.
 func completesTheMerge(position completionPosition, own bool) bool {
 	return own || position.pullRequest == nil
 }
 
-// reportedPullRequest is the record of the pull request report names, the task's own or one the
-// issue links, and whether it is the task's own. It refuses a report of the wrong form, and one of
-// any other pull request.
 func (s *server) reportedPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, head string, report MergedPullRequestReport) (pr record.PullRequest, own, ok bool) {
 	if _, err := ghrepo.Parse("reported pull request repository", report.Repo); err != nil || report.Number <= 0 ||
 		!commitid.Valid(head) || !commitid.Valid(report.MergeCommit) {

@@ -1,5 +1,3 @@
-// Command quality reads this repository's census of file classes and reports what each standard
-// linter finds on a change. Exit codes: 0 done, 1 a failure or UNKNOWN, 2 a usage error.
 package main
 
 import (

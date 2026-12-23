@@ -33,6 +33,7 @@ import (
 // rotate the vendor key", and alice, outside PRIV, loaded its approval page (HTTP 200, reason shown)
 // and approved it (request.granted, decided_by alice@example.com); the pod's PRIV_HUMAN page told
 // carol "PRIV, private, which the session does not name".
+// If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsPodRequestIsDecidedListedAndShownOnlyToItsPeople(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)

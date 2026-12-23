@@ -10,7 +10,6 @@ import { type NodeType, PRESET_ORDER, type Preset } from "./page-words";
 import { drawStage, stubReads } from "./slots/stage-fixtures";
 import { CHORDS } from "./useIssueKeymap";
 
-/** A message of the issue, which the rows below give an author and an id. */
 const messageFixture: Message = {
   author: { id: "alice", kind: "user" },
   body: "A message.",
@@ -73,8 +72,6 @@ test("the address says which filter it opens, which document, and which node it 
   for (const kind of ["dashboard", "spec", "verification", "plan", "decisions"] as const) {
     expect(issueAddress({ key: "CORE-1", kind }, "", "", "spec").preset).toBe(kind);
   }
-  // A route naming the issue's own spec by its slug opens the spec itself, in place of the
-  // outline, as every document's own address does; `/spec` is the Spec filter (R3, R20).
   const spec = issueAddress({ key: "CORE-1", kind: "artifact", slug: "spec" }, "?v=2", "", "spec");
   expect(spec.preset).toBe("conversation");
   expect(spec.document).toBe("spec");
@@ -91,9 +88,6 @@ test("the address says which filter it opens, which document, and which node it 
     id: "r3",
     kind: "block",
   });
-  // An ask, a comment or a message an address names by its own route is that node of the
-  // outline, which the tree puts the focus on, wherever the item is anchored (R20): no document
-  // is opened for it.
   for (const kind of ["ask", "comment", "message"] as const) {
     const item = issueAddress({ id: "item-9", key: "CORE-1", kind }, "", "", "spec");
     expect(item.target, `/${kind}s/<id> names no node to focus`).toEqual({
@@ -105,10 +99,6 @@ test("the address says which filter it opens, which document, and which node it 
   }
 });
 
-// dispatch://INFRA-5702/spec#b-r-new-page (R2): the issue's own address opens Dashboard where it
-// names no node and no words filter, as `/dashboard` does, and Conversation at what it names
-// where it names a block (`#b-`), an ask (`?ask=`), a comment (`?comment=`) or words (`?q=`), as
-// Conversation's own address does.
 test("the issue's own address opens Dashboard unless it names a node or words, and each of those opens Conversation at it", () => {
   const own = { key: "CORE-1", kind: "issue" } as const;
   for (const [address, route, search, hash, preset, target, filter] of [
@@ -168,11 +158,6 @@ test("the issue's own address opens Dashboard unless it names a node or words, a
   }
 });
 
-// dispatch://INFRA-5704/spec#b-r-addresses (R12) and #b-r-control (R1): `/threads` opens Threads
-// with no record, and `/threads/<id>` opens it with the record its id names, which no other
-// address carries. Neither names a node of the outline. `t t` opens `/threads` from every other
-// view, as the Threads control does, and turns Threads off from Threads, which the inventory of
-// the places that write Conversation's address below reads with every chord.
 test("Threads' addresses open Threads, /threads/<id> with its record, and t t opens /threads from every other view", () => {
   const record = "0b6f3c1e-58a4-4d6e-9c41-7f2d8e1a9b30";
   const list = issueAddress({ key: "CORE-1", kind: "threads" }, "", "", "spec");
@@ -198,12 +183,6 @@ test("Threads' addresses open Threads, /threads/<id> with its record, and t t op
   }
 });
 
-// dispatch://INFRA-5702/spec#b-r-new-page (R2): Conversation's own address is `/conversation`,
-// since the issue's own opens Dashboard, and every place of the page that writes an address for
-// Conversation writes that one: the view row's control (`presetPath`), the Decisions view's link
-// to a node in the conversation (`conversationPath`), the chords that turn the views off and
-// `t c` (`useIssueKeymap.ts`), and the way back from a line that says an address names nothing
-// the issue holds (`slots/body.tsx`).
 test("Conversation's address is /conversation from each place that writes it", async () => {
   const conversation = `/issues/${KEY}/conversation`;
   expect(presetPath(KEY, "conversation")).toBe(conversation);
@@ -226,14 +205,6 @@ test("Conversation's address is /conversation from each place that writes it", a
   }
 });
 
-// R20: an ask or a comment an address names beside it (`?ask=`, `?comment=`) is a node of the
-// outline, so the address opens the outline on it whichever document's address it is: `/spec`,
-// `/artifacts/<slug>`, or the spec's own. A version pin beside it (`?v=`) keeps the document,
-// whose quote as it stood then only that version shows, and so does `?mark=`, the address "View
-// in document" builds, which names an ask or a comment by its id alone (`mark`, which the page
-// tells apart). `/spec#b-` still names content in the spec, so it opens the spec, as its own
-// address does with the same fragment; plain `/spec`, and `/spec` with a `?q=`, is the Spec
-// filter. Which block of the spec opens the outline instead is the page's to say.
 test("an address naming an ask or a comment opens the outline, unless it pins a version", () => {
   const spec = { key: "CORE-1", kind: "spec" } as const;
   for (const [route, search] of [
@@ -267,7 +238,6 @@ test("an address naming an ask or a comment opens the outline, unless it pins a 
     expect(opened.document, `${route.kind} ${search} opens no document`).toBe(document);
     expect(opened.documentItem).toEqual(item);
   }
-  // A version pin on the issue's own address names no document, so the outline stands.
   const own = issueAddress({ key: "CORE-1", kind: "issue" }, "?v=1&comment=comment-7", "", "spec");
   expect(own.document).toBeUndefined();
   expect(own.target).toEqual({ id: "comment-7", kind: "item" });
@@ -278,17 +248,9 @@ test("an address naming an ask or a comment opens the outline, unless it pins a 
   expect(block.target).toEqual({ document: "spec", id: "p1", kind: "block" });
   expect(issueAddress(spec, "", "", "spec").document).toBeUndefined();
   expect(issueAddress(spec, "?q=routes", "", "spec").document).toBeUndefined();
-  // Until the issue's documents are read there is no spec to open.
   expect(issueAddress(spec, "?v=3", "#b-p1", undefined).document).toBeUndefined();
 });
 
-// The address of a turn of a thread the history holds lands in the history, not the outline: a
-// comment thread tied to no text that only agents wrote in, and a message thread the Legion
-// daemon began, a person's reply in it included. No other turn is the history's: a comment thread
-// a person wrote in, one whose head is tied to text and a reply under an ask are nodes of the
-// outline, and of the two agents' notes, Threads draws `agents-message`, which no person wrote
-// in, and the outline draws `asked-message`, which a person answered; `historyItem` leaves
-// both out of the history.
 test("an item of a thread the history holds is the history's, and no other item is", () => {
   const agent = { id: "session-1", kind: "session" } as const;
   const daemon = { id: "legion-daemon:CORE", kind: "session" } as const;
@@ -350,7 +312,6 @@ test("an item of a thread the history holds is the history's, and no other item 
   ]) {
     expect(landing(id), `${id} lands in the history`).toBeUndefined();
   }
-  // Nothing lands in the history until the reads that tell have answered, nor for a block.
   expect(
     historyItem({ id: "agents-root", kind: "item" }, undefined, undefined, undefined)
   ).toBeUndefined();
@@ -373,15 +334,10 @@ test("an item is found by its own id, and an ask by the address of the ask it wa
   expect(pathToTarget(tree, undefined)).toBeUndefined();
 });
 
-// A fragment is a reader's own text and can be anything: `#b-50%` is no percent-escape, and
-// `decodeURIComponent` throws a `URIError` on it. This runs in a render, so a throw here puts
-// the whole issue page in its error boundary; an unreadable fragment names no block instead,
-// and the address falls back to what its route names.
 test("an unreadable block fragment names no block and keeps the route's own target", () => {
   expect(issueAddress({ key: "CORE-1", kind: "issue" }, "", "#b-50%", "spec").target).toBe(
     undefined
   );
-  // A document's own address names the document it opens and no node: a document is none.
   const plan = issueAddress(
     { key: "CORE-1", kind: "artifact", slug: "plan-md" },
     "",
@@ -390,7 +346,6 @@ test("an unreadable block fragment names no block and keeps the route's own targ
   );
   expect(plan.target).toBeUndefined();
   expect(plan.document).toBe("plan-md");
-  // An escape that does read is the block it names, decoded.
   expect(issueAddress({ key: "CORE-1", kind: "issue" }, "", "#b-a%20b", "spec").target).toEqual({
     document: undefined,
     id: "a b",
@@ -398,10 +353,6 @@ test("an unreadable block fragment names no block and keeps the route's own targ
   });
 });
 
-// An ask's, a comment's or a message's own address with a `#b-` fragment names a part of that
-// item - an ask's question, an option or its answer, a block of a comment - which the reference
-// graph names `dispatch://KEY/ask/<id>#b-<part>` (R20). No document holds that part, and the
-// outline draws it inside the item's own row, so the address lands on the item's node.
 test("an item's own address with a part fragment names the item's node", () => {
   for (const kind of ["ask", "comment", "message"] as const) {
     expect(issueAddress({ id: "item-7", key: "CORE-1", kind }, "", "#b-o2", "spec").target).toEqual(
@@ -413,10 +364,6 @@ test("an item's own address with a part fragment names the item's node", () => {
   }
 });
 
-// A block id is the author's and unique inside its own document alone, so an address naming a
-// document resolves inside that document: `/issues/CORE-1/artifacts/plan-md#b-t1` is the plan's
-// `t1` and never the spec's. An address naming no document - the issue's own, with a fragment -
-// has only the block id to go on.
 test("a block of a document's address is found in that document, not in another one's", () => {
   const specTask = node("spec#b-t1", "plan_task");
   const planTask = node("plan-md#b-t1", "plan_task");
@@ -439,13 +386,9 @@ test("a block of a document's address is found in that document, not in another 
     "plan-md",
     "plan-md#b-t1",
   ]);
-  // A document the tree does not hold that block of answers nothing, rather than another
-  // document's block of the same id.
   expect(pathToTarget(documents, { document: "verification-md", id: "t1", kind: "block" })).toBe(
     undefined
   );
-  // The issue's own address with a fragment names no document: the first node carrying the
-  // block id answers, which is the behaviour every such address has always had.
   expect(
     pathToTarget(
       documents,
@@ -454,9 +397,6 @@ test("a block of a document's address is found in that document, not in another 
   ).toEqual(["CORE-1", "spec", "spec#b-t1"]);
 });
 
-// `/issues/CORE-1/spec#b-t1` names the spec as much as `/artifacts/<spec>#b-t1` does, so its
-// block is the spec's own `t1` and never the plan's: matching by the block id alone landed a
-// reader of the spec on another document's author-chosen `#b-t1`.
 test("a block a spec address names is found in the spec, not in another document", () => {
   const planOnly = node("CORE-1", "issue", {
     children: [
@@ -488,9 +428,6 @@ test("a block a spec address names is found in the spec, not in another document
   }
 });
 
-// R20: the children's own address (`/children`, today's Children tab) names the first row of
-// their group in the outline, which the page unfolds the path to and puts the focus on; the
-// documents' address (`/artifacts`) opens the node menu.
 test("the children's address names the first row of their group, and the documents' address opens the node menu", () => {
   const children = issueAddress({ key: "CORE-1", kind: "children" }, "", "", "spec");
   expect(children.target).toEqual({ id: "CORE-1", kind: "children" });

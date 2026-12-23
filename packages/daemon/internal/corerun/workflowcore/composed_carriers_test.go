@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Dropping an OwnerNotice must fail: a due work point queues the owner selected
-// when the obligation opened, with its exact identity, in the same transaction.
 func TestWorkPointQueuesTheBoundOwnersNotice(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -38,9 +36,6 @@ func TestWorkPointQueuesTheBoundOwnersNotice(t *testing.T) {
 	}
 }
 
-// alertsAndMessages is the alert route's rows (alert-class controller notices of an obligation at
-// its alert point), the controller's rows of an obligation notice, and the issue's messages the
-// outbox holds.
 func alertsAndMessages(r *rig) (alerts, controllers []record.ControllerNotice, messages []record.MessagePost) {
 	for _, notice := range payloads[record.ControllerNotice](r, record.OutboxKindControllerNotice) {
 		switch notice.Kind {
@@ -53,10 +48,6 @@ func alertsAndMessages(r *rig) (alerts, controllers []record.ControllerNotice, m
 	return alerts, controllers, payloads[record.MessagePost](r, record.OutboxKindDispatchMessage)
 }
 
-// The alert point (R7: the deadline minus 2r) writes the obligation still
-// open there on its issue as a Dispatch message and gives the alert route one alert of it, in the
-// same transaction; the controller is told nothing. Dropping either write, or telling the
-// controller instead, fails here.
 func TestAlertPointQueuesTheIssueMessageAndOneAlert(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -64,7 +55,6 @@ func TestAlertPointQueuesTheIssueMessageAndOneAlert(t *testing.T) {
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)
 	}
-	// Alert point: 120 s work + 1900 s budget - 20 s = 2000 s.
 	r.clock.Advance(2000 * time.Second)
 	if n, err := runner.Sweep(t.Context()); err != nil || n != 2 {
 		t.Fatalf("the work and alert points delivered = %d, %v; want 2, nil", n, err)
@@ -85,11 +75,6 @@ func TestAlertPointQueuesTheIssueMessageAndOneAlert(t *testing.T) {
 	}
 }
 
-// A step whose start the engine refused or failed has its start error on record against its owed
-// start (core_start_errors: the engine's refusal of a lost role or model, item 8, or a failed
-// start). The alert point writes that error with the obligation on the issue and in the alert, so a
-// person reads why the step stands without an agent, not only that it remains open. With no error
-// recorded, they say the obligation remains open.
 func TestTheAlertPointCarriesTheRecordedStartError(t *testing.T) {
 	t.Parallel()
 	const open = "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it, and it joins the project's outage item if it is still open at its outage point."
@@ -130,7 +115,6 @@ func TestTheAlertPointCarriesTheRecordedStartError(t *testing.T) {
 	}
 }
 
-// A lack of an actual start failure is not a reason to suppress an outage join.
 func TestNoRecordedStartFailureStillJoinsTheOutage(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)

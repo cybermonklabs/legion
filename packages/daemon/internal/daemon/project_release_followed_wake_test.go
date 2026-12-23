@@ -45,12 +45,6 @@ func queuedStarts(t *testing.T, pool *store.Pool, issue string) []queuedStart {
 	return starts
 }
 
-// A message on a topic that the session of a released claim follows, published while the project
-// release holds the daemon, wakes that claim as on any other day (the workflow's listenerWake): the
-// wake queues the claim's start, of the kind followed_topic. The release holds that start in the
-// outbox, unrun and with no attempt counted (record.HeldByProjectRelease), so the released daemon
-// starts no role for the message and the claim stays released. The next process, whose mark is
-// clear, runs the start, and the claim's role starts again.
 func TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)

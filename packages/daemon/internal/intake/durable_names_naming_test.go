@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// namingDiffers names each part of logical's naming in which creator differs from table: the
-// prefix, the fixed name, the metadata, or the key rule on any of keys (a nil CheckKey is the rule
-// consumernames.New gives it, consumernames.CheckKey).
 func namingDiffers(creator, table consumernames.Naming, logical string, keys []string) []string {
 	var differs []string
 	if got, want := creator.Prefix(logical), table.Prefix(logical); got != want {
@@ -39,15 +36,6 @@ func namingDiffers(creator, table consumernames.Naming, logical string, keys []s
 	return differs
 }
 
-// The daemon's creator names as the families' table does. For each of its three logical names, the
-// Config its Names runs on (Names.Naming) gives the prefix, the fixed name, the metadata and the key
-// rule that consumernames.FamilyNaming gives that name in the project's family (daemon/<P>): the
-// rule takes the project's own legion-go-<P>-<kind> and refuses another project's durable, the
-// listener's and Dispatch's, so the creator's fence of a record is the one consumernames.CheckFamily
-// applies. Its owner check is consumernames.OwnsFamily's: alike on its own consumer as its create
-// makes it, on its fixed name, on another of the daemon's durables' consumer and on an unmarked
-// one. The control runs in the row: a Config built by hand with another prefix and no key rule,
-// which the same comparison reports for every logical name.
 func TestTheDaemonCreatorNamesAsTheFamilyTable(t *testing.T) {
 	t.Parallel()
 	spec := consumerSpec(&lockedBuffer{})

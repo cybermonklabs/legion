@@ -16,6 +16,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/fileowner",
         "//packages/envoy/internal/redact",
@@ -25,7 +26,6 @@ go_library(
             "//packages/envoy/internal/buildversion",
             "//packages/envoy/internal/cipher/leasetime",
             "//packages/envoy/internal/cipher/oauthwire",
-            "//packages/envoy/internal/cipher/record",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/ctxlock",
             "//packages/envoy/internal/oauthrefusal",
@@ -39,7 +39,6 @@ go_library(
             "//packages/envoy/internal/buildversion",
             "//packages/envoy/internal/cipher/leasetime",
             "//packages/envoy/internal/cipher/oauthwire",
-            "//packages/envoy/internal/cipher/record",
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/ctxlock",
             "//packages/envoy/internal/oauthrefusal",

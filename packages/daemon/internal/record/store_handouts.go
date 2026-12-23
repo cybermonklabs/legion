@@ -8,8 +8,6 @@ import (
 )
 
 func (s *Postgres) StartHandout(ctx context.Context, tx pgx.Tx, issue string) error {
-	// A root recorded before the catch-up cursor existed gets one at its first handout from this
-	// release (caught_up_seq 0, read from the handout), since this release took in everything up to it.
 	tag, err := tx.Exec(ctx, `update issues i set declared_seq = null, declared_at = null, caught_up_seq = coalesce(i.caught_up_seq, 0),
 		handout_seq = greatest(i.handout_seq, i.last_dispatch_seq,
 		coalesce(i.awaiting_since_seq, 0),
@@ -46,8 +44,6 @@ func (s *Postgres) Declare(ctx context.Context, tx pgx.Tx, issue string, mark Ev
 	if !mark.At.IsZero() {
 		at = mark.At
 	}
-	// The time is the newest hand-back's: an older one keeps the newer's, and the same hand-back
-	// read again keeps the time it already had when this read gives none.
 	tag, err := tx.Exec(ctx, `update issues set declared_seq = greatest(coalesce(declared_seq, $2), $2),
 		declared_at = case when declared_seq is null or $2 > declared_seq then $3::timestamptz
 			when $2 = declared_seq then coalesce($3::timestamptz, declared_at) else declared_at end

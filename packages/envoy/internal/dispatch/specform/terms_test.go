@@ -5,21 +5,16 @@ import (
 	"testing"
 )
 
-// listedSession is the definition of session that the list of the root holds.
 var listedSession = Term{
 	Name:       "session",
 	Definition: "One conversation of an agent, with its id, in which the agent does its work.",
 	Where:      "terms.md version 3 of ACME-1",
 }
 
-// definition is the text of Kind definition that Check judges for term.
 func definition(term Term) Text {
 	return Text{Node: term.Name, Kind: KindDefinition, Body: term.Definition, Where: term.Where}
 }
 
-// A proposed definition of a term that the list holds is a second definition, and the refusal
-// names the document that defines the term. The control: the same definition with no list, or
-// with a list that holds another term, breaks no rule.
 func TestSecondDefinitionInTheListIsRefused(t *testing.T) {
 	proposed := Term{Name: "session", Definition: "The record of one agent process in Envoy.", Where: where}
 	want := []Finding{finding(definition(proposed), "term-second-definition",
@@ -35,8 +30,6 @@ func TestSecondDefinitionInTheListIsRefused(t *testing.T) {
 	}
 }
 
-// A document that defines one term twice holds a second definition: the second one is refused,
-// with the count. The control: one definition of each of two terms breaks no rule.
 func TestSecondDefinitionInOneDocumentIsRefused(t *testing.T) {
 	first := Term{Name: "Session", Definition: "One conversation of an agent, in which the agent does its work.", Where: where}
 	second := Term{Name: "session", Definition: "The record of one agent process in Envoy.", Where: where}
@@ -50,7 +43,6 @@ func TestSecondDefinitionInOneDocumentIsRefused(t *testing.T) {
 	}
 }
 
-// A definition has one sentence. The control: the same definition in one sentence breaks no rule.
 func TestDefinitionOfTwoSentencesIsRefused(t *testing.T) {
 	heartbeat := Term{Name: "heartbeat", Definition: "The registration that a session sends again. It comes every 90 seconds.", Where: where}
 	want := []Finding{finding(definition(heartbeat), "definition-sentences", "the definition has 2 sentences, and a definition has one")}
@@ -63,12 +55,6 @@ func TestDefinitionOfTwoSentencesIsRefused(t *testing.T) {
 	}
 }
 
-// R50: a term "has one definition of one sentence". A footnote that a definition refers to is
-// part of it, as of every text, so its sentences count, and the finding names the footnote and the
-// way out: what the footnote says goes into the one sentence, or the footnote goes. The rows are
-// definitions of one sentence with a source in a footnote, and one with two footnotes. The
-// control: a definition of two sentences with no footnote gets the detail that counts its sentences
-// alone.
 func TestTheFindingOfADefinitionWithAFootnoteNamesTheFootnote(t *testing.T) {
 	const oneNote = "the definition has 2 sentences with its footnote, and a definition has one. " +
 		"A footnote is part of the definition that refers to it. " +
@@ -105,9 +91,6 @@ func TestTheFindingOfADefinitionWithAFootnoteNamesTheFootnote(t *testing.T) {
 	}
 }
 
-// A definition with no word is no sentence: R50 says a term has "one definition of one sentence",
-// and "42", "...", "—" and "12:30." hold no word with a letter. The control: a definition of one
-// sentence breaks no rule.
 func TestADefinitionWithNoWordIsRefused(t *testing.T) {
 	for _, body := range []string{"42", "...", "\u2014", "12:30."} {
 		term := Term{Name: "mark", Definition: body, Where: where}
@@ -128,8 +111,6 @@ func TestADefinitionWithNoWordIsRefused(t *testing.T) {
 	}
 }
 
-// Two term names are one term when they are the same in lower case with each run of spaces
-// collapsed to one. The control: a plural is another term.
 func TestTermNamesCompareLowercaseWithSpacesCollapsed(t *testing.T) {
 	listed := Term{Name: "work unit", Definition: "A piece of work that one agent does.", Where: "terms.md version 3 of ACME-1"}
 	proposed := Term{Name: "Work  Unit", Definition: "One task of an agent.", Where: where}
@@ -149,9 +130,6 @@ func TestTermNamesCompareLowercaseWithSpacesCollapsed(t *testing.T) {
 	}
 }
 
-// One name in two Unicode forms is one term: "café" with U+00E9 (NFC) and "café" with e and
-// U+0301 (NFD) read as one word to a person. The control: the same name in the same form is a
-// second definition. Each name is also refused, because é is no letter from a to z.
 func TestTermNamesCompareInOneUnicodeForm(t *testing.T) {
 	listed := Term{Name: "caf\u00e9", Definition: "The room where the agents rest.", Where: "spec.md version 1 of ACME-35"}
 	detail := "spec.md version 1 of ACME-35 already defines this term. Use that definition, or change it there and request approval of that document. When that issue has the status done, reopen it first"
@@ -171,8 +149,6 @@ func TestTermNamesCompareInOneUnicodeForm(t *testing.T) {
 	}
 }
 
-// Names compare in the compatibility form: a ligature and a full-width letter read as the letters
-// they stand for, in the list and in one document. The control: a plural is still another term.
 func TestTermNamesCompareInTheCompatibilityForm(t *testing.T) {
 	file := Term{Name: "file", Definition: "The bytes of one document that Dispatch stores.", Where: "terms.md version 3 of ACME-1"}
 	detail := "terms.md version 3 of ACME-1 already defines this term. Use that definition, or change it there and request approval of that document. When that issue has the status done, reopen it first"
@@ -193,9 +169,6 @@ func TestTermNamesCompareInTheCompatibilityForm(t *testing.T) {
 	}
 }
 
-// Two names that a person reads as one name are one term. A zero-width space, a soft hyphen or a
-// word joiner inside a name shows nothing, and Greek in capitals ends a word with Σ where lower
-// case writes ς. The control: a plural is another term.
 func TestTermNamesThatReadAsOneNameAreOneTerm(t *testing.T) {
 	cases := []struct{ listed, proposed string }{
 		{"heartbeat", "heart\u200bbeat"},
@@ -224,16 +197,13 @@ func TestTermNamesThatReadAsOneNameAreOneTerm(t *testing.T) {
 	}
 }
 
-// TermKey is the caseless form of an identifier (NFKC_Casefold): the compatibility form, full case
-// folding, no default-ignorable character, and each run of spaces as one space. The controls: a
-// plural, and a space where the other name has none, are other names.
 func TestTermKeyIsTheCaselessFormOfAnIdentifier(t *testing.T) {
 	for _, same := range [][2]string{
-		{"heartbeat", "heart\u034fbeat"},                                     // a combining grapheme joiner
-		{"heartbeat", "heart\ufe0fbeat"},                                     // a variation selector
-		{"heartbeat", "heart\u200dbeat"},                                     // a zero-width joiner
-		{"stra\u00dfe", "STRASSE"},                                           // full folding makes ß two letters
-		{"\u03c3\u03bf\u03c6\u03af\u03b1", "\u03a3\u039f\u03a6\u038a\u0391"}, // capitals and an accent
+		{"heartbeat", "heart\u034fbeat"},
+		{"heartbeat", "heart\ufe0fbeat"},
+		{"heartbeat", "heart\u200dbeat"},
+		{"stra\u00dfe", "STRASSE"},
+		{"\u03c3\u03bf\u03c6\u03af\u03b1", "\u03a3\u039f\u03a6\u038a\u0391"},
 		{" Work  Unit ", "work unit"},
 	} {
 		if got, want := TermKey(same[0]), TermKey(same[1]); got != want {
@@ -247,13 +217,10 @@ func TestTermKeyIsTheCaselessFormOfAnIdentifier(t *testing.T) {
 	}
 }
 
-// nameDetail is the detail of the rule term-name for a name that holds the characters held.
 func nameDetail(held string) string {
 	return "the name holds " + held + ". A term name holds only the letters a to z, the digits 0 to 9, spaces and hyphens"
 }
 
-// refusedOf reports whether Check refuses proposed as a second definition of listed, and the
-// detail of its term-name finding ("" for none).
 func refusedOf(proposed, listed string) (second bool, name string) {
 	list := []Term{{Name: listed, Definition: "The first meaning of this name.", Where: "terms.md version 1 of ACME-1"}}
 	in := Input{Proposed: []Term{{Name: proposed, Definition: "Another meaning of this name.", Where: where}}, List: list}
@@ -268,11 +235,6 @@ func refusedOf(proposed, listed string) (second bool, name string) {
 	return second, name
 }
 
-// Names that read as one name are one term, or a name of a term is refused. The ten names that fold
-// to the letters a to z are one term with the listed name. A dot above on i ("İnbox", U+0130, folds
-// to "i\u0307nbox") is outside the alphabet of a term, so such a name is refused by the rule
-// term-name, which names the character. The controls: a dotless ı, a plural and a hyphen are other
-// terms.
 func TestNamesThatReadAsOneAreOneTermOrARefusedName(t *testing.T) {
 	one := []struct{ proposed, listed, why string }{
 		{"\uff48\uff45\uff41\uff52\uff54\uff42\uff45\uff41\uff54", "heartbeat", "full-width letters"},
@@ -312,10 +274,6 @@ func TestNamesThatReadAsOneAreOneTermOrARefusedName(t *testing.T) {
 	}
 }
 
-// A name that shows as a listed name is refused. "Heаrtbeat" with a Cyrillic а (U+0430) shows as
-// "Heartbeat", and its finding names that letter. A term name holds only the letters a to z, so a
-// name wholly in Cyrillic ("сессия") is refused too. The control: a name in those letters that is
-// no listed name gives no finding.
 func TestANameThatShowsAsAListedNameIsRefused(t *testing.T) {
 	list := []Term{{Name: "heartbeat", Definition: "The signal that a session sends.", Where: "terms.md version 1 of ACME-1"}}
 	check := func(name string) []Finding {
@@ -335,11 +293,6 @@ func TestANameThatShowsAsAListedNameIsRefused(t *testing.T) {
 	}
 }
 
-// After NFKC_Casefold, a term name holds only the letters a to z, the digits 0 to 9, spaces and
-// hyphens (R50 and R49: a term is an English noun). A name with another character breaks the rule
-// term-name, whose finding names each such character once, as the writer typed it, with its code
-// point. The controls: full-width letters, a ligature, capitals, the sharp s, a character that
-// shows nothing, a digit and a hyphen fold to those characters, and break no rule.
 func TestATermNameHoldsOnlyTheLettersAToZDigitsSpacesAndHyphens(t *testing.T) {
 	for _, c := range []struct{ name, held string }{
 		{"\u0130nbox", "\"\u0130\" (U+0130)"},
@@ -366,11 +319,6 @@ func TestATermNameHoldsOnlyTheLettersAToZDigitsSpacesAndHyphens(t *testing.T) {
 	}
 }
 
-// A term name holds at least one letter from a to z or one digit: a term line under Terms whose
-// bold name is only a character that shows nothing, or only a hyphen, breaks the rule term-name.
-// Bold marks around white space alone mark no bold text, so a person reads such a line as no term
-// line, and it breaks the rule term-line. The controls: a name of one letter, of a letter and a
-// digit, and with a hyphen.
 func TestATermNameWithNoLetterAndNoDigitIsRefused(t *testing.T) {
 	const detail = "the name holds no letter from a to z and no digit. A term name holds at least one letter or digit"
 	check := func(name string) (Extracted, []Finding) {
@@ -402,11 +350,6 @@ func TestATermNameWithNoLetterAndNoDigitIsRefused(t *testing.T) {
 	}
 }
 
-// A covered document that names a listed term again, in the one term-line form, under a heading
-// that is not Terms, is refused: such a line is no definition, but a reader would take it for a
-// second definition of that term. R50: "Dispatch refuses an approval request … that holds a second
-// definition of a term, and it names the term". The controls: under "## Terms" the line is refused
-// once, and under "## Glossary" a line that names no listed term gives no finding.
 func TestASecondDefinitionUnderAnotherHeadingIsRefused(t *testing.T) {
 	list := []Term{{Name: "heartbeat", Definition: "The signal that a session sends to Dispatch at a fixed interval.", Where: "terms.md version 1 of ACME-1"}}
 	findingsUnder := func(heading, line string) []Finding {
@@ -430,23 +373,11 @@ func TestASecondDefinitionUnderAnotherHeadingIsRefused(t *testing.T) {
 	}
 }
 
-// termLineElsewhere is the detail of a line in the form of a term line outside a heading Terms
-// that names a term that where defines. Its way out for a definition is the definition there, never
-// a move under Terms, which would be a second definition.
 func termLineElsewhere(where string) string {
 	return where + " defines this term. This line has the form of a definition, but it is not under a heading Terms. " +
 		"If it is no definition, change its form. If it is a definition, use the definition there, or change that definition and request approval of its document"
 }
 
-// A definition is a term line under a heading Terms (R50). A term line in another place of a
-// covered document is no definition and adds no term: under each heading, under no heading, and in
-// each container that the parser reads blocks in (a block quote, a list item, a callout and a
-// decision block). A reader would take it for a second definition when it names a defined term, so
-// it is a finding then: a term of the list, or a term that the document itself defines under
-// Terms. Its finding is of Kind term_line, names where the term is defined, and tells the writer
-// to change the form of the line or to use that definition. The controls: the same line in code or
-// in a table cell, a line of a name that nothing defines, and two such lines of one name that
-// nothing defines, which are prose, give no finding and add no term.
 func TestATermLineOutsideTermsIsNoDefinitionAndAddsNoTerm(t *testing.T) {
 	list := []Term{{Name: "heartbeat", Definition: "The signal that a session sends.", Where: "terms.md version 1 of ACME-1"}}
 	check := func(markdown string) (Extracted, []Finding) {
@@ -513,11 +444,6 @@ func TestATermLineOutsideTermsIsNoDefinitionAndAddsNoTerm(t *testing.T) {
 	}
 }
 
-// A line in the form of a term line outside Terms that names a term that another document of the
-// request defines under Terms (Input.Defined) is a finding that names that document, whichever
-// document of the request comes first. Defined judges no term line under Terms: one request holds
-// one definition of a term by the list that the earlier documents add to. The controls: the line
-// with no Defined, and a term line under Terms of a name that Defined holds, give no finding.
 func TestATermLineOutsideTermsThatAnotherDocumentOfTheRequestDefinesIsRefused(t *testing.T) {
 	defined := []Term{{Name: "valve", Definition: "A part that opens.", Where: "verification.md version 2 of ACME-3"}}
 	check := func(markdown string, defined []Term) []Finding {

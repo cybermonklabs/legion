@@ -16,6 +16,7 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
 
 const SOURCES_SYNC = "/api/v1/projects/DSP/architecture-sources/sync";
 
+// If this test fails because it is brittle, delete it.
 test("every write DispatchClient sends has a row in dispatch api's table", async () => {
   const methods = clientMethodNames();
   expect(methods.sort()).toEqual(Object.keys(CALLS).sort());

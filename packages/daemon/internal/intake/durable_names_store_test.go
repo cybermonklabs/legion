@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The fresh names' store and sentinel rows: what the daemon's selection store must hold before a
-// fresh daemon calls the server at all, and which project's sentinel each daemon reads.
-
-// On fresh names the daemon refuses every consumer call until the operator's convert has written
-// the cutover marker "done" into its database: with the table missing, the sentinel missing, the
-// cutover not run and after a rollback, the boot stops with the ERROR line, before any consumer is
-// created or read, and never falls back to the fixed names.
 func TestFreshNamesRefuseUntilTheCutoverIsDone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -69,11 +62,6 @@ func TestFreshNamesRefuseUntilTheCutoverIsDone(t *testing.T) {
 	}
 }
 
-// On fresh names the daemon tags each last floor with the stream identity the operator recorded
-// in the sentinel (convert and enroll write it), since a held daemon may not read the stream's info.
-// A sentinel that records none is a store neither wrote: the boot refuses it with the ERROR line,
-// naming stream_id, before any consumer call. The control is the rig's sentinel, which records
-// one, and opens.
 func TestFreshNamesRefuseASentinelWithNoStreamIdentity(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -101,11 +89,6 @@ func TestFreshNamesRefuseASentinelWithNoStreamIdentity(t *testing.T) {
 	openIntake(t, js, control, freshSpec(t, &lockedBuffer{}, js))
 }
 
-// Two projects' daemons share one database, as legion deploys them, and each reads only its own
-// family's sentinel (daemon/<project>): P's cutover marks P's sentinel done, P's fresh daemon opens
-// its fresh names, and Q's fixed daemon, whose own sentinel is not there, opens Q's fixed names and
-// is not stopped. The control is one sentinel row for both, as the table held before: P's done in
-// the row Q reads stops Q's fixed daemon.
 func TestTwoProjectsOnOneDatabaseReadOnlyTheirOwnSentinel(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -155,11 +138,6 @@ func TestTwoProjectsOnOneDatabaseReadOnlyTheirOwnSentinel(t *testing.T) {
 	}
 }
 
-// A daemon's store reads only a sentinel that names its own family: a sentinel row under the
-// daemon's key that names another family (written raw, since the store's own write refuses it) is a
-// malformed sentinel (ErrMalformedSentinel), never a missing one, and the fresh boot refuses with
-// the ERROR line before any consumer call. The control is the same raw row naming the daemon's own
-// family, on which the boot opens.
 func TestADaemonStoreRefusesASentinelOfAnotherFamily(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

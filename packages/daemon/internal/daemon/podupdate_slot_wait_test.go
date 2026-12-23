@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// Two persisted starts of one role, each naming a second agent of that role whose slot the pod was
-// built without (`…-implementer-2` and `…-implementer-3`), open the pod's update round through the
-// sweep, with a reason for each that names the slot it waits on: the sweep reads the waits by the
-// slot of each start's claim (startsWaitingForPod, waitingStartDrift over waitReasons), not by
-// the role, so the two are two reasons rather than one the text dedupe folds. The round is dated
-// from the waits, so it opens whatever its rows' age.
 func TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep(t *testing.T) {
 	t.Parallel()
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
@@ -33,12 +27,6 @@ func TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep(t *
 	}
 }
 
-// A slot the issue's plan names that its pod was built without opens the pod's update round through
-// the sweep, with no waiting start, by the drift runtime.PlanSlotsDrift answers (planSlotsDrift in
-// groupDrift). A plan read that fails reads the pod as unread, so the sweep opens no round, even
-// where a start of the checker waits on the pod and would open one: a failed plan read holds the
-// issue before any drift is added. The fault the control catches: the sweep stops calling
-// PodSlotsDrift, drops its reason, or reads its error as an empty answer.
 func TestThePlansSlotDriftOpensARoundThroughTheSweep(t *testing.T) {
 	t.Parallel()
 	reason := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}

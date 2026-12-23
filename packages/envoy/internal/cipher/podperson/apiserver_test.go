@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 )
 
-// brokerBearer is the token the broker's reader account holds, which the stand-in API server
-// requires; no credential.
 const brokerBearer = "broker-" + "reader-token"
 
-// apiServer is a stand-in Kubernetes API server: the TokenReview create and the pod get, answered
-// as the API server answers them, each refused 401 without brokerBearer.
 func apiServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request)) *podperson.APIServer {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,9 +28,6 @@ func apiServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request)
 	return &podperson.APIServer{URL: server.URL, HTTP: server.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerBearer})}
 }
 
-// TestReviewTokenCreatesATokenReview: the review is a create of authentication.k8s.io/v1
-// TokenReview carrying the token and the audiences, and its answer is read for whether the token
-// authenticated, the account it names and the pod its extra names.
 func TestReviewTokenCreatesATokenReview(t *testing.T) {
 	var sent struct {
 		APIVersion string `json:"apiVersion"`
@@ -71,8 +64,6 @@ func TestReviewTokenCreatesATokenReview(t *testing.T) {
 	}
 }
 
-// TestReviewTokenReadsAnUnauthenticatedToken: a token the API server no longer accepts, as for a
-// deleted pod, is a review that did not authenticate, not an error.
 func TestReviewTokenReadsAnUnauthenticatedToken(t *testing.T) {
 	server := apiServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"kind":"TokenReview","status":{"authenticated":false,"error":"pod \"ada-agent-0\" not found"}}`))
@@ -83,11 +74,6 @@ func TestReviewTokenReadsAnUnauthenticatedToken(t *testing.T) {
 	}
 }
 
-// TestReviewTokenNeedsAnAudienceItSent: a review that authenticated is read as one only where its
-// status.audiences holds an audience the review sent, since that is what shows the API server
-// checked the token against those audiences. A review answering another audience, an empty list
-// or no status.audiences at all is not authenticated, and is no error; one answering any audience
-// sent is.
 func TestReviewTokenNeedsAnAudienceItSent(t *testing.T) {
 	for _, row := range []struct {
 		name      string
@@ -113,8 +99,6 @@ func TestReviewTokenNeedsAnAudienceItSent(t *testing.T) {
 	}
 }
 
-// TestPodReadsTheNamedPod: the read is a get of the named pod, answering its UID and labels, and a
-// pod the API server does not hold is ErrPodNotFound.
 func TestPodReadsTheNamedPod(t *testing.T) {
 	server := apiServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -134,9 +118,6 @@ func TestPodReadsTheNamedPod(t *testing.T) {
 	}
 }
 
-// TestTheAPIServersRefusalsAreUnavailable: a refusal of the broker's account, a server error, a
-// redirect and an answer that is no object are ErrClusterUnavailable, naming the call, and the
-// client follows no redirect, which would carry the broker's token elsewhere.
 func TestTheAPIServersRefusalsAreUnavailable(t *testing.T) {
 	followed := false
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed = true }))

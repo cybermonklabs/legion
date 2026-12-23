@@ -10,19 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// TestTheAskOfAHangingDispatchEndsAtTheGatesStatedBounds: the gate's two bounds on an ask are
-// numbers its callers rely on (hold.go, askTimeout and readReserve). An ask of a Dispatch that
-// never answers ends three seconds after it starts, inside ciphertoken's five-second
-// introspection bound; and a caller with a deadline, such as the NATS auth service's decision of
-// 1.5 s, has its ask end half a second before that deadline, so the kept row can still be read
-// before the caller gives up. Both are answered from what the broker keeps.
-//
-// The spans are written here as the numbers the callers rely on, never read from the package's
-// constants: the rows that move the ask clock by hold.AskTimeout and hold.ReadReserve pass
-// whatever those constants are, so this row is what fails when a bound moves.
-//
-// Controls: askTimeout set to 5 s, and the first wait fails, naming the bound the ask armed;
-// readReserve set to 0, and the second wait fails, naming the caller's deadline as the bound.
 func TestTheAskOfAHangingDispatchEndsAtTheGatesStatedBounds(t *testing.T) {
 	t.Run("with no deadline of the caller's, three seconds on", func(t *testing.T) {
 		url, calls, _ := stalling(t)

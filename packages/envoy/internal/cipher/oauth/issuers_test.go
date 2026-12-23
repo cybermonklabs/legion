@@ -1,6 +1,3 @@
-// issuers_test.go drives the token exchange over several named cluster issuers: each pod token is
-// checked against the keys of the issuer its iss names, taken only from an issuer its entry names,
-// and answered temporarily_unavailable while that issuer cannot be read.
 package oauth_test
 
 import (
@@ -16,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// namedClusters is a change that names the fixture's cluster "cluster" beside the issuers others
-// gives, each by its name, as BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_ISSUER name them, and
-// lists accounts and reads in place of the fixture's entries.
 func namedClusters(others map[string]*oidctest.Issuer, order []string, accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry) func(*identities) {
 	return func(id *identities) {
 		id.clusters = []oidc.NamedIssuer{{Name: "cluster", URL: id.cluster.URL}}
@@ -29,8 +23,6 @@ func namedClusters(others map[string]*oidctest.Issuer, order []string, accounts 
 	}
 }
 
-// podTokenOfIssuer is a projected token of issuer for the account of, bound to the pod uid, signed
-// by signer.
 func podTokenOfIssuer(t *testing.T, issuer *oidctest.Issuer, signer *oidctest.Key, of, uid string) string {
 	t.Helper()
 	claims := issuer.Claims(of, podAudience)
@@ -38,22 +30,10 @@ func podTokenOfIssuer(t *testing.T, issuer *oidctest.Issuer, signer *oidctest.Ke
 	return issuer.Mint(t, signer, claims)
 }
 
-// TestTheExchangeChecksEachPodTokenByTheClusterItNames: given three more cluster issuers beside the
-// fixture's, the exchange takes a token of the second for an account whose entry names it, checked
-// against that issuer's keys alone. The read entry here names the fixture's issuer alone, so a
-// token of that issuer for its account is minted the token that only reads. It refuses 400
-// invalid_request, with no access token, a token of an issuer it is not given, reading nothing of
-// that issuer, the read entry's account's included, a token naming the second issuer and signed
-// with another issuer's key under a key id the second publishes, a token of the second issuer for
-// an account whose entry names the first alone, and a token of the second issuer for the read
-// entry's account. A token of an issuer whose discovery document cannot be read, and one of an
-// issuer whose key set cannot be read, are answered 503 temporarily_unavailable ISSUER_UNAVAILABLE
-// with no access token.
+// If this test fails because it is brittle, delete it.
 func TestTheExchangeChecksEachPodTokenByTheClusterItNames(t *testing.T) {
 	t.Parallel()
 	away, down, keyless, stranger := oidctest.New(t), oidctest.New(t), oidctest.New(t), oidctest.New(t)
-	// One key id across away and stranger, so the forged token below names a key away publishes
-	// and only the key itself is wrong.
 	awayKey, downKey, keylessKey, strangerKey := away.PublishKey(t, "cluster-key"), down.PublishKey(t, "down-key"), keyless.PublishKey(t, "keyless-key"), stranger.PublishKey(t, "cluster-key")
 	down.FailDiscovery(http.StatusServiceUnavailable)
 	keyless.FailKeys(http.StatusServiceUnavailable)
@@ -98,9 +78,6 @@ func TestTheExchangeChecksEachPodTokenByTheClusterItNames(t *testing.T) {
 		refused(t, status, body, readAccount)
 	})
 	t.Run("a token naming the second issuer and signed with another issuer's key is refused", func(t *testing.T) {
-		// Refused in the library's words for a token it could not verify, not as a token of an
-		// issuer the exchange does not take: the key it was checked against is the second
-		// issuer's.
 		status, body := f.exchange(t, exchangeForm(podTokenOfIssuer(t, away, strangerKey, account, "pod-uid-away"), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
 		refused(t, status, body, "Unable to parse the JSON web token")
 	})
@@ -126,11 +103,7 @@ func TestTheExchangeChecksEachPodTokenByTheClusterItNames(t *testing.T) {
 	}
 }
 
-// TestATwoIssuerExchangeAnswersAnUnreadableKeySetTemporarilyUnavailable: the exchange names two
-// issuers, A, the fixture's, and B, so its one Kubernetes token type checks each token against the
-// keys of the issuer its iss names. B's key set fails: a token of B is answered 503
-// temporarily_unavailable with code ISSUER_UNAVAILABLE and Retry-After 5, the key set's default
-// FailureSpacing, and carries no access token, and a token of A is taken all the while.
+// If this test fails because it is brittle, delete it.
 func TestATwoIssuerExchangeAnswersAnUnreadableKeySetTemporarilyUnavailable(t *testing.T) {
 	t.Parallel()
 	b := oidctest.New(t)

@@ -29,31 +29,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The rig of the read-back tests: the daemon reads each delivered
-// Dispatch fact back from Dispatch by the subject's owner and the raw envelope id
-// (ConsumerSpec.ReadDispatchEvent or ReadDispatchProjectEvent) before it prepares or applies it.
-// It applies only the stored event. Rows use project ACME, or another daemon project for foreign
-// issue captures, and deliver a message as
-// a recorded delivery (fakeDelivery): consumeMessage runs its handling to the end before it
-// returns, so a row reads what the handling asked of JetStream, of the reader, of the preparers and
-// of the handler right after, with no wait.
-
-// readBackNow is the clock of the read-back rows: each delivery, failure, give-up and replay of
-// theirs is at it.
 var readBackNow = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
-// readBackStored is when the stream stored a read-back row's message: a minute before
-// readBackNow, so the stream keeps it long past its next delivery.
 var readBackStored = readBackNow.Add(-time.Minute)
 
-// readBackConsumer is the Dispatch durable of project ACME.
 var readBackConsumer = dispatchConsumerName("ACME")
 
-// otherSession is a session no capture names, the actor a row puts in a copy of an event to make
-// it another event's.
 const otherSession = "00000000-0000-7000-8000-000000000009"
 
-// feedRead is one read of the fake Dispatch's event feed: the issue key and the id asked.
 type feedRead struct {
 	key string
 	id  int64
@@ -61,8 +44,6 @@ type feedRead struct {
 
 func (r feedRead) String() string { return fmt.Sprintf("%s/%d", r.key, r.id) }
 
-// feedStep is one call a handling made of the rig: a read of the feed (read set), or a preparation
-// (preparer PrepareRepository or PrepareArtifact) of fact.
 type feedStep struct {
 	read     *feedRead
 	preparer string
@@ -76,12 +57,6 @@ func (s feedStep) String() string {
 	return fmt.Sprintf("%s %+v", s.preparer, s.fact)
 }
 
-// dispatchFeed is a fake Dispatch's event feed, keyed by issue key and id as Dispatch's GET
-// /api/v1/issues/{key}/events?ids={id} reads it, and the preparers of the consumers' spec. Its
-// reader (read) answers the event it stores under the key and the id asked and true, false where
-// it stores none (a forged row stores none), and failure while one is set; each read and each
-// preparation is kept, in order (steps). PrepareRepository hands the issue on with PreparedAgainst
-// set to marker where one is set, and PrepareArtifact hands the review on as it is.
 type dispatchFeed struct {
 	mu      sync.Mutex
 	events  map[feedRead]json.RawMessage
@@ -94,16 +69,12 @@ func newDispatchFeed() *dispatchFeed {
 	return &dispatchFeed{events: map[feedRead]json.RawMessage{}}
 }
 
-// store makes the feed hold event as issue key's event id.
 func (f *dispatchFeed) store(key string, id int64, event []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.events[feedRead{key, id}] = json.RawMessage(bytes.Clone(event))
 }
 
-// published is the Envoy envelope of event, a Dispatch event as Dispatch's feed answers it, under
-// the id Dispatch's publisher names it by (dispatch-<id>), once the feed stores event under its
-// issue key and id: Dispatch publishes an event only after it stores it.
 func (f *dispatchFeed) published(t *testing.T, event string) []byte {
 	t.Helper()
 	pair := pairOf(t, []byte(event), nil)
@@ -111,9 +82,6 @@ func (f *dispatchFeed) published(t *testing.T, event string) []byte {
 	return envelopeJSON(t, pair.eventID(), "dispatch", event)
 }
 
-// renumbered is envelope, the Envoy envelope of a Dispatch event, made the envelope of another
-// event of the feed: its event takes id, and its event_id and dedupe key dispatch-<id>, once the
-// feed stores that event under its issue key and id.
 func (f *dispatchFeed) renumbered(t *testing.T, envelope []byte, id int64) []byte {
 	t.Helper()
 	eventID := fmt.Sprintf("dispatch-%d", id)
@@ -131,17 +99,14 @@ func (f *dispatchFeed) renumbered(t *testing.T, envelope []byte, id int64) []byt
 	return renumbered
 }
 
-// fail makes each read until answer fails with err.
 func (f *dispatchFeed) fail(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failure = err
 }
 
-// answer makes each read answer again.
 func (f *dispatchFeed) answer() { f.fail(nil) }
 
-// read is the consumers' ReadDispatchEvent.
 func (f *dispatchFeed) read(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -174,14 +139,12 @@ func (f *dispatchFeed) prepareArtifact(_ context.Context, artifact DispatchArtif
 	return artifact, nil
 }
 
-// log is every read and preparation made so far, in order.
 func (f *dispatchFeed) log() []feedStep {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]feedStep(nil), f.steps...)
 }
 
-// reads is every read made so far, in order.
 func (f *dispatchFeed) reads() []feedRead {
 	var reads []feedRead
 	for _, step := range f.log() {
@@ -192,7 +155,6 @@ func (f *dispatchFeed) reads() []feedRead {
 	return reads
 }
 
-// prepared is every preparation made so far, in order.
 func (f *dispatchFeed) prepared() []feedStep {
 	var prepared []feedStep
 	for _, step := range f.log() {
@@ -203,9 +165,6 @@ func (f *dispatchFeed) prepared() []feedStep {
 	return prepared
 }
 
-// spec is the consumers' spec of project ACME as the daemon's connect sets it (a NakDelay of 1 s,
-// the production bound) with the feed's reader and preparers, its lines written as JSON to logs,
-// at readBackNow.
 func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "ACME", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Clock: clocktest.New(readBackNow),
@@ -213,8 +172,6 @@ func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
 		PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact}
 }
 
-// factsHandler is a handler that keeps each fact it is handed, in order: each its ReadFact reads
-// (it is a Reader, which ApplyFact runs before the fact's transaction) and each its Apply applies.
 type factsHandler struct {
 	mu      sync.Mutex
 	read    []Fact
@@ -235,17 +192,12 @@ func (h *factsHandler) Apply(_ context.Context, _ pgx.Tx, fact Fact) (Result, er
 	return Result{}, nil
 }
 
-// handed is every fact ReadFact read and every fact Apply applied so far.
 func (h *factsHandler) handed() (read, applied []Fact) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]Fact(nil), h.read...), append([]Fact(nil), h.applied...)
 }
 
-// refusingClearPool is a pool (store.TxPool) that stands for a PostgreSQL refusing the delete of a
-// message's open failure (record.Postgres.ClearIntakeFailure): while refuse is on, each such delete
-// fails before it reaches the server, and every other statement, the record of a failure and its
-// give-up among them, passes through. refused counts the deletes it refused.
 type refusingClearPool struct {
 	store.TxPool
 	refuse  atomic.Bool
@@ -262,10 +214,8 @@ func (p *refusingClearPool) BeginTx(ctx context.Context, options pgx.TxOptions) 
 	return refusingClearTx{Tx: tx, pool: p}, nil
 }
 
-// Project is the project of the pool p wraps (pg.ProjectOf).
 func (p *refusingClearPool) Project() string { return pg.ProjectOf(p.TxPool) }
 
-// refusingClearTx is a transaction of refusingClearPool's.
 type refusingClearTx struct {
 	pgx.Tx
 	pool *refusingClearPool
@@ -281,10 +231,6 @@ func (tx refusingClearTx) Exec(ctx context.Context, sql string, args ...any) (pg
 	return tx.Tx.Exec(ctx, sql, args...)
 }
 
-// readBack is one row's Dispatch durable: a database of its own unless newReadBackOn shares one
-// (raw), reached through pool, which can refuse the delete of an open failure, the fake feed and
-// preparers (feed), a handler that keeps what it is handed (facts), the durable's lines (logs), and
-// the run consumeMessage reads beside each delivery, on a stream that keeps a message for 72 hours.
 type readBack struct {
 	t     *testing.T
 	raw   *pgxpool.Pool
@@ -300,7 +246,6 @@ func newReadBack(t *testing.T) *readBack {
 	return newReadBackOn(t, migratedPool(t))
 }
 
-// newReadBackOn is newReadBack on the database raw, which another rig may share.
 func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 	t.Helper()
 	feed := newDispatchFeed()
@@ -315,21 +260,15 @@ func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 			remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}}
 }
 
-// message is the first delivery to the rig's durable of data on subject, stored as stream sequence
-// seq at stored.
 func (r *readBack) message(subject string, data []byte, seq uint64, stored time.Time) *fakeDelivery {
 	return newDelivery(r.t, dispatchConsumerName(r.run.spec.Project), subject, data, seq, stored)
 }
 
-// deliver runs the rig's durable on d, as consumeConsumer does, with the rig's handler, and
-// answers d.
 func (r *readBack) deliver(d *fakeDelivery) *fakeDelivery {
 	consumeDelivery(context.Background(), d, r.run, r.facts)
 	return d
 }
 
-// deliverWatchingTheAck is deliver, and answers whether the open failure of d's message was still
-// in intake_failures at the moment d was acknowledged, false when it was not acknowledged.
 func (r *readBack) deliverWatchingTheAck(d *fakeDelivery) (openAtAck bool) {
 	r.t.Helper()
 	var readErr error
@@ -353,7 +292,6 @@ func (r *readBack) deliverWatchingTheAck(d *fakeDelivery) (openAtAck bool) {
 	return openAtAck
 }
 
-// ackWatch is a delivery that runs onAck at its acknowledgement, before it is answered.
 type ackWatch struct {
 	*fakeDelivery
 	onAck func()
@@ -364,22 +302,17 @@ func (d *ackWatch) Ack() error {
 	return d.fakeDelivery.Ack()
 }
 
-// seedFailure writes the open failure the first delivery of data, the message on subject at
-// stream sequence seq stored at readBackStored, left: one delivery, ended in a recorded failure.
 func (r *readBack) seedFailure(subject string, data []byte, seq uint64, eventID string) {
 	r.t.Helper()
 	seedFailure(r.t, r.raw, record.IntakeMessage{Project: "ACME", Consumer: readBackConsumer, Subject: subject, StreamSeq: seq,
 		StoredAt: readBackStored, Payload: data, EventSource: "dispatch", EventID: eventID}, 1, 1, readBackNow.Add(-30*time.Second))
 }
 
-// openFailure is the record of the durable's message at stream sequence seq, and false for none.
 func (r *readBack) openFailure(seq uint64) (record.IntakeFailure, bool) {
 	r.t.Helper()
 	return intakeRecordOf(r.t, r.raw, readBackConsumer, seq)
 }
 
-// givenUp records data, the message on subject at stream sequence seq, as the intake records a
-// decoded message it gives up at its bound after 21 deliveries, and answers the record.
 func (r *readBack) givenUp(subject string, data []byte, seq uint64) record.IntakeFailure {
 	r.t.Helper()
 	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, data, nil)
@@ -409,8 +342,6 @@ func (r *readBack) givenUp(subject string, data []byte, seq uint64) record.Intak
 	return given
 }
 
-// replay replays give-up id through the rig's spec, pool and handler, as the operator's replay
-// does.
 func (r *readBack) replay(id int64) ReplayedGiveUp {
 	r.t.Helper()
 	giveUps, err := NewGiveUps(Records{Pool: r.pool, Spec: r.run.spec, Repositories: func() []ghrepo.Repository { return capturedRepositories }}, r.facts)
@@ -427,13 +358,11 @@ func (r *readBack) replay(id int64) ReplayedGiveUp {
 	return answer.Replayed[0]
 }
 
-// processed is how many facts processed_events holds, and how many of source dispatch's eventID.
 func (r *readBack) processed(eventID string) (all, these int) {
 	r.t.Helper()
 	return processedFacts(r.t, r.raw, "dispatch", eventID)
 }
 
-// lines is each line the rig's durable wrote, as slog's JSON handler wrote its fields.
 func (r *readBack) lines() []map[string]any {
 	r.t.Helper()
 	var lines []map[string]any
@@ -450,7 +379,6 @@ func (r *readBack) lines() []map[string]any {
 	return lines
 }
 
-// linesSaying is each line of the rig's durable whose message is msg.
 func (r *readBack) linesSaying(msg string) []map[string]any {
 	r.t.Helper()
 	var saying []map[string]any
@@ -462,10 +390,6 @@ func (r *readBack) linesSaying(msg string) []map[string]any {
 	return saying
 }
 
-// notStoredWant is what the line of a dropped Dispatch fact (DispatchEventNotStoredLine) names: the
-// subject the fact came on and its envelope's event id, and, for a fact whose read showed that
-// Dispatch stores no event of the id (read), the subject's issue, the sequence the delivered
-// payload claims and Dispatch's answer.
 type notStoredWant struct {
 	subject, eventID string
 	read             bool
@@ -473,8 +397,6 @@ type notStoredWant struct {
 	seq              int64
 }
 
-// requireNotStoredLine fails t unless the rig's durable wrote exactly one
-// DispatchEventNotStoredLine, at WARN, naming what want names.
 func (r *readBack) requireNotStoredLine(t *testing.T, want notStoredWant) {
 	t.Helper()
 	lines := r.linesSaying(DispatchEventNotStoredLine)
@@ -498,7 +420,6 @@ func (r *readBack) requireNotStoredLine(t *testing.T, want notStoredWant) {
 	}
 }
 
-// requireNoNotStoredLine fails t when the rig's durable wrote a DispatchEventNotStoredLine.
 func (r *readBack) requireNoNotStoredLine(t *testing.T) {
 	t.Helper()
 	if lines := r.linesSaying(DispatchEventNotStoredLine); len(lines) != 0 {
@@ -506,8 +427,6 @@ func (r *readBack) requireNoNotStoredLine(t *testing.T) {
 	}
 }
 
-// requireReads fails t unless the reader of Dispatch's events was asked want, in that order, and
-// nothing else.
 func (r *readBack) requireReads(t *testing.T, want ...feedRead) {
 	t.Helper()
 	if got := r.feed.reads(); !reflect.DeepEqual(got, want) {
@@ -515,7 +434,6 @@ func (r *readBack) requireReads(t *testing.T, want ...feedRead) {
 	}
 }
 
-// requireNothingHandled fails t when the handler was handed a fact, to read or to apply.
 func (r *readBack) requireNothingHandled(t *testing.T) {
 	t.Helper()
 	if read, applied := r.facts.handed(); len(read) != 0 || len(applied) != 0 {
@@ -523,7 +441,6 @@ func (r *readBack) requireNothingHandled(t *testing.T) {
 	}
 }
 
-// requireApplied fails t unless the handler read and applied want, once each, and nothing else.
 func (r *readBack) requireApplied(t *testing.T, want Fact) {
 	t.Helper()
 	read, applied := r.facts.handed()
@@ -535,7 +452,6 @@ func (r *readBack) requireApplied(t *testing.T, want Fact) {
 	}
 }
 
-// requireNothingPrepared fails t when a preparer ran.
 func (r *readBack) requireNothingPrepared(t *testing.T) {
 	t.Helper()
 	if prepared := r.feed.prepared(); len(prepared) != 0 {
@@ -543,7 +459,6 @@ func (r *readBack) requireNothingPrepared(t *testing.T) {
 	}
 }
 
-// requireNotProcessed fails t when processed_events holds a fact.
 func (r *readBack) requireNotProcessed(t *testing.T) {
 	t.Helper()
 	if all, _ := r.processed(""); all != 0 {
@@ -551,8 +466,6 @@ func (r *readBack) requireNotProcessed(t *testing.T) {
 	}
 }
 
-// requireProcessedOnce fails t unless processed_events holds source dispatch's eventID once, and
-// no other fact.
 func (r *readBack) requireProcessedOnce(t *testing.T, eventID string) {
 	t.Helper()
 	if all, these := r.processed(eventID); all != 1 || these != 1 {
@@ -560,9 +473,6 @@ func (r *readBack) requireProcessedOnce(t *testing.T, eventID string) {
 	}
 }
 
-// requirePreparedWith fails t unless the preparer of fact's type, and no other, was handed fact
-// once: PrepareRepository an issue fact, PrepareArtifact a review, version or digest fact, and
-// neither any other fact.
 func (r *readBack) requirePreparedWith(t *testing.T, fact Fact) {
 	t.Helper()
 	var want []feedStep
@@ -577,7 +487,6 @@ func (r *readBack) requirePreparedWith(t *testing.T, fact Fact) {
 	}
 }
 
-// factField is fact's field at path, its names joined by dots (Mark.Seq).
 func factField(t *testing.T, fact Fact, path string) any {
 	t.Helper()
 	value := reflect.ValueOf(fact)
@@ -592,8 +501,6 @@ func factField(t *testing.T, fact Fact, path string) any {
 	return value.Interface()
 }
 
-// requireAsked fails t unless d asked JetStream for acks acknowledgements, terms terminations and
-// naks naks.
 func requireAsked(t *testing.T, d *fakeDelivery, acks, terms, naks int) {
 	t.Helper()
 	gotAcks, gotTerms, gotNaks := d.asked()
@@ -603,13 +510,8 @@ func requireAsked(t *testing.T, d *fakeDelivery, acks, terms, naks int) {
 	}
 }
 
-// readBackDir holds the captured pairs of the read-back (its README names each file).
 const readBackDir = "testdata/dispatch-readback"
 
-// capturedPair is one Dispatch event as the read-back meets it: the envelope off the bus, the
-// subject it came on (its topic: the key alone, the form Dispatch's publisher writes), and the
-// event Dispatch's feed answered for the envelope's id, with that event's issue key, id and
-// sequence.
 type capturedPair struct {
 	subject  string
 	envelope []byte
@@ -619,14 +521,10 @@ type capturedPair struct {
 	seq      int64
 }
 
-// eventID is the envelope's event_id, the id the fact is recorded under.
 func (p capturedPair) eventID() string { return fmt.Sprintf("dispatch-%d", p.id) }
 
-// asked is the read of the pair's event by its issue key and id.
 func (p capturedPair) asked() feedRead { return feedRead{p.key, p.id} }
 
-// readBackPair is the captured pair variant of testdata/dispatch-readback: <variant>.envelope.json
-// and <variant>.ids.json, whose answer holds exactly the one event the envelope's event_id names.
 func readBackPair(t *testing.T, variant string) capturedPair {
 	t.Helper()
 	envelope := readBackCapture(t, variant+".envelope.json")
@@ -647,10 +545,6 @@ func readBackPair(t *testing.T, variant string) capturedPair {
 	return pair
 }
 
-// digestPair is a pair of the read-back that is no capture (checkStatePair is the other): no
-// Dispatch at the head writes artifact.digest, so its event is packages/contracts' hash-gate
-// fixture in the event's envelope (hashGateEvent), event 9041 of ACME-7 at sequence 41, and the
-// Envoy envelope carries that event on the subject Dispatch's publisher would name it by.
 func digestPair(t *testing.T) capturedPair {
 	t.Helper()
 	const subject = "notifications.dispatch.issue.ACME-7.artifact.digest"
@@ -663,11 +557,6 @@ func digestPair(t *testing.T) capturedPair {
 	return pair
 }
 
-// checkStatePair is the other pair of the read-back that is no capture: no Dispatch of this source
-// writes check.state_changed, so its event is the check form of packages/contracts'
-// check-state-changed fixture in the event's envelope (checkStateEvent), event 941 of ACME-1 at
-// sequence 41, and the Envoy envelope carries that event on the subject Dispatch's publisher would
-// name it by, in the shape digestPair's has.
 func checkStatePair(t *testing.T) capturedPair {
 	t.Helper()
 	const subject = "notifications.dispatch.issue.ACME-1.check.state_changed"
@@ -681,8 +570,6 @@ func checkStatePair(t *testing.T) capturedPair {
 	return pair
 }
 
-// pairOf is event, as Dispatch's feed answers it, and envelope, with the event's issue key, id and
-// sequence.
 func pairOf(t *testing.T, event, envelope []byte) capturedPair {
 	t.Helper()
 	var head struct {
@@ -696,7 +583,6 @@ func pairOf(t *testing.T, event, envelope []byte) capturedPair {
 	return capturedPair{envelope: envelope, event: event, key: head.IssueKey, id: head.ID, seq: head.Seq}
 }
 
-// editedJSON is raw, a JSON object, with edit made on its fields; numbers keep their text.
 func editedJSON(t *testing.T, raw []byte, edit func(fields map[string]any)) []byte {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -713,7 +599,6 @@ func editedJSON(t *testing.T, raw []byte, edit func(fields map[string]any)) []by
 	return out
 }
 
-// editedEnvelope is envelope with edit made on the fields of the event its payload carries.
 func editedEnvelope(t *testing.T, envelope []byte, edit func(event map[string]any)) []byte {
 	t.Helper()
 	return editedJSON(t, envelope, func(fields map[string]any) {
@@ -725,7 +610,6 @@ func editedEnvelope(t *testing.T, envelope []byte, edit func(event map[string]an
 	})
 }
 
-// object is fields[key], a JSON object, for an edit to change.
 func object(t *testing.T, fields map[string]any, key string) map[string]any {
 	t.Helper()
 	inner, ok := fields[key].(map[string]any)
@@ -735,12 +619,10 @@ func object(t *testing.T, fields map[string]any, key string) map[string]any {
 	return inner
 }
 
-// sessionActor is the actor of session id as Dispatch writes it.
 func sessionActor(id string) map[string]any {
 	return map[string]any{"kind": "session", "id": id}
 }
 
-// decodedEnvelope is the fact the live decoder reads from envelope on subject, for project ACME.
 func decodedEnvelope(t *testing.T, subject string, envelope []byte) Fact {
 	t.Helper()
 	decoded, err := decodeMessage(subject, "ACME", capturedRepositories, nil, envelope, nil)
@@ -750,8 +632,6 @@ func decodedEnvelope(t *testing.T, subject string, envelope []byte) Fact {
 	return decoded.Fact
 }
 
-// decodedEvent is the fact the decoder reads from event of issue key as Dispatch's feed answers it
-// (DecodeDispatchEvent), for project ACME.
 func decodedEvent(t *testing.T, key string, event []byte) Fact {
 	t.Helper()
 	fact, _, err := DecodeDispatchEvent("ACME", key, event)

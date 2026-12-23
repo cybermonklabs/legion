@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// TestABrokerCallErrorNamesNoCredentialTheURLCarries: a session's renew against a broker that
-// never answers, or at a URL that does not parse, fails with an error the helper logs and
-// records as the session's last error (which `agent-secrets register --wait` prints). For an
-// AGENT_SECRETS_URL redact.URL will not print, it names the URL as redact.NotPrinted and the
-// failure's class alone; for a clean one, it reads as net/http wrote it.
 func TestABrokerCallErrorNamesNoCredentialTheURLCarries(t *testing.T) {
 	t.Parallel()
 	s, err := newSession(1, 1, "runtime", "", nil, nil)

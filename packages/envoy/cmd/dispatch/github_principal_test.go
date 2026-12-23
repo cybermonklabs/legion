@@ -24,21 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// These rows hold the browser principal GitHub linking reads to the person a verified sign-in
-// named, through every rollout edge between builds that write the legacy session alone and
-// builds that also bind a principal. Each drives the router main serves, over a real database,
-// signing people in through a sign-in pool on this machine, and reads the principal through the
-// one place a browser does: the GitHub account status (GET /api/v{1,2}/me/github-account), which
-// answers a verified browser principal 200, a signed-in browser person with no verified principal
-// 403, and a browser that is not signed in 401, as every route does; and the link start, a
-// same-origin POST /auth/github/start, which sends a verified principal to GitHub's authorization
-// and a person with no verified principal to a verified sign-in rather than reinterpreting their
-// email. Ordinary Dispatch access (GET /auth/whoami) is read beside it: a legacy session keeps it
-// whatever the principal says.
-
-// githubLinkSettings is a server's GitHub-link settings with throwaway values, under overrides:
-// the existing App's client id, a link client secret, a deployment-controlled GitHub web origin
-// that nothing here dials, and the ONE callback the App registers.
 func githubLinkSettings(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DISPATCH_APP_CLIENT_ID":             "Iv1.principal-rows",
@@ -50,19 +35,13 @@ func githubLinkSettings(overrides map[string]string) map[string]string {
 	return values
 }
 
-// principalOrigin is the dashboard origin of every principal row's router, the Host its requests
-// carry and the origin its sign-in pool's callback names.
 const principalOrigin = "http://dispatch.test"
 
-// principalCallback is the one callback the App registers; principalGithubWebOrigin is the GitHub
-// web origin a link start sends a browser to, which nothing here dials.
 const (
 	principalCallback        = principalOrigin + "/auth/github/callback"
 	principalGithubWebOrigin = "http://127.0.0.1:9"
 )
 
-// principalDatabase is one database every process of a row shares, as a deployment's processes
-// share theirs.
 type principalDatabase struct {
 	database *store.Store
 	sessions *peoplestore.PgSessionStore
@@ -74,16 +53,11 @@ func newPrincipalDatabase(t *testing.T) principalDatabase {
 	return principalDatabase{database: database, sessions: peoplestore.NewPgSessionStore(database.Pool)}
 }
 
-// process is one Dispatch process over d, signing cookies with keys and signing people in through
-// pool, the router main serves for a cookie-identity boot of the members of dispatch-members, its
-// code flow armed with the test's give-up as signInRouter's is.
 func (d principalDatabase) process(t *testing.T, pool *oidctest.Issuer, keys auth.SigningKeys) http.Handler {
 	t.Helper()
 	return d.processOn(t, pool, keys, nil)
 }
 
-// processOn is process whose identity and router keep their entries in cache, a row's own on a
-// clock it moves (signInRouterOn); nil is one on the real clock, as main builds it.
 func (d principalDatabase) processOn(t *testing.T, pool *oidctest.Issuer, keys auth.SigningKeys, cache *identity.Cache) http.Handler {
 	t.Helper()
 	boot := resolveWith(t, githubLinkSettings(map[string]string{
@@ -101,8 +75,6 @@ func (d principalDatabase) processOn(t *testing.T, pool *oidctest.Issuer, keys a
 	})
 }
 
-// poolPerson is the claims a sign-in pool gives a member of dispatch-members federated as email,
-// whose provider account is subject.
 func poolPerson(email, subject string) map[string]any {
 	return map[string]any{
 		"sub":              subject,
@@ -112,12 +84,8 @@ func poolPerson(email, subject string) map[string]any {
 	}
 }
 
-// browser is the cookies one browser holds for the dashboard origin.
 type browser []*http.Cookie
 
-// verifiedSignIn runs a whole sign-in through handler as claims names and answers the cookies the
-// browser holds afterwards: every cookie the callback set to a value, the state cookie it cleared
-// left out. The sign-in must succeed.
 func verifiedSignIn(t *testing.T, handler http.Handler, pool *oidctest.Issuer, claims map[string]any) browser {
 	t.Helper()
 	response := codeFlowSignIn(t, handler, pool, claims)
@@ -137,10 +105,6 @@ func heldCookies(response *httptest.ResponseRecorder) browser {
 	return held
 }
 
-// principalCookies are the cookies of b that bind its verified principal, found by what each one
-// does rather than by its name or by how many cookies the browser holds (a CSRF or preference
-// cookie beside them changes nothing): each cookie but the session cookie whose absence turns b's
-// GitHub account status from 200 to 403. A verified browser holds at least one.
 func principalCookies(t *testing.T, handler http.Handler, b browser) browser {
 	t.Helper()
 	requirePrincipal(t, "the verified browser whose principal cookies are sought", handler, b)
@@ -171,8 +135,6 @@ func sessionOf(t *testing.T, b browser) *http.Cookie {
 	return nil
 }
 
-// legacySession is the session cookie a build that binds no principal mints for email at its
-// current session generation, under keys: what an older build's sign-in leaves a browser.
 func legacySession(t *testing.T, d principalDatabase, email string, keys auth.SigningKeys) *http.Cookie {
 	t.Helper()
 	generation, err := d.sessions.EnsureSession(context.Background(), email)
@@ -186,7 +148,6 @@ func legacySession(t *testing.T, d principalDatabase, email string, keys auth.Si
 	return cookie
 }
 
-// ask answers method path from handler for a browser holding b.
 func ask(handler http.Handler, method, path string, b browser) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, principalOrigin+path, nil)
 	request.Header.Set("Origin", principalOrigin)
@@ -198,9 +159,6 @@ func ask(handler http.Handler, method, path string, b browser) *httptest.Respons
 	return response
 }
 
-// requirePrincipal fails t unless both versions' GitHub account status answer b 200 with a state,
-// and a same-origin link start sends b to GitHub's authorization through the one callback: b is a
-// verified browser principal.
 func requirePrincipal(t *testing.T, what string, handler http.Handler, b browser) {
 	t.Helper()
 	for _, path := range []string{"/api/v1/me/github-account", "/api/v2/me/github-account"} {
@@ -220,21 +178,14 @@ func isRedirect(code int) bool {
 	return code == http.StatusFound || code == http.StatusSeeOther
 }
 
-// ordinarySession is what ordinary Dispatch access makes of a browser a row reads as no principal.
 type ordinarySession int
 
 const (
-	// sessionKept is an ordinary session that stands: the account status refuses it 403.
 	sessionKept ordinarySession = iota
-	// sessionEnded is a session signed out or no longer valid: the account status answers 401,
-	// as every route answers a browser that is not signed in.
 	sessionEnded
-	// sessionByRule is either, as the sign-in rule this row does not pin decides: each is no
-	// principal, and neither is a server error.
 	sessionByRule
 )
 
-// statuses are the account status answers s allows.
 func (s ordinarySession) statuses() []int {
 	switch s {
 	case sessionKept:
@@ -246,9 +197,6 @@ func (s ordinarySession) statuses() []int {
 	}
 }
 
-// requireNoPrincipal fails t unless both versions' status refuse b as s allows and a same-origin
-// link start sends b to a verified sign-in, or refuses it as the status does, never to GitHub: b
-// is no verified browser principal, and nothing answers it with a server error.
 func requireNoPrincipal(t *testing.T, what string, handler http.Handler, b browser, s ordinarySession) {
 	t.Helper()
 	allowed := s.statuses()
@@ -264,7 +212,6 @@ func requireNoPrincipal(t *testing.T, what string, handler http.Handler, b brows
 	}
 }
 
-// requireSignedIn fails t unless ordinary Dispatch access answers b as email.
 func requireSignedIn(t *testing.T, what string, handler http.Handler, b browser, email string) {
 	t.Helper()
 	if response := ask(handler, http.MethodGet, "/auth/whoami", b); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"login":"`+email+`"`) {
@@ -274,8 +221,6 @@ func requireSignedIn(t *testing.T, what string, handler http.Handler, b browser,
 
 const principalEmail = "alice@example.com"
 
-// A session cookie a build that binds no principal minted keeps ordinary Dispatch access and is no
-// GitHub principal: the link start asks for a verified sign-in instead of reading the email as one.
 func TestALegacySessionCookieAloneIsNoGitHubPrincipal(t *testing.T) {
 	t.Parallel()
 	d := newPrincipalDatabase(t)
@@ -287,13 +232,6 @@ func TestALegacySessionCookieAloneIsNoGitHubPrincipal(t *testing.T) {
 	requireNoPrincipal(t, "a legacy session cookie", handler, legacy, sessionKept)
 }
 
-// The principal cookie binds the exact session cookie it was issued beside: carried beside another
-// browser's session cookie of the same person, it is no principal, and beside its own it is one.
-// The process holds a new signing key and the old one, as during a rotation: its own sign-in signs
-// the session under the new key, and a session the old key signed for the same person at the same
-// generation stays an ordinary session there. The two session cookies therefore differ in their
-// bytes in every run, whatever their timestamps; the byte-identical case is the older build's row
-// below.
 func TestAPrincipalCookieBindsTheExactSessionCookie(t *testing.T) {
 	t.Parallel()
 	d := newPrincipalDatabase(t)
@@ -315,19 +253,10 @@ func TestAPrincipalCookieBindsTheExactSessionCookie(t *testing.T) {
 	requireNoPrincipal(t, "another browser's session with the principal cookie", handler, borrowed, sessionKept)
 }
 
-// An older build's sign-in of the same address rewrites the people row however it dates it. Even
-// one that leaves signed_in_at at the very value it held, beside a byte-identical session cookie
-// in the browser, leaves the principal cookie bound to nothing: the principal fails closed, and
-// ordinary access stays.
 func TestAnOldBuildSignInWithAnUnchangedTimestampLeavesNoPrincipal(t *testing.T) {
 	t.Parallel()
 	for name, statement := range map[string]string{
-		// The very timestamp it held: no clock comparison can see this sign-in.
 		"same timestamp": `update people set signed_in_at = signed_in_at where email = $1`,
-		// The older build's own statement (PgPeopleStore.SignIn before principals), with the
-		// refresh token it passes sealed: the sealed token the row holds, which opens as the one an
-		// older build seals does, so people's check pairing it with confirmed_at holds and the
-		// membership stays confirmed.
 		"older SignIn": `insert into people (email, refresh_token, confirmed_at) values ($1, (select refresh_token from people where email = $1), now())
 			on conflict (email) do update set signed_in_at = now(), refresh_token = excluded.refresh_token, confirmed_at = excluded.confirmed_at`,
 	} {
@@ -347,8 +276,6 @@ func TestAnOldBuildSignInWithAnUnchangedTimestampLeavesNoPrincipal(t *testing.T)
 	}
 }
 
-// A verified sign-in after an older build's sign-in binds a principal of its own, and the principal
-// cookie from before the older build's sign-in stays bound to nothing: it never comes back.
 func TestAVerifiedSignInAfterAnOldBuildSignInResurrectsNoOldPrincipal(t *testing.T) {
 	t.Parallel()
 	d := newPrincipalDatabase(t)
@@ -363,8 +290,6 @@ func TestAVerifiedSignInAfterAnOldBuildSignInResurrectsNoOldPrincipal(t *testing
 	requireNoPrincipal(t, "the principal from before the older build's sign-in", handler, before, sessionKept)
 }
 
-// One subject signed in on two browsers keeps both principals: the second sign-in of the same
-// verified account binds the same principal run.
 func TestOneSubjectSignedInOnTwoBrowsersKeepsBothPrincipals(t *testing.T) {
 	t.Parallel()
 	d := newPrincipalDatabase(t)
@@ -376,9 +301,6 @@ func TestOneSubjectSignedInOnTwoBrowsersKeepsBothPrincipals(t *testing.T) {
 	requirePrincipal(t, "the second browser", handler, second)
 }
 
-// The provider gives Alice's address to another account: a sign-in under another subject with the
-// same email binds its own principal, and the first account's principal is bound to nothing, while
-// ordinary access by the address is left to the sign-in rule.
 func TestAReusedEmailUnderAnotherSubjectEndsTheOldPrincipal(t *testing.T) {
 	t.Parallel()
 	d := newPrincipalDatabase(t)
@@ -390,9 +312,6 @@ func TestAReusedEmailUnderAnotherSubjectEndsTheOldPrincipal(t *testing.T) {
 	requireNoPrincipal(t, "the account that held the address before", handler, first, sessionByRule)
 }
 
-// The deployment moves to another sign-in issuer that names the same email and the same subject:
-// those are another provider's claims, so the principal bound under the first issuer is bound to
-// nothing on a process of the second, which binds its own.
 func TestAnotherIssuerWithTheSameEmailAndSubjectEndsTheOldPrincipal(t *testing.T) {
 	t.Parallel()
 	d := newPrincipalDatabase(t)
@@ -406,9 +325,6 @@ func TestAnotherIssuerWithTheSameEmailAndSubjectEndsTheOldPrincipal(t *testing.T
 	requireNoPrincipal(t, "the principal of the first issuer on the second's process", second, old, sessionByRule)
 }
 
-// A rotation adds the new key first and keeps the old one: a principal cookie signed before stays
-// a principal on a process holding both keys, and once the old key is dropped neither it nor its
-// session cookie is accepted.
 func TestASigningKeyRotationKeepsAPrincipalUntilItsKeyIsDropped(t *testing.T) {
 	t.Parallel()
 	d := newPrincipalDatabase(t)
@@ -424,8 +340,6 @@ func TestASigningKeyRotationKeepsAPrincipalUntilItsKeyIsDropped(t *testing.T) {
 	requireNoPrincipal(t, "on a process that dropped the old key", dropped, signedIn, sessionEnded)
 }
 
-// A principal cookie whose value was changed, and the value of another purpose's signed cookie
-// carried under the principal cookie's name, are each no principal.
 func TestAPrincipalCookieOfAnotherPurposeOrValueIsRefused(t *testing.T) {
 	t.Parallel()
 	d := newPrincipalDatabase(t)
@@ -457,10 +371,6 @@ func TestAPrincipalCookieOfAnotherPurposeOrValueIsRefused(t *testing.T) {
 	requireNoPrincipal(t, "the session cookie's value under the principal cookie's name", handler, append(browser{session, sessionAsPrincipal}, rest...), sessionKept)
 }
 
-// Sign-out clears both cookies and ends the principal; a sign-out an older build makes (the
-// session generation advanced alone) ends it too, once the entry this process's identity cache
-// keeps of the session ends (identity.IdentityCacheTTL), since an older build drops no entry of
-// this process, and a legacy session minted afterwards does not revive the old principal cookie.
 func TestSignOutEndsThePrincipalOnEveryBuild(t *testing.T) {
 	t.Parallel()
 	t.Run("this build", func(t *testing.T) {
@@ -509,8 +419,6 @@ func TestSignOutEndsThePrincipalOnEveryBuild(t *testing.T) {
 	})
 }
 
-// Two sign-ins of one address under two subjects that finish at once leave exactly one principal:
-// whichever the database ordered last binds, and the other's cookie is bound to nothing.
 func TestConcurrentSignInsUnderTwoSubjectsLeaveOnePrincipal(t *testing.T) {
 	t.Parallel()
 	d := newPrincipalDatabase(t)

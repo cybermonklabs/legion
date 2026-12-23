@@ -9,12 +9,6 @@ import { issueAsk } from "./inbox-fixture";
 const LONG_TITLE =
   "The sandbox tree checkpoint fences and the node release that follows them on the cluster";
 
-// An owner that opens the owner's hover card shows its whole name there, so it carries no native
-// title: a title would draw a second tooltip over that card. An owner that opens no card - an
-// Agent row's session - carries its whole name as its title instead. The phone strip's owner
-// (`fitStrip`) is the one exception: it opens the card and also carries its whole key and title
-// as its title.
-
 test("an issue owner opens the issue's hover card, carries no title, and cuts only its title; the key stays whole", () => {
   const view = render(
     <MemoryRouter>
@@ -27,7 +21,6 @@ test("an issue owner opens the issue's hover card, carries no title, and cuts on
     expect(link.hasAttribute("title")).toBe(false);
     expect(link.querySelector("[title]")).toBeNull();
     expect(link.querySelector<HTMLElement>(".truncate")?.textContent).toBe(LONG_TITLE);
-    // The key is its own element, never the one that shortens.
     const key = link.querySelector<HTMLElement>(".shrink-0");
     expect(key?.textContent).toBe("CORE-12");
     expect(key?.classList.contains("truncate")).toBe(false);

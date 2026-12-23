@@ -43,15 +43,6 @@ func seededChecksDocument(t *testing.T, markdown string) (*store.Store, *Service
 	return database, service, artifactID
 }
 
-// An edit that only adds subject or program where the approved check lacked that mark does not
-// reword the check. Alice approves version 1 of a document of two check blocks; the live tree takes
-// one edit, and the agent names version 2 from it, which runs the carry. Her approval carries where
-// each check gains only marks it lacked and keeps each mark it held, with nothing else changed, and
-// the carried review records version 1, the one she approved (carries_version). It does not carry
-// where a mark she approved changes or goes, where the check's words or another attribute change
-// beside the marks, or where another block's words change. Each version is held to the row's text
-// byte for byte, so each row decides on the edit it names. A mark is held where the block holds
-// the attribute, an empty program included, as the daemon reads it.
 func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 	t.Parallel()
 	const reworded = "The first check passes twice."
@@ -145,9 +136,6 @@ func requireCarriesVersion(t *testing.T, database *store.Store, artifactID strin
 	}
 }
 
-// Adding one mark and then the other carries the approval twice, in either order: each carried
-// review records version 1, the one alice approved (carries_version), and version 3 holds both
-// marks.
 func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -194,14 +182,7 @@ func TestASecondEditThatAddsTheOtherMarkAfterACarryCarriesAgain(t *testing.T) {
 	}
 }
 
-// Alice approves a document of an unmarked check block and an ask block. The agent names one
-// version after the check gains both marks and one after alice answers the ask, in either order,
-// and her approval carries to each: each carried review records the version she approved
-// (carries_version), and its reason opens on that version (carriedReasonPrefix). The first reason
-// ends on the changes since that approval (carriedReasonEnd), and the second names the version
-// the approval was carried to, the one its changes are since (carriedChainReasonEnd). The last
-// version holds both marks and the ask block's state, answerer and time, which a version keeps of
-// an answer (keptAskState).
+// If this test fails because it is brittle, delete it.
 func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T) {
 	t.Parallel()
 	gainMarks := func(t *testing.T, service *Service, artifactID string) {

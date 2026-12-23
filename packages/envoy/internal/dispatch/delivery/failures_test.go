@@ -21,8 +21,8 @@ func TestIsSummaryOrGuardJob(t *testing.T) {
 		{"Notify-Slack", true},
 		{"flow / build-recovered", true},
 		{"flow / rerun-refusal", true},
-		{"notify", false},             // no trailing hyphen: the prototype's rule is a prefix match on "notify-"
-		{"ci-verdict-summary", false}, // contains "verdict" but does not end with it -- a suffix match, not substring
+		{"notify", false},
+		{"ci-verdict-summary", false},
 		{"build", false},
 		{"widgets-release / widgets-release", false},
 	}
@@ -91,11 +91,6 @@ func jobNames(jobs []DeliveryRunJob) []string {
 	return names
 }
 
-// TestAFailedRunReadsTheSameInEveryListingOrder: a run's failed jobs come by when each started (a
-// job that never started last, then by name), and its root failing job among jobs that finished
-// together is the first by name, in every order its jobs are listed in. GitHub's listing order, and
-// the order a store read answers rows tied on its order in, are neither of them the run's: whatever
-// a run's jobs show must not move with them, or the live Delivery hub sends the run again.
 func TestAFailedRunReadsTheSameInEveryListingOrder(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC)

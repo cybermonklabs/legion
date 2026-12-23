@@ -20,14 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A kept review GitHub reports gone is given up at its pull request's recording through the
-// engine's records (workflow.Engine.GiveUpGoneReview), and the controller notice that counts the
-// give-up wakes its lane once the recording commits, as a consumer's give-up wakes it: the lane is
-// woken once, for the project's controller notices, with the give-up and its notice committed by
-// then. Without the wake, the notice waits for the lane's sweep, every outboxLease.
-//
-// Control: give the review up through the plain record (no wake in projectRecords), and the lane is
-// never woken.
 func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -37,7 +29,6 @@ func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	// A registered controller, since a give-up is counted in a notice only where one is.
 	token, err := claim.ProjectToken("CAPTURE")
 	if err != nil {
 		t.Fatal(err)

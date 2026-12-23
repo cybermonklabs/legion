@@ -15,22 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A claim write queued behind the pool's other writers is bounded by its own time, not by the
-// queue (BoundAfterAcquire, the daemon's supervise.Deps.BoundWrite). The store here has one
-// connection, and another writer holds it for 1.5 s, three times the write's 500 ms bound: the
-// queue for a connection alone outlasts the bound, as it did for the last of forty claim writes a
-// boot relaunches at once on a loaded node (internal/daemon's
-// TestWithNoPacingTheBootWaveGoesOutInOneTick, 4 of 40 writes past 5 s, nearly all of it the wait
-// for one of the pool's four connections).
-//
-//   - The bound the machine set before (context.WithTimeout over the whole write) cuts the queued
-//     write with context.DeadlineExceeded, though the write itself would take milliseconds: the
-//     defect, in the same run as its fix.
-//   - BoundAfterAcquire lets the write wait for the connection and land, and the row reads it.
-//   - Its write bound still cuts a write that holds a connection past it: the database's own
-//     wait (pg_sleep inside the transaction) of 1.5 s against the 500 ms bound.
-//   - Its acquire bound ends a wait for a connection nobody gives back within it, naming the wait
-//     (errAcquireBound), so a pool that cannot give a connection does not hold the caller forever.
 func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -41,9 +25,6 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	if err := one.PutClaim(ctx, c); err != nil {
 		t.Fatalf("seed the claim: %v", err)
 	}
-	// holdTheConnection takes the pool's one connection in a transaction of its own for held, and
-	// answers once it holds it, with the moment it took it; the transaction ends by itself after
-	// held. The moment is read inside the holder, so a slow wake of the caller cannot shorten it.
 	holdTheConnection := func(t *testing.T) (<-chan error, time.Time) {
 		t.Helper()
 		holding, ended := make(chan time.Time, 1), make(chan error, 1)
@@ -141,7 +122,6 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	})
 }
 
-// began reports whether err carries the Postgres layer's begun-write mark.
 func began(err error) bool {
 	var begun pg.BegunWriteError
 	return errors.As(err, &begun) && begun.WriteBegun()

@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// The bot's merge-bot check passes on a head only in the moment before the bot merges that head,
-// and no success stands after: the bot journals each success before it posts it, posts failure on
-// each head it posted success on and did not merge, and sweeps at each start.
-
-// holdNewStagings keeps every staging the rig starts after its first one from passing, so that a
-// test can step past a stop without the group's next staging landing it again.
 func holdNewStagings(r *stagingRig) {
 	r.g.mu.Lock()
 	defer r.g.mu.Unlock()
@@ -26,9 +20,6 @@ func holdNewStagings(r *stagingRig) {
 	}
 }
 
-// The bot posts merge-bot success on a head only right before it merges that head, after it read
-// main where the merge before left it, never when the group is built: GitHub accepts a success
-// posted before main moved (merge-queue-spike, arm d).
 func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 	r, g := newLandingRig(t)
 	r.step(t)
@@ -42,9 +33,6 @@ func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 	}
 }
 
-// The bot posts merge-bot only on a head its group tested. Here GitHub shows a new head on #2 after
-// the group passed, which the window's read does not show yet: the bot posts no check on the new
-// head, posts no success on #2's tested head, does not merge #2, and stops the group.
 func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.mu.Lock()
@@ -62,9 +50,6 @@ func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
 	}
 }
 
-// Each success the bot posts is in its journal, for that pull request and head, before GitHub
-// takes the post, for a pull request alone and for each layer of a stack, on a row that names the
-// commit main stands at as the bot posts.
 func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 	r, g := newLandingRig(t, 3, 4)
 	var unjournalled []string
@@ -87,10 +72,6 @@ func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 	}
 }
 
-// A merge GitHub refuses, a check post or merge whose outcome is unknown, and any other stop after
-// a success was posted leave merge-bot failure, never success, on each head the bot posted success
-// on and did not merge. A merge whose outcome is unknown is tried again at the next step, and the
-// group still lands.
 func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -163,9 +144,6 @@ func TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown(t *testing.T) {
 	}
 }
 
-// A head that merged keeps its success: the bot posts no failure on it, after a whole landing, after
-// a stop of its group, or after GitHub fails a stack merge whose lower layer another token merged
-// while the call was pending.
 func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	failedOn := func(g *landingGitHub, heads ...string) []string {
 		var out []string
@@ -261,11 +239,6 @@ func (g refusedStackAnswer) MergeStack(_ context.Context, _ string, top int, hea
 	return "", &mergebot.MergeRefusal{Reason: "stack is no longer mergeable"}
 }
 
-// GitHub refuses a stack's merge-async call after its lower layer merged at its tested head on the
-// commit the bot read (auto-merge on the bot's post): that layer is the bot's merge and keeps its
-// success, no layer of it leaves the group, and the layer above gets failure and goes back with the
-// stopped group (spec "A merge found done", R6). The same merge on another parent is none of the
-// bot's: the landing stops on it as on any merge the bot did not make.
 func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *testing.T) {
 	for _, moved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("main moved before the merge %t", moved), func(t *testing.T) {
@@ -333,8 +306,6 @@ func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T)
 	}
 }
 
-// GitHub can finish a request whose reply was lost before the bot settles the group.
-// Continue from that merge only if the whole unit merged at the tested heads on the expected commits.
 func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 	for _, change := range []string{"none", "parent", "head"} {
 		t.Run(change, func(t *testing.T) {
@@ -390,8 +361,6 @@ func (g notSentStackAnswer) MergeStack(_ context.Context, _ string, top int, hea
 	return "", &mergebot.MergeNotSent{Reason: "Proxy Authentication Required: the grant this tunnel was opened with has ended"}
 }
 
-// A stack call that never reached GitHub stops the group and clears unmerged checks.
-// The public failure does not repeat connection details from the internal error.
 func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Writes = notSentStackAnswer{g}
@@ -414,8 +383,6 @@ func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
 	}
 }
 
-// While a stack's merge-async call reads pending, its layers keep their successes and the bot
-// merges nothing after them; once GitHub fails it, every layer that did not merge gets failure.
 func TestMergeBotJustInTimeCheckWaitsForAPendingStackCall(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 3
@@ -435,8 +402,6 @@ func TestMergeBotJustInTimeCheckWaitsForAPendingStackCall(t *testing.T) {
 	}
 }
 
-// In print and stage mode the bot posts no merge-bot check of any conclusion, even where its
-// journal holds a success from an earlier land mode and a head holds a success it does not journal.
 func TestMergeBotJustInTimeCheckPostsNothingInPrintOrStage(t *testing.T) {
 	for _, mode := range []string{mergebot.ModePrint, mergebot.ModeStage} {
 		t.Run(mode, func(t *testing.T) {
@@ -455,16 +420,6 @@ func TestMergeBotJustInTimeCheckPostsNothingInPrintOrStage(t *testing.T) {
 	}
 }
 
-// At each start, before its first merge, the bot resolves the merge its journal shows in flight,
-// posts failure on each head where its journal holds a success with no merge and no later failure,
-// whatever the state of that pull request now, reads the merge-bot check at the current head of
-// each open pull request, the window's subjects or not, and posts failure on each success there
-// that did not merge. The list of open pull requests carries each head's check runs, so the bot
-// reads a head alone only where the list's page did not hold its check runs whole, and a list it
-// cannot read merges nothing. A head whose journal row records the failure posted is not read
-// again. The sweep keeps what it read across steps: a step that cannot read a head, or whose lease
-// is about to end, stops there, and the next step reads only what is left, so the sweep ends
-// however many open pull requests there are.
 func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 	before := func(t *testing.T, g *landingGitHub, post, merge string) {
 		t.Helper()
@@ -473,14 +428,11 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 			t.Fatalf("want %q before %q; calls=\n%s", post, merge, strings.Join(g.calls, "\n"))
 		}
 	}
-	// checkReads is each read of one head's check runs alone (MergeBotCheck) so far.
 	checkReads := func(g *landingGitHub) []string {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		return slices.Clone(g.checkReads)
 	}
-	// unpageAll leaves the list's page of each open pull request with no whole read of its check
-	// runs, so the sweep reads each head alone.
 	unpageAll := func(g *landingGitHub) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -618,7 +570,6 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		g.checks["head-1"], g.checks["head-2"] = "success", "success"
 		g.requests["request-before-the-stop"] = &stackRequest{top: 2, status: mergebot.StackMergePending}
 		g.checks["head-4"] = "success"
-		// Each step reads the call twice, once in the sweep and once in the landing.
 		g.pending = 4
 		r.step(t)
 		r.step(t)

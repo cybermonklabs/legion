@@ -34,7 +34,7 @@ go_library(
 
 go_test(
     name = "enroll_test",
-    timeout = "long",  # keep
+    size = "small",  # keep
     srcs = [
         "carried_test.go",
         "daemon_carry_test.go",
@@ -65,14 +65,13 @@ go_test(
         "signin_no_account_test.go",
         "unreadable_key_set_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":enroll"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 3,  # keep
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/exchange",

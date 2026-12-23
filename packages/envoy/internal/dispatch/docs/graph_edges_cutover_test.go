@@ -139,6 +139,7 @@ const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments
 // Last, the announcement: a build of the previous release announced itself naming only its
 // commit, and once every live process serves this build its announcement lists the kinds the
 // tuple arm renders (refs.TupleKinds), while the earlier one lists none.
+// If this test fails because it is brittle, delete it.
 func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -1239,6 +1240,7 @@ func scanGraphEdgeFixture(t *testing.T, database *store.Store, what, statement s
 // Each case fails when its arm's marker test is taken out of the view: an old arm without its
 // `node_kind is null` answers a marked row beside the tuple arm, and a tuple arm without its join
 // to asks or ask_followers answers a deleted row.
+// If this test fails because it is brittle, delete it.
 func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

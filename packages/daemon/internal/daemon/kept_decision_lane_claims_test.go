@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The places the kept-decision model runs an outbox row, by the name each gives the audit
-// (keptLaneAudit): the four callers of runOne, the step that runs rows beside each other, and the
-// row an interleaving runs inside a catch-up's publish.
 const (
 	keptSiteRunRow         = "runRow"
 	keptSiteTogether       = "runTogether"
@@ -26,20 +23,10 @@ const (
 	keptSiteLeftovers      = "quiesce's leftovers"
 )
 
-// keptLaneAudit holds one kept-decision run to the rule a lane of the daemon claims rows by
-// (record's outboxClaimable). Just before a place of the model takes a row's lease or claim,
-// before reads, in a transaction of its own, whether a lane could claim that row at that moment:
-// whether the row is among those record.Store.DueRows lists for its issue and kind, which is the
-// daemon's own rule rather than a copy of it. Once the lease or the claim went through and the row
-// runs, ran fails the run for a row no lane could have claimed, with the step, the place, the row
-// and the rule the row broke. ran also counts each place that ran a row. A nil audit
-// (keptRun.audit) reads and fails nothing.
 type keptLaneAudit struct {
 	run   *keptRun
 	sites *keptAuditedSites
-	// read is what before found of each row it read that ran has not taken yet, by row id: "" for
-	// a row a lane could claim, and otherwise the rule the row broke.
-	read map[int64]string
+	read  map[int64]string
 }
 
 func (a *keptLaneAudit) before(site string, row record.OutboxRow) {
@@ -85,12 +72,6 @@ func (a *keptLaneAudit) ran(site string, row record.OutboxRow) {
 	}
 }
 
-// keptBrokenRule names the rule of outboxClaimable that keeps a lane from claiming row at now, by
-// three reads of what the model's schedules can leave in its way: a live lease on the row itself,
-// which only a simulated crash leaves standing (runRow, noteCrash); a live lease on another row of
-// its issue's lifecycle lane, which outboxLaneFree waits on; and, for a supervise start, an older
-// issue_branch row of its issue, which outboxInOrder holds the start behind. A row none of the
-// three holds back breaks another rule of outboxClaimable, and is named so.
 func keptBrokenRule(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now time.Time) (string, error) {
 	var leased bool
 	if err := tx.QueryRow(ctx, "select coalesce(lease_until > $2, false) from outbox where id = $1", row.ID, now).

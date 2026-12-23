@@ -17,24 +17,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The operator's grant outside a hold names no subject that writes. It reads every info the hold's
-// first step reads, backs up KV_envoy_session_consumers as a records-only copy read message by
-// message and signed with the hold key (kvrecords.Write), each walked message with its sequence,
-// headers and time, and reads what consumer-names status reads. Of the writes it once held, a
-// snapshot delivered to a protected key, and a create of an absent ENVOY_MEASURE whose republish
-// targets a protected key followed by a publish the grant holds, are each refused, and both keys
-// are unchanged; it creates, changes and deletes no protected stream, its consumer creates are
-// refused, the notification stream's purge and stored-message get, which envoy-dispatch ci-purge
-// sends under a writer hold, are refused, and the retired hold bucket is not reachable. Each
-// refused request waits through
-// outcome for its own publish permissions violation rather than an answer or no-responders, and
-// each protected key is read once both writes have settled. What the grant can still store is what
-// any JetStream request in $G can: the server's JSON answer, on a subject it names as the
-// request's reply (natsgrant's operatorReleased says who can store more).
-//
-// It fails when released's grant holds a write again: run by hand against the grant that held
-// STREAM.SNAPSHOT and STREAM.CREATE.ENVOY_MEASURE, both requests are answered, and the test fails
-// naming each. And it fails when released loses a read the records copy needs.
 func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	t.Parallel()
 	r := newOperatorRig(t, nil)

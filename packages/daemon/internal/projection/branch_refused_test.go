@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The state names the refusal for good of an issue's branch row that the record holds at the
-// generation the issue stands in now (record.Store.BranchRefusals): the row, what it wrote, the
-// refusal's kind, the row's error as the row kept it, and when. An issue the record holds no such
-// refusal of carries none.
 func TestTheStateNamesARefusedBranch(t *testing.T) {
 	refusedAt := projectedAt.Add(-5 * time.Minute)
 	store := projectionStore{

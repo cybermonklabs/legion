@@ -1,0 +1,6 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+left_test.go 1 convertible INFRA-7828: heldAppend (until): The loop polls pg_stat_activity, a readable fact, within the row hold; Holds keeps that bound and answers rather than fails, since the caller reports its own failure through o.fail.
+left_test.go 2 pending
+opening_owned_test.go 1 pending
+repair_test.go 3 pending
+searchpath_test.go 1 convertible INFRA-7828: awaitConnection (until): awaitConnection is a hand-rolled bounded poll for a fact the test reads (a pgx.Connect that succeeds), and testwait.Holds is the helper for a caller whose failure text is its own diagnostic dump (the container log).

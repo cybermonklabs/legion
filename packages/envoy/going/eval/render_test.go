@@ -6,14 +6,6 @@ import (
 	"github.com/sjawhar/envoy/going/chips"
 )
 
-// TestAnAnswerIsRenderedAsTheBarDrawsItsLinks: on the seed, each link the bar draws as an item is
-// written as the bar draws it. A link to a done issue, by its reference or by its dashboard path,
-// is its chip: its key, "Done" and its title. A link to a key the store does not hold is the bare
-// key, and one to a document it does not hold the bare reference. A link to a document or a file
-// whose words are its address is its name, one to a spec the issue's title, one to an ask the head
-// of its question, and one to a comment the head of its text with its reference in short form; a
-// link to any of them with words of its own is those words, as the bar draws it. A link the bar
-// draws as no item, a picture, and a link in code stay as written.
 func TestAnAnswerIsRenderedAsTheBarDrawsItsLinks(t *testing.T) {
 	seed, err := LoadSeed(Files)
 	if err != nil {
@@ -70,14 +62,6 @@ func TestAnAnswerIsRenderedAsTheBarDrawsItsLinks(t *testing.T) {
 	}
 }
 
-// TestATimeLinkIsRenderedWithTheDateItsHoverShows: the agent writes a time as a link whose words
-// are the time as the page writes it and whose address is the instant, under dispatch-time:, and
-// the bar shows the words with the instant's full date on hover (the web's dispatch-time.tsx). The
-// judge reads the words and then that date in UTC, its seconds where it has some, so a fact that
-// names the time holds only where the link's instant is right. An instant written with an offset
-// or to the minute is read as the web reads it, and the scheme in any case with spaces around the
-// address. An address that names no instant - no time's shape, a date alone, a day no month has -
-// gives the words alone, as the bar draws them; a time link in code stays as written.
 func TestATimeLinkIsRenderedWithTheDateItsHoverShows(t *testing.T) {
 	seed, err := LoadSeed(Files)
 	if err != nil {
@@ -118,15 +102,6 @@ func TestATimeLinkIsRenderedWithTheDateItsHoverShows(t *testing.T) {
 	}
 }
 
-// TestATimeLinkWhoseWordsAreAKeyIsRenderedAsTheChipAndTheDate: the agent writes when an issue
-// last moved as a time link whose words are the issue's key, [DEMO-12](dispatch-time:...), and
-// the bar draws those words as the issue's chip, its key, status and title, with the time on hover
-// (the web's timeLinkIssue in MarkdownBody's timeLinkAnchors), where it is the answer's first link
-// to the issue. The judge reads the chip's words, as it reads a link to the issue, and then the
-// date: the bare key for an issue the store does not hold, and the chip alone for an address that
-// names no instant. A later link to an issue that has its chip is its words and then the date, as
-// the bar draws it. Words around the key with spaces are the key; words that are more than a key,
-// or a key the web reads as none, stay words.
 func TestATimeLinkWhoseWordsAreAKeyIsRenderedAsTheChipAndTheDate(t *testing.T) {
 	seed, err := LoadSeed(Files)
 	if err != nil {
@@ -172,14 +147,6 @@ func TestATimeLinkWhoseWordsAreAKeyIsRenderedAsTheChipAndTheDate(t *testing.T) {
 	}
 }
 
-// TestAnAnswerWhoseLinksKeepTheirWordsRendersThem: the server stores an answer with the words of
-// each link that say more than its chip draws written beside the link (chips.KeepLinkWords), so
-// the judge reads them where it read the chip alone: a session's name written
-// as the words of a link to its issue, a comment's words past the head the bar cuts its text to,
-// and words a message's head does not hold. The link beside them has the item's short form as its
-// words, which the bar draws as the issue's chip at the answer's first link to the issue, and as
-// those words at a link to a comment or a message; a link whose words are the item's key stays a
-// link, which the bar draws as the key where its issue has its chip already.
 func TestAnAnswerWhoseLinksKeepTheirWordsRendersThem(t *testing.T) {
 	seed, err := LoadSeed(Files)
 	if err != nil {
@@ -196,9 +163,6 @@ func TestAnAnswerWhoseLinksKeepTheirWordsRendersThem(t *testing.T) {
 	}
 }
 
-// TestATrysStoreRendersAnAnswerAsTheSeedDoes: the seeded store, as a try's grade reads it, renders
-// every calibration answer of labels.json as the seed does, and a store renders an issue it holds
-// in the status it holds.
 func TestATrysStoreRendersAnAnswerAsTheSeedDoes(t *testing.T) {
 	_, seed, tasks, before := seededStore(t)
 	labels, err := LoadLabels(Files, tasks)

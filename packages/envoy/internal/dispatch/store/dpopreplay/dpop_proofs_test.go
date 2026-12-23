@@ -14,23 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proofFixture is a migrated database of the test's own, the replay store on it, and the
-// database's clock read once (databaseNow), so each expiry a row dates, and each instant it names
-// for the store to judge at (judgeAt), is dated on that clock rather than this process's.
 func proofFixture(t *testing.T) (*DPoPProofs, time.Time) {
 	t.Helper()
 	database := storetest.Open(t)
 	return NewDPoPProofs(database.Pool), databaseNow(t, database.Pool)
 }
 
-// windowProofURI is the target URI of the record a window row on the database's clock stages
-// (recordEndingAfter) and presents or sweeps.
 const windowProofURI = "https://dispatch.test/window"
 
-// recordEndingAfter stages the record of jti against windowProofURI, over any record of that key,
-// so it ends span past the database's clock as the staging statement reads it (clock_timestamp()),
-// and answers that end as the database holds it: the stage of a window row on the database's clock
-// (judgedAroundTheCall).
 func recordEndingAfter(t *testing.T, proofs *DPoPProofs, jti string, span time.Duration) time.Time {
 	t.Helper()
 	var end time.Time
@@ -43,12 +34,6 @@ func recordEndingAfter(t *testing.T, proofs *DPoPProofs, jti string, span time.D
 	return end
 }
 
-// The first presentation of a proof is not a replay and the second is, and a proof reusing a
-// 'jti' against another target URI is neither: RFC 9449 Section 4.2 requires a 'jti' to be unique
-// only in the context of the target URI, so keying on it alone would refuse a conforming client.
-// The store judges at the instants the row names (judgeAt): the record of a proof expiring at exp
-// stands until exp and jtiRetentionMargin more, so the replay 1 s before that is refused and the
-// same presentation 1 s after it is not.
 func TestADPoPProofIsUsedOncePerTargetURI(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -77,12 +62,6 @@ func TestADPoPProofIsUsedOncePerTargetURI(t *testing.T) {
 	}
 }
 
-// Two requests presenting one proof at the same moment cannot both see it unused: the check and
-// the store are one statement, so exactly one of them is told it is a replay. The store judges
-// them 1 s before the record the first one writes ends (judgeAt), at exp and jtiRetentionMargin
-// more, as a checker whose clock ran nearly the margin behind the database's would present them;
-// and 1 s after that record ends, exactly one of a later proof's presentations at once takes it
-// over.
 func TestTwoPresentationsOfOneProofAtOnceLeaveExactlyOneUnused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -91,8 +70,6 @@ func TestTwoPresentationsOfOneProofAtOnceLeaveExactlyOneUnused(t *testing.T) {
 	inside, outside := exp.Add(jtiRetentionMargin-time.Second), exp.Add(jtiRetentionMargin+time.Second)
 
 	const presentations = 8
-	// presentAtOnce presents the proof expiring at expiry presentations times at once and answers
-	// how many of them saw it unused.
 	presentAtOnce := func(expiry time.Time) int {
 		t.Helper()
 		outcomes := make([]bool, presentations)
@@ -133,27 +110,11 @@ func TestTwoPresentationsOfOneProofAtOnceLeaveExactlyOneUnused(t *testing.T) {
 	}
 }
 
-// A record whose proof can no longer be presented is taken over by the next proof of the same
-// key, so a 'jti' a client reuses long after its proof expired is not refused as a replay. On the
-// database's clock (judgeAt nil, as every deployment runs) a record past its end by a margin is
-// taken over. At the instants the row names (judgeAt), the record of the fresh proof that took it
-// over, which stands until fresh and jtiRetentionMargin more, refuses a later proof of its key 1 s
-// before that and is taken over by it 1 s after. On the database's clock again, judged around
-// each call (judgedAroundTheCall), a record of a key of its own, staged afresh to end a span past
-// that clock, refuses a later proof of its key where the clock read just after the call is still
-// before that end, and is taken over by it where the clock read just before the call is at or
-// past it.
-//
-// Control: the check-and-set judging its record's end at now() + interval '1 minute', or '1 hour',
-// and the row around the call fails naming the later proof not used where the bracket ends before
-// the record does; at now() - interval '1 minute', it fails naming the proof used where the
-// bracket begins at the record's end or past it.
 func TestAnExpiredRecordIsTakenOver(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	proofs, now := proofFixture(t)
 
-	// Past by more than jtiRetentionMargin, which the record's own expiry adds.
 	expired := now.Add(-2 * jtiRetentionMargin)
 	if used, err := proofs.CheckAndSetDPoPProofUsed(ctx, "jti-expired", "jkt", "", "GET", "https://dispatch.test/a", expired); err != nil || used {
 		t.Fatalf("the expired proof's own presentation: used = %v, err = %v", used, err)
@@ -190,12 +151,6 @@ func TestAnExpiredRecordIsTakenOver(t *testing.T) {
 	}, "used", "not used")
 }
 
-// A spend that queues on a row lock another transaction holds on its key gives up at
-// proofSpendTimeout with the deadline's error, rather than holding its request for as long as the
-// lock is held: the transaction below holds an uncommitted insert of the same (jti, htu), which
-// the spend's insert waits behind, and lets it go only once the spend has answered. So the spend
-// answers inside the bound whatever the lock's holder does, and never before the bound, since the
-// lock is still held when it answers.
 func TestTheSpendGivesUpAtItsTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -239,19 +194,6 @@ func TestTheSpendGivesUpAtItsTimeout(t *testing.T) {
 	}
 }
 
-// The sweep deletes what can no longer be presented and keeps what can, so the table holds the
-// last few minutes of proofs rather than every proof ever presented. At an instant the row names
-// (judgeAt), 1 s after two records end, it deletes them and keeps a third that ends 1 s later; 1 s
-// after that one ends, it deletes it too. On the database's clock (judgeAt nil, as every deployment
-// runs) it deletes records a margin past their end; and judged around each call
-// (judgedAroundTheCall), with the table emptied and one record staged afresh to end a span past
-// that clock, it keeps the record where the clock read just after the call is still before that
-// end, and deletes it where the clock read just before the call is at or past it.
-//
-// Control: the sweep judging at now() + interval '1 minute', or '1 hour', and the row around the
-// call fails naming the record deleted where the bracket ends before the record does; at now() -
-// interval '1 minute', it fails naming the record kept where the bracket begins at the record's
-// end or past it.
 func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -269,7 +211,6 @@ func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 		t.Fatalf("record the live proof: %v", err)
 	}
 
-	// 1 s after the two records end, 1 s before the live one does.
 	sweptAt := gone.Add(jtiRetentionMargin + time.Second)
 	proofs.judgeAt = &sweptAt
 	deleted, err := proofs.Sweep(ctx)

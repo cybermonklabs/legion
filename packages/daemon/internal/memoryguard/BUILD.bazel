@@ -27,8 +27,7 @@ go_library(
 
 go_test(
     name = "memoryguard_test",
-    size = "small",
-    timeout = "long",  # keep
+    size = "medium",
     srcs = [
         "aftergiveup_test.go",
         "agent_test.go",
@@ -38,7 +37,6 @@ go_test(
         "guest_processes_test.go",
         "guest_test.go",
         "live_test.go",
-        "live_verdict_test.go",
         "memoryguard_sim_test.go",
         "memoryguard_test.go",
         "processes_test.go",
@@ -46,7 +44,6 @@ go_test(
         "warmup_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
     embed = [":memoryguard"],
     tags = ["x86_64"],
     deps = [

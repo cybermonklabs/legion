@@ -188,10 +188,12 @@ vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
 set, to CI. It names no other whole-package
 `(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
-suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It sends those
-heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
-commit (its guide is beside it). These whole runs leave the
-pod, and CI runs each of them in the merge group or train, before the change merges, and also on
+suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. For heavy runs,
+use the deployment's runner: `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"`.
+Set `commit` to the full pushed commit ID and `label` to the Bazel test label.
+Run `"$LEGION_REMOTE_TEST" --help` for other modes. If the path is unset or not executable,
+ask the deployment operator for the runner.
+CI runs these tests in the merge group or train, before the change merges, and also on
 a pull request whose change reaches it, where its timeout is short or moderate and it is not
 tagged `external`; `pr-title` runs the whole-tree Biome check on each pull request that is not a
 draft. Where the project's deployment instructions name another place for a heavy run, or send a

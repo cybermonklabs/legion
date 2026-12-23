@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// An issue's view reads what its worker's claim was given of the worker's step's role: the tester's
-// claim, given the tester's entry 4 and the reviewer's entry 1, shows 1 beside a reviewer's step and
-// no handshake there, since the handshake is the claim's own role's, and 4 and its handshake beside
-// a tester's step.
 func TestTheViewReadsTheEntryOfTheStepsRole(t *testing.T) {
 	handshake := supervise.EntryHandshake{Entry: 4, Generation: 7, QueuedAt: time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)}
 	c := supervise.Claim{Role: claim.RoleTester, GivenEntry: 4, Handshake: handshake,

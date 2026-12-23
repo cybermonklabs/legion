@@ -187,7 +187,6 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 				t.Fatalf("retirement lost the canonical record: %v", err)
 			}
 			reader.Pass(context.Background())
-			// This listener's first scan of the canonical record deliberately reconciles it once.
 			if len(github.seen) != 2 {
 				t.Fatalf("got %d reads, want the resolution read and first canonical-scan read", len(github.seen))
 			}

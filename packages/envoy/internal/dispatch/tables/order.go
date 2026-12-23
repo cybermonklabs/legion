@@ -13,55 +13,30 @@ import (
 	"strings"
 )
 
-// Problem is one refusal of the module order or of the notes' claims, or one directory or Go file
-// that the lint cannot read.
 type Problem struct {
-	// Path is the claim, directory, file or note that the problem is about.
-	Path string
-	// Message names what is wrong, with the notes and paths it reads.
+	Path    string
 	Message string
 }
 
 func (p Problem) String() string { return p.Message }
 
-// Claim is one path of a note's paths.
 type Claim struct {
 	Note string
 	Path string
 }
 
-// WireRoot is the wire kit's root, packages/envoy/dispatchwire, from the repository's root.
 const WireRoot = EnvoyTree + "/dispatchwire"
 
-// Closure returns the sorted ids of the modules that module reaches through the depends_on edges
-// of the module notes, at any depth. It holds module itself only where a cycle returns to it. It
-// reads no edge of a note under a module note, and no edge to a note that is not a module note.
 func (s *Set) Closure(module string) []string {
 	return slices.Sorted(maps.Keys(reach(s.moduleEdges(), module)))
 }
 
-// OrderProblems names each refusal of the module order and of the claims that the reader alone
-// does not refuse: a cycle of the module notes' depends_on edges, a dispatch-lib edge to a module, a
-// dispatch-platform edge to a module other than lib, a closure that breaks the legacy order, a claim
-// of no existing file that holds **, a claim under packages/envoy/dispatchwire other than the root
-// and the kit packages by dispatch-lib, a module's own family or its own events file, and a claim of
-// one module inside a claim of another inside a claim of the first. It also names each directory and
-// each non-test Go file, of the packages that Packages walks and of the files that the claims name,
-// that the lint cannot read: a directory path that holds a character regexp.QuoteMeta changes, an
-// element that starts with _ or is vendor, or that an ignore line of packages/envoy/go.mod matches,
-// each only where the directory holds a non-test .go file, and a Go file name that holds * or ?,
-// starts with _ or ., or ends in a _GOOS_GOARCH pair that go tool dist list does not list, or a Go
-// file that imports "C". It reads no test file, so a test file changes none of its problems. Two
-// notes on one path are the reader's own load error, not a problem here.
 func (s *Set) OrderProblems() []Problem {
 	problems := s.edgeProblems()
 	problems = append(problems, s.claimProblems()...)
 	return append(problems, s.treeProblems(false)...)
 }
 
-// ClaimsOfNoFile returns each literal claim of an absent file, in the notes' order: a claim whose
-// last element ends in .go, that names no existing file and that holds {, }, [, ] or \. It matches no
-// file, as a braced claim did while its file existed.
 func (s *Set) ClaimsOfNoFile() []Claim {
 	var claims []Claim
 	for _, c := range s.claims {
@@ -72,7 +47,6 @@ func (s *Set) ClaimsOfNoFile() []Claim {
 	return claims
 }
 
-// moduleEdges gives each module the sorted ids of the module notes that its note's depends_on names.
 func (s *Set) moduleEdges() map[string][]string {
 	modules := make(map[string]bool, len(s.Modules))
 	for _, m := range s.Modules {
@@ -105,8 +79,6 @@ func reach(edges map[string][]string, from string) map[string]bool {
 	return reached
 }
 
-// edgePath gives the shortest path of edges from from to to, as note ids, or nil where there is
-// none. Where from is to, it is a cycle.
 func edgePath(edges map[string][]string, from, to string) []string {
 	parent := map[string]string{}
 	seen := map[string]bool{from: from != to}
@@ -155,7 +127,6 @@ func (s *Set) edgeProblems() []Problem {
 		if !reached[id] || inCycle[id] {
 			continue
 		}
-		// The cycle runs among the notes that id reaches and that reach id.
 		members := map[string]bool{}
 		for _, other := range ids {
 			if reached[other] && reach(edges, other)[id] {
@@ -170,8 +141,6 @@ func (s *Set) edgeProblems() []Problem {
 			"the depends_on edges of the module notes make a cycle: %s", strings.Join(edgePath(within, id, id), " -> "))})
 	}
 
-	// The legacy order: no module but app and api may import api or model, app is in no other
-	// module's closure, and api's closure holds neither app nor loadtest.
 	for _, id := range ids {
 		if id == "app" {
 			continue
@@ -224,16 +193,11 @@ func wireClaimAllowed(c claim) bool {
 	return rel == "/events/"+c.module+".go"
 }
 
-// nestProblems names each claim of one module inside a more specific directory claim of another
-// module that itself lies inside a directory claim of the first. depguard matches a rule's files
-// where a positive entry and no ! entry matches, so the first module's ! entry for the middle claim
-// removes the innermost claim's files from its rule, and the middle module's ! entry for the
-// innermost claim removes them from its own: the files fall under neither rule.
 func (s *Set) nestProblems() []Problem {
 	var problems []Problem
 	for _, inner := range s.claims {
 		if inner.kind == fileClaim && !strings.HasSuffix(inner.path, ".go") {
-			continue // A claim of the architecture note only is in no rule.
+			continue
 		}
 		at := inner.path
 		if inner.kind != directoryClaim {
@@ -267,11 +231,6 @@ func (s *Set) nestProblems() []Problem {
 	return problems
 }
 
-// treeProblems names each directory and Go file that the lint cannot read: each package directory
-// of Packages and each directory that a module claims, and each Go file of those packages and each
-// existing Go file that a claim names. With tests, it reads test files and refuses a directory
-// whatever it holds, as the inventory does; without, it reads no test file and refuses a directory
-// only where it holds a non-test .go file, as OrderProblems does.
 func (s *Set) treeProblems(tests bool) []Problem {
 	ignore, err := readIgnoreLines(s.repo)
 	if err != nil {
@@ -331,21 +290,15 @@ func (s *Set) treeProblems(tests bool) []Problem {
 func (s *Set) holdsNonTestGo(dir string) bool {
 	entries, err := fs.ReadDir(s.repo, dir)
 	if err != nil {
-		return false // An absent directory holds no file.
+		return false
 	}
 	return slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return !entry.IsDir() && IsNonTestGo(entry.Name()) })
 }
 
-// IsNonTestGo says whether name, a file's name or path, is a Go file that is not a test file.
 func IsNonTestGo(name string) bool {
 	return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
 }
 
-// dirProblems names each rule of a Dispatch directory path that dir breaks: go's ... wildcard
-// skips a directory with an element that starts with _, does not reach below an element vendor, and
-// skips one that an ignore line of packages/envoy/go.mod matches, so no lint pattern could cover
-// it; and a baseline exclusion holds directory paths in regular expressions, which a rename map
-// substitutes literally, so no path holds a character that regexp.QuoteMeta changes.
 func dirProblems(dir, note string, ignore []string) []Problem {
 	name := dir
 	if note != "" {
@@ -377,10 +330,6 @@ func dirProblems(dir, note string, ignore []string) []Problem {
 	return problems
 }
 
-// fileProblems names each rule of a Dispatch Go file that file breaks: a name that holds * or ?,
-// which a claim reads as a glob; a name that starts with _ or ., which go/build drops before it reads
-// a package; a _GOOS_GOARCH suffix whose pair go tool dist list does not list, which no build
-// context selects; and an import of "C", which go/build reads as a package file only with cgo on.
 func (s *Set) fileProblems(file string) []Problem {
 	name := path.Base(file)
 	var problems []Problem
@@ -409,8 +358,6 @@ func (s *Set) fileProblems(file string) []Problem {
 	return problems
 }
 
-// unlistedPair returns a Go file's _GOOS_GOARCH suffix, by FileContext, as GOOS/GOARCH where go
-// tool dist list does not list that pair, or "".
 func unlistedPair(name string) string {
 	goos, goarch := FileContext(name)
 	if goos == "" || goarch == "" || distPairs[goos+"/"+goarch] {
@@ -419,8 +366,6 @@ func unlistedPair(name string) string {
 	return goos + "/" + goarch
 }
 
-// FileContext reads a Go file's name as go/build's goodOSArchFile does and gives the GOOS and the
-// GOARCH that its suffix sets, each "" where it sets none.
 func FileContext(name string) (goos, goarch string) {
 	name, _, _ = strings.Cut(name, ".")
 	i := strings.Index(name, "_")
@@ -443,10 +388,6 @@ func FileContext(name string) (goos, goarch string) {
 	return "", ""
 }
 
-// knownOS and knownArch are go/build's lists of the GOOS and GOARCH values that a file name's
-// suffix sets (internal/syslist of Go 1.27.3, which go/build does not export), and distPairs is the
-// output of go tool dist list of Go 1.27.3, the go version of packages/envoy/go.mod.
-// TestEveryDispatchPackageBelongsToOneModule holds distPairs to go tool dist list.
 var (
 	knownOS = setOf("aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js", "linux",
 		"nacl", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos")

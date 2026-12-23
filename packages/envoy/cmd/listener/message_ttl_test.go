@@ -101,7 +101,6 @@ func TestTheListenerEnablesMessageTTLWithoutChangingRetention(t *testing.T) {
 	if _, err := js.UpdateStream(&lower); err == nil || !containsTTLRefusal(err) {
 		t.Fatalf("attempt to turn off live capability: %v; want broker refusal", err)
 	}
-	// Raising the cap forces a write. A start that merely does nothing could not prove preservation.
 	const newCap = 1000000
 	off := startMessageTTLListener(t, uri, setting+"false", "ENVOY_STREAM_MAX_BYTES=1000000")
 	off.WaitForOutput(t, "envoy-listener ready (NATS connected)")

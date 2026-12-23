@@ -29,14 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The completion route writes a completion's handoff record to Dispatch only once the workflow core
-// has judged that it takes the completion (answerCompletion): a completion the core refuses for
-// what the issue holds when it is sent leaves no record in Dispatch, which every refusal's "nothing
-// was recorded" says.
-
-// A tester's fail that names a step its task cannot return to is refused RETURN_REFUSED, its key
-// spent, and Dispatch takes no record of its report. The same fail without returnTo, a new key, is
-// taken, and Dispatch holds that completion's record alone, which the tester's row names.
 func TestARefusedReturnWritesNoHandoffRecord(t *testing.T) {
 	const root = "LEGION-208"
 	h, tester := lateFailOffItsLine(t)
@@ -60,11 +52,6 @@ func TestARefusedReturnWritesNoHandoffRecord(t *testing.T) {
 	}
 }
 
-// A tester's completion of the testing entry behind the one the phase is on (the scenario of
-// TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases) is refused HANDOFF_STALE_ENTRY, its key
-// unspent, with the words it always had, and Dispatch takes no record of its report, nor when the
-// same call is made again and judged again. The new entry's completion, a report of its own, is
-// taken, and Dispatch holds its record alone, which the tester's row names.
 func TestAStaleEntrysRefusalWritesNoHandoffRecord(t *testing.T) {
 	const key = "LEGION-208"
 	h, engine, implementer, tester := testingEntered(t)
@@ -96,8 +83,6 @@ func TestAStaleEntrysRefusalWritesNoHandoffRecord(t *testing.T) {
 	}
 }
 
-// The control of the two above: a completion the core takes writes its handoff record once, under
-// its key, and the core's row of the step names that record.
 func TestATakenCompletionWritesOneRecordItsRowNames(t *testing.T) {
 	const key = "LEGION-208"
 	h, _, _ := newEntryHarness(t)
@@ -115,9 +100,6 @@ func TestATakenCompletionWritesOneRecordItsRowNames(t *testing.T) {
 	}
 }
 
-// A refusal the core spent (RETURN_REFUSED) marks its key processed, so the same completion sent
-// again is answered HANDOFF_ALREADY_RECORDED; that retry writes no record either, since none was
-// written for the refusal, and a write now would be the refused completion's first record.
 func TestARetryOfARefusalItsKeySpentWritesNoRecord(t *testing.T) {
 	const root = "LEGION-208"
 	h, tester := lateFailOffItsLine(t)
@@ -132,10 +114,6 @@ func TestARetryOfARefusalItsKeySpentWritesNoRecord(t *testing.T) {
 	}
 }
 
-// The same refused fail sent again with another report, under the key the core spent on its
-// refusal, is answered HANDOFF_ALREADY_RECORDED, as the identical retry is: no record holds that
-// key to tell the reports apart, since none was written for the refusal (answerKeyApplied). Dispatch
-// still holds no record.
 func TestAChangedRetryOfARefusalItsKeySpentIsAnsweredAlreadyRecorded(t *testing.T) {
 	const root = "LEGION-208"
 	h, tester := lateFailOffItsLine(t)
@@ -150,11 +128,6 @@ func TestAChangedRetryOfARefusalItsKeySpentIsAnsweredAlreadyRecorded(t *testing.
 	}
 }
 
-// A tester's completion of the testing entry behind the one the phase is on is refused
-// HANDOFF_STALE_ENTRY, which leaves its key unspent, and the same call sent again with another
-// report is judged again: no record holds the key, so Dispatch has no first report to refuse it by
-// (HANDOFF_RETRY_CHANGED), and the core refuses it HANDOFF_STALE_ENTRY on its own. Dispatch still
-// holds no test record.
 func TestAChangedRetryOfAnUnspentRefusalIsJudgedAgain(t *testing.T) {
 	const key = "LEGION-208"
 	h, engine, implementer, tester := testingEntered(t)
@@ -169,11 +142,6 @@ func TestAChangedRetryOfAnUnspentRefusalIsJudgedAgain(t *testing.T) {
 	}
 }
 
-// Two copies of one implementer completion share a key (the same commit, no verdict) and carry two
-// reports. The second copy is sent first, and while it reads GitHub the first copy is sent and
-// answered whole, after the second copy read its key as unapplied. One copy is taken and the other
-// is refused HANDOFF_RETRY_CHANGED, as a changed retry of a taken completion is, and Dispatch holds
-// one implement record.
 func TestAChangedCopyRacingItsFirstIsRefusedRetryChanged(t *testing.T) {
 	const key = "LEGION-208"
 	h := newHarness(t)
@@ -252,12 +220,6 @@ func TestAChangedCopyRacingItsFirstIsRefusedRetryChanged(t *testing.T) {
 	}
 }
 
-// The race the judgment leaves open: the core judges that it takes the tester's completion of the
-// testing entry it serves, and while Dispatch takes the record the tester's own move back and the
-// implementer's next round enter testing again. The apply that follows refuses the completion
-// HANDOFF_STALE_ENTRY, and the refusal names the record the route wrote and says that the workflow
-// did not take it; the route logs one line naming the issue and that record, so how often it
-// happens is counted.
 func TestARefusalAfterTheRecordNamesTheRecordAndLogsIt(t *testing.T) {
 	const key = "LEGION-208"
 	h, engine, implementer, tester := testingEntered(t)
@@ -296,11 +258,8 @@ func TestARefusalAfterTheRecordNamesTheRecordAndLogsIt(t *testing.T) {
 	}
 }
 
-// refusedAfterRecordLine is the message of the line the route logs for a completion the workflow
-// refused after the route wrote its handoff record.
 const refusedAfterRecordLine = "api: the workflow refused a completion after its handoff record was written"
 
-// implementsWithPullRequest records LEGION-208 in implementing with its pull request open at head.
 func implementsWithPullRequest(t *testing.T, h *harness) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -314,9 +273,6 @@ func implementsWithPullRequest(t *testing.T, h *harness) {
 	}
 }
 
-// enterTestingAgain is the tester's move back to implementing and the implementer's next round,
-// which takes LEGION-208 into testing again, on its next entry, while the tester's claim still
-// serves the entry before it.
 func enterTestingAgain(t *testing.T, h *harness, engine *workflow.Engine, implementer liveClaim) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -330,8 +286,6 @@ func enterTestingAgain(t *testing.T, h *harness, engine *workflow.Engine, implem
 	assertIssuePhase(t, h, phase.Testing)
 }
 
-// testingEntered is LEGION-208's implementer's round, which takes it into testing, and its tester
-// taking that entry's task. It answers the harness, the engine, the implementer and the tester.
 func testingEntered(t *testing.T) (*harness, *workflow.Engine, liveClaim, liveClaim) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -346,8 +300,6 @@ func testingEntered(t *testing.T) (*harness, *workflow.Engine, liveClaim, liveCl
 	return h, engine, implementer, tester
 }
 
-// handoffWrites is each handoff record of word on issue the harness's Dispatch holds, in the order
-// it took them.
 func handoffWrites(h *harness, issue, word string) []writtenHandoff {
 	var of []writtenHandoff
 	for _, w := range h.handoffs.written {
@@ -358,7 +310,6 @@ func handoffWrites(h *harness, issue, word string) []writtenHandoff {
 	return of
 }
 
-// recordsNamed is the handoff record each of role's phases rows on key names, those that name one.
 func recordsNamed(t *testing.T, h *harness, key string, role claim.Role) []string {
 	t.Helper()
 	var named []string

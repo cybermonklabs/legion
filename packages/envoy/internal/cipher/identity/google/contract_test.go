@@ -50,9 +50,6 @@ func TestGoogleRunsTheIdentityContract(t *testing.T) {
 	})
 }
 
-// TestThePersonTypesAreConfiguredOnlyWithAPersonAudience: a broker that accepts no person's
-// sign-in registers the person subject type and the machine actor type unconfigured, so the
-// library refuses either before any handler runs, as the exchange registered them before.
 func TestThePersonTypesAreConfiguredOnlyWithAPersonAudience(t *testing.T) {
 	configured := func(c google.Config) map[string]bool {
 		t.Helper()
@@ -81,10 +78,6 @@ func TestThePersonTypesAreConfiguredOnlyWithAPersonAudience(t *testing.T) {
 	}
 }
 
-// TestACallerTokenNamingNoVerifiedAccountNamesNoCaller: a sound Google identity token is a
-// caller only by its verified email address; one naming none, or an unverified one, is refused
-// with the API's own sentence, and a token of another issuer is oidc.ErrIssuer,
-// which a reader of several verifiers takes as "not mine".
 func TestACallerTokenNamingNoVerifiedAccountNamesNoCaller(t *testing.T) {
 	ctx := context.Background()
 	issuer := oidctest.New(t)

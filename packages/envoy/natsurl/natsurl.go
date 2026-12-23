@@ -60,9 +60,6 @@ const (
 	TailReason = `it carries a user name or password and names none of the schemes nats, tls, ws and wss, as the part after a comma in a credential does once the list is split on its commas; in a nats or tls list such a URL connected before, but a credential split there has its head dialled and printed as a host: name the URL's scheme, and write a comma in a credential percent-encoded (%2C)`
 )
 
-// schemes are the schemes NATS servers are written with. In a nats or tls list nats.go dials a URL
-// of any other scheme too, as plain NATS; the tail rule refuses one that carries a user name or
-// password.
 var schemes = []string{"nats", "tls", "ws", "wss"}
 
 // Refusal is why nats.go would read server, one trimmed server URL, other than as written, and ""
@@ -71,7 +68,6 @@ var schemes = []string{"nats", "tls", "ws", "wss"}
 // handshake URL does not parse (handshakeRefusal).
 func Refusal(server string) string { return refusal(server, "nats") }
 
-// refusal is Refusal with scheme added where server names none, as nats.go adds its pool's.
 func refusal(server, scheme string) string {
 	if !strings.Contains(server, "://") {
 		server = scheme + "://" + server
@@ -121,7 +117,6 @@ func CheckEntries(urls []string) (dialled []string, position int, reason string)
 	return check(urls, false)
 }
 
-// check is Check, with the tail rule when tail is set.
 func check(urls []string, tail bool) (dialled []string, position int, reason string) {
 	pool := "nats"
 	for index, raw := range urls {
@@ -146,9 +141,6 @@ func check(urls []string, tail bool) (dialled []string, position int, reason str
 	return dialled, 0, ""
 }
 
-// poolScheme is the scheme nats.go gives a later scheme-less URL of a list whose first URL is
-// first: ws or wss when url.Parse reads first, nats:// added where it names none, with a websocket
-// scheme (connScheme), and nats otherwise.
 func poolScheme(first string) string {
 	if !strings.Contains(first, "://") {
 		first = "nats://" + first
@@ -171,11 +163,6 @@ func UserinfoPastHost(parsed *url.URL) bool {
 	return strings.Contains(parsed.Path, "@") || strings.Contains(parsed.RawQuery, "@") || strings.Contains(parsed.Fragment, "@")
 }
 
-// handshakeRefusal is why parsed, a NATS server URL that parsed, fails nats.go's websocket
-// handshake, or "" when it is no websocket URL or one whose handshake URL parses. The handshake
-// builds a URL of the host, the decoded path and the raw query and parses it again, and its error
-// quotes that URL whole, its query, and a token in it, included. The reason names the part that
-// fails: the host alone, or the path and query after it.
 func handshakeRefusal(parsed *url.URL) string {
 	if !strings.EqualFold(parsed.Scheme, "ws") && !strings.EqualFold(parsed.Scheme, "wss") {
 		return ""

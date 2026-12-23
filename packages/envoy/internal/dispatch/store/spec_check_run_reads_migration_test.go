@@ -8,12 +8,8 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-// specCheckRunReadsVersion is the migration that records each attempt of a CI-results run
-// Dispatch read (spec_check_run_reads).
 const specCheckRunReadsVersion = 20261201131239
 
-// insertRunRead writes one read of run 41 of example-org/example-repo at attempt, straight into
-// spec_check_run_reads, with repository, outcome, code, words and results as given.
 func insertRunRead(ctx context.Context, store *Store, repository string, attempt int, outcome string, code, words *string, results int) error {
 	_, err := store.Pool.Exec(ctx, `
 		insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha,
@@ -23,7 +19,6 @@ func insertRunRead(ctx context.Context, store *Store, repository string, attempt
 	return err
 }
 
-// tableExists is whether store's database holds a relation named table.
 func tableExists(t *testing.T, store *Store, table string) bool {
 	t.Helper()
 	var exists bool
@@ -33,8 +28,6 @@ func tableExists(t *testing.T, store *Store, table string) bool {
 	return exists
 }
 
-// runRunReadsDown runs 20261201131239_spec_check_run_reads.down.sql on store's database, as an
-// operator does by hand, and returns its error.
 func runRunReadsDown(t *testing.T, store *Store) error {
 	t.Helper()
 	down, err := migrationFiles.ReadFile("migrations/20261201131239_spec_check_run_reads.down.sql")
@@ -45,7 +38,6 @@ func runRunReadsDown(t *testing.T, store *Store) error {
 	return err
 }
 
-// runReadsVersionRecorded is whether schema_migrations records the migration's version.
 func runReadsVersionRecorded(t *testing.T, store *Store) bool {
 	t.Helper()
 	var recorded bool
@@ -55,11 +47,6 @@ func runReadsVersionRecorded(t *testing.T, store *Store) bool {
 	return recorded
 }
 
-// TestTheSpecCheckRunReadsMigrationCreatesItsTable: the table is not
-// there before the migration; after it a recorded read and a refused read are kept once under
-// their key, and the table's checks refuse a repository not in lower case, a refusal with no code
-// or no words or a code in lower case, a refusal that counts results, and a recorded read that
-// names a reason.
 func TestTheSpecCheckRunReadsMigrationCreatesItsTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -114,9 +101,6 @@ func TestTheSpecCheckRunReadsMigrationCreatesItsTable(t *testing.T) {
 	}
 }
 
-// TestTheSpecCheckRunReadsDownMigrationRefusesATableThatHoldsARead: with one read in the table the
-// down migration fails with SQLSTATE 55000 and words that say the results of the reads stay and
-// would be written again, and the read and the migration's version row both remain.
 func TestTheSpecCheckRunReadsDownMigrationRefusesATableThatHoldsARead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -143,8 +127,6 @@ func TestTheSpecCheckRunReadsDownMigrationRefusesATableThatHoldsARead(t *testing
 	}
 }
 
-// TestTheSpecCheckRunReadsDownMigrationDropsAnEmptyTable: on an empty table the down migration
-// drops the table and deletes the version row, so the next migrate applies it again.
 func TestTheSpecCheckRunReadsDownMigrationDropsAnEmptyTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

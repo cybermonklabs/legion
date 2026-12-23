@@ -26,7 +26,6 @@ import (
 
 const delegationOnlyCode = "DELEGATION_ONLY_TOKEN"
 
-// Reflection keeps the same handler assertions runnable before the verifier gains its opt-in.
 func serveDelegationForTest(options *ciphertoken.Options) {
 	field := reflect.ValueOf(options).Elem().FieldByName("ServesDelegation")
 	if field.IsValid() && field.CanSet() && field.Kind() == reflect.Bool {
@@ -184,8 +183,6 @@ func requireDelegationRefusal(t *testing.T, what string, response *httptest.Resp
 	}
 }
 
-// A keyed replay answers the resource as it now stands (TestAReplayKeepsTheFirstAnswersShape),
-// so the record's id and recorded actor, not the bytes, show which write it replayed.
 func requireDelegationReplay(t *testing.T, what string, first, again *httptest.ResponseRecorder) {
 	t.Helper()
 	var original, replay struct {
@@ -224,8 +221,6 @@ type delegationScene struct {
 	conversation    string
 }
 
-// deliveredMessage waits for the relay's committed receipt before a test reads its effects.
-// Subscribe before the write so a fast relay cannot publish the receipt before the wait begins.
 func (rig *delegationAPIRig) deliveredMessage(t *testing.T, create func() string) string {
 	t.Helper()
 	published, stop := rig.deps.Events.Subscribe()

@@ -12,21 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// Migrate applies each migration of all this database has not recorded, in the order of all, and
-// reports how many it applied. A migration and its schema_version row commit together, so a
-// half-applied schema is not a state the daemon can boot into. It runs in the boot class, whatever
-// class ctx names.
-//
-// It reads every version schema_version records once, in one read-only transaction
-// (recordedVersions), and applies only a migration that read does not show. A boot of a database
-// that records every migration therefore opens that one transaction and none for any migration. An
-// apply for each migration would spend a connection, a transaction, the lock and a session reset on
-// each of them. The read is part of boot, so a row an operator deleted before boot, as a
-// migration's way back does to re-arm it (20261111225552_phase_entry.up.sql), reads as missing, and
-// its migration is applied. A migration the read shows missing still goes through applyMigration,
-// which takes the lock and checks the version inside its own transaction: when two daemons boot
-// beside each other and both read a migration as missing, the one that takes the lock second finds
-// the version recorded, so no migration is applied twice.
 func (p *Pool) Migrate(ctx context.Context, all []migrations.Migration) (int, error) {
 	ctx = InClass(ctx, ClassBoot)
 	var recorded map[int]bool
@@ -37,7 +22,6 @@ func (p *Pool) Migrate(ctx context.Context, all []migrations.Migration) (int, er
 	})
 	switch {
 	case readErr != nil:
-		// recordedVersions names the step that failed; only the transaction's own errors get one.
 		return 0, readErr
 	case err != nil:
 		return 0, fmt.Errorf("read schema_version: %w", err)
@@ -58,11 +42,6 @@ func (p *Pool) Migrate(ctx context.Context, all []migrations.Migration) (int, er
 	return applied, nil
 }
 
-// recordedVersions is every version schema_version records: the set Migrate reads once, before it
-// applies anything. A database without the schema_version table records none: migration 1 is what
-// creates it. The cast holds the result at bigint whichever type the column has, so a connection
-// that read the versions before a timestamped migration widened the column is not left with a
-// cached plan whose result type changed.
 func recordedVersions(ctx context.Context, tx pgx.Tx) (map[int]bool, error) {
 	exists, err := SchemaVersionExists(ctx, tx)
 	if err != nil || !exists {
@@ -83,11 +62,6 @@ func recordedVersions(ctx context.Context, tx pgx.Tx) (map[int]bool, error) {
 	return recorded, nil
 }
 
-// applyMigration runs one migration unless the database already records it, and reports whether it
-// ran. The check, the migration and the record share one transaction on a session of its own
-// (Session.Migrate), which holds the migration lock to its end and resets the session before its
-// connection goes back. A failed reset does not change the answer: the migration has already
-// committed or rolled back, and the connection is closed, not pooled.
 func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migration) (bool, error) {
 	session, err := p.Session(ctx)
 	if err != nil {
@@ -120,9 +94,6 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 	return ran, nil
 }
 
-// MigrationTx is the transaction of one migration (Session.Migrate). Its statements are a
-// migration's own text and the schema_version reads and writes around it, and they pass the
-// argument rule.
 type MigrationTx struct{ tx pgx.Tx }
 
 func (t *MigrationTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -137,10 +108,6 @@ func (t *MigrationTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	return t.tx.QueryRow(ctx, sql, storableArgs(args)...)
 }
 
-// Migrate runs fn in one transaction on the session's connection, after it takes the migration
-// lock (KeyMigrate), which the transaction holds to its end. The session is then reset before its
-// connection goes back (Release): a migration's own text can run a SET without LOCAL, and its
-// stored code can call set_config(..., false), and either stays on the session after the commit.
 func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
 	s.reset = true
 	return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
@@ -151,11 +118,6 @@ func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *
 	})
 }
 
-// widenSchemaVersion makes schema_version.version a bigint when it is still the integer 0001_init
-// created: a 14-digit timestamp version is past int4's 2147483647, so the first such migration a
-// database takes widens the column in its own transaction, before its row goes in. A column already
-// widened is left alone, so this runs once however many timestamped migrations follow, and a
-// database that has yet to create the table (migration 1 is what creates it) has nothing to widen.
 func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
 	var dataType string
 	err := tx.QueryRow(ctx, `select data_type from information_schema.columns
@@ -175,10 +137,6 @@ func widenSchemaVersion(ctx context.Context, tx *MigrationTx) error {
 	return nil
 }
 
-// versionRecorded answers whether this database has already taken a migration. A database without
-// the schema_version table has taken none: migration 1 is what creates it. The parameter is a
-// bigint whatever the column still is: a 14-digit version has to reach the comparison to answer
-// that it was never applied, which is what makes the widening run.
 func versionRecorded(ctx context.Context, tx *MigrationTx, version int) (bool, error) {
 	exists, err := SchemaVersionExists(ctx, tx)
 	if err != nil || !exists {
@@ -191,7 +149,6 @@ func versionRecorded(ctx context.Context, tx *MigrationTx, version int) (bool, e
 	return recorded, nil
 }
 
-// SchemaVersionExists reports whether the schema_version table exists, which migration 1 creates.
 func SchemaVersionExists(ctx context.Context, q interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }) (bool, error) {

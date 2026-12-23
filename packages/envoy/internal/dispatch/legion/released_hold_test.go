@@ -11,25 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The runs and stores of the daemons the tests name B and C, besides INFRA's first.
 const (
 	bRun, bStore = "3c9e5a71-8b2d-4f06-a4e1-7d0b6c2f9a38", "9a4f2c6e-1d7b-4e38-b5a0-2e8c7f1d6b49"
 	cRun, cStore = "6f1b8d2a-4e7c-4a59-9d3b-0c5e2a7f8b16", "1e7c3b9d-5a2f-4c86-8e0b-4d6a1f9c2e73"
 )
 
-// windowed has every whole read of the rig's intakes wait readWindow at the most for a daemon's
-// answer (Intake.stateOptions), rather than the production RequestTimeout. It is the rig's own
-// client option, not a change of http.DefaultTransport, so it gives no other test's reads this
-// window. The window runs on the wall clock and ends any read that has not completed, including
-// one the daemon has not yet taken. Such a read is recorded but not served (requireReadsServed).
-// Call it before start.
 func (r *intakeRig) windowed(readWindow time.Duration) {
 	r.t.Helper()
 	r.stateOptions = append(r.stateOptions, WithTimeout(readWindow))
 }
 
-// finishedThrough reports whether the intake has acknowledged every message through stream sequence
-// seq, and holds none.
 func (r *intakeRig) finishedThrough(seq uint64) func() bool {
 	return func() bool {
 		info := r.consumerInfo()
@@ -37,8 +28,6 @@ func (r *intakeRig) finishedThrough(seq uint64) func() bool {
 	}
 }
 
-// handBacksOf is how many times each message went back to the stream holding its project's owed
-// read, by its stream sequence (heldLine).
 func (r *intakeRig) handBacksOf() map[uint64]int {
 	handBacks := map[uint64]int{}
 	for _, line := range r.logRecords(heldLine) {
@@ -49,27 +38,6 @@ func (r *intakeRig) handBacksOf() map[uint64]int {
 	return handBacks
 }
 
-// TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt: R3 applies no message of a daemon the
-// setting named before, and a message holds the durable's ack floor for about 11 minutes at the
-// most. A write of the setting that names another daemon ends the hold of the message that holds
-// the project's owed read, whatever store that message is of (released_holders): the message is
-// finished unapplied at its next delivery, holds no read and makes none, and endHold says whether
-// it marks the message's store as no daemon of the project. Here it marks each held message's
-// store, which is neither the cursor's (no read of B or C is good) nor INFRA's first, the store
-// the write recorded. INFRA's setting names B, which never answers: each read of it fails at its
-// stall (fakeDaemon.stalls) and moves the intake's clock RequestTimeout on, as a read that waits
-// out the production window does, so a read that fails is due again at once. B's own message
-// holds the owed read and goes back to the stream after each read it makes. Then the setting names
-// C, which never answers either, and C's own message holds the read in its turn; then the setting
-// names D. Each held message's hand-back is armed on the rig's clock for holdAtLeast, and the stall
-// of the write's starting read, which moves that clock RequestTimeout on, brings the message back
-// while that read is in flight. Each held message is finished within readWindow and a second of
-// the write after it: its next delivery waits on the project's runner behind the write's starting
-// read at the most. A read ends at its stall, so that bound holds whether or not the message waited
-// for a read or made one; the order does not: once the message is finished, and INFRA's runner has
-// run what was queued on it, the daemon the write names has served the write's starting read
-// alone. No message goes back to the stream more than stateMaxHolds times, and each read reaches
-// its daemon once. readWindow (windowed) is a guard for a read that must not hang.
 func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 	t.Parallel()
 	const readWindow = 3 * time.Second
@@ -81,9 +49,6 @@ func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 	rig.awaitStartingRead("INFRA")
 	stall := func() { rig.clock.advance(RequestTimeout) }
 
-	// hold waits until named has served a read and INFRA's cursor owes one, as named's failed
-	// starting read leaves it, then publishes a message of named's in store under run, waits for
-	// that message to go back to the stream holding the read, and answers its stream sequence.
 	hold := func(name string, named *fakeDaemon, run, store string) uint64 {
 		t.Helper()
 		rig.waitFor(time.Minute, func() bool { return named.served() >= 1 && cursorOf(t, rig.database, "INFRA").readOwed }, func() string {
@@ -96,11 +61,6 @@ func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 		})
 		return held
 	}
-	// write names named in INFRA's setting, waits for held to be finished, and fails unless that
-	// took less than readWindow and a second, named has served the write's starting read alone by
-	// then, held went back to the stream at most once after the write (the hand-back in flight at
-	// the write), and the cursor marks exactly the stores marks as no daemon of INFRA and records no
-	// released holder.
 	write := func(name string, named *fakeDaemon, held uint64, marks []string) {
 		t.Helper()
 		atWrite := rig.handBacksOf()[held]
@@ -116,10 +76,6 @@ func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 			t.Errorf("the held message at %d was finished %s after the write naming %s, want less than %s, the write's starting read of %s and a second",
 				held, took.Round(time.Millisecond), name, readWindow+time.Second, readWindow)
 		}
-		// The message is finished once its next delivery, which the stall of the write's starting
-		// read brought back, has waited behind that read on INFRA's runner and been judged on the
-		// cursor the read left; a barrier on INFRA's runner then runs after whatever it queued
-		// there, so the count of named's reads is final.
 		rig.drained("INFRA")
 		if served := named.served(); served != 1 {
 			t.Errorf("%s served %d reads once the held message at %d was finished, want the write's starting read alone: the message waited for another read of %s, or made one",
@@ -166,18 +122,6 @@ func TestEachWriteOfAnotherDaemonEndsTheHoldOfTheMessageBeforeIt(t *testing.T) {
 	rig.requireReadsServed("INFRA", daemon, b, c, d)
 }
 
-// TestAHeldMessageOfTheStoreASettingNamedBeforeWritesNothingWhenTheNewURLServesThatStore: R3
-// applies every event of the daemon its setting names, past the read's snapshot. INFRA's daemon
-// stops answering after its good starting read at 10: each read of it fails at its stall
-// (fakeDaemon.stalls) and moves the intake's clock RequestTimeout on. A gap's message at 12 holds
-// the owed read, and its hand-back is armed on the rig's clock for holdAtLeast. The setting then
-// names a second URL that serves INFRA's own store at 13: the daemon moved. The write ends the
-// message's hold (released_holders), and the write's starting read of the second URL is good, gives
-// the cursor the store and clears its record (previous_state_id). That read moves no clock, so the
-// message is still out; once the read has landed and the rig is quiet, runUntil moves the rig's
-// clock on to the end of the hand-back. The held message is judged at its next delivery: it is
-// finished unapplied, writes nothing at or below the read's 13, and its store, the cursor's own, is
-// not marked as no daemon of INFRA. Each read reaches its daemon once.
 func TestAHeldMessageOfTheStoreASettingNamedBeforeWritesNothingWhenTheNewURLServesThatStore(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -225,41 +169,9 @@ func TestAHeldMessageOfTheStoreASettingNamedBeforeWritesNothingWhenTheNewURLServ
 	rig.requireReadsServed("INFRA", daemon, relocated)
 }
 
-// TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut: R3-i bounds how long one
-// message holds the durable's ack floor at stateMaxHolds hand-backs, about 11 minutes, and a write
-// of the setting that names another daemon ends the hold of the message that holds the project's
-// owed read: the cursor records that message as released until it comes back
-// (released_holders), and at its next delivery it is finished unapplied, holds no read and makes
-// none. INFRA's setting names A, which refuses every read, so no read gives the cursor a store and
-// no write records one. A's message H1 holds the read that A's failed starting read left owed,
-// which is not due yet. A write naming B ends H1's hold while H1 waits out its hand-back. B's
-// message H2 then holds B's starting read, which is not due either, and a write naming C ends
-// H2's hold before H1 has come back. The cursor records both, H1 first. At their next deliveries
-// both are finished unapplied, each logged once with its own store (writeReleasedLine), neither
-// goes back to the stream again or makes a read, and the record is empty after. C's starting read
-// is made once, by the call that a write's wake deferred to the end of the minute, and no message
-// of A or B is applied.
-//
-// H1 is still out when the write naming C lands by construction, not by a race. The test sets the
-// intake's clock left before A's next read is due, so H1 goes back to the stream for about left,
-// the time until that read is due. B's starting read is due at that same moment, since whole reads
-// of one project start ReadRetryAfter apart whatever the setting names, so H2 goes back until then
-// too. The rig withholds both hand-backs (withholdOf), and neither is due before A's next read is:
-// no move of the rig's clock brings either back meanwhile. Each write lands, its wake handled and
-// the starting point that wake queued run, before the test goes on. Once the write naming C has
-// landed, the test lets both hand-backs go, and one move of the clock by left brings H1, H2 and the
-// call a write's wake deferred back together, none of them due before A's next read, in no fixed
-// order, and the test asserts no order among them.
-//
-// The test catches a cursor that keeps one released holder: the write naming C records H2 over H1,
-// and H1's next delivery is judged as any message's. At 8a18f054 the cursor kept one
-// (released_holder): the write naming C recorded H2 over H1, so H1 was not released and was judged
-// as any message of another store, making C's starting read or holding a store read of C from a
-// count of 1.
 func TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut(t *testing.T) {
 	t.Parallel()
 	const aRun, aStore = "d5a8c3e1-9f2b-4d76-8a0e-3b7c1f6d2e94", "2f9d6b3a-8e1c-4a57-b6d0-9c4e7a1f3b82"
-	// left is how long before A's next read is due H1 goes back to the stream.
 	const left = 15 * time.Second
 	rig := newIntakeRig(t)
 	a := newFakeDaemon(t, "")
@@ -271,11 +183,6 @@ func TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut(t *testing
 	due := lastReadStartedAt(t, rig, "INFRA").Add(ReadRetryAfter)
 	rig.clock.advance(due.Add(-left).Sub(rig.clock.Now()))
 
-	// hold has the daemon named name publish a message of store under run, whose next hand-back the
-	// rig withholds (withholdOf), waits for that message to go back to the stream holding INFRA's
-	// owed read, and answers its stream sequence and the rig's hold of that hand-back. It fails
-	// where the hand-back is due on the intake's clock before INFRA's next read is (due): the read
-	// rule sends a message that holds a read that is not due back until it is.
 	hold := func(name, run, store string) (uint64, *withheldHandBack) {
 		t.Helper()
 		out := rig.withholdOf(rig.lastStreamSeq() + 1)
@@ -290,9 +197,6 @@ func TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut(t *testing
 		}
 		return held, out
 	}
-	// write names named in INFRA's setting, with the write's wake, waits for the write to land, its
-	// wake handled and the starting point that wake queued on INFRA's runner run (a barrier on
-	// INFRA), and answers the messages that INFRA's cursor records as released after the write.
 	write := func(name string, named *fakeDaemon) []int64 {
 		t.Helper()
 		if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
@@ -318,12 +222,6 @@ func TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut(t *testing
 	if released, want := write("C", c), []int64{int64(h1), int64(h2)}; !slices.Equal(released, want) {
 		t.Errorf("INFRA's released holders after the write naming C are %v, want %v: A's message, still out, then B's", released, want)
 	}
-	// H1 and H2 have been out since their hand-backs, which the rig withholds. Let go, each is armed
-	// on the rig's clock for the end of the time that was left until INFRA's next read is due, and
-	// so is the call a write's wake deferred to the end of the minute. The rig's clock reads the wall
-	// clock plus the moves made on it, so each is due a moment after due, by the wall time since the
-	// clock was set left before due at the most: one move of the clock by left passes them all, and
-	// they come back together.
 	h1Out.release()
 	h2Out.release()
 	if next, armed := rig.clock.nextDue(); !armed || next.Before(due) {
@@ -378,17 +276,6 @@ func TestASecondWriteOfAnotherDaemonKeepsTheReleaseOfAMessageStillOut(t *testing
 	}
 }
 
-// markedRig is the rig of the tests of a store marked as no daemon of the project. INFRA's
-// setting names A, read well in the rig's store, then B, whose starting read fails, so no read
-// gives B's store and no write records it, then C, whose starting read is good, in a store of its
-// own. B still publishes, three messages. The first one is of another store than C's: it makes one
-// store read of C, which finds C's store unchanged, so the read marks B's store as no daemon of
-// INFRA (foreign_state_ids), and the message is finished unapplied. B's later messages are
-// finished unapplied at once: none of them makes a read, goes back to the stream or is applied.
-// Each of B's messages is acknowledged once it is judged on INFRA's runner, and a read it makes or
-// calls for (callRead) is queued there before that, so once all three are acknowledged a barrier
-// on INFRA's runner makes the count of C's reads final. markedRig fails unless all of that holds,
-// and answers the rig and B.
 func markedRig(t *testing.T) (*intakeRig, *fakeDaemon) {
 	t.Helper()
 	rig := newIntakeRig(t)
@@ -434,10 +321,6 @@ func markedRig(t *testing.T) (*intakeRig, *fakeDaemon) {
 	return rig, b
 }
 
-// TestADaemonWhoseReadsAllFailedMakesOneReadOnceTheSettingNamesAVerifiedDaemon: R3 reads a project
-// whole only for the reasons it names, and applies no message of a daemon the setting named before.
-// A, then B, whose reads all fail, then C, read well: B's messages make one read at the most, then
-// none, and none of them goes back to the stream or is applied (markedRig).
 func TestADaemonWhoseReadsAllFailedMakesOneReadOnceTheSettingNamesAVerifiedDaemon(t *testing.T) {
 	t.Parallel()
 	rig, _ := markedRig(t)
@@ -449,13 +332,6 @@ func TestADaemonWhoseReadsAllFailedMakesOneReadOnceTheSettingNamesAVerifiedDaemo
 	}
 }
 
-// TestAWriteBackToADaemonMarkedAsNoDaemonOfTheProjectAppliesItsMessages: every write of the setting
-// that resets the cursor clears the marks of stores that are no daemon of the project, since a
-// mark says only that the store is no daemon the setting named before the write. After markedRig,
-// B's store is marked; a minute after the store read that marked it, a write back to B's URL
-// clears the mark, the write's starting read of B is due at once (whole reads of one project start
-// ReadRetryAfter apart), is good and gives the cursor B's store, and B's next messages are
-// applied, each in turn.
 func TestAWriteBackToADaemonMarkedAsNoDaemonOfTheProjectAppliesItsMessages(t *testing.T) {
 	t.Parallel()
 	rig, b := markedRig(t)
@@ -490,18 +366,6 @@ func TestAWriteBackToADaemonMarkedAsNoDaemonOfTheProjectAppliesItsMessages(t *te
 	}
 }
 
-// TestTheMarksOfStoresThatAreNoDaemonOfTheProjectKeepTheNewestEight: a cursor marks at most 8
-// stores as no daemon of its project, the newest kept (maxForeignStores, marked; item 4 of
-// read-rule-cases' "Where the table differs from the 17:41Z words"). INFRA's daemon is read well,
-// and then nine senders, each in a store of its own, publish in turn, each a minute after the last
-// read on the intake's clock: each message makes one store read, which finds INFRA's store
-// unchanged and marks the message's store. The cursor then marks the newest eight stores. A
-// message of a store still marked makes no read, and the next message of the first sender, whose
-// mark went, makes one store read again, which marks its store as the newest.
-//
-// The test catches a cursor that marks fewer than eight stores, which after the nine senders has
-// no mark of the second sender's store, and one that marks more than eight, which keeps the first
-// sender's mark.
 func TestTheMarksOfStoresThatAreNoDaemonOfTheProjectKeepTheNewestEight(t *testing.T) {
 	t.Parallel()
 	const senders = 9
@@ -514,8 +378,6 @@ func TestTheMarksOfStoresThatAreNoDaemonOfTheProjectKeepTheNewestEight(t *testin
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.start()
 	rig.awaitStartingRead("INFRA")
-	// send has the sender of store publish a message a minute after the last read, so a read it
-	// calls for is due, and waits until the intake has finished every message.
 	send := func(store string) {
 		t.Helper()
 		rig.clock.advance(ReadRetryAfter + time.Second)
@@ -534,9 +396,6 @@ func TestTheMarksOfStoresThatAreNoDaemonOfTheProjectKeepTheNewestEight(t *testin
 	}
 
 	send(stores[4])
-	// The message is acknowledged once it is judged on INFRA's runner (send), and a read it makes
-	// or calls for (callRead) is queued there before that: a barrier on INFRA's runner makes the
-	// count of reads final.
 	rig.drained("INFRA")
 	if served := daemon.served(); served != 10 {
 		t.Errorf("INFRA's daemon served %d reads after a message of a store still marked, want 10: that message made a read", served)

@@ -14,56 +14,23 @@ import (
 	"time"
 )
 
-// standIn is a provider endpoint that records every request it gets and answers each with the next
-// of its replies, or, where every is set, with that one reply however many requests come. A reply
-// is used up only by an answer that went out whole: a request whose answer was lost, its
-// connection dropped or its client gone before the stand-in wrote it, puts its reply back at the
-// head of the script, so the transport's one retry of a call whose connection broke is answered as
-// the call would have been (transport.go, RoundTrip; doc.go, "The retry"). That retry can arrive
-// before the lost call's handler runs again, so every answer's fate is settled before anything a
-// later request gets depends on it: a dropped call is marked lost and its reply put back before
-// its connection closes, and a request that comes while an earlier request's answer is unsettled
-// waits for it to settle, so the earlier one is marked lost, and its reply back, before the later
-// one is answered.
 type standIn struct {
-	server  *httptest.Server
-	mu      sync.Mutex
-	replies []reply
-	// every is the reply to each request, where the endpoint answers every request alike, as
-	// one that redirects does, rather than a script of calls in turn: a request from a client
-	// that is not the run's, reaching its port, takes no reply away from the run's call.
-	every *reply
-	// drops is how many of the first requests have their connection closed with no answer, as
-	// when a call reaches the endpoint and its connection breaks before the answer. Each is a
-	// lost answer, so the reply it would have had answers the next request.
-	drops int
-	// held, where a row sets it (holding), is waited on by the handler of a dropped request
-	// after it closed the connection and before it returns, as a handler the scheduler set aside
-	// there would be: the client's retry then comes while that handler has not run again.
-	held chan struct{}
-	// unsettled is open while the answer to the request in hand has not settled: written whole,
-	// or lost, with the request marked lost and any reply it took put back. It is nil when no
-	// answer is unsettled.
-	unsettled chan struct{}
-	// got is every request the stand-in got, in order, a lost one and its retry each counted.
-	got []recorded
-	// refusesForcedChoice answers a Messages request whose tool_choice forces tool use ("any"
-	// or one named tool) with a 400 and takes no reply, as Anthropic answers it on the models
-	// that refuse forced tool use.
+	server              *httptest.Server
+	mu                  sync.Mutex
+	replies             []reply
+	every               *reply
+	drops               int
+	held                chan struct{}
+	unsettled           chan struct{}
+	got                 []recorded
 	refusesForcedChoice bool
 }
 
-// reply is one response a stand-in gives: an SSE stream, or an error status with a body, or none
-// at all where hold is set.
 type reply struct {
 	status  int
 	body    []byte
 	headers map[string]string
-	// hold, where a row sets it, holds the answer for good: the stand-in sends on hold as the
-	// request arrives, and answers only when the request's context ends, which is no answer, as
-	// an endpoint that has not answered when the run's time runs out. The row receives that send
-	// before it moves the run's clock past the run's bound.
-	hold chan<- struct{}
+	hold    chan<- struct{}
 }
 
 type memoryReply struct {
@@ -111,24 +78,17 @@ func memoryRequest(kind Kind, base http.RoundTripper) Request {
 	}
 }
 
-// noMoreReplies is a stand-in's answer to a request that finds its script spent: a 400, which the
-// run reads as a request error and does not retry, naming the stand-in.
 var noMoreReplies = reply{
 	status: http.StatusBadRequest,
 	body:   []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"the stand-in has no more replies"}}`),
 }
 
-// recorded is a request a stand-in got.
 type recorded struct {
-	path string
-	// query is the request URL's raw query string, exactly as it arrived, so a test can tell
-	// no query string from an empty parameter.
+	path   string
 	query  string
 	header http.Header
 	body   []byte
-	// lost is whether the answer to it never went out: its connection was dropped, or closed
-	// before the stand-in had written the answer whole.
-	lost bool
+	lost   bool
 }
 
 func newStandIn(t *testing.T, replies ...reply) *standIn {
@@ -136,7 +96,6 @@ func newStandIn(t *testing.T, replies ...reply) *standIn {
 	return serveStandIn(t, &standIn{replies: replies})
 }
 
-// newStandInAnsweringEvery is a stand-in that answers every request with r.
 func newStandInAnsweringEvery(t *testing.T, r reply) *standIn {
 	t.Helper()
 	return serveStandIn(t, &standIn{every: &r})
@@ -149,7 +108,6 @@ func serveStandIn(t *testing.T, s *standIn) *standIn {
 	return s
 }
 
-// dropping makes the stand-in close the connection of its first n requests with no answer.
 func (s *standIn) dropping(n int) *standIn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -157,8 +115,6 @@ func (s *standIn) dropping(n int) *standIn {
 	return s
 }
 
-// holding makes the handler of each dropped request wait for held to close after it has closed
-// the connection (standIn.held).
 func (s *standIn) holding(held chan struct{}) *standIn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -166,8 +122,6 @@ func (s *standIn) holding(held chan struct{}) *standIn {
 	return s
 }
 
-// refusingForcedToolUse makes the stand-in answer a forced tool choice with a 400
-// (standIn.refusesForcedChoice).
 func (s *standIn) refusingForcedToolUse() *standIn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -175,13 +129,11 @@ func (s *standIn) refusingForcedToolUse() *standIn {
 	return s
 }
 
-// forcedChoiceRefused is Anthropic's answer to a forced tool choice on a model that refuses one.
 var forcedChoiceRefused = reply{
 	status: http.StatusBadRequest,
 	body:   []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice forces tool use, which this model does not support"}}`),
 }
 
-// forcesToolUse is whether a Messages request body's tool_choice forces tool use.
 func forcesToolUse(body []byte) bool {
 	var request struct {
 		ToolChoice struct {
@@ -198,10 +150,6 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	at := len(s.got) - 1
 	drop := len(s.got) <= s.drops
 	held := s.held
-	// An earlier request's answer that has not settled may yet be lost, which marks that request
-	// lost and puts back any reply it took, so this request is answered only once it has settled:
-	// an answer whose write failed is lost to the client, which may already be retrying, before
-	// its handler learns of it.
 	for s.unsettled != nil {
 		unsettled := s.unsettled
 		s.mu.Unlock()
@@ -231,9 +179,6 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	turn := make(chan struct{})
 	s.unsettled = turn
 	s.mu.Unlock()
-	// settle ends this request's turn, once: an answer written whole keeps any reply it took, and
-	// a lost one marks the request lost and puts that reply back at the head of the script. Every
-	// way out of the handler but an answer written whole is a loss.
 	settled := false
 	settle := func(answered bool) {
 		if settled {
@@ -253,7 +198,6 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	defer settle(false)
 	if drop {
-		// Settled before the close, the moment the client can see the loss.
 		settle(false)
 		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
 			_ = conn.Close()
@@ -277,23 +221,16 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Content-Type", "text/event-stream")
 	}
-	// A row's own headers come last, so a row can answer a 2xx under another content type.
 	for k, v := range next.headers {
 		w.Header().Set(k, v)
 	}
 	if next.status != 0 && next.status != http.StatusOK {
 		w.WriteHeader(next.status)
 	}
-	// The flush puts the answer on the connection now, so a connection that broke under it is
-	// a write error here rather than one the server meets after the handler has returned.
 	_, err := w.Write(next.body)
 	settle(err == nil && http.NewResponseController(w).Flush() == nil)
 }
 
-// requests are the model calls the stand-in got, in order: every request but one whose answer was
-// lost and that the next request asks again, path, query and body alike, as the transport's one
-// retry of a call whose connection broke does. A call and that retry are one model call, and a
-// stand-in that got any request has at least one; attempts has every request.
 func (s *standIn) requests() []recorded {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -309,15 +246,12 @@ func (s *standIn) requests() []recorded {
 	return calls
 }
 
-// attempts are every request the stand-in got, in order: a retry and the call whose answer it
-// replaces are two, as a row about the retry itself counts them.
 func (s *standIn) attempts() []recorded {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]recorded(nil), s.got...)
 }
 
-// decoded is a recorded request's JSON body.
 func (r recorded) decoded(t *testing.T) map[string]any {
 	t.Helper()
 	var body map[string]any
@@ -337,7 +271,6 @@ func (w *sseWriter) event(name string, v any) {
 	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
 }
 
-// anthropicUsage is a Messages API usage object.
 type anthropicUsage struct {
 	Input, Output, CacheWrite, CacheRead int
 }
@@ -349,8 +282,6 @@ func (u anthropicUsage) object() map[string]any {
 	}
 }
 
-// anthropicStream is the event stream the Messages API sends for a message of blocks (each a
-// Messages API content block) that stops for stopReason.
 func anthropicStream(stopReason string, usage anthropicUsage, blocks ...map[string]any) reply {
 	var w sseWriter
 	w.event("message_start", map[string]any{"type": "message_start", "message": map[string]any{
@@ -386,14 +317,10 @@ func anthropicText(text string) map[string]any {
 	return map[string]any{"type": "text", "text": text}
 }
 
-// anthropicTexts is a Messages API text block whose text arrives in several deltas, as a reply
-// the model writes a piece at a time does.
 func anthropicTexts(deltas ...string) map[string]any {
 	return map[string]any{"type": "text", "text": strings.Join(deltas, ""), "deltas": deltas}
 }
 
-// textDeltas are the deltas one text block's text arrives in: the deltas anthropicTexts set, or
-// the whole of the text as one.
 func textDeltas(b map[string]any) []string {
 	if deltas, ok := b["deltas"].([]string); ok {
 		return deltas
@@ -405,12 +332,10 @@ func anthropicThinking(thinking, signature string) map[string]any {
 	return map[string]any{"type": "thinking", "thinking": thinking, "signature": signature}
 }
 
-// anthropicToolUse is a Messages API tool_use block calling name with input as its arguments.
 func anthropicToolUse(id, name string, input any) map[string]any {
 	return map[string]any{"type": "tool_use", "id": id, "name": name, "input": input}
 }
 
-// openaiUsage is a Responses API usage object.
 type openaiUsage struct {
 	Input, Cached, CacheWrite, Output, Reasoning int
 }
@@ -425,9 +350,6 @@ func (u openaiUsage) object() map[string]any {
 	}
 }
 
-// openaiStream is the event stream the Responses API sends for a response of output items, each
-// raw JSON as the response.output_item.done event carries it; incomplete, when set, is the reason
-// the response did not complete.
 func openaiStream(usage openaiUsage, incomplete string, items ...string) reply {
 	seq := 0
 	var w sseWriter
@@ -504,7 +426,6 @@ func openaiReasoning(id, encrypted, summary string) string {
 	return `{"id":"` + id + `","type":"reasoning","encrypted_content":` + quote(encrypted) + `,"summary":[{"type":"summary_text","text":` + quote(summary) + `}]}`
 }
 
-// openaiToolCall is a Responses API function_call item calling name with input as its arguments.
 func openaiToolCall(id, callID, name string, input any) string {
 	arguments, err := json.Marshal(input)
 	if err != nil {
@@ -517,8 +438,6 @@ func openaiMessage(id, text string) string {
 	return `{"id":"` + id + `","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + quote(text) + `,"annotations":[]}]}`
 }
 
-// openaiPhasedMessage is a Responses API message item the model produced in a phase, which the
-// API names on the item itself.
 func openaiPhasedMessage(id, phase, text string) string {
 	return `{"id":"` + id + `","type":"message","role":"assistant","status":"completed","phase":` + quote(phase) +
 		`,"content":[{"type":"output_text","text":` + quote(text) + `,"annotations":[]}]}`
@@ -529,8 +448,6 @@ func quote(s string) string {
 	return string(b)
 }
 
-// chatUsage is a Chat Completions usage object: the prompt and completion counts, the prompt
-// tokens the provider served from its cache, and the reasoning tokens.
 type chatUsage struct {
 	Prompt, Cached, Completion, Reasoning int
 }
@@ -544,8 +461,6 @@ func (u chatUsage) object() map[string]any {
 	}
 }
 
-// chatChunk is one chat.completion.chunk of a Chat Completions stream: its choices and, on the
-// chunk the usage rides in, the usage.
 func chatChunk(choices []any, usage any) map[string]any {
 	c := map[string]any{
 		"id": "chatcmpl-standin", "object": "chat.completion.chunk", "created": 1,
@@ -557,21 +472,14 @@ func chatChunk(choices []any, usage any) map[string]any {
 	return c
 }
 
-// chatDelta is one chunk's single choice: what the reply added, and the finish reason where the
-// reply ended there.
 func chatDelta(delta map[string]any, finish any) []any {
 	return []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}}
 }
 
-// chatStream is the event stream the Chat Completions API sends for a reply whose content
-// arrives in deltas and that stops for finishReason, with the usage chunk the stream is asked
-// for and the [DONE] line that ends it.
 func chatStream(finishReason string, usage chatUsage, deltas ...string) reply {
 	return chatStreamOf(finishReason, usage.object(), deltas...)
 }
 
-// chatStreamOf is chatStream with the usage chunk carrying usage as it is, which a row writes
-// as the raw JSON a provider sends.
 func chatStreamOf(finishReason string, usage any, deltas ...string) reply {
 	var w sseWriter
 	w.event("chunk", chatChunk(chatDelta(map[string]any{"role": "assistant", "content": ""}, nil), nil))
@@ -584,11 +492,6 @@ func chatStreamOf(finishReason string, usage any, deltas ...string) reply {
 	return reply{body: w.Bytes()}
 }
 
-// chatRefusalStream is the event stream Chat Completions sends for a reply the model refused:
-// the refusal arrives in the choice's delta, as OpenAI streams one, or on the choice's whole
-// message, as a gateway that answers a stream request with the whole reply sends it. Either
-// shape stops for "stop" and carries no content at all, so a refusal the body is not read for
-// reaches the caller as an empty answer.
 func chatRefusalStream(refusal string, whole bool) reply {
 	var w sseWriter
 	w.event("chunk", chatChunk(chatDelta(map[string]any{"role": "assistant", "content": ""}, nil), nil))

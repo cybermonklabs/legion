@@ -22,8 +22,6 @@ import (
 func TestEveryReaderReadsTheProjectsOfBothCredentials(t *testing.T) {
 	t.Parallel()
 	t.Run("a pending request now on a credential naming PRIV", func(t *testing.T) {
-		// The request comes from a pod that names no person, so every signed-in person's list
-		// reads it (everyonesPod).
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, podKey := everyonesPod(t, m, "pod-r-shared", "")
 		req, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "rotate the shared key", "SHARED_KEY"), "")
@@ -58,8 +56,6 @@ func TestEveryReaderReadsTheProjectsOfBothCredentials(t *testing.T) {
 	})
 
 	t.Run("a grant whose asking credential names PRIV", func(t *testing.T) {
-		// A group grant lets both members list it, but unlike a named person's grant it must
-		// still pass maySeeRecord. Only insider may see PRIV.
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		retag(t, m, policytest.Secret("GROUP_KEY", approversForm, policy.TierHuman, "group-v1"))
 		withGroupApprovers(t, m, rulesProfiles(t, proxyrules.Rules{}), insider, outsider)
@@ -73,8 +69,6 @@ func TestEveryReaderReadsTheProjectsOfBothCredentials(t *testing.T) {
 			t.Fatalf("ApplyDecision(GROUP_KEY) = %+v, %v; want a grant", decision, err)
 		}
 		grantID := decision.GrantID
-		// An adoption moves the grant and its request to a pod of another account, one no
-		// operator's entry maps to a project; the record keeps the pod that asked.
 		second, _ := newServiceEnrollment(t, m.Store, fixtureService, "system:serviceaccount:example:moved", "pod-g-moved-"+t.Name())
 		if _, err := m.Store.Pool.Exec(t.Context(), `with moved as (update grants set enrollment_id=$2 where id=$1 returning request_id)
 			update requests set enrollment_id=$2 where id=(select request_id from moved)`, grantID, second); err != nil {
@@ -87,8 +81,6 @@ func TestEveryReaderReadsTheProjectsOfBothCredentials(t *testing.T) {
 		if listed := approverGrants(t, m, outsider); !slices.Contains(listed, grantID) {
 			t.Fatalf("GrantsForApprover(%s) after the move = %v; want the group grant, which names no private project", outsider, listed)
 		}
-		// The asking pod's account is mapped to PRIV here directly, standing in for any way the
-		// projects of the two credentials come to differ.
 		set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: privProject, Person: insider}})
 		if err != nil {
 			t.Fatalf("exchange.NewSet: %v", err)

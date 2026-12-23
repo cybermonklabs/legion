@@ -41,8 +41,6 @@ func describeError(err error) string {
 	return fmt.Sprintf("%T: %v", err, err)
 }
 
-// A room is driven through the corpus (driveCorpusRooms), read at each point the driver compares
-// at: before the room's first transaction and after each of its browser edits.
 func TestTheSettlementTreeReadMatchesTheReadPointsTreeAcrossTheCorpus(t *testing.T) {
 	t.Parallel()
 	reads, documents := driveCorpusRooms(t, func(t *testing.T, at corpusRoom) {
@@ -53,9 +51,6 @@ func TestTheSettlementTreeReadMatchesTheReadPointsTreeAcrossTheCorpus(t *testing
 	t.Logf("%d reads compared over %d corpus documents", reads, documents)
 }
 
-// A room whose document is outside the schema or holds an element this build cannot read:
-// treePoint, readPoint (through stateTree) and liveTree refuse it alike, with OutsideSchemaError
-// for an element outside the schema and NewerContentError for an unknown element.
 func TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -149,9 +144,6 @@ func lastParagraphText(t *testing.T, live *crdt.Doc) *crdt.YXmlText {
 	return texts[len(texts)-1]
 }
 
-// A resident room the service serves, with the marks, the anchor and the table a real document
-// carries: the service's settlement read (treePoint) is the read point's state decoded and read
-// (atPoint, stateTree), at the same point in the same room instance.
 func TestTheSettlementTreeReadOfAResidentRoomMatchesTheReadPointsTree(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

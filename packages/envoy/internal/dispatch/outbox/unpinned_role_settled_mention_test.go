@@ -11,20 +11,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A comment with two mentions this read can name no holder for, one settled and one live, keys
-// the forward bound for the holder of its role route by that live mention, as a comment with
-// that one mention alone does (TestACopyAnUnnamedRoleMentionMayBePinnedToCarriesThatMentionsKey):
-// a settled attempt is in no unpinned reading at all - only an attempt whose send is still
-// coming is recorded, live or past its lease (loadMentionDeliveries,
-// unpinnedRoleMentions.record) - so one key stands for the one mention still owed, and the
-// forward carries it and goes in the pass that reads the event rather than waiting
-// (unpinnedRoleMentions.keyFor, mentionHolds.waitsForAnUnnamedMention, roleFallbackKey).
-//
-// That is what makes this the one-target arm rather than the two-target one
-// (TestTwoUnpinnedRoleMentionsHoldTheirCopiesAsBefore,
-// TestAForwardWaitsForALiveUnnamedMentionBesideALapsedOne): two mentions of the comment named no
-// session, but only one of them can still be pinned anywhere, and a key that stands for one
-// mention stands beside no other.
 func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.T) {
 	t.Parallel()
 	const routed = "routed-to-a-session-the-live-mention-may-name"
@@ -51,12 +37,8 @@ func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body, Mentions: []model.Mention{
 				{Target: settledTarget, Delivery: "steer"}, {Target: liveTarget, Delivery: "steer"}}},
-			// No suppression: the route is another role than either mention's target.
 		},
 	})
-	// The first mention's sender resolved its role to no session and failed the attempt, which
-	// settles it: no send of it is owed, and it names no session for any copy to be keyed by.
-	// The second stays live through the test and can be pinned to this very holder.
 	seedDelivery(t, rig.database, commentID, settledTarget, "", "failed")
 	seedDelivery(t, rig.database, commentID, liveTarget, "", "pending")
 
@@ -76,17 +58,6 @@ func TestAForwardCarriesTheKeyOfALiveUnnamedMentionBesideASettledOne(t *testing.
 	}
 }
 
-// The same comment with the surviving mention past the lease the outbox waits a send out for:
-// the forward carries that mention's key and goes in the pass that reads the event, as it does
-// for a comment whose one unpinned mention is past its lease
-// (TestAForwardCarriesTheKeyOfAnUnnamedMentionPastItsLease). The settled attempt beside it is in
-// no unpinned reading (loadMentionDeliveries), so one key stands for the resend still owed and
-// the forward waits for nothing (unpinnedRoleMentions.keyFor,
-// mentionHolds.waitsForAnUnnamedMention).
-//
-// It is the arm that holds TestAForwardWaitsForTwoUnnamedMentionsPastTheirLease narrow: two
-// mentions past that lease wait, because no key can serve both, and the same comment with one of
-// them settled does not, because then one key serves the one that is left.
 func TestAForwardCarriesTheKeyOfALapsedUnnamedMentionBesideASettledOne(t *testing.T) {
 	t.Parallel()
 	const routed = "routed-to-a-session-the-lapsed-mention-may-name"
@@ -116,9 +87,6 @@ func TestAForwardCarriesTheKeyOfALapsedUnnamedMentionBesideASettledOne(t *testin
 				{Target: settledTarget, Delivery: "steer"}, {Target: lapsedTarget, Delivery: "steer"}}},
 		},
 	})
-	// The first mention's sender resolved its role to no session and failed the attempt; the
-	// second's died with the send in flight, so the delivery sweep owes it a resend and the
-	// outbox waits it out no longer (model.MentionResumedSQL).
 	seedDelivery(t, rig.database, commentID, settledTarget, "", "failed")
 	seedDelivery(t, rig.database, commentID, lapsedTarget, "", "resumed")
 
@@ -138,17 +106,6 @@ func TestAForwardCarriesTheKeyOfALapsedUnnamedMentionBesideASettledOne(t *testin
 	}
 }
 
-// A comment whose one mention this read can name no holder for has settled by the first read
-// holds nothing back and keys nothing: no send of it is owed, so the forward to the holder of
-// the comment's role route goes in that pass, and the attempt names no session, so no settled
-// mention of this holder keys the copy either - it carries the event's own key under
-// contracts.RoleForwardDedupePrefix, the key of a copy no mention of the comment stands behind
-// (roleFallbackKey, contracts.RoleForwardDedupeKey).
-//
-// It is the floor of the same matrix: with that mention live or past its lease the copy carries
-// the mention's own key (TestACopyAnUnnamedRoleMentionMayBePinnedToCarriesThatMentionsKey,
-// TestAForwardCarriesTheKeyOfAnUnnamedMentionPastItsLease), and a key minted for a mention
-// nothing is owed of would be a key no send of this comment will ever repeat.
 func TestAForwardGoesUnkeyedOnceTheOneUnnamedMentionHasSettled(t *testing.T) {
 	t.Parallel()
 	const routed = "routed-to-a-session-no-mention-of-the-comment-reaches"
@@ -175,8 +132,6 @@ func TestAForwardGoesUnkeyedOnceTheOneUnnamedMentionHasSettled(t *testing.T) {
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
 		},
 	})
-	// The sender resolved the role to no session and failed the attempt before the outbox read
-	// the event: the mention is settled, and it named no session on its way out.
 	seedDelivery(t, rig.database, commentID, target, "", "failed")
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})

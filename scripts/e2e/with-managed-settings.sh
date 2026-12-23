@@ -1,26 +1,4 @@
 #!/usr/bin/env bash
-# with-managed-settings.sh — runs a command with a managed-settings file at
-# /etc/claude-code/managed-settings.json on a machine whose /etc this account cannot write.
-#
-# Claude Code reads a machine's managed settings from /etc/claude-code/managed-settings.json, and
-# a guard built into it seats itself only when that file turns its feature on, so a proof of such
-# a guard needs the file in place and nothing else will do. A Legion issue pod runs as an
-# unprivileged account: /etc there is root's, and no run may write it even if it could, since
-# every session in the pod would then read what one proof left behind. So this script makes a user
-# namespace and a mount namespace of its own, where the caller is root and the mount table is the
-# run's own, bind-mounts a directory it built over /etc, and runs the command there. Nothing
-# outside the namespace changes, and both namespaces are gone when the command exits.
-#
-# The directory it binds is built here, so a caller needs no prepared tree: every entry of /etc
-# this account can read is copied into it (a root-only file such as /etc/shadow is not, and the
-# run says on stderr how many lines of refusal the copy made), and the file the caller names is
-# written under it as claude-code/managed-settings.json.
-#
-# The command runs as the account that started it: a second, nested user namespace maps the
-# namespace's root back to the caller's own uid and gid. Claude Code refuses to run as root with
-# permissions bypassed, which is how a proof runs it, and a file the command writes in the
-# caller's directories stays the caller's. --as-root leaves the command root inside the namespace.
-#
 #   bash scripts/e2e/with-managed-settings.sh --settings <file> [--etc <dir>] [--as-root]
 #       -- <command> [argument...]
 #
@@ -29,11 +7,6 @@
 #   --etc <dir>        the directory built and bound over /etc; it must hold no entry yet
 #                      (default: a fresh directory under TMPDIR, kept, and named on stderr)
 #   --as-root          run the command as root inside the namespace, rather than as the caller
-#
-# Everything it says of its own goes to stderr, so the command's stdout is the command's alone.
-#
-# Exit status: the command's own; 2 refused (an input is missing or unreadable, unshare is absent,
-# or the kernel refuses the namespaces).
 set -euo pipefail
 
 readonly me=with-managed-settings

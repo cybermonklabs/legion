@@ -8,7 +8,6 @@ go_library(
     deps = ["//packages/envoy/internal/contracts"],
 )
 
-# The digest table e2e/heavy-bodies-digests.test.ts of //packages/dispatch reads.
 # keep
 filegroup(
     name = "reads_dispatch",
