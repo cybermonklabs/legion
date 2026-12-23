@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { type ComponentType, type ReactNode, useEffect, useId, useRef } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
@@ -62,6 +62,7 @@ export interface DisplayMenuProps {
   /** The height of a choice's row in place of the menu's own 44 px, for a page that draws its
    *  list lines at heights of its own (the new issue page's `pageListLine`). */
   readonly optionClassName?: string;
+  readonly renderPanel?: ComponentType<Omit<DisplayMenuProps, "renderPanel">>;
   /** `menuitem` where a menu holds the display menu as one of its items: the control bar's
    *  **More** below 640 px of the bar's width on the Inbox (`MoreMenu`), which draws it in its
    *  own item's look (`appearance`). */
@@ -180,7 +181,11 @@ function Choice({
  * type parameter cannot stand for all of them. The caller, which knows each section's own type,
  * narrows the value it is handed back.
  */
-export function DisplayMenu({
+export function DisplayMenu({ renderPanel: Panel, ...props }: DisplayMenuProps): ReactNode {
+  return Panel === undefined ? <RadioDisplayMenu {...props} /> : <Panel {...props} />;
+}
+
+function RadioDisplayMenu({
   appearance,
   closeOnChoice = false,
   label,
