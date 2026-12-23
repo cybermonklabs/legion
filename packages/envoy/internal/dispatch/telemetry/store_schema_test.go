@@ -345,8 +345,10 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // the views of the versions, prompts and blockers migration, of the acceptance and edges migration
 // and of the project deploys migration, each of which it reads through its public view; the
 // prerequisite edges migration's records and waits, which it reads only as edges through
-// issue_blocked_by_edges_public; the step and repository CI views, each of which it reads through
-// its public view, and their inputs; the review rounds' table and view, the view of which it reads
+// issue_blocked_by_edges_public; the stored blocker waits and edges and their rules
+// (storedBlockerObjects), which it reads through the blocker views' public views; the step and
+// repository CI views, each of which it reads through its public view, and their inputs; the
+// review rounds' table and view, the view of which it reads
 // through its public view; and Dispatch's views (dispatchReadViews), each read through its public
 // view too. events.github_rate's malformed count, events.github_rate_malformed, names no project,
 // and legion_reader reads it.
@@ -358,13 +360,20 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "tree_fact_rows",
 	"state_unknown_intervals", "pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
-	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects)
+	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
+	storedBlockerObjects)
 
 // storedCIObjects are the table and views of 20261223060000_stored_ci_segments that legion_reader does
 // not read: the CI rows the CI refresh stores, the set forms of the CI views that it reads, the design
 // gates' set form the timeline refresh reads, and the stored visit segments the two segment views read.
 var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
 	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments"}
+
+// storedBlockerObjects are the tables and views of 20261223110000_blocker_waits_stored that
+// legion_reader does not read: the rules of the blocker waits and the blocked-by edges, which the
+// refreshes read, and the snapshots they store, which legion_reader reads through
+// issue_blocker_waits_public, issue_blocker_waits_summary_public and issue_blocked_by_edges_public.
+var storedBlockerObjects = []string{"issue_blocker_waits_rules", "issue_blocked_by_edges_rules", "issue_blocker_wait_rows", "issue_blocked_by_edge_rows"}
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, the visit versions of

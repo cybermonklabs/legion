@@ -232,6 +232,8 @@ CONTAINER_PARTS = {
         "TestThePromptsCountDeliveriesNotSends",
         "TestTheReleaseAResumedSessionLoaded",
         "TestTheSpecAndPlanVersionsOfAnIssue",
+        "TestTheStoredBlockedByEdgesEqualTheLiveView",
+        "TestTheStoredBlockerWaitsEqualTheLiveViews",
     ],
 }
 
@@ -284,6 +286,7 @@ go_test(
     name = "telemetry_test",
     srcs = [
         "acceptance_edges_test.go",
+        "blocker_waits_stored_test.go",
         "ci_wait_test.go",
         "ci_wait_volume_test.go",
         "design_gate_golden_test.go",
