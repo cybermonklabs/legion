@@ -260,39 +260,42 @@ daemon_go_fetch_jj() {
 daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1" && git -C "$root" rev-list --objects --filter=blob:none "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
 # shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_modules() {
-  local tree=$work/modules cache cache_dir proxy dir want work_file
+  local tree=$work/modules cache cache_dir proxy dir want work_file use_dir
   mkdir -p "$tree" || return 1
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}" || return 1
   cache=$(go env GOMODCACHE) || return 1
   cache_dir=$(realpath -ms -- "$cache/cache") || return 1
   proxy=$(go env GOPROXY) || return 1
   proxy="file://$cache/cache/download,$proxy"
-  : > "$work/module-downloads.json" || return 1
-  # The graph reads .mod files for versions that go mod download -json does not list.
-  local -a trace=(strace -f -qq -xx -s 4096 -z -e trace=open,openat,openat2,rename,renameat,renameat2
-    -A -o "$work/module-downloads.trace" --)
-  : > "$work/module-downloads.trace" || return 1
-  "${trace[@]}" true || {
-    echo 'daemon-go-job: creating a Go module archive needs strace with permission to trace Go' >&2
-    return 1
-  }
+  : > "$work/module-downloads.json" &&
+    : > "$work/module-graph" &&
+    : > "$work/module-replacements.json" || return 1
   for dir in "${module_dirs[@]}"; do
     GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
-      "${trace[@]}" go -C "$tree/$dir" mod download -json >> "$work/module-downloads.json" || {
+      go -C "$tree/$dir" mod download -json >> "$work/module-downloads.json" || {
         jq -r '.Error // empty' "$work/module-downloads.json" >&2
         return 1
       }
+    # Go reads older versions' .mod files when it resolves the module graph.
+    GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
+      go -C "$tree/$dir" mod graph >> "$work/module-graph" || return 1
   done
   for dir in "${module_dirs[@]}"; do
     work_file=$(GOWORK=auto go -C "$tree/$dir" env GOWORK) || return 1
     if [ -n "$work_file" ] && [ "$work_file" != off ]; then
       want=$(go work edit -json "$work_file") || return 1
+      jq -r '.Use[]?.DiskPath' <<<"$want" > "$work/module-uses" || return 1
+      while IFS= read -r use_dir; do
+        [[ $use_dir = /* ]] || use_dir=${work_file%/*}/$use_dir
+        go mod edit -json "$use_dir/go.mod" >> "$work/module-replacements.json" || return 1
+      done < "$work/module-uses"
     else
       want=$(go mod edit -json "$tree/$dir/go.mod") || return 1
     fi
+    printf '%s\n' "$want" >> "$work/module-replacements.json" || return 1
     want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
     GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS=-modcacherw \
-      "${trace[@]}" go -C "$tree" mod download -json "golang.org/toolchain@v0.0.1-$want.linux-amd64" >> "$work/module-downloads.json" || {
+      go -C "$tree" mod download -json "golang.org/toolchain@v0.0.1-$want.linux-amd64" >> "$work/module-downloads.json" || {
         jq -r '.Error // empty' "$work/module-downloads.json" >&2
         return 1
       }
@@ -305,38 +308,32 @@ daemon_go_modules() {
       | if startswith($prefix + "download/") then ltrimstr($prefix)
         else error("Go returned a path outside its module download cache") end
     ' "$work/module-downloads.json" &&
+    jq -rc '[.Replace[]? | [.Old.Path, (.Old.Version // ""), .New.Path, (.New.Version // "")]]' \
+      "$work/module-replacements.json" > "$work/module-replacements.list" &&
     python3 -c '
-import fcntl, os, re, shutil, sys
-cache, trace_file, snapshot, snapshot_list = sys.argv[1:]
-prefix = os.fsencode(cache + "/")
-path_arg = re.compile(rb"\"((?:\\x[0-9a-f]{2})+)\"")
-checksums = set()
-with open(trace_file, "rb") as trace:
-    for line in trace:
-        for arg in path_arg.findall(line):
-            path = bytes.fromhex(arg.replace(b"\\x", b"").decode())
-            if not path.startswith(prefix + b"download/"):
-                continue
-            name = path[len(prefix):]
-            if b"/@v/" in name and name.endswith(b".mod"):
-                sys.stdout.buffer.write(name + b"\n")
-            elif re.fullmatch(rb"download/sumdb/[^/]+/(?:lookup|tile)/.+", name):
-                checksums.add(name)
+import json, sys
+from pathlib import Path
 
-# Go rewrites these files in place under flock, unlike the module metadata.
-os.makedirs(snapshot, exist_ok=True)
-with open(snapshot_list, "wb") as files:
-    for name in sorted(checksums):
-        target = os.path.join(os.fsencode(snapshot), name)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(prefix + name, "rb") as src, open(target, "wb") as dst:
-            fcntl.flock(src, fcntl.LOCK_SH)
-            shutil.copyfileobj(src, dst)
-        files.write(name + b"\n")
-' "$cache_dir" "$work/module-downloads.trace" "$work/checksums" "$work/checksums.list"
+cache, graph, replacements = map(Path, sys.argv[1:])
+def escape(value):
+    return "".join("!" + char.lower() if "A" <= char <= "Z" else char for char in value)
+
+# Graph edges name the original module even when Go reads a replacement.
+versions = {tuple(node.rsplit("@", 1)) for node in graph.read_text().split() if "@v" in node}
+by_path = {}
+for path, version in versions:
+    by_path.setdefault(path, set()).add(version)
+for line in replacements.read_text().splitlines():
+    for old_path, old_version, new_path, new_version in json.loads(line):
+        if new_version and old_path in by_path and (not old_version or old_version in by_path[old_path]):
+            versions.add((new_path, new_version))
+for path, version in versions:
+    name = f"download/{escape(path)}/@v/{escape(version)}.mod"
+    if (cache / name).is_file():
+        print(name)
+' "$cache_dir" "$work/module-graph" "$work/module-replacements.list"
   } | LC_ALL=C sort -u > "$work/module-downloads.list" || return 1
-  tar -C "$cache_dir" -cf "$1" --dereference --no-recursion --verbatim-files-from -T "$work/module-downloads.list" \
-    -C "$work/checksums" -T "$work/checksums.list"
+  tar -C "$cache_dir" -cf "$1" --dereference --no-recursion --verbatim-files-from -T "$work/module-downloads.list"
 }
 # daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
 # of the tested tree's packages/envoy/go.mod and go.sum (nats_tree) with lib/daemon-go-job-run.sh's

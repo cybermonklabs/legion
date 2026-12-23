@@ -54,7 +54,6 @@ The runner reuses an executable on `PATH` only if both its version and SHA-256 m
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The client needs `gcc`, `ldd`, `sha256sum` and `python3` for `install.sh --identity`, beside git, jq, kubectl and gcloud.
-To create a Go module archive on a bucket miss, the client also needs `strace` and permission to trace its own Go processes.
 The optional `namespace` defaults to `builds`.
 The bucket holds Job inputs and output, and the kubeconfig names the MultiKueue manager.
 
@@ -89,8 +88,7 @@ No other branch and no tag is there.
 When a test reads a file of another commit, git fetches it from GitHub, as a filtered clone does.
 The bucket keeps a Go module archive under `out/builds/<project>/gomodcache/`, one per set of Go workspace and module files and step directories.
 If the archive does not exist, the client runs `go mod download` in the caller's module cache (`go env GOMODCACHE`) and packs the download files for that module set.
-The client takes the versioned downloads from Go's JSON output.
-It traces Go for the extra `go.mod` files needed to load the graph and for checksum database files that Go uses.
+The archive holds the versioned downloads from Go's JSON output and cached `go.mod` metadata for versions named in the module graph.
 It holds the `golang.org/toolchain` module of the Go release each step's workspace asks for, so a worker image with an older Go switches from it.
 The Job keeps the default `GOPROXY`, so tests can fetch modules the cache lacks, including when a test builds another revision.
 After the steps, `run.json` lists the module paths and versions with download files added to the cache in `go_module_cache_misses`, and counts them in `go_module_cache_miss_count`.
