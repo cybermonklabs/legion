@@ -54,7 +54,7 @@ private theorem lawfulCommit (s : TimedFleet.State) (w : DecisionIntentProbe)
     split at writes
     · have stored := Option.some.inj writes
       subst work
-      simp [put]
+      simp [put, d]
     · cases writes
 
 /-- On the same authorized answer, one mutant omits the whole work decision;
