@@ -218,7 +218,7 @@ export function markRow(): void {
 function armGuardAlarm(now: number): void {
   runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
   if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
-  const { at } = guardDeadline(newestMark ?? now, runner.guardMs);
+  const { at } = guardDeadline(now, runner.guardMs);
   markAlarm = Number.isFinite(at) ? alarmAfter(at - now) : undefined;
 }
 
@@ -241,7 +241,7 @@ export function realTimeDeadline(caller: string): {
   const ends: { readonly alarm: Alarm; readonly source: string }[] = [];
   if (guardAlarm !== undefined) ends.push({ alarm: guardAlarm, source: guarded.source });
   if (budget !== undefined) {
-    ends.push({ alarm: budget.alarm, source: budgetDeadline(budget, guarded, 0).source });
+    ends.push({ alarm: budget.alarm, source: budgetSource(budget, guarded) });
   }
   let first: string | undefined;
   for (const end of ends) {
@@ -251,10 +251,7 @@ export function realTimeDeadline(caller: string): {
   }
   return {
     passed: () => ends.some((end) => end.alarm.passed),
-    reached:
-      ends.length === 0
-        ? new Promise<void>(() => undefined)
-        : Promise.race(ends.map((end) => end.alarm.reached)),
+    reached: Promise.race(ends.map((end) => end.alarm.reached)),
     get source() {
       return first ?? ends.find((end) => end.alarm.passed)?.source ?? guarded.source;
     },
@@ -290,12 +287,12 @@ function guardDeadline(start: number, commandGuardMs: number): GuardDeadline {
   };
 }
 
+function budgetSource(bound: Budget, guarded: GuardDeadline): string {
+  return `${bound.source}, before ${guarded.guard}`;
+}
+
 function budgetDeadline(bound: Budget, guarded: GuardDeadline, start: number): Deadline {
-  return {
-    at: bound.at,
-    left: bound.at - start,
-    source: `${bound.source}, before ${guarded.guard}`,
-  };
+  return { at: bound.at, left: bound.at - start, source: budgetSource(bound, guarded) };
 }
 
 export function deadlineFor(start: number, caller: string): Deadline {

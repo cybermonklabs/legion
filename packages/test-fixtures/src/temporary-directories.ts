@@ -84,8 +84,6 @@ async function removeEvery(directories: readonly string[]): Promise<void> {
   );
   if (removal.exitCode !== 0) {
     const said = removal.stderr.trim();
-    throw new Error(
-      said === "" ? `the removal of ${directories.join(", ")} exited ${removal.exitCode}` : said
-    );
+    throw new Error(said === "" ? `${part} exited ${removal.exitCode}` : said);
   }
 }

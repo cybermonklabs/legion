@@ -7,23 +7,23 @@ set -euo pipefail
 # Bazel timeout, LEGION_TEST_END (bazel/sh/test-path.sh), less the margin, since a service test's
 # servers, this copy, the install and $BUN_RUNNER_BEFORE all spend the budget before `bun test`
 # starts, and the TEST_TIMEOUT this script reads may already be lowered by them; from this script's
-# start plus TEST_TIMEOUT where that end is missing or not whole seconds. It is exported once, so
-# `bun test`, a script's `bun test` and each `--parallel` worker read one moment rather than count
-# from their own starts. deadline.sh's LEGION_DEADLINE_END wins where it is earlier: a target with
-# a deadline gets deadline.sh's TERM before Bazel's. Only Bazel and deadline.sh write TEST_TIMEOUT
-# and LEGION_DEADLINE_END, so a value of either that is not whole digits is refused.
+# start plus TEST_TIMEOUT where that end is missing. It is exported once, so `bun test`, a script's
+# `bun test` and each `--parallel` worker read one moment rather than count from their own starts.
+# deadline.sh's LEGION_DEADLINE_END wins where it is earlier: a target with a deadline gets
+# deadline.sh's TERM before Bazel's. Only Bazel, deadline.sh and test-path.sh write TEST_TIMEOUT,
+# LEGION_DEADLINE_END and LEGION_TEST_END, so a value of one that is not whole digits is refused.
 # The margin is deadline.sh's 5 s lead. It covers Bazel's start of the test to its first line, a
 # wait's throw to this script's exit, and the whole seconds of LEGION_TEST_END, rounded down.
 budget_margin_ms=5000
 if [ -n "${TEST_TIMEOUT:-}" ]; then
-  for name in TEST_TIMEOUT LEGION_DEADLINE_END; do
+  for name in TEST_TIMEOUT LEGION_DEADLINE_END LEGION_TEST_END; do
     value=${!name:-}
     if [ -n "$value" ] && ! [[ $value =~ ^[0-9]+$ ]]; then
       echo "runner.sh: $name is $value, not a whole number" >&2
       exit 2
     fi
   done
-  if [[ ${LEGION_TEST_END:-} =~ ^[0-9]+$ ]]; then
+  if [ -n "${LEGION_TEST_END:-}" ]; then
     budget_end=$((10#$LEGION_TEST_END * 1000 - budget_margin_ms))
   else
     # Whole seconds: macOS's date has no %N.
