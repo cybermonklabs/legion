@@ -541,13 +541,6 @@ func bootV87Candidate(t *testing.T, db earlyV87Databases, dsn, dispatchDSN strin
 // boot launches again a claim whose earlier process ended is main's behaviour, not the wait's.
 func verifyV87ParentWaitsOnItsOpenChild(t *testing.T, r *stepRecordsRig, board *scratchDispatch, db earlyV87Databases) {
 	t.Helper()
-	// The parent is read once the boot has launched the carried implementing issue's claim, so
-	// the boot has acted on the carried work before the read.
-	for _, old := range db.issues {
-		if old.Form == "legacy-implementing" {
-			r.awaitLaunch(claim.Token(old.Claim))
-		}
-	}
 	for _, old := range db.issues {
 		if old.Form != "legacy-parent" {
 			continue
@@ -636,8 +629,10 @@ func verifyV87Continuation(t *testing.T, r *stepRecordsRig, old earlyV87Issue) {
 	r.merge()
 	r.waitPhase(phase.Done)
 	// A parent's continuing claim is counted nowhere (verifyV87ParentWaitsOnItsOpenChild).
-	if got := len(launchesSince(r.rt, f.Claim, 0)); old.Form != "legacy-parent" && got != 1 {
-		t.Fatalf("v87 %s launched its continuing %s claim %d times, want once", old.Form, role, got)
+	if old.Form != "legacy-parent" {
+		if got := len(launchesSince(r.rt, f.Claim, 0)); got != 1 {
+			t.Fatalf("v87 %s launched its continuing %s claim %d times, want once", old.Form, role, got)
+		}
 	}
 	var generation int64
 	if err := r.st.Pool().QueryRow(t.Context(), `select generation from issues where key = $1`, old.Issue).Scan(&generation); err != nil ||
