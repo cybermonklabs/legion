@@ -5,6 +5,7 @@ rule: main's stripped form + our code; our added comments dropped where main str
 files (path, main's blob when resolved; DELETE = our deletion kept):
 packages/dispatch/e2e/scale-seed.ts 000391c667d1957a07b61a8f35fdda44d3c22db1
 packages/envoy/BUILD.bazel d91107045fb44072230a367239b9e3bedbfed90b
+packages/envoy/cmd/dispatch/twobuild_owner_lock_test.go 04e7c3d8873daa4103c047ce9569ef4a5cfd08b8
 packages/envoy/cmd/listener/edge_frames.go 0fecf32305418c38db23649e15608f9fabdd011c
 packages/envoy/internal/dispatch/api/agent_dismissed_root_race_test.go 0cd20514b79c4af6a56e31d8f17422414462dc08
 packages/envoy/internal/dispatch/api/artifact_removal_whole_test.go a1fb44ee4547fe014cdfeb54f32b2c6f86b069ad
