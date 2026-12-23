@@ -40,6 +40,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -117,10 +118,19 @@ func (e elementVersions) numbers() (since, creatableSince int) {
 	return since, creatableSince
 }
 
-// manifestElement is a node or a mark of the manifest: its name and its two numbers.
+// manifestElement is a node or a mark of the manifest: its name, its two numbers and, for a node,
+// its content shapes.
 type manifestElement struct {
 	elementVersions
-	Name string `json:"name"`
+	Name            string                    `json:"name"`
+	ContentVersions map[string]contentVersion `json:"content_versions"`
+}
+
+// contentVersion is one entry of a node's or a type's content_versions: a content shape wider than
+// its base rule, read from since and created from creatable_since, null where no build creates it.
+type contentVersion struct {
+	Since          int  `json:"since"`
+	CreatableSince *int `json:"creatable_since"`
 }
 
 type manifestAttribute struct {
@@ -134,9 +144,10 @@ type manifestAttribute struct {
 
 type manifestType struct {
 	elementVersions
-	Name       string                       `json:"name"`
-	Content    string                       `json:"content"`
-	Attributes map[string]manifestAttribute `json:"attributes"`
+	Name            string                       `json:"name"`
+	Content         string                       `json:"content"`
+	ContentVersions map[string]contentVersion    `json:"content_versions"`
+	Attributes      map[string]manifestAttribute `json:"attributes"`
 	// Parents are the typed blocks this type stands in, at the end of that block's own content; a
 	// type that names none is a block of its own wherever a block stands.
 	Parents []string `json:"parents"`
@@ -163,6 +174,17 @@ func readManifest(t *testing.T, path string) blockManifest {
 	return manifest
 }
 
+// skipBesideThisRelease skips a row of this release's change where build reads this build's
+// block schema version, as a build of this release does: what the row proves needs a previous build
+// that reads below it, and why says what.
+func skipBesideThisRelease(t *testing.T, build previousBuild, why string) {
+	t.Helper()
+	if version := readManifest(t, build.path("pmdoc", "schema", "blocks.json")).Version; version >= pmdoc.SchemaVersion() {
+		t.Skipf("the previous build (%s) reads block schema version %d, this build's %d: %s needs a previous build that reads below it",
+			shortCommit(build.commit), version, pmdoc.SchemaVersion(), why)
+	}
+}
+
 // declared is every element the manifest declares, by name: a node or a mark by its own name
 // after "node " or "mark ", a typed block by its name, an attribute as <block>.<attribute>, and an
 // enum choice as <block>.<attribute>=<choice>.
@@ -187,7 +209,8 @@ func (m blockManifest) declared() map[string]elementVersions {
 }
 
 // creatable is R for the manifest: the highest since among the elements an editor of its version
-// may create (creates), by the rule the page states (schemaCreatable in
+// may create (creates), and among the content shapes (content_versions) whose creatable_since is
+// at most that version, by the rule the page states (schemaCreatable in
 // packages/dispatch/web/src/features/doc/schema-creatable.ts) and pmdoc.SchemaCreatable computes.
 func (m blockManifest) creatable() int {
 	creatable := 0
@@ -195,6 +218,19 @@ func (m blockManifest) creatable() int {
 		if since, _ := element.numbers(); m.creates(element) {
 			creatable = max(creatable, since)
 		}
+	}
+	shapes := func(versions map[string]contentVersion) {
+		for _, shape := range versions {
+			if shape.CreatableSince != nil && *shape.CreatableSince <= m.Version {
+				creatable = max(creatable, shape.Since)
+			}
+		}
+	}
+	for _, node := range m.Nodes {
+		shapes(node.ContentVersions)
+	}
+	for _, typed := range m.Types {
+		shapes(typed.ContentVersions)
 	}
 	return creatable
 }
@@ -747,9 +783,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	}
 	// A close the server makes as it loads a socket's room, or as it takes the socket's first
 	// frames, comes before the room's answer to the socket's sync step 1, so once every room has
-	// answered, a socket still open was not closed on its admission. A close on a server timer after
-	// that (the re-check of the writable sockets against the live fleet, every
-	// processes.LiveWindow) is twobuild_transition_test.go's row, which waits a whole re-check out.
+	// answered, a socket still open was not closed on its admission.
 	for _, socket := range sockets {
 		socket.awaitRoomAnswer(t)
 	}

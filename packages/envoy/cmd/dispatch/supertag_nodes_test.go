@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -119,8 +121,9 @@ var closedSupertags = []string{
 // writes the closed list as nodes, a typed block type's attributes come from blocks.json field
 // for field, the schema the server serves and validates against is built from those nodes, and
 // nothing but a migration writes one. A type that exists only in the file, or only in the
-// store, fails here. A pointer is listed by its target's type as that type stands at each read,
-// and a pointer whose rows name its node by the targets its attribute node holds at that read.
+// store, fails here. A content_versions entry holds its creatable_since as a JSON number, and
+// one without it is refused. A pointer is listed by its target's type as that type stands at each
+// read, and a pointer whose rows name its node by the targets its attribute node holds at that read.
 //
 //nolint:paralleltest // it installs pmdoc's process-wide block schema.
 func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
@@ -140,10 +143,77 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	drift.report(t)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
 	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
+	requireEachContentEntryHoldsItsCreationVersion(t, ctx, pool)
 	requireNoRouteOrCommandWritesAType(t)
 	requireTheServedSchemaFollowsTheNodes(t, ctx, pool)
 	requireAPointerReadsItsTargetsTypeAtEachRead(t, ctx, pool)
 	requireAnUnknownKindIsSkipped(t, ctx, pool, file)
+}
+
+// requireEachContentEntryHoldsItsCreationVersion holds the raw row of each block type's supertag
+// node to its content_versions entry, which the typed reads cannot tell from a missing key: each of
+// widenedTypes carries block+ with `creatable_since` as the JSON number widenedCreatableSince, and
+// no other block type carries the key. An entry without creatable_since is refused rather than read
+// as creatable: with the key dropped from requirement's row, the schema read and the server's
+// install refuse the store, naming creatable_since, and the row is then put back.
+func requireEachContentEntryHoldsItsCreationVersion(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select id, attributes ? 'content_versions',
+		       coalesce(jsonb_typeof(attributes #> '{content_versions,block+,creatable_since}'), 'missing'),
+		       coalesce(attributes #>> '{content_versions,block+,creatable_since}', '')
+		from graph_nodes
+		where kind = $1 and coalesce((attributes->>'block_type')::boolean, false)
+		order by id
+	`, schemanodes.KindSupertag)
+	if err != nil {
+		t.Fatalf("read the block types' content_versions: %v", err)
+	}
+	defer rows.Close()
+	var widened []string
+	for rows.Next() {
+		var id, kind, creatable string
+		var carries bool
+		if err := rows.Scan(&id, &carries, &kind, &creatable); err != nil {
+			t.Fatalf("read a block type's content_versions: %v", err)
+		}
+		switch {
+		case !slices.Contains(widenedTypes, id):
+			if carries {
+				t.Errorf("block type %s carries content_versions, which only %v carry", id, widenedTypes)
+			}
+		case kind != "number" || creatable != strconv.Itoa(widenedCreatableSince()):
+			t.Errorf("block type %s holds content_versions.block+.creatable_since as the %s %q, want the number %d", id, kind, creatable, widenedCreatableSince())
+		default:
+			widened = append(widened, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the block types' content_versions: %v", err)
+	}
+	if !slices.Equal(widened, widenedTypes) {
+		t.Errorf("the block types whose content_versions entry is created from %d are %v, want %v", widenedCreatableSince(), widened, widenedTypes)
+	}
+
+	var row string
+	if err := pool.QueryRow(ctx, `select attributes::text from graph_nodes where kind = $1 and id = 'requirement'`, schemanodes.KindSupertag).Scan(&row); err != nil {
+		t.Fatalf("read requirement's supertag row: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update graph_nodes set attributes = attributes #- '{content_versions,block+,creatable_since}'
+		where kind = $1 and id = 'requirement'
+	`, schemanodes.KindSupertag); err != nil {
+		t.Fatalf("drop creatable_since from requirement's content_versions entry: %v", err)
+	}
+	if _, err := schemanodes.Read(ctx, pool); err == nil || !strings.Contains(err.Error(), "creatable_since") {
+		t.Errorf("the schema read of a store whose requirement entry holds no creatable_since = %v, want a refusal naming creatable_since", err)
+	}
+	if err := schemanodes.InstallFromStore(ctx, pool); err == nil || !strings.Contains(err.Error(), "creatable_since") {
+		t.Errorf("the install of a store whose requirement entry holds no creatable_since = %v, want a refusal naming creatable_since", err)
+	}
+	if _, err := pool.Exec(ctx, `update graph_nodes set attributes = $2::jsonb where kind = $1 and id = 'requirement'`, schemanodes.KindSupertag, row); err != nil {
+		t.Fatalf("put requirement's supertag row back: %v", err)
+	}
 }
 
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema applies every migration
@@ -342,6 +412,88 @@ func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d and the migrations after it over the release before: %v", planTaskSizeCreatableMigration, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
+// contentVersionsMigration is the migration that writes the four widened types' content_versions
+// entries and raises every block type to this build's version.
+const contentVersionsMigration = 20261222210000
+
+// releaseBeforeContentVersions is the newest embedded migration below contentVersionsMigration: the
+// store of the release before, whose block schema is below this build's version and gives no type a
+// content_versions entry.
+func releaseBeforeContentVersions(t *testing.T) int {
+	t.Helper()
+	entries, err := fs.ReadDir(store.Migrations(), "migrations")
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	before := 0
+	for _, entry := range entries {
+		digits, _, _ := strings.Cut(entry.Name(), "_")
+		number, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("%s: %v", entry.Name(), err)
+		}
+		if number < contentVersionsMigration && number > before {
+			before = number
+		}
+	}
+	if before == 0 {
+		t.Fatalf("no migration sorts before %d", contentVersionsMigration)
+	}
+	return before
+}
+
+// widenedTypes are the block types whose supertag nodes carry a content_versions entry, block+
+// read from this build's version, which contentVersionsMigration writes, and created from
+// widenedCreatableSince, which 20261222210100_content_versions_creatable sets.
+var widenedTypes = []string{"check", "plan_task", "reading", "requirement"}
+
+// widenedCreatableSince is the creatable_since of each of widenedTypes' content_versions entry:
+// this build's version.
+func widenedCreatableSince() int { return pmdoc.BuiltSchemaVersion() }
+
+// TestTheContentVersionsMigrationOverTheReleaseBeforeLeavesTheFilesSchema migrates the release
+// before, whose store builds a block schema below this build's version with no content_versions
+// entry, then applies the migration that writes the entries of the four widened types and moves
+// every block type to this build's version, and compares the block schema with blocks.json. The
+// store of the release before is the control: it builds a schema below this build's version
+// without the entries, and schemaDrift names the four types.
+func TestTheContentVersionsMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	releaseBefore := releaseBeforeContentVersions(t)
+	if err := database.MigrateThrough(ctx, releaseBefore); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBefore, err)
+	}
+	before, err := schemanodes.Read(ctx, pool)
+	if err != nil {
+		t.Fatalf("build the schema of the release before from its nodes: %v", err)
+	}
+	if before.Version >= pmdoc.BuiltSchemaVersion() {
+		t.Fatalf("the store of the release before builds block schema version %d, want one below this build's %d", before.Version, pmdoc.BuiltSchemaVersion())
+	}
+	for _, typ := range before.Types {
+		if len(typ.ContentVersions) > 0 {
+			t.Fatalf("the store of the release before gives %s the content_versions %+v, want none", typ.Name, typ.ContentVersions)
+		}
+	}
+	drift := &schemaDrift{}
+	drift.compare(before, readBlockSchemaFile(t))
+	if names := slices.Sorted(slices.Values(drift.names)); !slices.Equal(names, widenedTypes) {
+		t.Fatalf("the drift between the store of the release before and the file names %v, want %v", names, widenedTypes)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d and the migrations after it over the release before: %v", contentVersionsMigration, err)
 	}
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
@@ -871,9 +1023,10 @@ func (d *schemaDrift) add(name string) {
 }
 
 // compare records what the schema the store's nodes build and the file's differ on beyond their
-// attributes: the version, and each type only one of them declares, or whose content rule,
-// renderer, waiting rule, parents or place among the types differs. The attributes are the attribute nodes'
-// own, which requireAttributeNodesMatchTheFile has recorded field by field.
+// attributes: the version, and each type only one of them declares, or whose content rule, wider
+// content rules (content_versions), renderer, waiting rule, parents or place among the types
+// differs. The attributes are the attribute nodes' own, which requireAttributeNodesMatchTheFile has
+// recorded field by field.
 func (d *schemaDrift) compare(built, file pmdoc.BlockSchema) {
 	if built.Version != file.Version {
 		d.fileVersion, d.storeVersion = file.Version, built.Version
@@ -888,7 +1041,8 @@ func (d *schemaDrift) compare(built, file pmdoc.BlockSchema) {
 		index := slices.IndexFunc(built.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == want.Name })
 		if index < 0 || built.Types[index].Content != want.Content || built.Types[index].Render != want.Render ||
 			built.Types[index].WaitsOnPerson != want.WaitsOnPerson ||
-			!slices.Equal(built.Types[index].Parents, want.Parents) {
+			!slices.Equal(built.Types[index].Parents, want.Parents) ||
+			!maps.EqualFunc(built.Types[index].ContentVersions, want.ContentVersions, sameContentVersions) {
 			d.add(want.Name)
 		}
 	}
@@ -897,6 +1051,15 @@ func (d *schemaDrift) compare(built, file pmdoc.BlockSchema) {
 			d.add(typ.Name)
 		}
 	}
+}
+
+// sameContentVersions reports whether two content_versions entries hold the same since and the same
+// creatable_since, a null one only where the other is null too.
+func sameContentVersions(a, b pmdoc.BlockContentVersions) bool {
+	if a.Since != b.Since || (a.CreatableSince == nil) != (b.CreatableSince == nil) {
+		return false
+	}
+	return a.CreatableSince == nil || *a.CreatableSince == *b.CreatableSince
 }
 
 // commonTypes is the names of the types of of that in declares too, in of's order, so the order
