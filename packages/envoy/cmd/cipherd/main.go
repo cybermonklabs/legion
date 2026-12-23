@@ -578,7 +578,8 @@ func main() {
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
-		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
+		TmuxLauncherThumbprint: cfg.TmuxLauncherThumbprint,
+		Subjects:               identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
 	}, requests.PendingEnder{})
 	fatal(err)
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
@@ -896,15 +897,16 @@ func main() {
 			// addresses it may dial anyway, the roots it trusts upstream, the two negative
 			// controls, the stand-in token authority for the azure exchange, and the GitHub
 			// API host for the App's JSON Web Token.
-			Resolve:          airlockTestResolver(cfg.AirlockTestResolve),
-			Dial:             proxyTestDial(cfg.ProxyTestDialPorts),
-			UpstreamRoots:    airlockTestUpstreamRoots,
-			DialAllow:        cfg.AirlockTestDialAllow,
-			KeepValues:       cfg.AirlockTestKeepValues,
-			NoKind:           cfg.AirlockTestNoKind,
-			AzureAuthority:   cfg.AirlockTestAzureAuthority,
-			GitHubAPIHost:    cfg.AirlockTestGitHubAPIHost,
-			GitHubWriteCheck: githubWriteChecker(),
+			Resolve:            airlockTestResolver(cfg.AirlockTestResolve),
+			Dial:               proxyTestDial(cfg.ProxyTestDialPorts),
+			UpstreamRoots:      airlockTestUpstreamRoots,
+			DialAllow:          cfg.AirlockTestDialAllow,
+			KeepValues:         cfg.AirlockTestKeepValues,
+			NoKind:             cfg.AirlockTestNoKind,
+			AzureAuthority:     cfg.AirlockTestAzureAuthority,
+			GitHubAPIHost:      cfg.AirlockTestGitHubAPIHost,
+			GitHubWriteCheck:   githubWriteChecker(),
+			GitHubWriteIntents: st,
 		})
 		airlockProxy.Store(proxyServer)
 	}

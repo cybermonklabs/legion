@@ -3,25 +3,78 @@ package shim
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// AgentSecrets is a pod's enrollment with the secrets broker as the shim carries it:
-// the key directory (a memory-backed volume the runtime mounts), the projected token file, and
-// the `agent-secrets` binary. Nil on a tmux pane.
+// AgentSecrets holds the enrollment files and agent-secrets client for the shim.
+// A pod also has a projected token. A tmux launch has its own broker URL.
 type AgentSecrets struct {
 	KeyDir, TokenFile, Binary string
+	brokerURL                 string
+}
+
+// readTmuxLaunch stages only this launch's key in the same file layout as a pod
+// enrollment. The input is a daemon-written file, not an environment value.
+func readTmuxLaunch(path string) (*AgentSecrets, string, error) {
+	if !filepath.IsAbs(path) {
+		return nil, "", errors.New("expected an absolute GitHub launch file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, "", err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&^0o640 != 0 || info.Size() > 8192 {
+		return nil, "", errors.New("unsafe GitHub launch file")
+	}
+	var launch shimwire.TmuxGitHubLaunch
+	if err := json.NewDecoder(io.LimitReader(f, 8192)).Decode(&launch); err != nil {
+		return nil, "", errors.New("invalid GitHub launch file")
+	}
+	if launch.EnrollmentID == "" || len(launch.Key) == 0 || launch.BrokerURL == "" || !filepath.IsAbs(launch.Binary) {
+		return nil, "", errors.New("the GitHub launch file does not name a broker, enrollment, key and client")
+	}
+	dir, err := os.MkdirTemp("", "legion-launch-key-")
+	if err != nil {
+		return nil, "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "key.pem"), launch.Key, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, "", err
+	}
+	if err := writeEnrollment(dir, launch.EnrollmentID); err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, "", err
+	}
+	return &AgentSecrets{KeyDir: dir, Binary: launch.Binary, brokerURL: launch.BrokerURL}, launch.EnrollmentID, nil
+}
+
+func (a *AgentSecrets) commandEnv(env []string) []string {
+	env = append(shimwire.WithoutEnv(env, "AGENT_SECRETS_KEY_DIR", "AGENT_SECRETS_HELPER_SOCK",
+		"OMP_SESSION_ID", "ENVOY_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"), "AGENT_SECRETS_KEY_DIR="+a.KeyDir)
+	if a.brokerURL != "" {
+		env = append(shimwire.WithoutEnv(env, "AGENT_SECRETS_URL"), "AGENT_SECRETS_URL="+a.brokerURL)
+	}
+	return env
 }
 
 // enrollmentFile is what `agent-secrets` reads beside key.pem (Plan A Task 14: `<key dir>/enrollment`).
@@ -70,7 +123,7 @@ func (w *lastLineWriter) Last() string {
 // registers as one that has. The thumbprint is keygen's stdout, trimmed.
 func (s *shim) identity() (*shimwire.AgentSecretsHello, error) {
 	a := s.cfg.AgentSecrets
-	if a == nil {
+	if a == nil || a.brokerURL != "" {
 		return nil, nil
 	}
 	s.mu.Lock()
@@ -128,7 +181,7 @@ func (s *shim) podToken(f shimwire.AgentSecretsToken) {
 		answer("", err)
 		return
 	}
-	if s.cfg.AgentSecrets == nil {
+	if s.cfg.AgentSecrets == nil || s.cfg.AgentSecrets.brokerURL != "" {
 		answer("", errors.New("this shim was started without --agent-secrets-key-dir; it has no projected token"))
 		return
 	}
@@ -155,6 +208,10 @@ func (s *shim) enroll(f shimwire.AgentSecretsEnrollment) {
 	a := s.cfg.AgentSecrets
 	if a == nil {
 		answer(errors.New("this shim was started without --agent-secrets-key-dir; it enrolls nothing"))
+		return
+	}
+	if a.brokerURL != "" {
+		answer(errors.New("a tmux launch cannot replace its enrollment"))
 		return
 	}
 	if s.github.enrollment != f.EnrollmentID {
@@ -213,13 +270,18 @@ func (s *shim) startRenewer(enrollmentID string) {
 	}
 	s.renewing = true
 	a := s.cfg.AgentSecrets
+	env := a.commandEnv(s.cfg.Env)
 	s.renewers.Add(1)
 	go func() {
 		defer s.renewers.Done()
 		for s.loop.Err() == nil {
-			cmd := exec.CommandContext(s.loop, a.Binary, shimwire.AgentSecretsRenew, "--pod-token-file", a.TokenFile)
+			args := []string{shimwire.AgentSecretsRenew, "--pod-token-file", a.TokenFile}
+			if a.brokerURL != "" {
+				args = []string{shimwire.AgentSecretsRenew, "--launch-key"}
+			}
+			cmd := exec.CommandContext(s.loop, a.Binary, args...)
 			tail := &lastLineWriter{}
-			cmd.Env = s.cfg.Env
+			cmd.Env = env
 			cmd.Stdout = os.Stderr
 			cmd.Stderr = io.MultiWriter(os.Stderr, tail)
 			pid, err := s.children.Start(cmd)
@@ -257,6 +319,19 @@ type gitHubSession struct {
 
 const inactiveGitHubHosts = "github.com:\n    user: x-access-token\n    oauth_token: github-session-unavailable\n"
 
+const gitHubCredentialAdapter = "gh-git-credential"
+
+// Stock gh replaces Git's configured helper with GH_PATH auth git-credential.
+// Only that protocol goes to Legion; the gh on PATH continues to use the relay.
+const gitHubCredentialScript = `#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$1" = auth ] && [ "$2" = git-credential ]; then
+    case "$3" in
+        get|store|erase) exec legion git-credential "$3" ;;
+    esac
+fi
+exit 2
+`
+
 // prepare leaves a permanent socket configuration in the agent's private config directory.
 // The broker client has its own directory and can remove its files on exit without sending
 // the agent back to the network. Until enrollment, the socket does not exist.
@@ -285,6 +360,9 @@ func (g *gitHubSession) prepare(env []string) error {
 		if err := os.Symlink(gh, filepath.Join(dir, "bin", "gh")); err != nil {
 			return err
 		}
+		if err := programfile.Write(filepath.Join(dir, gitHubCredentialAdapter), os.O_EXCL, 0o700, strings.NewReader(gitHubCredentialScript)); err != nil {
+			return err
+		}
 	}
 	config := fmt.Sprintf("version: '1'\nhttp_unix_socket: %q\ntelemetry: disabled\nprompt: disabled\n", filepath.Join(relay, "github.sock"))
 	if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte(config), 0o600); err != nil {
@@ -295,28 +373,42 @@ func (g *gitHubSession) prepare(env []string) error {
 
 func (g *gitHubSession) environment(env, trusted []string) []string {
 	env = shimwire.WithoutEnv(env, "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
-		"GH_HOST", "GH_PROMPT_DISABLED", shimwire.GitCredentialConfigDir)
+		"GH_HOST", "GH_PATH", "GH_PROMPT_DISABLED", shimwire.GitCredentialConfigDir)
 	if gh := shimwire.EnvValue(trusted, "LEGION_GH_PATH"); filepath.IsAbs(gh) {
 		bin := filepath.Join(g.dir, "bin")
+		adapter := filepath.Join(g.dir, gitHubCredentialAdapter)
 		env = append(shimwire.WithoutEnv(env, "PATH", "PI_SHELL_PREFIX"),
 			"PATH="+bin+string(filepath.ListSeparator)+shimwire.EnvValue(trusted, "PATH"),
+			"GH_PATH="+adapter,
 			"PI_SHELL_PREFIX="+strings.TrimSpace(shimwire.EnvValue(trusted, "PI_SHELL_PREFIX")+" "+shellprefix.For(bin))+
-				" export GH_CONFIG_DIR="+shellprefix.Literal(g.dir)+" GH_HOST=github.com GH_PROMPT_DISABLED=1 &&"+
+				" export GH_CONFIG_DIR="+shellprefix.Literal(g.dir)+" GH_PATH="+shellprefix.Literal(adapter)+" GH_HOST=github.com GH_PROMPT_DISABLED=1 &&"+
 				" unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN &&")
+		env = gitHubCredentialPathEnv(env)
+	}
+	gitConfig := shimwire.EnvValue(trusted, shimwire.GitCredentialConfigDir)
+	if gitConfig == "" {
+		gitConfig = shimwire.EnvValue(trusted, "GH_CONFIG_DIR")
 	}
 	return append(env, "GH_CONFIG_DIR="+g.dir, "GH_HOST=github.com", "GH_PROMPT_DISABLED=1",
-		shimwire.GitCredentialConfigDir+"="+shimwire.EnvValue(trusted, "GH_CONFIG_DIR"))
+		shimwire.GitCredentialConfigDir+"="+gitConfig)
 }
 
-// UnenrolledGitHubCLI routes the foreground controller's gh to an absent socket.
-// The operator's interactive credentials are not the controller's broker identity.
-func UnenrolledGitHubCLI(env []string) ([]string, func(), error) {
-	g := &gitHubSession{}
-	if err := g.prepare(env); err != nil {
-		g.close()
-		return nil, nil, err
+// A gh clone starts before any repository config can provide useHttpPath.
+// Append just this setting so Git still reads the rest of its own configuration.
+func gitHubCredentialPathEnv(env []string) []string {
+	count := 0
+	if raw := shimwire.EnvValue(env, "GIT_CONFIG_COUNT"); raw != "" {
+		var err error
+		count, err = strconv.Atoi(raw)
+		if err != nil || count < 0 || count > len(env)/2 {
+			// Let Git report the invalid configuration rather than hide it.
+			return env
+		}
 	}
-	return g.environment(env, env), g.close, nil
+	index := strconv.Itoa(count)
+	return append(shimwire.WithoutEnv(env, "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_"+index, "GIT_CONFIG_VALUE_"+index),
+		"GIT_CONFIG_COUNT="+strconv.Itoa(count+1),
+		"GIT_CONFIG_KEY_"+index+"=credential.https://github.com.useHttpPath", "GIT_CONFIG_VALUE_"+index+"=true")
 }
 
 func (g *gitHubSession) close() {
@@ -409,8 +501,7 @@ func (s *shim) runGitHubSession(ctx context.Context, a *AgentSecrets, g *gitHubS
 		}
 	}()
 	cmd := exec.Command(a.Binary, "github-session", "--runtime-dir", relay, "--profile", shimwire.GitHubSessionProfile, "--ready-fd", "3")
-	cmd.Env = append(shimwire.WithoutEnv(s.cfg.Env, "AGENT_SECRETS_KEY_DIR", "AGENT_SECRETS_HELPER_SOCK",
-		"OMP_SESSION_ID", "ENVOY_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"), "AGENT_SECRETS_KEY_DIR="+a.KeyDir)
+	cmd.Env = a.commandEnv(s.cfg.Env)
 	cmd.ExtraFiles = []*os.File{writer}
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	liveness, err := cmd.StdinPipe()
@@ -446,8 +537,13 @@ func (s *shim) runGitHubSession(ctx context.Context, a *AgentSecrets, g *gitHubS
 		return err
 	}
 	stopRead := context.AfterFunc(ctx, func() { _ = ready.Close() })
-	data, err := io.ReadAll(io.LimitReader(ready, int64(len("ready\n")+1)))
+	data, err := io.ReadAll(io.LimitReader(ready, int64(len("unconfigured\n")+1)))
 	stopRead()
+	if err == nil && string(data) == "unconfigured\n" {
+		// No socket or real credential was published. This role can
+		// receive a prompt but its GitHub CLI stays on the dead socket.
+		return ctx.Err()
+	}
 	if err != nil || string(data) != "ready\n" {
 		return fmt.Errorf("socket did not become ready (read error %v)", err)
 	}

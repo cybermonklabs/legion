@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -303,11 +305,24 @@ type githubRoleEnroller interface {
 // startGitHubRoleStep runs in the daemon's claim decision, before sending a prompt.
 // Recover the predecessor from the broker rather than forgetting it on daemon restart.
 func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, delivery Delivery) error {
-	broker, ok := m.deps.Secrets.(githubRoleEnroller)
-	if !ok || m.claim.Enrollment == nil || !m.enrollmentSent {
+	id := m.gitHubRoleEnrollmentID()
+	if id == "" {
+		launch, configured := m.deps.Secrets.(interface{ RequiresGitHubLaunch() bool })
+		if loc := m.claim.Locator; configured && launch.RequiresGitHubLaunch() && loc != nil && loc.Runtime == runtime.RuntimeTmux {
+			return errors.New("the tmux pane predates GitHub enrollment; retire and relaunch it")
+		}
 		return nil
 	}
-	id := m.claim.Enrollment.ID
+	broker, ok := m.deps.Secrets.(githubRoleEnroller)
+	if !ok {
+		if loc := m.claim.Locator; loc != nil && loc.GitHubEnrollmentID != "" {
+			return errors.New("the enrolled tmux session has no daemon role broker")
+		}
+		return nil
+	}
+	if m.claim.Enrollment != nil && id == m.claim.Enrollment.ID && !m.enrollmentSent {
+		return errors.New("the worker has not accepted its GitHub enrollment")
+	}
 	role := delivery.Role
 	if role == "" {
 		role = m.claim.Role
@@ -332,24 +347,60 @@ func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, de
 	return conn.GitHubSessionStep(starting, id, delivery.ID, true)
 }
 
-func (m *Machine) endGitHubRoleStep(ctx context.Context, step string) error {
-	broker, ok := m.deps.Secrets.(githubRoleEnroller)
-	if !ok || m.claim.Enrollment == nil {
-		return nil
+func (m *Machine) gitHubRoleEnrollmentID() string {
+	if loc := m.claim.Locator; loc != nil && loc.GitHubEnrollmentID != "" {
+		return loc.GitHubEnrollmentID
 	}
-	id := m.claim.Enrollment.ID
-	ending, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
-	defer cancel()
-	// End the broker authorization even if the shim no longer answers.
-	if err := broker.SetGitHubRoleStep(ending, id, step, "", "", false); err != nil {
-		return err
+	if m.claim.Enrollment == nil {
+		return ""
+	}
+	return m.claim.Enrollment.ID
+}
+
+func (m *Machine) stopGitHubRoleTransport(ctx context.Context, id, step string) {
+	if _, ok := m.deps.Secrets.(githubRoleEnroller); !ok || id == "" {
+		return
 	}
 	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
-		if err := conn.GitHubSessionStep(ending, id, step, false); err != nil {
-			m.log.Warn("supervise: the shim did not stop the ended GitHub role step", "error", err)
+		stopping, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+		err := conn.GitHubSessionStep(stopping, id, step, false)
+		cancel()
+		if err != nil {
+			m.log.Warn("supervise: the shim did not stop the GitHub socket", "step", step, "error", err)
 		}
 	}
-	return nil
+}
+
+// Revoke only after the delivery is durably retired. A crash before that write
+// leaves the same step eligible to resume rather than fenced by its own end.
+func (m *Machine) endGitHubRoleStep(id, step string) {
+	broker, ok := m.deps.Secrets.(githubRoleEnroller)
+	if !ok || id == "" {
+		return
+	}
+	m.goroutines++
+	go func() {
+		defer m.finishGoroutine()
+		m.retryGitHubRoleEnd(broker, id, step, true)
+	}()
+}
+
+func (m *Machine) retryGitHubRoleEnd(broker githubRoleEnroller, id, step string, first bool) {
+	if m.ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, m.deps.Timeouts.RPC)
+	err := broker.SetGitHubRoleStep(ctx, id, step, "", "", false)
+	cancel()
+	var refusal *cipher.APIError
+	if err == nil || errors.As(err, &refusal) && refusal.Status == http.StatusForbidden && refusal.Code == "NOT_ENROLLING_CREDENTIAL" {
+		return
+	}
+	if first {
+		m.log.Warn("supervise: Cipher could not end the GitHub role step; retrying", "enrollment", id, "step", step, "error", err)
+	}
+	// Ends compare the step, so this retry cannot retire a newer assignment.
+	m.deps.Clock.AfterFunc(revokeRetryDelay, func() { m.retryGitHubRoleEnd(broker, id, step, false) })
 }
 
 // revokeUnheld revokes at the broker, while its process lives, the enrollment of a claim that does

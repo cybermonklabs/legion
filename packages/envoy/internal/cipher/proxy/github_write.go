@@ -307,7 +307,7 @@ func githubWriteText(r *http.Request, body []byte, gql githubGraphQL) (string, b
 		if !visitWriteJSON(body, line) {
 			return "", false
 		}
-		if !githubWriteEncodedContent(r, body, line) {
+		if !githubWriteEncodedContent(r, body, &text) || !githubWriteGraphQLCommitContent(gql, &text) {
 			return "", false
 		}
 	} else if kind == "application/x-www-form-urlencoded" {
@@ -354,7 +354,7 @@ func githubRepositoryWritePath(path string) (root, next string) {
 // GitHub REST stores decoded bytes for the contents and Git blob APIs. A
 // public write must not use those fields to publish opaque bytes the text
 // checker has no way to inspect.
-func githubWriteEncodedContent(r *http.Request, body []byte, line func(string)) bool {
+func githubWriteEncodedContent(r *http.Request, body []byte, text *strings.Builder) bool {
 	root, next := githubRepositoryWritePath(r.URL.Path)
 	contentAPI := root == "contents"
 	blobAPI := root == "git" && next == "blobs"
@@ -371,12 +371,194 @@ func githubWriteEncodedContent(r *http.Request, body []byte, line func(string)) 
 	if fields.Content == "" || (blobAPI && !strings.EqualFold(fields.Encoding, "base64")) {
 		return true
 	}
-	content, err := base64.StdEncoding.DecodeString(fields.Content)
+	return appendGitHubWriteBase64(fields.Content, text)
+}
+
+func appendGitHubWriteBase64(encoded string, text *strings.Builder) bool {
+	content, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil || !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
 		return false
 	}
-	line(string(content))
+	text.Write(content)
+	text.WriteByte('\n')
 	return true
+}
+
+// A commit can select the mutation through an alias or a fragment. Inspect
+// every call in the document, not just the first field named by the route.
+func githubWriteGraphQLCommitContent(gql githubGraphQL, text *strings.Builder) bool {
+	tokens := gql.tokens
+	if strings.ContainsRune(gql.document, '\ufeff') {
+		// GraphQL ignores BOMs between tokens. The shared tokenizer does
+		// not, so it can hide a field from this scan inside an opaque token.
+		for _, tok := range tokens {
+			if tok.kind == 'o' && strings.ContainsRune(tok.text, '\ufeff') {
+				return false
+			}
+		}
+	}
+	scan := githubCommitContentScan{variables: gql.variables, text: text}
+	for i := 0; i+2 < len(tokens); i++ {
+		if tokens[i].kind != 'n' || tokens[i].text != "createCommitOnBranch" ||
+			!graphQLPunct(tokens, i+1, "(") || graphQLPunct(tokens, i+2, "$") {
+			// A name followed by a variable definition is an operation
+			// name, not a call. Field arguments always start with a name.
+			continue
+		}
+		end, closed := graphqlSkipBalanced(tokens, i+2, "(", ")")
+		if !closed {
+			return false
+		}
+		input, ok := githubCommitInputField(tokens[i+2:end-1], "input")
+		if !ok || !scan.inspect(githubCommitValue{tokens: input}, githubCommitInput) {
+			return false
+		}
+		i = end - 1
+	}
+	return true
+}
+
+type githubCommitPart uint8
+
+// The parts follow the input path in schema order.
+const (
+	githubCommitInput githubCommitPart = iota
+	githubCommitChanges
+	githubCommitAdditions
+	githubCommitAddition
+	githubCommitContents
+)
+
+type githubCommitValue struct {
+	tokens []graphQLToken
+	json   any
+}
+
+type githubCommitVariable struct {
+	name string
+	part githubCommitPart
+}
+
+type githubCommitContentScan struct {
+	variables map[string]any
+	seen      map[githubCommitVariable]struct{}
+	text      *strings.Builder
+}
+
+func (s *githubCommitContentScan) inspect(value githubCommitValue, part githubCommitPart) bool {
+	tokens := value.tokens
+	if graphQLPunct(tokens, 0, "$") {
+		// A request can reuse one large variable in many different calls.
+		key := githubCommitVariable{tokens[1].text, part}
+		if _, done := s.seen[key]; done {
+			return true
+		}
+		v, ok := s.variables[key.name]
+		if !ok {
+			// The shared parse does not resolve variable defaults.
+			return false
+		}
+		if s.seen == nil {
+			s.seen = make(map[githubCommitVariable]struct{})
+		}
+		s.seen[key] = struct{}{}
+		value, tokens = githubCommitValue{json: v}, nil
+	}
+	if len(tokens) == 0 && value.json == nil || len(tokens) == 1 && tokens[0].kind == 'n' && tokens[0].text == "null" {
+		return part == githubCommitChanges || part == githubCommitAdditions
+	}
+	switch part {
+	case githubCommitAdditions:
+		if items, ok := value.json.([]any); ok {
+			for _, item := range items {
+				if !s.inspect(githubCommitValue{json: item}, githubCommitAddition) {
+					return false
+				}
+			}
+			return true
+		}
+		if graphQLPunct(tokens, 0, "[") {
+			items := tokens[1 : len(tokens)-1]
+			for len(items) > 0 {
+				end := githubCommitValueEnd(items)
+				if end == 0 || !s.inspect(githubCommitValue{tokens: items[:end]}, githubCommitAddition) {
+					return false
+				}
+				items = items[end:]
+			}
+			return true
+		}
+		// GraphQL coerces a single addition object to a one-item list.
+		return s.inspect(value, githubCommitAddition)
+	case githubCommitContents:
+		if len(tokens) != 0 {
+			return len(tokens) == 1 && tokens[0].kind == 's' && appendGitHubWriteBase64(tokens[0].text, s.text)
+		}
+		encoded, ok := value.json.(string)
+		return ok && appendGitHubWriteBase64(encoded, s.text)
+	default:
+		field := "fileChanges"
+		switch part {
+		case githubCommitChanges:
+			field = "additions"
+		case githubCommitAddition:
+			field = "contents"
+		}
+		if len(tokens) != 0 {
+			if !graphQLPunct(tokens, 0, "{") {
+				return false
+			}
+			nested, ok := githubCommitInputField(tokens[1:len(tokens)-1], field)
+			return ok && s.inspect(githubCommitValue{tokens: nested}, part+1)
+		}
+		object, ok := value.json.(map[string]any)
+		return ok && s.inspect(githubCommitValue{json: object[field]}, part+1)
+	}
+}
+
+// Read one argument or input field, refusing duplicate names for that field.
+// The rest of the input is still checked as ordinary text.
+func githubCommitInputField(tokens []graphQLToken, name string) ([]graphQLToken, bool) {
+	var field []graphQLToken
+	for len(tokens) > 0 {
+		if tokens[0].kind != 'n' || !graphQLPunct(tokens, 1, ":") {
+			return nil, false
+		}
+		end := githubCommitValueEnd(tokens[2:])
+		if end == 0 {
+			return nil, false
+		}
+		if tokens[0].text == name {
+			if field != nil {
+				return nil, false
+			}
+			field = tokens[2 : 2+end]
+		}
+		tokens = tokens[2+end:]
+	}
+	return field, true
+}
+
+// Return the end of one inline value, or zero if its boundary is unknown.
+func githubCommitValueEnd(tokens []graphQLToken) int {
+	if len(tokens) == 0 {
+		return 0
+	}
+	switch {
+	case graphQLPunct(tokens, 0, "{"):
+		end, _ := graphqlSkipBalanced(tokens, 1, "{", "}")
+		return end
+	case graphQLPunct(tokens, 0, "["):
+		end, _ := graphqlSkipBalanced(tokens, 1, "[", "]")
+		return end
+	case graphQLPunct(tokens, 0, "$"):
+		if len(tokens) > 1 && tokens[1].kind == 'n' {
+			return 2
+		}
+	case tokens[0].kind != 'p':
+		return 1
+	}
+	return 0
 }
 
 // visitWriteJSON inspects field names and string values after JSON decoding.

@@ -43,8 +43,9 @@ var gitCredentialStdin io.Reader = os.Stdin
 // A path whose owner the bundle holds no directory for may still name a fork of a repository
 // the bundle serves: an outside author's fork that holds
 // the head of a pull request to it. For such a path `get` reads the repository from GitHub once,
-// with GH_CONFIG_DIR's token and within forkReadBound and ctx (forkUpstreamDir). Where the bundle
-// holds a directory for the owner of the fork's parent, `get` answers what a request for the
+// within forkReadBound and ctx (forkUpstreamDir), through the worker's gh session or the
+// standalone controller's legacy transport. Where the bundle holds a directory
+// for the owner of the fork's parent, `get` answers what a request for the
 // parent would get; otherwise, where it holds one for the owner of the fork's source, what a
 // request for the source would get; in every other case nothing (ghroute.ForkDir). GitHub then
 // decides what an answered token may push to the fork. So an upstream whose owner has no
@@ -124,15 +125,11 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 	var unserved *leakguard.OwnerNotServedError
 	if errors.As(err, &unserved) {
 		if repo, ok := ghroute.ForkRepository(ownersDir, owner, name); ok {
-			// A shared clone's !legion helper has no enclosing runGh record. Give its fork
-			// read the same hook without duplicating a wrapped helper's line.
-			call := ghForkReadRecord(ctx)
-			if call == nil {
-				call = newGhCall(environmentOf(ghRoutedEnviron(os.Environ())), stderr)
-				call.kind, call.command = ghKindCredential, "git-credential"
-				defer func() { call.end(status) }()
+			source := prepareGitForkRead(ctx, repo, stderr)
+			if source.finish != nil {
+				defer func() { source.finish(status) }()
 			}
-			dir, route, err = forkUpstreamDir(ctx, call, ownersDir, repo, err)
+			dir, route, err = forkUpstreamDir(ctx, ownersDir, repo, err, source)
 		}
 	}
 	if err != nil {

@@ -25,6 +25,8 @@ import (
 type kindReach struct {
 	Hosts   []string `json:"hosts"`
 	Headers []string `json:"headers"`
+	// Keep the requirement after the profile is removed so a cached Airlock value cannot outlive it.
+	SessionBound bool `json:"sessionBound,omitempty"`
 }
 
 // reachOf is the kind name is behind in set's rules as a request records it, and nil for a name
@@ -35,7 +37,7 @@ func reachOf(set *policy.Set, name string) *kindReach {
 	if kind == nil {
 		return nil
 	}
-	return &kindReach{Hosts: kind.Hosts, Headers: kind.HeaderNames()}
+	return &kindReach{Hosts: kind.Hosts, Headers: kind.HeaderNames(), SessionBound: set.SessionPrincipal(name) != nil}
 }
 
 // boundKind is the kind name is behind in rules, nil for a name behind no kind or bound by an
@@ -53,7 +55,7 @@ func (r *kindReach) column() *string {
 	if r == nil {
 		return nil
 	}
-	// Marshal cannot fail for two lists of strings.
+	// Marshal cannot fail for this shape.
 	encoded, _ := json.Marshal(r)
 	text := string(encoded)
 	return &text

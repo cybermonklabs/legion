@@ -587,8 +587,13 @@ function viewerLogin(): (typeof routes)[number] | undefined {
  * repository or route. An explicit world response still wins, including a refusal. */
 function repositoryProbe(): (typeof routes)[number] | undefined {
   const repository = fixtures.repo ?? RIG_WORLD.repository;
-  if (args.length === 4 && args[0] === "api" && args[1] === `repos/${repository}` &&
-      args[2] === "--jq" && args[3] === ".full_name") {
+  if (
+    args.length === 4 &&
+    args[0] === "api" &&
+    args[1] === `repos/${repository}` &&
+    args[2] === "--jq" &&
+    args[3] === ".full_name"
+  ) {
     return { match: "(the selected repository)", stdout: { full_name: repository } };
   }
   return undefined;

@@ -857,7 +857,7 @@ func (m *Machine) serviceOf(e enrollmentRow) string {
 	case "pod":
 		service, _ := enroll.PodService(m.ServicesByAccount, m.ServiceEnrollers, *e.Service, *e.Subject)
 		return service
-	case "session":
+	case "session", "tmux":
 		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {
 			if listing, listed := m.Exchange.Listed(read.Principal); listed && listing.Service == *e.Service {
 				return *e.Service
@@ -1088,11 +1088,6 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 			return Request{}, err
 		}
 	}
-	names, enr.GitHubRoleStep, err = m.resolveGitHubSessionNames(ctx, enrollmentID, names, obj.Details[0].Locations, narrowing != nil)
-	if err != nil {
-		return Request{}, err
-	}
-	answer.FromContext(ctx).NoteSecrets(names...)
 	fresh, err := m.Replay(ctx, obj.JTI, obj.Expires.Add(m.Skew+jtiRetentionMargin))
 	if err != nil {
 		return Request{}, err
@@ -1149,13 +1144,26 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 	if enr.Restricted, err = m.restrictedOperator(ctx, enr); err != nil {
 		return Request{}, err
 	}
-	set, err := m.rereadMissing(ctx, enrollmentID, names, m.Policy.Get())
+	set := m.Policy.Get()
+	if enr.Kind != "tmux" && !slices.Contains(names, policy.GitHubSessionCapability) {
+		set, err = m.rereadMissing(ctx, enrollmentID, names, set)
+		if err != nil {
+			return Request{}, err
+		}
+	}
+	names, enr.GitHubRoleStep, err = m.resolveGitHubSessionNames(ctx, set, enr, names, obj.Details[0].Locations, narrowing != nil)
 	if err != nil {
+		if errors.Is(err, ErrGitHubRoleStepRequired) {
+			tx, fenceErr := m.beginFenced(ctx, set, false)
+			if fenceErr != nil {
+				return Request{}, fenceErr
+			}
+			_ = tx.Rollback(ctx)
+		}
 		return Request{}, err
 	}
-	if enr.GitHubRoleStep != "" && !isGitHubRoleProfile(set, names[0]) {
-		return Request{}, ErrGitHubRoleStepRequired
-	}
+	answer.FromContext(ctx).NoteSecrets(names...)
+	sessionBound := len(names) == 1 && set.SessionPrincipal(names[0]) != nil
 	// A secret `agent-secrets secret create` made and has not yet filled is refused as such, never
 	// as unknown, which a caller takes as final: no request row, record or approver for it.
 	for _, name := range names {
@@ -1289,7 +1297,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 			// here, so the approval a profile the broker cannot mint would have spent is never
 			// asked for. A request narrowed by a github_app field is never put to a person
 			// (below), so it needs none.
-			if narrowing == nil {
+			if narrowing == nil && !sessionBound {
 				if blocked, err = m.checkProfiles(ctx, enr, scope, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
 					return Request{}, err
 				}
@@ -1301,13 +1309,9 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 		}
 	}
 	defer tx.Rollback(ctx)
-	if enr.GitHubRoleStep != "" {
-		step, _, err := activeGitHubRoleStep(ctx, tx, enrollmentID)
-		if err != nil {
+	if sessionBound {
+		if err := checkGitHubSessionPrincipal(ctx, tx, set, enrollmentID, names[0], enr.GitHubRoleStep); err != nil {
 			return Request{}, err
-		}
-		if step != enr.GitHubRoleStep {
-			return Request{}, ErrGitHubRoleStepRequired
 		}
 	}
 	if replaces != "" {
@@ -1328,7 +1332,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 	if err != nil {
 		return Request{}, err
 	}
-	if enr.GitHubRoleStep != "" && e.state != "granted" {
+	if sessionBound && e.state != "granted" {
 		return Request{}, ErrGitHubRoleStepRequired
 	}
 	if narrowing != nil && e.state == "pending" {

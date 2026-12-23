@@ -427,6 +427,8 @@ func routes() []apiRoute {
 		{http.MethodDelete, "/v1/enrollments/{id}", launcherEndAuth((*server).deleteEnrollment)},
 		// Only the enrolling daemon can change the GitHub role of a live pod claim.
 		{http.MethodPut, "/v1/enrollments/{id}/github-role-step", launcherAuth((*server).putGitHubRoleStep)},
+		// Read the claim's current GitHub role step and whether it is active.
+		// The enrolling daemon uses this to recover its predecessor after a restart.
 		{http.MethodGet, "/v1/enrollments/{id}/github-role-step", launcherAuth((*server).getGitHubRoleStep)},
 		// Answer which pod enrollments the caller's account launched still carry something for the
 		// named sessions, so a Legion daemon frees a session id it holds only once the answer is

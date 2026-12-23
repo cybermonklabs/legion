@@ -186,8 +186,8 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
 
 # The Dispatch server of the acceptance run (deploy/compose/dispatch.acceptance.compose.yml, whose
 # build.target names this stage, and which starts it with DISPATCH_TEST_* settings): ./cmd/dispatch
-# built as the step above builds envoy-dispatch, with -tags testhooks, the build that holds the test
-# hooks. It serves the web app the release image serves, from the same path. The release stage
+# built as the step above builds envoy-dispatch, with -tags testhooks. It serves the web app the
+# release image serves, from the same path. The release stage
 # below copies nothing from this stage, and a build with no --target builds only the last stage and
 # the stages it copies from, so no release image holds this server.
 FROM build AS dispatchd-test
@@ -201,7 +201,7 @@ ENV DISPATCH_WEB_DIST=/srv/dispatch-web
 ENTRYPOINT ["/out/dispatchd-test"]
 
 # Build the same Legion command the worker uses for private-name and credential
-# checks. Use the worker's workspace and its module pins, but ship no worker
+# checks, without the standalone controller's GitHub relay. Ship no worker
 # tools or deployment checker files in the public Envoy image.
 FROM build AS broker-scanner
 WORKDIR /src
@@ -211,8 +211,8 @@ COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 RUN go work edit -dropuse=./packages/envoy/infra
 WORKDIR /src/packages/daemon
 COPY packages/daemon ./
-RUN CGO_ENABLED=0 go build -ldflags "-X main.revision=${LEGION_COMMIT}" -o /out/legion ./cmd/legion \
-    && CGO_ENABLED=0 go-third-party-notices.sh /out/BROKER_SCANNER_NOTICES ./cmd/legion
+RUN CGO_ENABLED=0 go build -tags legion_worker -ldflags "-X main.revision=${LEGION_COMMIT}" -o /out/legion ./cmd/legion \
+    && CGO_ENABLED=0 GOFLAGS=-tags=legion_worker go-third-party-notices.sh /out/BROKER_SCANNER_NOTICES ./cmd/legion
 
 # Runtime: curl serves the health check; Python runs the mounted write checker.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)

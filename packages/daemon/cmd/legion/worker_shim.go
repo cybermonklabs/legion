@@ -87,6 +87,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.connect, "connect", "", "the daemon's worker stream: unix:///<path> or tcp://<host>:<port>")
 	flags.StringVar(&given.bootTokenFile, "boot-token-file", "", "the file holding the pane's boot token")
 	flags.StringVar(&given.providerEnvDir, "provider-env-dir", "", "a directory whose files become NAME=contents in OMP's environment only")
+	flags.StringVar(&given.sessionEvidenceID, shimwire.SessionEvidenceFlag, "", "record the appended prompt and raw turn evidence for this native session")
 	flags.StringVar(&given.path, "path", "", "the PATH every process of this shim runs under, set before anything else (a tmux pane's, which the pane's command exports too)")
 	flags.StringVar(&given.dir, "dir", "", "the directory this shim changes to before anything else (a tmux pane's workspace)")
 	podSafety := flags.Bool("pod-safety", false, "start OMP on a pod's baseline (internal/podsafety)")
@@ -96,6 +97,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
 	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
+	flags.StringVar(&given.githubLaunchFile, "github-launch-file", "", "the private file with this tmux launch's GitHub broker enrollment")
 	cmd.RunE = runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})
@@ -183,6 +185,7 @@ func podSafeEnvironment(environ []string) ([]string, error) {
 // which it applies to this process before it reads anything (applyPathAndDir).
 type workerShimFlags struct {
 	connect, bootTokenFile, providerEnvDir, path, dir, keyDir, tokenFile, agentSecretsBin string
+	githubLaunchFile, sessionEvidenceID                                                   string
 	warmCodegraph, reapOrphans                                                            bool
 	stopGrace                                                                             time.Duration
 }
@@ -239,6 +242,9 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 	if set["stop-grace"] && given.stopGrace <= 0 {
 		return shim.Config{}, fmt.Errorf("--stop-grace %s is not a positive duration", given.stopGrace)
 	}
+	if set[shimwire.SessionEvidenceFlag] && given.sessionEvidenceID == "" {
+		return shim.Config{}, errors.New("--session-evidence-id requires a native session ID")
+	}
 	network, address, err := shim.ParseAddress(given.connect)
 	if err != nil {
 		return shim.Config{}, err
@@ -260,17 +266,22 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 	if err != nil {
 		return shim.Config{}, err
 	}
+	if set["github-launch-file"] && (!filepath.IsAbs(given.githubLaunchFile) || agentSecrets != nil) {
+		return shim.Config{}, errors.New("--github-launch-file requires an absolute path and cannot use the pod enrollment flags")
+	}
 	cfg := shim.Config{
-		Network:      network,
-		Address:      address,
-		BootToken:    token,
-		Argv:         argv,
-		Env:          os.Environ(),
-		ProviderEnv:  providerEnv,
-		AgentSecrets: agentSecrets,
-		Grace:        programbound.Of(&workerShimGrace),
-		StopGrace:    given.stopGrace,
-		ReapOrphans:  given.reapOrphans,
+		Network:           network,
+		Address:           address,
+		BootToken:         token,
+		Argv:              argv,
+		Env:               os.Environ(),
+		ProviderEnv:       providerEnv,
+		AgentSecrets:      agentSecrets,
+		GitHubLaunchFile:  given.githubLaunchFile,
+		Grace:             programbound.Of(&workerShimGrace),
+		StopGrace:         given.stopGrace,
+		ReapOrphans:       given.reapOrphans,
+		SessionEvidenceID: given.sessionEvidenceID,
 	}
 	if given.warmCodegraph {
 		cfg.WarmCodegraph = workspace.WarmCodegraphIndex

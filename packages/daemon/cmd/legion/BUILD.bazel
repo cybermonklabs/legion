@@ -24,6 +24,7 @@ go_library(
         "gh_relay_cache.go",
         "gh_relay_dispatch.go",
         "gh_relay_keys.go",
+        "gh_relay_quota.go",
         "gh_relay_roots_darwin.go",
         "gh_relay_roots_linux.go",
         "gh_state.go",
@@ -31,6 +32,8 @@ go_library(
         "gh_tls_timeout.go",
         "gh_visibility.go",
         "gh_watch.go",
+        "github_legacy.go",
+        "github_worker.go",
         "git.go",
         "git_commit.go",
         "git_commit_message.go",
@@ -138,6 +141,7 @@ go_library(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/consumernames",
+        "//packages/envoy/githubrate",
         "//packages/envoy/listenfd",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
@@ -182,6 +186,16 @@ go_binary(
         "testing.testBinary": "1",
     },
     deps = ["//packages/daemon/internal/programbound"],
+)
+
+# Keep the production worker build tag and omit the host-only relay.
+# keep
+go_binary(
+    name = "legion_worker_cli_fixture",
+    testonly = True,
+    embed = [":legion_lib"],
+    gotags = ["legion_worker"],
+    x_defs = _TEST_NO_NETWORK_X_DEFS | {"main.leakguardCurl": "./curl"},
 )
 
 # keep
@@ -265,6 +279,7 @@ go_test(
         "gh_relay_keys_test.go",
         "gh_relay_lifecycle_test.go",
         "gh_relay_publication_test.go",
+        "gh_relay_quota_test.go",
         "gh_relay_test.go",
         "gh_shown_test.go",
         "gh_step_test.go",
@@ -360,7 +375,6 @@ go_test(
         "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
-        "//packages/daemon:docker/gh",  # keep
         # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
@@ -373,6 +387,7 @@ go_test(
         ":git_descriptor_fixture",  # keep
         ":git_host_fixture",  # keep
         ":legion_cli_fixture",  # keep
+        ":legion_worker_cli_fixture",  # keep
     ],
     deadline = 900,  # keep
     embed = [":legion_lib"],
@@ -383,6 +398,7 @@ go_test(
         "LEGION_TEST_FIXTURE_GIT_HOST": "$(rlocationpath :git_host_fixture)",
         "LEGION_TEST_FIXTURE_INVALID_CONTRACT": "$(rlocationpath //packages/daemon/internal/api:legion_invalid_contract_fixture)",
         "LEGION_TEST_FIXTURE_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release_fixture)",
+        "LEGION_TEST_FIXTURE_WORKER_CLI": "$(rlocationpath :legion_worker_cli_fixture)",
     },  # keep
     # Let independent cases run in separate processes when they use process-wide settings.
     # CI places the three shards on separate legs; they share one compiled test binary.
@@ -471,6 +487,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clitest",
+        "//packages/envoy/githubrate",
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",

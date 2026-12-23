@@ -12,6 +12,7 @@ package enroll
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,10 +40,11 @@ import (
 )
 
 var (
-	ErrUnauthenticated  = errors.New("launcher credential is not valid")
-	ErrOperatorMismatch = errors.New("this launcher credential enrols a different operator")
-	ErrAlreadyEnrolled  = errors.New("this runtime is already enrolled and live")
-	ErrPodIdentity      = errors.New("the projected token does not identify this pod")
+	ErrUnauthenticated   = errors.New("launcher credential is not valid")
+	ErrOperatorMismatch  = errors.New("this launcher credential enrols a different operator")
+	ErrAlreadyEnrolled   = errors.New("this runtime is already enrolled and live")
+	ErrInvalidTmuxLaunch = errors.New("a tmux enrollment requires a claim, a positive launch generation and a launch key thumbprint")
+	ErrPodIdentity       = errors.New("the projected token does not identify this pod")
 	// ErrPodTokenExpired is a pod token whose expiry has passed, wrapped with the expiry the token
 	// names: the launcher or renewer presents the pod's current token with the same key, where
 	// ErrPodIdentity is a token for another pod, or no token of a trusted cluster at all. An expired
@@ -194,6 +196,8 @@ type Credential struct {
 	// (launcher_credentials.issuer), nil for a login that records none. A person's pod is one only
 	// of the person pods' cluster (podperson.Persons.Rostered).
 	Issuer *string
+
+	proofThumbprint string // set by CredentialForKey from the verified launcher proof
 }
 
 // LiveCredential is one of the machine logins a person may revoke, as their machine-login page
@@ -266,7 +270,8 @@ type Enrollment struct {
 	// generation and every replacement pod of that role states again. "" states none. It is only
 	// for a pod a launcher enrols (ErrInvalidClaim), and it is what a pod's owner is read from
 	// (ownerKey).
-	Claim string
+	Claim      string
+	Generation int64 // the daemon's tmux launch generation
 	// carry is the principal the enrollment's grants follow, as enrollments.carry_principal
 	// records it, and name the principal its session name is held under (bindSessionName). The
 	// two differ for a pod alone, whose grants follow the pair of its account and the login that
@@ -354,6 +359,8 @@ type ServiceLogin struct {
 type Service struct {
 	Store *store.Store
 	Lease time.Duration
+	// TmuxLauncherThumbprint pins the daemon's launcher proof key, not any pane key.
+	TmuxLauncherThumbprint string
 	// Carry is BROKER_SESSION_CARRY_SECONDS: how long a dormant enrollment holds what it held for
 	// the next enrollment of its session name (endEnrollment) before the carry sweep ends it for
 	// good (EndCarried), and so the end of the window Carried answers for a dormant row. One field
@@ -849,6 +856,7 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 	if err != nil {
 		return Credential{}, err
 	}
+	cred.proofThumbprint = thumbprint
 	return cred, nil
 }
 
@@ -941,6 +949,12 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 // claim takes what a dormant pod of that claim left (adopt). A claim is only for a pod a launcher
 // enrols, in the shape a claim token takes (ErrInvalidClaim).
 func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (Enrollment, error) {
+	if in.Kind == "tmux" {
+		return s.createTmux(ctx, cred, in)
+	}
+	if in.Generation != 0 {
+		return Enrollment{}, ErrInvalidTmuxLaunch
+	}
 	if in.Slot != "" && (in.Kind != "pod" || !record.ValidSlot(in.Slot)) {
 		return Enrollment{}, ErrInvalidSlot
 	}
@@ -1042,6 +1056,93 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		return result, err
 	}
 	return Enrollment{}, fmt.Errorf("create enrollment: exhausted retries after concurrent changes to runtime %s", in.RuntimeID)
+}
+
+func (s *Service) tmuxLauncher(cred Credential) bool {
+	return s.TmuxLauncherThumbprint != "" && cred.proofThumbprint == s.TmuxLauncherThumbprint &&
+		s.machineCredential(cred) && *cred.Service == "legion-daemon"
+}
+
+func (s *Service) ownsTmuxLaunch(cred Credential, subject *string) bool {
+	return s.tmuxLauncher(cred) && subject != nil && *subject == *cred.Subject
+}
+
+// createTmux serializes launches of a claim, including its first launch. Replacing
+// the launch ends the old key and its grants in the same transaction.
+func (s *Service) createTmux(ctx context.Context, cred Credential, in Enrollment) (Enrollment, error) {
+	if !s.tmuxLauncher(cred) {
+		return Enrollment{}, ErrNotEnrollingCredential
+	}
+	digest, err := base64.RawURLEncoding.Strict().DecodeString(in.Thumbprint)
+	if err != nil || len(digest) != 32 ||
+		!claimPattern.MatchString(in.Claim) || in.RuntimeID != in.Claim || in.Generation <= 0 ||
+		in.Operator != nil || in.PodToken != "" || in.Slot != "" || in.SessionID != nil || len(in.Projects) != 0 {
+		return Enrollment{}, ErrInvalidTmuxLaunch
+	}
+	if cred.proofThumbprint == in.Thumbprint {
+		return Enrollment{}, ErrInvalidTmuxLaunch
+	}
+	tx, err := s.Store.Pool.Begin(ctx)
+	if err != nil {
+		return Enrollment{}, err
+	}
+	defer tx.Rollback(ctx)
+	var held int
+	if err := tx.QueryRow(ctx, `select 1 from launcher_credentials where id=$1 and key_thumbprint=$2 and revoked_at is null for share`,
+		cred.ID, cred.proofThumbprint).Scan(&held); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Enrollment{}, ErrUnauthenticated
+		}
+		return Enrollment{}, err
+	}
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('tmux-launch:' || $1, 0))`, in.Claim); err != nil {
+		return Enrollment{}, err
+	}
+	var old Enrollment
+	var revoked, live bool
+	err = tx.QueryRow(ctx, `select id, subject, launch_generation, thumbprint, lease_expires_at,
+		revoked_at is not null, revoked_at is null and enrollment_lease_live(lease_expires_at)
+		from enrollments where kind='tmux' and claim=$1 order by launch_generation desc limit 1 for update`, in.Claim).
+		Scan(&old.ID, &old.Subject, &old.Generation, &old.Thumbprint, &old.LeaseExpires, &revoked, &live)
+	actor := record.LauncherActor(cred.ID.String())
+	switch {
+	case err == nil:
+		// The configured key may replace a dead generation after key rotation,
+		// but may not displace another subject's still-live generation.
+		if live && (old.Subject == nil || *old.Subject != *cred.Subject) {
+			return Enrollment{}, ErrNotEnrollingCredential
+		}
+		if old.Generation == in.Generation && old.Thumbprint == in.Thumbprint && live {
+			in.ID, in.LeaseExpires, in.Existing = old.ID, old.LeaseExpires, true
+			return in, tx.Commit(ctx)
+		}
+		if old.Generation >= in.Generation || old.Thumbprint == in.Thumbprint {
+			return Enrollment{}, ErrAlreadyEnrolled
+		}
+		if !revoked {
+			if _, err := s.endEnrollment(ctx, tx, old.ID.String(), actor, "enrollment.revoked", "superseded by a new tmux launch", endTerminal); err != nil {
+				return Enrollment{}, err
+			}
+		}
+	case !errors.Is(err, pgx.ErrNoRows):
+		return Enrollment{}, err
+	}
+	in.ID, in.Subject = uuid.New(), cred.Subject
+	in.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond)
+	if _, err := tx.Exec(ctx, `insert into enrollments
+		(id, kind, runtime_id, claim, launch_generation, subject, thumbprint, launcher_credential_id, lease_expires_at)
+		values ($1,'tmux',$2,$2,$3,$4,$5,$6,$7)`, in.ID, in.Claim, in.Generation, in.Subject, in.Thumbprint, cred.ID, in.LeaseExpires); err != nil {
+		if store.IsUniqueViolation(err) {
+			return Enrollment{}, ErrAlreadyEnrolled
+		}
+		return Enrollment{}, err
+	}
+	if _, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, actor, detail)
+		values ('enrollment.created',$1,$2,jsonb_build_object('kind','tmux','claim',$3::text,'generation',$4::bigint))`,
+		in.ID, actor, in.Claim, in.Generation); err != nil {
+		return Enrollment{}, err
+	}
+	return in, tx.Commit(ctx)
 }
 
 // checkMember is Create's rule for the person an enrollment acts for, run once every other check
@@ -2689,7 +2790,7 @@ func (s *Service) machineCredential(cred Credential) bool {
 // with no service fails the listing, since no account can be listed for none. Neither credential
 // records an issuer, a machine's and a sign-in's tokens being Google's, so the listing reads none.
 func (s *Service) heldCredentialEnded(kind string, cred Credential, credLive bool) error {
-	if kind != "session" {
+	if kind != "session" && kind != "tmux" {
 		return nil
 	}
 	var ended error
@@ -2798,20 +2899,24 @@ func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) er
 	if err != nil {
 		return err
 	}
-	if !s.authorized(cred, kind, operator, nil) {
-		return ErrOperatorMismatch
-	}
-	// The two branches the doc above describes. They hold a credential with no operator and a
-	// person's pod login. Any other credential with an operator, a person's own machine login or
-	// sign-in, is held to neither: the operator test above is its whole ownership rule.
-	if cred.Operator == nil || s.PersonPodLogin(cred) {
-		if kind == "pod" && enrolledSubject != nil && ownPod(cred, *enrolledSubject) {
-			if cred.PodUID != enrolledRuntimeID || enrolledBy != cred.ID {
+	if kind == "tmux" {
+		if !s.ownsTmuxLaunch(cred, enrolledSubject) {
+			return ErrNotEnrollingCredential
+		}
+	} else {
+		if !s.authorized(cred, kind, operator, nil) {
+			return ErrOperatorMismatch
+		}
+		// Other credentials with an operator are held to the operator check alone.
+		if cred.Operator == nil || s.PersonPodLogin(cred) {
+			if kind == "pod" && enrolledSubject != nil && ownPod(cred, *enrolledSubject) {
+				if cred.PodUID != enrolledRuntimeID || enrolledBy != cred.ID {
+					return ErrNotEnrollingCredential
+				}
+			} else if enrolledBy != cred.ID &&
+				!(kind == "pod" && s.sameLauncher(cred, enrolledLoginSubject, enrolledLoginService, enrolledSubject)) {
 				return ErrNotEnrollingCredential
 			}
-		} else if enrolledBy != cred.ID &&
-			!(kind == "pod" && s.sameLauncher(cred, enrolledLoginSubject, enrolledLoginService, enrolledSubject)) {
-			return ErrNotEnrollingCredential
 		}
 	}
 	if revokedAt != nil {

@@ -8,7 +8,9 @@ go_library(
     deps = [
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/paneuser",
+        "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime/shellprefix",
+        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -17,9 +19,6 @@ go_test(
     srcs = [
         "workerbin_fork_test.go",
         "workerbin_test.go",
-    ],
-    data = [
-        "//packages/daemon:docker/gh",  # keep
     ],
     deadline = 900,  # keep
     embed = [":workerbin"],

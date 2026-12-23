@@ -2216,7 +2216,7 @@ func (m *Machine) lookHolds(ctx context.Context, d Delivery) (bool, error) {
 	if d.LookID == "" {
 		return false, nil
 	}
-	holds, err := m.deps.LookHolds(ctx, m.claim.Issue, d.CheckLook, d.LookID)
+	holds, err := m.deps.LookHolds(ctx, m.claim.Issue, m.claim.Role, d.CheckLook, d.LookID)
 	if err != nil {
 		return false, fmt.Errorf("read the production check look of %s: %w", m.claim.Token, err)
 	}
@@ -2353,9 +2353,8 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		}
 	}
 	p := m.claim.Pending
-	if err := m.endGitHubRoleStep(ctx, p.ID); err != nil {
-		return err
-	}
+	githubEnrollment := m.gitHubRoleEnrollmentID()
+	m.stopGitHubRoleTransport(ctx, githubEnrollment, p.ID)
 	// The ladder's wait is this task's, so it ends with it (providererror.go).
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
@@ -2427,6 +2426,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	m.clearRestoredDoubt()
 	switch {
 	case errors.Is(err, ErrNoSuchDelivery):
+		m.endGitHubRoleStep(githubEnrollment, p.ID)
 		m.log.Warn("supervise: the store holds no such delivery; the refusal is of a retirement it has already made",
 			"delivery", p.ID, "error", err)
 		m.oweWrite("RetireDelivery", err)
@@ -2440,6 +2440,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		m.recorded(ctx, err)
 		return err
 	}
+	m.endGitHubRoleStep(githubEnrollment, p.ID)
 	m.retirementLanded(ctx, retired.State)
 	return nil
 }

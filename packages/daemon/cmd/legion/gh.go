@@ -1,3 +1,5 @@
+//go:build !legion_worker
+
 package main
 
 import (
@@ -22,9 +24,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; run watch polls at intervals of at least 60 seconds)"
+const ghUsage = "usage: legion gh [gh args…]  (the standalone controller's gh wrapper; routes the read-only owner bundle under LEGION_GH_OWNERS_DIR)"
 
-// runGh is `legion gh`, the gh a pane or pod runs. It reads the repositories the command acts on,
+// runGh is the standalone controller's `legion gh`. It reads the repositories the command acts on,
 // and their owners, as gh resolves them (ghroute.TargetOf), and runs the real gh (LEGION_GH_PATH)
 // with the token of one routed directory under
 // LEGION_GH_OWNERS_DIR: the one directory that answers for every repository the command names
@@ -649,9 +651,9 @@ func ghRunnable(env map[string]string) (gh, wrapper string, err error) {
 	return gh, wrapper, nil
 }
 
-// ghWrapperScript is the `gh` wrapper both runtimes install first on PATH: a script whose one
-// command execs `legion gh` with its arguments (packages/daemon/docker/gh, workerbin.Install),
-// the legion path absolute, so the shell's exec reads it as no option, and either a bare word of
+// ghWrapperScript recognizes the standalone controller's wrapper:
+// a script whose one command execs `legion gh` with its arguments.
+// The Legion path is absolute, so exec reads it as no option. It is either a bare word of
 // the characters a shell reads literally (shellprefix's safe set) or quoted, in single quotes
 // (shellprefix.Literal) or in double quotes with no expansion.
 var ghWrapperScript = regexp.MustCompile(`^#!/bin/sh\nexec ('/(?:[^']|'\\'')*'|"/[^"$` + "`" + `\\]*"|/[A-Za-z0-9_./:-]*) gh "\$@"\n?$`)

@@ -9,14 +9,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -31,6 +29,18 @@ const (
 // pre-push, the text itself for a text or a credentials scan: the process's own standard input,
 // which a test replaces.
 var leakCheckStdin io.Reader = os.Stdin
+
+// Tests replace these paths to keep pre-push and Git credential commands off the network.
+var (
+	leakguardCurl           string
+	leakguardLsRemoteOrigin string
+	ghRoleStateBase         = leakguard.RoleStateBase
+)
+
+func leakguardOptions(options leakguard.Options) leakguard.Options {
+	options.Curl, options.LsRemoteOrigin = leakguardCurl, leakguardLsRemoteOrigin
+	return options
+}
 
 // prepushCheckPath is the push step the hook's command runs for a push the leak check cleared
 // to a destination the trusted list holds (runLeakCheckPrePush): the worker image's root-owned
@@ -129,14 +139,10 @@ type clearedPush struct {
 // before the guard runs: no shared check is found or run, no commit is read and nothing is
 // printed, since it copies bytes already on this machine's disk and a later push of them to a
 // host through the pod's git wrapper meets this hook again. Every other push gets the guard
-// (leakguard's Guard.Push) over the update lines read once from standard input. A stall of the TLS
-// handshake the guard's own gh read met (guardTLSTimeout) is recorded after the guard's answer is
-// reported, as `legion gh` records one once its call is over (recordGuardTLSTimeout). The call's
-// record ends as this returns (ghCallRecord.end): its final line carries the guard's status and
-// the guard's seconds, and the call's relays close. In a pane or a pod, which names LEGION_GH_PATH
-// and puts the wrapper that runs `legion gh` first on PATH, the guard reads the destination's
-// visibility with the real gh itself, as `legion gh` routes that read (ghGuardRead), and starts no
-// `legion gh` for it; elsewhere it runs `gh` from PATH.
+// (leakguard's Guard.Push) over the update lines read once from standard input.
+// Enrolled roles read visibility through stock gh, without an API fallback that
+// sends the Git credential. The standalone controller still has the legacy
+// read-only relay; an operator outside a role uses gh from PATH.
 func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (status int, push *clearedPush) {
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
@@ -155,49 +161,36 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	if err != nil {
 		return setupFailure("the repository the hook runs in could not be read", err)
 	}
-	var guardTLS guardTLSTimeout
-	environ := ghRoutedEnviron(os.Environ())
-	env := environmentOf(environ)
-	call := newGhCall(env, stderr)
-	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
-	call.repository = leakguard.RepoFromURL(url)
-	// The owner and the app slug are both read from the environment the guard's visibility read
-	// runs with (ghGuardReadEnviron): where the read drops the caller's token variables, the line
-	// names the app GIT_AUTHOR_NAME names and the owner ghCallOwner gives for the directory the
-	// pushed repository routes to, else GH_CONFIG_DIR, as with no caller's token.
-	if readEnv := environmentOf(ghGuardReadEnviron(environ)); ghroute.CallerToken(readEnv) == "" {
-		dir := env["GH_CONFIG_DIR"]
-		owner, name, _ := strings.Cut(call.repository, "/")
-		if call.repository != "" {
-			if routed, err := ghroute.DirFor(env["LEGION_GH_OWNERS_DIR"], owner, name); err == nil {
-				dir = routed
-			}
-		}
-		call.owner = ghCallOwner(readEnv, dir, owner)
-		call.appSlug = ghAppSlug(readEnv)
-	}
-	defer func() { call.end(status) }()
+	environ := os.Environ()
+	gitDir := envValue(environ, gitCredentialConfigDir)
 	var credentialHelper string
-	if env["LEGION_GIT_CREDENTIAL_CONFIG_DIR"] != "" {
+	if gitDir != "" {
 		var err error
 		credentialHelper, err = os.Executable()
 		if err != nil {
 			return setupFailure("the Git credential helper could not be located", err)
 		}
 	}
-	guard := leakguard.New(leakguardOptions(leakguard.Options{
-		OnCurl: call.curlRead(ghKindPrePush), RoleState: ghRoleStateBase,
-		GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
+	options := leakguard.Options{
+		RoleState:           ghRoleStateBase,
+		Env:                 environ,
 		GitCredentialHelper: credentialHelper,
-		OnVisibility:        call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
-	}))
+		Stderr:              stderr,
+	}
+	finish, after := configurePrePushGitHub(&options, url, stderr)
+	if finish != nil {
+		defer func() { finish(status) }()
+	}
+	guard := leakguard.New(leakguardOptions(options))
 	if guard.StaysLocal(ctx, dir, url) {
 		return leakguard.StatusClean, nil
 	}
 	req := leakguard.PushRequest{Dir: dir, Remote: remote, URL: url, Updates: updates}
 	status = leakCheckReport(ctx, stderr, "", guard.Push(ctx, req))
-	if signal, ok := recordGuardTLSTimeout(ctx, guardTLS, stderr); ok {
-		return signal, nil
+	if after != nil {
+		if signal, ok := after(ctx); ok {
+			return signal, nil
+		}
 	}
 	if status != leakguard.StatusClean {
 		return status, nil

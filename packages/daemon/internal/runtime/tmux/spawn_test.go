@@ -527,6 +527,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	}
 	owned := maps.Clone(runtimeOwned)
 	maps.Copy(owned, composed)
+	delete(owned, "LEGION_GIT_CREDENTIAL_CONFIG_DIR") // this row uses the legacy Git bundle path
 	told := map[string]bool{}
 	pairs := panePairs(spec, in, secretFiles("/state", spec))
 	for i := 1; i < len(pairs); i += 2 {
@@ -536,6 +537,21 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	if !reflect.DeepEqual(told, owned) {
 		t.Errorf("a pane is told %v by the runtime, and runtimeOwned with the composed names is %v", slices.Sorted(maps.Keys(told)), slices.Sorted(maps.Keys(owned)))
 	}
+	in.GitHubSocket = true
+	socketNames := map[string]bool{}
+	for i, pair := range panePairs(spec, in, secretFiles("/state", spec)) {
+		if i%2 == 1 {
+			name, _, _ := strings.Cut(pair, "=")
+			socketNames[name] = true
+		}
+	}
+	socketOwned := maps.Clone(owned)
+	delete(socketOwned, "GH_CONFIG_DIR")
+	socketOwned["LEGION_GIT_CREDENTIAL_CONFIG_DIR"] = true
+	if !maps.Equal(socketNames, socketOwned) {
+		t.Errorf("a pane with socket GitHub access is told %v, want %v", socketNames, socketOwned)
+	}
+	in.GitHubSocket = false
 	// The resolved check is the one name beyond that set, and it joins neither owned set.
 	in.LeakCheck = "/opt/machine/public-leak-check.sh"
 	withCheck := map[string]bool{}

@@ -308,7 +308,7 @@ test.skipIf(withoutBwrap)("forwarded gh opens /tmp in the caller's mount namespa
   writeFileSync(path.join(tmp, "review.json"), json);
   writeFileSync(path.join(tmp, "comment.md"), comment);
   await withCommands(sandboxed, (commands) => {
-    const gh = "/opt/legion/bin/gh";
+    const gh = "/usr/local/bin/gh";
     const view = [
       "bwrap",
       roBind,

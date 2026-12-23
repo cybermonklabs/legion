@@ -66,7 +66,7 @@
 # MULTIREPO_PROC_ROOT is the `/proc`-shaped directory `as-role.py` scans for the role's own process
 # (a pod always scans its own real `/proc`; a test builds a fake tree, since a shared devbox's own
 # live panes would pollute the host's); MULTIREPO_TRUSTED_ROOT is the directory the image's
-# absolute paths (`/opt/legion/bin/legion`, `/opt/legion/bin/gh`, `/var/run/legion/gh`) resolve
+# absolute paths and the role's session configuration resolve
 # under (empty in a pod); MULTIREPO_GITHUB_URL is GitHub's base URL (https://github.com in a pod).
 # Each is refused unless MULTIREPO_TEST_SEAM=1 is set alongside it (an operator shell never sets
 # any), and `second-owner`'s evidence names the value used, so a stray or malicious variable in a
@@ -509,8 +509,7 @@ require_pod_for_issue() {
 # holds every role's directories while each role sees only its own, so a probe run in the bare
 # container cannot be the role's. role_enter_sh (below) takes the probe from the `roles` container
 # into the role's own namespaces, and lib/as-role.py resolves the role's agent process there and
-# runs the credential probes under that process's own environment; its header says how the agent
-# is told apart from the shim's other children and why the probes are built as they are. It is
+# verifies its session socket and the separate Git credential inputs. It is
 # streamed to `python3 -I -` over `kubectl exec -i` and prints one JSON object, which this script
 # keeps byte for byte as evidence and judges with jq. python3 is the pod's own: the pod's image is
 # checked for it at boot (internal/capabilities/image.go).
@@ -542,9 +541,8 @@ resolve_github_url() {
   printf '%s' https://github.com
 }
 
-# resolve_trusted_root prints the directory the image's absolute paths (/opt/legion/bin/legion,
-# /opt/legion/bin/gh, /usr/local/bin/gh, /var/run/legion/gh) resolve under in as-role.py: empty in a
-# pod; a test lays out fakes under MULTIREPO_TRUSTED_ROOT (refused without MULTIREPO_TEST_SEAM=1).
+# resolve_trusted_root names the test's replacement for the worker image's filesystem.
+# The live proof always uses the worker's own binaries and credential paths.
 resolve_trusted_root() {
   if [ -n "${MULTIREPO_TRUSTED_ROOT:-}" ]; then
     [ "${MULTIREPO_TEST_SEAM:-}" = 1 ] ||
@@ -576,22 +574,12 @@ as_role_probe() {
 # daemon's `verifying` or `done` phase, where a merged issue waits for its checks and then stands
 # once they pass, is never merge proof by itself);
 # the pod is bound to the issue by its legion.dev/issue label, as
-# `cache` binds it. The credential evidence is lib/as-role.py's, run once under one resolved agent
-# process: the agent's LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR and LEGION_GH_PATH are the image's own
-# (a difference fails: the pod is not the shape this check is about, or the agent rewrote its
-# environment); `gh api repos/<T> --jq .full_name` reads T and says T; and GitHub's answer, with the
-# credential the image's own `legion git-credential` hands out, to the request a `git push` opens
-# with (`GET <repo>.git/info/refs?service=git-receive-pack`): 200 and a receive-pack
-# advertisement for O, the issue's own repository, and the same for T, a repository of another
-# owner. What a role reaches is the accounts its App is installed on, whichever owner's
-# repository its issue names, which is the property, so the observation shows reach across
-# owners. O's answer stays the control that the network, the helper and the token are sound, so
-# T's 200 is reach and not a rig that answers anything. The request writes nothing: it is the
-# read a push opens with, where a push would leave
-# a branch on a repository every run shares. The prober runs no git (git reads
-# ~/.netrc, config files and the GIT_* variables, all of which the agent's uid can write) and takes
-# no executable, search path or credential directory from the agent's environment, which its own
-# code can rewrite in place: see the prober's header.
+# `cache` binds it. lib/as-role.py checks the agent's environment against the verified
+# shim and its GitHub relay. Stock gh reads T through that relay's session socket.
+# Git separately presents the image helper's credential to GitHub for O and T.
+# Both repositories must return the receive-pack advertisement: O is the positive
+# control for the Git path; T proves it reaches the other owner.
+# The probe does not push or run Git; see the prober's header for its trust boundary.
 second_owner() {
   local child=$1 pod=$2 role=${3:-implementer} pr_repo pr_number phase merged ok=1
   command -v kubectl >/dev/null || fail "second-owner: kubectl is required and is not on PATH"
@@ -665,10 +653,10 @@ merged (GitHub, repos/$LEGION_E2E_REPO_O/pulls/$pr_number): $merged
 proc root: $proc_root
 role pid: $pid
 role cmdline: argv0=$argv0 argc=$argc sha256=$sha256
-role env: the agent's LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR and LEGION_GH_PATH are the image's: $env_match
+role env: the agent names the verified session socket configuration and separate Git bundle: $env_match
 trusted root: ${trusted_root:-<the image>}
 GitHub: $github_url
-as role: gh api repos/$LEGION_E2E_REPO_T --jq .full_name = $read_out (exit $read_status)
+as role through the session socket: gh api repos/$LEGION_E2E_REPO_T --jq .full_name = $read_out (exit $read_status)
 positive control: GET $LEGION_E2E_REPO_O.git/info/refs?service=git-receive-pack as role: HTTP $push_o_status, $push_o_type
 cross-owner reach: the same request for $LEGION_E2E_REPO_T as role: HTTP $push_t_status, $push_t_type
 ---

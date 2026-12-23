@@ -304,6 +304,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	switch {
 	case rosterUnavailable(w, "create request", err):
 		return
+	case errors.Is(err, requests.ErrGitHubSessionProfileAbsent):
+		writeError(w, http.StatusForbidden, "GITHUB_SESSION_PROFILE_ABSENT", err.Error())
+		return
 	case errors.Is(err, requests.ErrGitHubRoleStepRequired):
 		writeError(w, http.StatusForbidden, "GITHUB_ROLE_STEP_REQUIRED", err.Error())
 		return

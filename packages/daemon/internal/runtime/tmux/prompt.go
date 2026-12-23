@@ -35,17 +35,18 @@ func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, pr
 // panes run as the daemon's own user; and the inner command the shim runs, already quoted for the
 // pane's shell.
 type shimCommand struct {
-	tmux           string
-	socket         string
-	path           string
-	workspace      string
-	legion         string
-	streamAddress  string
-	bootTokenFile  string
-	providerEnvDir string
-	sudo           string
-	paneUser       string
-	inner          string
+	tmux             string
+	socket           string
+	path             string
+	workspace        string
+	legion           string
+	streamAddress    string
+	bootTokenFile    string
+	providerEnvDir   string
+	githubLaunchFile string
+	sudo             string
+	paneUser         string
+	inner            string
 }
 
 // shimShellCommand is the pane's shell command: the window's ownership marker, the pane's PATH
@@ -99,6 +100,9 @@ func shimShellCommand(c shimCommand) string {
 	providerEnv := ""
 	if c.providerEnvDir != "" {
 		providerEnv = " --provider-env-dir " + shellprefix.Word(c.providerEnvDir)
+	}
+	if c.githubLaunchFile != "" {
+		providerEnv += " --github-launch-file " + shellprefix.Word(c.githubLaunchFile)
 	}
 	return marker + export + "exec " + switchUser + shellprefix.Word(c.legion) +
 		" worker-shim" + pathFlag + " --dir " + shellprefix.Word(c.workspace) +

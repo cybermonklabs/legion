@@ -14,42 +14,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
-// forkReadBound is the bound of the credential helper's whole fork read, the token read included:
-// the token read is a file and the fork read one request to GitHub, and the bound keeps the git
-// that asked for a credential from waiting without end on a read that does not answer. Tests
-// shorten it, and give it their own deadline otherwise (programbound).
+// Bound the entire fork lookup so Git does not wait indefinitely for metadata.
 var forkReadBound = 10 * time.Second
+
+const gitCredentialConfigDir = "LEGION_GIT_CREDENTIAL_CONFIG_DIR"
+
+type gitForkSource struct {
+	name, dir  string
+	socketOnly bool
+	observe    func(*leakguard.Options)
+	finish     func(int)
+}
 
 func init() {
 	programbound.Register(&forkReadBound)
 }
 
-// forkUpstreamDir is the gh directory that answers for repo, a repository of an owner the bundle
-// under ownersDir holds no directory for (ghroute.ForkRepository), where GitHub says repo is a
-// fork of a repository the bundle serves. Such a fork is where an outside author's pull request to
-// a served repository keeps its head. The token of the served repository's owner is the one a push
-// to that head can carry, and GitHub, not this helper, decides which branch of the fork it may
-// update.
-//
-// It reads repo from GitHub once: `GET /repos/<owner>/<name>` through the leak guard's curl read
-// (leakguard's Guard.CurlGet), with the token of GH_CONFIG_DIR's directory (forkReadToken). The
-// read runs within forkReadBound, the token read included, and inside ctx. Where GitHub answers
-// that repo is a fork, the answer is the directory ghroute.DirFor routes the fork's parent to
-// where the bundle holds a directory for the parent's owner, else the one it routes the fork's
-// source to where the bundle holds a directory for the source's owner (ghroute.ForkDir), with
-// route, the words that say how: `the fork <repo> routes to <dir> through its parent <full
-// name>`, or `through its source <full name>`. The caller then reads that directory's token as it
-// reads every answer's, and puts route in front of a failure of that read, whose own error names
-// the directory alone and so neither the fork nor which of its two upstreams led there.
-//
-// Anything else is an error that holds refused, ghroute.DirFor's refusal of the request, and then
-// what the read found, on one line: no token to read with, a read that could not be made or did
-// not finish, any answer of GitHub's but a 200 for repo, a repository that is no fork, a fork
-// whose upstream that answers, its parent or else its source, routes nowhere (a parent that does
-// leaves the source untried), and a fork whose parent's and source's owners the bundle holds no
-// directory for. No second read is made, and no error holds a token.
-func forkUpstreamDir(ctx context.Context, call *ghCallRecord, ownersDir string, repo ghrepo.Repository, refused error) (dir, route string, err error) {
-	dir, route, err = readForkUpstream(ctx, call, ownersDir, repo)
+// A fork may use its served parent's or source's Git credential. If metadata
+// cannot establish that route, report why without returning a credential.
+func forkUpstreamDir(ctx context.Context, ownersDir string, repo ghrepo.Repository, refused error, source gitForkSource) (dir, route string, err error) {
+	dir, route, err = readForkUpstream(ctx, ownersDir, repo, source)
 	if err != nil {
 		// A line break in the reason, such as one of curl's own, would make git show the refusal
 		// as two lines.
@@ -59,28 +43,26 @@ func forkUpstreamDir(ctx context.Context, call *ghCallRecord, ownersDir string, 
 	return dir, route, nil
 }
 
-// readForkUpstream is forkUpstreamDir's read and its answer, the directory and the route to it
-// (ghroute.ForkDir), the error saying why there is none. A SIGHUP cancels the read
-// (hangupCancels), so a pane that closes while git waits on the helper stops curl's process group,
-// as `legion gh` and `legion leak-check` stop theirs, rather than killing the helper and leaving
-// curl running until its --max-time.
-func readForkUpstream(ctx context.Context, call *ghCallRecord, ownersDir string, repo ghrepo.Repository) (dir, route string, err error) {
+// Closing the pane cancels the GitHub read and stops its process group.
+func readForkUpstream(ctx context.Context, ownersDir string, repo ghrepo.Repository, source gitForkSource) (dir, route string, err error) {
 	ctx, stopHangup := hangupCancels(ctx)
 	defer stopHangup()
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&forkReadBound))
 	defer cancel()
-	configDir := call.env["LEGION_GIT_CREDENTIAL_CONFIG_DIR"]
-	// An older already-running role still supplies the Git default under GH_CONFIG_DIR.
-	if configDir == "" {
-		configDir = call.env["GH_CONFIG_DIR"]
+	var response leakguard.CurlResponse
+	if source.socketOnly {
+		response, err = readForkViaSession(ctx, repo)
+	} else {
+		token, tokenErr := forkReadToken(ownersDir, source, repo)
+		if tokenErr != nil {
+			return "", "", tokenErr
+		}
+		var options leakguard.Options
+		if source.observe != nil {
+			source.observe(&options)
+		}
+		response, err = leakguard.New(leakguardOptions(options)).CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
 	}
-	token, err := forkReadToken(ownersDir, configDir, repo)
-	if err != nil {
-		return "", "", err
-	}
-	call.repository, call.owner = repo.String(), ghCallOwner(call.env, configDir, "")
-	response, err := leakguard.New(leakguardOptions(leakguard.Options{OnCurl: call.curlRead(ghKindCredential)})).
-		CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
 	if err != nil {
 		return "", "", fmt.Errorf("the helper could not read %s from GitHub: %w", repo, err)
 	}
@@ -91,20 +73,32 @@ func readForkUpstream(ctx context.Context, call *ghCallRecord, ownersDir string,
 	return ghroute.ForkDir(ownersDir, repo, answer.Parent.FullName, answer.Source.FullName)
 }
 
-// forkReadToken is the token the fork read of repo carries: the github.com token of
-// GH_CONFIG_DIR's hosts.yml, read as every answer's token is (ghconfig.DirToken). GH_CONFIG_DIR
-// must name a directory of the bundle under ownersDir, one owner's directory directly under its
-// root, so the read carries a lease of the role's own App and no other credential the environment
-// names. An unset GH_CONFIG_DIR, one outside the bundle, and a hosts.yml that cannot be read or
-// names no token are each an error naming which, and no read is made.
-func forkReadToken(ownersDir, configDir string, repo ghrepo.Repository) (string, error) {
-	if configDir == "" {
-		return "", fmt.Errorf("GH_CONFIG_DIR is unset, so there is no token to read %s from GitHub with", repo)
+func readForkViaSession(ctx context.Context, repo ghrepo.Repository) (leakguard.CurlResponse, error) {
+	guard := leakguard.New(leakguard.Options{NoDirectGitHub: true})
+	response, err := guard.GhRepositoryGet(ctx, repo.String())
+	if err != nil {
+		return leakguard.CurlResponse{}, err
 	}
-	dir := filepath.Clean(configDir)
+	if response.Exit != 0 {
+		status, _ := response.Status()
+		if status < 300 || status > 599 {
+			return leakguard.CurlResponse{}, fmt.Errorf("gh exited %d: %s", response.Exit, strings.TrimSpace(response.Stderr))
+		}
+		// gh exits nonzero on HTTP errors; the repository parser uses the HTTP response.
+		response.Exit = 0
+	}
+	return response, nil
+}
+
+// Read only the Git bundle's token; the API session's config is not a Git credential.
+func forkReadToken(ownersDir string, source gitForkSource, repo ghrepo.Repository) (string, error) {
+	if source.dir == "" {
+		return "", fmt.Errorf("%s is unset, so there is no token to read %s from GitHub with", source.name, repo)
+	}
+	dir := filepath.Clean(source.dir)
 	if filepath.Dir(dir) != filepath.Clean(ownersDir) || !ghconfig.IsOwner(filepath.Base(dir)) {
-		return "", fmt.Errorf("GH_CONFIG_DIR %s is no directory of the bundle %s, so the helper does not read %s from GitHub with its token",
-			configDir, ownersDir, repo)
+		return "", fmt.Errorf("%s %s is no directory of the bundle %s, so the helper does not read %s from GitHub with its token",
+			source.name, source.dir, ownersDir, repo)
 	}
 	token, err := ghconfig.DirToken(dir)
 	if err != nil {

@@ -162,6 +162,19 @@ func (r *transportRig) kept(t *testing.T) bool {
 // with no ls-remote: GitHub's 404, which the refusal tells as GitHub's
 // answer for the repository, and a curl that heard GitHub's status line and then lost its
 // connection among them.
+func TestSocketVisibilityNeverUsesGitCredentialsForDirectAPI(t *testing.T) {
+	t.Parallel()
+	rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), answersTheRefs)
+	rig.guard.opts.NoDirectGitHub = true
+	got, err := rig.guard.Visibility(bound(t), theRepo)
+	if err != nil || got != Public {
+		t.Errorf("lost socket returned %q, %v; the anonymous Git read establishes public only", got, err)
+	}
+	if rest, gql, curl, git := rig.runs(t); rest != 1 || gql != 0 || curl != 0 || git != 1 {
+		t.Errorf("lost socket ran gh=%d graphql=%d curl=%d git=%d; want 1, 0, 0, 1", rest, gql, curl, git)
+	}
+}
+
 func TestVisibilityAfterAGhTransportFailureIsReadThroughCurl(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

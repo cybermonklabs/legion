@@ -13,9 +13,9 @@ import (
 
 // A tmux daemon's boot writes the panes' launcher directory (workerbin.Install) for the legion
 // overrides.paneLegion names. Where it names none, the boot writes it for its own executable, as
-// in production. Every script the directory holds execs that one legion. bin/legion and bin/gh are
-// always there, and bin/git and bin/jj where the boot's PATH leads to no image wrapper of that
-// name. A boot that left paneLegion unread would write this test binary into each script of the
+// in production. Every script the directory holds execs that one legion.
+// It never writes gh over the pane's stock GitHub CLI.
+// A boot that left paneLegion unread would write this test binary into each script of the
 // named case.
 func TestTheTmuxBootWritesThePaneLauncherForTheLegionItIsGiven(t *testing.T) {
 	t.Parallel()
@@ -52,10 +52,8 @@ func TestTheTmuxBootWritesThePaneLauncherForTheLegionItIsGiven(t *testing.T) {
 					t.Errorf("bin/%s reads %q, want it to exec %s", script.Name(), body, tc.want)
 				}
 			}
-			for _, name := range []string{"legion", "gh"} {
-				if !found[name] {
-					t.Errorf("the launcher directory %s holds no %s; it holds %v", bin, name, found)
-				}
+			if !found["legion"] || found["gh"] {
+				t.Errorf("launcher directory %s must contain legion but not gh; it holds %v", bin, found)
 			}
 		})
 	}

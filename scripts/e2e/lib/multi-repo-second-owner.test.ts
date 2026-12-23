@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createSocketServer } from "node:net";
 import { join } from "node:path";
 import {
   closeServers,
@@ -40,6 +48,9 @@ afterEach(() => {
 const T = "acme/widgets";
 const O = "zeta/tools";
 const ADVERTISEMENT_TYPE = "application/x-git-receive-pack-advertisement";
+const ROLE_CONFIG = "/tmp/legion-gh-test";
+const RELAY_DIR = `${ROLE_CONFIG}/relay`;
+const SESSION_MARKER = "github-session-AAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 interface GithubRequest {
   repo: string;
@@ -162,6 +173,8 @@ interface Scenario {
   environ?: Record<string, string>;
   tree?: FakeProcTreeOptions;
   prepareHome?: (home: string) => void;
+  noSocket?: boolean;
+  wrongSocketPeer?: boolean;
 }
 
 // scenario runs second-owner against the stubs and the role's fakes; MULTIREPO_PROC_ROOT and
@@ -176,8 +189,32 @@ async function scenario(options: Scenario = {}): Promise<Outcome> {
   mkdirSync(records, { recursive: true });
   const legionRecord = join(records, "legion-calls");
   const ghRecord = join(records, "gh-calls");
-  fakeRoleGh(imageBin(root), T, ghRecord);
   fakeRoleLegion(imageBin(root), legionRecord);
+  mkdirSync(root + ROLE_CONFIG, { mode: 0o700, recursive: true });
+  mkdirSync(root + RELAY_DIR, { mode: 0o700 });
+  const socketPath = `${RELAY_DIR}/github.sock`;
+  const config = `version: '1'\nhttp_unix_socket: "${socketPath}"\ntelemetry: disabled\nprompt: disabled\n`;
+  const hosts = `github.com:\n    user: x-access-token\n    oauth_token: ${SESSION_MARKER}\n`;
+  fakeRoleGh(
+    join(root, "usr", "local", "bin"),
+    T,
+    ghRecord,
+    config.replace(`"${socketPath}"`, JSON.stringify(root + socketPath)),
+    hosts
+  );
+  for (const dir of [ROLE_CONFIG, RELAY_DIR]) {
+    writeFileSync(`${root}${dir}/config.yml`, config, { mode: 0o600 });
+    writeFileSync(`${root}${dir}/hosts.yml`, hosts, { mode: 0o600 });
+  }
+  if (!options.noSocket) {
+    const server = createSocketServer((connection) => connection.end());
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    server.once("error", reject);
+    server.listen(root + socketPath, resolve);
+    await promise;
+    servers.trackCloser(() => server.close());
+    chmodSync(root + socketPath, 0o600);
+  }
   const home = join(newWork(), "home");
   mkdirSync(home, { recursive: true });
   options.prepareHome?.(home);
@@ -187,11 +224,13 @@ async function scenario(options: Scenario = {}): Promise<Outcome> {
     POD_UID: "test-pod-uid",
     LEGION_GH_PATH: "/usr/local/bin/gh",
     LEGION_GH_OWNERS_DIR: OWNERS_DIR,
-    GH_CONFIG_DIR: `${OWNERS_DIR}/zeta`,
+    GH_CONFIG_DIR: ROLE_CONFIG,
+    LEGION_GIT_CREDENTIAL_CONFIG_DIR: `${OWNERS_DIR}/zeta`,
     LEGION_WORKSPACE: "/workspace",
     ...options.environ,
   };
-  const procRoot = fakeProcTree(environ, options.tree);
+  const relayPID = options.wrongSocketPeer ? process.pid + 1 : process.pid;
+  const procRoot = fakeProcTree(environ, { pid: relayPID, dir: RELAY_DIR }, options.tree);
   const result = await run(
     ["second-owner", "ACME-2", "the-pod"],
     {
@@ -296,7 +335,55 @@ describe("second-owner: the role's credential, resolved once, reaching another o
       expect(legion.envs).toEqual([imageEnv(result.root), imageEnv(result.root)]);
       const gh = recordedCalls(result.ghRecord);
       expect(gh.args).toEqual([`api repos/${T} --jq .full_name`]);
-      expect(gh.envs).toEqual([imageEnv(result.root)]);
+      expect(gh.envs).toEqual([
+        {
+          HOME: "/nonexistent",
+          PATH: imageEnv(result.root).PATH,
+          GH_CONFIG_DIR: expect.stringMatching(/^\/tmp\/legion-gh-probe-/),
+          GH_NO_UPDATE_NOTIFIER: "1",
+        },
+      ]);
+    });
+
+    test("a transplanted GH_CONFIG_DIR fails without running gh or the Git helpers", async () => {
+      const result = await scenario({ environ: { GH_CONFIG_DIR: "/tmp/legion-gh-transplant" } });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("agent environment does not match the shim's GitHub session");
+      expect(recordedCalls(result.ghRecord).args).toEqual([]);
+      expect(recordedCalls(result.legionRecord).args).toEqual([]);
+      expect(result.github.requests).toEqual([]);
+    });
+
+    test("a missing relay process does not fall back to the Git credential bundle", async () => {
+      const result = await scenario({ tree: { noRelay: true } });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("expected exactly one GitHub session relay");
+      expect(recordedCalls(result.ghRecord).args).toEqual([]);
+      expect(result.github.requests).toEqual([]);
+    });
+
+    test("a relay without its socket does not run gh or fall back to the Git credential bundle", async () => {
+      const result = await scenario({ noSocket: true });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("could not verify the shim's GitHub session");
+      expect(recordedCalls(result.ghRecord).args).toEqual([]);
+      expect(result.github.requests).toEqual([]);
+    });
+
+    test("a socket owned by another process is rejected before using stock gh", async () => {
+      const result = await scenario({ wrongSocketPeer: true });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("could not verify the shim's GitHub session");
+      expect(recordedCalls(result.ghRecord).args).toEqual([]);
+      expect(result.github.requests).toEqual([]);
+    });
+
+    test("a sibling command using another profile is not the GitHub session relay", async () => {
+      const result = await scenario({ tree: { relayProfile: "OTHER_PROFILE" } });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("expected exactly one GitHub session relay");
+      expect(recordedCalls(result.ghRecord).args).toEqual([]);
+      expect(result.github.requests).toEqual([]);
     });
   });
 

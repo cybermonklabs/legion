@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
@@ -124,20 +127,24 @@ func (s *profileServer) request(t *testing.T, name string, body map[string]any) 
 
 func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 	t.Parallel()
-	tester := "AIRLOCK_GITHUB_LEGION_TESTER"
-	reviewer := "AIRLOCK_GITHUB_LEGION_REVIEWER"
-	profile := func(name, contents string) string {
-		return fmt.Sprintf(`{"name":%q,"source":"APP_KEY","tier":"agent","requesters":["legion-daemon"],"github":{"accounts":["acme"],"permissions":{"contents":%q,"metadata":"read"},"value":"installations"},%s}`, name, contents, proxyBlock)
+	tester := "WIDGETS_TEST_SESSION"
+	reviewer := "WIDGETS_REVIEW_SESSION"
+	profile := func(name, role, contents string) string {
+		return fmt.Sprintf(`{"name":%q,"source":"APP_KEY","tier":"agent","requesters":["legion-daemon"],"sessionPrincipal":{"role":%q},"github":{"accounts":["acme"],"permissions":{"contents":%q,"metadata":"read"},"value":"installations"},%s}`, name, role, contents, proxyBlock)
 	}
+	var machine *requests.Machine
+	var local *memory.Store
 	s := newTestServerWith(t, func(d *api.Deps) {
-		local := d.Machine.Secrets.(*memory.Store)
+		machine = d.Machine
+		local = d.Machine.Secrets.(*memory.Store)
 		local.Put(policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 		cur := policytest.Roll(t, d.Machine.Policy, local, d.Machine.Store,
-			policytest.KindsFile(profile(tester, "read"), profile(reviewer, "write")), "legion-daemon")
+			policytest.KindsFile(profile(tester, "tester", "read"), profile(reviewer, "reviewer", "write")), "legion-daemon")
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: "legion-daemon"}
 		d.Machine.GitHubAppFieldRequesters = []string{"legion-daemon"}
 		d.Machine.GitHubAppFieldSecrets = []string{"APP_KEY"}
+		configureGitHubSessionTestAirlock(d)
 	})
 	daemon, daemonKey := s.mintServiceLauncherCredential(t)
 	podUID, key := uuid.NewString(), newSigningKey(t)
@@ -162,10 +169,10 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 			"request": signAgentSecretRequest(t, key, s.URL, "open the GitHub session socket", name),
 		})
 	}
-	refuse := func(name string) {
+	refuse := func(name, code string) {
 		t.Helper()
-		if status, body := request(name); status != http.StatusForbidden || decode[wireError](t, body).Code != "GITHUB_ROLE_STEP_REQUIRED" {
-			t.Fatalf("request %s = %d %s, want 403 GITHUB_ROLE_STEP_REQUIRED", name, status, body)
+		if status, body := request(name); status != http.StatusForbidden || decode[wireError](t, body).Code != code {
+			t.Fatalf("request %s = %d %s, want 403 %s", name, status, body, code)
 		}
 	}
 	grant := func(profile string) string {
@@ -183,7 +190,17 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 		}
 		return *created.GrantID
 	}
-	refuse("GITHUB_SESSION")
+	open := func(grantID, name string) string {
+		t.Helper()
+		return releasedGitHubSessionPlaceholder(t, s, machine, key, id, grantID, name)
+	}
+	requireClosed := func(password string) {
+		t.Helper()
+		if conn, err := machine.AirlockConnection(t.Context(), password); !errors.Is(err, requests.ErrGrantNotLive) {
+			t.Fatalf("previous GitHub session opened Airlock: %+v, %v; want GRANT_NOT_LIVE", conn, err)
+		}
+	}
+	refuse("GITHUB_SESSION", "GITHUB_ROLE_STEP_REQUIRED")
 	if status, body := s.session(t, key, id, http.MethodPost, "/v1/requests", map[string]any{
 		"request":    signAgentSecretRequest(t, key, s.URL, "choose the legacy App profile", "APP_KEY"),
 		"github_app": map[string]any{"owner": "acme", "repositories": []string{"widgets"}},
@@ -191,19 +208,104 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 		t.Fatalf("legacy source selected a role profile = %d %s; want refusal", status, body)
 	}
 	update("N", "", "tester", true)
-	refuse(reviewer)
+	refuse(reviewer, "GITHUB_ROLE_STEP_REQUIRED")
+	refuse(tester, "GITHUB_ROLE_STEP_REQUIRED")
+	signed, err := record.Sign(key, s.URL, []record.AuthorizationDetail{{
+		Type: record.KindAgentSecret, Identifier: "GITHUB_SESSION", Actions: []string{"inject"},
+		Locations: []string{"https://github.com/acme/widgets"},
+	}}, "open a targeted GitHub session", "", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, body := s.session(t, key, id, http.MethodPost, "/v1/requests", map[string]any{"request": signed}); status != http.StatusForbidden {
+		t.Fatalf("targeted session = %d %s, want refusal", status, body)
+	}
 	old := grant(tester)
+	if reused := grant(tester); reused != old {
+		t.Fatalf("the current step did not reuse its grant: %s, want %s", reused, old)
+	}
+	password := open(old, tester)
+	if grants, err := machine.ProxyGrantsOfEnrollment(t.Context(), id, "", []string{tester}); err != nil ||
+		len(grants) != 1 || grants[0].GrantID != old {
+		t.Fatalf("live grant not discoverable through another Airlock connection: %v, %v", grants, err)
+	}
 	update("N+1", "N", "reviewer", true)
+	requireClosed(password)
+	if grants, err := machine.ProxyGrantsOfEnrollment(t.Context(), id, "", []string{tester}); err != nil || len(grants) != 0 {
+		t.Fatalf("ended grant discovered through another Airlock connection: %v, %v", grants, err)
+	}
 	if status, body := s.session(t, key, id, http.MethodPost, "/v1/grants/"+old+"/values", nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
 		t.Fatalf("release the previous role's grant = %d %s, want 403 GRANT_NOT_LIVE", status, body)
 	}
 	grant(reviewer)
 	update("N+1", "", "", false)
-	refuse("GITHUB_SESSION")
+	refuse("GITHUB_SESSION", "GITHUB_ROLE_STEP_REQUIRED")
 	update("N+2", "N+1", "tester", true)
-	if next := grant(tester); next == old {
-		t.Fatal("returning to a role reused the grant from its earlier step")
+	currentGrant := grant(tester)
+	if currentGrant == old {
+		t.Fatal("returning to a role reused its earlier grant")
 	}
+	currentPassword := open(currentGrant, tester)
+	local.Delete(policytest.ID("APP_KEY"))
+	if err := machine.Policy.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireClosed(currentPassword)
+	if status, body := s.session(t, key, id, http.MethodPost, "/v1/grants/"+currentGrant+"/values", nil); status != http.StatusForbidden {
+		t.Fatalf("release after its source vanished = %d %s, want refusal", status, body)
+	}
+	refuse("GITHUB_SESSION", "GITHUB_SESSION_PROFILE_ABSENT")
+}
+
+func TestGitHubSessionPolicyRefusesMalformedOrAmbiguousRole(t *testing.T) {
+	t.Parallel()
+	profile := func(name, principal string) string {
+		return fmt.Sprintf(`{"name":%q,"source":"APP_KEY","tier":"agent","sessionPrincipal":%s,"github":{"accounts":["acme"],"permissions":{"metadata":"read"},"value":"installations"},%s}`, name, principal, proxyBlock)
+	}
+	for _, row := range []struct {
+		name     string
+		profiles []string
+		want     string
+	}{
+		{"valid", []string{profile("ONE", `{"role":"tester"}`)}, ""},
+		{"bad role", []string{profile("ONE", `{"role":"tester "}`)}, "sessionPrincipal"},
+		{"missing role", []string{profile("ONE", `{}`)}, "sessionPrincipal.role"},
+		{"unknown principal field", []string{profile("ONE", `{"role":"tester","hostOperator":"bob@example.com"}`)}, `unknown field "hostOperator"`},
+		{"duplicate role", []string{profile("ONE", `{"role":"tester"}`), profile("TWO", `{"role":"tester"}`)}, "sessionPrincipal"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(policytest.KindsFile(row.profiles...)))
+			if row.want == "" && err != nil {
+				t.Fatalf("valid policy refused: %v", err)
+			}
+			if row.want != "" && (err == nil || !strings.Contains(err.Error(), row.want)) {
+				t.Fatalf("malformed policy accepted or wrongly refused: %v", err)
+			}
+		})
+	}
+}
+
+func configureGitHubSessionTestAirlock(d *api.Deps) {
+	d.Machine.AirlockProxyURL, d.Machine.ProxyRoots = testProxyURL, func() string { return testCACertificate }
+	minter := &gitHubAppFieldServer{}
+	d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: minter.mint}
+}
+
+func releasedGitHubSessionPlaceholder(t *testing.T, s *testServer, machine *requests.Machine, key *ecdsa.PrivateKey, id, grantID, name string) string {
+	t.Helper()
+	status, raw := s.session(t, key, id, http.MethodPost, "/v1/grants/"+grantID+"/values", nil)
+	if status != http.StatusOK {
+		t.Fatalf("release current session = %d %s, want 200", status, raw)
+	}
+	got := decode[wireAirlockValues](t, raw)
+	if len(got.Values) != 0 || got.Airlock == nil || got.Airlock.ProxyPassword == "" || len(got.Airlock.Names[name].Slots) == 0 {
+		t.Fatalf("release = %s, want only Airlock placeholders of %s", raw, name)
+	}
+	conn, err := machine.AirlockConnection(t.Context(), got.Airlock.ProxyPassword)
+	if err != nil || conn.GrantID != grantID || len(conn.Names[name].Slots) == 0 {
+		t.Fatalf("current GitHub session Airlock admission = %+v, %v; want grant %s of %s", conn, err, grantID, name)
+	}
+	return got.Airlock.ProxyPassword
 }
 
 // grant requests APP_KEY for the session and answers the automatic grant's id.

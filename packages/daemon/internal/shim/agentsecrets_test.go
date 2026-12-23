@@ -56,6 +56,10 @@ case "$1" in
     [ -z "$OMP_SESSION_ID$ENVOY_SESSION_ID$CLAUDE_CODE_SESSION_ID$CODEX_THREAD_ID$AGENT_SECRETS_HELPER_SOCK" ] || exit 66
     umask 077
     attempt=$(cat "$AGENT_SECRETS_KEY_DIR/broker-step") || exit 67
+    if [ "$attempt" = unconfigured ]; then
+      printf 'unconfigured\n' >&3
+      exit 0
+    fi
     printf 'version: "1"\nhttp_unix_socket: "%s/github.sock"\n' "$3" >"$3/config.yml"
     printf 'github.com:\n    user: x-access-token\n    oauth_token: github-session-%s\n' "$attempt" >"$3/hosts.yml"
     printf 'started\n' >>"$AGENT_SECRETS_KEY_DIR/github.log"
@@ -175,6 +179,29 @@ func TestTheEnrollmentFrameIsWrittenBesideTheKeyAndStartsTheRenewer(t *testing.T
 	}
 }
 
+func TestTmuxShimRefusesMissingLaunchKeyDespiteInheritedCredentials(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	launch := filepath.Join(dir, "launch")
+	payload, err := json.Marshal(shimwire.TmuxGitHubLaunch{
+		EnrollmentID: "recorded-launch", BrokerURL: "https://broker.example", Binary: "/bin/false",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launch, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, err := shim.Run(t.Context(), shim.Config{
+		GitHubLaunchFile: launch, Network: "unix", Address: filepath.Join(dir, "does-not-exist"),
+		Env: []string{"LEGION_ROLE=tester", "GH_TOKEN=!",
+			"AGENT_SECRETS_KEY_DIR=/machine-authority", "AGENT_SECRETS_HELPER_SOCK=/machine-helper"},
+	})
+	if status != 1 || err == nil || !strings.Contains(err.Error(), "GitHub launch file") {
+		t.Fatalf("shim without launch key = %d, %v", status, err)
+	}
+}
+
 func TestEnrolledWorkerStartsAndStopsGitHubForAuthorizedSteps(t *testing.T) {
 	path := socketPath(t)
 	stub := listen(t, path)
@@ -271,6 +298,10 @@ exec "$@"
 	step("start-next", "enr-github", "next", true, true)
 	step("delayed-end-first", "enr-github", "first", false, true)
 	wantSentinel("next")
+	step("end-next", "enr-github", "next", false, true)
+	authorize("unconfigured")
+	step("start-unconfigured", "enr-github", "unconfigured", true, true)
+	wantSentinel("unavailable")
 	r.stop(t)
 	log, err := os.ReadFile(sessionLog)
 	if err != nil || string(log) != "started\nclosed\nstarted\nclosed\n" {

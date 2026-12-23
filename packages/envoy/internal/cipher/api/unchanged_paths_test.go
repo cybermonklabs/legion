@@ -50,7 +50,7 @@ func TestEveryExistingEnrollmentPathBehavesAsBefore(t *testing.T) {
 	status, body = ts.launcher(t, launcherKey, credentialID, http.MethodPost, "/v1/enrollments", map[string]any{
 		"kind": "container", "runtime_id": uuid.NewString(), "thumbprint": thumbprintOf(t, newSigningKey(t)),
 	})
-	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "INVALID_KIND" || refusal.Error != `kind must be "session" or "pod"` {
+	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "INVALID_KIND" || refusal.Error != `kind must be "session", "pod" or "tmux"` {
 		t.Fatalf("a kind the broker does not serve = %d %s, want 400 INVALID_KIND", status, body)
 	}
 }

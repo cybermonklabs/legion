@@ -1,3 +1,5 @@
+//go:build !legion_worker
+
 package main
 
 import (
@@ -965,8 +967,7 @@ func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := r.transport.RoundTrip(request)
-	r.owner.call.observe(r.kind, request, response, err)
+	response, err := r.roundTrip(request)
 	if err != nil {
 		return nil, errGhKeyedRead
 	}

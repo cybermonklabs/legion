@@ -95,15 +95,9 @@ Each item below names an observation, then what it judges; an item that names no
   A broker-enrolled pod's shim also parents `agent-secrets renew` and briefly `codegraph`, so parentage alone is ambiguous;
   zero or several candidates are refused by name, every candidate listed.
 
-- The agent's `/proc/<pid>/environ` is read for two things.
-  It is compared with what the image tells an agent:
-  `LEGION_GH_OWNERS_DIR` must be `/var/run/legion/gh`, `GH_CONFIG_DIR` its owner's directory under it and `LEGION_GH_PATH` `/usr/local/bin/gh`; any difference is a FAIL.
-  And the proxy variables come from it.
-  Nothing else is taken from it, since the agent's own code (the workspace's `.omp/extensions`, its profile plugins) runs in that process and can rewrite its environment in place:
-  `legion git-credential get` and `gh` run by absolute path under `/opt/legion/bin`, root-owned in the image, with `PATH`, `LEGION_GH_OWNERS_DIR` and `LEGION_GH_PATH` set to the image's constants and `HOME=/nonexistent` (TLS is verified against the root-owned CA store, so a proxy can drop a request and cannot answer one;
-  a test lays fakes out under `MULTIREPO_TRUSTED_ROOT`, same marker).
-  `gh api repos/<T> --jq .full_name` must say T.
-  Then, for O and for T, GitHub's answer to the request a `git push` opens with, `GET https://github.com/<repo>.git/info/refs?service=git-receive-pack`, sent with the credential that helper prints for that repository:
+- The probe verifies the shim's `agent-secrets github-session` child by executable, parent, profile and runtime directory. It checks that the socket belongs to that process and that the agent's `GH_CONFIG_DIR` names the matching configuration. It then runs `/usr/local/bin/gh api repos/<T> --jq .full_name` with a private copy of the verified socket configuration and session marker. Missing or mismatched session data refuses the proof before any probe runs. It never takes a GitHub API token from the agent's environment or Git credential bundle.
+  Independently, the probe gives the image's `/opt/legion/bin/legion git-credential` helper the read-only Git credential bundle. Only Git's proxy variables come from the agent, and the advertisement requests verify TLS using the image's trust store.
+  For O and T it sends the credential the helper returned to `GET https://github.com/<repo>.git/info/refs?service=git-receive-pack`, the request a push opens with:
   for each of them, `200` and an `application/x-git-receive-pack-advertisement`, which is what GitHub answers a token that may write.
   O, the issue's own repository, is the control that the network, the helper and the token are sound;
   T is a repository of another owner, so its `200` is the reach the App's installations give across owners.
@@ -165,7 +159,7 @@ Each item below names an observation, then what it judges; an item that names no
 Both share `scripts/e2e/lib/multi-repo-acceptance-harness.ts`.
 For `second-owner`, the fake `kubectl exec` runs `lib/as-role.py` locally against a fake, deterministic `/proc`-shaped tree built per test (`fakeProcTree` in `multi-repo-proc-tree.ts`, wired in through `MULTIREPO_PROC_ROOT` and the `MULTIREPO_TEST_SEAM` marker it requires):
 scanning the host's own `/proc` would pick a sibling session's process on a shared devbox.
-The image's `legion`, `gh` and gh directory are fakes laid out under `MULTIREPO_TRUSTED_ROOT` (same marker), and GitHub is a stub (`MULTIREPO_GITHUB_URL`, same marker) that answers the receive-pack advertisement request per repository and token.
-The credential guards check that an agent's `~/.netrc` cannot replace T's own token, that the helper and `gh` receive only the image's constants, not the agent's environment, and that `MULTIREPO_GITHUB_URL` is refused without `MULTIREPO_TEST_SEAM=1`, since it decides which host receives the role's credential.
+The test uses image binaries stood in under `MULTIREPO_TRUSTED_ROOT`, a Unix socket owned by the process named in the fixture, and a GitHub stub for the two receive-pack requests (`MULTIREPO_GITHUB_URL`, same marker).
+The controls reject a transplanted `GH_CONFIG_DIR`, a missing relay or socket, a socket owned by the wrong process, and a relay with the wrong profile. The Git controls check that an agent's `~/.netrc` cannot replace T's token and that a redirected GitHub test URL requires the test marker.
 The evidence guards check that prompt and instruction markers, environment values and tokens never reach the evidence, including a 130 KB prompt and a refusal that echoes a token.
 The live acceptance on the deployment's own repositories is the operator's; this suite does not run it.

@@ -20,7 +20,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -119,6 +121,8 @@ type Client struct {
 	HTTP      *http.Client
 	TokenFile string
 	Log       *slog.Logger
+	// MachineLauncher trades the daemon's host identity instead of reading a pod token.
+	MachineLauncher func(context.Context) (string, *ecdsa.PrivateKey, error)
 
 	state             atomic.Pointer[loginState]
 	changed           chan struct{}
@@ -642,6 +646,42 @@ func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error
 	return Enrollment{ID: answer.EnrollmentID, LeaseExpires: answer.LeaseExpiresAt}, nil
 }
 
+// EnrollTmux creates a key for one launch. Only the public thumbprint goes to
+// the broker, and the returned private key is for this enrollment alone.
+func (c *Client) EnrollTmux(ctx context.Context, claim string, generation int64) (string, []byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return "", nil, err
+	}
+	jkt, err := PublicKeyThumbprint(&key.PublicKey)
+	if err != nil {
+		return "", nil, err
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return "", nil, err
+	}
+	body := struct {
+		Kind       string `json:"kind"`
+		RuntimeID  string `json:"runtime_id"`
+		Claim      string `json:"claim"`
+		Thumbprint string `json:"thumbprint"`
+		Generation int64  `json:"generation"`
+	}{"tmux", claim, claim, jkt, generation}
+	status, raw, cut, err := c.doProof(ctx, http.MethodPost, enrollmentsPath, body, answerBytes)
+	if err != nil {
+		return "", nil, err
+	}
+	if status != http.StatusCreated && status != http.StatusOK {
+		return "", nil, refusal(status, raw, cut)
+	}
+	var answer enrollmentAnswer
+	if cut || json.Unmarshal(raw, &answer) != nil || answer.EnrollmentID == "" {
+		return "", nil, errors.New("the broker did not return the tmux enrollment id")
+	}
+	return answer.EnrollmentID, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
+}
+
 // GitHubRoleStep recovers the broker's previous step, including an ended step.
 func (c *Client) GitHubRoleStep(ctx context.Context, id string) (string, bool, error) {
 	status, raw, cut, err := c.doProof(ctx, http.MethodGet, "/v1/enrollments/"+url.PathEscape(id)+"/github-role-step", nil, answerBytes)
@@ -1001,6 +1041,23 @@ func (c *Client) doProof(ctx context.Context, method, path string, body any, lim
 		if err := c.awaitRoute(ctx, method, path); err != nil {
 			return 0, nil, false, err
 		}
+	}
+	if c.MachineLauncher != nil {
+		id, key, err := c.MachineLauncher(ctx)
+		if err != nil {
+			return 0, nil, false, err
+		}
+		if id == "" || key == nil {
+			return 0, nil, false, errors.New("the broker did not issue a launcher credential to this daemon")
+		}
+		proof, err := signLauncherProof(key, id, method, c.URL+path, time.Now())
+		if err != nil {
+			return 0, nil, false, err
+		}
+		status, _, raw, cut, err := c.do(ctx, method, path, body, limit, func(req *http.Request) {
+			req.Header.Set("Proof", proof)
+		})
+		return status, raw, cut, err
 	}
 	cred := c.snapshot().cred
 	// Whether the credential is live is read on the client's clock, as the login loop reads it

@@ -8,6 +8,14 @@ const GitHubSessionProfile = "GITHUB_SESSION"
 // GitCredentialConfigDir is the default owner directory used only by legion git-credential.
 const GitCredentialConfigDir = "LEGION_GIT_CREDENTIAL_CONFIG_DIR"
 
+// TmuxGitHubLaunch is exchanged only through the private launch file.
+type TmuxGitHubLaunch struct {
+	EnrollmentID string `json:"enrollment_id"`
+	Key          []byte `json:"key"`
+	BrokerURL    string `json:"broker_url"`
+	Binary       string `json:"binary"`
+}
+
 // WarmCodegraphEnv is set to 1 in the environment of an agent whose shim builds the CodeGraph
 // index of the agent's workspace (internal/shim's Config.WarmCodegraph, `legion worker-shim
 // --warm-codegraph`, which an issue pod's runtime passes to each role but the controller): the

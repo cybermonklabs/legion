@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -27,20 +28,34 @@ type githubStepEnroller struct {
 	Enroller
 	calls   chan observedGitHubStep
 	prompts func() []fake.Prompt
+	mu      sync.Mutex
+	end     func(observedGitHubStep) error
 	last    observedGitHubStep
 }
 
 func (e *githubStepEnroller) SetGitHubRoleStep(_ context.Context, enrollment, step, previous, role string, active bool) error {
 	update := observedGitHubStep{enrollment, step, previous, role, active, len(e.prompts())}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if active && previous != e.last.step {
 		return fmt.Errorf("previous step = %q, want %q", previous, e.last.step)
 	}
-	e.last = update
+	if !active && e.end != nil {
+		if err := e.end(update); err != nil {
+			e.calls <- update
+			return err
+		}
+	}
+	if active || e.last.step == step {
+		e.last = update
+	}
 	e.calls <- update
 	return nil
 }
 
 func (e *githubStepEnroller) GitHubRoleStep(context.Context, string) (string, bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	return e.last.step, e.last.active, nil
 }
 
@@ -63,6 +78,7 @@ func TestDaemonRecordsGitHubRoleBeforePromptAndEndsItAtRetirement(t *testing.T) 
 		}
 		h.must(StreamTurnStart{Claim: testToken})
 		h.must(StreamTurnEnd{Claim: testToken})
+		h.settle(h.m)
 		select {
 		case end := <-broker.calls:
 			if end.enrollment != call.enrollment || end.step != call.step || end.active || end.prompts != 1 {
@@ -92,6 +108,75 @@ func TestDaemonRecordsGitHubRoleBeforePromptAndEndsItAtRetirement(t *testing.T) 
 	default:
 		t.Fatalf("the daemon sent delivery %s before authorizing a GitHub role step", first)
 	}
+}
+
+func TestBrokerRoleEndCannotBlockDeliveryRetirement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		first error
+		retry bool
+	}{
+		{"enrollment already ended", &cipher.APIError{Status: 403, Code: "NOT_ENROLLING_CREDENTIAL"}, false},
+		{"broker outage", &cipher.APIError{Status: 503, Code: "UNAVAILABLE"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			var attempts atomic.Int32
+			broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+			broker.end = func(call observedGitHubStep) error {
+				steps := h.conn.GitHubSessionSteps()
+				if !slices.Contains(steps, fake.GitHubSessionStep{EnrollmentID: call.enrollment, StepID: call.step}) {
+					t.Error("the daemon tried to end the broker grant before stopping the shim socket")
+				}
+				if attempts.Add(1) == 1 {
+					return tc.first
+				}
+				return nil
+			}
+			h.deps.Secrets = broker
+			h.start(h.store.load(h.token))
+			h.launch()
+			h.helloWithIdentity()
+			h.register()
+			h.ready()
+			h.must(RequestDeliver{Claim: testToken, Task: "check the change"})
+			h.wantPrompts(1)
+			h.must(StreamTurnStart{Claim: testToken})
+			if err := h.handle(StreamTurnEnd{Claim: testToken}); err != nil || h.claim().Pending != nil {
+				t.Errorf("turn end err=%v, pending after turn end=%t; want retirement despite Cipher refusal", err, h.claim().Pending != nil)
+			}
+			h.settle(h.m)
+			if got := attempts.Load(); got != 1 {
+				t.Errorf("broker saw %d end attempts before the retry delay, want one", got)
+			}
+			h.advance(revokeRetryDelay)
+			want := int32(1)
+			if tc.retry {
+				want++
+			}
+			if got := attempts.Load(); got != want {
+				t.Errorf("broker saw %d end attempts after the retry delay, want %d", got, want)
+			}
+		})
+	}
+}
+
+type tmuxRoleEnroller struct{ githubStepEnroller }
+
+func (*tmuxRoleEnroller) RequiresGitHubLaunch() bool { return true }
+
+func TestEarlierTmuxLocatorCannotReceiveARolePrompt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.deps.Secrets = &tmuxRoleEnroller{}
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.connect()
+	h.register()
+	h.ready()
+	_ = h.handle(RequestDeliver{Claim: testToken, Task: "old pane must not run"})
+	h.wantPrompts(0)
 }
 
 func TestATaskQueuedBeforeReadyIsDeliveredOnceAtReady(t *testing.T) {

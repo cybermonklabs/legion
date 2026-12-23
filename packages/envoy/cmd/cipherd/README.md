@@ -320,20 +320,29 @@ memory store over a file the script writes, and the clients), run
 ## GitHub public API writes
 
 For writes to a public repository, or if GitHub cannot confirm the destination is
-private, the proxy checks the request before sending it. The broker deployment
-sets these variables together:
+private, the proxy checks the request before sending it.
+The broker deployment sets these variables together:
 
 - `BROKER_GITHUB_WRITE_CHECK_LEGION`: absolute path to the trusted Legion binary.
+
 - `PUBLIC_LEAK_CHECK`: absolute path to `public-leak-check.sh` in the trusted
   checker bundle.
+
 - `LEGION_LEAK_CHECKER_MANIFEST_SHA256`: the bundle's existing manifest digest.
+
 - `LEGION_PRIVATE_NAME_RULES_FILE`: absolute path to the deployment's private-name
   rule file.
 
-Mount the binary, checker bundle, and rules read-only. The checker requires its
-shell and Python runtime on `/usr/local/bin:/usr/bin:/bin`. The proxy refuses
-public writes when it cannot run either the private-name or credential check.
+Mount the checker bundle and rules read-only.
+The checker requires its shell and Python runtime on `/usr/local/bin:/usr/bin:/bin`.
+The proxy refuses public writes when it cannot run either the private-name or credential check.
 GitHub reads, verified private writes, and Git transport do not require the checker.
+
+For supported writes, Cipher adds a marker that it can read back from GitHub after a lost answer.
+It holds the request fingerprint, marker, and send state for at most five minutes, not the response.
+It clears the record when the result is settled.
+If a lookup cannot establish what happened, Cipher reports the outcome as unknown and does not send another write.
+After an unknown outcome, check the destination before starting another write.
 
 ## Google groups
 

@@ -43,6 +43,7 @@ go_library(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/githubrate",
     ],

@@ -78,6 +78,8 @@ const (
 	// bytes on the helper's own input, part by part, and the helper answers the path it wrote
 	// (ActLine).
 	OpCarrySession = "carry-session"
+	// OpWriteGitHubLaunch writes an owner-only launch key as the pane user.
+	OpWriteGitHubLaunch = "write-github-launch"
 	// OpEnd ends the helper of another op that the daemon told to stop and that did not stop by
 	// itself, with every process of the pane user's in that helper's session (EndRequest,
 	// EndSession): the daemon may signal no process of that user's, so it asks that user, through
@@ -139,6 +141,8 @@ var Bounds = map[string]*time.Duration{
 	// runtime's carriedPart). A session is an agent's whole transcript, and ten minutes carries a
 	// gigabyte of one at under 2 MB/s.
 	OpCarrySession: new(10 * time.Minute),
+	// A minute bounds the helper even if sudo or the filesystem stalls.
+	OpWriteGitHubLaunch: new(time.Minute),
 	// A minute: the end of a helper gives it the time an orderly stop takes (procgroup's
 	// StopGrace and WaitDelay, two seconds), then stops and kills what is left, which takes a few
 	// scans of /proc.

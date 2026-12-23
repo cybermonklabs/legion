@@ -1,27 +1,14 @@
+//go:build !legion_worker
+
 package main
 
 import (
 	"context"
 	"io"
-	"time"
 
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-)
-
-// tlsTimeoutCurl, tlsTimeoutStampDir and tlsTimeoutBound are the seams of every record of a TLS
-// handshake timeout this package writes: `legion gh`'s and `legion leak-check pre-push`'s
-// (ghTLSTimeouts), the daemon-API reads' (daemonClient) and `legion controller start`'s broker
-// trade's (controllerDispatchBroker): its curl, the directory of its rate limit's stamps and the
-// bound of its probes. Each is zero in the binary,
-// where the record runs /usr/bin/curl, keeps its stamps under the system's temporary directory and
-// bounds each probe at 5 s (tlstimeout.Recorder). Only the tests set them, in
-// TestMain or by linking the standalone CLI fixture. The shipped binary reads no setting for them.
-var (
-	tlsTimeoutCurl     string
-	tlsTimeoutStampDir string
-	tlsTimeoutBound    time.Duration
 )
 
 // ghTLSTimeouts records a TLS handshake timeout of the request relay, or a guard read

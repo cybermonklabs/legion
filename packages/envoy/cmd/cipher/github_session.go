@@ -34,12 +34,13 @@ import (
 )
 
 const (
-	githubSessionForm   = "github-session"
-	githubSessionSocket = "github.sock"
-	githubSessionAPI    = "api.github.com"
-	githubSessionAlias  = "GITHUB_SESSION"
-	githubSessionReason = "Use GitHub through the session socket"
-	githubPilotReason   = "Read GitHub CI status and logs through the session socket"
+	githubSessionForm    = "github-session"
+	githubSessionSocket  = "github.sock"
+	githubSessionAPI     = "api.github.com"
+	githubSessionUploads = "uploads.github.com"
+	githubSessionAlias   = "GITHUB_SESSION"
+	githubSessionReason  = "Use GitHub through the session socket"
+	githubPilotReason    = "Read GitHub CI status and logs through the session socket"
 )
 
 type pilotGrantDecisionError string
@@ -121,8 +122,13 @@ func cmdGitHubSession(args []string, stderr io.Writer) int {
 	// The launcher has already enrolled. Do not enroll the machine, start a sign-in, or
 	// wait for a key file to appear while the launcher waits for readiness.
 	var signer Signer
-	if dir := os.Getenv("AGENT_SECRETS_KEY_DIR"); dir != "" {
-		if _, signer, err = keyDirSource(dir).build(startup); err != nil {
+	keyDir := os.Getenv("AGENT_SECRETS_KEY_DIR")
+	if *profile == githubSessionAlias && !filepath.IsAbs(keyDir) {
+		report(errors.New("the role socket needs an absolute AGENT_SECRETS_KEY_DIR from its launch"))
+		return 1
+	}
+	if keyDir != "" {
+		if _, signer, err = keyDirSource(keyDir).build(startup); err != nil {
 			report(err)
 			return 1
 		}
@@ -140,6 +146,15 @@ func cmdGitHubSession(args []string, stderr io.Writer) int {
 	}
 	grant, err := acquire(startup, "")
 	if err != nil {
+		var refusal *apiError
+		if *profile == githubSessionAlias && target == "" && errors.As(err, &refusal) &&
+			refusal.Status == http.StatusForbidden && refusal.Code == "GITHUB_SESSION_PROFILE_ABSENT" {
+			// This is not readiness. A worker can continue without GitHub,
+			// and the process still reports failure to its direct caller.
+			if _, writeErr := io.WriteString(ready, "unconfigured\n"); writeErr != nil {
+				report(writeErr)
+			}
+		}
 		report(err)
 		return 1
 	}
@@ -150,6 +165,7 @@ type githubSessionGrant struct {
 	id      string
 	expires *time.Time
 	airlock *AirlockRelease
+	uploads bool
 	pilot   bool
 }
 
@@ -179,13 +195,14 @@ func githubSessionRelease(ctx context.Context, c *client, signer Signer, name st
 	}
 	var held AirlockName
 	for released, binding := range values.Airlock.Names {
-		if !githubSessionReleaseNameOK(name, released, pilot) {
+		if !githubSessionReleaseNameOK(name, released, pilot, result.Secrets) {
 			return grant, errors.New("the Airlock release does not bind the requested GitHub profile")
 		}
 		held = binding
 	}
 	password := values.Airlock.ProxyPassword
-	if !slices.Equal(held.Hosts, []string{githubSessionAPI}) || !placeholder.Whole(password, placeholder.Prefix) {
+	uploads := !pilot && slices.Equal(held.Hosts, []string{githubSessionAPI, githubSessionUploads})
+	if !(uploads || slices.Equal(held.Hosts, []string{githubSessionAPI})) || !placeholder.Whole(password, placeholder.Prefix) {
 		return grant, errors.New("the Airlock release does not bind the requested GitHub profile")
 	}
 	if pilot {
@@ -198,22 +215,17 @@ func githubSessionRelease(ctx context.Context, c *client, signer Signer, name st
 	if values.ExpiresAt != nil && !time.Now().Before(*values.ExpiresAt) {
 		return grant, errors.New("the GitHub session grant has already expired")
 	}
-	return githubSessionGrant{id: *result.GrantID, expires: values.ExpiresAt, airlock: values.Airlock, pilot: pilot}, nil
+	return githubSessionGrant{id: *result.GrantID, expires: values.ExpiresAt, airlock: values.Airlock, pilot: pilot, uploads: uploads}, nil
 }
 
-func githubSessionReleaseNameOK(requested, released string, pilot bool) bool {
-	if pilot || requested != githubSessionAlias {
+func githubSessionReleaseNameOK(requested, released string, pilot bool, decisions []SecretDecision) bool {
+	if requested != githubSessionAlias {
 		return released == requested
 	}
-	// Only the broker resolves this alias. Accept an exact role profile, not the alias or a prefix match.
-	switch released {
-	case "AIRLOCK_GITHUB_LEGION_ARCHITECT", "AIRLOCK_GITHUB_LEGION_CONTROLLER",
-		"AIRLOCK_GITHUB_LEGION_IMPLEMENTER", "AIRLOCK_GITHUB_LEGION_MERGER",
-		"AIRLOCK_GITHUB_LEGION_PLANNER", "AIRLOCK_GITHUB_LEGION_REVIEWER", "AIRLOCK_GITHUB_LEGION_TESTER":
-		return true
-	default:
-		return false
-	}
+	// The authenticated request decision and grant release must agree.
+	// The client does not hold a second copy of the deployment's policy.
+	return !pilot && released != "" && released != requested && len(decisions) == 1 &&
+		decisions[0].Decision == "automatic" && decisions[0].Name == released
 }
 
 func githubSessionInstallationBinding(held AirlockName, password string) bool {
@@ -319,7 +331,7 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 	// Only the broker's API tunnel uses its signing root. Storage uses normal TLS trust.
 	download := githubSessionTransport(proxyURL, nil)
 	return &githubSessionRoute{
-		Handler: newGitHubSessionRelay(sentinel, g.airlock.ProxyPassword, g.pilot, api, download, redirects, stderr),
+		Handler: newGitHubSessionRelay(sentinel, g.airlock.ProxyPassword, g.pilot, g.uploads, api, download, redirects, stderr),
 		expires: g.expires,
 		close: func() {
 			api.CloseIdleConnections()
@@ -579,7 +591,7 @@ func githubSessionDownload(u *url.URL) bool {
 		(strings.HasSuffix(u.Host, ".actions.githubusercontent.com") || strings.HasSuffix(u.Host, ".blob.core.windows.net"))
 }
 
-func newGitHubSessionRelay(sentinel, token string, pilot bool, api, download http.RoundTripper, redirects *githubSessionRedirects, stderr io.Writer) http.Handler {
+func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, download http.RoundTripper, redirects *githubSessionRedirects, stderr io.Writer) http.Handler {
 	repositoryHeader := http.CanonicalHeaderKey(proxyrules.CipherRepositoryHeader)
 	proxy := func(transport http.RoundTripper, auth string) *httputil.ReverseProxy {
 		return &httputil.ReverseProxy{
@@ -596,7 +608,7 @@ func newGitHubSessionRelay(sentinel, token string, pilot bool, api, download htt
 				for header := range p.Out.Header {
 					switch header {
 					case "Accept", "Accept-Encoding", "User-Agent", "X-Github-Api-Version", "Range", "If-Range", "If-None-Match", "If-Modified-Since", "Cache-Control":
-					case "Content-Type", "Content-Encoding", "Idempotency-Key", "X-Idempotency-Key", "If-Match", "If-Unmodified-Since", repositoryHeader:
+					case "Content-Type", "Content-Encoding", "If-Match", "If-Unmodified-Since", repositoryHeader:
 						if auth == "" || pilot {
 							delete(p.Out.Header, header)
 						}
@@ -622,7 +634,8 @@ func newGitHubSessionRelay(sentinel, token string, pilot bool, api, download htt
 				if auth != "" && len(locations) == 1 {
 					if location, err := res.Location(); err == nil {
 						switch {
-						case location.Scheme == "https" && location.Host == githubSessionAPI && location.User == nil:
+						case location.Scheme == "https" && location.User == nil &&
+							(location.Host == githubSessionAPI || uploads && location.Host == githubSessionUploads):
 							return nil
 						case githubSessionDownload(location):
 							redirects.record(location)
@@ -636,7 +649,8 @@ func newGitHubSessionRelay(sentinel, token string, pilot bool, api, download htt
 	}
 	apiProxy, downloadProxy := proxy(api, token), proxy(download, "")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		readOnly := pilot || r.Host != githubSessionAPI
+		bound := r.Host == githubSessionAPI || uploads && r.Host == githubSessionUploads
+		readOnly := pilot || !bound
 		if readOnly && r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "only GET and HEAD are permitted", http.StatusMethodNotAllowed)
@@ -654,9 +668,9 @@ func newGitHubSessionRelay(sentinel, token string, pilot bool, api, download htt
 		auth := r.Header.Values("Authorization")
 		matches := len(auth) == 1 && (auth[0] == "token "+sentinel || auth[0] == "Bearer "+sentinel)
 		switch {
-		case r.Host == githubSessionAPI && matches:
+		case bound && matches:
 			apiProxy.ServeHTTP(w, r)
-		case r.Host == githubSessionAPI || len(auth) > 0 && !matches:
+		case bound || len(auth) > 0 && !matches:
 			http.Error(w, "the GitHub session accepts only its sentinel", http.StatusForbidden)
 		case redirects.permits(r):
 			downloadProxy.ServeHTTP(w, r)

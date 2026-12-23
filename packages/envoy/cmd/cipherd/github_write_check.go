@@ -18,9 +18,13 @@ import (
 // credential rules as Legion. Cipher's deployment, not the request, supplies
 // the pinned Legion binary, checker bundle and private-name rules.
 func githubWriteChecker() proxy.GitHubWriteCheck {
+	// BROKER_GITHUB_WRITE_CHECK_LEGION: absolute path to the packaged Legion scanner executable.
 	legion := os.Getenv("BROKER_GITHUB_WRITE_CHECK_LEGION")
+	// PUBLIC_LEAK_CHECK: absolute path to the mounted checker entry point.
 	check := os.Getenv("PUBLIC_LEAK_CHECK")
+	// LEGION_LEAK_CHECKER_MANIFEST_SHA256: digest of the mounted checker manifest.
 	manifest := os.Getenv("LEGION_LEAK_CHECKER_MANIFEST_SHA256")
+	// LEGION_PRIVATE_NAME_RULES_FILE: absolute path to the mounted private-name rules file.
 	rules := os.Getenv("LEGION_PRIVATE_NAME_RULES_FILE")
 	if !filepath.IsAbs(legion) || !filepath.IsAbs(check) || !filepath.IsAbs(rules) || len(manifest) != 64 {
 		return nil

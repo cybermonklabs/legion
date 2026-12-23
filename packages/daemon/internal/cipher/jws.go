@@ -60,8 +60,8 @@ type proofClaims struct {
 	LauncherID string `json:"lid"`
 }
 
-// thumbprint is RFC 7638 over the public JWK, base64url without padding — the value a request
-func thumbprint(pub *ecdsa.PublicKey) (string, error) {
+// PublicKeyThumbprint gives the unpadded base64url RFC 7638 digest of the public key.
+func PublicKeyThumbprint(pub *ecdsa.PublicKey) (string, error) {
 	jwk := jose.JSONWebKey{Key: pub}
 	sum, err := jwk.Thumbprint(crypto.SHA256)
 	if err != nil {
@@ -82,7 +82,7 @@ func signRequestObject(key *ecdsa.PrivateKey, audience, host string, now time.Ti
 	if err != nil {
 		return "", err
 	}
-	iss, err := thumbprint(&key.PublicKey)
+	iss, err := PublicKeyThumbprint(&key.PublicKey)
 	if err != nil {
 		return "", err
 	}

@@ -11,24 +11,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// wrappedTools are the three programs the daemon writes a wrapper for into its launcher directory
-// (workerbin.Install): a pane's gh is `legion gh`, which hands the real gh the GitHub App token of
-// the repository's owner, and its git and its jj are `legion git --after` and `legion jj --after`,
-// which add the session trailers and run the push through the leak guard. One of the three found
-// on PATH before that directory answers in their place.
-var wrappedTools = []string{"gh", "git", "jj"}
+// wrappedTools are the Git and Jujutsu commands installed into the pane's
+// launcher directory. The shim resolves stock gh separately.
+var wrappedTools = []string{"git", "jj"}
 
 // CheckLauncherFirst refuses a PATH that is not led by the daemon's launcher directory under the
 // state directory stateDir (workerbin.LauncherDir), the one the daemon's own boot and
 // `legion config check` hold both the daemon's PATH and `runtime.tmux.pane_env`'s to. It names
 // the directory when the PATH does not hold it at all, and otherwise the entry that leads instead,
-// with every directory before the launcher directory that holds a gh, a git or a jj, since those
-// are the programs a pane would run in place of the wrappers.
+// with every directory before the launcher directory that holds git or jj.
 //
 // First, and not merely present: a launch prefix that runs `mise x` keeps only the first entry of
-// the pane's PATH ahead of the directories mise prepends (omplaunch.keepPathHead), so a gh, git or
-// jj in a mise directory would precede the wrappers; and PI_SHELL_PREFIX covers the agent's bash
-// tool alone, so a Claude Code pane and Oh My Pi's own plugins read PATH itself.
+// pane's PATH ahead of the directories mise prepends (omplaunch.keepPathHead), so Git or Jujutsu
+// in a mise directory would precede the wrappers.
+// PI_SHELL_PREFIX covers the agent's bash tool alone.
 //
 // It reads paths and stats nothing inside the launcher directory: the first boot of a deployment
 // runs this check before workerbin.Install has written a single wrapper there, and a daemon whose

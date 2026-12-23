@@ -104,6 +104,8 @@ type Options struct {
 	// as LEGION_GH_PATH: the `legion gh` wrapper first on the pane's PATH runs it with the gh
 	// directory of the repository a command names, or of its owner. Required with GitHubBundles.
 	GH string
+	// GitHubSession enrolls each launch under the daemon's broker identity.
+	GitHubSession *GitHubSession
 	// ClaimRepository is the repository a claim's issue works, from the daemon's own state (its
 	// claims, then the issue's record, or the project's default repository for an issue the
 	// workflow does not record): the repository a pane's gh bundle is built for, whose directory
@@ -233,6 +235,7 @@ type Runtime struct {
 	// controllerCredential is the controller pane's bundle by default owner
 	// (Options.ControllerCredential), set with newGitHubBundles and nil without it.
 	controllerCredential runtime.ControllerCredential
+	githubSession        *GitHubSession
 	gh                   string
 	claimRepository      func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
 	claimRole            func(ctx context.Context, token claim.Token) (claim.Role, error)
@@ -440,6 +443,7 @@ func New(opts Options) (*Runtime, error) {
 		newGitHubBundles:        opts.GitHubBundles,
 		controllerCredential:    opts.ControllerCredential,
 		gh:                      opts.GH,
+		githubSession:           opts.GitHubSession,
 		claimRepository:         opts.ClaimRepository,
 		claimRole:               opts.ClaimRole,
 		launchers:               opts.Launchers,
@@ -752,7 +756,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 // of the runtime this one takes over (foreign) names no pane here: there is nothing of it this
 // runtime can stop, and it is let go; without runtime.tmux.take_over, such a locator is refused
 // (paneOf).
-func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
+func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) (resultErr error) {
 	if r.foreign(loc) {
 		r.log.Info("tmux runtime: nothing to stop for a process another runtime recorded", "claim", loc.Claim, "process", loc.Label())
 		r.forgetDisplaced(loc)
@@ -761,6 +765,11 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
 		return err
+	}
+	if loc.GitHubEnrollmentID != "" {
+		defer func() {
+			resultErr = errors.Join(resultErr, r.endGitHubLaunch(ctx, loc.GitHubEnrollmentID))
+		}()
 	}
 	v, err := r.verifyPane(ctx, pane, inc)
 	if err != nil {

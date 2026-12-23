@@ -17,9 +17,8 @@
 #
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
-# gh, git-credential, probe-image and the daemon's own commands), the first PATH entry and the
-# ENTRYPOINT name, with the `agent-secrets` client, `legion-carry` (tools/moves) and the `gh` that
-# runs `legion gh` beside it; the
+# git-credential, probe-image and the daemon's own commands), the first PATH entry and the
+# ENTRYPOINT name, with the `agent-secrets` client and `legion-carry` (tools/moves) beside it; the
 # pinned OMP fork build, the linux-x64 archive of the release .omp-pin names, at /opt/omp, laid out
 # as mise's github backend lays out a tmux host's install of that pin (bin/omp; the tools stage);
 # @sjawhar/pi-envoy and @sjawhar/pi-legion packed from this checkout's packages/pi-envoy and
@@ -254,12 +253,8 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # Source and InstallServed). The pin is the newest
 # `leak-check-v<n>` tag at the time it is written, never a number a spec fixed, read with
 # `gh api --paginate repos/example-org/deployment/git/matching-refs/tags/leak-check-v`; a bump
-# reads that list again. The runtime stage exports it as
-# LEGION_LEAK_CHECK_TAG, which
-# is where the launcher and each role's shim read it. Go holds the same tag once more:
-# ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
-# of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
-# so a bump moves both, by the steps that constant's comment gives.
+# reads that list again. The runtime exports LEGION_LEAK_CHECK_TAG for the launcher and shim.
+# Keep this pin aligned with internal/ghroute/reads.go and its pinned read fixture.
 ARG LEAK_CHECK_TAG=leak-check-v66
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
@@ -904,18 +899,17 @@ COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
-    && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion \
+    && CGO_ENABLED=0 GOFLAGS=-tags=legion_worker go-third-party-notices.sh /out/go-notices-legion ./cmd/legion \
     && (cd /src/packages/envoy \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
     && (cd /src/tools \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry)
 
 # ------------------------------------------------------------------------------------------------
-# go: the Go coordinator's `legion`, built as the repository builds it — `go build ./cmd/legion` in
-# packages/daemon under go.work, whose other modules (packages/envoy and tools) contribute their
-# go.mod and go.sum to dependency selection, and packages/envoy its listenfd package to
-# `legion start` — static, so it runs on any
-# base. LEGION_REVISION is the commit the workflow builds; it is linked in so `legion version` names
+# go: the worker's static `legion`, built with `go build -tags legion_worker ./cmd/legion`
+# in packages/daemon under go.work. The tag excludes the standalone controller's GitHub relay.
+# The workspace supplies module versions and packages/envoy's listenfd package to `legion start`.
+# LEGION_REVISION is the commit the workflow builds; it is linked in so `legion version` names
 # it, and the build refuses without it. LEGION_CONTRACT_ORDER is that commit's contract entries in
 # main's merge order, the stamp worker-image.yaml reads with scripts/daemon-contract-order.sh from
 # the history this context leaves out; it is linked in as api.contractOrder, from which the daemon
@@ -933,7 +927,7 @@ RUN test -n "$LEGION_REVISION" \
     && test -n "$LEGION_CONTRACT_ORDER" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
-    && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
+    && CGO_ENABLED=0 go build -tags legion_worker -ldflags "$ldflags" -o /out/legion ./cmd/legion \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
@@ -2566,11 +2560,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/kubectl/image-check/main.go,
     set -eu; scratch="$(mktemp -d)"; \
     GOCACHE="$scratch" GO111MODULE=off go run /tmp/kubectl-image-check.go; \
     rm -rf "$scratch"
-# Legion's gh remains first on PATH. LEGION_GH_PATH points it at /usr/local/bin/gh,
-# which also serves direct callers. That launcher hides the Git cache include
-# for gh and its children and runs the binary at /usr/local/libexec/gh-real.
-# Legion still selects GH_CONFIG_DIR for the repository or owner before it runs gh.
-COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
+# The worker uses the stock CLI through /usr/local/bin/gh, which hides the Git
+# cache include before it execs /usr/local/libexec/gh-real. The shim supplies
+# the session socket configuration; the image carries no API relay wrapper.
 # git in a pod is Legion's wrapper, first on the image PATH. It changes a commit and a push,
 # and runs every other command unchanged with the real git at /usr/bin/git, for every role.
 # A commit goes to `legion git`, which adds the commit's Omp-Session and Legion-Role
@@ -2837,7 +2829,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     printf '%s\n' "$message" | grep -qx 'Omp-Session: image-probe'; \
     printf '%s\n' "$message" | grep -qx 'Legion-Role: tester'; \
     rm -rf "$probe"; \
-    gh="$(command -v gh)"; echo "gh: $gh"; test "$gh" = /opt/legion/bin/gh; /usr/local/bin/gh --version; \
+    gh="$(command -v gh)"; echo "gh: $gh"; test "$gh" = /usr/local/bin/gh; "$gh" --version; \
     ghdata="$(mktemp -d)"; mkdir -p "$ghdata/gh/extensions"; ln -s /opt/legion/gh-extensions/gh-stack "$ghdata/gh/extensions/gh-stack"; \
     stack="$(XDG_DATA_HOME="$ghdata" XDG_CONFIG_HOME="$ghdata/config" XDG_STATE_HOME="$ghdata/state" XDG_CACHE_HOME="$ghdata/cache" \
       GH_CONFIG_DIR="$ghdata/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_STACK_NO_UPDATE_NOTIFIER=1 GH_TELEMETRY=0 /usr/local/bin/gh stack --version)"; \

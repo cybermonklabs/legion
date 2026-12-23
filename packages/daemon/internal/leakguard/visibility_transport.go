@@ -264,6 +264,13 @@ var errNoTimeForCurl = errors.New("too little of the caller's bound is left for 
 // left for curl (errNoTimeForCurl), which leaves none for ls-remote either. Each refusal wraps
 // ghFailed and then what each read after it said, so its text begins with ghFailed's.
 func (g *Guard) readWithoutGh(ctx context.Context, slug string, ghFailed error) (Visibility, VisibilitySource, error) {
+	if g.opts.NoDirectGitHub {
+		visibility, err := g.lsRemote(ctx, g.lsRemoteOrigin(), slug)
+		if err != nil {
+			return "", "", fmt.Errorf("%w; anonymous git ls-remote could not establish public visibility: %w", ghFailed, err)
+		}
+		return visibility, VisibilityFromLsRemote, nil
+	}
 	visibility, err := g.curlVisibility(ctx, slug)
 	var limited *rateLimitError
 	switch {

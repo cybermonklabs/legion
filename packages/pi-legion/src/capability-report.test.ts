@@ -1,12 +1,4 @@
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  jest,
-  test,
-} from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -850,7 +842,8 @@ describe("github", () => {
             ? {
                 code: 1,
                 stdout: "",
-                stderr: "gh: HTTP 401: Bad credentials (https://api.github.com/repos/acme/widgets)\n",
+                stderr:
+                  "gh: HTTP 401: Bad credentials (https://api.github.com/repos/acme/widgets)\n",
               }
             : { code: 0, stdout: "", stderr: "" },
       })

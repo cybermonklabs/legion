@@ -26,6 +26,8 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
@@ -35,15 +37,19 @@ import (
 )
 
 const (
-	pilotRepo             = "example-org/example-repo"
-	pilotPath             = "/repos/" + pilotRepo
-	pilotReadProfile      = "PILOT_READ"
-	pilotWriteProfile     = "PILOT_WRITE_CONTROL"
-	pilotDirectToken      = "ghp_synthetic_writer_test_only"
-	pilotSignedHost       = "logs.actions.githubusercontent.com"
-	pilotWritePath        = pilotPath + "/statuses/" + proxyrulestest.GitHubCommitSHA
-	installationProfile   = "SESSION_APP"
-	installationWritePath = "/repos/second-org/second-repo/statuses/" + proxyrulestest.GitHubCommitSHA
+	pilotRepo              = "example-org/example-repo"
+	pilotPath              = "/repos/" + pilotRepo
+	pilotReadProfile       = "PILOT_READ"
+	pilotWriteProfile      = "PILOT_WRITE_CONTROL"
+	pilotDirectToken       = "ghp_synthetic_writer_test_only"
+	pilotSignedHost        = "logs.actions.githubusercontent.com"
+	pilotWritePath         = pilotPath + "/statuses/" + proxyrulestest.GitHubCommitSHA
+	installationProfile    = "SESSION_APP"
+	installationWritePath  = "/repos/second-org/second-repo/statuses/" + proxyrulestest.GitHubCommitSHA
+	installationUploadPath = "/repos/second-org/second-repo/releases/7/assets"
+	tmuxProfileSource      = "TMUX_APP_SOURCE"
+	tmuxFixtureAccount     = "legion@example-project.iam.gserviceaccount.com"
+	tmuxFixtureService     = "legion-daemon"
 )
 
 func TestGitHubSessionStockCLI(t *testing.T) {
@@ -314,16 +320,21 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 			t.Fatalf("same session could not read from the other installation: %v", err)
 		}
 		seen := upstream.Requests()[before:]
-		if len(seen) != 2 {
-			t.Fatalf("upstream saw %d API requests, want one write and one read", len(seen))
+		if len(seen) != 3 {
+			t.Fatalf("upstream saw %d API requests, want a visibility lookup, one write and one read", len(seen))
 		}
-		post := seen[0]
+		lookup, post, read := seen[0], seen[1], seen[2]
+		if lookup.Method != http.MethodGet || lookup.Host != "api.github.com" || lookup.Path != "/repos/second-org/second-repo" ||
+			lookup.Header.Get("Authorization") != post.Header.Get("Authorization") ||
+			read.Method != http.MethodGet || read.Host != "api.github.com" || read.Path != pilotPath {
+			t.Fatal("the visibility lookup or the cross-installation read used the wrong route or grant")
+		}
 		if post.Host != "api.github.com" || post.Method != "POST" || post.Path != installationWritePath ||
 			post.Query != "fixture=write" || post.Body != body || post.Header.Get("Content-Type") != "application/json" ||
-			post.Header.Get("Idempotency-Key") != "socket-write" || post.Header.Get("Cookie") != "" {
+			post.Header.Get("Idempotency-Key") != "" || post.Header.Get("Cookie") != "" {
 			t.Fatal("the write did not retain its request line, exact body and allowed headers, or carried a cookie")
 		}
-		writeAuth, readAuth := post.Header.Get("Authorization"), seen[1].Header.Get("Authorization")
+		writeAuth, readAuth := post.Header.Get("Authorization"), read.Header.Get("Authorization")
 		if !strings.HasPrefix(writeAuth, "Bearer ghs_standin_") || !strings.HasPrefix(readAuth, "Bearer ghs_standin_") || writeAuth == readAuth {
 			t.Fatal("the two repository owners did not reach the stand under distinct broker installation tokens")
 		}
@@ -332,31 +343,54 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 		if requireStatus(out, err, http.StatusBadGateway).Get("Location") != "" {
 			t.Fatal("the arbitrary redirect was exposed to stock gh")
 		}
-		seen = upstream.Requests()[before+2:]
+		seen = upstream.Requests()[before+3:]
 		if len(seen) != 1 || seen[0].Host != "api.github.com" {
 			t.Fatal("the arbitrary redirect left the session or failed to reach the fixture redirect route")
 		}
 		if result, err := set(dir, "", "api", strings.TrimPrefix(pilotPath, "/")+"/actions/jobs/1/logs"); err != nil || strings.TrimSpace(result) != "signed log body" {
 			t.Fatalf("signed storage read: %v", err)
 		}
-		seen = upstream.Requests()[before+3:]
+		seen = upstream.Requests()[before+4:]
 		if len(seen) != 2 || seen[1].Host != pilotSignedHost || seen[1].Header.Get("Authorization") != "" {
 			t.Fatal("the signed download did not reach storage without a GitHub credential")
 		}
+		beforeUpload := len(upstream.Requests())
+		upload, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+			"http://uploads.github.com"+installationUploadPath+"?name=fixture.txt", strings.NewReader("fixture text"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		upload.Header.Set("Authorization", "token "+strings.TrimSpace(token))
+		upload.Header.Set("Content-Type", "text/plain")
+		uploadResult, err := socketGitHubSessionClient(dir).Do(upload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uploadResult.Body.Close()
+		seenUploads := upstream.Requests()[beforeUpload:]
+		if uploadResult.StatusCode != http.StatusCreated || len(seenUploads) == 0 {
+			t.Fatalf("bound upload returned HTTP %d, with %d new upstream calls", uploadResult.StatusCode, len(seenUploads))
+		}
+		gotUpload := seenUploads[len(seenUploads)-1]
+		if gotUpload.Host != "uploads.github.com" || gotUpload.Path != installationUploadPath ||
+			gotUpload.Query != "name=fixture.txt" || gotUpload.Body != "fixture text" || gotUpload.Header.Get("Authorization") != writeAuth {
+			t.Fatal("the release asset did not use the same owner installation and exact request")
+		}
+		afterUpload := len(upstream.Requests())
 		res, err := socketGitHubSessionClient(dir).Post("http://"+pilotSignedHost+"/fixture/log?signature=fixture", "application/json", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
 		res.Body.Close()
-		if res.StatusCode != http.StatusMethodNotAllowed || len(upstream.Requests()) != before+5 {
-			t.Fatalf("write to an approved storage URL got HTTP %d or reached the stand", res.StatusCode)
+		if got := len(upstream.Requests()); res.StatusCode != http.StatusMethodNotAllowed || got != afterUpload {
+			t.Fatalf("write to an approved storage URL got HTTP %d and %d upstream calls; want 405 and %d calls", res.StatusCode, got, afterUpload)
 		}
 
 		// Leave the actual gh configuration intact while simulating loss of the relay.
 		if err := os.Remove(filepath.Join(dir, githubSessionSocket)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := write(""); err == nil || len(upstream.Requests()) != before+5 || trapRequests.Load() != 1 {
+		if _, err := write(""); err == nil || len(upstream.Requests()) != afterUpload || trapRequests.Load() != 1 {
 			t.Fatal("a stock gh write bypassed the missing socket")
 		}
 		if err := stop.Close(); err != nil {
@@ -391,8 +425,8 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 		Installations: map[string]int64{"example-org": 7, "second-org": 11},
 		Repositories:  map[string][]string{"example-org": {"example-repo"}, "second-org": {"second-repo"}},
 		Permissions: map[string]map[string]string{
-			"example-org": {"actions": "read", "metadata": "read", "statuses": "write"},
-			"second-org":  {"actions": "read", "metadata": "read", "statuses": "write"},
+			"example-org": {"actions": "read", "contents": "write", "metadata": "read", "statuses": "write"},
+			"second-org":  {"actions": "read", "contents": "write", "metadata": "read", "statuses": "write"},
 		},
 		DistinctTokens: true,
 	}
@@ -403,7 +437,7 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 	}
 	t.Cleanup(mint.Close)
 	mint.AnswerWith(stand.Answer)
-	upstream, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{"api.github.com", pilotSignedHost}})
+	upstream, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{"api.github.com", "uploads.github.com", pilotSignedHost}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,6 +454,8 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 			}
 		case r.Method == http.MethodPost && r.URL.Path == installationWritePath:
 			return stand.Answer(w, r, seen)
+		case r.Method == http.MethodPost && r.Host == "uploads.github.com" && r.URL.Path == installationUploadPath && strings.HasPrefix(auth, "Bearer ghs_standin_"):
+			w.WriteHeader(http.StatusCreated)
 		case r.Method == http.MethodGet && r.URL.Path == pilotPath && strings.HasPrefix(auth, "Bearer ghs_standin_"):
 			firstAuth.CompareAndSwap(nil, &auth)
 			if auth == *firstAuth.Load() && r.Header.Get("If-None-Match") == `"pilot-etag"` {
@@ -449,10 +485,11 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 	const source = "PILOT_APP"
 	const controlSource = "PILOT_CONTROL_APP"
 	const installationSource = "SESSION_APP_SOURCE"
-	profiles := policytest.KindsFileOf(`[{"name":"github","hosts":["api.github.com"],"ways":["mint"]}]`,
+	profiles := policytest.KindsFileOf(`[{"name":"github","hosts":["api.github.com"],"ways":["mint"]},{"name":"githubuploads","hosts":["api.github.com","uploads.github.com"],"ways":["mint"]}]`,
 		`{"name":"PILOT_READ","source":"`+source+`","github":{"value":"token","accounts":["example-org"],"repositories":["`+pilotRepo+`"],"permissions":{"actions":"read","metadata":"read"}},"allow":[{"method":"GET","pathPrefix":"`+pilotPath+`"},{"method":"HEAD","pathPrefix":"`+pilotPath+`"}]}`,
 		`{"name":"PILOT_WRITE_CONTROL","source":"`+controlSource+`","github":{"value":"token","accounts":["example-org"],"repositories":["`+pilotRepo+`"],"permissions":{"statuses":"write","metadata":"read"}},"allow":[{"method":"POST","pathPrefix":"`+pilotWritePath+`"}]}`,
-		`{"name":"`+installationProfile+`","source":"`+installationSource+`","github":{"value":"installations","accounts":["example-org","second-org"],"permissions":{"actions":"read","statuses":"write","metadata":"read"}},"allow":[{"method":"GET","pathPrefix":"/repos/"},{"method":"POST","pathPrefix":"`+installationWritePath+`"}]}`)
+		`{"name":"`+installationProfile+`","source":"`+installationSource+`","github":{"value":"installations","accounts":["example-org","second-org"],"permissions":{"actions":"read","contents":"write","statuses":"write","metadata":"read"}},"allow":[{"method":"GET","pathPrefix":"/repos/"},{"method":"POST","pathPrefix":"`+installationWritePath+`"},{"method":"POST","pathPrefix":"`+installationUploadPath+`"}]}`,
+		`{"name":"TMUX_TESTER_APP","source":"`+tmuxProfileSource+`","sessionPrincipal":{"role":"tester"},"github":{"value":"installations","accounts":["example-org"],"permissions":{"metadata":"read"}},"allow":[{"method":"GET","pathPrefix":"`+pilotPath+`"}]}`)
 	var observers []ciphertest.Option
 	if observe != nil {
 		observers = append(observers, ciphertest.WithObserver(observe))
@@ -460,6 +497,15 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 	rig := ciphertest.NewRig(t, append(observers, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.Minter{
 		policy.TypeGitHubApp: secrets.GitHubApp{Base: mint.URL()}.Mint,
 	}), ciphertest.WithAirlock(func(machine *requests.Machine) {
+		machineProvider, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: tmuxFixtureAccount, Service: tmuxFixtureService}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		identities, err := identity.NewRegistry([]identity.Provider{machineProvider}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		machine.Subjects, machine.Exchange = identities, identities.Policy()
 		authority, err := proxyrulestest.NewAuthority("test broker CA")
 		if err != nil {
 			t.Fatal(err)
@@ -478,8 +524,16 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 		}
 		machine.AirlockProxyURL, machine.ProxyRoots = "http://"+listener.Addr().String(), ca.ReleaseRoots
 		server := proxy.New(proxy.Options{Grants: machine, CA: ca, UpstreamRoots: upstream.Authority().Pool(),
+			GitHubWriteCheck: func(_ context.Context, write proxy.GitHubWrite) (bool, error) {
+				if write.Host == "uploads.github.com" {
+					return write.Method == http.MethodPost && write.Path == installationUploadPath && string(write.Body) == "fixture text", nil
+				}
+				return write.Host == "api.github.com" && write.Method == http.MethodPost &&
+					(write.Path == pilotWritePath && string(write.Body) == `{"state":"success","context":"pilot-control"}` ||
+						write.Path == installationWritePath && string(write.Body) == "{ \"state\": \"success\", \"context\": \"socket-write\" }\n"), nil
+			},
 			Resolve: func(_ context.Context, host string) ([]netip.Addr, error) {
-				if host != "api.github.com" && host != pilotSignedHost {
+				if host != "api.github.com" && host != "uploads.github.com" && host != pilotSignedHost {
 					return nil, &net.DNSError{Err: "not in the test stand", Name: host}
 				}
 				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
@@ -495,10 +549,15 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 			_ = server.Shutdown(ctx)
 		})
 	}))...)
-	for _, name := range []string{source, controlSource, installationSource} {
-		app := policytest.Narrowed(policytest.Proxied(policytest.TypeSecret(name, rig.Operator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github"))
+	for _, name := range []string{source, controlSource, installationSource, tmuxProfileSource} {
+		owner := rig.Operator
+		if name == tmuxProfileSource {
+			owner = policy.OwnerShared
+		}
+		app := policytest.Narrowed(policytest.Proxied(policytest.TypeSecret(name, owner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github"))
 		app.Tags[policy.TagGitHubOwners] = "example-org"
 		if name == installationSource {
+			app.Tags[policy.TagProxy] = "githubuploads"
 			app.Tags[policy.TagGitHubOwners] += " second-org"
 		}
 		rig.Secrets.Put(app)
@@ -510,6 +569,10 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 }
 
 func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
+	// The parent revokes the grant through the same native session as the relay.
+	// Do not inherit the runner's harness identity for this request.
+	t.Setenv("OMP_SESSION_ID", githubSessionFixtureSession)
+	t.Setenv("CODEX_THREAD_ID", "")
 	// relayGrant is the grant the relay released, as the stand shortened it: its ID, the expiry the
 	// stand gave it, and whether the broker had given it an expiry of its own.
 	type relayGrant struct {
@@ -720,4 +783,87 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGitHubSessionTmuxLaunchSocket(t *testing.T) {
+	rig, upstream, _ := githubSessionBroker(t, nil)
+	id, key := rig.NewSession(t, rig.Operator)
+	// The launcher API test covers who can write these facts and how replacement
+	// fences a launch. Here the real client must use these facts to open a socket.
+	subject := google.MachineSubject(google.Identity{Account: tmuxFixtureAccount}, "fixture-daemon-key")
+	if _, err := rig.Store.Pool.Exec(t.Context(), `update launcher_credentials c set
+		operator=null, subject=$2, service=$3 from enrollments e where e.id=$1 and c.id=e.launcher_credential_id`,
+		id, subject, tmuxFixtureService); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.Store.Pool.Exec(t.Context(), `update enrollments
+		set kind='tmux', operator=null, subject=$2, claim='legion-test-test-1-tester',
+			runtime_id='legion-test-test-1-tester', launch_generation=1 where id=$1`, id, subject); err != nil {
+		t.Fatal(err)
+	}
+	keyDir := writeKeyDir(t, key, id)
+	noKey := t.TempDir()
+	if err := os.WriteFile(filepath.Join(noKey, enrollmentFile), []byte(id+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(keys string) {
+		t.Helper()
+		dir := githubSessionTestDir(t)
+		cmd, ready, stop, _ := startGitHubSessionWithTarget(t, rig.URL, keys, dir, githubSessionAlias, "")
+		defer stop.Close()
+		assertGitHubSessionRefused(t, cmd, ready, 1)
+		if _, err := os.Lstat(filepath.Join(dir, githubSessionSocket)); !os.IsNotExist(err) {
+			t.Fatalf("refused launch left a GitHub socket: %v", err)
+		}
+	}
+	refused(keyDir) // The daemon has not authorized a step.
+	if _, err := rig.Store.Pool.Exec(t.Context(), `insert into github_role_steps (enrollment_id, step, role, active)
+		values ($1,'test-delivery','tester',true)`, id); err != nil {
+		t.Fatal(err)
+	}
+	refused(noKey) // Even an active enrollment id alone is not a credential.
+
+	dir := githubSessionTestDir(t)
+	cmd, ready, stop, diagnostics := startGitHubSessionWithTarget(t, rig.URL, keyDir, dir, githubSessionAlias, "")
+	defer stop.Close()
+	if line, err := io.ReadAll(ready); err != nil || string(line) != "ready\n" {
+		_ = cmd.Wait()
+		t.Fatalf("authorized launch did not signal socket readiness: %q %v: %s", line, err, diagnostics)
+	}
+	client := socketGitHubSessionClient(dir)
+	t.Cleanup(client.CloseIdleConnections)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://api.github.com"+pilotPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts, err := os.ReadFile(filepath.Join(dir, "hosts.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, ok := strings.Cut(string(hosts), "oauth_token: ")
+	if !ok {
+		t.Fatal("socket did not publish its local authorization sentinel")
+	}
+	req.Header.Set("Authorization", "token "+strings.TrimSpace(after))
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || len(upstream.Requests()) != 1 {
+		t.Fatalf("proxied read: HTTP %d, %d requests at the stand", res.StatusCode, len(upstream.Requests()))
+	}
+	if err := stop.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("close launch socket: %v: %s", err, diagnostics)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, githubSessionSocket)); !os.IsNotExist(err) {
+		t.Fatalf("ended launch left a GitHub socket: %v", err)
+	}
+	if _, err := rig.Store.Pool.Exec(t.Context(), `update github_role_steps set active=false where enrollment_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	refused(keyDir)
 }

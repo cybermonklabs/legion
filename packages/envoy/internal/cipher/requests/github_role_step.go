@@ -4,17 +4,16 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
-const githubSessionCapability = "GITHUB_SESSION"
-const githubRoleProfilePrefix = "AIRLOCK_GITHUB_LEGION_"
-
 var ErrGitHubRoleStepRequired = errors.New("the enrolling daemon has not authorized this GitHub role step")
+
+// ErrGitHubSessionProfileAbsent means the role is live but has no GitHub profile.
+var ErrGitHubSessionProfileAbsent = errors.New("the active role has no GitHub session profile")
 
 type roleStepQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -32,34 +31,86 @@ func activeGitHubRoleStep(ctx context.Context, q roleStepQuerier, enrollmentID s
 	return
 }
 
-func githubRoleProfile(role string) string {
-	return githubRoleProfilePrefix + strings.ToUpper(role)
+func (m *Machine) resolveGitHubSessionNames(ctx context.Context, set *policy.Set, enr enrollmentRow, names, target []string, narrowed bool) ([]string, string, error) {
+	if slices.Contains(names, policy.GitHubSessionCapability) {
+		if (enr.Kind != "pod" && enr.Kind != "tmux") || len(names) != 1 || len(target) != 0 || narrowed {
+			return nil, "", ErrGitHubRoleStepRequired
+		}
+		step, role, err := activeGitHubRoleStep(ctx, m.Store.Pool, enr.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		name := set.GitHubRoleProfile(role)
+		if name == "" {
+			return nil, "", ErrGitHubSessionProfileAbsent
+		}
+		if !isGitHubSessionProfile(set, name) {
+			return nil, "", ErrGitHubRoleStepRequired
+		}
+		return []string{name}, step, nil
+	}
+	if enr.Kind == "tmux" {
+		return nil, "", ErrGitHubRoleStepRequired
+	}
+	for _, name := range names {
+		if set.SessionPrincipal(name) != nil {
+			return nil, "", ErrGitHubRoleStepRequired
+		}
+	}
+	return names, "", nil
 }
 
-func (m *Machine) resolveGitHubSessionNames(ctx context.Context, enrollmentID string, names []string, target []string, narrowed bool) ([]string, string, error) {
-	// A session can ask only for the capability; it cannot choose any role profile, even its own.
-	if slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(name, githubRoleProfilePrefix) }) {
-		return nil, "", ErrGitHubRoleStepRequired
+func isGitHubSessionProfile(set *policy.Set, name string) bool {
+	s := set.Secrets[name]
+	return s.Profile != nil && s.Profile.SessionPrincipal != nil && s.Profile.GitHub != nil &&
+		s.Proxy != "" && policy.ActsAsGitHubApp(s.Type()) &&
+		s.Profile.GitHub.Value == "installations" && s.Profile.GitHub.Repositories == nil
+}
+
+// checkGitHubSessionPrincipal runs under the policy fence and the enrollment's share lock.
+func checkGitHubSessionPrincipal(ctx context.Context, tx *fencedTx, set *policy.Set, enrollmentID, name, step string) error {
+	if !isGitHubSessionProfile(set, name) {
+		return ErrGitHubRoleStepRequired
 	}
-	if !slices.Contains(names, githubSessionCapability) {
-		return names, "", nil
-	}
-	if len(names) != 1 || len(target) != 0 || narrowed {
-		return nil, "", ErrGitHubRoleStepRequired
-	}
-	step, role, err := activeGitHubRoleStep(ctx, m.Store.Pool, enrollmentID)
+	currentStep, currentRole, err := activeGitHubRoleStep(ctx, tx, enrollmentID)
 	if err != nil {
-		return nil, "", err
+		return err
 	}
-	return []string{githubRoleProfile(role)}, step, nil
+	if step == "" || currentStep != step || set.GitHubRoleProfile(currentRole) != name {
+		return ErrGitHubRoleStepRequired
+	}
+	return nil
 }
 
-func isGitHubRoleProfile(set *policy.Set, name string) bool {
-	s, ok := set.Secrets[name]
-	if !ok || s.Profile == nil || s.Profile.GitHub == nil || s.Proxy == "" {
-		return false
+func sessionGrantNeedsCheck(set *policy.Set, granted []requestedSecret) bool {
+	return slices.ContainsFunc(granted, func(g requestedSecret) bool {
+		return g.kind != nil && g.kind.SessionBound || set.SessionPrincipal(g.name) != nil
+	})
+}
+
+func checkGitHubSessionGrant(ctx context.Context, tx *fencedTx, set *policy.Set, enrollmentID, requestID string, granted []requestedSecret) error {
+	if len(granted) != 1 {
+		return ErrGrantNotLive
 	}
-	block := s.Profile.GitHub
-	return (s.Type() == policy.TypeGitHubApp || s.Type() == policy.TypeGitHubAppKMS) &&
-		block.Value == "installations" && block.Repositories == nil
+	g := granted[0]
+	if g.kind == nil || !g.kind.SessionBound || g.gitHubAppField || set.Secrets[g.name].ProfileDigest != g.profileDigest ||
+		kindLost(set.ProxyRules(), g.name, g.kind) != nil {
+		return ErrGrantNotLive
+	}
+	if err := lockLiveEnrollment(ctx, tx, enrollmentID); errors.Is(err, pgx.ErrNoRows) {
+		return ErrGrantNotLive
+	} else if err != nil {
+		return err
+	}
+	var step string
+	if err := tx.QueryRow(ctx, `select coalesce(github_role_step, '') from requests where id=$1 and enrollment_id=$2`, requestID, enrollmentID).Scan(&step); errors.Is(err, pgx.ErrNoRows) {
+		return ErrGrantNotLive
+	} else if err != nil {
+		return err
+	}
+	if err := checkGitHubSessionPrincipal(ctx, tx, set, enrollmentID, g.name, step); errors.Is(err, ErrGitHubRoleStepRequired) {
+		return ErrGrantNotLive
+	} else {
+		return err
+	}
 }

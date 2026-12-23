@@ -34,6 +34,8 @@ type Locator struct {
 	Incarnation string          `json:"incarnation"`
 	Tmux        *TmuxLocator    `json:"tmux,omitempty"`
 	Sandbox     *SandboxLocator `json:"sandbox,omitempty"`
+	// GitHubEnrollmentID is the nonsecret Cipher enrollment of this tmux launch.
+	GitHubEnrollmentID string `json:"github_enrollment_id,omitempty"`
 }
 
 // TmuxLocator is a pane on the daemon's private tmux server: the window it was opened in and the

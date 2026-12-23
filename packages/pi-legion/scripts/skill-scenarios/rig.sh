@@ -1497,7 +1497,7 @@ agent_view() {
   view_bind --bind "$R/cwd"
   view_bind --bind "$R/home"
   view_bind --bind "$R/sessions" "$session_dir"
-  view_bind --ro-bind "$commands/gh" /opt/legion/bin/gh
+  view_bind --ro-bind "$commands/gh" /usr/local/bin/gh
   view_bind --ro-bind "$commands/bun" /opt/legion/bin/bun
   for dir in "$P/pi-envoy" "$P/pi-legion" "$P/model-key" "$P/key"; do
     [ ! -e "$dir" ] || view_bind --ro-bind "$dir"
@@ -1837,7 +1837,7 @@ current_prebuilt() {
 
 # rig_program ENV CHECKOUT OUTPUT PACKAGE [locked] prints a supplied current-checkout program,
 # or builds the checkout's own program. A supplied path must already be executable. It builds
-# ./cmd/dispatch with -tags testhooks, the test server every launcher of one builds, and any other
+# ./cmd/dispatch with -tags testhooks, and any other
 # program untagged, as Bazel builds it. The tag comes after `-o OUTPUT`: the stand-in `go` scripts
 # of //packages/pi-legion:bun_test (rig.test.ts) take `build -o` as their first two arguments and
 # write the program to the third.
@@ -2219,7 +2219,7 @@ services_up() {
     # or a session's own), so the directory is a new one of /tmp's.
     pg_socket=$(mktemp -d /tmp/rig-pg.XXXXXX)
     # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-    docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g \
+    docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g --shm-size 1g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
       -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"

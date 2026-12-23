@@ -6,6 +6,7 @@ import { dir, nextRun } from "./multi-repo-acceptance-harness";
 
 // The one path the prober accepts as a worker shim's executable: the image's own legion binary.
 const LEGION_BINARY = "/opt/legion/bin/legion";
+const AGENT_SECRETS = "/opt/legion/bin/agent-secrets";
 
 // writeProcEntry builds one /proc/<pid>-shaped directory: status (PPid: line), cmdline
 // (NUL-separated argv, trailing NUL), environ (NUL-separated VAR=value pairs, trailing NUL when
@@ -40,10 +41,13 @@ function writeProcEntry(
 // and bash child. The shim's `exe` symlink points to the image's legion binary, as the prober requires.
 export interface FakeProcTreeOptions {
   agentArgv?: string[];
+  noRelay?: boolean;
+  relayProfile?: string;
 }
 
 export function fakeProcTree(
   roleEnviron: Record<string, string>,
+  relay: { pid: number; dir: string },
   opts: FakeProcTreeOptions = {}
 ): string {
   const root = join(dir, `proc-${nextRun()}`);
@@ -63,5 +67,21 @@ export function fakeProcTree(
     environ: roleEnviron,
   });
   writeProcEntry(root, "15", { ppid: "9", cmdline: ["zombie"], environ: {} });
+  if (!opts.noRelay) {
+    writeProcEntry(root, String(relay.pid), {
+      ppid: "7",
+      exe: AGENT_SECRETS,
+      cmdline: [
+        AGENT_SECRETS,
+        "github-session",
+        "--runtime-dir",
+        relay.dir,
+        "--profile",
+        opts.relayProfile ?? "GITHUB_SESSION",
+        "--ready-fd",
+        "3",
+      ],
+    });
+  }
   return root;
 }

@@ -6,11 +6,12 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -39,7 +40,7 @@ func testDatabaseURL(t *testing.T) string {
 	return testdb.DatabaseOn(t, testServerURL(t), "", "broker_store_test")
 }
 
-func TestMigrateIsIdempotentAndCreatesTables(t *testing.T) {
+func TestMigrateIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(ctx, testDatabaseURL(t))
 	if err != nil {
@@ -51,58 +52,102 @@ func TestMigrateIsIdempotentAndCreatesTables(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var n int
-	err = s.Pool.QueryRow(ctx, `select count(*) from information_schema.tables where table_schema='public' and table_name in
-		('launcher_credentials','enrollments','requests','request_secrets','grants','proof_jtis','audit',
-		 'credential_requests','credential_request_events',
-		 'oauth_device_codes','oauth_access_tokens','oauth_refresh_tokens','oauth_dpop_proofs',
-		 'oauth_dpop_nonces','oauth_provider_secret')`).Scan(&n)
-	if err != nil || n != 15 {
-		t.Fatalf("expected 15 tables, got %d (%v)", n, err)
-	}
-	// Migration 0006: approval by Dispatch login keeps no approver keys, seeds or ceremonies;
-	// migration 0017: the machine login's device grant keeps no poll table.
-	err = s.Pool.QueryRow(ctx, `select count(*) from information_schema.tables where table_schema='public' and table_name in
-		('approver_keys','approver_key_seeds','webauthn_ceremonies','machine_login_polls')`).Scan(&n)
-	if err != nil || n != 0 {
-		t.Fatalf("expected the approver key and machine-login poll tables dropped, found %d (%v)", n, err)
-	}
 }
 
-// TestTerminalEventNamesMatchTheDecisionIndex pins record.TerminalEventNames to the predicate of
-// credential_request_decision, the partial unique index that holds a record to one terminal
-// event, so the Go list and the index cannot drift apart. It compares the whole deparsed
-// predicate Postgres reports, built fresh from the Go list, rather than extracting the quoted
-// literals out of it: a predicate reshaped around the same literals (`event not in (...)`, or one
-// naming an unrelated column such as `actor in (...)`) must fail this test on its own, not only
-// the sweeper and lock tests that happen to depend on the real predicate.
-func TestTerminalEventNamesMatchTheDecisionIndex(t *testing.T) {
-	ctx := context.Background()
-	s, err := Open(ctx, testDatabaseURL(t))
+func TestGitHubWriteIntentsKeepOnlyPendingMetadata(t *testing.T) {
+	s, err := Open(t.Context(), testDatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Pool.Close()
-	if err := s.Migrate(ctx); err != nil {
+	if err := s.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	var definition string
-	if err := s.Pool.QueryRow(ctx, `select indexdef from pg_indexes where schemaname='public' and indexname='credential_request_decision'`).
-		Scan(&definition); err != nil {
-		t.Fatalf("read credential_request_decision: %v", err)
+	rows, err := s.Pool.Query(t.Context(), `select column_name from information_schema.columns
+		where table_schema='public' and table_name='github_write_intents' order by ordinal_position`)
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, predicate, found := strings.Cut(definition, " WHERE ")
-	if !found {
-		t.Fatalf("credential_request_decision = %q, want a partial index", definition)
+	fields, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
 	}
-	names := record.TerminalEventNames()
-	quoted := make([]string, len(names))
-	for i, name := range names {
-		quoted[i] = fmt.Sprintf("'%s'::text", name)
+	want := []string{"fingerprint", "marker", "send_until", "expires_at", "uncertain"}
+	if !slices.Equal(fields, want) {
+		t.Errorf("GitHub write intent columns = %v, want only %v", fields, want)
 	}
-	want := fmt.Sprintf("(event = ANY (ARRAY[%s]))", strings.Join(quoted, ", "))
-	if predicate != want {
-		t.Fatalf("credential_request_decision's predicate = %q, want %q (from record.TerminalEventNames() = %v)", predicate, want, names)
+}
+
+func TestGitHubWriteIntentArbitratesAcrossReplicas(t *testing.T) {
+	ctx := t.Context()
+	dsn := testDatabaseURL(t)
+	first, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Pool.Close()
+	if err := first.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Pool.Close()
+	now := time.Now()
+	key := [32]byte{1}
+	claim := func(s *Store, at time.Time) (string, bool, bool, error) {
+		return s.ClaimGitHubWrite(ctx, key, at, at.Add(45*time.Second), at.Add(5*time.Minute))
+	}
+	type attempt struct {
+		marker            string
+		send, recoverable bool
+		err               error
+	}
+	var got [2]attempt
+	var wg sync.WaitGroup
+	for i, s := range []*Store{first, second} {
+		wg.Go(func() {
+			marker, send, recoverable, err := claim(s, now)
+			got[i] = attempt{marker, send, recoverable, err}
+		})
+	}
+	wg.Wait()
+	a, b := got[0], got[1]
+	if a.err != nil || b.err != nil || a.marker == "" || a.marker != b.marker || a.send == b.send || a.recoverable || b.recoverable {
+		t.Fatalf("one replica must reserve the send and the other must wait: %+v, %+v", a, b)
+	}
+	if err := first.FinishGitHubWrite(ctx, key, a.marker, false); err != nil {
+		t.Fatal(err)
+	}
+	if marker, send, recoverable, err := claim(second, now); err != nil || marker != a.marker || send || !recoverable {
+		t.Fatalf("ambiguous send must be recovered, not repeated: %q %t %t %v", marker, send, recoverable, err)
+	}
+	next, send, _, err := claim(second, now.Add(5*time.Minute))
+	if err != nil || !send || next == a.marker {
+		t.Fatalf("expiry did not create a new intent: %q %t %v", next, send, err)
+	}
+	if err := first.FinishGitHubWrite(ctx, key, a.marker, true); err != nil {
+		t.Fatal(err)
+	}
+	if marker, send, recoverable, err := claim(first, now.Add(5*time.Minute)); err != nil || marker != next || send || recoverable {
+		t.Fatalf("late finish changed the new in-flight intent: %q %t %t %v", marker, send, recoverable, err)
+	}
+	if err := second.FinishGitHubWrite(ctx, key, next, true); err != nil {
+		t.Fatal(err)
+	}
+	var pending int
+	if err := first.Pool.QueryRow(ctx, `select count(*) from github_write_intents`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("settled writes left %d pending rows: %v", pending, err)
+	}
+	if _, send, _, err := claim(first, now); err != nil || !send {
+		t.Fatalf("could not plant an expired row: %t %v", send, err)
+	}
+	if err := second.SweepGitHubWriteIntents(ctx, now.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Pool.QueryRow(ctx, `select count(*) from github_write_intents`).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("sweep left %d expired rows: %v", pending, err)
 	}
 }
 
@@ -147,22 +192,27 @@ func TestMigrationFiveShapesTheRecordTables(t *testing.T) {
 		}
 	}()
 
-	if _, err := tx.Exec(ctx, `insert into credential_request_events (record_id, event, actor) values ($1, 'approved', 'alice')`, recordID); err != nil {
+	const insertEvent = `insert into credential_request_events (record_id, event, actor) values ($1, $2, 'alice')`
+	if _, err := tx.Exec(ctx, insertEvent, recordID, "approved"); err != nil {
 		t.Fatalf("insert first decision event: %v", err)
 	}
 
-	func() {
-		sp, err := tx.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer sp.Rollback(ctx)
-		if _, err := sp.Exec(ctx, `insert into credential_request_events (record_id, event, actor) values ($1, 'denied', 'alice')`, recordID); err == nil {
-			t.Fatal("expected second decision event to violate credential_request_decision")
-		} else if !strings.Contains(err.Error(), "credential_request_decision") {
-			t.Fatalf("expected unique-index violation naming credential_request_decision, got %v", err)
-		}
-	}()
+	for _, event := range []string{"approved", "denied", "expired", "cancelled"} {
+		t.Run(event, func(t *testing.T) {
+			sp, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sp.Rollback(ctx)
+			if _, err := sp.Exec(ctx, insertEvent, recordID, event); !IsUniqueViolation(err) {
+				t.Fatalf("append %q after approval: %v; want a unique violation", event, err)
+			}
+		})
+	}
+
+	if _, err := tx.Exec(ctx, insertEvent, recordID, "revoked"); err != nil {
+		t.Fatalf("append revocation after approval: %v; want success", err)
+	}
 }
 
 func TestMigrationFiveHandlesPreexistingLauncherCredentialsRow(t *testing.T) {

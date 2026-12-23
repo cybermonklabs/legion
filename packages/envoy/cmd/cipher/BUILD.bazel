@@ -51,7 +51,10 @@ GITHUB_SESSION = [
     "TestGitHubSessionRenewsOrStopsAtExpiry",
     "TestGitHubSessionReportsUnreleasedGrantDecisions",
     "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
+    "TestGitHubSessionRoleDoesNotUseHostHelper",
+    "TestGitHubSessionSignalsUnconfiguredRoleWithoutOpeningSocket",
     "TestGitHubSessionStockCLI",
+    "TestGitHubSessionTmuxLaunchSocket",
 ]
 
 # The release tag version_test.go stamps into agent-secrets, which cipher_test_stamped carries.
@@ -510,6 +513,8 @@ go_test(
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/helper",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",

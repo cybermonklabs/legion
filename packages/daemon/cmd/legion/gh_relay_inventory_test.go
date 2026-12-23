@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -150,9 +151,11 @@ func ghRelayWantTotals(t *testing.T, lines []map[string]any, charged, revalidate
 	}
 }
 
-// Reuse the shim's process and log capture for the actual pre-push command.
+// Exercise the actual pre-push command in the standalone controller's legacy environment.
 func ghRelayPrePushRun(t *testing.T, dir string, env map[string]string, line string) ghShimRun {
 	t.Helper()
+	env = maps.Clone(env)
+	env["LEGION_ROLE"] = "controller"
 	env["LEGION_TEST_SHIM_PRE_PUSH"] = "1"
 	_, wait := ghShim(t, dir, "", env, line, "origin", "https://github.com/acme/widgets.git")
 	return wait()

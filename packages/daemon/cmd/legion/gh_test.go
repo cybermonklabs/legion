@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
@@ -628,27 +627,19 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	}
 }
 
-// The `gh` each runtime puts first on PATH, the image's packages/daemon/docker/gh and the script a
-// tmux pane's launcher directory holds (workerbin), is one `legion gh` accepts as its wrapper
-// (ghWrapperScript), so the git gh runs names it as its helper; a machine's own wrapper is not.
-func TestTheRuntimesGhWrappersAreOnesLegionGhAccepts(t *testing.T) {
+// Only the standalone controller installs a wrapper that calls the host relay.
+func TestTheControllerGhWrapperIsOneLegionGhAccepts(t *testing.T) {
 	t.Parallel()
-	image, err := os.ReadFile(filepath.Join("..", "..", "docker", "gh"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	root := t.TempDir()
-	if err := workerbin.Install(root, "/opt/legion state/legion", "/usr/bin:/bin", paneuser.Modes{}); err != nil {
+	if err := workerbin.InstallController(root, "/opt/legion state/legion", "/usr/bin:/bin"); err != nil {
 		t.Fatal(err)
 	}
-	pane, err := os.ReadFile(filepath.Join(workerbin.LauncherDir(root), "gh"))
+	wrapper, err := os.ReadFile(filepath.Join(workerbin.LauncherDir(root), "gh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, script := range map[string][]byte{"the image's": image, "a tmux pane's": pane} {
-		if !ghWrapperScript.Match(script) {
-			t.Errorf("%s gh wrapper %q is not one legion gh accepts", name, script)
-		}
+	if !ghWrapperScript.Match(wrapper) {
+		t.Errorf("the controller's gh wrapper %q is not one legion gh accepts", wrapper)
 	}
 	for _, script := range []string{"#!/bin/sh\nexec \"/opt/legion state/legion\" gh \"$@\"\n", "#!/bin/sh\nexec '/opt/legion'\\''s/legion' gh \"$@\"\n", "#!/bin/sh\nexec /opt/legion/bin/legion gh \"$@\"\n"} {
 		if !ghWrapperScript.MatchString(script) {

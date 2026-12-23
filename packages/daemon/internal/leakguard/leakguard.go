@@ -118,6 +118,8 @@ type Options struct {
 	// GitCredentialHelper is the absolute Legion executable used by the pre-push
 	// guard to ask for a Git credential, never the API session's sentinel.
 	GitCredentialHelper string
+	// NoDirectGitHub keeps API visibility reads on the session's socket.
+	NoDirectGitHub bool
 	// Clock supplies the time and bounded wait of a rate-limited visibility read. Nil is wall time.
 	Clock Clock
 	// OnVisibility observes the source of a successful visibility answer. A caller uses it for

@@ -167,16 +167,15 @@ export async function run(
   return { ...result, evidence };
 }
 
-// newTrustedRoot lays out the part of the image second-owner's prober runs by absolute path: a
-// directory holding opt/legion/bin (where a test puts the fake `legion` and `gh`) and the
-// interpreter and `env` the fakes' `#!/usr/bin/env bash` lines resolve through the prober's
-// PATH, which names only directories under this root. It returns the root.
+// Lay out the image paths the prober uses, and the tools the fixture scripts use.
 export function newTrustedRoot(): string {
   const root = join(newWork(), "trusted-root");
   mkdirSync(join(root, "opt", "legion", "bin"), { recursive: true });
+  mkdirSync(join(root, "usr", "local", "bin"), { recursive: true });
   mkdirSync(join(root, "usr", "bin"), { recursive: true });
   symlinkSync(bashPath, join(root, "usr", "bin", "bash"));
   symlinkSync(join(realDir("env"), "env"), join(root, "usr", "bin", "env"));
+  fakeBin(imageBin(root), "agent-secrets", "exit 1");
   return root;
 }
 
@@ -187,12 +186,20 @@ const recordCall = (base: string) =>
   `{ env; echo --; } >>${shellQuote(`${base}.env`)}\nprintf '%s\\n' "$*" >>${shellQuote(`${base}.args`)}`;
 
 // The `gh api repos/<T> --jq .full_name` read the prober makes as the role.
-export function fakeRoleGh(bin: string, repo: string, record: string): void {
+export function fakeRoleGh(
+  bin: string,
+  repo: string,
+  record: string,
+  config: string,
+  hosts: string
+): void {
   fakeBin(
     bin,
     "gh",
     `
 ${recordCall(record)}
+[[ "$(<"$GH_CONFIG_DIR/config.yml")" == ${shellQuote(config.trimEnd())} ]] || exit 42
+[[ "$(<"$GH_CONFIG_DIR/hosts.yml")" == ${shellQuote(hosts.trimEnd())} ]] || exit 43
 case "$*" in
   "api repos/${repo} --jq .full_name") printf '${repo}' ;;
   *) echo "gh: unexpected call (role): $*" >&2; exit 1 ;;
@@ -231,13 +238,11 @@ const IMAGE_PATH = [
   "/bin",
 ];
 
-// The environment the image's constants give `legion` and `gh` under a trusted root.
 export const imageEnv = (root: string): Record<string, string> => ({
   HOME: "/nonexistent",
   PATH: IMAGE_PATH.map((directory) => root + directory).join(":"),
   LEGION_GH_OWNERS_DIR: `${root}${OWNERS_DIR}`,
-  LEGION_GH_PATH: `${root}/usr/local/bin/gh`,
-  GH_CONFIG_DIR: `${root}${OWNERS_DIR}/zeta`,
+  LEGION_GIT_CREDENTIAL_CONFIG_DIR: `${root}${OWNERS_DIR}/zeta`,
 });
 
 // What a recording fake saw: one environment per call (without the variables bash adds itself),

@@ -388,6 +388,19 @@ func TestOnlyTheEnrollingDaemonChangesTheGitHubRoleStep(t *testing.T) {
 	if status, body := ts.launcher(t, otherKey, other, http.MethodGet, path, nil); status != http.StatusForbidden {
 		t.Fatalf("foreign launcher read = %d %s, want 403", status, body)
 	}
+
+	for _, invalid := range []string{"Checker", "checker/other", "-checker", strings.Repeat("x", 33)} {
+		if status, body := ts.launcher(t, daemonKey, daemon, http.MethodPut, path, start("N+2", "N+1", invalid)); status != http.StatusBadRequest {
+			t.Fatalf("invalid role %q = %d %s; want 400", invalid, status, body)
+		}
+	}
+	put(start("N+2", "N+1", "checker"))
+	assertRole("checker")
+	if status, raw := ts.session(t, key, id, http.MethodPost, "/v1/requests",
+		map[string]any{"request": signAgentSecretRequest(t, key, ts.URL, "test a role without an App profile", "GITHUB_SESSION")}); status != http.StatusForbidden ||
+		decode[wireError](t, raw).Code != "GITHUB_SESSION_PROFILE_ABSENT" {
+		t.Fatalf("unconfigured role grant = %d %s, want 403 GITHUB_SESSION_PROFILE_ABSENT", status, raw)
+	}
 }
 
 // TestAPodRenewsCarryingItsCurrentToken: POST /v1/enrollments/{id}/renew on a pod enrollment with

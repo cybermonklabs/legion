@@ -72,6 +72,15 @@ type CanReadAnswer struct {
 	Why      string `json:"why,omitempty"`
 }
 
+// WriteGitHubLaunchRequest carries the launch file through the helper's stdin.
+type WriteGitHubLaunchRequest struct {
+	StateDir     string `json:"state_dir"`
+	EnrollmentID string `json:"enrollment_id"`
+	DaemonUID    int    `json:"daemon_uid"`
+	PaneUID      int    `json:"pane_uid"`
+	Payload      []byte `json:"payload"`
+}
+
 // RunRequest is the run op: one program with its arguments, the directory it runs in, and what
 // it is told beyond the helper's own environment (Env, which outranks the helper's where it
 // names the same variable). The program runs in a process group of its own, which the helper

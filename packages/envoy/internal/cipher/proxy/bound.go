@@ -784,6 +784,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// Scan before handing the request to any upstream write transport. Only a
 	// credential selected from this grant's bound App can establish private visibility.
 	if info.host == s.gitHubAPIHost || info.host == gitHubUploadsHost {
+		// GitHub does not honor these headers. Go's transport treats
+		// them as permission to retry a POST on a broken connection.
+		header.Del("Idempotency-Key")
+		header.Del("X-Idempotency-Key")
+	}
+	if info.host == s.gitHubAPIHost || info.host == gitHubUploadsHost {
 		// A stored-token grant has no installation binding to parse the
 		// body for it. Read that GraphQL request before the write decision.
 		if !graphql.attempted && !graphql.read && info.host == s.gitHubAPIHost &&
@@ -858,6 +864,41 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// which names the destination's in-cluster address (destinationUnreachable).
 		upstreamFailed = s.destinationUnreachable(info.host, r.URL.Path)
 	}
+	var writeIntent *githubWriteIntent
+	var writeFinished bool
+	finishWrite := func(settled bool) {
+		if writeIntent != nil && !writeFinished {
+			writeFinished = true
+			s.finishGitHubWrite(carried, writeIntent, settled)
+		}
+	}
+	if s.gitHubWriteIntents != nil && info.host == s.gitHubAPIHost && holdsPlaceholder && account.Installation > 0 &&
+		r.Method == http.MethodPost && proxyrules.PathUnder("/", request) {
+		read := s.githubWriteReader(transport, url.URL{Scheme: scheme, Host: upstreamHost}, hostHeaderOf(info.target),
+			rules, grant, value, request, info, chosen, account, id)
+		var allowed bool
+		intentRequest := r.WithContext(carried)
+		writeIntent, allowed = s.githubWriteIntent(w, intentRequest, info, chosen, account, graphql, read)
+		if !allowed {
+			return
+		}
+		// Reading the original body can replace r.Body. Replace the
+		// outgoing copy as well, including on routes we cannot mark.
+		if writeIntent != nil {
+			defer finishWrite(false)
+			if writeIntent.recovered == nil {
+				ctx, cancel := context.WithTimeout(out.Context(), githubWriteSendBound)
+				defer cancel()
+				out = out.WithContext(ctx)
+				out.Body = io.NopCloser(bytes.NewReader(writeIntent.body))
+				out.ContentLength = int64(len(writeIntent.body))
+				out.GetBody = nil
+				out.Header.Del("Content-Length")
+			}
+		} else {
+			out.Body, out.ContentLength = intentRequest.Body, intentRequest.ContentLength
+		}
+	}
 	if way == proxyrules.WayDPoP {
 		// The swap put the grant's token in; mintedTransport signs its proof with the pod's key,
 		// for the bound host's origin whatever address the request is sent to, and hands it to
@@ -866,6 +907,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	result := &boundResult{}
 	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost}
+	recovered := writeIntent != nil && writeIntent.recovered != nil
+	if recovered {
+		transport = githubRecoveredWriteTransport{response: writeIntent.recovered}
+	}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
 		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
@@ -932,11 +977,18 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				return context.Cause(carried)
 			}
 			answer.Header.Set(forwardedHeader, "true")
+			if recovered {
+				answer.Header.Set(forwardedHeader, "false")
+				answer.Header.Set("Cipher-GitHub-Write-Recovered", "true")
+			} else if writeIntent != nil && (answer.StatusCode < 200 || answer.StatusCode >= 300) {
+				finishWrite(githubWriteDefinitelyRejected(answer.StatusCode))
+			}
 			answer.Header.Del(codeHeader)
 			served.whole.Store(answer.ContentLength == 0)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, sent *http.Request, err error) {
+			finishWrite(false)
 			var why *cutCall
 			if !errors.As(context.Cause(sent.Context()), &why) {
 				upstreamFailed(w, sent, err)
@@ -980,6 +1032,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if aborted {
 			fields = append(fields, "aborted", true)
 		}
+		if recovered {
+			fields = append(fields, "github_write_recovered", true)
+		}
 		// The whole list passes the cut (answer.ClipFields), the fields added after callFields'
 		// among them: ratelimit_resource is the service's own header.
 		s.log.Info(callMessage, answer.ClipFields(fields)...)
@@ -994,6 +1049,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	returned = true
 	if refusedByCut {
 		return
+	}
+	if writeIntent != nil && carried.Err() == nil && served.status >= 200 && served.status < 300 {
+		// The proxy returned without a response copy error. An empty
+		// body has not caused a write yet; flush its headers first.
+		if !served.whole.Load() || http.NewResponseController(w).Flush() == nil {
+			finishWrite(true)
+		}
 	}
 	logCarried(false)
 	if result.upstreamStatus == http.StatusUnauthorized && holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue == githubname.ValueToken {

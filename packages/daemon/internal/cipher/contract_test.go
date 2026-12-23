@@ -335,7 +335,7 @@ func TestContractASiblingRoleIsRefusedAnotherRolesSession(t *testing.T) {
 // keyThumbprint is key's RFC 7638 thumbprint, as a role's shim hello names it.
 func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
-	tp, err := thumbprint(&key.PublicKey)
+	tp, err := PublicKeyThumbprint(&key.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}

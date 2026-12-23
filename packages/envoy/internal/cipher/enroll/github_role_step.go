@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 var (
@@ -86,20 +88,25 @@ func (s *Service) GitHubRoleStepState(ctx context.Context, cred Credential, id s
 }
 
 func (s *Service) lockGitHubRoleEnrollment(ctx context.Context, tx pgx.Tx, cred Credential, id string) error {
-	var launcherSubject, launcherService, podAccount *string
+	var launcherSubject, launcherService, enrolledSubject *string
+	var kind string
 	var live bool
-	err := tx.QueryRow(ctx, `select c.subject, c.service, e.subject,
+	err := tx.QueryRow(ctx, `select c.subject, c.service, e.subject, e.kind,
 		e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
 		from enrollments e join launcher_credentials c on c.id=e.launcher_credential_id
-		where e.id=$1 and e.kind='pod' and nullif(e.claim,'') is not null for update of e`, id).
-		Scan(&launcherSubject, &launcherService, &podAccount, &live)
+		where e.id=$1 and e.kind in ('pod','tmux') and nullif(e.claim,'') is not null for update of e`, id).
+		Scan(&launcherSubject, &launcherService, &enrolledSubject, &kind, &live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotLive
 	}
 	if err != nil {
 		return err
 	}
-	if podAccount == nil || ownPod(cred, *podAccount) || !s.sameLauncher(cred, launcherSubject, launcherService, podAccount) {
+	if kind == "tmux" {
+		if !s.ownsTmuxLaunch(cred, enrolledSubject) {
+			return ErrNotEnrollingCredential
+		}
+	} else if enrolledSubject == nil || ownPod(cred, *enrolledSubject) || !s.sameLauncher(cred, launcherSubject, launcherService, enrolledSubject) {
 		return ErrNotEnrollingCredential
 	}
 	if !live {
@@ -113,10 +120,5 @@ func validGitHubStep(s string) bool {
 }
 
 func validGitHubRole(role string) bool {
-	switch role {
-	case "architect", "controller", "implementer", "merger", "planner", "reviewer", "tester":
-		return true
-	default:
-		return false
-	}
+	return role == "controller" || legionclaim.IsRole(role)
 }

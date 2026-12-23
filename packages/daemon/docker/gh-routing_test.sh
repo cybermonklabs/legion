@@ -50,6 +50,17 @@ printf '%s  %s\n' "$sha" "$launcher" | sha256sum -c
 bash -n "$0"
 sh -n "$launcher"
 
+old_launcher=/opt/legion/bin/gh
+[[ ! -e $old_launcher && ! -L $old_launcher ]] || fail "the old launcher still exists at $old_launcher"
+[[ $(command -v gh) == "$launcher" ]] || fail "PATH does not resolve gh to $launcher"
+legion=/opt/legion/bin/legion
+"$legion" version
+"$legion" git-credential --help
+status=0
+output=$("$legion" gh api rate_limit 2>&1) || status=$?
+[[ $status == 2 && $output == *'unknown command "gh" for "legion"'* ]] ||
+  fail "the worker binary did not reject the host-only gh command (exit $status): $output"
+
 [[ ! -e $route ]] || fail "test would overwrite $route"
 printf '[url "%s/"]\n\tinsteadOf = https://github.com/\n[http "%s/"]\n\tsslCAInfo = /etc/git-cache/ca.crt\n[credential "%s"]\n\thelper = /etc/git-cache/git-credential-gitcache\n\tuseHttpPath = true\n' "$cache" "$cache" "$cache" >"$route"
 trap 'rm -f -- "$route"; rm -rf -- "$work"' EXIT
