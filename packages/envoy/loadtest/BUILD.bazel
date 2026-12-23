@@ -324,6 +324,23 @@ go_test(
     ],
 )
 
+# Exercise recorded replay bundles without a live capture or object store.
+# gazelle:exclude replay_bundle_test.go
+# gazelle:exclude replay_get_test.go
+# gazelle:exclude replay_pack_test.go
+# keep
+go_test(
+    name = "loadtest_replay_archive_test",
+    size = "medium",
+    srcs = [
+        "replay_bundle_test.go",
+        "replay_get_test.go",
+        "replay_pack_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["@com_github_klauspost_compress//zstd"],
+)
+
 # common.sh, which each script under test sources, and the stack.sh its functions run, which
 # sources replay.sh and scripts/e2e/lib/nats-server.sh.
 # keep
