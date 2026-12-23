@@ -1,0 +1,5 @@
+kind: Changed
+body: Show shorter Envoy tool descriptions and explain what to do when a message is queued or a send is not confirmed.
+time: 2026-12-23T00:44:01Z
+custom:
+  Issue: INFRA-3570
