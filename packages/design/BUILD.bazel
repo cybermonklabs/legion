@@ -127,7 +127,14 @@ exports_files(
 # The Envoy image copies this tree into its web build stage.
 filegroup(
     name = "envoy_web_sources",
-    srcs = glob(["src/**"]),
+    srcs = glob(
+        ["src/**"],
+        exclude = [
+            "src/**/*.test.ts",
+            "src/**/*.test.tsx",
+            "src/fonts/inter/subset*",
+        ],
+    ),
     visibility = ["//packages/envoy:__pkg__"],
 )
 

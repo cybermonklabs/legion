@@ -15,6 +15,7 @@ import * as ts from "typescript";
 
 import * as classes from "./classes";
 import { SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
+import { readAppStyles } from "./read-app-styles";
 import * as shellClasses from "./shell-classes";
 
 /**
@@ -78,7 +79,7 @@ const classesFile = ts.createSourceFile("classes.ts", classesSource, ts.ScriptTa
  *  top-level `@theme` or `@theme static` block of `styles.css` declares (the issue page's, and
  *  the theme's). */
 const THEME_COLOUR_NAMES: ReadonlySet<string> = new Set(
-  themeTokenDeclarations(readFileSync(join(WEB_SRC_ROOT, "styles.css"), "utf8"))
+  themeTokenDeclarations(readAppStyles())
     .filter(({ block }) => block !== "dark :root")
     .map(({ property }) => property.slice("--color-".length))
 );

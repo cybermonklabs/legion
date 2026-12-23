@@ -488,7 +488,7 @@ const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: str
   {
     property: "--font-sans",
     selector: ":root, :host",
-    why: "Tailwind's theme; the pin sheet's :root sets it",
+    why: "the design theme's bundled Inter stack; the pin sheet's :root replaces it for layout measurements",
   },
   {
     property: "--font-mono",
@@ -499,11 +499,6 @@ const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: str
     property: "--font-family",
     selector: ".proof-editor",
     why: "the editor's own; .dispatch-doc .proof-editor sets it to inherit, and both editor hosts are .dispatch-doc",
-  },
-  {
-    property: "--font-sans",
-    selector: "html[data-issue-page-drawn]",
-    why: "the new issue page's, which opens with the Inter the build ships (Dispatch Inter)",
   },
 ];
 

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { ruleDeclarations, topLevelBlocks } from "@legion/design/checks";
 
+import { readAppStyles } from "./read-app-styles";
+
 test("the bar stylesheet separates drawn height from the coarse hit target", () => {
-  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
-  const rules = topLevelBlocks(css);
+  const rules = topLevelBlocks(readAppStyles());
   const isBarSizing = ({ prelude }: { prelude: string }) => prelude.startsWith(":is(.bar-control,");
   const base = rules.find(isBarSizing);
   const primaryCoarse = rules.find(({ prelude }) => prelude === "@media (pointer: coarse)");

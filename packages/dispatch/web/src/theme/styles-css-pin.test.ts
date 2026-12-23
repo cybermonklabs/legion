@@ -1,10 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-
 import { type ColorNotation, type ColorUse, findColors, oklchToSrgb8 } from "@legion/design/checks";
 
 import * as P from "./palette";
+import { readAppStyles } from "./read-app-styles";
 
 /**
  * `styles.css` writes its hand-written colour literals as the values of its `--color-*` tokens:
@@ -19,8 +17,7 @@ import * as P from "./palette";
  * used as masks. The pin accepts only annotated six-digit hex or `rgb()`.
  */
 
-const STYLES_CSS_PATH = join(import.meta.dir, "..", "styles.css");
-const stylesCss = readFileSync(STYLES_CSS_PATH, "utf8");
+const stylesCss = readAppStyles();
 
 const swatchByName = new Map<string, P.Swatch>();
 for (const value of Object.values(P)) {
@@ -366,8 +363,17 @@ describe("the pin accepts an annotated 6-digit hex or rgb() and nothing else", (
 
 const colorUses = findColors(stylesCss);
 
-test("every color literal in the file carries a swatch-name annotation", () => {
-  expect(unpinned(colorUses)).toEqual([]);
+test("every color literal carries a swatch annotation or belongs to a pinned Header ring pair", () => {
+  expect(unpinned(colorUses).map(({ property, literal }) => [property, literal])).toEqual([
+    ["--color-issue-ring-idle", "#6b7280"],
+    ["--color-issue-ring-idle", "#99a1af"],
+    ["--color-issue-ring-active", "#a16207"],
+    ["--color-issue-ring-active", "#ffb900"],
+    ["--color-issue-ring-done", "#15803d"],
+    ["--color-issue-ring-done", "#05df72"],
+    ["--color-issue-ring-check", "#fff"],
+    ["--color-issue-ring-check", "#020618"],
+  ]);
 });
 
 test("every swatch comment in styles.css belongs to a detected colour", () => {

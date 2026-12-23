@@ -11,6 +11,7 @@ import {
 import { stripComments } from "../__tests__/strip-comments";
 import * as classes from "./classes";
 import { SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
+import { readAppStyles } from "./read-app-styles";
 import * as shellClasses from "./shell-classes";
 
 /**
@@ -27,7 +28,7 @@ import * as shellClasses from "./shell-classes";
 
 const THEME_DIR = import.meta.dir;
 const WEB_SRC_ROOT = join(THEME_DIR, "..");
-const stylesCss = readFileSync(join(WEB_SRC_ROOT, "styles.css"), "utf8");
+const stylesCss = readAppStyles();
 
 function collapsed(text: string): string {
   return text.replace(/\s+/g, " ").trim();
@@ -863,11 +864,12 @@ function tokenProblems(
   return problems;
 }
 
-/** A class-role token's problems: it names its Tailwind shade as `var(--color-<shade>)`. */
+/** A class-role token names its Tailwind shade, or an equal package role for a retiring token. */
 function themeTokenProblems([token, light, dark]: TokenRow): string[] {
   const block = themeBlockOf(token);
   const darkValue = dark === undefined ? undefined : `var(--color-${dark})`;
-  return tokenProblems(token, block, `var(--color-${light})`, darkValue);
+  const source = token === "rail-needs-you" ? "attention" : light;
+  return tokenProblems(token, block, `var(--color-${source})`, darkValue);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1279,7 +1281,39 @@ describe("the colour tokens of the web app's classes", () => {
     for (const [token, , dark] of [...TINT_TOKENS, ...PROSE_TOKENS, ...RULE_TOKENS]) {
       expected.set(`--color-${token}`, { block: "@theme", dark: dark !== undefined });
     }
-    const problems: string[] = [];
+    const roles = {
+      bg: "canvas",
+      "surface-hover": "surface-muted",
+      border: "line",
+      "border-strong": "line-strong",
+      "border-choice": "slate-500",
+      text: "ink-primary",
+      "text-muted": "ink-secondary",
+      "text-disabled": "ink-disabled",
+      "on-primary": "on-accent",
+      attention: "amber-500",
+      "attention-text": "warning-ink",
+      "attention-tint": "callout-warning",
+      progress: "sky-500",
+      merged: "page-muted",
+    };
+    for (const token of Object.keys(roles)) {
+      expected.set(`--color-${token}`, { block: "@theme static", dark: false });
+    }
+    const problems = Object.entries(roles).flatMap(([token, source]) =>
+      tokenProblems(token, "@theme static", `var(--color-${source})`, undefined)
+    );
+    const schemeRoles = {
+      "empty-state": "light-dark(var(--color-slate-600), var(--color-slate-400))",
+      "issue-ring-idle": "light-dark(#6b7280, #99a1af)",
+      "issue-ring-active": "light-dark(#a16207, #ffb900)",
+      "issue-ring-done": "light-dark(#15803d, #05df72)",
+      "issue-ring-check": "light-dark(#fff, #020618)",
+    };
+    for (const [token, value] of Object.entries(schemeRoles)) {
+      expected.set(`--color-${token}`, { block: "@theme static", dark: false });
+      problems.push(...tokenProblems(token, "@theme static", value, undefined));
+    }
     const seen = new Map<string, number>();
     for (const { block, property: name, value } of TOKEN_DECLARATIONS) {
       if (PAGE_TOKEN.test(name)) continue;

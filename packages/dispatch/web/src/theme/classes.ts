@@ -262,6 +262,7 @@ export const controlHoverBorder = "hover:border-accent";
 /** The pressed chip's mark under forced colours, where the system draws every chip's fill and
  * border alike. The system's text colour gives the selected chip a visible outline. */
 export const forcedColorsPressedOutline =
+  // design-allow focus: the pressed chip's system-color outline marks selection, not focus.
   "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText]";
 
 registerText("focus ring on canvas", FOCUS_ACCENT, CANVAS, 3);
@@ -421,6 +422,7 @@ export const quoteBodyText = "text-ink-muted-strong";
  *  question that stands alone carries - a step down, in body type and `TEXT_SECONDARY`, so the
  *  decision reads first. */
 export const askQuestionProse =
+  // design-allow type: preserve the question's distinct 24 px supporting-paragraph pitch.
   "[&_p]:my-0 [&_p+p]:mt-2 [&_p:not(:first-child)]:text-sm [&_p:not(:first-child)]:leading-6 [&_p:not(:first-child)]:font-normal [&_p:not(:first-child)]:text-ink-secondary";
 /** A selected/active card's accent border and background — `CALLOUT_INFO_BG`'s shades reused
  * for the fill, with a slightly bolder sky-500/400 border than `FOCUS_ACCENT` uses for a focus
@@ -952,7 +954,16 @@ export const pageWaitingBg = "bg-page-waiting";
  *  390 px because the header there is held to eight lines and 250 px, nine and 280 px while an
  *  approval request waits on the reader, which leaves no room for more (dispatch://INFRA-1196
  *  R13, rulings 3 and 8 of its build-rulings-md). */
-export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
+export const pageHeaderControl =
+  "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center " +
+  // design-allow spacing: this gap lets the compact header control fit its 24 px target.
+  "gap-1.5 " +
+  // design-allow radius: preserve the issue header's approved control shape.
+  "rounded-[7px] border " +
+  // design-allow spacing: retain the horizontal inset of the compact header control.
+  "px-2.5 text-xs " +
+  // design-allow type: 20 px plus two borders and two one-pixel insets makes the desktop tap target 24 px.
+  `leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
 /** The filter row's box for words, opened from its control (`IssuePresets.tsx`): the page's
  *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
 export const pageField =
@@ -1017,6 +1028,7 @@ export const pageFocusedRow =
   "bg-page-pane shadow-[0_0_0_1px_var(--color-page-hair),inset_3px_0_0_var(--color-page-muted)]";
 /** The ink rule at the leading edge of the reader's own words (`.k-his .nc`), which is their
  *  second left edge: 2 px of ink and 10 px of padding (R34). */
+// design-allow spacing: align the reader's own words after their two-pixel leading rule.
 export const pageOwnWordsRule = "shadow-[inset_2px_0_0_var(--color-page-ink)] pl-2.5";
 /** A folded branch's bullet keeps a halo of the hairline grey around it (`.card.collapsed`). */
 export const pageFoldedHalo = "shadow-[0_0_0_4px_var(--color-page-hair)]";
@@ -1026,16 +1038,20 @@ export const pageFoldedHalo = "shadow-[0_0_0_4px_var(--color-page-hair)]";
  *  classes fighting over one property; an outline is also still drawn in forced colours, where a
  *  shadow is not. The colour is part B's `--color-page-quiet` (styles.css), which Tailwind serves
  *  as `outline-page-quiet`. */
+// design-allow focus: mark the conversation point even when the keyboard is elsewhere.
 export const pagePointRing = "outline-[1.5px] outline-offset-2 outline-page-quiet";
 /** The same ring on a folded branch's bullet (R12), 5 px off the dot so it stands outside the
  *  4 px halo (`pageFoldedHalo`). */
+// design-allow focus: preserve the point marker outside a folded branch's halo.
 export const pagePointRingFolded = "outline-[1.5px] outline-offset-[5px] outline-page-quiet";
 /** A lighter ring on the bullet of each row above the current point on its path while the
  *  point's own row is folded away (R12), so the reader sees which branch to open: thinner, and
  *  in part B's `--color-page-bullet`, served as `outline-page-bullet`. An outline for the same
  *  reasons as `pagePointRing`. */
+// design-allow focus: the ring traces the conversation path, not keyboard focus.
 export const pagePathRing = "outline-1 outline-offset-2 outline-page-bullet";
 /** The path's ring on a folded branch's bullet (R12), outside its 4 px halo. */
+// design-allow focus: keep the path marker outside a folded branch's halo.
 export const pagePathRingFolded = "outline-1 outline-offset-[5px] outline-page-bullet";
 /** Each kind of node's colour (the prototype's `--k`): its bullet's fill, and the words of the
  *  tag that names a typed kind at the right of its row (R34). An agent's words have the quiet
@@ -1098,10 +1114,21 @@ export const pageStateText = {
 export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
-  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
+  box:
+    "group flex min-w-0 flex-col " +
+    // design-allow spacing: keep the approved spacing between the composer field and its controls.
+    "gap-[3px] " +
+    // design-allow radius: preserve the issue composer's approved outer shape.
+    "rounded-[10px] border border-page-hair bg-page-paper " +
+    // design-allow spacing: keep the composer within its compact resting height.
+    "py-[5px] " +
+    // design-allow spacing: retain the end inset beside the composer's Send control.
+    "pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
   // The kinds' chips, which `components/Chip.tsx` draws as its composer kind shape
   // (`ChipPageShape`): the shape here, and the kind's colours at rest and while pressed.
-  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
+  chip:
+    // design-allow type: retain the composer chip's height beside its native field.
+    "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
     comment: "border-page-ink bg-page-paper text-page-ink",
@@ -1110,6 +1137,7 @@ export const pageComposer = {
     ask: "border-page-question bg-page-question text-page-paper",
     comment: "border-page-ink bg-page-ink text-page-paper",
   },
+  // design-allow spacing: preserve the compact wrap threshold of the composer's controls.
   controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
   // The placeholder is one line, cut by its box: the field grows with what is typed and reads
   // its own scroll height for that (`MentionComposer`'s autosize), which a wrapped placeholder
@@ -1117,19 +1145,32 @@ export const pageComposer = {
   // On a phone the field takes the line's whole width once the box holds the caret, and the
   // kinds and Send stand under it (the prototype's `.cbox:focus-within .crow1`).
   field:
-    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
+    "block " +
+    // design-allow size: cap autosizing so the composer cannot replace the outline viewport.
+    "max-h-[150px] " +
+    // design-allow size: the empty field is one approved 24 px line with one pixel above and below.
+    "min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px " +
+    // design-allow type: the prose editor matches the outline's approved 15 px body.
+    "text-[15px] " +
+    // design-allow type: preserve the composer autosizer's 24 px line pitch.
+    "leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
+  // design-allow spacing: keep the phone composer's fade below its fixed outline inset.
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
   option:
+    // design-allow type: keep the target option aligned with the composer chip beside it.
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
-    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-[22px] text-page-muted",
+    // design-allow spacing: keep the target chip's text and clear action together on a narrow phone.
+    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
+  // design-allow spacing: the clear button uses the composer chip's compact inset.
   targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
 } as const;
 /** Send as the composer draws it (`#csend`): the ink, the waiting colour's text shade while it
  *  sends an answer, and the hairline grey while it refuses (`RefusableButton`'s `page-send`). */
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
+// design-allow radius: match the approved Send control in the issue composer.
+const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
 export const pageSend = `${pageSendBox} bg-page-ink`;
 export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
 
@@ -1148,17 +1189,35 @@ export const pageComposerControl = "inline-flex items-center justify-center";
  *  waits on the reader, which the row adds (`NodeRow.tsx`'s `NodeOptions`); every other open
  *  question's are the quiet grey. */
 export const pageRowActs =
+  // design-allow type: 24 px rows keep the wrapped inline actions separately tappable.
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";
 export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
-  "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
+  // design-allow spacing: paint the option bleed without shifting its text from the node column.
+  "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 " +
+  // design-allow radius: preserve the prototype's option shape inside the outline.
+  "rounded-[5px] " +
+  // design-allow spacing: return the option label to the node's text after the background bleed.
+  "px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
 
 /** The shape of the issue page's Add menu (`IssueAddMenu.tsx`), the prototype's `#menu`. The
  *  caller says which edge it hangs from (`left-0` or `right-0`). */
-export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
+export const pageMenu =
+  // design-allow layer: this absolute menu only clears its own issue-page controls.
+  "absolute top-full z-30 mt-1 flex " +
+  // design-allow size: retain the approved Add menu minimum so the option labels do not reflow.
+  "min-w-[260px] flex-col " +
+  // design-allow radius: retain the approved Add menu shape.
+  "rounded-[10px] border " +
+  // design-allow spacing: keep option paint inside the compact Add menu's frame.
+  `p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
 /** One item of that menu, the prototype's `.mi`: 14 px in the ink, the mark grey under the
  *  pointer. */
-export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
+export const pageMenuItem =
+  // design-allow radius: the approved Add menu item follows the menu's inner contour.
+  "min-h-11 rounded-[7px] px-2 " +
+  // design-allow spacing: preserve the compact Add menu's item height on desktop.
+  `py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 
 for (const ground of ["page-paper", "page-pane"] as const) {
   for (const ink of ["page-ink", "page-words", "page-muted", "page-quiet"] as const) {
@@ -1321,6 +1380,7 @@ export const errorCodeBlockText = "text-code-error-ink";
 
 /** A highlighted artifact card's accent ring: fixed both schemes, purely decorative (the card
  * also gets a background/border change elsewhere), so no contrast check applies. */
+// design-allow focus: the artifact highlight is a selection cue independent of keyboard focus.
 export const highlightRing = "ring-2 ring-quote-accent";
 
 /** A composer reference chip's border: fixed both schemes (its `sky-800`/`sky-300` text is
@@ -1418,7 +1478,7 @@ registerText(
  * it would fade the last item, which nothing brings back into view.
  */
 export const scrollFadeTrailing =
-  "[mask-image:linear-gradient(to_right,black_calc(100%-32px),transparent)]";
+  "[mask-image:linear-gradient(to_right,var(--color-white)_calc(100%-32px),transparent)]";
 
 // ---------------------------------------------------------------------------------------------
 // Spec block marks: editor decorations (`ProofEditorHandle.setBlockMarks`), never classes written

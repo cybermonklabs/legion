@@ -69,309 +69,9 @@
   height: var(--foot-clearance);
 }
 
-/* The app's colour tokens, each named for what it is: every colour a class of
-   `theme/classes.ts` or `theme/shell-classes.ts` draws, and every colour of this file's own
-   rules. A class names a token (`bg-surface`, `text-ink-primary`) and a rule reads one
-   (`var(--color-root-ink)`); the dark scheme's `:root` below sets the value behind each name that
-   changes with the scheme, so neither names a scheme of its own. `theme/classes.ts`'s
-   `THEME_COLORS` names the swatch of each class role in each scheme, which its contrast checks
-   read, and `theme/theme-colours.test.ts` holds this file and those swatches to each other. The
-   issue page's own palette is further down. */
-@theme {
-  /* The roles of the classes, each a Tailwind shade named as that shade's own token, so an
-     opacity modifier (`bg-backdrop/50`) mixes the shade's own OKLCH value. */
-  --color-canvas: var(--color-slate-50);
-  --color-surface: var(--color-white);
-  --color-surface-recessed: var(--color-white);
-  --color-surface-muted: var(--color-slate-100);
-  --color-surface-muted-strong: var(--color-slate-200);
-  --color-ink-primary: var(--color-slate-900);
-  --color-ink-secondary: var(--color-slate-700);
-  --color-ink-muted: var(--color-slate-500);
-  --color-ink-muted-strong: var(--color-slate-600);
-  --color-ink-disabled: var(--color-slate-400);
-  --color-split-action-refused-ink: var(--color-slate-400);
-  --color-status-pill-ink: var(--color-slate-800);
-  --color-line: var(--color-slate-200);
-  --color-line-strong: var(--color-slate-300);
-  --color-dot-unknown: var(--color-slate-400);
-  --color-focus: var(--color-sky-600);
-  --color-accent: var(--color-sky-500);
-  --color-accent-soft: var(--color-sky-400);
-  --color-link: var(--color-sky-700);
-  --color-link-hover: var(--color-sky-900);
-  --color-switch-on: var(--color-sky-600);
-  --color-filter-active-ink: var(--color-sky-700);
-  --color-resize-hover: var(--color-sky-300);
-  --color-callout-info: var(--color-sky-50);
-  --color-callout-info-line: var(--color-sky-200);
-  --color-callout-info-title: var(--color-sky-950);
-  --color-badge-info: var(--color-sky-100);
-  --color-badge-info-ink: var(--color-sky-800);
-  --color-badge-info-raised: var(--color-sky-100);
-  --color-badge-info-hover: var(--color-sky-200);
-  --color-badge-info-outline: var(--color-sky-300);
-  --color-badge-info-edge: var(--color-sky-200);
-  --color-danger: var(--color-rose-700);
-  --color-danger-hover: var(--color-rose-900);
-  --color-danger-hover-line: var(--color-rose-300);
-  --color-callout-danger: var(--color-rose-50);
-  --color-callout-danger-line: var(--color-rose-200);
-  --color-badge-danger: var(--color-rose-100);
-  --color-badge-danger-ink: var(--color-rose-800);
-  --color-badge-danger-raised: var(--color-rose-100);
-  --color-badge-danger-hover: var(--color-rose-200);
-  --color-diff-removed-ink: var(--color-rose-950);
-  --color-dot-danger: var(--color-rose-500);
-  --color-code-error: var(--color-white);
-  --color-code-error-ink: var(--color-slate-900);
-  --color-warning-ink: var(--color-amber-800);
-  --color-warning-line: var(--color-amber-700);
-  --color-callout-warning: var(--color-amber-50);
-  --color-callout-warning-line: var(--color-amber-200);
-  --color-callout-warning-title: var(--color-amber-950);
-  --color-badge-warning: var(--color-amber-100);
-  --color-search-hit-ink: var(--color-amber-950);
-  --color-dot-warning: var(--color-amber-500);
-  --color-success: var(--color-emerald-700);
-  --color-success-hover: var(--color-emerald-900);
-  --color-success-strong: var(--color-emerald-600);
-  --color-callout-success: var(--color-emerald-50);
-  --color-callout-success-line: var(--color-emerald-200);
-  --color-callout-success-body: var(--color-emerald-800);
-  --color-diff-added: var(--color-emerald-100);
-  --color-diff-added-ink: var(--color-emerald-950);
-  --color-dot-success: var(--color-emerald-500);
-
-  /* The roles that are the same in both schemes: the text on an accent, the primary button, the
-     quote and reference rules, the backdrop, the navigation rail and the status scale. */
-  --color-on-accent: var(--color-white);
-  --color-primary: var(--color-sky-700);
-  --color-primary-hover: var(--color-sky-800);
-  --color-checkbox: var(--color-sky-600);
-  --color-quote-accent: var(--color-sky-400);
-  --color-quote-accent-success: var(--color-emerald-400);
-  --color-reference-line: var(--color-sky-300);
-  --color-backdrop: var(--color-slate-950);
-  --color-rail: var(--color-slate-950);
-  --color-rail-raised: var(--color-slate-800);
-  --color-rail-ink: var(--color-slate-100);
-  --color-rail-ink-secondary: var(--color-slate-300);
-  --color-rail-ink-muted: var(--color-slate-400);
-  --color-rail-accent: var(--color-sky-300);
-  --color-rail-accent-hover: var(--color-sky-200);
-  --color-rail-danger: var(--color-rose-300);
-  --color-rail-badge: var(--color-sky-500);
-  --color-rail-needs-you: var(--color-amber-500);
-  --color-selection-bar: var(--color-neutral-900);
-  --color-selection-bar-ink: var(--color-neutral-100);
-  --color-selection-bar-key-ink: var(--color-neutral-300);
-  /* The Issues list's status bar, which draws one segment per status: the not-run grey before
-     the work starts, the page's yellow while it moves and in its retro, and the passed green
-     once it is done, as every status mark is drawn (the design's Part 5, rule 7, which keeps
-     blue for links, focus and the selected item). Each segment's own words and count say which
-     status it is; the colour groups them. */
-  --color-status-triage: var(--color-slate-200);
-  --color-status-icebox: var(--color-slate-300);
-  --color-status-backlog: var(--color-slate-400);
-  --color-status-todo: var(--color-slate-500);
-  --color-status-in-progress: var(--color-amber-200);
-  --color-status-testing: var(--color-amber-300);
-  --color-status-needs-review: var(--color-amber-400);
-  --color-status-retro: var(--color-amber-500);
-  --color-status-done: var(--color-emerald-700);
-  --color-status-ink: var(--color-slate-900);
-
-  --color-header-shadow: rgb(28 25 23 / 0.06); /* page-ink at 6% alpha */
-  --color-composer-shadow: rgb(28 25 23 / 0.07); /* page-ink at 7% alpha */
-  --color-margin-shadow: rgb(28 25 23 / 0.14); /* page-ink at 14% alpha */
-  --color-menu-shadow: rgb(28 25 23 / 0.18); /* page-ink at 18% alpha */
-  --color-details-scrim: rgb(28 25 23 / 0.25); /* page-ink at 25% alpha */
-  --color-split-button-rule: rgb(255 255 255 / 0.35); /* pure-white at 35% alpha */
-  --color-selection-bar-tint: rgb(255 255 255 / 0.12); /* pure-white at 12% alpha */
-  --color-contents-shadow: rgb(0 0 0 / 0.2); /* pure-black at 20% alpha */
-  --color-sheet-shadow: rgb(15 23 42 / 0.08); /* slate-900-v3 at 8% alpha */
-
-  /* The colours of Markdown's `prose`, which `.dispatch-markdown` reads below: Tailwind
-     Typography's slate scale with the app's link blue. The dark scheme's `:root` overrides each
-     with its inverted slate colour and the dark link blue. */
-  --color-prose-link: #0069a8; /* sky-700 */
-  --color-prose-counters: var(--color-slate-500);
-  --color-prose-bullets: var(--color-slate-300);
-  --color-prose-hr: var(--color-slate-200);
-  --color-prose-quote-borders: var(--color-slate-200);
-  --color-prose-kbd: var(--color-slate-900);
-  --color-prose-kbd-shadows: color-mix(in oklab, var(--color-slate-900) 10%, transparent);
-  --color-prose-code: var(--color-slate-900);
-  --color-prose-pre-code: var(--color-slate-200);
-  --color-prose-pre-bg: var(--color-slate-800);
-  --color-prose-th-borders: var(--color-slate-300);
-  --color-prose-td-borders: var(--color-slate-200);
-
-  /* The colours of this file's own rules below, each as the rule wrote it. */
-  --color-root-ink: #0f172b; /* slate-900 */
-  --color-root-canvas: #f8fafc; /* slate-50 */
-  --color-editor-code-bg: #f1f5f9; /* slate-100 */
-  --color-editor-pre-bg: #0f172b; /* slate-900 */
-  --color-editor-pre-ink: #f1f5f9; /* slate-100 */
-  --color-editor-quote-line: #cad5e2; /* slate-300 */
-  --color-editor-quote-ink: #45556c; /* slate-600 */
-  --color-editor-table-head-bg: #f8fafc; /* slate-50 */
-  --color-doc-active-mark: #0084d1; /* sky-600 */
-  --color-block-meta-ink: #62748e; /* slate-500 */
-  --color-block-badge-ink: #45556c; /* slate-600 */
-  --color-search-highlight: #fee685; /* amber-200 */
-  --color-mark-comment: var(--color-amber-300);
-  --color-mark-comment-active-line: var(--color-amber-400);
-  --color-mark-compose-line: var(--color-amber-500);
-  --color-mark-insert: var(--color-green-500);
-  --color-mark-delete: var(--color-red-500);
-  --color-mark-delete-ink: var(--color-slate-500);
-}
-
-/* The colours a script reads with `getComputedStyle` (the delivery charts' axes, marks and series,
-   and a collaborator's presence colour), and the two class roles that only a contrast check of
-   `theme/classes.ts` reads. `static` keeps each in the built stylesheet, though no class names
-   it. A script's token is a 6-digit hex: the charts' library parses no `oklch()`, and a presence
-   colour reaches the other collaborators as `#rrggbb`. */
-@theme static {
-  --color-chart-axis: #cbd5e1; /* slate-300-v3 */
-  --color-chart-label: #64748b; /* slate-500-v3 */
-  --color-chart-split: #e2e8f0; /* slate-200 */
-  --color-chart-outline: #ffffff; /* pure-white */
-  --color-chart-deploy: #22c55e; /* green-500-v3 */
-  --color-chart-failure: #ef4444; /* red-500-v3 */
-  --color-chart-waiting: #f59e0b; /* amber-500-v3 */
-  --color-series-1: #38bdf8; /* sky-400-v3 */
-  --color-series-2: #f472b6; /* pink-400-v3 */
-  --color-series-3: #a3e635; /* lime-400-v3 */
-  --color-series-4: #fb923c; /* orange-400-v3 */
-  --color-series-5: #c084fc; /* purple-400-v3 */
-  --color-series-6: #facc15; /* yellow-400-v3 */
-  --color-series-7: #2dd4bf; /* teal-400-v3 */
-  --color-series-8: #f87171; /* red-400-v3 */
-  --color-series-9: #818cf8; /* indigo-400-v3 */
-  --color-series-10: #4ade80; /* green-400-v3 */
-  --color-series-placeholder: #64748b; /* slate-500-v3 */
-  --color-series-other: #a8a29e; /* stone-400-v3 */
-  --color-presence-1: #0284c7; /* sky-600-v3 */
-  --color-presence-2: #7c3aed; /* violet-600-v3 */
-  --color-presence-3: #c2410c; /* orange-700-v3 */
-  --color-presence-4: #047857; /* emerald-700-v3 */
-  --color-presence-5: #be123c; /* rose-700-v3 */
-  --color-presence-6: #4338ca; /* indigo-700-v3 */
-
-  --color-callout-danger-title: var(--color-rose-950);
-  --color-status-connected: var(--color-emerald-100);
-}
-
-/* The app's colour tokens in the dark scheme: each token whose colour changes with the scheme, set
-   to its dark value. A token missing here is the same in both schemes. */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-canvas: var(--color-slate-950);
-    --color-surface: var(--color-slate-900);
-    --color-surface-recessed: var(--color-slate-950);
-    --color-surface-muted: var(--color-slate-800);
-    --color-surface-muted-strong: var(--color-slate-700);
-    --color-ink-primary: var(--color-slate-100);
-    --color-ink-secondary: var(--color-slate-300);
-    --color-ink-muted: var(--color-slate-400);
-    --color-ink-muted-strong: var(--color-slate-400);
-    --color-ink-disabled: var(--color-slate-600);
-    --color-split-action-refused-ink: var(--color-slate-500);
-    --color-status-pill-ink: var(--color-slate-200);
-    --color-line: var(--color-slate-800);
-    --color-line-strong: var(--color-slate-700);
-    --color-dot-unknown: var(--color-slate-500);
-    --color-focus: var(--color-sky-400);
-    --color-accent: var(--color-sky-400);
-    --color-accent-soft: var(--color-sky-300);
-    --color-link: var(--color-sky-400);
-    --color-link-hover: var(--color-sky-300);
-    --color-switch-on: var(--color-sky-500);
-    --color-filter-active-ink: var(--color-sky-300);
-    --color-resize-hover: var(--color-sky-700);
-    --color-callout-info: var(--color-sky-950);
-    --color-callout-info-line: var(--color-sky-900);
-    --color-callout-info-title: var(--color-sky-300);
-    --color-badge-info: var(--color-sky-950);
-    --color-badge-info-ink: var(--color-sky-300);
-    --color-badge-info-raised: var(--color-sky-900);
-    --color-badge-info-hover: var(--color-sky-900);
-    --color-badge-info-outline: var(--color-sky-800);
-    --color-badge-info-edge: var(--color-sky-800);
-    --color-danger: var(--color-rose-400);
-    --color-danger-hover: var(--color-rose-300);
-    --color-danger-hover-line: var(--color-rose-800);
-    --color-callout-danger: var(--color-rose-950);
-    --color-callout-danger-line: var(--color-rose-900);
-    --color-callout-danger-title: var(--color-rose-300);
-    --color-badge-danger: var(--color-rose-950);
-    --color-badge-danger-ink: var(--color-rose-300);
-    --color-badge-danger-raised: var(--color-rose-900);
-    --color-badge-danger-hover: var(--color-rose-900);
-    --color-diff-removed-ink: var(--color-rose-100);
-    --color-dot-danger: var(--color-rose-400);
-    --color-code-error: var(--color-rose-950);
-    --color-code-error-ink: var(--color-rose-300);
-    --color-warning-ink: var(--color-amber-300);
-    --color-warning-line: var(--color-amber-400);
-    --color-callout-warning: var(--color-amber-950);
-    --color-callout-warning-line: var(--color-amber-900);
-    --color-callout-warning-title: var(--color-amber-300);
-    --color-badge-warning: var(--color-amber-950);
-    --color-search-hit-ink: var(--color-amber-100);
-    --color-dot-warning: var(--color-amber-400);
-    --color-success: var(--color-emerald-400);
-    --color-success-hover: var(--color-emerald-300);
-    --color-success-strong: var(--color-emerald-400);
-    --color-callout-success: var(--color-emerald-950);
-    --color-callout-success-line: var(--color-emerald-900);
-    --color-callout-success-body: var(--color-emerald-300);
-    --color-diff-added: var(--color-emerald-900);
-    --color-diff-added-ink: var(--color-emerald-100);
-    --color-status-connected: var(--color-emerald-950);
-    --color-dot-success: var(--color-emerald-400);
-
-    --color-chart-axis: #334155; /* slate-700-v3 */
-    --color-chart-label: #94a3b8; /* slate-400-v3 */
-    --color-chart-split: #1e293b; /* slate-800-v3 */
-    --color-chart-outline: #0f172a; /* slate-900-v3 */
-
-    --color-prose-link: #00bcff; /* sky-400 */
-    --color-prose-counters: var(--color-slate-400);
-    --color-prose-bullets: var(--color-slate-600);
-    --color-prose-hr: var(--color-slate-700);
-    --color-prose-quote-borders: var(--color-slate-700);
-    --color-prose-kbd: var(--color-white);
-    --color-prose-kbd-shadows: rgb(255 255 255 / 10%); /* pure-white at 10% alpha */
-    --color-prose-code: var(--color-white);
-    --color-prose-pre-code: var(--color-slate-300);
-    --color-prose-pre-bg: rgb(0 0 0 / 50%); /* pure-black at 50% alpha */
-    --color-prose-th-borders: var(--color-slate-600);
-    --color-prose-td-borders: var(--color-slate-700);
-
-    --color-root-ink: #f1f5f9; /* slate-100 */
-    --color-root-canvas: #020618; /* slate-950 */
-    --color-editor-code-bg: #1d293d; /* slate-800 */
-    --color-editor-pre-bg: #020618; /* slate-950 */
-    --color-editor-quote-line: #45556c; /* slate-600 */
-    --color-editor-quote-ink: #cad5e2; /* slate-300 */
-    --color-editor-table-head-bg: #1d293d; /* slate-800 */
-    --color-doc-active-mark: #00bcff; /* sky-400 */
-    --color-block-meta-ink: #90a1b9; /* slate-400 */
-    --color-block-badge-ink: #90a1b9; /* slate-400 */
-    --color-search-highlight: #973c00; /* amber-800 */
-  }
-}
-
-/* Dispatch has no theme toggle: every surface follows the OS `prefers-color-scheme`, and the dark
-   scheme's `:root` above gives each token its dark value. The document's own ink and canvas are
-   the root's two tokens, the swatches of the primary text and the canvas, so the document edge
-   draws before React mounts the scheme it keeps after, and never flashes the other one. */
+/* Draw the document's colours before React mounts, in the scheme the OS selects. */
 :root {
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-sans);
   color: var(--color-root-ink);
   background: var(--color-root-canvas);
   color-scheme: light dark;
@@ -389,257 +89,6 @@ a {
     border-color 150ms ease;
 }
 
-/* The new issue page's typeface: Inter, the face every width of that page's spec and pictures
-   is measured in (dispatch://INFRA-1196 R36), shipped in the bundle so that no reader of it is
-   drawn in whatever face their machine happens to hold. It is declared under a family name of
-   its own, `Dispatch Inter`, which only that page's stack names (the rule after the palette,
-   below): every other page keeps the root's stack, whose `Inter` can only be a face the reader's
-   machine holds, and requests no font file. `fonts/inter/subset.sh` cuts the file from
-   rsms/inter's release 4.1 to the weights 400 to 700 and to the characters `unicode-range`
-   lists, and the two lists are one list: change both, and record the new file's SHA-256 in the
-   script, which holds what it writes to it. `fonts/inter/package.json`, beside the release's
-   LICENSE.txt, is what lists it under the SIL Open Font License 1.1 in the build's
-   THIRD_PARTY_NOTICES.txt.
-
-   `font-display: swap` draws the text at once in the fallback below and redraws it in Inter
-   when the file arrives, so a reader on a slow network reads straight away and still ends on the
-   page the pictures show. `block` would hide the text for up to 3 s, and `optional` would keep a
-   first visit in the fallback for as long as that page stays open. The swap changes neither a
-   family's name nor a box's width, so what measures words in script and not in layout measures
-   them again on the document's `loadingdone`. */
-@font-face {
-  font-family: "Dispatch Inter";
-  font-style: normal;
-  font-weight: 400 700;
-  font-display: swap;
-  src: url("./fonts/inter/InterVariable-subset.woff2") format("woff2");
-  unicode-range:
-    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
-    U+2000-206F, U+20AC, U+2122, U+2190-21FF, U+2212, U+2215, U+2248, U+2298, U+2318, U+2325,
-    U+25B2, U+25BC, U+25C6, U+25CB, U+25CF, U+26A0, U+2713, U+2717, U+FEFF, U+FFFD;
-}
-
-/* What the issue page is drawn in while Inter has not loaded, or when it never does: a face the
-   reader's machine holds, scaled to Inter's widths and given Inter's ascent and descent, so the
-   header keeps its lines and the page its reflow (R36) and the swap to Inter moves almost
-   nothing. The values are next/font's and Fontaine's, computed from the fonts' own tables:
-   `size-adjust` is Inter's average character width over the local face's, each weighted by
-   Capsize's English character frequencies, and each override is Inter's ascent, descent or line
-   gap (1984, 494 and 0 of 2048 units per em) over that scaled em. Inter's widths are read at
-   each weight the app draws, at the optical size of its 14 px text, against the local regular
-   face for 400 and 500 and its bold face for 600 and 700, so no weight is synthesized. "Inter
-   fallback" is Arial, or Liberation Sans or Arimo, which are drawn to Arial's widths (its values
-   were read from Liberation Sans 2.1.5); "Inter fallback DejaVu" is DejaVu Sans 2.37, which the
-   browser suite's machines answer for `sans-serif` and which, unscaled, drew the issue page's
-   strings up to a quarter wider than Inter. A machine that holds none of them draws the next
-   family of the stack. */
-@font-face {
-  font-family: "Inter fallback";
-  font-weight: 400;
-  src:
-    local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"),
-    local("Arimo"), local("Arimo-Regular");
-  size-adjust: 107.12%;
-  ascent-override: 90.44%;
-  descent-override: 22.52%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback";
-  font-weight: 500;
-  src:
-    local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"),
-    local("Arimo"), local("Arimo-Regular");
-  size-adjust: 108.21%;
-  ascent-override: 89.52%;
-  descent-override: 22.29%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback";
-  font-weight: 600;
-  src:
-    local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"),
-    local("LiberationSans-Bold"), local("Arimo Bold"), local("Arimo-Bold");
-  size-adjust: 101.53%;
-  ascent-override: 95.42%;
-  descent-override: 23.76%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback";
-  font-weight: 700;
-  src:
-    local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"),
-    local("LiberationSans-Bold"), local("Arimo Bold"), local("Arimo-Bold");
-  size-adjust: 102.54%;
-  ascent-override: 94.47%;
-  descent-override: 23.52%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback DejaVu";
-  font-weight: 400;
-  src: local("DejaVu Sans"), local("DejaVuSans");
-  size-adjust: 93.95%;
-  ascent-override: 103.12%;
-  descent-override: 25.67%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback DejaVu";
-  font-weight: 500;
-  src: local("DejaVu Sans"), local("DejaVuSans");
-  size-adjust: 94.91%;
-  ascent-override: 102.07%;
-  descent-override: 25.42%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback DejaVu";
-  font-weight: 600;
-  src: local("DejaVu Sans Bold"), local("DejaVuSans-Bold");
-  size-adjust: 84.86%;
-  ascent-override: 114.15%;
-  descent-override: 28.42%;
-  line-gap-override: 0%;
-}
-
-@font-face {
-  font-family: "Inter fallback DejaVu";
-  font-weight: 700;
-  src: local("DejaVu Sans Bold"), local("DejaVuSans-Bold");
-  size-adjust: 85.71%;
-  ascent-override: 113.02%;
-  descent-override: 28.14%;
-  line-gap-override: 0%;
-}
-
-@theme {
-  /* The issue page's palette (dispatch://INFRA-1196), the approved prototype's own colours
-     (`theme/palette.ts`'s `PAGE_*` and `ICON_RAIL*`), each named for what it is on that page:
-     the paper, the ink and its two lighter greys, the rules, the left pane and its marked row,
-     and for each kind of node the colour of its bullet and tag and the tint behind it. Each
-     makes the utilities its name says (`bg-page-paper`, `text-page-question`), which
-     `theme/classes.ts` composes; the dark scheme below swaps the value behind each name, so no
-     component writes a `dark:` of its own for them. */
-  --color-page-paper: #ffffff; /* page-paper */
-  --color-page-ink: #1c1917; /* page-ink */
-  --color-page-words: #292524; /* page-words */
-  --color-page-muted: #57534e; /* page-muted */
-  --color-page-quiet: #78716c; /* page-quiet */
-  --color-page-line: #eceae7; /* page-line */
-  --color-page-hair: #ddd8cf; /* page-hair */
-  --color-page-pane: #fafaf9; /* page-pane */
-  --color-page-mark: #efedea; /* page-mark */
-  --color-page-guide: #e7e5e4; /* page-guide */
-  --color-page-bullet: #a8a29e; /* page-bullet */
-  --color-page-question: #2563eb; /* page-question */
-  --color-page-question-tint: #eff6ff; /* page-question-tint */
-  --color-page-person: #1c1917; /* page-ink */
-  --color-page-person-tint: #f6eedf; /* page-person-tint */
-  --color-page-decision: #7c3aed; /* page-decision */
-  --color-page-decision-tint: #f5f3ff; /* page-decision-tint */
-  --color-page-statement: #0f766e; /* page-statement */
-  --color-page-statement-tint: #f0fdfa; /* page-statement-tint */
-  --color-page-check: #4338ca; /* page-check */
-  --color-page-check-tint: #eef2ff; /* page-check-tint */
-  --color-page-step: #b45309; /* page-step */
-  --color-page-step-tint: #fffbeb; /* page-step-tint */
-  --color-page-child: #db2777; /* page-child */
-  --color-page-child-text: #c6005c; /* pink-700 */
-  --color-page-child-tint: #fdf2f8; /* page-child-tint */
-  --color-page-lens: #a21caf; /* page-lens */
-  --color-page-lens-tint: #fdf4ff; /* page-lens-tint */
-  --color-page-agent: #64748b; /* page-agent */
-  --color-page-issue: #44403c; /* page-issue */
-  --color-page-waiting: #ea580c; /* page-waiting */
-  --color-page-waiting-tint: #fff7ed; /* page-waiting-tint */
-  --color-page-waiting-text: #c2410c; /* page-waiting-text */
-  --color-page-passed: #15803d; /* page-passed */
-  --color-page-failed: #b91c1c; /* page-failed */
-  --color-page-not-run: #6b7280; /* page-not-run */
-  --color-page-in-progress: #a16207; /* page-in-progress */
-
-  /* The icon rail the issue page draws in place of the navigation column, dark in both
-     schemes as the shell's own rail is. */
-  --color-icon-rail: #0b1324; /* icon-rail */
-  --color-icon-rail-text: #cbd5e1; /* icon-rail-text */
-  --color-icon-rail-accent: #38bdf8; /* icon-rail-accent */
-  --color-icon-rail-active: #1f2636; /* icon-rail-active */
-}
-
-/* The issue page's palette in the dark scheme: the app's own dark greys for the paper, the ink
-   and the rules, and for each kind a Tailwind shade of the same hue, light on the dark paper, its
-   tint the deepest shade of that hue. Each pairing clears the contrast `theme/classes.ts`
-   registers for it in both schemes (`palette.test.ts`). */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-page-paper: #020618; /* slate-950 */
-    --color-page-ink: #f1f5f9; /* slate-100 */
-    --color-page-words: #e2e8f0; /* slate-200 */
-    --color-page-muted: #cad5e2; /* slate-300 */
-    --color-page-quiet: #90a1b9; /* slate-400 */
-    --color-page-line: #1d293d; /* slate-800 */
-    --color-page-hair: #314158; /* slate-700 */
-    --color-page-pane: #0f172b; /* slate-900 */
-    --color-page-mark: #1d293d; /* slate-800 */
-    --color-page-guide: #1d293d; /* slate-800 */
-    --color-page-bullet: #62748e; /* slate-500 */
-    --color-page-question: #51a2ff; /* blue-400 */
-    --color-page-question-tint: #162456; /* blue-950 */
-    --color-page-person: #f1f5f9; /* slate-100 */
-    --color-page-person-tint: #292524; /* stone-800 */
-    --color-page-decision: #a684ff; /* violet-400 */
-    --color-page-decision-tint: #2f0d68; /* violet-950 */
-    --color-page-statement: #00d5be; /* teal-400 */
-    --color-page-statement-tint: #022f2e; /* teal-950 */
-    --color-page-check: #7c86ff; /* indigo-400 */
-    --color-page-check-tint: #1e1a4d; /* indigo-950 */
-    --color-page-step: #ffb900; /* amber-400 */
-    --color-page-step-tint: #461901; /* amber-950 */
-    --color-page-child: #fb64b6; /* pink-400 */
-    --color-page-child-text: #fb64b6; /* pink-400 */
-    --color-page-child-tint: #510424; /* pink-950 */
-    --color-page-lens: #ed6aff; /* fuchsia-400 */
-    --color-page-lens-tint: #4b004f; /* fuchsia-950 */
-    --color-page-agent: #90a1b9; /* slate-400 */
-    --color-page-issue: #d6d3d1; /* stone-300 */
-    --color-page-waiting: #ff8904; /* orange-400 */
-    --color-page-waiting-tint: #441306; /* orange-950 */
-    --color-page-waiting-text: #ffb86a; /* orange-300 */
-    --color-page-passed: #05df72; /* green-400 */
-    --color-page-failed: #ff6467; /* red-400 */
-    --color-page-not-run: #99a1af; /* gray-400 */
-    --color-page-in-progress: #ffb900; /* amber-400 */
-  }
-}
-
-/* The new issue page's one stack. `[data-issue-page-drawn]` is the attribute the document element
-   carries while that page is drawn (`features/issue-page/issue-page-drawn.ts`, set in the commit
-   that draws the page and taken away in the one that removes it), so the rule matches only while
-   the page is in the document, and the whole document then draws in the stack: the selector is on
-   `html` and not on the page's own element, because a menu or a dialog attached to `body` is
-   outside it, and so that the shell's words beside the page share its typeface. It sets
-   `--font-sans` too, which Tailwind's `font-sans` reads. Its specificity, (0,1,1), outranks the
-   (0,1,0) of the root's rule above. No other page matches, so none names `Dispatch Inter` and none
-   requests its file: the root's font and the `font-sans` Tailwind ships stay what they are there.
-   It is an attribute rather than a `:has([data-issue-page])` search from `html`: under one, each
-   change under the document, a keystroke in a writing box among them, has the browser search the
-   whole document for the page's element again. */
-html[data-issue-page-drawn] {
-  --font-sans:
-    "Dispatch Inter", "Inter fallback", "Inter fallback DejaVu", ui-sans-serif, system-ui,
-    sans-serif;
-  font-family: var(--font-sans);
-}
-
 /* What a scroll brings into view on the new issue page stands below everything that stays at the
    top of the screen above its rows (decision 113 of the parts). The page scrolls the document,
    so the padding is on `html`. `--issue-identity-height` is the band the header publishes
@@ -650,6 +99,7 @@ html[data-issue-page-drawn] {
    same row, so the padding is the larger of the two rather than their sum: at every width, it is
    the height of what stays. */
 html[data-issue-page-drawn] {
+  /* design-allow spacing: reserve the measured sticky issue-header height. */
   scroll-padding-top: max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px));
 }
 
@@ -665,6 +115,7 @@ html[data-issue-page-drawn] {
    document (decision 176). Where the row scrolls away, above 760 px, the height is 0 px and so
    is the margin. */
 [data-filter-row] :is(a[href], button, input, select, textarea, [tabindex]) {
+  /* design-allow spacing: keep a pinned view-row control from scrolling under its own bar. */
   scroll-margin-top: calc(-1 * var(--issue-view-row-height, 0px));
 }
 
@@ -687,6 +138,7 @@ html[data-issue-page-drawn] {
    universal subject under an `html:has()` ancestor made each change of the page recalculate the
    style of the whole document. */
 [data-identity-block] :is(a[href], button, input, select, textarea, [tabindex]) {
+  /* design-allow spacing: cancel the measured scroll inset for controls in the sticky identity. */
   scroll-margin-top: calc(
     -1 *
     max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px))
@@ -695,6 +147,7 @@ html[data-issue-page-drawn] {
 
 @media (max-width: 760px) {
   [data-issue-page] [data-issue-header] :is(a[href], button, input, select, textarea, [tabindex]) {
+    /* design-allow spacing: cancel the measured scroll inset for the rest of the phone header too. */
     scroll-margin-top: calc(
       -1 *
       max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px))
@@ -709,6 +162,7 @@ html[data-issue-page-drawn] {
   input,
   select,
   textarea {
+    /* design-allow type: 16 px is the compact form floor that prevents iOS input zoom. */
     font-size: 1rem;
   }
   /* The new issue page's header draws its status and its title's editor in its own type at
@@ -730,6 +184,7 @@ html[data-issue-page-drawn] {
 
 @media (width < 80rem) {
   html {
+    /* design-allow spacing: reserve the compact review sheet's collapsed foot. */
     scroll-padding-bottom: 5rem;
   }
   /* The padding keeps what a scroll brings into view clear of the review sheet at the foot of
@@ -753,7 +208,7 @@ html[data-issue-page-drawn] {
 @media (width < 80rem) and (any-pointer: coarse) {
   button,
   a:not(.prose a):not(.dispatch-inline-link),
-  input:not([type="checkbox"]):not([type="radio"]),
+  input:not([type="checkbox"]):not([type="radio"]):not(:where(.bar-control > .bar-search-input)),
   select,
   textarea {
     min-width: 44px;
@@ -829,10 +284,12 @@ html[data-issue-page-drawn] {
      (overlaps); a message turn, 16px on 24px, 0.32px; a document, 16px on 25.6px, 1.12px; an
      Inbox ask card, 15px on 24.375px, 1.24px. */
   .prose a {
+    /* design-allow spacing: derive the link's extra hit area from its actual line pitch. */
     padding-block: calc((1lh - 1.2em) / 2);
   }
 
   .dispatch-inline-link {
+    /* design-allow spacing: add 6 px on each side of the 12 px inline label for a 24 px target. */
     padding-block: 6px;
   }
 
@@ -868,149 +325,11 @@ html[data-issue-page-drawn] {
   }
 }
 
-/* The design language's controls, each marked `ds-control` (`components/design-controls.tsx`).
-   Each draws at its own classes' height at every width - 28 px with a fine primary pointer and
-   36 px with a coarse one (`pointer-coarse:`) - so the 44 px floor above gives way to it, and a
-   text box keeps its 14 px words under a mouse. With
-   a finger the press lands on a box of at least 44 by 44 px centred on the control, which its
-   `::after` draws and which takes no room in the layout (WCAG 2.2's 2.5.5); a text box takes it
-   from the `label` around it, which carries the class. Each selector below names the element's
-   kind beside the class and repeats the `:not()`s the floor names for that kind, so that it
-   outranks the floor's own selector: the floor reads a link as
-   `a:not(.prose a):not(.dispatch-inline-link)`, (0,2,2), and a text box as
-   `input:not([type="checkbox"]):not([type="radio"])`, (0,2,1), each of which outranks a bare
-   `.ds-control:is(...)`, (0,2,0). */
-@media (width < 80rem) and (any-pointer: coarse) {
-  .ds-control:is(button, select, textarea, label, [role]),
-  a.ds-control:not(.prose a):not(.dispatch-inline-link),
-  input.ds-control:not([type="checkbox"]):not([type="radio"]) {
-    min-width: revert-layer;
-    min-height: revert-layer;
-  }
-}
-
-/* Under a mouse a design control's text box, a field list's search box (a `bar-control` input,
-   `components/field-list.tsx`) and the bar's own search box (`bar-search-input`,
-   `components/SearchBox.tsx`) keep the 14 px of their own classes: the 1rem floor above is a
-   phone's guard against zooming into a field, which a mouse needs none of. */
-@media (width < 80rem) and (any-pointer: fine) {
-  input:is(.ds-control, .bar-control, .bar-search-input) {
-    font-size: revert-layer;
-  }
-}
-
 @media (any-pointer: coarse) {
-  /* A design control's square, and the box a field or a native select stands in, marked
-     `ds-press` where no label carries it: a replaced element draws no `::after`, so it takes no
-     square of its own. The square stands on that box, as a design control's label carries it for
-     the field inside it. */
-  .ds-control:is(a, button, label, [role]),
-  .ds-press {
-    position: relative;
-  }
-
-  .ds-control:is(a, button, label, [role])::after,
-  .ds-press::after {
-    content: "";
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: max(100%, 44px);
-    height: max(100%, 44px);
-    transform: translate(-50%, -50%);
-  }
-
-  /* A design control drawn in a 1 px border (`border`) lays its `::after` inside that border: an
-     absolutely positioned box is placed in its containing block's padding box, so a square of
-     100% alone stops 1 px short of each edge of the box the control draws (the approval chip,
-     `components/Pill.tsx`'s `approvalPillClassName`). The square takes the border in on each
-     side, and stays 44 px where the control is smaller. */
-  .ds-control.border:is(a, button, label, [role])::after {
-    width: max(calc(100% + 2px), 44px);
-    height: max(calc(100% + 2px), 44px);
-  }
-
-  /* A field inside the box that carries its square - its design control's label, or a box marked
-     `ds-press` - stands above that square, so a press on the field lands on the field itself and
-     one beside it on the box, which hands it on to the field. A native select takes the lift in
-     a `ds-press` box, where it stands in the line; inside a label it is left alone, since the
-     select a label holds is the invisible one laid over a design control's box, and a position
-     of its own would put it back in the line and move everything beside it. */
-  label.ds-control > :is(input, textarea),
-  .ds-press > :is(input, textarea, select) {
-    position: relative;
-    z-index: 1;
-  }
-
-  /* A control the same box draws over the field - a clear control at a box's right end - is
-     positioned already, so it takes the lift alone: a position of its own would put it back in
-     the line and move the box. */
-  :is(label.ds-control, .ds-press) > :is(button, a, [role]) {
-    z-index: 1;
-  }
-}
-
-/* The primary pointer sets the bar's painted height. A coarse pointer, even a secondary
-   one, needs a 44 px hit target. Portaled panels and the Inbox reading strip are outside
-   the line. */
-:is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-  --bar-control-height: 28px;
-  --bar-control-target: var(--bar-control-height);
-  height: var(--bar-control-height);
-  min-height: 0;
-  min-width: 0;
-  padding-block: 0;
-  position: relative;
-}
-
-/* The native input is the target, but its wrapper paints the field. Inputs cannot
-   extend their own hit areas with a pseudo-element. */
-.bar-control > input.bar-search-input {
-  position: absolute;
-  inset-inline: -1px;
-  top: 50%;
-  translate: 0 -50%;
-  width: calc(100% + 2px);
-  height: var(--bar-control-target);
-  min-height: 0;
-  min-width: 0;
-  padding-block: 0;
-}
-
-@media (pointer: coarse) {
-  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-    --bar-control-height: 36px;
-  }
-}
-
-@media (any-pointer: coarse) {
-  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-    --bar-control-target: 44px;
-    /* Reserve the width so adjacent targets never cover each other. */
-    min-width: var(--bar-control-target);
-  }
-
-  [data-control="control-row"] :is(button, a[href])::after {
-    content: "";
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    translate: -50% -50%;
-    width: max(100%, var(--bar-control-target));
-    height: var(--bar-control-target);
-  }
-
-  /* Leave room at the shared edges for hit-test rounding on a fractional-pixel row. */
-  [data-control="control-row"] [data-control="segmented-control"] {
-    column-gap: 2px;
-  }
-  [data-control="control-row"] [data-control="segmented-control"] button:not([hidden]) {
-    min-width: calc(var(--bar-control-target) + 2px);
-  }
-
   /* The first Inbox row's checkbox label reaches one pixel into the phone bar. */
   [data-inbox-phone-bar] {
     position: relative;
+    /* design-allow layer: keep the bar above the neighboring checkbox's 1 px overlap. */
     z-index: 1;
   }
 }
@@ -1049,7 +368,9 @@ html[data-issue-page-drawn] {
     content: "";
     position: absolute;
     inset-inline: 0;
+    /* design-allow spacing: grow the press square to 44 px around the row without moving it. */
     inset-block: min(0px, calc(50% - 22px));
+    /* design-allow layer: keep the extended press square beneath neighboring rows. */
     z-index: -1;
   }
 
@@ -1061,6 +382,7 @@ html[data-issue-page-drawn] {
     content: "";
     position: absolute;
     inset-inline: 0;
+    /* design-allow spacing: grow the 44 px press square toward the inset only, not the choices. */
     top: min(0px, calc(100% - 44px));
     bottom: 0;
   }
@@ -1179,7 +501,8 @@ html[data-issue-page-drawn]
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) {
   border: 1px solid var(--color-editor-quote-line);
-  padding: 0.375rem 0.75rem;
+  /* design-allow spacing: keep the document table's six-pixel row inset. */
+  padding: 0.375rem calc(var(--spacing) * 3);
   text-align: left;
   vertical-align: top;
 }
@@ -1251,6 +574,7 @@ html[data-issue-page-drawn]
 /* The library mounts the editor with Tailwind Typography's `prose`, whose 65ch cap left the
    document at ~600px inside a column twice as wide; the column is the measure here. */
 .dispatch-doc .milkdown .editor {
+  /* design-allow size: a document needs an editing surface before it has any text. */
   min-height: 24rem;
   max-width: none;
 }
@@ -1260,6 +584,7 @@ html[data-issue-page-drawn]
    24rem. The editor library's own `min-height` is unlayered, so a utility class on the
    description cannot lower it; this rule (0,4,0) outranks the one above (0,3,0). */
 .dispatch-doc.dispatch-description .milkdown .editor {
+  /* design-allow size: a short priority description needs less editing space than a document. */
   min-height: 6rem;
 }
 
@@ -1278,7 +603,9 @@ html[data-issue-page-drawn]
    values are the ones the item had without this rule. (0,3,2) outranks the library's gate
    (0,2,2). */
 .dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
+  /* design-allow spacing: release the editor list's indent when its text runs out of room. */
   margin-left: clamp(-1.5em, calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000), 0px);
+  /* design-allow spacing: release Typography's list-item indent with the editor list's indent. */
   padding-left: clamp(
     0px,
     calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000),
@@ -1296,16 +623,19 @@ html[data-issue-page-drawn]
    the holder's whole width, which the levels above leave at that room or more. The percentages
    are of the holder's content box. The rule is unlayered, so it outranks the frame's utilities. */
 .dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {
+  /* design-allow spacing: let a nested decision reclaim its left border and inset at the text limit. */
   margin-left: clamp(
     calc(-4px - 1rem),
     calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
     0px
   );
+  /* design-allow spacing: let the nested decision's border extend past its holder by one pixel. */
   margin-right: clamp(
     -1px,
     calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
     0px
   );
+  /* design-allow spacing: let the nested decision reclaim its right inset at the text limit. */
   padding-right: clamp(
     0px,
     calc(1rem + (100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
@@ -1330,17 +660,22 @@ html[data-issue-page-drawn]
    library's stylesheet is unlayered, so the override has to outrank `.milkdown h1` (0,1,1);
    `.dispatch-doc .milkdown h1` (0,2,1) does. */
 .dispatch-doc .milkdown h1 {
-  font-size: 1.25rem;
+  font-size: var(--text-xl);
+  /* design-allow type: preserve the document heading's pitch below the issue title. */
   line-height: 1.3;
 }
 
 .dispatch-doc .milkdown h2 {
+  /* design-allow type: preserve the intermediate size of the document's second-level headings. */
   font-size: 1.125rem;
+  /* design-allow type: retain the second-level heading pitch in editable document content. */
   line-height: 1.4;
 }
 
 .dispatch-doc .milkdown h3 {
+  /* design-allow type: the document's third-level heading stays smaller than its second. */
   font-size: 1rem;
+  /* design-allow type: retain the third-level heading pitch in editable document content. */
   line-height: 1.5;
 }
 
@@ -1360,7 +695,7 @@ html[data-issue-page-drawn]
    the green of its live dot (`--color-dot-success`). */
 .dispatch-doc .dispatch-change-block {
   box-shadow: inset 2px 0 0 var(--color-dot-success);
-  padding-left: 0.5rem;
+  padding-left: calc(var(--spacing) * 2);
 }
 
 .dispatch-doc .dispatch-change-added {
@@ -1416,12 +751,13 @@ html[data-issue-page-drawn]
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  gap: calc(var(--spacing) * 2);
+  margin-bottom: calc(var(--spacing) * 2);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
   [data-proof-block-summary]:has(> [data-proof-block-attributes]) {
+  /* design-allow size: the approved 17 px summary envelope includes the 16 px metadata line. */
   min-height: 17px;
 }
 
@@ -1430,19 +766,22 @@ html[data-issue-page-drawn]
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name] {
   font-size: 12px;
   font-weight: 600;
-  line-height: 1rem;
+  line-height: 16px;
   color: var(--color-block-meta-ink);
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name]::first-letter {
+  /* design-allow type: capitalize only the first letter of a lower-case block name. */
   text-transform: uppercase;
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {
+  /* design-allow radius: the block-kind badge is a pill, not a rounded control. */
   border-radius: 9999px;
-  padding: 0 0.5rem;
+  padding: 0 calc(var(--spacing) * 2);
   font-size: 12px;
   font-weight: 500;
+  /* design-allow type: retain the kind pill's 20 px vertical envelope beside the block title. */
   line-height: 1.25rem;
   background-color: var(--color-editor-code-bg);
   color: var(--color-block-badge-ink);
@@ -1451,8 +790,10 @@ html[data-issue-page-drawn]
 /* The block's own leading text, so it takes the primary-body role: 15px medium, the same as
    an ask's question and the document's prose, rather than a size of its own. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-title] {
+  /* design-allow type: the block title matches the ask question beside it. */
   font-size: 15px;
   font-weight: 500;
+  /* design-allow type: match the ask question's wrap and pitch where a title spans lines. */
   line-height: 1.625;
   color: var(--color-root-ink);
 }
@@ -1460,10 +801,10 @@ html[data-issue-page-drawn]
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-attributes] {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 0.5rem;
+  gap: 0 calc(var(--spacing) * 2);
   margin: 0;
   font-size: 12px;
-  line-height: 1rem;
+  line-height: 16px;
   color: var(--color-block-meta-ink);
 }
 
@@ -1542,6 +883,7 @@ html[data-issue-page-drawn]
 }
 
 [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):has(:focus) {
+  /* design-allow focus: the edit cue identifies the writable outline region, not a control. */
   outline: 1px solid var(--color-page-ink);
   outline-offset: -1px;
 }
@@ -1629,7 +971,7 @@ html[data-issue-page-drawn]
   > [data-proof-block-content]
   > ul {
   display: none;
-  margin-top: 0.5rem;
+  margin-top: calc(var(--spacing) * 2);
   font-size: 0.875rem;
   opacity: 0.7;
 }
@@ -1690,6 +1032,7 @@ html[data-issue-page-drawn]
   html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
+    /* design-allow spacing: dock the toolbar above the measured review sheet, not the viewport foot. */
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `left` inline beside a selection, and only this beats it. */
     left: 50% !important;
@@ -1745,11 +1088,13 @@ html[data-issue-page-drawn]
 
 /* Read-only surfaces need token colours even when no editor stylesheet has loaded. */
 .dispatch-markdown .proof-code-token {
+  /* design-allow outside: the syntax highlighter supplies the per-language token's dark ink. */
   color: var(--code-dark);
 }
 /* Only compact code uses a light surface. Every pre keeps its existing dark palette. */
 @media (prefers-color-scheme: light) {
   .dispatch-markdown code[data-language]:not(:where(pre code)) .proof-code-token {
+    /* design-allow outside: the syntax highlighter supplies the matching compact light ink. */
     color: var(--code-light);
   }
 }
@@ -1767,18 +1112,22 @@ html[data-issue-page-drawn]
    stand 6 px apart and a heading 6 px under what precedes it, rather than at the spacing
    `prose` gives a whole document. */
 [data-node-words] .dispatch-markdown :where(p, ul, ol, pre, blockquote, table) {
+  /* design-allow spacing: keep the issue outline's compact inter-paragraph gap. */
   margin: 0 0 6px;
 }
 
 [data-node-words] .dispatch-markdown :where(ul, ol) {
+  /* design-allow spacing: align the list text with the approved outline's bullet column. */
   padding-left: 22px;
 }
 
 [data-node-words] .dispatch-markdown :where(li) {
+  /* design-allow spacing: keep the issue outline's list rows closer than its paragraphs. */
   margin: 0 0 2px;
 }
 
 [data-node-words] .dispatch-markdown :where(h1, h2, h3, h4, h5, h6) {
+  /* design-allow spacing: the outline groups its heading with the text below it. */
   margin: 6px 0 2px;
   line-height: inherit;
 }
@@ -1829,8 +1178,10 @@ html[data-issue-page-drawn]
 [data-node-words] [data-dispatch-picture] img {
   display: block;
   width: auto;
+  /* design-allow size: keep the approved thumbnail width that can fit a caption. */
   min-width: 110px;
   max-width: 100%;
+  /* design-allow size: preserve the approved thumbnail crop and outline row height. */
   height: 84px;
   object-fit: cover;
   object-position: top center;
@@ -1844,6 +1195,7 @@ html[data-issue-page-drawn]
   inset-inline: 0;
   bottom: 0;
   overflow: hidden;
+  /* design-allow spacing: keep the caption inset inside the fixed thumbnail crop. */
   padding: 2px 6px;
   font-size: 12px;
   line-height: 16px;
@@ -1893,6 +1245,7 @@ html[data-issue-page-drawn]
 .dispatch-mermaid {
   --bg-color: transparent;
   --text-color: currentColor;
+  /* design-allow spacing: separate a diagram from prose at the caller's text size. */
   margin-block: 1em;
   margin-inline: 0;
 }
@@ -1938,10 +1291,12 @@ html[data-issue-page-drawn]
   background-color: transparent;
   block-size: 0.9375em;
   border: 1px solid color-mix(in srgb, currentColor 55%, transparent);
+  /* design-allow radius: this inline check mark scales with the surrounding text. */
   border-radius: 0.1875em;
   font-size: inherit;
   inline-size: 0.9375em;
   margin-block: 0;
+  /* design-allow spacing: replace the bullet without moving the first line of task text. */
   margin-inline: -1.375em 0.4375em;
   opacity: 1;
   pointer-events: none;
@@ -1990,6 +1345,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
+  /* design-allow spacing: match prose-sm paragraph gaps in the card's not-prose slot. */
   margin-block: 1.1428571em;
 }
 
@@ -1998,6 +1354,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   :is(ul, ol) {
+  /* design-allow spacing: match prose-sm list indentation inside the card's not-prose slot. */
   padding-inline-start: 1.5714286em;
 }
 
@@ -2009,6 +1366,7 @@ html[data-issue-page-drawn]
   li
   .dispatch-markdown
   :is(ul, ol) {
+  /* design-allow spacing: match prose-sm spacing for a list nested within a list. */
   margin-block: 0.5714286em;
 }
 
@@ -2036,7 +1394,9 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   li {
+  /* design-allow spacing: match prose-sm's list-item gaps inside the card footer. */
   margin-block: 0.2857143em;
+  /* design-allow spacing: combine with the list indent to align plain items and task text. */
   padding-inline-start: 0.4285714em;
 }
 
@@ -2087,6 +1447,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   code {
+  /* design-allow type: match prose-sm inline code at the size of the surrounding text. */
   font-size: 0.8571429em;
 }
 
@@ -2096,12 +1457,17 @@ html[data-issue-page-drawn]
   .dispatch-markdown
   pre {
   background-color: var(--tw-prose-pre-bg);
+  /* design-allow radius: match prose-sm code panels outside the card's not-prose slot. */
   border-radius: 0.25rem;
   color: var(--tw-prose-pre-code);
+  /* design-allow type: match prose-sm code at the size of the surrounding text. */
   font-size: 0.8571429em;
+  /* design-allow type: match prose-sm code's line pitch in the card's not-prose slot. */
   line-height: 1.6666667;
+  /* design-allow spacing: match prose-sm code-block margins relative to the code face. */
   margin-block: 1.6666667em;
   overflow-x: auto;
+  /* design-allow spacing: match prose-sm code-block padding relative to the code face. */
   padding: 0.6666667em 1em;
 }
 
@@ -2125,7 +1491,9 @@ html[data-issue-page-drawn]
   border-inline-start: 0.25rem solid var(--tw-prose-quote-borders);
   font-style: italic;
   font-weight: 500;
+  /* design-allow spacing: match prose-sm quote margins where the card opts out of Typography. */
   margin-block: 1.3333333em;
+  /* design-allow spacing: match prose-sm quote indentation at the size of its text. */
   padding-inline-start: 1.1111111em;
   quotes: "\201C" "\201D" "\2018" "\2019";
 }

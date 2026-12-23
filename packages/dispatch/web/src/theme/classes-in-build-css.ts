@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   collectClassTokens,
@@ -11,6 +10,7 @@ import {
 } from "@legion/design/checks";
 
 import * as classes from "./classes";
+import { readAppStyles } from "./read-app-styles";
 import * as shellClasses from "./shell-classes";
 
 // Both strings are visible to Tailwind, but walking the exports cannot call the function.
@@ -39,7 +39,7 @@ if (import.meta.main) {
   const [missingClass] = missingBuiltClasses(css, tokens);
   assert.ok(missingClass === undefined, `"${missingClass}" has no rule in the built stylesheet.`);
 
-  const source = sourceTokenNames(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"));
+  const source = sourceTokenNames(readAppStyles());
   const missing = missingBuiltColorTokens(css, source);
   assert.deepEqual(
     missing,
