@@ -28,7 +28,10 @@ import (
 //     token may call for an approval request alone (ApproveApprovalAsks), since the write holds
 //     the token to that rule itself where no key brought it to the gate (approveOnlyAnswerRefusal);
 //   - KEY_IN_FLIGHT, for a keyed write (keyedMethod), since its transaction refuses to commit once a
-//     repeat past the lease took its key over (errRequestKeyTakenOver), and its handler answers that.
+//     repeat past the lease took its key over (errRequestKeyTakenOver), and its handler answers that;
+//   - OAUTH_SCOPE_REQUIRED, for a row that names the controller rule, itself or in an authority
+//     rule (namesControllerRule), since the write of a controller it admitted refuses to commit
+//     once that project's controller changed (recheckAdmittedController).
 //
 // A code a handler writes that is none of these is a layer's, written outside the handler, or the
 // row declares it. The codes of a layer are not here (layerRefusalCodes).
@@ -53,7 +56,17 @@ func (route apiRoute) handlerRefusalCodes() []apicode.Code {
 	if keyedMethod(route) {
 		codes = append(codes, apicode.KeyInFlight)
 	}
+	if namesControllerRule(route) {
+		codes = append(codes, apicode.OAuthScopeRequired)
+	}
 	return codes
+}
+
+// namesControllerRule reports whether route admits a project's controller without its scopes,
+// as the row's alternative (OAuthAlternative) or as an authority rule's.
+func namesControllerRule(route apiRoute) bool {
+	return route.OAuthAlternative == controllerRule ||
+		slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Alternative == controllerRule })
 }
 
 // layerRefusalCodes are the codes a layer the mount runs a /api/v2 row behind may write (the
