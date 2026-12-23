@@ -332,7 +332,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		_, report, stepBefore, err := e.acceptedReport(ctx, tx, issue, w)
+		report, stepBefore, err := e.acceptedReport(ctx, tx, issue, w)
 		if err != nil {
 			return false, err
 		}

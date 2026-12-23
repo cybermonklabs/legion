@@ -77,45 +77,34 @@ func (h acceptanceHold) holding() string {
 }
 
 const (
-	beneathAccepted       = "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying"
-	restingAfter          = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
-	restingTreeMover      = "Each is a tree of its own: its own architect, or a person, moves it."
-	restingAcceptedAfter  = restingAfter + " is accepted after them. " + restingTreeMover
-	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " + otherProjectChild
-	ownTreeChildMover     = "A child that runs as a tree of its own is moved by its own architect or a person."
+	restingAfter      = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
+	restingTreeMover  = "Each is a tree of its own: its own architect, or a person, moves it."
+	ownTreeChildMover = "A child that runs as a tree of its own is moved by its own architect or a person."
 )
 
 type architectAct string
 
 const (
-	actSignOff   architectAct = "sign_off"
 	actCloseRoot architectAct = "close_root"
 	actStopTask  architectAct = "stop_task"
 )
 
 type holdTexts struct {
 	holding    string
-	refusals   map[architectAct]string
+	close      string
 	retro      string
 	childRules bool
 }
 
-func (h acceptanceHold) refusal(act architectAct, key, back string) (intake.Result, bool) {
+func (h acceptanceHold) refusal(key string) (intake.Result, bool) {
 	if h.code == "" {
 		return intake.Result{}, false
 	}
-	text, ok := acceptanceHolds[h.code].refusals[act]
-	if !ok {
-		return refused(h.code, fmt.Sprintf("%s is held by %s, which names %s, so this %s changed nothing", key, h.code, h.names, act)), true
+	text := acceptanceHolds[h.code].close
+	if text == "" {
+		return refused(h.code, fmt.Sprintf("%s is held by %s, which names %s, so this %s changed nothing", key, h.code, h.names, actCloseRoot)), true
 	}
-	return refused(h.code, fmt.Sprintf(text, key, h.names, back)), true
-}
-
-func heldAcceptanceBack(w Walk) string {
-	if back := record.ReturnStep(w.steps(), phase.Accepting); back != phase.Accepting {
-		return ", a held acceptance as " + string(back)
-	}
-	return ""
+	return refused(h.code, fmt.Sprintf(text, key, h.names)), true
 }
 
 func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (acceptanceHold, error) {
@@ -167,46 +156,50 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	s, refusal, err := e.signOffRefusal(ctx, tx, *issue, stored, fact.Task)
+	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
-	}
-	view, w := s.issue, s.walk
-	issue = &view
-	place, report, _, err := e.acceptedReport(ctx, tx, *issue, w)
-	if err != nil {
-		return intake.Result{}, err
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if signOffAccepts(s, pr) {
-		if err := e.store.DropSetBacksOver(ctx, tx, issue.Key, PhaseStatus(phase.Retro)); err != nil {
+		if err := e.store.DropSetBacksOver(ctx, tx, s.issue.Key, PhaseStatus(phase.Retro)); err != nil {
 			return intake.Result{}, err
 		}
 	}
-	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now()); err != nil {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
+	refusal, err = e.coreEvents.SignOff(ctx, tx, s.issue.Key, "sign_off:"+s.issue.Key, fact.Task)
+	return intake.Result{Refusal: refusal}, err
 }
 
-func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.TaskPlace, record.PhaseRow, bool, error) {
+func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
+	refusal, judged, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
+	if err != nil {
+		return TaskScope{}, nil, err
+	}
+	if refusal != nil {
+		if refusal.Code == "SIGNOFF_JOIN_WAITING" {
+			e.logOnCommit(ctx, "workflow: refused a sign-off of a task that waits for the join of its needs",
+				"issue", issue.Key, "tree", issue.Tree, "task", judged, "code", "SIGNOFF_JOIN_WAITING")
+		}
+		return TaskScope{}, refusal, nil
+	}
+	s, err := e.scopeOf(ctx, tx, issue, judged)
+	return s, nil, err
+}
+
+func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, bool, error) {
 	place, ok := w.PlaceOf(phase.Accepting)
 	if !ok {
-		return record.TaskPlace{}, record.PhaseRow{}, false, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
+		return record.PhaseRow{}, false, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
 	}
 	accepted, ok := acceptedRoleOn(w, place)
 	if !ok {
-		return place, record.PhaseRow{Issue: issue.Key}, false, nil
+		return record.PhaseRow{Issue: issue.Key}, false, nil
 	}
 	report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
-	return place, report, true, err
+	return report, true, err
 }
 
 func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
@@ -231,7 +224,7 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 	if refusal := e.sinksHeldCallOn(ctx, fact, *issue, stored); refusal != nil {
 		return refusal, false, nil
 	}
-	s, refusal, err := e.signOffRefusal(ctx, tx, *issue, stored, fact.Task)
+	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
 	if err != nil || refusal != nil {
 		return refusal, false, err
 	}
@@ -246,40 +239,6 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 	at := s.at()
 	row, ok := s.walk.row(at, TriggerSignOff, record.TaskPlace{}, transitionSnapshot(at, pr))
 	return ok && PhaseStatus(row.To) == PhaseStatus(phase.Retro)
-}
-
-func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, *intake.Refusal, error) {
-	if issue.Phase == phase.AwaitingChildren {
-		standing, err := standingScopeOn(issue, stored)
-		waiting, err := scopeWithRunResult(ctx, e.store, tx, standing, err)
-		if err != nil {
-			return TaskScope{}, nil, err
-		}
-		result, err := e.waitingRefusal(ctx, tx, issue, waiting.walk, actSignOff, claim.RoleArchitect)
-		return TaskScope{}, result.Refusal, err
-	}
-	s, ok, refusal, err := e.actScope(ctx, tx, issue, stored, task, phase.Accepting)
-	if err != nil || refusal != nil {
-		return TaskScope{}, refusal, err
-	}
-	if !ok {
-		return TaskScope{}, refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)).Refusal, nil
-	}
-	if s.walk.Wait == record.StepWaitJoin {
-		e.logOnCommit(ctx, "workflow: refused a sign-off of a task that waits for the join of its needs",
-			"issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task, "code", "SIGNOFF_JOIN_WAITING")
-		return TaskScope{}, refused("SIGNOFF_JOIN_WAITING", fmt.Sprintf("task %s of %s stands at accepting, and the task waits for the join of its needs; sign it off once that join lands; this sign-off changed nothing",
-			s.walk.Task, s.issue.Key)).Refusal, nil
-	}
-	held, err := e.acceptanceHeld(ctx, tx, s.issue)
-	if err != nil {
-		return TaskScope{}, nil, err
-	}
-	if held.code != "" {
-		refusal, _ := held.refusal(actSignOff, s.issue.Key, heldAcceptanceBack(s.walk))
-		return TaskScope{}, refusal.Refusal, nil
-	}
-	return s, nil, nil
 }
 
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,

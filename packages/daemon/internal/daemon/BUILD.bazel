@@ -219,6 +219,7 @@ go_test(
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/ghroute",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/intake",
@@ -350,9 +351,11 @@ go_test(
         "@org_uber_go_goleak//:goleak",
     ] + select({
         "@rules_go//go/platform:android": [
+            "//packages/envoy/testopen",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/testopen",
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],

@@ -37,6 +37,8 @@ func Step(s State, e Event) (State, []Effect) {
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
+	case EventSignOff:
+		return signOff(s, e.At, e.SignOffTask)
 	}
 	return s, nil
 }
@@ -336,6 +338,17 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 
 func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh bool) {
 	st.forgetRunningAgent(t.ID)
+	if step := t.Line[t.At-1]; step.Phase == Accepting {
+		cloned := false
+		for i, row := range st.s.Rows {
+			if row.Task == t.ID && row.Place == t.At && row.Role == step.Role && row.Completed != 0 {
+				if !cloned {
+					st.s.Rows, cloned = slices.Clone(st.s.Rows), true
+				}
+				st.s.Rows[i].Completed = 0
+			}
+		}
+	}
 	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
 		return

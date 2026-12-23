@@ -1,5 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
-import { mkdir, utimes, writeFile } from "node:fs/promises";
+import { mkdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -7,6 +7,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { calculateJwkThumbprint, type JWK } from "jose";
 import { serveMetadataIdentity } from "../../test/metadata-server";
 import { writeRoleKey } from "../../test/role-key";
+import { boxes, CLIENT_ID, signedIn, stubIssuer } from "../../test/sign-ins";
 import {
   BROKER_URL_VAR,
   brokerTokenClient,
@@ -15,6 +16,7 @@ import {
   KEY_DIR_VAR,
   MACHINE_AUDIENCE_VAR,
   MACHINE_TOKEN_FILE_VAR,
+  type MadeBrokerClient,
   POOL_ACCOUNT_VAR,
   POOL_AUDIENCE_VAR,
   ROLE_KEY_FILE,
@@ -30,6 +32,28 @@ const makeDirectory = temporaryDirectories("box-key");
 
 const PENDING_MARKER = "enrollment.pending";
 const ENROLLMENT_FILE = "enrollment";
+const ENROLLMENT_ERROR_FILE = "enrollment.error";
+
+async function writeEnrollment(keyDir: string, id = `${fixtureSecret("enroll")}\n`): Promise<void> {
+  await writeFile(join(keyDir, ENROLLMENT_FILE), id, { mode: 0o600 });
+}
+
+function notEnrolled(holds: string): string {
+  return `this role's agent-secrets key in the directory ${KEY_DIR_VAR} names is not enrolled: the directory holds ${holds}, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it`;
+}
+
+async function tradeOrRefusal(
+  making: Promise<MadeBrokerClient | undefined>
+): Promise<Error | undefined> {
+  try {
+    const made = await making;
+    await made?.client.token();
+    made?.client.close();
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
+  }
+}
 
 function box(brokerUrl: string, keyDir: string): Record<string, string> {
   return {
@@ -53,6 +77,7 @@ describe("an agent box's machine trade", () => {
   test("proves the key its person's launcher enrolled, the key.pem in AGENT_SECRETS_KEY_DIR", async () => {
     const keyDir = makeDirectory();
     const enrolled = await writeRoleKey(keyDir);
+    await writeEnrollment(keyDir);
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     try {
       for (const _ of [1, 2]) {
@@ -70,7 +95,7 @@ describe("an agent box's machine trade", () => {
     }
   });
 
-  test("with no key.pem in AGENT_SECRETS_KEY_DIR proves a key of each client's own", async () => {
+  test("with no file of a launcher's in AGENT_SECRETS_KEY_DIR proves a key of each client's own", async () => {
     const keyDir = makeDirectory();
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     try {
@@ -114,9 +139,7 @@ describe("an agent box's machine trade", () => {
       jest.advanceTimersToNextTimer();
       await looked("the factory to look again with key.pem there");
       expect(outcome).toBe("waiting");
-      await writeFile(join(keyDir, ENROLLMENT_FILE), `${fixtureSecret("enroll")}\n`, {
-        mode: 0o600,
-      });
+      await writeEnrollment(keyDir);
       jest.advanceTimersToNextTimer();
       await turnsUntil(
         "the factory to make its client once both files are there",
@@ -134,40 +157,188 @@ describe("an agent box's machine trade", () => {
     }
   });
 
-  test.each([
-    ["no marker", false],
-    ["a stale marker", true],
-  ] as const)("makes its own key without waiting with %s", async (_, stale) => {
-    const keyDir = makeDirectory();
-    if (stale) {
-      const marker = join(keyDir, PENDING_MARKER);
-      const old = new Date(Date.now() - 161_000);
-      await writeFile(marker, "", { mode: 0o600 });
-      await utimes(marker, old, old);
-    }
+  test("with no fresh enrollment.pending, does not wait", async () => {
+    const stale = makeDirectory();
+    await writeFile(join(stale, PENDING_MARKER), "", { mode: 0o600 });
+    const old = new Date(Date.now() - 161_000);
+    await utimes(join(stale, PENDING_MARKER), old, old);
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     jest.useFakeTimers();
     try {
-      let finished = false;
-      const making = brokerTokenClient(
-        { ...box(broker.url, keyDir), [ENROLL_WAIT_VAR]: "1h" },
-        "box-session"
-      ).finally(() => {
-        finished = true;
-      });
-      void making.catch(() => undefined);
-      await turnsUntil(
-        "the factory completes or starts waiting",
-        () => finished || jest.getTimerCount() > 0
+      for (const [keyDir, want] of [
+        [makeDirectory(), "made"],
+        [stale, "refused"],
+      ] as const) {
+        let outcome = "waiting";
+        const making = brokerTokenClient(
+          { ...box(broker.url, keyDir), [ENROLL_WAIT_VAR]: "1h" },
+          "box-session"
+        );
+        making.then(
+          (made) => {
+            made?.client.close();
+            outcome = "made";
+          },
+          () => {
+            outcome = "refused";
+          }
+        );
+        await turnsUntil(
+          "the factory to settle or arm a timer for its next look",
+          () => outcome !== "waiting" || jest.getTimerCount() > 0,
+          { state: () => outcome }
+        );
+        expect({ keyDir, outcome, timers: jest.getTimerCount() }).toEqual({
+          keyDir,
+          outcome: want,
+          timers: 0,
+        });
+      }
+      jest.useRealTimers();
+      const refusal = await tradeOrRefusal(
+        brokerTokenClient({ ...box(broker.url, stale), [ENROLL_WAIT_VAR]: "1h" }, "box-session")
       );
-      expect(finished).toBe(true);
-      expect(jest.getTimerCount()).toBe(0);
-      const made = await making;
-      if (made === undefined) throw new Error("the factory made no client for a box");
-      made.client.close();
+      expect(refusal?.message).toBe(notEnrolled("no key.pem and no enrollment"));
+      expect(broker.trades).toHaveLength(0);
     } finally {
       jest.useRealTimers();
       broker.stop();
+    }
+  });
+
+  test("a launcher's enrollment that did not finish refuses the trade, proving no key of its own", async () => {
+    const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    const cases: [string, (keyDir: string) => Promise<unknown>, string][] = [
+      [
+        "the broker refused the enrollment",
+        (keyDir) => writeFile(join(keyDir, ENROLLMENT_ERROR_FILE), "broker 503\n", { mode: 0o600 }),
+        "no key.pem and no enrollment",
+      ],
+      [
+        "a stale enrollment.pending alone",
+        async (keyDir) => {
+          await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
+          const old = new Date(Date.now() - 161_000);
+          await utimes(join(keyDir, PENDING_MARKER), old, old);
+        },
+        "no key.pem and no enrollment",
+      ],
+      ["key.pem with no enrollment", (keyDir) => writeRoleKey(keyDir), "no enrollment"],
+      ["an enrollment with no key.pem", (keyDir) => writeEnrollment(keyDir), "no key.pem"],
+      [
+        "key.pem beside an empty enrollment",
+        async (keyDir) => {
+          await writeRoleKey(keyDir);
+          await writeEnrollment(keyDir, "\n");
+        },
+        "an empty enrollment",
+      ],
+      ...[PENDING_MARKER, ENROLLMENT_ERROR_FILE, ROLE_KEY_FILE, ENROLLMENT_FILE].map(
+        (entry): [string, (keyDir: string) => Promise<unknown>, string] => [
+          `a dangling ${entry} link`,
+          (keyDir) => symlink(join(keyDir, "nothing-here"), join(keyDir, entry)),
+          "no key.pem and no enrollment",
+        ]
+      ),
+    ];
+    try {
+      for (const [name, fill, holds] of cases) {
+        const keyDir = makeDirectory();
+        await fill(keyDir);
+        const refusal = await tradeOrRefusal(
+          brokerTokenClient(box(broker.url, keyDir), "box-session")
+        );
+        expect({ name, refusal: refusal?.message }).toEqual({ name, refusal: notEnrolled(holds) });
+        expect(refusal?.message).not.toContain(keyDir);
+      }
+      expect(broker.trades).toHaveLength(0);
+    } finally {
+      broker.stop();
+    }
+  });
+
+  test("an enrollment that fails while the client waits on a fresh enrollment.pending refuses the trade", async () => {
+    const cases: [string, (keyDir: string) => Promise<unknown>][] = [
+      [
+        "enrollment.error, then key.pem and the marker gone",
+        async (keyDir) => {
+          await writeFile(join(keyDir, ENROLLMENT_ERROR_FILE), "broker 503\n", { mode: 0o600 });
+          await rm(join(keyDir, ROLE_KEY_FILE));
+          await rm(join(keyDir, PENDING_MARKER));
+        },
+      ],
+      [
+        "every file of the launcher's gone",
+        async (keyDir) => {
+          await rm(join(keyDir, ROLE_KEY_FILE));
+          await rm(join(keyDir, PENDING_MARKER));
+        },
+      ],
+    ];
+    const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    try {
+      for (const [name, fail] of cases) {
+        const keyDir = makeDirectory();
+        await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
+        jest.useFakeTimers();
+        let outcome = "waiting";
+        const making = brokerTokenClient(box(broker.url, keyDir), "box-session");
+        making.then(
+          () => {
+            outcome = "made";
+          },
+          () => {
+            outcome = "refused";
+          }
+        );
+        const looked = (what: string) =>
+          turnsUntil(what, () => outcome !== "waiting" || jest.getTimerCount() > 0, {
+            state: () => outcome,
+          });
+        await looked("the factory to look at the directory and wait for its next look");
+        expect(outcome).toBe("waiting");
+        await writeRoleKey(keyDir);
+        jest.advanceTimersToNextTimer();
+        await looked("the factory to look again with key.pem there");
+        expect(outcome).toBe("waiting");
+        await fail(keyDir);
+        jest.advanceTimersToNextTimer();
+        await turnsUntil(
+          "the factory to settle once the marker is gone",
+          () => outcome !== "waiting"
+        );
+        jest.useRealTimers();
+        const refusal = await tradeOrRefusal(making);
+        expect({ name, refusal: refusal?.message }).toEqual({
+          name,
+          refusal: notEnrolled("no key.pem and no enrollment"),
+        });
+      }
+      expect(broker.trades).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+      broker.stop();
+    }
+  });
+
+  test("a person's sign-in on the box does not trade in place of an enrollment that did not finish", async () => {
+    const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    const issuer = await stubIssuer({ clientId: CLIENT_ID, person: "ada@example.com" });
+    try {
+      const keyDir = makeDirectory();
+      await writeFile(join(keyDir, ENROLLMENT_ERROR_FILE), "broker 503\n", { mode: 0o600 });
+      const signedInBox = await boxes(makeDirectory)(broker.url, issuer.url, [
+        await signedIn("ada@example.com", { client_id: CLIENT_ID }),
+      ]);
+      const refusal = await tradeOrRefusal(
+        brokerTokenClient({ ...signedInBox, [KEY_DIR_VAR]: keyDir }, "box-session")
+      );
+      expect(refusal?.message).toBe(notEnrolled("no key.pem and no enrollment"));
+      expect(broker.trades).toHaveLength(0);
+      expect(issuer.requests).toHaveLength(0);
+    } finally {
+      broker.stop();
+      issuer.stop();
     }
   });
 

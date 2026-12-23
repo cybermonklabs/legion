@@ -939,7 +939,7 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 func TestANoticeThatMeetsThePausesHeldWakeAtTheResumeWarnsOfNoStuckResume(t *testing.T) {
 	t.Parallel()
 	const stuck = `"msg":"wake: a released pod's resume stands open with no process behind it; this wake resumes it"`
-	const heldWake = `"msg":"wake: a released role's open resume is its pause's held wake; this wake resumes the role through the wake pacing"`
+	const heldWake = `"msg":"wake: a released role's open resume is its pause's held wake; this wake resumes the role"`
 	r := newPauseRig(t, claim.RoleArchitect)
 	sup, rt := r.supervisor()
 	machine := releasedClaim(t, sup, claim.RoleArchitect)
@@ -1320,10 +1320,10 @@ func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *tes
 	if err != nil {
 		t.Fatalf("build the project's pause: %v", err)
 	}
-	if id, paused := flag.paused(); paused {
-		t.Fatalf("the runtime's pause flag reads pause %d while the store holds none, want the project running", id)
+	if flag.paused() {
+		t.Fatal("the runtime reads the project as paused while the store holds no pause")
 	}
-	held, _, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
+	_, _, err = st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
 		At: time.Now(), StopRow: pause.StopRow})
 	if err != nil {
 		t.Fatalf("pause LEGION: %v", err)
@@ -1331,7 +1331,7 @@ func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *tes
 	if _, _, err := pauses.service.Load(ctx); err != nil {
 		t.Fatalf("load the pause's flag as the boot does: %v", err)
 	}
-	if id, paused := flag.paused(); !paused || id != held.ID {
-		t.Fatalf("the runtime's pause flag reads (%d, %t) once the store holds pause %d and the boot loaded it, want (%d, true)", id, paused, held.ID, held.ID)
+	if !flag.paused() {
+		t.Fatal("the runtime reads the project as running after the boot loaded the store's pause")
 	}
 }
