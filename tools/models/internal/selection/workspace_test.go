@@ -25,8 +25,6 @@ func TestReplacementAndRootWorkspaceChangesSelectModel(t *testing.T) {
 	}
 	write("app/go.mod", "module example.com/app\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n")
 	write("app/checks/check_test.go", "package checks\nimport(\"testing\";\"example.com/lib\")\nfunc TestLib(t *testing.T){lib.F()}\n")
-	// Go reads no replacement in the go.mod of lib, which app reaches through
-	// one, so nothing under dep is part of the build.
 	write("lib/go.mod", "module example.com/lib\ngo 1.23\nreplace example.com/dep => ../dep\n")
 	write("dep/go.mod", "module example.com/dep\ngo 1.23\n")
 	write("dep/dep.go", "package dep\n")
@@ -86,7 +84,7 @@ func TestUsedModulePinsSelectModel(t *testing.T) {
 		{"app/checks/check_test.go", 1},
 		{"other/go.mod", 1},
 		{"other/go.sum", 1},
-		{"other/README.md", 0}, // read by no build
+		{"other/README.md", 0},
 		{"other/other.go", 0},
 	} {
 		packages := &Packages{Root: root, Run: checker.Capture}
@@ -295,7 +293,7 @@ func TestLinkedPinSelectsModelWhereGoReadsIt(t *testing.T) {
 		{"pins/mid.mod", 1},
 		{"pins/other.mod", 1},
 		{"pins/app.mod", 1},
-		{"pins/README.md", 0}, // read by no build
+		{"pins/README.md", 0},
 	} {
 		packages := &Packages{Root: root, Run: checker.Capture}
 		var stderr bytes.Buffer

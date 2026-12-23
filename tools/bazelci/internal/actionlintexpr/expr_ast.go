@@ -3,15 +3,11 @@ package actionlintexpr
 // ExprNode is a node of expression syntax tree. To know the syntax, see
 // https://docs.github.com/en/actions/learn-github-actions/expressions
 type ExprNode interface {
-	// Token returns the first token of the node. This method is useful to get position of this node.
 	Token() *Token
 }
 
-// Variable
-
 // VariableNode is node for variable access.
 type VariableNode struct {
-	// Name is name of the variable
 	Name string
 	tok  *Token
 }
@@ -20,8 +16,6 @@ type VariableNode struct {
 func (n *VariableNode) Token() *Token {
 	return n.tok
 }
-
-// Literals
 
 // NullNode is node for null literal.
 type NullNode struct {
@@ -35,7 +29,6 @@ func (n *NullNode) Token() *Token {
 
 // BoolNode is node for boolean literal, true or false.
 type BoolNode struct {
-	// Value is value of the boolean literal.
 	Value bool
 	tok   *Token
 }
@@ -47,7 +40,6 @@ func (n *BoolNode) Token() *Token {
 
 // IntNode is node for integer literal.
 type IntNode struct {
-	// Value is value of the integer literal.
 	Value int
 	tok   *Token
 }
@@ -59,7 +51,6 @@ func (n *IntNode) Token() *Token {
 
 // FloatNode is node for float literal.
 type FloatNode struct {
-	// Value is value of the float literal.
 	Value float64
 	tok   *Token
 }
@@ -71,8 +62,6 @@ func (n *FloatNode) Token() *Token {
 
 // StringNode is node for string literal.
 type StringNode struct {
-	// Value is value of the string literal. Escapes are resolved and quotes at both edges are
-	// removed.
 	Value string
 	tok   *Token
 }
@@ -82,13 +71,9 @@ func (n *StringNode) Token() *Token {
 	return n.tok
 }
 
-// Operators
-
 // ObjectDerefNode represents property dereference of object like 'foo.bar'.
 type ObjectDerefNode struct {
-	// Receiver is an expression at receiver of property dereference.
 	Receiver ExprNode
-	// Property is a name of property to access.
 	Property string
 }
 
@@ -99,7 +84,6 @@ func (n ObjectDerefNode) Token() *Token {
 
 // ArrayDerefNode represents elements dereference of arrays like '*' in 'foo.bar.*.piyo'.
 type ArrayDerefNode struct {
-	// Receiver is an expression at receiver of array element dereference.
 	Receiver ExprNode
 }
 
@@ -111,10 +95,8 @@ func (n ArrayDerefNode) Token() *Token {
 // IndexAccessNode is node for index access, which represents dynamic object property access or
 // array index access.
 type IndexAccessNode struct {
-	// Operand is an expression at operand of index access, which should be array or object.
 	Operand ExprNode
-	// Index is an expression at index, which should be integer or string.
-	Index ExprNode
+	Index   ExprNode
 }
 
 // Token returns the first token of the node. This method is useful to get position of this node.
@@ -122,11 +104,8 @@ func (n *IndexAccessNode) Token() *Token {
 	return n.Operand.Token()
 }
 
-// Note: Currently only ! is a logical unary operator
-
 // NotOpNode is node for unary ! operator.
 type NotOpNode struct {
-	// Operand is an expression at operand of ! operator.
 	Operand ExprNode
 	tok     *Token
 }
@@ -182,11 +161,8 @@ func (kind CompareOpNodeKind) String() string {
 
 // CompareOpNode is node for binary expression to compare values; ==, !=, <, <=, > or >=.
 type CompareOpNode struct {
-	// Kind is a kind of this expression to show which operator is used.
-	Kind CompareOpNodeKind
-	// Left is an expression for left hand side of the binary operator.
-	Left ExprNode
-	// Right is an expression for right hand side of the binary operator.
+	Kind  CompareOpNodeKind
+	Left  ExprNode
 	Right ExprNode
 }
 
@@ -220,11 +196,8 @@ func (k LogicalOpNodeKind) String() string {
 
 // LogicalOpNode is node for logical binary operators; && or ||.
 type LogicalOpNode struct {
-	// Kind is a kind to show which operator is used.
-	Kind LogicalOpNodeKind
-	// Left is an expression for left hand side of the binary operator.
-	Left ExprNode
-	// Right is an expression for right hand side of the binary operator.
+	Kind  LogicalOpNodeKind
+	Left  ExprNode
 	Right ExprNode
 }
 
@@ -236,12 +209,9 @@ func (n *LogicalOpNode) Token() *Token {
 // FuncCallNode represents function call in expression.
 // Note that currently only calling builtin functions is supported.
 type FuncCallNode struct {
-	// Callee is a name of called function. This is string value because currently only built-in
-	// functions can be called.
 	Callee string
-	// Args is arguments of the function call.
-	Args []ExprNode
-	tok  *Token
+	Args   []ExprNode
+	tok    *Token
 }
 
 // Token returns the first token of the node. This method is useful to get position of this node.
@@ -263,7 +233,6 @@ func visitExprNode(n, p ExprNode, f VisitExprNodeFunc) {
 	case *ArrayDerefNode:
 		visitExprNode(n.Receiver, n, f)
 	case *IndexAccessNode:
-		// Index must be visited before Operand to make UntrustedInputChecker work correctly.
 		visitExprNode(n.Index, n, f)
 		visitExprNode(n.Operand, n, f)
 	case *NotOpNode:

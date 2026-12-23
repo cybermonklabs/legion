@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
-// specifierLine is one relative specifier as the specifiers command prints it: where it is, what
-// it is, and where the specifier pass resolves it. The fields of its module answer (tsconfig,
-// configErrors, typescript and bun) are printed for a module specifier alone, and the url of its
-// URL answer for a new-url one alone; a field that is set is printed even where it is empty,
-// since there "" or [] is the answer.
 type specifierLine struct {
 	File  string        `json:"file"`
 	Form  tsbridge.Form `json:"form"`
@@ -37,14 +32,11 @@ type specifierLine struct {
 	Targets []tsbridge.Target `json:"targets"`
 }
 
-// diagnosticsLine is a file TypeScript cannot parse, with its parse diagnostics.
 type diagnosticsLine struct {
 	File        string                `json:"file"`
 	Diagnostics []tsbridge.Diagnostic `json:"diagnostics"`
 }
 
-// refusedLine is a file the specifier pass refuses for another cause than TypeScript's
-// diagnostics, with the refusal's reason.
 type refusedLine struct {
 	File    string `json:"file"`
 	Refused string `json:"refused"`
@@ -97,8 +89,6 @@ line where it prints either. It needs Bun on PATH.`,
 	}
 }
 
-// revisionCount is how many of args are revisions: those before --, or every one where no --
-// was given.
 func revisionCount(cmd *cobra.Command, args []string) int {
 	if n := cmd.ArgsLenAtDash(); n >= 0 {
 		return n
@@ -106,9 +96,6 @@ func revisionCount(cmd *cobra.Command, args []string) int {
 	return len(args)
 }
 
-// specifiers prints the relative specifiers of the files of rev's tree that paths select, in the
-// checkout at dir, with their resolutions, and returns the exit code: 1 where the specifier pass
-// refuses a file, else 0.
 func specifiers(ctx context.Context, dir, rev string, paths []string, stdout io.Writer) (int, error) {
 	r, err := gitx.Open(ctx, dir)
 	if err != nil {
@@ -142,7 +129,6 @@ func specifiers(ctx context.Context, dir, rev string, paths []string, stdout io.
 	return code, w.Flush()
 }
 
-// selects is whether a path is one of paths or lies under one; every path where paths is empty.
 func selects(paths []string) func(string) bool {
 	clean := make([]string, len(paths))
 	for i, p := range paths {
@@ -161,7 +147,6 @@ func selects(paths []string) func(string) bool {
 	}
 }
 
-// newSpecifierLine is the line of the specifier sp of file, which resolves as res.
 func newSpecifierLine(file string, sp tsbridge.Specifier, res tsbridge.Resolution) specifierLine {
 	api := "module"
 	if res.URL != nil {
