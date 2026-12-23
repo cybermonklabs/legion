@@ -52,10 +52,26 @@ func TestRollCountFollowsGitsGeometricSplit(t *testing.T) {
 	}
 }
 
+// TestTheStoreCheckHoldsTheStoreAtThePeakRate: at the peak of 2026-12-22, about 110 units of work
+// (questions git judged, fetches, forward-merge answers) and 270 MiB of volume growth a minute, the
+// comparison store and maintenanceTrash grow by at most storeCheckEvery units' worth between two
+// store checks. So they reach at most storeBudget and that much before a check starts the pass
+// that drops them, which must stay within a quarter above the budget.
+func TestTheStoreCheckHoldsTheStoreAtThePeakRate(t *testing.T) {
+	t.Parallel()
+	const unitsPerMinute, bytesPerMinute = 110, 270 << 20
+	perUnit := int64(bytesPerMinute / unitsPerMinute)
+	budget, every := conflicts.StoreBudget(), conflicts.StoreCheckEvery()
+	if peak, limit := budget+every*perUnit, budget+budget/4; peak > limit {
+		t.Fatalf("at %d units and %d bytes a minute, a check every %d units lets the store and trash reach %d bytes, over %d, a quarter above the budget %d", unitsPerMinute, bytesPerMinute, every, peak, limit, budget)
+	}
+}
+
 // TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne: on a clone holding one large pack, its
-// first fetch, of a commit deep in history, and several small ones, those of later fetches and of
-// the blobs the merges read, a pass keeps the large pack's file, writes the small packs' objects
-// into one new promisor pack and removes the small packs. git with the worker's promisor
+// first fetch, of a commit deep in history, and several small ones, those of later fetches (the
+// blobs the merges read go into the comparison store), a pass keeps the large pack's file, writes
+// the small packs' objects into one new promisor pack and removes the small packs. git with the
+// worker's promisor
 // configuration then finds the maintained clone connected, reads a blob it lacks from the origin,
 // fetches a commit it lacks and merges two commits, and a fresh handler on the maintained clone
 // alone, with the origin moved away, answers as NewUnchangedHandler did before the move.
