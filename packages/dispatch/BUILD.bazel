@@ -1526,7 +1526,7 @@ step_test(
 # Both runs use their own stack, browser, listing and output directory.
 bun_script_test(
     name = "e2e_github_bodies",
-    size = "small",
+    size = "medium",
     before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
