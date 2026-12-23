@@ -46,9 +46,9 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 //     (session.Unresponsive), or nothing dates the holder at all (heldStateUndated);
 //   - otherwise the envelope is forwarded to holder with a Request (sendChains).
 //
-// No arm of it takes anything from the holder: a claim stands until the listener's role-claim
-// reaper finds its holder gone, so a stalled holder's role is still its own when it answers again
-// (dispatch://INFRA-392).
+// No arm of it takes anything from the holder: nothing releases a claim for its holder's silence
+// until the listener's role-claim reaper finds the holder gone, so a stalled holder's role is
+// still its own when it answers again.
 //
 // holder is the claim's holder whenever it is known, so the destination's key is the holder's agent
 // subject (destination.key) even while it stays pending; a keep carries none, since it reaches no
@@ -662,8 +662,10 @@ func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope
 //   - a holder whose own record is past the gone horizon (session.Gone, dated by that record or
 //     by what the lookup remembers of it): kept as an unclaimed role is, as the listener keeps
 //     it (roleKeepable). The listener's role-claim reaper releases that claim, unless an
-//     unsubscribe, a deregistration or an edge listener's registration releases it first, and
-//     the holder that claims the role next is handed the copy inside its hour;
+//     unsubscribe, a deregistration or a registration of the holder that refuses it the role
+//     releases it first (at the edge, a role of a project its token does not list; on any other
+//     listener, a role of a private project its token does not name), and the holder that claims
+//     the role next is handed the copy inside its hour;
 //   - a holder past the live window and within that horizon (session.Unresponsive), which the
 //     listener's lane keeps for too (roleKeepable): pending, so the event waits for the session
 //     to answer again rather than being published to nobody, and nothing is kept, for the reason
@@ -906,7 +908,8 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // handover, nothing is logged for it, and nothing is recorded as handed over, so the batch's next
 // copy of that role finds this one in front of it and declines, as it should. A copy is kept only
 // for a role no live holder can take, so most keeps end on that one claim read, and a claim whose
-// holder is gone is released here as the route's own resolution releases it.
+// holder is gone is read here as no holder, as the route's own resolution reads it: neither
+// releases the claim.
 //
 // The copy is handed over only when it is the first on the lane past the role's drain cursor and
 // past what this batch has handed to that same holder, with no walk's claim outstanding there
