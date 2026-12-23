@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The same listener evidence controls a fallback at the write, the results read, the settler and
-// the merge gate. None of those paths infer absence from a GitHub workflow declaration.
-
 // checkStateHead is one subject the settler reads CI at: a commit (sha) of one repository (repo,
 // `owner/name`), the checks to read there, each with the results recorded against it (validCICheck
 // reads them), and each pull request of that repository whose head the commit is or was
@@ -78,12 +75,6 @@ type prExpiry struct {
 	multiKey, isFormer bool
 }
 
-// checkStatesCIAt reads each listener record once per pull request number in the
-// head's repository. It keeps the expiry of each pull request row, including when
-// a fork and its parent share a listener record. Ordinary checks use the folded
-// runs. A fallback needs affirmative absence evidence from the raw records;
-// a former head can keep its stored proof after those records expire.
-// An overflow keeps its deadline, but a read failure takes precedence for retry.
 func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head checkStateHead) (map[string]checkStateCI, ciExpiry, error) {
 	var proved []int
 	for i := range head.checks {
@@ -141,10 +132,9 @@ type headCIRecords struct {
 	retained *cistore.State
 	problem  string
 	settled  bool
-	expired  bool // every expected record was missing, without a read error
+	expired  bool
 }
 
-// readHeadCIRecords verifies each snapshot before any folding: a fold discards its settlement hash.
 func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head checkStateHead) headCIRecords {
 	owner, repo, named := strings.Cut(head.repo, "/")
 	if !named {
@@ -231,9 +221,7 @@ type listenerCIJob struct {
 	problem string
 }
 
-// job allows a fallback only from verified records with no counted run. An ignored
-// job still requires verification, but cannot supply a counted run. For other jobs,
-// a foreign or unknown App is unread because the bucket collapses Apps under one name.
+// The bucket collapses App identities by job name, so a foreign or unknown App cannot prove absence.
 func (b headCIRecords) job(name string, ignoreRun bool) listenerCIJob {
 	if b.problem != "" {
 		return listenerCIJob{problem: b.problem}

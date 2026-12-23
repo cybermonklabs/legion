@@ -149,7 +149,6 @@ go_library(
 # declares.
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-# These tests invoke dispatch with the Bun dependencies declared by api_dispatch_cli_test.
 DISPATCH_CLI = [
     "TestAReadingIsAChildNodeOfTheDecisionItReads",
     "TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch",

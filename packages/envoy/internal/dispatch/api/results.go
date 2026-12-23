@@ -586,7 +586,6 @@ func (s *server) recordResultUnderOwnerLocks(
 	if indexed != resolved.indexedCheck {
 		return recordedCheckResult{}, indexed, errStaleResolution
 	}
-	// The locked version is the same one the listener absence proof was made for.
 	if err := refuseCheckProvedByCI(ctx, tx, resolvedCheck{checkBlockRef: check, checkResolution: resolved}, input.Commit); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}

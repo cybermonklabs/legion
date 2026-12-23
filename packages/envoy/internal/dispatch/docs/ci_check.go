@@ -146,7 +146,7 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 	return ciCheckRuleRecorded, nil
 }
 
-// An agent's fallback result must not decide the check at a different head.
+// Fallback results are head-specific, so they do not freeze the block's CI rule.
 func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
 	var recorded bool
 	if err := q.QueryRow(ctx, `

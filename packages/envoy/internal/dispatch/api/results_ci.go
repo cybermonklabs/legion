@@ -27,11 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A job named in ci_check decides at each head where it runs. A result recorded for
-// a verified absent job does not change the rule at other heads. A read without a
-// named commit uses the pull requests the check applies to; a named read uses the
-// issue-wide heads in the check's repository scope. The merge gate does not list
-// check runs: its snapshot can veto a fallback but cannot establish job absence.
+// The merge gate's snapshot can veto a fallback but cannot prove absence because it does not list check runs.
 
 // ciReadDeadline bounds the whole read of the check runs of every head of one results read, the
 // token mints and every page together: the route is read inside a role's turn and inside the

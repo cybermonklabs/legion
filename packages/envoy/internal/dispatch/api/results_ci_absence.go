@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// resolveResultCommit resolves the tested repository before taking result-owner locks. A retry
-// must resolve it again: the check may have changed its CI job or repository.
 func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, checkRepo *string, sha string, rememberCI bool) (checkResolution, error) {
 	resolution := check.checkResolution
 	ci, err := isCIResultCheck(ctx, s.deps.Store.Pool, check)
@@ -148,9 +146,7 @@ func supersessionOf(run *ciRun) ciSupersedingRun {
 	return ciSupersedingRun{id: run.id, outcome: ciSupersededOther}
 }
 
-// A higher run ID decides even if the outcome changes. On the same run, completed
-// evidence takes precedence and a conflicting failure is not cleared by a pass.
-// Keep the row update in markCISupersession ordered the same way.
+// Match the predicate in markCISupersession so the reader and writer rank the same evidence.
 func supersessionAdvances(old, seen ciSupersedingRun) bool {
 	if old.id != seen.id {
 		return seen.id > old.id
@@ -169,8 +165,6 @@ func isLegionSuiteJob(repo, name string) bool {
 	return name == "ci" && strings.EqualFold(repo, "cybermonklabs/legion")
 }
 
-// The settler and the result writer record supersession. Results GETs and the merge gate
-// read current and stored authority without changing either.
 func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords, check displaymodel.CheckBlock,
 	name string, at delivery.NewestHead, keepExpired, rememberCI bool, words lineWords,
 ) (checkStateCI, error) {
@@ -243,8 +237,6 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 	return checkStateCI{}, nil
 }
 
-// bridgeCIHeads groups all pull requests that the listener records at one head. A named read
-// can still ask about a former head of an open pull request, not an arbitrary commit.
 func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *comparisonReader) (map[ciHeadKey]checkStateHead, error) {
 	attributed, err := reader.attributedHeads(ctx, issue)
 	if err != nil {

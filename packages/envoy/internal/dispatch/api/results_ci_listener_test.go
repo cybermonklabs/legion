@@ -430,7 +430,6 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 					if got := settlerAt(); got != want {
 						t.Fatalf("the %s rerun before eviction reads %q, want %q", conclusion, got, want)
 					}
-					// A writer that still holds the older listener record must not replace the marker.
 					f.set(first, true, nil)
 					if response := post(); response.Code != http.StatusConflict {
 						t.Fatalf("a stale result write must still refuse the fallback: %d %s", response.Code, response.Body.String())
@@ -772,8 +771,6 @@ func TestRetainedCIAtAMergedHeadDecidesAnEarlierFallbackAfterEviction(t *testing
 				t.Fatalf("record at an absent job: %d %s", response.Code, response.Body.String())
 			}
 			writeHead(t, database, repo, 70, headCommit, "merged", issue.Key)
-			// The late settlement uses intake's actual final-head writer. The bucket
-			// then expires without a settler having processed this now-merged PR.
 			if err := delivery.RecordMergedHeadCI(t.Context(), database.Pool, repo, 70, headCommit, settledBridgeFixture("failure"), "settlement"); err != nil {
 				t.Fatal(err)
 			}
@@ -798,8 +795,6 @@ func TestRetainedCIAtAMergedHeadDecidesAnEarlierFallbackAfterEviction(t *testing
 	}
 }
 
-// Run the same two checks on a broken revision before running them on the revision
-// the tester reports. GitHub's independent failure is not the tester's local failure.
 func runBridgeCheckoutTests(t *testing.T) string {
 	t.Helper()
 	checkout, git := resultGitFixture(t)

@@ -955,14 +955,6 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 	return strings.ToLower(*repo)
 }
 
-// checkStateSubjects is the subjects of an issue whose stored heads are heads: the head of each open pull
-// request, and each former head of an open pull request, read across every case spelling of its
-// row's repository (check_states_repo_spellings) and kept only where it is of the pull request's
-// open lifetime: no row of the pull request under any spelling closed or reopened (closed_at,
-// opened_at), or the push that left the head came after the latest of those. A pull request at a
-// head now and at the same head before (a force push back) is at it once, as its open head. The
-// subjects are in order of repository and commit.
-//
 // A subject is keyed by the repository of its commit (delivery.AttributedHead.Repo), and each pull
 // request at it carries the repository its row is keyed under (checkStatePullRequest.rowRepo): the
 // two differ for a pull request of a fork's parent, whose row is the parent's (PullRepo) while its

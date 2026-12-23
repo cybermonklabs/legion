@@ -112,8 +112,7 @@ const fallbackCommitScope = `check_artifact_id = $1::uuid and check_block_id = $
 const fallbackSupersessionScope = fallbackCommitScope +
 	` and (check_version = $5 or check_sha256 = $6 or check_version = any($7::integer[]))`
 
-// The SQL keeps the equality shortcuts from checkWordsMoved. For rows with both
-// stamps changed, it also accepts versions whose stored check wording still matches.
+// Match checkWordsMoved so stored authority and result reads use the same check wording.
 func equivalentFallbackVersions(ctx context.Context, q queryer, check *displaymodel.CheckBlock, repo, sha string) ([]int32, error) {
 	rows, err := q.Query(ctx, `select distinct check_version from check_results where `+fallbackCommitScope+`
 		and check_version <> $5 and check_sha256 <> $6`, check.ArtifactID, check.BlockID, repo, sha, check.Version, check.SHA256)

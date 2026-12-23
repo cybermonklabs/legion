@@ -866,7 +866,6 @@ const PLAN_TASK_WRITE_RULES =
   "Dispatch reads attests and pull_request from block schema 20 and workspace from 22; it refuses to introduce pull_request before schema 23, and attests and workspace before schema 24. " +
   PLAN_ROLE_WRITE_RULE;
 
-/** When Dispatch accepts and counts an agent result for a CI check, shared by both result tools. */
 const CHECK_PROVED_BY_CI =
   "Dispatch records your result for a check with `ci_check` only if it verifies that the named job had " +
   "no runs or only skipped runs at the repository and commit you tested. Dispatch ignores runs of the `ci` job in " +

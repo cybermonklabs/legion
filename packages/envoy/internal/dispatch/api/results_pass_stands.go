@@ -190,7 +190,7 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	var subjects []headSubject
 	for head, ci := range compared.ci {
 		if head.commit == basis.Commit && ci == nil && (basis.Repo == "" || strings.EqualFold(head.repo, basis.Repo)) {
-			// An explicitly absent job at the named commit makes repository identity relevant.
+			// Two repositories can share a commit, but a fallback counts only in the tested repository.
 			for candidate := range compared.ci {
 				if candidate.commit == basis.Commit && (basis.Repo == "" || strings.EqualFold(candidate.repo, basis.Repo)) {
 					subjects = append(subjects, headSubject{basis: basis, repo: candidate.repo})
