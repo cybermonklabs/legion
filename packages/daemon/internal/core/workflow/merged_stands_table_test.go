@@ -254,8 +254,8 @@ func msDefects(want ...Defect) func(t *testing.T, start, got State, effects []Ef
 }
 
 const (
-	msFailureOnMainA  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step, and every task that step fails, [a], is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass."
-	msFailureOnMainM  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task m's step, and every task that step fails, [m], is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass."
+	msFailureOnMainA  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step, and every task that step fails, [a], counts as merged, so no return can take that work back. Nothing was sent back. Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass."
+	msFailureOnMainM  = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task m's step, and every task that step fails, [m], counts as merged, so no return can take that work back. Nothing was sent back. Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass."
 	msLinkedUndecided = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step, and task c's own pull request holds no review decision of this round, so the request names no task that step fails. Nothing was recorded. Review task c's own pull request: approve it, or request changes there and name the tasks that fail."
 )
 
@@ -268,8 +268,6 @@ func TestMergedStandsTable(t *testing.T) {
 	linked := []PullRequest{msLinkedRejected}
 	b1 := msIntegration(PullRequestMerged, msDecision(DecisionApproved, "c1"), linked)
 	b1After, _ := Step(b1, NewReport(200, msReviewerReport("c", "c1", "rev-1")))
-	issueBase := msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, true)
-	issueBase.PullRequest.MergedIntoIssueBase, issueBase.Tasks[0].PullMergedIntoIssueBase = true, true
 	for _, c := range []struct {
 		name  string
 		start State
@@ -284,9 +282,6 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "m", Role: Tester, Head: "m1", Why: "Step 2 (tester) of task m of L-7 failed task m, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
-		{name: "row7_c1_control_issue_base", start: issueBase, event: NewReport(200, msTesterReport("m", "m1", nil)),
-			want: []string{"task m: at=1 state=running wait= pass=1 pull=merged joinAttempt=0", "evidence m<-m fail",
-				"effect owe_task task=m place=1", "effect open", "effect notice", "effect end_step task=m result=failed returnedTo=1"}},
 		{name: "row7_c2_own_reviewer_merged",
 			start: msImplementing(PullRequestMerged, implReview, 2, Reviewer, "v", msDecision(DecisionChangesRequested, "m1"), nil, true),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
@@ -462,7 +457,7 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect refuse 409 HANDOFF_NO_PULL_REQUEST"},
 			also: msRefusedUnchanged("pull request o/r#12 of task m is merged at head m0, not at this completion's commit m1, so this completion cannot move the task; nothing was recorded. " +
 				"If m0 holds your work, complete again with a report whose head is m0; otherwise tell your architect what m0 lacks: it stops task m with stop_task, then gives a plan version with a new task in its place for that work.")},
-		{name: "site_i_go_only_merged_into_issue_branch_own_head_applies", start: msImplementer(msIntoIssue(msOwnPull(PullRequestMerged, "m", "m1")), ""),
+		{name: "site_i_go_only_merged_own_head_applies", start: msImplementer(msOwnPull(PullRequestMerged, "m", "m1"), ""),
 			event: NewReport(200, msImplementerReport()),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull= joinAttempt=0",
 				"effect owe_task task=m place=2", "effect open", "effect notice", "effect end_step task=m result=passed returnedTo=0"}},
@@ -478,9 +473,4 @@ func TestMergedStandsTable(t *testing.T) {
 			}
 		})
 	}
-}
-
-func msIntoIssue(pr PullRequest) PullRequest {
-	pr.MergedIntoIssueBase = true
-	return pr
 }

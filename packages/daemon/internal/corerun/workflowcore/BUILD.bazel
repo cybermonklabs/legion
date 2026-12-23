@@ -95,6 +95,8 @@ go_test(
         "scope_test.go",
         "settle_fixpoint_test.go",
         "settle_subject_test.go",
+        "sign_off_acceptance_first_test.go",
+        "sign_off_reentry_test.go",
         "sign_off_rows_test.go",
         "source_time_kinds_test.go",
         "source_time_test.go",

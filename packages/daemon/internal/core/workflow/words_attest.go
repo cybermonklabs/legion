@@ -86,7 +86,7 @@ func mergedDefectWords(issue, task string, place int64, role, failed, summary, r
 }
 
 func failureOnMainWords(pull, head, task string, failed []string) string {
-	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
+	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, counts as merged, so no return can take that work back. Nothing was sent back. "+
 		"Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass.", pull, head, task, failed)
 }
 
@@ -103,9 +103,6 @@ func closedPullRequestWords(task string, pr PullRequest) string {
 
 func mergedAtAnotherHeadWords(task, commit string, pr PullRequest) string {
 	next := fmt.Sprintf("otherwise tell your architect what %s lacks: it stops task %s with stop_task, then gives a plan version with a new task in its place for that work.", pr.Head, task)
-	if pr.MergedIntoIssueBase {
-		next = "otherwise open a pull request of the task's branch to its base and complete again."
-	}
 	return fmt.Sprintf("pull request %s of task %s is merged at head %s, not at this completion's commit %s, so this completion cannot move the task; nothing was recorded. "+
 		"If %s holds your work, complete again with a report whose head is %s; %s",
 		prName(pr.Repo, pr.Number), task, pr.Head, commit, pr.Head, pr.Head, next)

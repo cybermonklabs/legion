@@ -184,7 +184,7 @@ func aTaskVerifies(tasks []Task) bool {
 }
 
 func onMainByOwnPullRequest(t Task) bool {
-	return t.PullState == PullRequestMerged && !t.PullMergedIntoIssueBase
+	return t.PullState == PullRequestMerged
 }
 
 func onMain(t Task) bool {
@@ -1114,9 +1114,10 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 
 func (st *stepping) settleAttestations() {
 	for range len(st.s.Tasks) + 1 {
-		effects, done, verifying := len(st.effects), doneTasks(st.s.Tasks), verifyingWaits(st.s.Tasks)
+		before, effects := st.s.Tasks, len(st.effects)
+		st.settleSignOffs()
 		st.settlePass()
-		if len(st.effects) == effects && doneTasks(st.s.Tasks) == done && verifyingWaits(st.s.Tasks) == verifying {
+		if len(st.effects) == effects && doneTasks(st.s.Tasks) == doneTasks(before) && verifyingWaits(st.s.Tasks) == verifyingWaits(before) {
 			return
 		}
 	}
@@ -1169,8 +1170,24 @@ func (st *stepping) settlePass() {
 		if merged {
 			worked.Result = ResultFailed
 		}
+		if step.Phase == Accepting {
+			ended = Notice{}
+		}
+		owed := len(st.effects)
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked)
+		st.acceptedMove(step.Phase, t, owed)
+	}
+}
+
+func (st *stepping) acceptedMove(p Phase, t Task, owed int) {
+	if p != Accepting {
+		return
+	}
+	for i := owed; i < len(st.effects); i++ {
+		if e := &st.effects[i]; (e.Kind == EffectOweTask || e.Kind == EffectAwaitAgent) && e.Owe.Task == t.ID {
+			e.Owe.Accepted = t.At - 1
+		}
 	}
 }
 
