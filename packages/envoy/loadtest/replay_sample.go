@@ -49,7 +49,6 @@ func readHeadReplayPending(ctx context.Context, tx pgx.Tx) (int, error) {
 	err := tx.QueryRow(ctx, `with marked as (
 		select distinct key from public.search_upkeep_marks
 		where source = any($1) and source = 'issue_text'
-		  and pg_visible_in_snapshot(xid, pg_current_snapshot())
 	)
 	select count(*), array(select key from marked)
 	from public.embedding_queue q

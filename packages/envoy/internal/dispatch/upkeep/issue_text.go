@@ -30,7 +30,6 @@ type IssueTextState struct {
 	markIDs []int64
 }
 
-// issueTextMarks reads marks by row visibility alone, as firstMarks does.
 var issueTextMarks = `select m.key, m.source, m.id, m.xid, m.written_at,
 	encode(sha256(convert_to(body.text, 'UTF8')), 'hex'), case when $3 then body.text end,
 	coalesce(octet_length(vt.markdown_text), 0)
