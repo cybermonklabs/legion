@@ -469,9 +469,11 @@ func TestARecreatedRecordKeepsItsNewClaimAndRequestDuringRetirement(t *testing.T
 				}
 			}
 			if boundary == "after the request read" {
+				// The pass reads the request it answers last in its lookup, just before the answer's
+				// GitHub read, so the record is made again after that read.
 				writer := h.interposeProofWriter()
-				writer.afterRequests = func() {
-					writer.afterRequests = nil
+				writer.afterLookup = func() {
+					writer.afterLookup = nil
 					recreate()
 				}
 				h.verifyPass()
