@@ -79,6 +79,117 @@ private theorem workerSend : TimedFleet.Step staged .daemon (.send workerId) sen
   .send _ _ workerTicket _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
     (.sendStart _ workerId ⟨startKey, .worker, .pending⟩ activeIssue rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
 
+private theorem capturesSend : unsolicitedRules.permitsDrainFleet workerStaged (.send workerId) sentWorkerFleet := by
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    by_cases atId : id = 9
+    · subst id
+      by_cases atIssue : i = 0
+      · subst i
+        have exactEffect : (⟨9, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+          Option.some.inj queued
+        subst effect
+        exact ⟨rfl, rfl, activeIssue, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+      · change (match (workerStaged.native.drain.rows i).effects (.start, 9) with
+          | some entry => if 0 = i ∧ sentWorkerFleet.sent 9 = some () then
+              some { entry with kind := .executionGrant } else none
+          | none => none) = some effect at queued
+        cases old : (workerStaged.native.drain.rows i).effects (.start, 9) <;>
+          simp [old, Ne.symm atIssue] at queued
+    · simp [NativeDrain.captureQueue, workerId, atId] at queued
+  · rintro i ⟨kind, id⟩ recorded
+    cases kind <;> try cases recorded
+    have atId : id = 9 := by
+      by_cases same : id = 9
+      · exact same
+      · simp [NativeDrain.captureCommit, workerId, Ne.symm same] at recorded
+    subst id
+    have atIssue : i = 0 := by
+      change decide (0 = i ∧ some startKey = some startKey) = true at recorded
+      simpa [eq_comm] using recorded
+    subst i
+    refine ⟨?_, fun _ => rfl⟩
+    intro effect found
+    have exactEffect : (⟨9, .start, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+      Option.some.inj found
+    subst effect
+    exact ⟨activeIssue, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+
+def workerSent : RuleRunner.State := {
+  workerStaged with
+  fleet := sentWorkerFleet
+  native := workerStaged.native.captureFleet staged (.send workerId) sentWorkerFleet }
+
+theorem unauthorizedNativeSend :
+    RuleRunner.Step unsolicitedRules workerStaged .daemon (.fleet (.send workerId)) workerSent := by
+  have authorized : unsolicitedRules.permitsNativeFleet workerStaged (.send workerId) sentWorkerFleet := by
+    refine ⟨trivial, trivial, ?_⟩
+    intro attempt found
+    have same : (⟨startKey, .worker, .pending⟩ : Attempt) = attempt := Option.some.inj found
+    subst attempt
+    exact ⟨Or.inl ⟨activeIssue, rfl, rfl, Or.inl rfl⟩, unsolicitedRules.permitsEpochZero _ _ rfl⟩
+  exact .fleet _ (.native workerSend) (by intro _ attached; cases attached) rfl trivial (Or.inl rfl)
+    authorized capturesSend
+
+#print axioms unauthorizedNativeSend
+
+def workerBuffered : RuleRunner.State := {
+  workerSent with native := workerSent.native.ingest workerSent.fleet.now (.ready workerId) }
+
+theorem unauthorizedNativeReady :
+    RuleRunner.Step unsolicitedRules workerSent .daemon (.ingress (.ready workerId)) workerBuffered :=
+  .ingress _ _ rfl
+
+private def readyWorld : World := { workerSentWorld with
+  daemon := { workerSentWorld.daemon with
+    attempts := put workerSentWorld.daemon.attempts workerId (some ⟨startKey, .worker, .running⟩) } }
+
+private def readyFleet := NativeTiming.acceptReady workerBuffered.fleet workerId workerTicket readyWorld
+
+private theorem capturesReady :
+    unsolicitedRules.permitsDrainFleet workerBuffered (.connected workerId) readyFleet := by
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> cases captured
+  · rintro i ⟨kind, id⟩ recorded
+    cases kind <;> try cases recorded
+    have atId : id = 9 := by
+      by_cases same : id = 9
+      · exact same
+      · simp [NativeDrain.captureCommit, workerId, Ne.symm same] at recorded
+    subst id
+    have atIssue : i = 0 := by
+      change decide (0 = i ∧ some (⟨startKey, .worker, .running⟩ : Attempt) =
+        some ⟨startKey, .worker, .running⟩) = true at recorded
+      simpa [eq_comm] using recorded
+    subst i
+    refine ⟨?_, fun _ => rfl⟩
+    intro effect found
+    have exactEffect : (⟨9, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+      Option.some.inj found
+    subst effect
+    exact ⟨activeIssue, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+
+def workerRunning : RuleRunner.State := {
+  workerBuffered with
+  fleet := readyFleet
+  native := { workerBuffered.native.captureFleet workerBuffered.fleet (.connected workerId) readyFleet with
+    pendingInput := none } }
+
+theorem unauthorizedNativeTurn :
+    RuleRunner.Step unsolicitedRules workerBuffered .daemon (.acceptReady workerId) workerRunning ∧
+      (world workerRunning).daemon.attempts workerId = some ⟨startKey, .worker, .running⟩ := by
+  have current : unsolicitedRules.authorizesReady workerBuffered workerTicket :=
+    ⟨Or.inl ⟨activeIssue, rfl, rfl, Or.inl rfl⟩, Or.inr (unsolicitedRules.permitsEpochZero _ _ rfl)⟩
+  have receives : Move workerSentWorld .daemon (.receiveRunning workerId) readyWorld :=
+    .receiveRunning _ _ ⟨startKey, .worker, .pending⟩ activeIssue rfl rfl rfl rfl rfl
+  exact ⟨.acceptReady _ _ _ _ rfl ⟨rfl, rfl, rfl⟩ rfl current (by decide) receives
+    (by intro _ attached; cases attached) capturesReady, rfl⟩
+
+#print axioms unauthorizedNativeReady
+#print axioms unauthorizedNativeTurn
+
 /-- The unauthorized intent is a real pending worker and the ordinary send
 transition addresses the same attempt. -/
 theorem workerFaultReachesSend :
