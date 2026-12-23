@@ -9,6 +9,12 @@ on:
       ci_run_id:
         type: string
         required: false
+      main_ci_run_id:
+        type: string
+        required: false
+      main_ci_attempt:
+        type: string
+        required: false
     outputs:
       release_sha:
         description: The tested main commit that matches this run's source claims and still needs a release
@@ -33,6 +39,37 @@ jobs:
     steps:
       - name: Require the exact main ref
         run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - name: Verify the exact main CI completion
+        if: inputs.main_ci_run_id != '' || inputs.main_ci_attempt != '' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ inputs.main_ci_run_id }}
+          CI_ATTEMPT: ${{ inputs.main_ci_attempt }}
+        run: |
+          [[ "$CI_RUN_ID" =~ ^[1-9][0-9]*$ && "$CI_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID")
+          suite=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" \
+            --arg id "$CI_RUN_ID" --arg attempt "$CI_ATTEMPT" '
+              select((.id | tostring) == $id and (.run_attempt | tostring) == $attempt and
+                .repository.full_name == $repo and .head_repository.full_name == $repo and
+                .path == ".github/workflows/ci.yaml" and .event == "workflow_dispatch" and
+                .head_branch == "main" and .head_sha == $sha and
+                .status == "completed" and .conclusion == "success") | .check_suite_id
+            ' <<< "$run")
+          [[ "$suite" =~ ^[1-9][0-9]*$ ]]
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          gh run download "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" -n event-fields -D "$dir"
+          jq -es --arg sha "$GITHUB_SHA" '
+            length == 1 and (.[0] | .event_name == "workflow_dispatch" and .sha == $sha and
+              .ref == "refs/heads/main" and (.inputs | type == "object" and
+              (.job // "") == "" and (.["two-builds-previous"] // "") == "" and
+              ((.["formal-models-deep"] // "false" | tostring) == "false")))
+          ' "$dir/event-fields.json" >/dev/null
+          passed=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
+            --jq ".check_runs[] | select(.check_suite.id == $suite and .name == \"ci-ok\" and .conclusion == \"success\") | true")
+          [[ -n "$passed" ]]
       - name: Wait for the bypass CI run to finish
         id: relay
         if: inputs.ci_run_id != ''

@@ -17,6 +17,7 @@ import (
 const (
 	repository    = "cybermonklabs/legion"
 	packagesFile  = "release.yaml"
+	arrivalFile   = "release-admission.yaml"
 	listenerFile  = "release-envoy-listener.yaml"
 	infraFile     = "release-envoy-infra.yaml"
 	providerFile  = "aws-provider.yaml"
@@ -61,7 +62,8 @@ func (r recordedRun) ended(conclusion string) recordedRun   { r.conclusion = con
 func (r recordedRun) on(branch string) recordedRun          { r.branch = branch; return r }
 func (r recordedRun) payload() object {
 	return object{"id": r.id, "name": r.name, "path": ".github/workflows/" + r.file, "event": r.event,
-		"head_branch": r.branch, "head_sha": r.sha, "conclusion": r.conclusion, "head_repository": object{"full_name": repository}}
+		"head_branch": r.branch, "head_sha": r.sha, "conclusion": r.conclusion, "run_attempt": 1,
+		"head_repository": object{"full_name": repository}}
 }
 
 type stringList []string
@@ -157,7 +159,7 @@ func loadWorkflows(t *testing.T) workflows {
 	root, err := filepath.Abs(root)
 	must(t, err)
 	w := workflows{root: root, docs: make(map[string]workflow)}
-	for _, file := range []string{packagesFile, listenerFile, infraFile, providerFile, treeGateFile, candidateFile, workerFile, ciFile} {
+	for _, file := range []string{packagesFile, arrivalFile, listenerFile, infraFile, providerFile, treeGateFile, candidateFile, workerFile, ciFile} {
 		data, err := os.ReadFile(filepath.Join(root, ".github", "workflows", file))
 		must(t, err)
 		if file == ciFile {
@@ -304,6 +306,11 @@ func (w workflows) productionSlot(t *testing.T, run recordedRun, source *recorde
 		return slot{}, ctx
 	}
 	return readSlot(t, doc.Concurrency, ctx), ctx
+}
+
+func (w workflows) arrivalContext(t *testing.T, run recordedRun, source *recordedRun) object {
+	t.Helper()
+	return w.context(t, run, arrivalFile, source)
 }
 
 type slot struct {

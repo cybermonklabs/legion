@@ -91,8 +91,8 @@
 #      19. has a check run in its own check suite, named ci-ok (dispatch) for a dispatch and
 #          ci-ok for a push, that concluded success,
 #      20. and merged the member: the member head is a parent, other than the first, of a merge
-#          commit in the run's head's first-parent history, above the first commit of that
-#          history that main's first-parent history, as read from the push's head, holds,
+#          commit reachable from the run head and not reachable from the first common
+#          commit in the run head's and landing's first-parent histories,
 #      21. and this push moved main forward to the head, as in part 13.
 # Neither 1 nor 2 alone is enough: a merge-group run that failed or was cancelled leaves no
 # passing ci-ok, and a passing ci-ok on a commit that is the head of no merge-group run came from
@@ -191,17 +191,16 @@
 #     force-march/, which GitHub reports with the bare tag name as its branch. It refuses no
 #     re-run, since ci-ok runs again in any attempt a train actor starts; part 17 reads every
 #     attempt for that.
-#   * 20: the member is what the run merged and tested. A train merges its members one merge each,
-#     each on the first parent of the next, or all in one octopus merge, and either way each
-#     member head is a parent of a merge other than its first. Above main's commit the merges are
-#     the train's or the staging's own; a train built on the group before it holds that group's
-#     merges too, which its run tested as well. Below main's commit, a merge's other parents are
+#   * 20: a train can merge its members along a first-parent chain, in one octopus merge, or
+#     on the other side of a bridge whose first parent names main.
+#     In each case a merge above the common base must have the member as a non-first parent.
+#     A train built on the preceding group holds that group's merges too, which its run tested.
+#     Below main's commit, a merge's other parents are
 #     work main already holds, which this run did not merge. A run head GitHub no longer serves,
 #     or a run head history that holds no commit of the push's head's history, bounds nothing and
 #     does not count. The workflow reads both histories as deep as it takes them to meet, from
-#     100 commits and doubling, so the read goes as deep as the run's members are many; at
-#     TRAIN_HISTORY_LIMIT commits (3,200) it stops, and a member whose squash lands that far above
-#     the train's base starts a run, its reason naming the limit.
+#     100 commits and doubling, so the read can find both the base and the claimed member;
+#     at TRAIN_HISTORY_LIMIT commits (3,200) it stops.
 #   * 21: as part 13: a force-push of main back to an earlier member's squash has a head whose
 #     trailers still name the run, and takes off main what landed after it.
 # D trusts the trailers as far as GitHub's merge record and the run's own history bear them out:
@@ -331,7 +330,8 @@
 #                 "path": "…", "event": "…", "headBranch": "…", "headSha": "…", "conclusion":
 #                 "success|failure|…|null", "triggeringActor": "…", "ciOk": [{"name": "…",
 #                 "conclusion": "…"}, …], "inputs": {…} or null, "attempts": […], "latestJobs": […]
-#                 or null, "history": [{"sha": "…", "parents": ["…", …]}, …]}, or null for a message with no
+#                 or null, "history": [{"sha": "…", "parents": ["…", …]}, …],
+#                 "bridgeMember": "<member head or empty>"}, or null for a message with no
 #                 trailer `Train-Run: <digits>` or more than one, and for a run GitHub answers 404
 #                 for. From:
 #                   git interpret-trailers --parse --no-divider <<<"$HEAD_MESSAGE"
@@ -341,7 +341,9 @@
 #                   git fetch --filter=tree:0 --depth=<n> origin <headSha>
 #                   git log --first-parent -n <n> --format='%H %P' <headSha>
 #                 n is 100, doubled, with HEAD_HISTORY_FILE read again as deep, until the two
-#                 histories hold a commit in common, or until TRAIN_HISTORY_LIMIT.
+#                 histories hold a commit in common and the member is found, or until
+#                 TRAIN_HISTORY_LIMIT. bridgeMember names a proven non-first merge parent
+#                 above the base when the run's first-parent history alone cannot prove it.
 #                 It also reads the ci-ok check runs of its own check suite, at its head, by the name ci-ok
 #                 takes on its event (`ci-ok` on a push, `ci-ok (dispatch)` on a dispatch):
 #                   gh api "repos/$GITHUB_REPOSITORY/commits/<headSha>/check-runs?check_name=<name>&filter=all&per_page=100" \
@@ -737,8 +739,8 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
       "names \($named), whose head's first-parent history, read to its limit of \($limit) commits, holds none of the \($main | length) read from this push's head"
     elif $k == null then
       "names \($named), whose head's first-parent history, \($history | length) commit(s) read, holds none of the \($main | length) read from this push's head"
-    elif (any($history[0:$k][]; any(.parents[1:][]; . == $member.sha)) | not) then
-      "names \($named) and member #\($member.number) \($member.sha), which no merge in that run's head's first-parent history above \($history[$k].sha), its first commit on main, has as a parent other than its first"
+    elif $run.bridgeMember != $member.sha and (any($history[0:$k][]; any(.parents[1:][]; . == $member.sha)) | not) then
+      "names \($named) and member #\($member.number) \($member.sha), which no merge in that run's history above \($history[$k].sha), its first commit on main, has as a parent other than its first"
     elif (any($main[1:][]; .sha == $before) | not) then
       "names \($named) and member #\($member.number) \($member.sha), which that run merged, but this push did not move main forward to it: it moved main from \($before), which the head's first-parent history does not hold below it"
     else null

@@ -56,8 +56,9 @@ A pull request that is not a draft runs the cheap checks on each push and on eac
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
 The push trigger names the merge bot's staging branches alone; `ci.yaml` does not run on a push to `main`.
 The bypass checker dispatches main with `migration-base` for a direct push whose head has no qualifying merge queue, train or merge bot evidence.
-A squash with the hand train's `Train-Run` and `Train-Member` trailers does not dispatch main CI.
-Only the group's final tree is tested, and the release check uses that result instead of requesting a second run.
+The bypass checker skips a train squash when GitHub's merge record and a passing group run verify the member named by `Train-Run` and `Train-Member`.
+The hand train writes these trailers, and the merge bot writes the same pair at cutover.
+The release check tests tree equality separately: it does not infer that every member's squash has the group's tested tree.
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 

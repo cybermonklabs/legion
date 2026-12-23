@@ -4,16 +4,16 @@ name: CI (main bypass check)
 # direct push, a ruleset bypass. ci.yaml runs on no push to main, since the queue tests a tree
 # before it lands, and its daily scheduled run tests such a commit only when it next runs, and
 # GitHub can start that run hours after its cron time; it tests main's tip then; this check
-# tests it at its push. The hand train tests its final tree before landing,
-# so intermediate squashes get no main CI and the last needs no second run.
+# tests it at its push. A passing group run that merged a member accounts for
+# that member's squash. Only a tree the group tested can release.
 #
 # Why the head alone answers for the push: a passing run of the tree the head names tested main
 # as the push leaves it, every commit the push carried included. The queue lands a group by
 # pushing that group's own tested head onto main. The merge train tests its group on a
 # force-march/ branch and squash-merges the group's pull requests onto main, so the landing's
 # commits name the trees of the group's merges, the last one the tree the group run passed. The
-# merge bot tests a staging ref of main and its batch. Pushes without the hand
-# train's trailers use the bypass rules in .github/scripts/main-bypass-check.sh.
+# merge bot tests a staging ref of main and its batch. The bypass rules verify
+# those runs and the pull request GitHub merged at the push's head.
 #
 # A workflow_dispatch made with this job's GITHUB_TOKEN does create a run, unlike most events that
 # token causes (docs.github.com, "Triggering a workflow from a workflow"), and `actions: write` is
@@ -80,13 +80,6 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
-      - name: Classify the main landing
-        id: train
-        shell: bash
-        run: |
-          landing=$(.github/scripts/release-tree-check.sh --landing-kind)
-          echo "landing=$landing" >> "$GITHUB_OUTPUT"
-
       # `shell: bash` runs the step as `bash --noprofile --norc -eo pipefail {0}`; naming no
       # shell would run it as `bash -e {0}`, which has no `pipefail` (docs.github.com, "Workflow
       # syntax for GitHub Actions", the default shell table). Each read below is a command whose
@@ -97,7 +90,6 @@ jobs:
       # outcome this backstop exists to prevent. main-bypass-check.test.sh holds every `run:` step
       # of this workflow to that shell.
       - name: Start ci.yaml when this push's head was never tested
-        if: steps.train.outputs.landing == 'direct'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -253,8 +245,9 @@ jobs:
           # neither and does not count.
           TRAIN_RUN_FILE="$RUNNER_TEMP/main-bypass-train-run.json"
           echo null > "$TRAIN_RUN_FILE"
-          train_run_id=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C / interpret-trailers --parse --no-divider <<<"$HEAD_MESSAGE" |
-            jq -nRr '[inputs | capture("^Train-Run: (?<id>[0-9]+)$") | .id] | if length == 1 then .[0] else empty end')
+          train_trailers=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C / interpret-trailers --parse --no-divider <<<"$HEAD_MESSAGE")
+          train_run_id=$(jq -nRr '[inputs | capture("^Train-Run: (?<id>[0-9]+)$") | .id] | if length == 1 then .[0] else empty end' <<<"$train_trailers")
+          train_member_head=$(jq -nRr '[inputs | capture("^Train-Member: #[0-9]+ (?<sha>[0-9a-f]{40})$") | .sha] | if length == 1 then .[0] else empty end' <<<"$train_trailers")
           if [ -n "$train_run_id" ]; then
             if train_run=$(gh_wait_reset --stderr "$RUNNER_TEMP/train-run-read" gh api "repos/$GITHUB_REPOSITORY/actions/runs/$train_run_id" \
               --jq '{id, path, event, headBranch: .head_branch, headSha: .head_sha, conclusion, triggeringActor: .triggering_actor.login, runAttempt: .run_attempt, checkSuiteId: .check_suite_id}'); then
@@ -272,6 +265,7 @@ jobs:
               fi
               train_history='[]'
               train_ci_ok='[]'
+              bridge_member=''
               # train_parents <n>: the run's head and the n - 1 commits under it, first parents
               # only, each with its parents, as JSON.
               train_parents() {
@@ -279,20 +273,32 @@ jobs:
                   jq -nRc '[inputs | split(" ") | map(select(. != "")) | {sha: .[0], parents: .[1:]}]'
               }
               if git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$train_head" </dev/null; then
-                # The run's head's history is read down to the first commit the push's head's
-                # history holds, the train's base on main. The merges above that base are the
-                # run's members, one each, and the push's head is a member's squash above the
-                # same base, so the read goes as deep as the run's members are many, not a fixed
-                # 100. From 100, each round doubles both reads, the run's head's and the push's
-                # head's, until they meet, or until TRAIN_HISTORY_LIMIT commits, a train larger
-                # than any landed (a window holds about 220), past which no base is found and the
-                # push gets a run. A deeper fetch of either head also lifts any shallow edge an
-                # earlier fetch left on its line.
+                # A shallow fetch can reach the main base before it reaches a member on the
+                # other side of the staging bridge. Double both histories until the base and
+                # member are visible, or stop at TRAIN_HISTORY_LIMIT and leave the claim unproved.
                 depth=100
                 train_history=$(train_parents "$depth")
-                while ! jq -e --slurpfile main "$HEAD_HISTORY_FILE" \
-                  '[$main[0][].sha] as $on_main | any(.[]; .sha | IN($on_main[]))' <<<"$train_history" >/dev/null &&
-                  [ "$depth" -lt "$TRAIN_HISTORY_LIMIT" ]; do
+                while :; do
+                  train_base=$(jq -r --slurpfile main "$HEAD_HISTORY_FILE" '
+                    [$main[0][].sha] as $on_main | first(.[] | .sha | select(IN($on_main[]))) // empty
+                  ' <<<"$train_history")
+                  if [[ -n "$train_base" ]]; then
+                    if [[ -z "$train_member_head" || $(jq -r .conclusion <<<"$train_run") != success ]] ||
+                      jq -e --arg base "$train_base" --arg member "$train_member_head" '
+                        (map(.sha) | index($base)) as $k | any(.[0:$k][]; any(.parents[1:][]; . == $member))
+                      ' <<<"$train_history" >/dev/null; then
+                      break
+                    fi
+                    # A staging bridge puts the tested merges on a side of the first-parent chain.
+                    if git log --merges --format=%P "$train_head" "^$train_base" |
+                      jq -nRe --arg member "$train_member_head" '
+                        reduce inputs as $parents (false; . or ($parents | split(" ") | any(.[1:][]; . == $member)))
+                      ' >/dev/null; then
+                      bridge_member=$train_member_head
+                      break
+                    fi
+                  fi
+                  [ "$depth" -lt "$TRAIN_HISTORY_LIMIT" ] || break
                   depth=$((depth * 2 > TRAIN_HISTORY_LIMIT ? TRAIN_HISTORY_LIMIT : depth * 2))
                   git fetch --quiet --no-tags --filter=tree:0 --depth="$depth" origin "$train_head" "$HEAD_SHA" </dev/null || break
                   train_history=$(train_parents "$depth")
@@ -305,8 +311,8 @@ jobs:
               # the 128 KiB Linux takes for one argument.
               printf '%s\n' "$train_history" > "$RUNNER_TEMP/main-bypass-train-history.json"
               jq -n --argjson run "$train_run" --argjson ci_ok "$train_ci_ok" --argjson reads "$train_reads" \
-                --slurpfile history "$RUNNER_TEMP/main-bypass-train-history.json" \
-                '$run + {ciOk: $ci_ok} + $reads + {history: $history[0]} | del(.checkSuiteId, .runAttempt)' > "$TRAIN_RUN_FILE"
+                --arg bridge_member "$bridge_member" --slurpfile history "$RUNNER_TEMP/main-bypass-train-history.json" \
+                '$run + {ciOk: $ci_ok} + $reads + {history: $history[0], bridgeMember: $bridge_member} | del(.checkSuiteId, .runAttempt)' > "$TRAIN_RUN_FILE"
             elif grep -qF '(HTTP 404)' "$RUNNER_TEMP/train-run-read"; then
               cat "$RUNNER_TEMP/train-run-read" >&2
             else
