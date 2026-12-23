@@ -227,7 +227,7 @@ private theorem attachedExactAddresses (s : RuleRunner.NativeState) (f : TimedFl
       try exact old <;> try exact handsExactAddresses _ _ _ _ _ old
     case finishSwitch => exact handsExactAddresses s.drain f i mode.epoch _ old
     case abortSwitch =>
-      cases mode.phase <;> simp only [NativeDrain.State.switchAttachedGrants] <;>
+      cases mode.phase <;>
         first | exact old | exact handsExactAddresses s.drain f i mode.epoch _ old
   · exact old
 
@@ -348,7 +348,9 @@ private theorem handoverWrite {s : NativeDrain.State} {f : TimedFleet.State} {ow
     by_cases allowed : addr = s.oldGrantAddr f issue addr.2 ∧ s.canHandoverGrant f issue generation addr.2
     · have sameWrite : some (.grantHandedOver generation : OpaqueModeDrain.Disposition) =
           some (.grantHandedOver new) := by
-        simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, allowed] using after
+        have stored := (NativeDrain.State.handoverGrantExactly mode allowed.2).2.1
+        exact stored.symm.trans ((congrArg (fun a => ((s.handoverGrants f issue mode generation).rows issue).dispositions a)
+          allowed.1).symm.trans after)
       have equal := OpaqueModeDrain.Disposition.grantHandedOver.inj (Option.some.inj sameWrite)
       subst new
       exact ⟨rfl, rfl, allowed.1, allowed.2⟩
@@ -440,13 +442,16 @@ private theorem originalHandoverOrigin {s t : RuleRunner.State} {p e}
       case finishSwitch =>
         obtain ⟨same, newEpoch, exactAddr, eligible⟩ := handoverWrite fresh back
         subst issue
-        rw [newEpoch]
-        exact ⟨Or.inr (Or.inr ⟨bound, Or.inl ⟨_, _, rfl, by assumption⟩⟩), exactAddr, eligible⟩
+        expose_names
+        have stamped : new = epoch := newEpoch.trans current.symm
+        exact ⟨Or.inr (Or.inr ⟨bound, Or.inl ⟨_, _, rfl, stamped⟩⟩), exactAddr, eligible⟩
       case abortSwitch =>
         obtain ⟨same, newEpoch, exactAddr, eligible⟩ := handoverWrite fresh back
         subst issue
-        rw [newEpoch]
-        exact ⟨Or.inr (Or.inr ⟨bound, Or.inr ⟨_, rfl, by omega⟩⟩), exactAddr, eligible⟩
+        expose_names
+        have stamped : new = epoch + 1 :=
+          newEpoch.trans (congrArg (fun k : Nat => k + 1) current.symm)
+        exact ⟨Or.inr (Or.inr ⟨bound, Or.inr ⟨_, rfl, stamped⟩⟩), exactAddr, eligible⟩
     · exact (fresh wrote).elim
   case drain =>
     intro addr generation fresh wrote
@@ -492,7 +497,7 @@ theorem handoverDispositionSafety (r : Runner Original) (input : InputTrace) (bo
   cases known : ((r.state n).native.drain.rows i).effects addr with
   | none => exact (someRow known).elim
   | some effect =>
-    have index := congrArg Prod.snd (effectRowHasExactAddress r boot n i addr effect known)
+    have index : effect.id = addr.2 := congrArg Prod.snd (effectRowHasExactAddress r boot n i addr effect known)
     refine ⟨by simpa [project, ProjectedModeLedger, NativeDrain.State.ledger, configured] using unset, effect,
       by simpa [project, ProjectedModeLedger, NativeDrain.State.ledger, configured] using known,
       ((r.state n).native.drain.ledger (timed (r.state n)) i).epoch - 1, ?_, ?_⟩

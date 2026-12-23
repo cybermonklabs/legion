@@ -396,6 +396,36 @@ theorem readyConsumesExecutionStamp (r : Runner Original) (input : InputTrace) (
 
 #print axioms readyConsumesExecutionStamp
 
+theorem sendAppliedHasCapture (r : Runner Original) (n issue id : Nat)
+    (seen : Seen r n (.send id))
+    (applied : ∃ a, (world (r.state n)).daemon.attempts id = some a ∧ a.key.issue = issue) :
+    NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1))) (.send id) issue (.start, id) = true := by
+  obtain ⟨ticket, pending, sent, posted⟩ := sendWrites r n id seen
+  obtain ⟨attempt, found, scope⟩ := applied
+  have same := Option.some.inj (pending.2.2.symm.trans found)
+  subst attempt
+  change ticket.key.issue = issue at scope
+  simp [NativeDrain.captureCommit, NativeDrain.world, sent, pending.2.2, scope, posted]
+
+theorem readyAppliedHasCapture (r : Runner Original) (n issue id : Nat)
+    (configured : (r.state n).native.limits = some limits) (seen : Seen r n (.connected id))
+    (applied : ∃ a, (world (r.state n)).daemon.attempts id = some a ∧ a.key.issue = issue) :
+    NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1))) (.connected id) issue
+      (.executionGrant, id) = true := by
+  have label := observedReadyCaptured r n id seen
+  have edge := r.nativeStepAt n _ rfl (by intro a tag; rw [tag] at label; cases label)
+  rw [originalPolicy] at edge
+  have accepted := configuredConnectionLabel edge configured label
+  obtain ⟨ticket, pending, settle, running⟩ := connectedAttempt edge accepted
+  obtain ⟨attempt, found, scope⟩ := applied
+  have same := Option.some.inj (pending.2.2.symm.trans found)
+  subst attempt
+  change ticket.key.issue = issue at scope
+  simp [NativeDrain.captureCommit, NativeDrain.world, pending.2.2, settle, running, scope]
+
+#print axioms sendAppliedHasCapture
+#print axioms readyAppliedHasCapture
+
 private theorem captureDispositions (s : RuleRunner.NativeState) (f t : TimedFleet.State)
     (e : TimedFleet.Event) (i : IssueId) :
     ((s.captureFleet f e t).drain.rows i).dispositions = (s.drain.rows i).dispositions := by
@@ -429,7 +459,9 @@ private theorem handoverKeepsOrdinary (s : NativeDrain.State) (f : TimedFleet.St
   · subst i
     by_cases allowed : addr = s.oldGrantAddr f issue addr.2 ∧ s.canHandoverGrant f issue generation addr.2
     · have sameWrite : some (.grantHandedOver generation : OpaqueModeDrain.Disposition) = some d := by
-        simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, allowed] using found
+        have stored := (NativeDrain.State.handoverGrantExactly mode allowed.2).2.1
+        exact stored.symm.trans ((congrArg (fun a => ((s.handoverGrants f issue mode generation).rows issue).dispositions a)
+          allowed.1).symm.trans found)
       exact (ordinary generation (Option.some.inj sameWrite).symm).elim
     · simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, allowed] using found
   · simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, same] using found
@@ -446,7 +478,7 @@ private theorem attachedDispositions (s : RuleRunner.NativeState) (f : TimedFlee
       try exact ordinaryFrame rfl <;> try exact handoverKeepsOrdinary _ _ _ _ _ _
     case finishSwitch => exact handoverKeepsOrdinary s.drain f issue i _ mode.epoch
     case abortSwitch =>
-      cases mode.phase <;> simp only [NativeDrain.State.switchAttachedGrants] <;>
+      cases mode.phase <;>
         first | exact ordinaryFrame rfl | exact handoverKeepsOrdinary s.drain f issue i _ mode.epoch
   · exact ordinaryFrame rfl
 
