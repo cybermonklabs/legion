@@ -82,7 +82,7 @@ For each case, a layout and a kind, and each sequence, it holds:
 every press made a mark that reached the receiver;
 each measured mark is the paint of an element of the result (`render_source` `element`), at which the result was visible and held each turn of its thread;
 the element that ended the mark is one `INBOX_OPEN_HOLDER_KINDS` names: the page keeps every element entry from its navigation (`MARK_END_SCRIPT` in `e2e/inbox-open-press-record.ts`, since element entries are not on the timeline and their buffer holds 150), and at each mark it keeps those whose element stands in view and demanded under the entry's identifier, each with its holder kind; the latest paint of the open's own generation among them ended the mark, and a mark that ended on a header, or on any element no holder kind names, fails `native`, as does one whose page kept no such entry, so a record made before the page kept them fails too;
-each native mark showed its data whole (`whole`, the rule of `expectWholeHolders` in `e2e/inbox-open-completion-page.ts`): every element of the open in view held at the mark the words it held when it last went into the page, each element in view of a post's body or of the pressed ask's question or options, but the form's own Other row, that holds words holds the whole of one block the seed wrote there (`seed.json`'s `texts`), and no post in view holds its byline alone; a record that kept no holders at the mark (`MARK_HOLDERS_SCRIPT` in `e2e/inbox-open-press-record.ts`), or a seed that kept no text of what is in view, is unchecked, a press of unknown time;
+each native mark showed its data whole (`whole`, the rule of `expectWholeHolders` in `e2e/inbox-open-completion-page.ts`), a candidate gate: the base sends frame estimates alone, and `MARK_HOLDERS_SCRIPT` reads the candidate's holder selectors alone. Every element of the open in view held at the mark the words it held when it last went into the page; each element in view that holds a post's body words (a `markdown` holder) or the pressed ask's question or options, but the form's own Other row, holds the whole of one block the seed wrote there (`seed.json`'s `texts`), while the other holder kinds (a picture's text, a deleted line, a card title, a preview, a record, a reason, a label and the approval's parts) take the first check alone; and no post in view holds its byline alone, with no shown, demanded element of its body's words or its deleted line. A record that kept no holders at the mark (`MARK_HOLDERS_SCRIPT` in `e2e/inbox-open-press-record.ts`), or a seed that kept no text of what is in view, is unchecked, a press of unknown time;
 each run past the bound is explained by its evidence as late content or a missing paint observation, and on the candidate late content passes only with its recorded cause, its mark's own read still out at the bound (`request_pending` with `request_route`) or a piece of the result hidden in the page at the bound, else the gate names the evidence it lacked;
 a press whose page made no mark is a failed attempt where its own read answered only errors, or an abandoned one where the page was hidden after its input, each of unknown time that the percentile gate places over 200 ms, and with neither it fails `marks` as unexplained; each other open's mark in the press's interval is placed by its receiver copy as the driver's move before the press, an abandoned open of a row the press's keys passed, or, failing `marks`, unexplained or never taken;
 the production seed meets every figure of `SIZING` (`e2e/inbox-open-press-seed.ts`), the one table of production's figures: each list in each unit, each kind's longest thread in replies (`THREAD_FIGURE_KINDS`, its second row, counted from the seed's members or, for an ask with none, from the ask's replies `seed.json` holds) and, for an approval, a decision and a decision's Reply row, in its ask read's wire bytes (`WIRE_FIGURE_KINDS`), and the largest spec and decision documents in sections and in text bytes, where the seed's documents rise to the larger of 120 sections and either figure and grow their sections' made-up words until the spec, and the decisions and the retired decisions documents, reach their text figures, `seed.json` naming each document's text bytes;
@@ -280,7 +280,7 @@ The offline check is:
 
 ```bash
 bun e2e/acceptance/inbox-thread-native-paint-check.ts \
-  --out "$TMPDIR/native-png-equivalence.json" <retained-PNG-or-directory>...
+  --out "${TMPDIR:-/tmp}/native-png-equivalence.json" <retained-PNG-or-directory>...
 ```
 
 The report records every input path, SHA-256, dimensions, witness result and error, including non-green and unsupported inputs.
@@ -596,7 +596,7 @@ Each control changes only its named evidence; the unit tests run all ten without
 Use the base-derived expected candidate for controls before a candidate recording exists; that generated input is control data, never candidate evidence.
 
 ```bash
-controls="$(mktemp -d "$TMPDIR/inbox-parity-controls.XXXXXX")"
+controls="$(mktemp -d "${TMPDIR:-/tmp}/inbox-parity-controls.XXXXXX")"
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <base-results> \
   --expected-candidate "$controls/expected.json"
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> "$controls/expected.json" \
@@ -626,11 +626,11 @@ In a build Job each web bundle's build needs more than node's default heap, so t
 export NODE_OPTIONS=--max-old-space-size=6144
 export DISPATCH_E2E_THREAD_BASE=<build B's commit, the base the run's refs name>
 packages/envoy/scripts/build-dispatch-build.sh \
-  --commit "$DISPATCH_E2E_THREAD_BASE" --out "$TMPDIR/base-dispatch"
+  --commit "$DISPATCH_E2E_THREAD_BASE" --out "${TMPDIR:-/work/tmp}/base-dispatch"
 cd packages/dispatch
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
-  DISPATCH_E2E_BINARY_B="$TMPDIR/base-dispatch/envoy-dispatch" \
-  DISPATCH_E2E_WEB_DIST_B="$TMPDIR/base-dispatch/web" \
+  DISPATCH_E2E_BINARY_B="${TMPDIR:-/work/tmp}/base-dispatch/envoy-dispatch" \
+  DISPATCH_E2E_WEB_DIST_B="${TMPDIR:-/work/tmp}/base-dispatch/web" \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
     --project=chromium --workers=1 --retries=0 --output /work/out/old-client
 ```
@@ -644,8 +644,8 @@ This does not reduce the five-fixture calibration.
 ```bash
 DISPATCH_E2E_THREAD_PAINT_PROBE=1 \
   DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
-  DISPATCH_E2E_BINARY_B="$TMPDIR/base-dispatch/envoy-dispatch" \
-  DISPATCH_E2E_WEB_DIST_B="$TMPDIR/base-dispatch/web" \
+  DISPATCH_E2E_BINARY_B="${TMPDIR:-/work/tmp}/base-dispatch/envoy-dispatch" \
+  DISPATCH_E2E_WEB_DIST_B="${TMPDIR:-/work/tmp}/base-dispatch/web" \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
     --project=chromium --workers=1 --retries=0 \
     --grep 'one-pair native-paint refresh probe' --output /work/out/probe
@@ -657,8 +657,8 @@ the final command with:
 ```bash
 DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1 \
   DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
-  DISPATCH_E2E_BINARY_B="$TMPDIR/base-dispatch/envoy-dispatch" \
-  DISPATCH_E2E_WEB_DIST_B="$TMPDIR/base-dispatch/web" \
+  DISPATCH_E2E_BINARY_B="${TMPDIR:-/work/tmp}/base-dispatch/envoy-dispatch" \
+  DISPATCH_E2E_WEB_DIST_B="${TMPDIR:-/work/tmp}/base-dispatch/web" \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
     --project=chromium --workers=1 --retries=0 \
     --grep 'identical-build native-paint calibration' --output /work/out/calibration

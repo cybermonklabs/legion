@@ -70,7 +70,10 @@ body: |-
   scroll of the reading column the page did not write, `reader_resize` for a resize of the
   window, or `ambiguous_scroll` with its limit for a scroll that cannot be told from the
   browser's scroll anchoring. An act made before that paint, which cannot have brought the
-  element in, keeps its time marked `before_paint: true` as no cause.
+  element in, keeps its time marked `before_paint: true` as no cause. An open that ended because
+  its reader left it carries `left`, with whether a hold still held then; the expert-path reader
+  leaves out of the population an open left while a hold held at or before the 200 ms target, and
+  counts it on its own line.
   Inside the Inbox's reading column, a return of focus to a pressed control (a menu, a picker, a
   copy button, the approval chip), the composer, an answer form and Enter in the Inbox list bring
   their target into view through the page's own scroll, and a target out of view lands at the

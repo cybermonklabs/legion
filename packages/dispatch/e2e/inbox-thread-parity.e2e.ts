@@ -382,7 +382,7 @@ async function holdReadinessUntilBlock(
 }
 
 // SLOW(>=2s): an issue with two decisions is seeded, the first is opened until placed, and a candidate's press of the second holds its readiness until the drawn document holds its block.
-test("decision: a second decision pressed in the document the pane already draws, its block found before its readiness answers, shows the base's completed decision, its header, question, footer and menu at its mark and once placed", async ({
+test("decision: a second decision pressed in the document the pane already draws, its block found before its readiness answers, shows the base's completed decision, its header, question and footer at its mark and once placed, and its menu once placed", async ({
   page,
 }, info) => {
   const {

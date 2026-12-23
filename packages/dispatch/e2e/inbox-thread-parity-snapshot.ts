@@ -1177,8 +1177,10 @@ export type OpenMarkContext = { [key: string]: Json };
 /** Records the context of each Inbox open's completed-result mark (`TIMING_MARK.inboxOpen`)
  *  `page` makes from now on while `row` is selected, read inside the page's own `addAction` call
  *  as `watchThreadSurface` reads its capture. A change of the selected row starts the record
- *  over, so an open of `row` pressed before the watch, whose mark can land after it, is left out
- *  once `row` is selected again. Answers the read of the contexts recorded so far. */
+ *  over. The read answers only the marks of an open pressed since the thread's surface watch was
+ *  armed (`__threadParity.armedAt`, after the stages left the row), by the press recorder's rule
+ *  (`markPressedSince`): the open of the row pressed before, which can end at its estimate after
+ *  `row` is selected, is left out. */
 export async function watchOpenMarks(
   page: Page,
   row: string
@@ -1186,13 +1188,14 @@ export async function watchOpenMarks(
   await page.waitForFunction(
     () => (window as SnapshotWindow).DD_RUM?.getInitConfiguration() !== undefined
   );
+  await page.evaluate(MARK_PRESSED_SINCE_SCRIPT);
   await page.evaluate(
     ({ mark, row }) => {
       const rum = (window as SnapshotWindow).DD_RUM;
       if (rum === undefined) throw new Error("the page's RUM has not loaded");
       const selectedRow = () =>
         document.querySelector('[data-inbox-selected="true"]')?.getAttribute("data-inbox-row");
-      const marks: OpenMarkContext[] = [];
+      const marks: { at: number; context: OpenMarkContext }[] = [];
       let selected = selectedRow();
       new MutationObserver(() => {
         if (selectedRow() === selected) return;
@@ -1206,14 +1209,25 @@ export async function watchOpenMarks(
       const addAction = rum.addAction.bind(rum);
       rum.addAction = (name, context) => {
         if (name === mark && selectedRow() === row)
-          marks.push(JSON.parse(JSON.stringify(context ?? {})));
+          marks.push({ at: performance.now(), context: JSON.parse(JSON.stringify(context ?? {})) });
         addAction(name, context);
       };
       Reflect.set(window, "__openMarks", marks);
     },
     { mark: TIMING_MARK.inboxOpen, row }
   );
-  return () => page.evaluate(() => Reflect.get(window, "__openMarks") as OpenMarkContext[]);
+  return () =>
+    page.evaluate(() => {
+      const since = (window as SnapshotWindow).__threadParity?.armedAt;
+      if (since === undefined) throw new Error("no thread surface watch was armed for the marks");
+      const marks = Reflect.get(window, "__openMarks") as {
+        at: number;
+        context: OpenMarkContext;
+      }[];
+      return marks
+        .filter(({ at, context }) => window.__markPressedSince(at, context, since))
+        .map(({ context }) => context);
+    });
 }
 
 export async function showReplyBox(page: Page): Promise<Locator> {
