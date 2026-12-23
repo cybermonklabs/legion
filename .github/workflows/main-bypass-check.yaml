@@ -325,6 +325,8 @@ jobs:
             '
           }
 
+          run_fields='{id, path, event, headBranch: .head_branch, headSha: .head_sha, headTree: .head_commit.tree_id, conclusion, triggeringActor: .triggering_actor.login, runAttempt: .run_attempt, checkSuiteId: .check_suite_id}'
+
           # An earlier named run must also be group CI. Its staging and the members it
           # accounts for must occur in the tested graph. Read each distinct run once.
           read_prior_runs() {
@@ -333,7 +335,7 @@ jobs:
             while IFS= read -r id; do
               [[ -n "$id" ]] || continue
               run=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" \
-                --jq '{id, path, event, headBranch: .head_branch, headSha: .head_sha, headTree: .head_commit.tree_id, conclusion, triggeringActor: .triggering_actor.login, runAttempt: .run_attempt, checkSuiteId: .check_suite_id}') || return 2
+                --jq "$run_fields") || return 2
               jq -e --arg id "$id" '
                 (.id | tostring) == $id and .path == ".github/workflows/ci.yaml" and .conclusion == "success" and
                 (.headSha | test("^[0-9a-f]{40}$")) and (.checkSuiteId | type == "number")
@@ -526,7 +528,7 @@ jobs:
           train_member_head=$(jq -nRr '[inputs | capture("^Train-Member: #[0-9]+ (?<sha>[0-9a-f]{40})$") | .sha] | if length == 1 then .[0] else empty end' <<<"$train_trailers")
           if [ -n "$train_run_id" ]; then
             if train_run=$(gh_wait_reset --stderr "$RUNNER_TEMP/train-run-read" gh api "repos/$GITHUB_REPOSITORY/actions/runs/$train_run_id" \
-              --jq '{id, path, event, headBranch: .head_branch, headSha: .head_sha, headTree: .head_commit.tree_id, conclusion, triggeringActor: .triggering_actor.login, runAttempt: .run_attempt, checkSuiteId: .check_suite_id}'); then
+              --jq "$run_fields"); then
               cat "$RUNNER_TEMP/train-run-read" >&2
               train_head=$(jq -r .headSha <<<"$train_run")
               train_suite=$(jq -r .checkSuiteId <<<"$train_run")
@@ -559,13 +561,13 @@ jobs:
                 train_history=$(train_parents "$depth")
                 while :; do
                   train_base=$(jq -r --slurpfile main "$HEAD_HISTORY_FILE" '
-                    [$main[0][].sha] as $on_main | first(.[] | .sha | select(IN($on_main[]))) // empty
+                    ($main[0] | map({key: .sha, value: true}) | from_entries) as $on_main |
+                    first(.[].sha | select($on_main[.])) // empty
                   ' <<<"$train_history")
                   if [[ -n "$train_base" ]]; then
                     if [[ -z "$train_member_head" || $(jq -r .conclusion <<<"$train_run") != success ]]; then
                       break
                     fi
-                    # A staging bridge can hold tested members on a side of the first-parent chain.
                     git log --first-parent --format='%H%x09%(trailers:key=Train-Run,valueonly,separator=%x7c)%x09%(trailers:key=Train-Member,valueonly,separator=%x7c)' \
                       "$HEAD_SHA" "^$train_base" |
                       jq -nRc '
@@ -604,14 +606,18 @@ jobs:
                     ' <<<"$train_history" >/dev/null; then
                       break
                     fi
-                    git rev-list "$train_head" | jq -nRc '[inputs]' > "$RUNNER_TEMP/train-ancestors.json"
+                    git rev-list "$train_head" |
+                      jq -nRc --slurpfile landing "$RUNNER_TEMP/train-landing-members.json" '
+                        ($landing[0] | map(select(. != null) | {key: .head, value: true}) | from_entries) as $claimed |
+                        reduce inputs as $sha ({}; if $claimed[$sha] then .[$sha] = true else . end)
+                      ' > "$RUNNER_TEMP/train-ancestors.json"
                     member_evidence=$(git log --merges --format=%P "$train_head" "^$train_base" |
                       jq -nRc --arg base "$train_base" --arg member "$train_member_head" \
                         --slurpfile landing "$RUNNER_TEMP/train-landing-members.json" \
                         --slurpfile ancestors "$RUNNER_TEMP/train-ancestors.json" '
                           [inputs | split(" ") | .[1:][]] as $merged |
                           ($landing[0] | map(.head)) as $landed |
-                          ($ancestors[0] | map({key: ., value: true}) | from_entries) as $tested_ancestry |
+                          $ancestors[0] as $tested_ancestry |
                           select($member | IN($merged[])) |
                           {base: $base, member: $member, contiguous:
                             ($landed[0] == $member and ($landed | unique | length) == ($landed | length) and

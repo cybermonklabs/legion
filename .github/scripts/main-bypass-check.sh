@@ -296,17 +296,6 @@
 #                 The decision parses the message's trailers again and holds the run to all of D,
 #                 so a run this read lets through counts only where it meets D.
 #
-# The runs and checks it reads are the push's head's alone and the ci-ok check runs of the run
-# its Train-Run trailer names: no compare route for a payload GitHub cut at its documented
-# 2048-commit cap. The commits under the head establish trees for part 9 and continuity for part 21.
-# The check makes the same API calls regardless of how many commits the push carries: the two
-# reads at the head, a page of dispatch runs for each hundred, and, for each run whose head names
-# the head's tree, its ci-ok read; a dispatch of a force-march/ branch also needs an artifact
-# download, a read of each attempt and, for a run of more than one, a read of its jobs; a page of the
-# head's pull requests; and, for a head whose message
-# names one run in a Train-Run trailer, that run's read, its ci-ok read and its head's history,
-# and, for a dispatch of a force-march/ branch, the same reads as for a run of the tree.
-#
 # It prints one line on stdout, `dispatch <sha>`, naming the head when it reached main untested;
 # a head the queue or a group run tested, a verified squash continuing a train landing, or a head
 # carrying a skip marker prints nothing. The reasoning — what was read of the
@@ -683,10 +672,10 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
 
 # What the run and member a train squash's trailers name came to, for a message that carries any
 # Train-Run or Train-Member trailer; nothing for a message with none.
-def train_said($claim; $run; $sha; $before; $main; $pulls):
+def train_said($claim; $run; $sha; $before; $main; $pulls; $status):
   if ($claim.runs | length) + ($claim.members | length) == 0 then ""
   else
-    "; its message \(train_miss($claim; $run; $sha; $before; $main; $pulls)
+    "; its message \($status
       // "names pull request #\(train_member($claim).number), which GitHub merged at it \(merged_from(train_member($claim); $sha; $main; $pulls)), and run \($run.id) on \($run.headBranch), which concluded success and merged that head above \($run.history[train_base($run.history; $main)].sha), its first commit on main, and this push moved main to it from \($before)")"
   end;
 
@@ -700,7 +689,7 @@ def train_said($claim; $run; $sha; $before; $main; $pulls):
 | (any($heads[]; .conclusion == "success") and any($ci_ok[]; .conclusion == "success")) as $queue_tested
 | ($tree_runs | any(group_run_miss($tree; $before; $main) == null)) as $group_tested
 | train_miss($claim; $train_run; $sha; $before; $main; $pulls) as $train_status
-| "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($ci_ok)); \(tree_said($tree; $before; $main; $tree_runs))\(pulls_said($pulls))\(train_said($claim; $train_run; $sha; $before; $main; $pulls))" as $read
+| "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($ci_ok)); \(tree_said($tree; $before; $main; $tree_runs))\(pulls_said($pulls))\(train_said($claim; $train_run; $sha; $before; $main; $pulls; $train_status))" as $read
 | if $marker != null then
     ["log", "commit \($sha) (\($message | subject)) carries the skip marker \($marker), so no run was ever expected for it: passed over"],
     ["log", "this push's head carries a skip marker, so no run is started"]
