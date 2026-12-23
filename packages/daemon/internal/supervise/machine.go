@@ -119,6 +119,7 @@ type Claim struct {
 	WorkRevisionOp               string
 	WorkAdvance                  WorkAdvance
 	CompletionWrite              PhaseCompletion
+	RetirementMark               int64 `json:"-"`
 	SessionAgent                 plan.AgentID
 	StepSuspended                bool
 	Abandoned                    AbandonedSession
@@ -404,6 +405,7 @@ type Store interface {
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	CheckLaunch(ctx context.Context, c Claim) error
 	PutClaim(ctx context.Context, c Claim) error
+	NextRetirementMark(ctx context.Context) (int64, error)
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
 	PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error
 	RetireDelivery(ctx context.Context, c Claim, deliveryID string) error
@@ -622,6 +624,9 @@ type Machine struct {
 	heldSend              string
 	refusedEarly          *StreamLateRefusal
 	unansweredPrompt      unansweredSend
+	asked                 askedTask
+	askConfirmed          string
+	askRetired            *Delivery
 	unsaved               bool
 	owedWrite             *owedClaimWrite
 	rowState              ClaimState
@@ -686,6 +691,8 @@ type Machine struct {
 	storeFaultTold        time.Time
 	podRoundWaiting       bool
 	awaitsPod             *podRoundWait
+	credentialWaits       int
+	credentialSince       time.Time
 	registeredPods        RegisteredPods
 	podLoad               *podHold
 	podPark               *podHold
@@ -799,12 +806,12 @@ func (m *Machine) build(c Claim, event string) {
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
-	m.askFirst, m.unansweredAsks = false, 0
+	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
 	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
-	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod = nil, false, false, nil
+	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
 	m.wake, m.pluginRelaunch = nil, nil
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
@@ -928,7 +935,10 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 				return err
 			}
-			if m.stopStart("a stop of the claim is waiting for its start", ErrStartStopped) {
+			request.retirementMark = m.reserveStopMark(ctx, request.Claim)
+			request.markAttempted = true
+			ev = request
+			if request.retirementMark != 0 && m.stopStart("a stop of the claim is waiting for its start", ErrStartStopped) {
 				startCancelled(ctx)
 			}
 		}
@@ -1201,11 +1211,14 @@ func (c Claim) UnfinishedLaunch() bool {
 	return (c.Locator == nil && slices.Contains(live, c.State)) || c.ReleasedLaunch()
 }
 
-func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
+func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver, checkRetirement func(context.Context) error) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "StartedBy"
 	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.repairAndCheckRetirement(ctx, checkRetirement); err != nil {
 		return err
 	}
 	m.dropEndedPauseHold()
@@ -1229,6 +1242,27 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 		return err
 	}
 	return m.releaseHeld(ctx, row, task)
+}
+
+func (m *Machine) repairAndCheckRetirement(ctx context.Context, check func(context.Context) error) error {
+	if check != nil && m.claim.State == StateRetired && m.owedWrite != nil {
+		m.repair(ctx)
+		if err := m.refused(); err != nil {
+			m.settleRefusal(ctx)
+			return err
+		}
+	}
+	return m.checkStartRetirement(ctx, check)
+}
+
+func (m *Machine) checkStartRetirement(ctx context.Context, check func(context.Context) error) error {
+	if check == nil || m.claim.State != StateRetired {
+		return nil
+	}
+	if m.owedWrite != nil {
+		return ErrRetryWaitsForRetirement
+	}
+	return check(ctx)
 }
 
 func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliver) error {
@@ -1888,20 +1922,21 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
 	intent := m.pluginRelaunch
 	m.commitPluginRelaunch()
-	waiting, awaits := m.podRoundWaiting, m.awaitsPod
+	waiting, awaits, credentialWaits, credentialSince := m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince
 	m.awaitRecord(m.letGo(ctx, cause))
-	m.awaitsPod = awaits
+	m.awaitsPod, m.credentialSince = awaits, credentialSince
 	m.refusedEarlierRelease = 0
 	if !m.replaceEndedSession(ctx) {
 		m.replaceAgedSession(ctx, exempt)
 	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
-		stopFirst: stopsFirst(cause)}, nil)
+		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
 }
 
 type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
+	credentialWaits                                        int
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -1994,6 +2029,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if err == nil {
 			m.previous = nil
 			m.stopUnconfirmed = false
+			m.credentialSince = time.Time{}
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
 			profile := m.launchProfiles.Load()
@@ -2036,6 +2072,14 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = m.reviewRefusal(starting, err)
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		var trouble *runtime.CredentialWaits
+		if errors.As(err, &trouble) {
+			return m.credentialRetry(ctx, starting, l, err, trouble)
+		}
+		if errors.As(err, new(*runtime.CredentialRefused)) {
+			m.recordStartFailure(starting, err)
+			return m.credentialRetry(ctx, starting, l, err, nil)
+		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
 				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
@@ -2065,13 +2109,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
 		}
-		if !errors.Is(err, wait.ErrWaiting) && m.claim.Start.Obligation.Valid() && m.deps.RecordStartFailure != nil {
-			if _, recordErr := m.deps.RecordStartFailure(starting, m.claim.Token, m.claim.Start.Obligation, m.claim.Generation, err.Error()); recordErr != nil {
-				m.log.Warn("supervise: the start-failure record did not commit", "claim", m.claim.Token)
-			}
+		if !errors.Is(err, wait.ErrWaiting) {
+			m.recordStartFailure(starting, err)
 		}
 		err = errors.Join(err, m.stopPrevious(starting))
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)
+		m.credentialSince = time.Time{}
 		m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch failed", err,
 			"generation", m.claim.Generation, "launchFailures", m.claim.Budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures)
 		if spent {
@@ -2304,6 +2347,56 @@ func (m *Machine) startWaitsForPodRound(ctx context.Context, cause error, charge
 type podRoundWait struct {
 	pod   runtime.Locator
 	since time.Time
+}
+
+const credentialHoldRetry = time.Minute
+
+const credentialHeldLine = "supervise: GitHub refused this launch's GitHub token; holding the launch, charging nothing, and trying it again after retryAfter"
+
+const credentialWaitLine = "supervise: this launch's GitHub token could not be minted yet; trying it again after retryAfter, charging nothing"
+
+func (m *Machine) credentialRetry(ctx, starting context.Context, l launchTry, answer error, trouble *runtime.CredentialWaits) error {
+	stopped := m.stopPrevious(starting)
+	if m.credentialSince.IsZero() {
+		m.credentialSince = m.deps.Clock.Now()
+	}
+	if m.credentialWaitEnds() {
+		return m.credentialWaitFails(ctx, answer, stopped)
+	}
+	delay := credentialHoldRetry
+	report := errors.Join(answer, stopped)
+	if trouble == nil {
+		m.logFarSideError(ctx, slog.LevelWarn, credentialHeldLine, report, "generation", m.claim.Generation, "retryAfter", delay)
+	} else {
+		waits := l.credentialWaits + 1
+		delay = max(backoff.Wait(m.deps.Timeouts.LaunchBackoff, waits), trouble.RetryAfter)
+		m.logFarSideError(ctx, slog.LevelWarn, credentialWaitLine, report, "generation", m.claim.Generation, "retryAfter", delay, "waits", waits)
+		m.credentialWaits = waits
+	}
+	m.relaunchLater(delay, WakeLaunch, func(ctx context.Context) error {
+		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
+	})
+	return errors.Join(stopped, m.persist(starting))
+}
+
+const credentialWaitBound = launchFailureWindow
+
+func (m *Machine) credentialWaitEnds() bool {
+	return !m.claim.Start.Obligation.Valid() && !m.deps.Clock.Now().Before(m.credentialSince.Add(credentialWaitBound))
+}
+
+func (m *Machine) credentialWaitFails(ctx context.Context, answer, stopped error) error {
+	return m.failLaunch(ctx, errors.Join(answer, stopped),
+		fmt.Sprintf("the launch's GitHub token was not minted within %s of its first hold or wait: %v", credentialWaitBound, answer))
+}
+
+func (m *Machine) recordStartFailure(ctx context.Context, err error) {
+	if !m.claim.Start.Obligation.Valid() || m.deps.RecordStartFailure == nil {
+		return
+	}
+	if _, recordErr := m.deps.RecordStartFailure(ctx, m.claim.Token, m.claim.Start.Obligation, m.claim.Generation, err.Error()); recordErr != nil {
+		m.log.Warn("supervise: the start-failure record did not commit", "claim", m.claim.Token)
+	}
 }
 
 type RegisteredPods struct {
@@ -2891,7 +2984,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 	return nil
 }
 
-func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
+func (m *Machine) retire(ctx context.Context, cause string, released bool, mark int64) error {
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if !released {
@@ -2899,6 +2992,7 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	}
 	m.awaitRecord(after)
 	m.claim.State = StateRetired
+	m.claim.RetirementMark = mark
 	m.claim.StepSuspended = false
 	drops := m.dropsUpdateTask()
 	if drops {
@@ -2935,7 +3029,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
 	}
 	m.disarmAll()
-	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod = nil, false, false, nil
+	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
 	m.wake = nil
 	if m.sendUnproven() {
 		cleared, _ := m.takeBackConfirmation(m.claim.Pending)
@@ -3282,6 +3376,7 @@ func (m *Machine) disarmAll() {
 
 func (m *Machine) forgetSend() {
 	m.send, m.helloDuringSend, m.askFirst, m.heldSend, m.refusedEarly, m.unansweredPrompt = nil, false, false, "", nil, unansweredSend{}
+	m.asked = askedTask{}
 }
 
 func (m *Machine) write(ctx context.Context, call func(context.Context) error) error {
