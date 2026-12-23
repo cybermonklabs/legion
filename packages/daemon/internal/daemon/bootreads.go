@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
-	"slices"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -41,7 +39,6 @@ type bootReads struct {
 	planGuidance        []byte             // nil when the configuration names none
 	variantInstructions []variantInstructions
 	hookPrompts         map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
-	rolePrompts         []rolePrompt      // the words read for each role with a configured prompt file
 	tmux                tmuxReads         // runtime: tmux
 	sandbox             sandboxReads      // runtime: kubernetes
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
@@ -67,15 +64,6 @@ type variantInstructions struct {
 	contents   []byte
 }
 
-// rolePrompt records a role prompt boot read and how to read it again before a launch.
-// The source is the path as diagnostics may show it, not necessarily the actual path.
-type rolePrompt struct {
-	name   claim.Role
-	source string
-	words  []byte
-	read   func() ([]byte, error)
-}
-
 // readBoot is every refusal boot makes from the configuration, the daemon's environment (environ,
 // the `os.Environ()` form this process was started with, and getenv for the OMP invocation) and
 // the files they name, writing nothing: the project key's
@@ -89,10 +77,9 @@ type rolePrompt struct {
 // compiles (compilePrivateNameRules), the daemon's own NATS credential (natsauth.DaemonCredential:
 // its service token's file, else its own nkey seed, else the pane seed, with their refusals), the
 // instructions file, the owners' plan guidance file, every declared variant's instructions file,
-// the file of every hook that reads its words from one (`hooks[].prompt_file`), the configured
-// role prompt files (`role_prompt_files`), the Dispatch bearer's
-// file, or under dispatch_token_broker the transition token's file where the configuration names
-// one, and the runtime's own reads (readTmux, readSandbox).
+// the file of every hook that reads its words from one (`hooks[].prompt_file`), the Dispatch
+// bearer's file, or under dispatch_token_broker the transition token's file where the
+// configuration names one, and the runtime's own reads (readTmux, readSandbox).
 // hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
 // runtime, and host the steps readTmux asks this host about the pane user through
 // (paneUserHost): thisHost everywhere but a boot's test, which stands in for them
@@ -185,19 +172,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.hookPrompts = map[string]string{}
 		}
 		r.hookPrompts[hook.Name] = words
-	}
-	// Boot writes the words of each prompt file `role_prompt_files` names to the role's copy
-	// (writeInstructionsCopies), which each launch of the role reads.
-	for _, role := range slices.Sorted(maps.Keys(cfg.RolePromptFiles)) {
-		file := cfg.RolePromptFiles[role]
-		words, err := file.Read(role)
-		if err != nil {
-			return bootReads{}, err
-		}
-		r.rolePrompts = append(r.rolePrompts, rolePrompt{
-			name: role, source: file.PathShown(role), words: words,
-			read: func() ([]byte, error) { return file.Read(role) },
-		})
 	}
 	// Every declared variant's instructions, read as the deployment's are and refused the same
 	// way, in the order the project's file declares the experiments

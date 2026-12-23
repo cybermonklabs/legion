@@ -567,8 +567,8 @@ type plan struct {
 	// carries its seed unless it is the pane seed.
 	nats natsConnection
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
-	// configuration names none, and instructionsCopies every copy of an instructions file and of a
-	// role's prompt file, which each launch reads again first (writeInstructionsCopies).
+	// configuration names none, and instructionsCopies holds the copies each launch refreshes
+	// (writeInstructionsCopies).
 	instructions       string
 	instructionsCopies *instructionsCopies
 	// planGuidance is the path of the daemon's copy of the owners' plan guidance, one of

@@ -81,7 +81,7 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 // the stored steps `implementer checker linter`, whose checker does review work and whose linter
 // does work of a type of the deployment's own, is the implementer's phase, step two times, then
 // Legion's own retro and merge. The line is read from each step's role, never from its type.
-func TestAWalkOfDeploymentStepsRunsThemAsStep(t *testing.T) {
+func TestAWalkOfPlanRoleStepsRunsThemAsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := stepEngine(nil)

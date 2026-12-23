@@ -174,7 +174,7 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 // without step, so the architect's task, queued while LEGION-240 stands at step, is served queued
 // for implementing below the contract and for step at it. The task is the architect's because no
 // worker of a role of the issue's plan, whose task a step queues, reaches such a caller at all
-// (TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment).
+// (TestAnOlderCallerIsServedNoWorkerOfARoleOfThePlan).
 func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 	state := populatedState(t)
 	issues := maps.Clone(state.Issues)
@@ -195,14 +195,14 @@ func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 	}
 }
 
-// A caller older than deploymentRolesContract's entry is served no worker of a role of the
-// deployment: a plugin below memoryContract reads `workers` with a key enumeration of Legion's six
+// A caller older than deploymentRolesContract's entry is served no worker of a role of the issue's
+// plan: a plugin below memoryContract reads `workers` with a key enumeration of Legion's six
 // and refuses the whole state for any other key. So LEGION-241's checker is served as its worker
 // to no caller below the entry, neither in the state, where the daemon logs the worker it left out,
 // nor in the issue's record, which the same band shapes; LEGION-208's implementer, a role of the
 // six, is served, so the band takes the role of the issue's plan alone. At the entry the checker is
 // served in both, and no line names it.
-func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
+func TestAnOlderCallerIsServedNoWorkerOfARoleOfThePlan(t *testing.T) {
 	state := populatedState(t)
 	if _, held := state.Issues["LEGION-241"].Workers["checker"]; !held {
 		t.Fatal("the populated state holds no checker among LEGION-241's workers; this proves nothing")

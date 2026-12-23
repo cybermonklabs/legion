@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
@@ -52,6 +53,9 @@ type Request struct {
 	// helper is to pin as the session's root when the caller is in no session. The client sends
 	// the nearest `omp` ancestor it finds, and none when it finds none.
 	RootPID int `json:"root_pid,omitempty"`
+
+	// SessionLabel is sign-request only, and does not participate in the helper's identity check.
+	SessionLabel *record.SessionLabel `json:"session_label,omitempty"`
 }
 
 // Response is the helper's one line. Code and Error are set only when OK is false, except that

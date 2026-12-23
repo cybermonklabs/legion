@@ -599,7 +599,7 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 // it (Standing.reports): task a's linter fails at step 3 and returns the task to step 2, and the
 // returned start, whose standing names the reports before step 2 alone, still names the linter's
 // report.
-func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
+func TestEarlierPlanRoleReportsKeepTheirTaskAndStep(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing,
 		Running: []record.RunningStep{

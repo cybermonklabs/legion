@@ -770,9 +770,10 @@ type Claim struct {
 	SignOffMarkEntry int64
 	// AwaitsPod is the live pod this claim's launch waits on, and nil for none: the claim's last
 	// launch try was refused because that pod waits for its update round
-	// (runtime.AwaitingPodRound: a pod built before the exchange identity, or before the
-	// deployment defined the claim's role, runtime.AwaitsPodUpdate), and the claim records no
-	// process (Locator is nil) until a later try starts one. It is memory only, as ProcessGone is:
+	// (runtime.AwaitingPodRound: a pod built before the exchange identity, or without the claim's
+	// slot or before the issue's plan named the claim's role, runtime.AwaitsPodUpdate), and the
+	// claim records no process (Locator is nil) until a later try starts one. It is memory only, as
+	// ProcessGone is:
 	// Machine.Claim and View report it, the daemon's pod-update sweep reads it off the machine of
 	// each claim that records no process (Machine.AwaitsPod), and the store never writes or reads
 	// it. A daemon restart forgets it.

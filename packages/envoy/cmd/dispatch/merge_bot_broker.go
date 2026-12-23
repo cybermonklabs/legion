@@ -35,18 +35,12 @@ func mergeBotModeProfiles(mode string) []string {
 	return nil
 }
 
-// brokerGrants is the session at the secrets broker the merge bot's writes take each profile's
-// grant from (brokertokens.Client).
-type brokerGrants interface {
-	Grant(ctx context.Context, profile string) (brokertokens.Grant, error)
-}
-
 // mergeBotWriter is what the merge bot's writes to GitHub go out with: grants, its session at the
-// broker, and gitHub, an App client whose every call goes through the broker's airlock proxy with
-// the grant its context carries (brokertokens.Client.HTTPClient). The zero writer refuses every
-// write (errNoMergeBotBroker).
+// broker (brokertokens.Client), and gitHub, an App client whose every call goes through the
+// broker's airlock proxy with the grant its context carries (brokertokens.Client.HTTPClient). The
+// zero writer refuses every write (errNoMergeBotBroker).
 type mergeBotWriter struct {
-	grants brokerGrants
+	grants brokertokens.Granter
 	gitHub *githubapp.Client
 }
 
@@ -81,14 +75,26 @@ func mergeBotNeedsAppKey(boot bootConfig, app *auth.AppConfig) error {
 	return fmt.Errorf("the merge bot of %s runs only in the merge window, which needs the GitHub App private key: set the key, or set the repository's mode to off or print", strings.Join(writing, ", "))
 }
 
+// openBroker is Dispatch's one session at the secrets broker that DISPATCH_BROKER_URL,
+// DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE name, which the merge bot's writes and the
+// merge window's label writes share; nil where no broker is set. It asks the broker nothing yet.
+func openBroker(boot bootConfig, log *slog.Logger) (*brokertokens.Client, error) {
+	if boot.MergeBotBroker == (brokertokens.Config{}) {
+		return nil, nil
+	}
+	cfg := boot.MergeBotBroker
+	cfg.Log = log
+	return brokertokens.New(cfg)
+}
+
 // openMergeBotWriter is the merge bot's writer for repos, the repositories the merge window runs,
-// with the App client's options. Where no repository's mode writes, it is the zero writer and the
-// broker is asked nothing. Else it asks the broker for each of its profiles and reads each writing
-// repository through it, one repository at a time, logging `merge bot profile served` or `merge
-// bot profile refused` for each repository and profile, and refuses, naming each, a profile that
-// a repository's mode needs and that failed for that repository; a writing mode with no broker
-// configured is refused too.
-func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfig, repos []string, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
+// through broker (openBroker), with the App client's options. Where no repository's mode writes,
+// it is the zero writer and the broker is asked nothing. Else it asks the broker for each of its
+// profiles and reads each writing repository through it, one repository at a time, logging `merge
+// bot profile served` or `merge bot profile refused` for each repository and profile, and refuses,
+// naming each, a profile that a repository's mode needs and that failed for that repository; a
+// writing mode with no broker is refused too.
+func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfig, repos []string, broker *brokertokens.Client, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
 	var writing []string
 	for _, repo := range repos {
 		if mergeBotModeProfiles(boot.MergeBotModes.Of(repo)) != nil {
@@ -98,14 +104,8 @@ func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfi
 	if len(writing) == 0 {
 		return mergeBotWriter{}, nil
 	}
-	if boot.MergeBotBroker == (brokertokens.Config{}) {
+	if broker == nil {
 		return mergeBotWriter{}, fmt.Errorf("the merge bot of %s writes to GitHub with the secrets broker's profiles: set DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE", strings.Join(writing, ", "))
-	}
-	cfg := boot.MergeBotBroker
-	cfg.Log = log
-	broker, err := brokertokens.New(cfg)
-	if err != nil {
-		return mergeBotWriter{}, err
 	}
 	var refusals []string
 	for _, repo := range writing {

@@ -22,7 +22,8 @@ const (
 	rpQA    = "LEG-7/qa"
 )
 
-// rpLine is task a's `other next`: two steps of roles the deployment defines, which run as step.
+// rpLine is task a's `other next`: two steps of roles outside Legion's, which the issue's plan or
+// its repository's .legion/roles files define, and which run as step.
 func rpLine() []LineStep {
 	return []LineStep{{Phase: StepPhase, Role: "other", Claim: rpOther}, {Phase: StepPhase, Role: "next", Claim: rpNext}}
 }

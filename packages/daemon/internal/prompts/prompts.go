@@ -365,18 +365,5 @@ func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
 // guidance.
 // The runtime adds addressing and deployment instructions.
 func (c *Composer) ComposeStep(promptFile string) Parts {
-	return c.composeStep(promptFile)
-}
-
-// ComposeStepWithPrompt replaces the built-in step role's job text and keeps its Legion-specific
-// part. The role is one of the four steps that `role_prompt_files` allows.
-func (c *Composer) ComposeStepWithPrompt(role claim.Role, promptFile string) Parts {
-	return c.composeStep(promptFile, c.assembled[rolePromptKey{role, configuredStep}])
-}
-
-func (c *Composer) composeStep(promptFile string, own ...string) Parts {
-	paths := make([]string, 0, 3+len(own))
-	paths = append(paths, c.Part(podPart), promptFile)
-	paths = append(paths, own...)
-	return Parts{RolePromptPaths: append(paths, c.Part(commonPart))}
+	return Parts{RolePromptPaths: []string{c.Part(podPart), promptFile, c.Part(commonPart)}}
 }

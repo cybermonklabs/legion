@@ -354,6 +354,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/merge-bot/staging", class: noVersion, handler: "(*server).getMergeBotStaging"},
 	{route: "GET /api/v2/merge-bot/tree-checks", class: noVersion, handler: "(*server).getMergeBotTreeChecks"},
 	{route: "GET /api/v2/merge-window/decisions", class: noVersion, handler: "(*server).getMergeWindowDecisions"},
+	{route: "GET /api/v2/merge-window/labels", class: noVersion, handler: "(*server).getMergeWindowLabels"},
 	{route: "GET /api/v2/messages/{id}", class: noVersion, handler: "(*server).getMessageV2"},
 	{route: "GET /api/v2/messages/{id}/corrections", class: noVersion, handler: "(*server).listMessageCorrectionsV2"},
 	{route: "GET /api/v2/near-copy-checks/{id}", class: noVersion, handler: "(*server).getNearCopyCheckV2"},

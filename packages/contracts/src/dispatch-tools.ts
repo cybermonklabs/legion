@@ -2593,6 +2593,9 @@ export const dispatchToolSpecs = [
       "name it by its canonical reference (dispatch://KEY/artifact/verification-md#b-<id>). " +
       "409 CHECK_AMBIGUOUS names both documents. An id no Verification document of the issue " +
       "or of an issue above it holds is 400 UNKNOWN_CHECK. " +
+      "A canonical reference with a version (…#b-<id>@v<N>) returns 400 UNKNOWN_CHECK if that " +
+      "version does not hold the check's current words. If the words match but the index still " +
+      "cannot stamp them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
       `${CHECK_PROVED_BY_CI}. ` +
       "Dispatch reads its result from that run, so a record for it is 409 " +
       "CHECK_PROVED_BY_CI from every role, which names the check and the run. " +

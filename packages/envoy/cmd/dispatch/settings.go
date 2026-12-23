@@ -338,6 +338,26 @@ func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
 	return modes, nil
 }
 
+// mergeWindowCIGate is DISPATCH_MERGE_WINDOW_CI_GATE as the boot takes it, each repository one of
+// repos, DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseCIGate): unset,
+// no repository is gated, and a refused entry refuses the start, naming the setting.
+func mergeWindowCIGate(env settingValues, repos []string) ([]string, error) {
+	gated, err := mergewindow.ParseCIGate(env.get("DISPATCH_MERGE_WINDOW_CI_GATE"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: %w", err)
+	}
+	return gated, nil
+}
+
+// mergeWindowCIGateWithoutRepos checks the CI gate's entries without membership while the repository
+// list is refused, as mergeBotStacksWithoutRepos does for stacks.
+func mergeWindowCIGateWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckCIGate(env.get("DISPATCH_MERGE_WINDOW_CI_GATE")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: %w", err)
+	}
+	return nil
+}
+
 // mergeBotModesWithoutRepos checks the mode entries without membership while the repository
 // list is refused, as mergeWindowQueueCapsWithoutRepos does for caps.
 func mergeBotModesWithoutRepos(env settingValues) error {

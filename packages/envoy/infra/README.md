@@ -1092,6 +1092,7 @@ It defaults to an empty list, which leaves the window off even if the worker run
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.
 `mergeBotGroupSizes` gives each print, stage, drain or land repository its fixed maximum group size N.
 `mergeBotStacks` names the repositories whose stack route is proven; until a repository is in it, land mode leaves every layer of a GitHub stack out of its groups.
+`mergeWindowCIGateRepos` names the repositories whose pull requests Dispatch labels `merge-window:held` while their verdict is held, and none is gated by default.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -1558,6 +1559,12 @@ Until a repository is in it, land mode leaves every layer of a GitHub stack, its
 Name a repository only after one asynchronous squash merge of a stack's top layer, made as land mode makes it, landed every layer as tested in a throwaway repository with the same rules.
 An empty list is the default: the component omits the variable.
 Each name must be one of `mergeWindowRepos`, named once without regard to case; the component refuses any other name and the list with `clusterOnly`.
+
+`mergeWindowCIGateRepos` is an optional list of repositories, each `owner/name`, rendered in `DISPATCH_MERGE_WINDOW_CI_GATE` as the names in their order, separated by commas.
+In each, after every decision Dispatch's merge window sets a pull request's `merge-window:held` label to match its verdict, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, which a gated repository needs served when Dispatch starts.
+Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, so a gate with no merge window, and the list with `clusterOnly`.
+An empty list is the default: the component omits the variable and nothing writes the label.
+Removing a repository from the list makes Dispatch remove, through that profile, the label of each open pull request whose last counted write (one GitHub took, or an add of unknown outcome) was its own add.
 
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 

@@ -51,11 +51,9 @@ type specs struct {
 	// and a test whose specs literal leaves it out.
 	paneModes paneuser.Modes
 	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
-	// configuration names none, and copies every copy of an instructions file and of a role's
-	// prompt file, which SpawnSpec reads again before it builds a launch
-	// (instructionsCopies.refresh), so an edited file reaches the next launch. Boot always sets
-	// copies; it is nil only in a test whose specs literal leaves it out, and such a specs launches
-	// on whatever the copies hold.
+	// configuration names none, and copies holds each instructions copy. SpawnSpec refreshes them
+	// before it builds a launch (instructionsCopies.refresh), so an edited file reaches the next
+	// launch. Boot always sets copies; it is nil only in a test whose specs literal leaves it out.
 	instructions string
 	copies       *instructionsCopies
 	// planGuidance is the path of the daemon's copy of the deployment's plan guidance, which copies
@@ -70,8 +68,6 @@ type specs struct {
 	// role-init the origin it fetches the review commits from. "" is GitHub, and a launch is then
 	// told nothing.
 	gitBase string
-	// rolePromptFiles names the built-in step roles whose launches read a configured prompt copy.
-	rolePromptFiles map[claim.Role]config.RolePromptFile
 	// models are the models a role of an owner's plan can name (config.Config.ListedModels), in
 	// their order, which every architect's addressing lists (ModelsFragment). Nil is a deployment
 	// that lists none.
@@ -984,17 +980,14 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 
 // rolePromptPaths is the role prompt of c, whose role resolved to resolved (resolveClaimRole), as
 // mode, the mode of its repository's role file (repositoryRole), says. It keeps an explicit
-// operator prompt as a narrow test override, which replaces the prompt alone. Every ordinary claim
-// uses role prompts below the daemon's state directory: Legion's roles the parts boot snapshotted
-// (prompts.New), composed for it (prompts.Composer.Compose), and a built-in step role that
-// `role_prompt_files` configures the daemon's copy of that file in place of its job text
-// (prompts.Composer.ComposeStepWithPrompt); and a role the plan of c's issue defines the claim's
-// own copy of the plan's prompt (writePlanRolePrompt) between the shared pod and common guidance
-// (prompts.Composer.ComposeStep). A role of Legion's whose repository role file says
-// `mode: replace` keeps only its composition's Working with Legion section
-// (prompts.Composer.WorkingWithLegion), configured or not: the file takes the place of the job
-// text, `role_prompt_files`' included. A role nobody defines is refused, naming the issue and the
-// role, with no prompt.
+// operator prompt as a narrow test override, which replaces the prompt alone (overridden). Every
+// ordinary claim uses role prompts below the daemon's state directory: Legion's roles the parts
+// boot snapshotted (prompts.New), composed for it (prompts.Composer.Compose), and a role the plan
+// of c's issue defines the claim's own copy of the plan's prompt (writePlanRolePrompt) between the
+// shared pod and common guidance (prompts.Composer.ComposeStep). A role of Legion's whose
+// repository role file says `mode: replace` keeps only its composition's Working with Legion
+// section (prompts.Composer.WorkingWithLegion): the file takes the place of the job text. A role
+// nobody defines is refused, naming the issue and the role, with no prompt.
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
 	switch resolved.source {
 	case stepplan.SourceLegion:
@@ -1002,8 +995,6 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 			compose := s.prompts.Compose
 			if mode == prompts.Replace {
 				compose = s.prompts.WorkingWithLegion
-			} else if _, configured := s.rolePromptFiles[c.Role]; configured {
-				return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 			}
 			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 			return parts.RolePromptPaths, err

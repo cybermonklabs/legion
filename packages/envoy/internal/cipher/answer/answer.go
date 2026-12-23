@@ -378,7 +378,8 @@ type RefusalNote struct {
 }
 
 // NoteRefusal names, for this answer's refusal line, why the handler refused and whom: the token
-// route notes it for an invalid_grant (oauth's writeError). The last note wins. An answer that is
+// route notes it for an invalid_grant (oauth's writeError), and createRequest for a
+// REQUEST_PENDING, naming the session_id the request reported. The last note wins. An answer that is
 // no refusal, or that writes no line, writes none of it. Session may hold a name the caller chose,
 // so the line cuts each field to FieldBytes, as it cuts every text field (ClipFields), and the
 // broker's placeholder mask writes a placeholder in any of them as its mark; a reader that hands

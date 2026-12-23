@@ -1,0 +1,31 @@
+# Agent Substrate test fixture
+
+`atefake` runs the Agent Substrate Control service for tests of Legion's actor runtime and session owners.
+A test imports `github.com/sjawhar/legion/atefake` and drives the fake with the generated client; `legion-atefake` exposes the same server to local users.
+Beyond the Go standard library, the fixture depends on the fork's generated `ateapi` stubs, gRPC and Protobuf.
+It imports no daemon or Envoy code, and no production binary imports the fixture.
+
+## Execution and records
+
+A worker record names a local slot; node state separately models whether its control process answers or its Node object exists.
+Deleting a worker record releases its assignment without proving that the old execution ended.
+If a node still answers, the fake can stop its process.
+If the Node object is missing when a running or crashed actor reverts, the fake keeps any old execution under its own cleanup until exit or server shutdown.
+This lets recovery tests detect a second execution when an owner mistakes a missing Kubernetes record for a stopped machine.
+A suspended actor's frozen process represents its memory snapshot, so a revert keeps it only when its durable upload completed.
+
+Draining changes placement, not the lifetime of assigned actors.
+Tests that need the worker shutdown signals call `TerminateWorker` separately.
+
+The fixture runs commands as local processes, not as virtual machines.
+It can freeze live memory, but it cannot restore the memory of a dead process.
+Egress policies are stored for read-back, not enforced.
+
+## Build and dependencies
+
+The fixture has its own `go.work` because adding the fork to the root workspace would raise the versions of Kubernetes libraries and Testcontainers in shipped modules.
+Bazel imports the Control stubs with `go_deps.module` and an `archive_override` of the same Go module zip that the fixture's `go.mod` selects.
+The descriptor pin test checks the generated schema linked by each build against the same fork cut.
+The fixture's Go module pins the dependencies it shares with the root workspace to the same versions.
+
+This test-only package has no note in `.dispatch/architecture/`.

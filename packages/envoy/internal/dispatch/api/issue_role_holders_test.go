@@ -640,7 +640,7 @@ func TestAClosedIssueTakesItsRoleHolders(t *testing.T) {
 // is taken too. The set reads back with Legion's six in the order of the default steps, then
 // every other role by name. The controller, a name with a capital and a name of 33 characters are
 // each refused 400 INVALID_ROLE_HOLDER naming the grammar, and the stored set stays as it was.
-func TestARoleTheDeploymentDefinesHoldsARoleOfAnIssue(t *testing.T) {
+func TestARoleThePlanDefinesHoldsARoleOfAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)

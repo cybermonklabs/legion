@@ -64,6 +64,7 @@ go_library(
         "window_code_owners.go",
         "window_events.go",
         "window_facts.go",
+        "window_labels.go",
         "window_mergeable.go",
         "window_queue.go",
         "window_reconcile.go",

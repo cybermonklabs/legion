@@ -8,12 +8,17 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // signInSession is one agent session that signs with a person's shared sign-in key.
@@ -93,6 +98,40 @@ func TestRequestPendingNamesWhoseRequestIsWaiting(t *testing.T) {
 	}
 }
 
+func TestPendingRefusalReportsOnlyTheMatchedRequestsUsableTitle(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	box, key := ts.mintLauncherCredential(t, testApprover, "example-host-one")
+	enrollment := ts.enrolSession(t, launcherLogin{id: box, key: key}, "")
+	for _, c := range []struct{ session, labelID, title, want string }{
+		{"session-a", "session-a", "Review the changes", "Review the changes"},
+		{"session-b", "unrelated-session", "Not this session's title", ""},
+		{"session-c", "session-c", "unsafe\u202etitle", ""},
+	} {
+		lifetime := 600
+		signed, err := record.SignAgentRequest(enrollment.key, ts.URL, []string{"DEEL_API_KEY"}, ownerProxyReason, &lifetime, nil, time.Now(), &record.SessionLabel{ID: c.labelID, Title: c.title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, body := ts.session(t, enrollment.key, enrollment.id, http.MethodPost, "/v1/requests", map[string]any{"request": signed, "session_id": c.session})
+		created := decode[wireCreateRequestResponse](t, body)
+		if status != http.StatusOK || created.State != "pending" || created.RequestID == "" {
+			t.Fatalf("request for %s = %d %s, want its own pending request", c.session, status, body)
+		}
+		status, body = ts.askFor(t, signInSession{enrollment, c.session}, 900, "retry", "DEEL_API_KEY")
+		refusal := decode[struct {
+			wireSessionRefusal
+			Title string `json:"session_title"`
+		}](t, body)
+		if status != http.StatusConflict || refusal.RequestID != created.RequestID || refusal.Reason != ownerProxyReason || refusal.Title != c.want {
+			t.Errorf("refusal for %s = %d %s, want the pending request's reason and title %q", c.session, status, body, c.want)
+		}
+		if c.want == "" && strings.Contains(refusal.Error, c.title) {
+			t.Errorf("refusal exposed a title that does not belong to %s or is not printable: %q", c.session, refusal.Error)
+		}
+	}
+}
+
 func TestPendingOverlapOfAnUnnamedSessionIsItsOwn(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -113,10 +152,11 @@ func TestPendingOverlapOfAnUnnamedSessionIsItsOwn(t *testing.T) {
 
 // wireRequestRead is what GET /v1/requests/{id} answers of who made a request and for what.
 type wireRequestRead struct {
-	State     string  `json:"state"`
-	SessionID *string `json:"session_id"`
-	Reason    string  `json:"reason"`
-	Secrets   []struct {
+	State            string  `json:"state"`
+	SessionID        *string `json:"session_id"`
+	SessionIDEscaped bool    `json:"session_id_escaped"`
+	Reason           string  `json:"reason"`
+	Secrets          []struct {
 		Name     string `json:"name"`
 		Decision string `json:"decision"`
 	} `json:"secrets"`
@@ -158,6 +198,83 @@ func TestARequestsReadNamesTheSessionThatMadeIt(t *testing.T) {
 	if status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.RequestID != created.RequestID ||
 		refusal.SessionID == nil || *refusal.SessionID != "registered-session" || !refusal.ThisSession {
 		t.Fatalf("request under registered session = %d %s, want 409 REQUEST_PENDING naming registered-session as this session", status, body)
+	}
+}
+
+// TestAnIllFormedSessionNameIsRefusedAtEnrolmentAndEscapedWhereStored: a launcher's enrolment
+// that states a name holding U+202E, a format character that writes nothing visible and can change
+// how a terminal or log viewer shows the text around it, is refused 400 SESSION_INVALID, as the
+// token exchange refuses such a name. A session whose enrollment holds such a name all the same,
+// written before enrolment refused it, asks twice for one secret with no session_id of its own:
+// the second ask is refused 409 REQUEST_PENDING as this session's, and both the answer's
+// session_id and its error show the name Go-quoted in ASCII, never the raw character.
+func TestAnIllFormedSessionNameIsRefusedAtEnrolmentAndEscapedWhereStored(t *testing.T) {
+	t.Parallel()
+	const name = "session\u202eb"
+	const shown = `"session\u202eb"`
+	ts := newTestServer(t)
+	box, key := ts.mintLauncherCredential(t, testApprover, "example-host-one")
+	status, body := ts.launcher(t, key, box, http.MethodPost, "/v1/enrollments", map[string]any{
+		"kind": "session", "runtime_id": uuid.NewString(), "thumbprint": thumbprintOf(t, newSigningKey(t)), "session_id": name,
+	})
+	if code := decode[struct {
+		Code string `json:"code"`
+	}](t, body).Code; status != http.StatusBadRequest || code != "SESSION_INVALID" {
+		t.Fatalf("an enrolment stating %q = %d %s, want 400 SESSION_INVALID", name, status, body)
+	}
+	caller := signInSession{enrolled: ts.enrolSession(t, launcherLogin{id: box, key: key}, "session-b")}
+	if _, err := ts.Store.Pool.Exec(context.Background(), `update enrollments set session_id = $1 where id = $2`, name, caller.id); err != nil {
+		t.Fatal(err)
+	}
+	status, body = ts.askFor(t, caller, 600, ownerProxyReason, "DEEL_API_KEY")
+	created := decode[wireCreateRequestResponse](t, body)
+	if status != http.StatusOK || created.State != "pending" || created.RecordID == nil {
+		t.Fatalf("the first request = %d %s, want it pending on a record", status, body)
+	}
+	status, body = ts.askFor(t, caller, 900, ownerProxyReason, "DEEL_API_KEY")
+	refusal := decode[wireSessionRefusal](t, body)
+	if status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.RequestID != created.RequestID || !refusal.ThisSession {
+		t.Fatalf("the second request = %d %s, want 409 REQUEST_PENDING naming %s as this session's", status, body, created.RequestID)
+	}
+	if refusal.SessionID == nil || *refusal.SessionID != shown || !strings.Contains(refusal.Error, shown) {
+		t.Errorf("the refusal names the session %v in session_id and says %q, want %s in both", refusal.SessionID, refusal.Error, shown)
+	}
+	if strings.ContainsRune(string(body), '\u202e') {
+		t.Errorf("the refusal's body holds U+202E: %s", body)
+	}
+	status, body = ts.readAs(t, caller.enrolled, created.RequestID)
+	if read := decode[wireRequestRead](t, body); status != http.StatusOK || read.SessionID == nil || *read.SessionID != shown || !read.SessionIDEscaped {
+		t.Errorf("GET /v1/requests/%s = %d %s, want session_id %s marked as escaped", created.RequestID, status, body, shown)
+	}
+	if strings.ContainsRune(string(body), '\u202e') {
+		t.Errorf("the request read's body holds U+202E: %s", body)
+	}
+}
+
+// TestAPersonsPodSessionNameIsShownAsItIs: a person's pod's session name, pod/<UID>, which the
+// broker makes itself and every writer stores, is shown as it is in the 409 REQUEST_PENDING
+// answer and in GET /v1/requests/{id}, with no quotes: the escaping is for names no writer takes.
+func TestAPersonsPodSessionNameIsShownAsItIs(t *testing.T) {
+	t.Parallel()
+	const name = "pod/0f7d3c2a-5b1e-4c2d-9a8b-7e6f5d4c3b2a"
+	ts := newTestServer(t)
+	box, key := ts.mintLauncherCredential(t, testApprover, "example-host-one")
+	caller := signInSession{enrolled: ts.enrolSession(t, launcherLogin{id: box, key: key}, "session-b")}
+	if _, err := ts.Store.Pool.Exec(context.Background(), `update enrollments set session_id = $1 where id = $2`, name, caller.id); err != nil {
+		t.Fatal(err)
+	}
+	status, body := ts.askFor(t, caller, 600, ownerProxyReason, "DEEL_API_KEY")
+	created := decode[wireCreateRequestResponse](t, body)
+	if status != http.StatusOK || created.State != "pending" {
+		t.Fatalf("the first request = %d %s, want it pending", status, body)
+	}
+	status, body = ts.askFor(t, caller, 900, ownerProxyReason, "DEEL_API_KEY")
+	if refusal := decode[wireSessionRefusal](t, body); status != http.StatusConflict || refusal.SessionID == nil || *refusal.SessionID != name || !strings.Contains(refusal.Error, "session "+name+" ") {
+		t.Errorf("the second request = %d %s, want 409 naming the session %s as it is", status, body, name)
+	}
+	status, body = ts.readAs(t, caller.enrolled, created.RequestID)
+	if read := decode[wireRequestRead](t, body); status != http.StatusOK || read.SessionID == nil || *read.SessionID != name || read.SessionIDEscaped {
+		t.Errorf("GET /v1/requests/%s = %d %s, want session_id %s as it is and not marked escaped", created.RequestID, status, body, name)
 	}
 }
 

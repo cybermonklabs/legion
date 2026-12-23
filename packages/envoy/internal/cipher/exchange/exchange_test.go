@@ -609,6 +609,7 @@ func TestMachineRefusesWhatItCannotDecide(t *testing.T) {
 		{name: "a request naming the wildcard session *", credential: credentialID, approver: person, session: "*", want: exchange.ErrSessionInvalid, names: person},
 		{name: "a request naming the wildcard session >", credential: credentialID, approver: person, session: ">", want: exchange.ErrSessionInvalid, names: person},
 		{name: "a request naming a session holding a wildcard", credential: credentialID, approver: person, session: "ada-*", want: exchange.ErrSessionInvalid, names: person},
+		{name: "a request naming a session holding U+202E, a format character", credential: credentialID, approver: person, session: "ada\u202edevbox", want: exchange.ErrSessionInvalid, names: person},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := set.Machine(c.credential, c.approver, c.session, nil, exchange.ApproverUnrestricted, nil)

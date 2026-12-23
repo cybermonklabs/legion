@@ -150,28 +150,30 @@ func dispatchMergeBotGroupSizes(sizes map[string]int) string {
 	return dispatchMergeWindowQueueCaps(sizes)
 }
 
-// refuseDispatchMergeBotStacks refuses a mergeBotStacks the app would refuse at startup: a
-// repository that is not one of repos, compared without case as the app compares them, or one
-// repository named twice in two cases.
-func refuseDispatchMergeBotStacks(stacks, repos []string) error {
+// refuseDispatchRepositoryList refuses a list input of repositories of the merge window, names,
+// as the app refuses its setting at startup: a repository that is not one of repos, compared
+// without case as the app compares them, so any repository with no merge window, or one
+// repository named twice in two cases. input names the input in the refusal.
+func refuseDispatchRepositoryList(input string, names, repos []string) error {
 	named := map[string]bool{}
-	for i, repo := range stacks {
+	for i, repo := range names {
 		lower := strings.ToLower(repo)
 		switch {
 		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
-			return core.InputErrorf("mergeBotStacks", "mergeBotStacks[%d] %q: %s is not a repository mergeWindowRepos names", i, repo, repo)
+			return core.InputErrorf(input, "%s[%d] %q: %s is not a repository mergeWindowRepos names", input, i, repo, repo)
 		case named[lower]:
-			return core.InputErrorf("mergeBotStacks", "mergeBotStacks names %s twice", lower)
+			return core.InputErrorf(input, "%s names %s twice", input, lower)
 		}
 		named[lower] = true
 	}
 	return nil
 }
 
-// dispatchMergeBotStacks is stacks as the app's DISPATCH_MERGE_BOT_STACKS: the names in name
-// order, joined by commas, so the rendered value does not change with the order of the input.
-func dispatchMergeBotStacks(stacks []string) string {
-	return strings.Join(slices.Sorted(slices.Values(stacks)), ",")
+// dispatchRepositoryList is names as the app's setting of a list of repositories
+// (DISPATCH_MERGE_BOT_STACKS, DISPATCH_MERGE_WINDOW_CI_GATE): the names in name order, joined by
+// commas, so the rendered value does not change with the order of the input.
+func dispatchRepositoryList(names []string) string {
+	return strings.Join(slices.Sorted(slices.Values(names)), ",")
 }
 
 // dispatchMergeWindowPod is the worker's pod: the image's own non-root user, no account token,
