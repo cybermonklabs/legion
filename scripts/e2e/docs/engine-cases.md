@@ -21,3 +21,6 @@ The command prints one event per line and exits non-zero without printing the pa
 Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and the [single-node rig inputs](single-node-acceptance.md). The command uses the rig daemon's broker identity, not the driver's. The evidence directory retains the command's JSON Lines and the NATS control: the daemon's NATS user and the monitor receive the same event ID, while the equivalent daemon user without the engine subscription grant gets a permission error.
 
 Run `scripts/e2e/engine-cases.sh v-engine-wait-order` with `LEGION_TEST_PG_DSN` to check that a review readiness or evidence standing change wakes the wait declared for that record, before its deadline.
+
+Run `scripts/e2e/engine-cases.sh dispatch/evidence-wait-order-test-first` for the control and expect `FAIL` for both waits. Then run `scripts/e2e/engine-cases.sh dispatch/evidence-wait-order` and expect `PASS`.
+The live cases start a scratch Dispatch and NATS, not the single-node rig. Dispatch publishes a review round becoming ready and an acceptance becoming unread. The proof applies both messages through the daemon's feed reader and checks that each message wakes its registered wait.
