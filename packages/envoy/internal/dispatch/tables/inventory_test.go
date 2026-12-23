@@ -81,6 +81,7 @@ var sharedFiles = []string{
 	"internal/cistore/write_loss_recovery_test.go", "internal/cistore/writer_test.go",
 	"internal/contracts/ci_lane.go", "internal/contracts/ci_ok.go", "internal/contracts/ci_repair.go", "internal/contracts/dedupe.go", "internal/contracts/dispatch_frame.go",
 	"internal/contracts/dispatch_frame_generated.go", "internal/contracts/generated.go",
+	"internal/contracts/dispatch_issue_event.go", "internal/contracts/dispatch_status_comment.go",
 	"internal/contracts/github_body.go",
 	"internal/contracts/github_ci.go",
 	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",

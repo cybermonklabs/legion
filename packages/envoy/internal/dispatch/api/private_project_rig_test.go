@@ -485,6 +485,51 @@ func TestIssueWriteAnswersConcealPrivateParentAndPriority(t *testing.T) {
 	}
 }
 
+func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
+	t.Parallel()
+	lost := &failingStatement{marker: "select k.key from unnest($1::text[]) with ordinality"}
+	rig := newPrivateProjectRig(t, testServerOptions{tracer: lost})
+	parent := rig.issue(t, privateTestProject, "Parent with priority", map[string]any{"priority": 1})
+	patched := rig.issue(t, brokerTestProject, "Child to rename", map[string]any{"parent": parent})
+	moved := rig.issue(t, brokerTestProject, "Child to start", map[string]any{"parent": parent})
+	rig.makePrivate(t)
+	for _, tc := range []struct {
+		name, issue, method, path string
+		body                      map[string]any
+		wantTitle, wantStatus     string
+	}{
+		{"patch", patched, http.MethodPatch, "/api/v1/issues/" + patched,
+			map[string]any{"title": "Renamed child"}, "Renamed child", "triage"},
+		{"status change", moved, http.MethodPost, "/api/v1/issues/" + moved + "/status-change",
+			map[string]any{"status": "in_progress"}, "Child to start", "in_progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := lost.failed.Load()
+			answer := rig.send(t, scopedToken, tc.method, tc.path, tc.body)
+			if lost.failed.Load() == before {
+				t.Fatal("the relationship visibility query did not encounter the injected failure")
+			}
+			stored := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+tc.issue, nil)
+			requireTaken(t, "read the committed change", stored, http.StatusOK)
+			if got := decodeBody[model.Issue](t, stored); got.Title != tc.wantTitle || got.Status != tc.wantStatus {
+				t.Fatalf("the write did not commit before the query failure: %s", stored.Body)
+			}
+			requireTaken(t, "answer the committed write", answer, http.StatusOK)
+			if strings.Contains(answer.Body.String(), parent) {
+				t.Errorf("the reply disclosed an unverified relationship: %s", answer.Body)
+			}
+			issue := decodeBody[model.Issue](t, answer)
+			if tc.method == http.MethodPost {
+				issue = decodeBody[statusChangeAnswer](t, answer).Issue
+			}
+			if issue.Key != tc.issue || issue.Title != tc.wantTitle || issue.Status != tc.wantStatus ||
+				issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 || issue.Parent != nil || issue.PriorityFrom != nil {
+				t.Errorf("the reply did not keep the committed issue and inherited priority: %s", answer.Body)
+			}
+		})
+	}
+}
+
 func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -552,6 +597,127 @@ func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {
 				t.Errorf("the scoped replay changed the visible issue or exposed its priority source: %s", replayedScoped.Body)
 			}
 		})
+	}
+}
+
+func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, method, suffix, body, code string
+	}{
+		{"patch", http.MethodPatch, "", `{"status":"done"}`, "PARENT_STATUS_CONFLICT"},
+		{"status change", http.MethodPost, "/status-change", `{"status":"done","dry_run":true}`, "PARENT_STATUS_CONFLICT"},
+		{"foreign child", http.MethodPatch, "", `{"status":"done","refuse_open_foreign_children":true}`, "FOREIGN_CHILD_OPEN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testServerOptions{}
+			if tc.code == "PARENT_STATUS_CONFLICT" {
+				opts.parentStatusRuleProjects = []string{brokerTestProject, privateTestProject}
+			}
+			rig := newPrivateProjectRig(t, opts)
+			visibleProject := brokerTestProject
+			if tc.code == "FOREIGN_CHILD_OPEN" {
+				visibleProject = "OPEN"
+				requireTaken(t, "create the other public project",
+					rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": visibleProject, "name": visibleProject}), http.StatusCreated)
+			}
+			parent := rig.issue(t, brokerTestProject, "Visible parent", nil)
+			visible := rig.issue(t, visibleProject, "Visible open child", map[string]any{"parent": parent})
+			const hiddenTitle = "Open child whose project closes"
+			hidden := rig.issue(t, privateTestProject, hiddenTitle, map[string]any{"parent": parent})
+			setIssueStatus(t, rig.handler, hidden, "in_progress")
+			path := "/api/v1/issues/" + parent + tc.suffix
+			insideKey, outsideKey := uuid.NewString(), uuid.NewString()
+			inside := func() *httptest.ResponseRecorder {
+				request := httptest.NewRequest(tc.method, path, strings.NewReader(tc.body))
+				request.Header = asUser(brokerTestPerson)
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set(contracts.IdempotencyKeyHeader, insideKey)
+				return rig.serve(request)
+			}
+			outside := func() *httptest.ResponseRecorder {
+				request := rig.caller.presenting(t, tc.method, path, scopedToken, json.RawMessage(tc.body))
+				request.Header.Set(contracts.IdempotencyKeyHeader, outsideKey)
+				return rig.serve(request)
+			}
+			checkConflict := func(response *httptest.ResponseRecorder, keys ...string) {
+				t.Helper()
+				requireTaken(t, "parent status conflict", response, http.StatusConflict)
+				answer := decodeBody[parentStatusConflictBody](t, response)
+				if answer.Code != tc.code || len(answer.Issues) != len(keys) {
+					t.Errorf("wrong conflict shape: %s", response.Body)
+				}
+				for _, key := range keys {
+					if !slices.ContainsFunc(answer.Issues, func(issue parentStatusConflictIssue) bool { return issue.Key == key }) ||
+						!strings.Contains(answer.Error, key) {
+						t.Errorf("conflict lost the visible issue %s: %s", key, response.Body)
+					}
+				}
+			}
+			authorized, public := inside(), outside()
+			checkConflict(authorized, hidden, visible)
+			checkConflict(public, hidden, visible)
+			if answer := decodeBody[parentStatusConflictBody](t, public); !strings.Contains(answer.Error, "in_progress") {
+				t.Fatalf("the first scoped conflict did not carry the private-to-be detail: %s", public.Body)
+			}
+			rig.makePrivate(t)
+			requireTaken(t, "read the hidden child after revocation",
+				rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+hidden, nil), http.StatusNotFound)
+			fullReplay, scopedReplay := inside(), outside()
+			for _, response := range []*httptest.ResponseRecorder{fullReplay, scopedReplay} {
+				if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+					t.Fatalf("the request did not replay its kept conflict: %s", response.Body)
+				}
+			}
+			if fullReplay.Body.String() != authorized.Body.String() {
+				t.Errorf("the authorized conflict changed on replay: %s", fullReplay.Body)
+			}
+			checkConflict(scopedReplay, visible)
+			if strings.Contains(scopedReplay.Body.String(), hidden) || strings.Contains(scopedReplay.Body.String(), hiddenTitle) ||
+				strings.Contains(decodeBody[parentStatusConflictBody](t, scopedReplay).Error, "in_progress") {
+				t.Errorf("the replay disclosed the hidden child's key, title or status: %s", scopedReplay.Body)
+			}
+		})
+	}
+}
+
+func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	visible := rig.issue(t, brokerTestProject, "Visible blocker", nil)
+	hidden := rig.issue(t, privateTestProject, "Private change subject", nil)
+	rig.makePrivate(t)
+	conflict := (&parentStatusConflict{issues: []parentStatusConflictIssue{{
+		Key: visible, Title: "Visible blocker", Status: "done", Relation: relationParent, of: hidden, reason: "is done",
+	}}}).body("PARENT_STATUS_CONFLICT")
+	original, err := json.Marshal(conflict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(conflict.Error, hidden) || conflict.Issues[0].Key == hidden {
+		t.Fatal("the generated fixture must carry the hidden address only in its reason")
+	}
+	route := &mount{route: &apiRoute{routeRow: routeRow{Shape: routeShape{
+		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: parentStatusConflictBody{}}},
+	}}}}
+	ctx := context.WithValue(t.Context(), mountKey{}, route)
+	for _, authorized := range []bool{true, false} {
+		sees := []string{brokerTestProject}
+		if authorized {
+			sees = append(sees, privateTestProject)
+		}
+		ctx := withHeldViewer(ctx, model.Viewer{Sees: sees, Open: true, AnyPrivate: true})
+		got, changed, err := projectKeptIssueKeys(ctx, rig.database.Pool, http.StatusConflict, original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if authorized {
+			if changed || string(got) != string(original) {
+				t.Errorf("authorized replay changed: %s", got)
+			}
+		} else if !changed || strings.Contains(string(got), hidden) || !strings.Contains(string(got), visible) {
+			t.Errorf("replay kept a hidden address in the reason or lost the visible blocker: %s", got)
+		}
 	}
 }
 
