@@ -3,9 +3,11 @@
 --
 -- The delivery change log admits five more kinds, two of the Legion tables and three reserved for
 -- eval tables, and gains the outbox the Legion tables' triggers record their changes in
--- (dispatch://INFRA-2915, dispatch://INFRA-2916, R10, R12, R19). Each Legion kind
--- is logged by its table's trigger, so every view built on those rows wakes the way a
--- delivery row's write wakes the Delivery and Pipeline pages (0100):
+-- (dispatch://INFRA-2915, dispatch://INFRA-2916, R10, R12, R19). Each Legion kind is logged by its
+-- table's trigger into that outbox, and the drain moves the row into the change log, where 0100's
+-- trigger logs a delivery row's write. An issue_facts change marks its project's Legion board for
+-- a recompute, though the board reads none of those rows, and an issue_filings change marks no view
+-- (api's deliveryView.touchedBy). The kinds:
 --   issue_facts     a write of the stored per-issue Legion facts (20261117100000; its trigger is
 --                   20261117100002's).
 --   eval_readings, eval_versions and eval_days

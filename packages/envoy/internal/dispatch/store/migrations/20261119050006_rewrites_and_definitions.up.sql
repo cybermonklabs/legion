@@ -13,11 +13,11 @@
 -- (kept as a message to that session, on its own conversation, and linked to the ask), null where
 -- none was sent. calls holds each model call the run made, in the shape a definition's calls have
 -- ({purpose, deployment, attempts, served, input_tokens, output_tokens, cache_write_tokens,
--- cache_read_tokens, fault}; attempts only for a call that asked again after a malformed reply,
--- fault only for a call that ended on one), written once its model call ends; [] for a run that
--- made none. The rewritten wording's own record is the ask.edited event, whose previous wording is
--- the original; a run a stopped process left rewriting reads as failed once its time bound has
--- passed, and the next request starts a new run.
+-- cache_read_tokens, queued_ms, elapsed_ms, fault}; attempts only for a call that made more than
+-- one try, fault only for a call whose last try ended on a fault), written once its model call
+-- ends; [] for a run that made none. The rewritten wording's own record is the ask.edited event,
+-- whose previous wording is the original; a run a stopped process left rewriting reads as failed
+-- once its time bound has passed, and the next request starts a new run.
 --
 -- definitions holds each definition a person asked for (api/definitions.go): the words they
 -- selected, where they were (an ask, or a document at a version), the parts of Dispatch's record

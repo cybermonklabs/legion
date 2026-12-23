@@ -33,12 +33,12 @@
 -- The body's comment above the index's `create index` says "the runner applies each migration
 -- inside one transaction"; the runner does so for an unmarked migration such as this one, and runs
 -- one whose first line is the `pgmigrate:non-transactional` marker outside a transaction. That
--- comment says the build reads the table's rows,
--- "which the census holds to its size limit"; no census checks this migration now. The runner
--- bounds the build as it bounds each statement of an unmarked migration, by
--- `pgmigrate.MigrationStatementTimeout` (`pgmigrate.Pin`), and a build cut there rolls the
--- migration back and fails the boot. That comment also names "latestReviewBy" among the index's
--- reads; no function of that name exists now, and the reads are the two named above.
+-- comment says the build reads the table's rows, "which the census holds to its size limit"; no
+-- census checks this migration now. The runner bounds the build as it bounds each statement of an
+-- unmarked migration, by `pgmigrate.MigrationStatementTimeout` (`pgmigrate.Pin`), and a build cut
+-- there rolls the migration back and fails the run that applies it, a boot or `envoy-dispatch
+-- migrate`. That comment also names "latestReviewBy" among the index's reads; no function of that
+-- name exists now, and the reads are the two named above.
 --
 -- During the roll, and during any image rollback, a review written by the earlier release without
 -- `event_seq` would have ranked below even older sequenced reviews: an approval would read as the

@@ -30,7 +30,9 @@
 -- that handles its version (20261109051232): without this one a binary built for version 13
 -- installs version 12, which declares no `plan_role`. This migration sorts above 20261129151022,
 -- which moves every block type to 12, so the runner, which applies the pending migrations in
--- ascending order, runs it after that one on every store, and it moves them from 12 to 13.
+-- ascending order, runs it after that one on every store that applies the files one by one, and
+-- it moves them from 12 to 13. A store whose schema_migrations records no version runs neither
+-- file: it runs the baseline 20261222175100, which covers both.
 --
 -- It is written after the store's backfill, as 20261123080000 is, and writes each node and its
 -- tuples as literal rows, with no `on conflict`, and each changed type or attribute node by an

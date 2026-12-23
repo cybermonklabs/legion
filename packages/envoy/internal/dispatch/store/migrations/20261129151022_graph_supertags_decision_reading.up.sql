@@ -49,10 +49,12 @@
 -- the schema it installed then and keeps serving.
 --
 -- It is written after the store's backfill, as 20261123080000, 20261125125701, 20261127114415,
--- 20261128205540 and 20261129030553 are: it is
--- numbered above backfillVersion (cmd/dispatch/supertag_nodes_test.go) and above every earlier
--- type migration, 20261129030553 the newest of them, so it runs after all of them on every store,
--- fresh and upgraded alike. Both ways it finds what 20261129030553 left and leaves the same values.
+-- 20261128205540 and 20261129030553 are: it is numbered above backfillVersion
+-- (cmd/dispatch/supertag_nodes_test.go) and above every earlier type migration, 20261129030553
+-- the newest of them, so it runs after all of them on every store that applies the files one by
+-- one. On each store that runs it, it finds what 20261129030553 left and leaves the same values.
+-- A store whose schema_migrations records no version runs the baseline 20261222175100 instead,
+-- which covers this file: it records the file and runs none of its statements.
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it, and every migration
 -- after it, over a backfilled store and holds the resulting schema to the file as it stands now.
 --

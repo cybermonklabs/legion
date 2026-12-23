@@ -18,10 +18,12 @@
 -- the view: a block index write and a reference read wait behind it. It refuses and rewrites no
 -- row.
 -- replaces: 20261101144855_block_pointer_links.up.sql sha256:7156dfbfb1cd5bdf64dde86897194484d879a22e212475804680da90756a2a4b
+-- replaces: 20261101144855_block_pointer_links.up.sql sha256:4b1fd0243ec698993282144c3e621386129b4cb6889c6e171faa6df73f6a9114
 --
--- The shipped `plan_task` declares `serves` and `needs` as `block[]`; `check` declares `serves`. A
--- document using them can hold pointer rows, which an older build that does not read `to_types`
--- lists like every other `block_refs` row.
+-- In the block schema (`pmdoc/schema/blocks.json`), `plan_task` declares `serves`, `needs`,
+-- `attests` and `parent` as `block[]`, `check` declares `serves`, and `ask` and `decision` declare
+-- `shaped`. A document using them can hold pointer rows, which an older build that does not read
+-- `to_types` lists like every other `block_refs` row.
 
 -- The block types the link may point at, the attribute's targets; null points at any block.
 alter table block_refs add column to_types text[];

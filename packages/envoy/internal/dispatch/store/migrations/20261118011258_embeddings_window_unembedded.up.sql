@@ -46,9 +46,11 @@
 -- same of the indexes that replaced these two. Postgres evaluated the regexes at each insert and
 -- update of a row, not at each read, so the blank test stayed exact.
 --
--- What it costs at boot. Dispatch applies migrations before this process serves. Under a
--- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
--- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, the server applies
+-- migrations at boot, before it serves. Under a Kubernetes Deployment's `strategy: Recreate`, old
+-- pods stop before new ones start, so the build's time is then downtime; during a rolling update,
+-- earlier pods can keep serving. With the step on, `envoy-dispatch migrate` builds the index, and
+-- where that step runs as a Job before the rollout, the old pods serve during the build. Strategy
 -- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- TestCoverageStatementScale (embedqueue) dropped both indexes and built them again with these
 -- files' own statements at each scale it measured, and logged each build's time: in two runs of

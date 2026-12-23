@@ -14,9 +14,10 @@
 -- finds the newest of them at the cut with no sort. The index includes created_at, which the read
 -- compares with the cut. On the copy it was 1.7 MB. events_ask_payload_id (0030) has the same
 -- first key, but its predicate names four of these seven types, so it cannot serve this read.
--- It also serves reads built on asof.AskEventsAtCut: ask edits and answers (api.askEventsSource),
--- opening event ids (events.openedEventIDsQuery), a copied ask's history
--- (docs.copiedAskHistoryStatement) and a session's answers (sessionanswers.cutAnswerEvents).
+-- It also serves reads built on asof.AskEventsAtCut: ask edits and answers
+-- (inboxsql.AskEventsSource), opening event ids (events.openedEventIDsQuery,
+-- events.AskOpenedEventIDSQL), a copied ask's history (docs.copiedAskHistoryStatement) and a
+-- session's answers (sessionanswers.cutAnswerEvents).
 --
 -- The predicate is the shadow's type list and `created_at is not null`. The types must stay the
 -- shadow's word for word: they are asof.AskStateTypes (internal/dispatch/asof/shadows_asks.go),
@@ -41,14 +42,17 @@
 -- serves a read that compares created_at, and not one that does not, though the column is not
 -- null, because the planner does not count the column's constraint as proving the predicate.
 --
--- What it costs at boot. Dispatch applies migrations before this process serves. Under a
--- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
--- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, the server applies
+-- migrations at boot, before it serves. Under a Kubernetes Deployment's `strategy: Recreate`, old
+-- pods stop before new ones start, so the build's time is then downtime; during a rolling update,
+-- earlier pods can keep serving. With the step on, `envoy-dispatch migrate` builds the index, and
+-- where that step runs as a Job before the rollout, the old pods serve during the build. Strategy
 -- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- The build reads all of events two times; on the copy, events and its indexes were 1,359 MB.
 -- This change did not measure the build's time, which depends on the machine.
 --
 -- replaces: 20261120004316_events_ask_state.up.sql sha256:131fd3f971eb36c33c2b99213d8cedbefd10a3085168b1f509e73c8ad48df223
+-- replaces: 20261120004316_events_ask_state.up.sql sha256:a98c6f0d37510a6bd59f75ce41178e56894eec17d567ffe3afca432d22ba99f0
 -- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
 -- EXCLUSIVE on events, which no

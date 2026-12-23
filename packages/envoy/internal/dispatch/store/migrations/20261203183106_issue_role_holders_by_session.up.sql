@@ -62,8 +62,10 @@
 -- `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set` and the
 -- previous fold a publication's event names read issue_role_session_holders and fold it to one
 -- session per role (api/issue_role_holders.go, readIssueRoleHolders). The release that moved those
--- reads added no migration: the dual write, the transaction marker, the trigger and its function,
--- both tables and issue_role_holders' primary key stay as this file made them, and servers of
+-- reads added no migration. Since then, 20261222141800_role_holder_session_proof has added
+-- issue_role_session_holders.daemon_proven and replaced the body of role_holders_mirror(), which
+-- also sets daemon_proven false on a row it updates. The dual write, the transaction marker, the
+-- trigger, issue_role_holders and its primary key stay as this file left them, and servers of
 -- earlier releases still read issue_role_holders while a release rolls out. The contract half
 -- ends the dual write and the trigger and drops issue_role_holders' own key, no earlier than every
 -- running Dispatch server runs a release that reads nothing from issue_role_holders and every

@@ -25,10 +25,13 @@
 -- stays correct, but the read does not use this index (asof.TestTheShadowsUseTheirIndexes,
 -- asof.TestEachEventIndexNamesTheTypesItsShadowReads).
 --
--- What it costs at boot. Dispatch applies its migrations before it serves. When the Deployment
--- uses Recreate, the build's time is downtime. dispatchStrategyFor picks Recreate at or below
--- minDispatchReplicas and RollingUpdate above it (packages/envoy/infra/gcp/dispatch.go). During a
--- rolling update, old replicas serve while a new replica migrates. The build reads all of
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, Dispatch applies this
+-- migration before it serves: it is not one of the six optional index migrations that a step-off
+-- boot builds once it serves (store's deferredIndexVersion). When the Deployment uses Recreate,
+-- the build's time is downtime. dispatchStrategyFor picks Recreate at or below minDispatchReplicas
+-- and RollingUpdate above it (packages/envoy/infra/gcp/dispatch.go). During a rolling update, old
+-- replicas serve while a new replica migrates. With the step on, `envoy-dispatch migrate` applies
+-- it before the rollout, while the old pods serve. The build reads all of
 -- events two times, as the concurrent build of events_artifact_renamed, an index of the same key
 -- over one type, does. A plain build of that index reads the table once, and it took 1.0 s on the
 -- pod over a copy of production's event log whose table and indexes were 1,459 MB
@@ -42,10 +45,11 @@
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
 -- can go on updating it on each write. Reads at a cut stay correct, but slow, until the index is
--- built. The runner records the version only after a build that finished. At the next boot it
--- drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
--- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
--- hand.
+-- built. The runner records the version only after a build that finished. The next run that
+-- applies this migration, the next boot with DISPATCH_MIGRATE_STEP off or the next
+-- `envoy-dispatch migrate` with it on, drops the invalid index with DROP INDEX CONCURRENTLY and
+-- builds it again (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do
+-- not drop it by hand.
 create index concurrently if not exists events_artifact_deleted
     on events ((payload->'artifact'->>'id'), id)
     where type in ('artifact.removed', 'artifact.restored');

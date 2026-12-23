@@ -11,9 +11,12 @@
 --
 -- projects.proven_sessions is the project's setting, off by default. The former spec-writer check
 -- required an architect to prove its session while the setting was on. The setting still governs
--- role-holder publications, the role recorded with a result and the P0 check of a new child;
--- api/project_proven_sessions.go defines those checks. PUT /api/v1/projects/{key}/proven-sessions
--- turns it on and DELETE on the same path, which needs a person, turns it off.
+-- role-holder publications, the role recorded with a result, the status rule for a child and the
+-- P0 check of a new child. api/project_proven_sessions.go describes those checks, and
+-- api/issue_role_holders.go holds the publication's refusal (writeRoleHoldersNotProven) and the
+-- proof test the other three read (roleHolderEligibleSQL, readIssueActorRole).
+-- PUT /api/v1/projects/{key}/proven-sessions turns it on, and DELETE on the same path, which
+-- needs a person, turns it off.
 -- The release before this migration inserts a project naming its own columns alone, and that row
 -- reads as off (internal/dispatch/store/README.md).
 --
@@ -47,7 +50,7 @@
 --
 -- `projects.proven_sessions` is `boolean not null default false`. In those releases the guard
 -- refused a document write with `403 DOCUMENT_WRITER_NOT_ARCHITECT`; a later release removed that
--- guard from every route. A later release's `PATCH /api/v2/projects/{key}` also wrote the setting.
+-- guard from every route. `PATCH /api/v2/projects/{key}` also writes the setting.
 -- The previous release neither reads nor writes the setting or the mark. From a later release on,
 -- no route wrote or read project_role_holder_marks, which stayed in the schema for a later release
 -- to drop.

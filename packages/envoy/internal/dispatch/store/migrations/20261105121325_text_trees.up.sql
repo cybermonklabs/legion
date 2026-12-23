@@ -39,7 +39,7 @@
 -- holds no row until a pass writes one.
 --
 -- One index beside the primary key, on version alone. A read names the whole key - the version,
--- and the sum and mode of each text it asks for (texttrees' readKeysQuery) - and reads the
+-- and the sum and mode of each text it asks for (texttrees.ReadStatement) - and reads the
 -- primary key by its leading column. Until text_trees was partitioned (20261221081302), the
 -- background retention deleted the rows of every version it did not keep, in version order and
 -- bounded batches, and the primary key leads on sum, so that delete used this index instead.

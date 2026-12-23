@@ -47,7 +47,9 @@
 -- version 15 only for 20261201081635 to write 14 over it, a version below the file's, and to put
 -- `plan_role`'s `creatable_since` back at 15, which a build at version 15 creates; and no node
 -- `check/ci_repo` would exist for its update to move. It sorts above 20261201081635, so the runner,
--- which applies the pending migrations in ascending order, runs it after that one on every store.
+-- which applies the pending migrations in ascending order, runs it after that one on every store
+-- that applies the files one by one. A store whose schema_migrations records no version runs
+-- neither file: it runs the baseline 20261222175100, which covers both.
 --
 -- It is written after the store's backfill, as 20261123080000 is, and writes each tuple as a
 -- literal row, with no `on conflict`, and each changed type or attribute node by an update of its

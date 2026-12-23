@@ -9,7 +9,8 @@
 --   version            the version the request names now; a later settled version of any of them
 --                      moves the request to it, as one document's version moved it before.
 --   requested_version  the version of that document its agent last handed to a human; below
---                      version, the request waits on the agent (api/ask_rows.go, approvalMoved).
+--                      version, the request waits on the agent (inbox/inboxsql/asks.go,
+--                      ApprovalMoved).
 -- The first entry is the document the request was opened on, and approval.artifact_id, name,
 -- version and requested_version go on holding its four values: the release before this one reads
 -- the request as the one-document request it has always read, and every index, join and query of

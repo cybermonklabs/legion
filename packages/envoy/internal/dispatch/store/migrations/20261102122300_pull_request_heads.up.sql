@@ -45,10 +45,14 @@
 -- `repo` uses the name the row's writer gives the repository. Read-throughs can also create head
 -- rows without a `pull_request` event.
 --
--- The first of the ranks declared in `delivery/attribution.go` that names an issue Dispatch holds
--- supplies the candidates (`attributionCandidates`). Of those candidates, attribution picks the
--- first whose issue resolves to the pull request's repository (`firstHeldCandidate`,
--- `attributionHeld`). A key naming no stored issue does not stop the walk. Rule 14 distinguishes
+-- The ranks are declared in `delivery/attribution.go`, and the first rank that yields a candidate
+-- supplies the candidates (`attributionCandidates`). An issue's external link to the pull request
+-- names that issue, and a trailer names every key it holds, whether or not an issue has that key;
+-- a citation, a branch's key or a mention names an issue only where that issue resolves to the
+-- pull request's repository. Of those candidates, attribution picks the first whose issue resolves
+-- to the pull request's repository (`firstHeldCandidate`, `attributionHeld`). So the walk goes on
+-- past a branch's key or a mention that names no stored issue, and stops at a trailer's key even
+-- where it names no stored issue. Rule 14 distinguishes
 -- trailers from mentions: a body's `Dispatch:` trailer ranks above commit trailers, and commit
 -- trailers above title/body mentions. The rank constants are the one statement of the order;
 -- they keep the five persisted source categories, with both body ranks stored as `title_body`
@@ -89,8 +93,10 @@
 -- when it stopped at the first naming source. No write un-merges a merged row.
 --
 -- `delivery.ListStalePullRequestHeads` offers an open or merged row once after a write leaves it
--- unread, whatever its issue, and once per newer rule version. It does not re-read a stamped row
--- on a timer. `delivery.UpsertPullRequestHead` lists the writes that leave it unread. After unread
+-- unread, whatever its issue, and once per newer rule version. It never offers a row with a
+-- read_via (20261222142000), a pull request of a fork's parent, which the reconcile's parent pull
+-- requests step reads instead. It does not re-read a stamped row on a timer.
+-- `delivery.UpsertPullRequestHead` lists the writes that leave it unread. After unread
 -- rows, the older-rule arm offers open before merged heads, up to `delivery.RejudgedHeadsPerPass`
 -- (50) in all. `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilt the merged
 -- unread index; `20261105070440_pull_request_heads_attribution_rule` added the rule column. Without

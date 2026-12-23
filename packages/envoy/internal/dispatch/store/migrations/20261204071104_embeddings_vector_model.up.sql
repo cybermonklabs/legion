@@ -43,10 +43,12 @@
 -- makes a new row version and an entry in each index of embeddings: it makes no HOT update
 -- non-HOT.
 --
--- What it costs at boot. Dispatch applies migrations before this process serves. Under a
--- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
--- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
--- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, Dispatch applies this
+-- migration before the process serves, so under a Kubernetes Deployment's `strategy: Recreate`,
+-- which stops the old pods before it starts the new ones, the build's time is downtime. During a
+-- rolling update, earlier pods can keep serving; strategy selection is in
+-- packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go. With the step on, `envoy-dispatch
+-- migrate` applies it before the rollout, while the old pods serve.
 -- The build reads every heap page of embeddings in each of its two
 -- passes; `embedding is not null` is answered from a row's null bitmap, so it reads no vector out
 -- of the table's TOAST. It writes one entry for each covered row that holds a vector, deduplicated
@@ -68,8 +70,9 @@
 -- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,
 -- which the planner ignores and Postgres still maintains on each write once the build reached its
 -- second phase. Nothing has to be repaired by hand: the version is recorded only after a build
--- that finished, so the next boot runs this migration again, and the runner drops an invalid index
--- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
+-- that finished, so the next boot with DISPATCH_MIGRATE_STEP off, or the next `envoy-dispatch
+-- migrate` with it on, runs this migration again, and the runner drops an invalid index of this
+-- name on this table with DROP INDEX CONCURRENTLY and builds it again
 -- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
 -- the vector arm's probes read the covered rows another way, and answer the same, slower.
 create index concurrently if not exists embeddings_vector_model

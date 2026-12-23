@@ -35,12 +35,15 @@
 -- meaning_vectors (triggers of 20261212052521), so the HNSW graph of the project's meaning_vectors
 -- partition takes an insert too once it is built.
 --
--- What it costs at boot. The build reads every heap page of embeddings in each of its two passes
+-- What the build costs. The build reads every heap page of embeddings in each of its two passes
 -- and builds the graph of the kind's vectors, which it reads out of TOAST, in
 -- maintenance_work_mem, which the runner sets for the build (pgmigrate.IndexBuildMaintenanceWorkMem
--- says why). During a rolling update, earlier pods can keep serving while it runs; under
--- `strategy: Recreate`, the old pods stop first and the build's time is downtime. Strategy
--- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- says why). During a rolling update, earlier pods can keep serving while it runs. Under
+-- `strategy: Recreate`, the old pods stop first, so the build's time is downtime where the new
+-- pod's boot builds the index (DISPATCH_MIGRATE_STEP off, the default). With the step on,
+-- `envoy-dispatch migrate` builds it, and where that step runs as a Job before the rollout, the
+-- old pods serve during the build. Strategy selection is in packages/envoy/infra/gcp/dispatch.go
+-- and dispatch_kube.go.
 --
 -- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
 -- runner's transaction. The build takes SHARE UPDATE EXCLUSIVE on embeddings,
