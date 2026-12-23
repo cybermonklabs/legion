@@ -1,6 +1,9 @@
 import Engine.Proofs.R12a.GrantTape
 import Engine.Proofs.FairContinuation.All
 import Engine.Proofs.R12a.StopContinuation
+import Engine.Proofs.R12a.SenderReceipt
+import Engine.Proofs.R12a.StopClock
+import Engine.Proofs.R12a.FiniteInputs
 
 namespace Engine.V7.Contracts.Proofs.R12a
 
@@ -461,5 +464,151 @@ theorem parentStopSlotRelease (merge : OpaqueMerge.State) (bad : Bool) :
   cases bad <;> rfl
 
 #print axioms parentStopSlotRelease
+
+private def parentGrantReply : RuleRunner.ReplyPayload := .grant (.committed ⟨0, 2⟩)
+
+private noncomputable def parentServiceState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
+  if n ≤ 19 then parentControlState merge bad n else
+  match n with
+  | 20 => parentStopSubmitted merge bad
+  | 21 => parentStopCommitted merge bad
+  | 22 => parentStopBuffered merge bad
+  | 23 => parentStopApplied merge bad
+  | 24 => bothParentFamiliesStopped merge bad
+  | _ => parentReleased merge bad
+
+private def parentServiceEvent (bad : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 19 then parentControlEvent bad n else
+  match n with
+  | 19 => .fleet (.base (.terminal (.submit 2)))
+  | 20 => .fleet (.base (.terminal (.answer 2)))
+  | 21 => .ingress (.stopFeed parentStopReceipt)
+  | 22 => .applyStop parentStopReceipt
+  | 23 => .fleet (.base (.admission (.stopWaiting 2)))
+  | 24 => .fleet (.base (.admission (.release 3)))
+  | _ => grantAndStopEvent (n - 25)
+
+private def parentServiceOwner (n : Nat) : Part :=
+  if n < 19 then parentControlOwner n else
+  match n with
+  | 19 => .agent
+  | 20 | 23 => .dispatch
+  | 21 | 22 | 24 => .daemon
+  | _ => grantAndStopOwner (n - 25)
+
+private def parentServiceTag (n : Nat) : Option RuleRunner.SenderAction :=
+  if n < 25 then none else grantAndStopTag (n - 25)
+
+private theorem parentReleaseFrame (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (late : 25 ≤ n) :
+    parentServiceState merge bad n = parentReleased merge bad := by
+  unfold parentServiceState
+  rw [ite_eq_right (by omega)]
+  split <;> first | rfl | omega
+
+private theorem parentPostReplySteps (merge : OpaqueMerge.State) (bad : Bool) (n : Nat)
+    (late : 25 ≤ n) (before : n < 31) :
+    ComposedStep (profile bad) (parentServiceState merge bad n) (grantAndStop parentGrantReply (n - 25))
+      (parentServiceOwner n) (parentServiceEvent bad n) (parentServiceTag n)
+      (parentServiceState merge bad (n + 1)) (grantAndStop parentGrantReply (n + 1 - 25)) := by
+  let s := parentReleased merge bad
+  have actual := grantAndStopEdges (profile bad) s parentGrantReply
+    (by cases bad <;> rfl) (by cases bad <;> intro absent; cases absent) (by cases bad <;> intro absent; cases absent)
+    (by cases bad <;> rfl) (by cases bad <;> rfl) (n - 25) (by omega)
+  have owner : parentServiceOwner n = grantAndStopOwner (n - 25) := by
+    unfold parentServiceOwner
+    rw [ite_eq_right (by omega)]
+    split <;> first | rfl | omega
+  have label : parentServiceEvent bad n = grantAndStopEvent (n - 25) := by
+    unfold parentServiceEvent
+    rw [ite_eq_right (by omega)]
+    split <;> first | rfl | omega
+  rw [parentReleaseFrame merge bad n late, parentReleaseFrame merge bad (n + 1) (by omega), owner, label]
+  simpa only [parentServiceTag, show ¬ n < 25 by omega, ite_false, show n + 1 - 25 = (n - 25) + 1 by omega]
+    using actual
+
+private theorem parentServiceStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (before : n < 31) :
+    ComposedStep (profile bad) (parentServiceState merge bad n) (grantAndStop parentGrantReply (n - 25))
+      (parentServiceOwner n) (parentServiceEvent bad n) (parentServiceTag n)
+      (parentServiceState merge bad (n + 1)) (grantAndStop parentGrantReply (n + 1 - 25)) := by
+  by_cases early : n < 19
+  · have start : n ≤ 19 := by omega
+    have finish : n + 1 ≤ 19 := by omega
+    simpa only [parentServiceState, parentServiceOwner, parentServiceEvent, parentServiceTag, early, start, finish,
+      show n < 25 by omega, show n - 25 = 0 by omega, show n + 1 - 25 = 0 by omega, ite_true, grantAndStop]
+      using parentControlStep merge bad n early
+  · by_cases late : 25 ≤ n
+    · exact parentPostReplySteps merge bad n late before
+    · have index : n = 19 ∨ n = 20 ∨ n = 21 ∨ n = 22 ∨ n = 23 ∨ n = 24 := by omega
+      rcases index with atN | atN | atN | atN | atN | atN <;> subst n
+      · exact ⟨(parentStopSteps merge bad).1, rfl, parentOrdinary bad (by cases bad <;> rfl)⟩
+      · exact ⟨(parentStopSteps merge bad).2, rfl, parentOrdinary bad (by cases bad <;> rfl)⟩
+      · exact ⟨(parentStopTaken merge bad).1, rfl, parentOrdinary bad (by cases bad <;> rfl)⟩
+      · cases bad <;> exact ⟨(parentStopTaken merge _).2, rfl,
+          Or.inr (Or.inr ⟨.stopFeed parentStopReceipt, rfl, rfl⟩)⟩
+      · exact ⟨(parentNewFamilyStop merge bad).1, rfl, parentOrdinary bad rfl⟩
+      · exact ⟨(parentStopSlotRelease merge bad).1, rfl, parentOrdinary bad rfl⟩
+
+noncomputable def parentServicePrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (profile bad) 31 where
+  state := parentServiceState merge bad
+  sender n := grantAndStop parentGrantReply (n - 25)
+  owner := parentServiceOwner
+  event := parentServiceEvent bad
+  senderEvent := parentServiceTag
+  valid := parentServiceStep merge bad
+
+def parentServiceScript : Nat → Option Input
+  | 19 => some (.agent (.base (.terminal (.submit 2))))
+  | 21 => some (.stopFeed parentStopReceipt)
+  | 23 => some (.dispatch (.base (.admission (.stopWaiting 2))))
+  | 26 => some (.senderAccepted (.grant 3))
+  | 29 => some (.senderAccepted (.terminal 2))
+  | n => parentControlInput n
+
+#print axioms parentServicePrefix
+
+theorem parentReleasedAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : SessionId) :
+    (world (parentReleased merge bad)).daemon.attempts id =
+      if id = 3 then some ⟨root, .architect, .ended⟩ else none := by
+  have registered : (world (parentStopCommitted merge bad)).daemon.attempts id =
+      if id = 3 then some ⟨root, .architect, .running⟩ else none := by
+    cases bad
+    all_goals
+      change (if id = 3 then some (⟨root, .architect, .running⟩ : Attempt) else
+        if id = 3 then some (⟨root, .architect, .pending⟩ : Attempt) else none) = _
+      by_cases exactId : id = 3 <;> simp [exactId]
+  have stop : (profile bad).stopFromView (parentStopBuffered merge bad) parentStopReceipt = parentStopReceipt := by
+    cases bad <;> rfl
+  change (NativeTiming.applyStop (parentStopCommitted merge bad).fleet
+    ((profile bad).stopFromView (parentStopBuffered merge bad) parentStopReceipt)).fleet.engine.world.daemon.attempts id = _
+  rw [stop]
+  change ((world (parentStopCommitted merge bad)).daemon.attempts id).map (fun a =>
+    if NativeTiming.retires parentStopReceipt a then { a with phase := .ended } else a) = _
+  rw [registered]
+  by_cases atId : id = 3 <;> simp [atId, NativeTiming.retires, parentStopReceipt, root]
+
+noncomputable def parentTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (profile bad) where
+  state n := StopContinuation.clockSample (parentReleased merge bad) (1 + n)
+  sender _ := grantAndStop parentGrantReply 6
+  owner _ := .daemon
+  event _ := .fleet .tick
+  senderEvent _ := none
+  valid n := by
+    have noWorker {id a} (known : (world (parentReleased merge bad)).daemon.attempts id = some a)
+        (worker : a.role = .worker) (_ : a.phase = .running) : False := by
+      rw [parentReleasedAttempts] at known
+      split at known
+      · cases (congrArg Attempt.role (Option.some.inj known)).trans worker
+      · cases known
+    simpa only [Nat.not_lt_zero, ite_false, Nat.add_assoc] using StopContinuation.unstampedClockTick (profile bad)
+      (parentReleased merge bad) (1 + n) (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
+      {} (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl) (fun _ _ => noWorker)
+      (grantAndStop parentGrantReply 6)
+
+noncomputable def parentRun (merge : OpaqueMerge.State) (bad : Bool) : Runner (profile bad) :=
+  (parentServicePrefix merge bad).join (parentTail merge bad) rfl (by cases bad <;> rfl) rfl
+
+#print axioms parentReleasedAttempts
+#print axioms parentRun
 
 end Engine.V7.Contracts.Proofs.R12a

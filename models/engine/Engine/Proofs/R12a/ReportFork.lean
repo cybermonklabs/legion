@@ -683,7 +683,8 @@ def settledStop : RuleRunner.SenderState := replySettled settledGrant (.terminal
 
 theorem settledStopClear (req : RuleRunner.RequestRef) :
     settledStop.offered req = none ∧ settledStop.arrived req = none ∧ settledStop.expired req = none := by
-  simp [settledStop, settledGrant, replySettled, replyArrived, replyOffered, put]
+  by_cases stop : req = .terminal 2 <;> by_cases grant : req = .grant 3 <;>
+    simp [settledStop, settledGrant, replySettled, replyArrived, replyOffered, put, stop, grant]
 
 theorem settledStopReplies :
     settledStop.reply (.grant 3) ≠ none ∧ settledStop.reply (.terminal 2) ≠ none := by
@@ -692,12 +693,14 @@ theorem settledStopReplies :
 theorem reportNoChoiceAfterStop (merge : OpaqueMerge.State) (bad : Bool) (scope : EscalationKey) (since : Nat) :
     ¬ (reportStopped merge bad).native.choice.candidate scope since := by
   intro candidate
-  change (NativeChoice.State.capture (reportStopApplied merge bad).native.choice
-    (reportStopApplied merge bad).fleet (reportStopped merge bad).fleet).candidate scope since at candidate
   have idle : NativeChoice.idleScope (reportStopped merge bad).fleet scope := by
-    rcases candidate with ⟨_, idle⟩ | ⟨ready, _, _, _⟩
-    · exact idle
-    · exact ready.1
+    cases bad
+    all_goals
+      change (NativeChoice.State.capture (reportStopApplied merge _).native.choice
+        (reportStopApplied merge _).fleet (reportStopped merge _).fleet).candidate scope since at candidate
+      rcases candidate with ⟨_, idle⟩ | ⟨ready, _, _, _⟩
+      · exact idle
+      · exact ready.1
   obtain ⟨_, member, _⟩ := idle.2.1
   change _ ∈ (fleet (reportStopped merge bad)).occupied at member
   rw [(reportStopRelease merge bad).2] at member
@@ -880,58 +883,53 @@ noncomputable def reportRun (merge : OpaqueMerge.State) (bad : Bool) : Runner (r
 
 #print axioms reportRun
 
-private theorem launchEventEq (n : Nat) : RuleRunner.grantLaunchEvent n =
-    match n with
-    | 0 => .fleet (.base (.engine (.engine (.create 0))))
-    | 1 => .eligibility RuleRunner.grantLaunchVerdict
-    | 2 => .fleet (.base (.admission (.reserve 3)))
-    | 3 => .fleet (.base (.admission (.reply 3)))
-    | 4 => .fleet (.start ⟨0, 0⟩ 3)
-    | _ => .fleet (.send 3) := by
-  rcases n with _ | _ | _ | _ | _ | n <;> rfl
-
-private theorem launchVerdictLabel :
-    RuleRunner.grantLaunchVerdict.event = .base (.admission (.eligibility 0)) := rfl
-
 private def ReportPoint (n : Nat) : Prop :=
   FiniteInputs.WirePoint reportServiceScript n (reportServiceOwner n)
     (reportServiceEvent n) (reportSenderEvent n)
 
-local macro "check_report_wire" : tactic =>
-  `(tactic|
-    simp [ReportPoint, reportServiceOwner, reportServiceEvent, reportSenderEvent, reportPrefixOwner,
-      reportPrefixEvent, reportServiceScript, reportPrefixScript, workerTapeOwner, workerTapeEvent,
-      architectTapeOwner, architectTapeEvent, RuleRunner.grantLaunchOwner, launchEventEq, reportAnswer]
-    constructor <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
-      launchVerdictLabel, nativeInputAt, Input.isNativeIntake, DispatchCommand]
-    all_goals first
-    | exact ⟨6, by decide, rfl⟩
-    | exact ⟨15, by decide, rfl⟩
-    | rintro entry typed rfl; exact typed)
+local macro "normalize_report_wire" : tactic =>
+  `(tactic| simp [ReportPoint, reportServiceOwner, reportServiceEvent, reportSenderEvent, reportPrefixOwner,
+    reportPrefixEvent, reportServiceScript, reportPrefixScript, workerTapeOwner, workerTapeEvent,
+    architectTapeOwner, architectTapeEvent, RuleRunner.grantLaunchOwner, FiniteInputs.launchEventEq, reportAnswer])
+
+local macro "check_report_fields" : tactic =>
+  `(tactic| simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
+    FiniteInputs.launchVerdictLabel, nativeInputAt, Input.isNativeIntake, DispatchCommand])
+
+local macro "solve_report_wire" : tactic =>
+  `(tactic| (normalize_report_wire; constructor <;> check_report_fields))
 
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 450000 in
 private theorem reportWireLaunch (n : Nat) (early : n < 8) : ReportPoint n := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals first | omega | check_report_wire
+  all_goals try omega
+  all_goals solve_report_wire
+  all_goals first | exact ⟨6, by decide, rfl⟩ | (rintro entry typed rfl; exact typed)
 
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 450000 in
 private theorem reportWireWorker (n : Nat) (early : n < 8) : ReportPoint (n + 8) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals first | omega | check_report_wire
+  all_goals try omega
+  all_goals solve_report_wire
+  all_goals rintro entry typed rfl; exact typed
 
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 450000 in
 private theorem reportWireDelivery (n : Nat) (early : n < 8) : ReportPoint (n + 16) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals first | omega | check_report_wire
+  all_goals try omega
+  all_goals solve_report_wire
+  all_goals first | exact ⟨15, by decide, rfl⟩ | (rintro entry typed rfl; exact typed)
 
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 450000 in
 private theorem reportWireSettlement (n : Nat) (early : n < 8) : ReportPoint (n + 24) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals first | omega | check_report_wire
+  all_goals try omega
+  all_goals solve_report_wire
+  all_goals rintro entry typed rfl; exact typed
 
 private theorem reportWirePrefix (n : Nat) (early : n < 32) : ReportPoint n := by
   if one : n < 8 then exact reportWireLaunch n one
@@ -993,13 +991,14 @@ private theorem reportWorkerSent (merge : OpaqueMerge.State) (bad : Bool) : Star
 
 private theorem reportNewStop (merge : OpaqueMerge.State) (bad : Bool) :
     NewStop (reportRun merge bad) 22 reportStopReceipt := by
-  cases bad <;> exact ⟨rfl, row, row.withStop key (.person 0), rfl, rfl, rfl, by intro contra; cases contra, rfl, rfl⟩
+  cases bad <;> exact ⟨rfl, row, row.withStop key (.person 0), rfl, rfl, rfl,
+    (by intro contra; cases contra), rfl, rfl⟩
 
 private theorem reportReadyCut {n id : Nat} (ready : reportServiceEvent n = .ingress (.ready id)) :
     (n = 6 ∧ id = 3) ∨ (n = 15 ∧ id = 4) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
-    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals first | (cases ready; first | exact Or.inl ⟨rfl, rfl⟩ | exact Or.inr ⟨rfl, rfl⟩) | contradiction
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    cases ready <;> first | exact Or.inl ⟨rfl, rfl⟩ | exact Or.inr ⟨rfl, rfl⟩
 
 private theorem reportStopCut {n : Nat} {stop : StopReceipt}
     (arrived : reportServiceEvent n = .ingress (.stopFeed stop)) : n = 23 ∧ stop = reportStopReceipt := by
@@ -1052,10 +1051,11 @@ theorem matchedReportPrefix (merge : OpaqueMerge.State) :
   · intro n cut
     obtain ⟨a₁, a₂⟩ := left.1 n (by omega)
     obtain ⟨b₁, b₂⟩ := right.1 n (by omega)
-    rw [a₁, a₂, b₁, b₂]
     have early : n ≤ 21 := by omega
-    simp only [reportServicePrefix, reportServiceState, reportFaultState, early, cut, ite_true,
-      Bool.false_eq_true, ite_false, and_self]
+    have states : (reportServicePrefix merge false).state n = (reportServicePrefix merge true).state n := by
+      simp only [reportServicePrefix, reportServiceState, reportFaultState, early, cut, ite_true,
+        Bool.false_eq_true, ite_false]
+    exact ⟨a₁.trans (states.trans b₁.symm), a₂.trans b₂.symm⟩
   · intro n cut
     obtain ⟨a₁, a₂, a₃⟩ := left.2 n (by omega)
     obtain ⟨b₁, b₂, b₃⟩ := right.2 n (by omega)

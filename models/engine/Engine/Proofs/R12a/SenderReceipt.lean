@@ -70,4 +70,61 @@ theorem settleNativeReply (rules : Rules) (s : RuleRunner.State) (before : Sende
 
 #print axioms settleNativeReply
 
+def grantAndStop (grant : ReplyPayload) : Nat → SenderState
+  | 0 => {}
+  | 1 => replyOffered {} (.grant 3)
+  | 2 => replyArrived {} (.grant 3)
+  | 3 => replySettled {} (.grant 3) grant
+  | 4 => replyOffered (replySettled {} (.grant 3) grant) (.terminal 2)
+  | 5 => replyArrived (replySettled {} (.grant 3) grant) (.terminal 2)
+  | _ => replySettled (replySettled {} (.grant 3) grant) (.terminal 2) (.terminal .committed)
+
+def grantAndStopTag : Nat → Option SenderAction
+  | 0 => some (.offer (.grant 3))
+  | 1 => some (.arrive (.grant 3))
+  | 2 => some (.receive (.grant 3))
+  | 3 => some (.offer (.terminal 2))
+  | 4 => some (.arrive (.terminal 2))
+  | 5 => some (.receive (.terminal 2))
+  | _ => none
+
+def grantAndStopOwner (n : Nat) : Part :=
+  match grantAndStopTag n with
+  | some (.offer _) => .dispatch
+  | some (.arrive req) | some (.receive req) => SenderOwner req
+  | _ => .daemon
+
+def grantAndStopEvent (n : Nat) : RuleRunner.Event := (grantAndStopTag n).elim (.fleet .tick) .sender
+
+theorem grantAndStopEdges (rules : Rules) (s : RuleRunner.State) (grant : ReplyPayload)
+    (clear : s.native.pendingInput = none)
+    (grantRecorded : RequestRecorded s (.grant 3)) (terminalRecorded : RequestRecorded s (.terminal 2))
+    (grantDurable : DurableReply s (.grant 3) = some grant)
+    (terminalDurable : DurableReply s (.terminal 2) = some (.terminal .committed))
+    (n : Nat) (within : n < 6) :
+    ComposedStep rules s (grantAndStop grant n) (grantAndStopOwner n) (grantAndStopEvent n)
+      (grantAndStopTag n) s (grantAndStop grant (n + 1)) := by
+  obtain ⟨offerGrant, arriveGrant, takeGrant⟩ :=
+    settleNativeReplyEdges rules s {} (.grant 3) grant clear
+      (by intro _ impossible; cases impossible) grantRecorded grantDurable rfl rfl rfl
+  obtain ⟨offerStop, arriveStop, takeStop⟩ :=
+    settleNativeReplyEdges rules s (replySettled {} (.grant 3) grant) (.terminal 2) (.terminal .committed) clear
+      (by intro _ impossible; cases impossible) terminalRecorded terminalDurable rfl rfl rfl
+  rcases n with _ | _ | _ | _ | _ | _ | n
+  · exact offerGrant
+  · exact arriveGrant
+  · exact takeGrant
+  · exact offerStop
+  · exact arriveStop
+  · exact takeStop
+  · omega
+
+theorem grantAndStopClear (grant : ReplyPayload) (req : RequestRef) :
+    (grantAndStop grant 6).offered req = none ∧
+    (grantAndStop grant 6).arrived req = none ∧ (grantAndStop grant 6).expired req = none := by
+  simp [grantAndStop, replySettled, replyArrived, replyOffered, put]
+
+#print axioms grantAndStopEdges
+#print axioms grantAndStopClear
+
 end Engine.V7.Contracts.Proofs.R12a

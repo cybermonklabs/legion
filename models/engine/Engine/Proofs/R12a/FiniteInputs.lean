@@ -1,4 +1,5 @@
 import Engine.Proofs.FairContinuation.All
+import Engine.NativeDrainControls
 
 namespace Engine.V7.Contracts.Proofs.R12a.FiniteInputs
 
@@ -30,6 +31,22 @@ def input (script : Nat → Option Input) (limits : Limits) : InputTrace :=
 
 theorem atInput (script : Nat → Option Input) (limits : Limits) (n : Nat) : (input script limits).at n = script n := by
   simpa only [input, ite_true] using FairContinuation.atSampleScript script (fun _ => true) limits n
+
+theorem launchEventEq (n : Nat) : RuleRunner.grantLaunchEvent n =
+    match n with
+    | 0 => .fleet (.base (.engine (.engine (.create 0))))
+    | 1 => .eligibility RuleRunner.grantLaunchVerdict
+    | 2 => .fleet (.base (.admission (.reserve 3)))
+    | 3 => .fleet (.base (.admission (.reply 3)))
+    | 4 => .fleet (.start ⟨0, 0⟩ 3)
+    | _ => .fleet (.send 3) := by
+  rcases n with _ | _ | _ | _ | _ | n <;> rfl
+
+theorem launchVerdictLabel :
+    RuleRunner.grantLaunchVerdict.event = .base (.admission (.eligibility 0)) := rfl
+
+#print axioms launchEventEq
+#print axioms launchVerdictLabel
 
 theorem tickPoint (script : Nat → Option Input) {n : Nat} (silent : script n = none) :
     WirePoint script n .daemon (.fleet .tick) none := by
