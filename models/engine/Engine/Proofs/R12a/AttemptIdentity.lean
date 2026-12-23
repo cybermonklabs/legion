@@ -107,7 +107,7 @@ private theorem originalStepIdentity {s t : RuleRunner.State} {p e}
     rcases ParentCapacityControls.originalMoves (by assumption) with native | ⟨_, observed⟩
     · exact timedIdentity native
     · exact observations observed
-  case acceptReady =>
+  case acceptReady | recoverReady =>
     have received := ‹Move _ _ (.receiveRunning _) _›
     unfold NativeTiming.acceptReady
     have stable := coreIdentity received
