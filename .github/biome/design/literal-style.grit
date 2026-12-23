@@ -1,7 +1,6 @@
 engine biome(1.0)
 language js(typescript, jsx)
 
-// Grit matches the whole captured string or template chunk. Require token boundaries within it.
 predicate report_class($text) {
   or {
     and {
@@ -27,7 +26,6 @@ predicate report_class($text) {
   }
 }
 
-// Match a literal value or shorthand, not a function or a mix containing named tokens.
 pattern literal_spacing() {
   r"(?i)^[\"']?\s*(?:(?:auto|[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:px|r?em|ch|%|d?v[wh])?)(?:\s+|[\"']?$)){1,4}[\"']?$"
 }
@@ -100,7 +98,6 @@ predicate report_literal($name, $value) {
   }
 }
 
-// A condition is not an assigned value. Read each branch, not the test or a geometry call's arguments.
 predicate report_value($name, $value) {
   or {
     report_literal($name, $value),

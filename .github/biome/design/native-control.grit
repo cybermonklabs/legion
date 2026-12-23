@@ -36,7 +36,6 @@ predicate native_markup($tag, $attrs) {
   }
 }
 
-// A render prop delegates only the element passed to a package control, not arbitrary children.
 predicate delegated_render($element, $tag) {
   $element <: within JsxAttribute(name=r"^render$", initializer=JsxAttributeInitializerClause(value=JsxExpressionAttributeValue(expression=JsxTagExpression(tag=$element)))) as $render until not or {
     JsxTagExpression(),
@@ -80,7 +79,6 @@ pattern input_type_write($element) {
   }
 }
 
-// Only an immediate type write to the created input proves that it is a native file or hidden input.
 predicate editor_input_type($call) {
   or {
     and {
