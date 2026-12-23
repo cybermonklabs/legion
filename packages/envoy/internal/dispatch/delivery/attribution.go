@@ -535,12 +535,9 @@ func attributionHeld(repo string) string {
 		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
 }
 
-// attributionOneColumns are the bound parameters one pull request's candidates are read from:
-// its URL, then its first four inputs; attributionOneRepo, the sixth parameter, is the repository
-// the pull request is in, which attributionHeld reads; the seventh and the eighth are the two
-// trailer inputs. resolveAttributionCandidates binds the eight in that order. HeldKeys is cast to
-// text[] because `= any((select …))` reads a subquery's rows, and the arms compare with the one
-// array the term holds.
+// attributionOneColumns names the SQL parameters for resolveAttributionCandidates.
+// HeldKeys is cast to text[] so `= any(...)` compares with the array itself, not the
+// rows of the subquery that returns it.
 var attributionOneColumns = attributionColumns{
 	URL: "$1", TitleKeys: "$2::text[]", CitedIssues: "$3::text[]",
 	BranchKeys: "$4::text[]", CommitKeys: "$5::text[]",
