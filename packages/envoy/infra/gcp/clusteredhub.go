@@ -64,9 +64,6 @@ func clusteredHubSelector(release string) map[string]string {
 	}
 }
 
-// ClusteredNatsHubArgs are the inputs of an envoy-infra:gcp:ClusteredNatsHub. Every field of a
-// plain Go type is a value the consumer's program knows when it runs; kubeconfig and
-// tailnetAuthKey may come from another resource or stack.
 type ClusteredNatsHubArgs struct {
 	Kubeconfig             pulumi.StringInput         `pulumi:"kubeconfig" provider:"secret"`
 	Namespace              string                     `pulumi:"namespace"`
@@ -114,8 +111,6 @@ type ClusteredNatsHubArgs struct {
 	TailnetIdentity    *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
 }
 
-// ClusteredHubWebsocketArgs names the externally reachable DNS host and an existing TLS Secret
-// in the hub namespace. The Secret holds tls.crt and tls.key and is mounted without being read.
 type ClusteredHubWebsocketArgs struct {
 	Hostname      string `pulumi:"hostname"`
 	TLSSecretName string `pulumi:"tlsSecretName"`
@@ -125,11 +120,6 @@ func (w *ClusteredHubWebsocketArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "ClusteredHubWebsocket")
 }
 
-// ClusteredHubTailnetArgs are the hub's tailnet entry: the Tailscale Service svc:<serviceName>,
-// served by replicas hosts, each joined with the tags, forwarding the Service's NATS port to the
-// hub and its port 9020 to the session listener the hub runs as a workload of its own. That
-// listener is declared here, as listener, or beside the entry, as the hub's own listener input,
-// and is required in one of the two places.
 type ClusteredHubTailnetArgs struct {
 	ServiceName    string                    `pulumi:"serviceName"`
 	TailnetDnsName string                    `pulumi:"tailnetDnsName"`
@@ -139,25 +129,10 @@ type ClusteredHubTailnetArgs struct {
 	Listener       *ClusteredHubListenerArgs `pulumi:"listener,optional"`
 }
 
-// Annotate names the type gcp:ClusteredHubTailnet in the schema, for the reason NATSUserArgs's
-// gives.
 func (t *ClusteredHubTailnetArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "ClusteredHubTailnet")
 }
 
-// ClusteredHubListenerArgs are the session listener the hub runs as a workload of its own, which
-// the tailnet hosts forward the Tailscale Service's port 9020 to and the pods of
-// clientNamespaces reach at its cluster Service: its image, its machine id, and the NATS identity
-// it connects with, one of two. In the seeded mode, natsAudience unset, that is the public key of
-// its NATS user's seed, and the existing Kubernetes Secret in the hub's namespace, and the key in
-// it, holding that seed, which the component mounts by reference and never reads; the hub renders
-// the listener's user itself, named after the machine id and granted core.ListenerPermissions for
-// it, as gcp:NatsHub renders its own listener's. In the token mode, natsAudience set beside
-// authCallout, it is a projected token of the listener's own ServiceAccount for natsAudience,
-// which the auth service admits it by: the hub renders no user for the listener and mounts no
-// Secret. Declared as the hub's own listener input, or with clientNamespaces, the listener
-// requires a credential of every caller (oidcIssuer, oidcAudience, oidcAccounts); a
-// tailnet.listener without clientNamespaces serves the tailnet hosts with none, as it always has.
 type ClusteredHubListenerArgs struct {
 	Image                   string   `pulumi:"image"`
 	MachineID               *string  `pulumi:"machineId,optional"`
@@ -178,44 +153,20 @@ type ClusteredHubListenerArgs struct {
 	ReplaceUnderHold        bool     `pulumi:"replaceUnderHold,optional"`
 }
 
-// Annotate names the type gcp:ClusteredHubListener in the schema, for the reason NATSUserArgs's
-// gives.
 func (l *ClusteredHubListenerArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "ClusteredHubListener")
 }
 
-// ClusteredHubRouteAuthorizationArgs are the route credential of the hub's servers: the existing
-// Kubernetes Secret in the hub's namespace, and the key in it, holding the route password, which
-// the component names by reference (a secretKeyRef) and never reads, and the stage of its rollout,
-// env, routes or authorization, each one apply after the one before has finished
-// (clusteredHubRouteStageNames says what each renders and why the order holds). The password is
-// written into the route URLs whole, and nats-server types a variable's value as it types a
-// literal of nats.conf, so a password of digits alone is an integer it refuses, printing the value
-// in its error, one such as 1k is a size, and yes, on, true or False a boolean: the password holds
-// letters and digits only, a letter first, and at least 32 characters, which rules the boolean
-// words out. The component never sees it, so its minter holds it to that. Lowering stage below routes,
-// or removing routeAuthorization from routes or authorization, makes each server log every route
-// URL it removes, password included (nats-server 2.15.4 server/reload.go:595, "Removed route %v"),
-// so the password must be changed after such a rollback. A new secretKey, or a new value under it,
-// reaches each pod as it starts, and at authorization a pod on a password its peers do not hold
-// has no route to them, so secretKey changes only with stage env in the same apply, and the
-// password's sync names a version, never the latest. Authorization fences no process that joined
-// as a route before it applied, which can then read the password, so after it the rollout runs
-// `envoy-infra routes check` (docs/nats-hub.md, Route authorization).
 type ClusteredHubRouteAuthorizationArgs struct {
 	SecretName string `pulumi:"secretName"`
 	SecretKey  string `pulumi:"secretKey"`
 	Stage      string `pulumi:"stage"`
 }
 
-// Annotate names the type gcp:ClusteredHubRouteAuthorization in the schema, for the reason
-// NATSUserArgs's gives.
 func (r *ClusteredHubRouteAuthorizationArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "ClusteredHubRouteAuthorization")
 }
 
-// ClusteredNatsHub is NATS with JetStream as a three-server cluster on a Kubernetes cluster, with
-// an optional session listener and an optional tailnet entry.
 type ClusteredNatsHub struct {
 	pulumi.ResourceState
 	ServiceUrl      pulumi.StringOutput    `pulumi:"serviceUrl"`
@@ -689,10 +640,6 @@ func newClusteredHubTailnet(args *ClusteredNatsHubArgs) (*clusteredHubTailnet, e
 	return tailnet, nil
 }
 
-// NewClusteredNatsHub registers a clustered hub. It refuses a seed in its name, then every invalid
-// plain input, before it registers anything, then registers its Kubernetes children on the
-// provider it builds from kubeconfig (newClusteredHubKubernetes), and sets the outputs, which the
-// plain inputs alone decide, after the component registers.
 func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHubArgs, opts ...pulumi.ResourceOption) (*ClusteredNatsHub, error) {
 	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", clusteredHubType, core.SeedRefusal("the component's name"))

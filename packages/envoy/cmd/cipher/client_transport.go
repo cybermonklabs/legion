@@ -1,11 +1,3 @@
-// packages/envoy/cmd/cipher/client_transport.go
-//
-// The client's failures that are not the broker's answer (client.go): a call that did not
-// complete (unreachableError) and an answer cut off after its headers (cutOffError), how each is
-// classified, which of them a later call may cure (retryable), and how each prints its call's URL
-// - through the broker's Address, with an id the person typed left out of the route
-// (withoutTypedID) and a query this client built cut off (withoutQuery) - so no credential the
-// address carries and no argument pasted in place of an id reaches the message.
 package main
 
 import (

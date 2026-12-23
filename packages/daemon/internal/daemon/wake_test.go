@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// wakeRuntime is the smallest workflowRuntime the wake pass and the release gate read: the
-// project, the store and a log a test can read back.
 func wakeRuntime(t *testing.T) (*workflowRuntime, *store.Pool, *bytes.Buffer) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -37,9 +35,6 @@ func wakeRuntime(t *testing.T) (*workflowRuntime, *store.Pool, *bytes.Buffer) {
 	return w, pool, logged
 }
 
-// recordPodWake writes one resume row as a wake's own transaction does (store.RecordPodWakeTx),
-// which is what these tests seed: the whole wake (store.TakePodWake) also marks the wake and
-// cancels a backstop, and neither is what the pass under test reads.
 func recordPodWake(t *testing.T, st *store.Store, res store.PodResume) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -54,7 +49,6 @@ func recordPodWake(t *testing.T, st *store.Store, res store.PodResume) int64 {
 	return id
 }
 
-// recordListenerReady stamps the listener's liveness report at at, as the wake fact does.
 func recordListenerReady(t *testing.T, pool *store.Pool, at time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into listener_reports (project, ready_at) values ('legion', $1)
@@ -106,7 +100,6 @@ func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 	id := recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: "LEGION-208",
 		Role: string(claim.RoleImplementer), Claim: "legion-legion-legion-208-implementer", Kind: pods.WakeBackstop, At: woke})
 
-	// Nine minutes after the wake nothing is stuck yet.
 	w.warnStuckResumes(ctx, woke.Add(workflow.StrandedReleaseWake-time.Minute))
 	if strings.Contains(logged.String(), "has had no first turn") {
 		t.Fatalf("the daemon's log = %q, want no warning before ten minutes", logged)
@@ -115,7 +108,6 @@ func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 		t.Fatalf("the resume is marked stuck before ten minutes")
 	}
 
-	// Ten minutes after it, one warning naming the issue, the role and the step.
 	w.warnStuckResumes(ctx, woke.Add(workflow.StrandedReleaseWake))
 	line := logged.String()
 	for _, want := range []string{"has had no first turn", "LEGION-208", string(claim.RoleImplementer), "the replacement pod to be ready"} {
@@ -127,14 +119,12 @@ func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 		t.Fatalf("the resume is not marked stuck at ten minutes")
 	}
 
-	// A later pass warns about it no second time: the mark is what takes it out of the read.
 	logged.Reset()
 	w.warnStuckResumes(ctx, woke.Add(time.Hour))
 	if strings.Contains(logged.String(), "has had no first turn") {
 		t.Fatalf("the daemon's log = %q, want the stuck resume warned about once", logged)
 	}
 
-	// A resume whose pod came up but whose role has taken no turn waits on the first turn.
 	later := recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: "LEGION-208",
 		Role: string(claim.RoleTester), Claim: "legion-legion-legion-208-tester", Kind: pods.WakeChecks, At: woke})
 	if err := w.idleStore.MarkPodResumeReady(ctx, later, woke.Add(time.Minute)); err != nil {
@@ -169,8 +159,6 @@ func TestABackstopThatCameDueWhileTheDaemonWasDownFiresAfterItStarts(t *testing.
 		t.Fatalf("arm the backstop with the previous release's insert: %v", err)
 	}
 
-	// The daemon stops and starts again: a new runtime over the same database, holding nothing
-	// of the first one. The armed backstop is still due.
 	restarted := &workflowRuntime{pool: pool, projectID: "legion", idleStore: outboxTreeStore(t, pool),
 		idlePeriod: 10 * time.Minute, log: quietLogger()}
 	records, err := restarted.idleStore.PodRecordsOf("legion")
@@ -218,8 +206,6 @@ func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Session: "ses-implementer"}); err != nil {
 				t.Fatalf("store the released implementer: %v", err)
 			}
-			// An earlier wake's resume, open when the pod went away again: the release recorded
-			// after it stands above it, so this wake closes it before it takes its own.
 			woke := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 			recordPodWake(t, w.idleStore, store.PodResume{Project: "legion", Issue: pauseIssue,
 				Role: string(claim.RoleImplementer), Claim: string(mustClaimToken(t, pauseIssue, claim.RoleImplementer)), Kind: pods.WakeBackstop, At: woke})
@@ -227,7 +213,6 @@ func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 				Roles: []string{string(claim.RoleImplementer)}, At: woke.Add(time.Minute)}); err != nil {
 				t.Fatalf("record the pod's release: %v", err)
 			}
-			// The release armed the backstop (ArmPodBackstop refuses a backstop with no arm time).
 			if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: pauseIssue,
 				Claim: mustClaimToken(t, pauseIssue, claim.RoleImplementer),
 				Role:  claim.RoleImplementer, ArmedAt: woke.Add(time.Minute), DueAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
@@ -283,9 +268,6 @@ func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 	}
 }
 
-// backstopHandler is the workflow engine's backstop arm as this test needs it: it counts the
-// facts it is handed and fires the row conditionally, as the engine does, so a backstop two
-// passes read is seen to fire once.
 type backstopHandler struct {
 	records *store.PodRecords
 	facts   int
@@ -306,7 +288,6 @@ func (h *backstopHandler) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	return intake.Result{}, nil
 }
 
-// terminalHandler counts the workflow facts a claim's durable states applied, by their kind.
 type terminalHandler struct {
 	mu    sync.Mutex
 	facts []string
@@ -377,8 +358,6 @@ func TestTheDaemonsOneDurableStateCallbackCarriesTheFactsAndTheResumeStamps(t *t
 	}
 }
 
-// awaitResume waits for the resume's column to be stamped: the stamps are written off the
-// machine's goroutine, so the callback returns before the write lands.
 func awaitResume(t *testing.T, pool *store.Pool, id int64, column string) {
 	t.Helper()
 	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {

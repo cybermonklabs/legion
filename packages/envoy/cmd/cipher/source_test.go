@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/source_test.go
-//
-// Every answer and every refusal about a secret names where it came from. The unit tests hold
-// what a source carries for each store the broker's settings can describe, and the command tests
-// run the built binary against the fake broker to hold that the injection form names its source
-// before it execs, that a refusal names it, and that a broker whose settings cannot be read still
-// leaves every line naming the broker itself.
 package main
 
 import (

@@ -43,8 +43,6 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 		t.Fatalf("the sweep's list holds no retired entry of the reviewer's machine: %v", tokensOf(claims))
 	}
 
-	// The retry during the sweep's reconciliation: the reviewer's launch is refused for want of
-	// the round's pod, so it waits on that pod.
 	next.refuseUntilReplaced(claim.RoleReviewer)
 	machine, ok := next.sup.Machine(token)
 	if !ok {

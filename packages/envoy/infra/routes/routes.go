@@ -1,24 +1,3 @@
-// Package routes is `envoy-infra routes`, the route check of a clustered hub's
-// routeAuthorization (docs/nats-hub.md, Route authorization). Take, which `routes record` runs
-// once the env stage's roll has finished on every pod, saves each pod's identity and its nats
-// container's start. Check, which `routes check` runs once authorization is on every pod, then
-// asks whether authorization is in force, and whether any process other than the hub's own
-// servers could have read the route password since it was. Both read the hub through a Source;
-// OpenKubectl's, the one the command uses (kubectl.go), reads the API server's view of the
-// StatefulSet's pods, each pod's monitoring port and route port through a port-forward of its
-// own, and its nats container's log with the container runtime's times (kubectl logs
-// --timestamps).
-//
-// The password reaches a peer the configuration does not name only once authorization applies:
-// an implicit route, which a server dials at an address another route's INFO names, carries the
-// cluster authorization's user and password (nats-server 2.15.4 server/route.go:1102-1104), which
-// are empty before. A reload closes only the routes a server accepted that fail the credential
-// check, never one it opened itself (reload.go:3148-3157), so a process that joined as a route
-// during env or routes keeps the routes the hub's servers opened to it, and once authorization
-// applies it can name an address, which they then dial with the password (route.go:706-717).
-// Check reads two records of that: each server's routes now, and each server's log since the
-// reload that loaded authorization, which names the peer of every route connection the server
-// made; a process that read the password and left is in the second alone.
 package routes
 
 import (
@@ -31,21 +10,12 @@ import (
 	"time"
 )
 
-// Verdict is what Check concludes, and the exit code `routes check` returns for it.
 type Verdict int
 
 const (
-	// Clean: every rule Check applies holds. Check's doc comment gives the rules, and usageText, the
-	// usage `routes check` prints, what each verdict means to the operator.
-	Clean Verdict = 0
-	// PasswordRead: a rule shows the route password may have been read, by a process the findings
-	// name or from a log line. Treat the password as read: cut that process's reach and rotate the
-	// password (docs/nats-hub.md, Route authorization).
+	Clean        Verdict = 0
 	PasswordRead Verdict = 1
-	// Unknown: the check could not read all it needs, or the hub is not yet fit to judge, or a
-	// finding neither condemns nor clears a process (usageText lists each cause); it concludes
-	// nothing, and in particular not Clean.
-	Unknown Verdict = 2
+	Unknown      Verdict = 2
 )
 
 func (v Verdict) String() string {
@@ -59,12 +29,6 @@ func (v Verdict) String() string {
 	}
 }
 
-// Pod is one pod of the hub's StatefulSet, as the API server reports it: its name, its uid, its IP
-// and its Ready condition; whether it is on the update revision of a finished roll of the
-// StatefulSet, its controller-revision-hash the update revision once the StatefulSet's status shows
-// every replica updated and the current revision the update revision; whether its nats container
-// names the route variables routeAuthorization's env stage gives it; and its nats container's
-// restart count and the time the running container started.
 type Pod struct {
 	Name         string
 	UID          string
@@ -76,16 +40,6 @@ type Pod struct {
 	StartedAt    time.Time
 }
 
-// Source reads the hub's pods. Cluster names the kubeconfig context the source reads through and
-// that context's cluster, by its API server; Pods lists every pod the StatefulSet has, by its
-// ordinal names; Monitor answers a GET of path on a pod's monitoring port; Log is the whole log of
-// a pod's nats container as the API server returns it with the container runtime's times
-// (`kubectl logs --timestamps`), the current container's newest file, each line after the RFC 3339
-// time the runtime read it at and a space; RouteExchange opens a connection to a pod's route port
-// and returns the first line it sends, its INFO, and, when send is not empty, writes send and
-// returns the first line after the INFO that answers it (Exchange). Close ends whatever the source
-// holds open. Cluster is read first: OpenKubectl's Source learns there the kubeconfig text that
-// kubectl's later errors must not show, and refuses every other read before it (ErrClusterNotRead).
 type Source interface {
 	Cluster(ctx context.Context) (Cluster, error)
 	Pods(ctx context.Context) ([]Pod, error)
@@ -95,12 +49,6 @@ type Source interface {
 	Close() error
 }
 
-// Cluster is the kubeconfig context a source reads through, the API server of its cluster, and the
-// SHA-256, in hex, of each CA certificate the client holds for that cluster, sorted, none when it
-// holds none. The record is taken through the deploying person's context, and the check runs as the
-// operator's Job in a pod, whose context is in-cluster and whose server is the `kubernetes`
-// Service's address, which clusters of a kind can share; so a cluster is told by its CA
-// certificates (sameCluster).
 type Cluster struct {
 	Context string   `json:"context"`
 	Server  string   `json:"server"`
@@ -122,10 +70,6 @@ func sameCluster(recorded, read Cluster) error {
 		"certificate on one side or both the cluster is told by its context and server", recorded.Context, recorded.Server, read.Context, read.Server)
 }
 
-// Record is what `routes record` saves: the hub it read, through which context of which cluster,
-// when, and each pod's identity and its nats container's start at that time. A hub of the same
-// namespace and StatefulSet on another cluster has other pods, which `routes check` would read as a
-// new container on every pod, so it refuses a record of another cluster (sameCluster).
 type Record struct {
 	Namespace   string      `json:"namespace"`
 	StatefulSet string      `json:"statefulSet"`
@@ -134,8 +78,6 @@ type Record struct {
 	Pods        []PodRecord `json:"pods"`
 }
 
-// PodRecord is one pod as Record saves it. A pod whose uid, restart count or start time differs
-// at the check has run a container since the record, whose log no longer reaches back to it.
 type PodRecord struct {
 	Name         string    `json:"name"`
 	UID          string    `json:"uid"`
@@ -143,15 +85,6 @@ type PodRecord struct {
 	StartedAt    time.Time `json:"startedAt"`
 }
 
-// Take reads src's pods and returns their record, timed now. It refuses until the env stage's roll
-// has finished: while any pod is not Ready or its nats container is not running, is not on the
-// update revision of a finished roll of the StatefulSet, or names no route variables in its nats
-// container, since a pod the roll replaces after the record has a log the record does not cover.
-// Between two pods of a roll every pod can be Ready while one still runs the revision before. It
-// refuses as well while any pod's route port requires authorization, or its INFO cannot be read:
-// the record vouches that each log reaches back to env, and one taken once authorization is in
-// force can follow a restart whose new log holds none of the routes a process joined by at env or
-// routes. Every rollout and every rotation records at env, which drops authorization.
 func Take(ctx context.Context, src Source, namespace, statefulSet string, now time.Time) (Record, error) {
 	pods, err := src.Pods(ctx)
 	if err != nil {
@@ -211,7 +144,6 @@ func Take(ctx context.Context, src Source, namespace, statefulSet string, now ti
 	return rec, nil
 }
 
-// Finding is one thing Check concluded: about a pod, or about the hub when Pod is empty.
 type Finding struct {
 	Pod     string
 	Verdict Verdict
@@ -226,7 +158,6 @@ func (f Finding) String() string {
 	return fmt.Sprintf("%s: %s: %s", who, f.Verdict, f.Detail)
 }
 
-// Report is what Check found: every finding that is not Clean, in the order it found them.
 type Report struct {
 	Findings []Finding
 }
@@ -235,8 +166,6 @@ func (r *Report) add(pod string, verdict Verdict, format string, args ...any) {
 	r.Findings = append(r.Findings, Finding{Pod: pod, Verdict: verdict, Detail: fmt.Sprintf(format, args...)})
 }
 
-// Verdict is the report's conclusion: PasswordRead when any finding is, since one is enough; else
-// Unknown when any finding is; else Clean.
 func (r Report) Verdict() Verdict {
 	verdict := Clean
 	for _, f := range r.Findings {
@@ -250,8 +179,6 @@ func (r Report) Verdict() Verdict {
 	return verdict
 }
 
-// Route is one route a server's /routez lists: the server at its other end, by id and by the name
-// that server chose, and the TCP peer's address.
 type Route struct {
 	RemoteID   string `json:"remote_id"`
 	RemoteName string `json:"remote_name"`
@@ -259,13 +186,11 @@ type Route struct {
 	Port       int    `json:"port"`
 }
 
-// Routez is a server's /routez: its own id, and its routes.
 type Routez struct {
 	ServerID string  `json:"server_id"`
 	Routes   []Route `json:"routes"`
 }
 
-// ParseRoutez decodes a /routez answer.
 func ParseRoutez(body []byte) (Routez, error) {
 	var routez Routez
 	if err := json.Unmarshal(body, &routez); err != nil {
@@ -304,54 +229,6 @@ type server struct {
 	id  string
 }
 
-// Check reads src's pods and judges them against rec, in one pass over the pods (Verdict). For
-// each pod it requires that the uid, the nats container's restart count and its start are the ones
-// rec saved, so the container's log reaches back to the record, and it reads the pod's IP and its
-// server id (/varz). Then, for each pod:
-//
-//   - its /routez: every route's ip a pod IP and its remote_id the server id of another pod, from
-//     that pod's own IP, and a route to each of its peers. A route's remote_id is the id its peer
-//     sends (route.go:820), which every route port's INFO shows of its server, so it counts only
-//     from the IP of the pod whose server answers it. It never trusts a route's remote_name, which
-//     the peer chooses: nats-server refuses an accepted route's name only when it equals the
-//     accepting server's own (route.go:745-751). A route with no ip is one nats-server is closing
-//     (closedRoute): its remote_id is judged in every read that lists it, and one that is another
-//     hub server's is read again for its address; one the last read still lists is Unknown.
-//   - its route port: its INFO has auth_required, and it refuses a route login with no user and
-//     one with the route user and no password, so authorization is in force with a password.
-//   - its log, by the lines the server wrote (serversLines: in the logger's form, with the start
-//     line's process id and a time that agrees with the runtime's): it begins with the server's
-//     start line, which the runtime read at the container's start, so it reaches back to the
-//     record; no reload failed, and no line the server wrote of itself holds a URL with a user and
-//     password, since either can hold the password; and in the window that opens at the hangup
-//     that began the reload that loaded authorization (authorizationWindow), which the server
-//     logs before it publishes the new options, every route connection names a pod IP, by IP
-//     alone, since the port of a connection a peer opened is ephemeral (routeConnections). Lines
-//     before the window are not judged: no connection then carried the password to an address the
-//     configuration does not name, and an env roll's pods log the addresses of the pods before
-//     them. A log with no such hangup after the routes stage's reload is Unknown. A connection
-//     from another address is PasswordRead when it formed a route by the log, its close line
-//     naming a server; one whose login the credential refused, or whose close line names no
-//     server, may have formed no route, though one the hub dialed carried the password
-//     (client.go:2433 checks every CONNECT); and one still open when the log was read may be an
-//     accepted connection still waiting for its login, which any process that reaches the route
-//     port can hold open. Each of these is Unknown.
-//
-// A pod whose routes do not reach all its peers, while its log names failed route logins from pod
-// IPs, holds another password than its peers: the mesh is split (docs/nats-hub.md, Route
-// authorization). Last, it reads the pods again, and a pod whose identity or container changed
-// during the pass is Unknown, since what the pass read of it may be of two containers, and so is
-// that pod's start line finding, since its log may be of a container that started during the pass.
-//
-// The IP checks need every pod's IP, and the remote_id checks every pod's server id, so a pod whose
-// IP is unknown leaves no route and no log judged, and a pod whose /varz cannot be read leaves the
-// IP checks standing and no remote_id judged; each is Unknown, never Clean.
-//
-// What it cannot see: a process in a hub pod's own network namespace, such as the chart's config
-// reloader or its exporter, has that pod's IP, so a route it holds from that IP reads in /routez as
-// the pod's, and remote_id tells it apart only while it holds the route under an id other than its
-// own pod's server's, which it can send as its own; and it has the pod's loopback, from which the
-// log rule passes a route connection, since the check's own port-forward connects from it.
 func Check(ctx context.Context, src Source, rec Record) Report {
 	var r Report
 	pods, err := src.Pods(ctx)

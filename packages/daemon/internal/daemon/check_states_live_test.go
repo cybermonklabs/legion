@@ -35,32 +35,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// statesCasesEnv names the cases a run makes; empty, it makes every one.
 const statesCasesEnv = "CHECK_STATES_E2E_CASES"
 
-// statesDispatchBinEnv names a prebuilt envoy-dispatch of this checkout for the run to start, the
-// test server (`go build -tags testhooks ./cmd/dispatch`); unset, the driver builds it itself
-// (testbuild.EnvoyBinary).
 const statesDispatchBinEnv = "CHECK_STATES_DISPATCH_BIN"
 
-// statesRecordLifetime is the age limit of the run's CI record bucket (makeCIBucket): a record
-// leaves the bucket this long after its last write.
 const statesRecordLifetime = 3 * time.Minute
 
-// statesReconcileInterval is how often the run's Dispatch runs its CI reconcile pass, which is the
-// pass's own bound too (DISPATCH_TEST_CI_RECONCILE_INTERVAL, with its first pass at its start,
-// DISPATCH_TEST_CI_RECONCILE_AT_START): a deployment runs it every five minutes.
 const statesReconcileInterval = 10 * time.Second
 
-// statesIssueSpec is one issue a case files: the row of the case it is driven by, and its title.
 type statesIssueSpec struct {
 	row, title   string
 	verification func(*statesIssue) string
 }
 
-// statesIssue is one issue of the run: its key as Dispatch filed it, its title, the row it is
-// driven by, and the number and branch of its pull request. opened is the pull request the daemon's
-// record holds for it, and tester says whether its tester's run is started in the record (seed).
 type statesIssue struct {
 	key, title, row string
 	number          int
@@ -70,41 +57,31 @@ type statesIssue struct {
 	tester          bool
 }
 
-// head is the commit of issue's pull request named word: 40 lower-case hexadecimal characters of
-// the run's own issue key and word, so no two heads of the run are one commit.
 func (i *statesIssue) head(word string) string {
 	return headCommit(i.key, word)
 }
 
-// pullAt is issue's pull request at head, with GitHub's clock of its last update at updated.
 func (i *statesIssue) pullAt(head string, updated time.Time) statesPull {
 	return statesPull{number: i.number, head: head, branch: i.branch, title: i.key + ": " + i.title, updatedAt: updated}
 }
 
-// statesProof is one run of the proof: the booted daemon over the real Dispatch and the real
-// listener, the stand-in of GitHub, what the driver reads off the broker, and the issues of the
-// cases it makes.
 type statesProof struct {
 	liveProof
-	dispatch *handoffDispatch
-	// dispatchDB is Dispatch's own database, which a case reads the states Dispatch published from.
-	dispatchDB *pgxpool.Pool
-	listener   *statesListener
-	github     *statesGitHub
-	bus        *statesBus
-	// records is the CI record's bucket, which a case reads the presence of a head's record in.
-	ciRecords   nats.KeyValue
-	daemonLog   *recordingLog
-	cases       []statesCase
-	issues      map[string][]*statesIssue
-	dispatchEnv []string
-	windows     map[string]*rankWindow
-	land        *statesLandGitHub
-	pane        *statesTesterPane
-	// current is the row being made, and failed every row that failed.
-	current string
-	failed  []string
-	// dispatchStarted is when a row last started Dispatch again, zero before one does.
+	dispatch        *handoffDispatch
+	dispatchDB      *pgxpool.Pool
+	listener        *statesListener
+	github          *statesGitHub
+	bus             *statesBus
+	ciRecords       nats.KeyValue
+	daemonLog       *recordingLog
+	cases           []statesCase
+	issues          map[string][]*statesIssue
+	dispatchEnv     []string
+	windows         map[string]*rankWindow
+	land            *statesLandGitHub
+	pane            *statesTesterPane
+	current         string
+	failed          []string
 	dispatchStarted time.Time
 }
 
@@ -131,8 +108,6 @@ func TestCheckStatesLive(t *testing.T) {
 	}
 }
 
-// statesSelected is the cases CHECK_STATES_E2E_CASES names, in statesCaseOrder, and every case when
-// it names none. A name that is no case fails the run before anything starts, naming the cases.
 func statesSelected(t *testing.T) []statesCase {
 	t.Helper()
 	cases, err := selectStatesCases(statesCaseOrder, os.Getenv(statesCasesEnv))
@@ -142,13 +117,9 @@ func statesSelected(t *testing.T) []statesCase {
 	return cases
 }
 
-// The registered stack parts start before Dispatch so they can supply its settings.
 func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	t.Helper()
 	proof := newLiveProof(t, "scripts/e2e/check-states.sh")
-	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
-	// daemon's project is its Dispatch project, so the run's project is a short one of its own
-	// unless a case's fixtures name one (statesCase.Project).
 	proof.cfg.Project = "CS" + randomSuffix(t)[:6]
 	named := ""
 	for _, c := range cases {
@@ -199,9 +170,6 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	if r.pane != nil {
 		r.prepareStatesTesterPane(r.paneTarget())
 	}
-	// Every read of a head the CI reconcile pass makes must carry a token the stand-in knows as
-	// the pass's (statesGitHub), and the pass lists the CI-results runs of the project's default
-	// repository, which teaches it, at its first pass after the project exists.
 	r.github.awaitReconcileToken(time.Time{}, statesWait)
 	r.note("the stand-in of GitHub knows the CI reconcile pass's token from its listing of the CI-results runs")
 	r.seed()
@@ -226,12 +194,6 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	return r
 }
 
-// startStatesDispatch starts the run's Dispatch from root's packages/envoy on a database of its own,
-// with its events published on natsURL, the run's broker, where the listener's envelopes reach its
-// delivery intake and the daemon consumes its events; with a GitHub App of the run's own whose
-// calls go to github; and with its CI reconcile pass at its start and every
-// statesReconcileInterval. Its log goes to dispatch.log in evidence when evidence names a
-// directory.
 func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, env []string) *handoffDispatch {
 	t.Helper()
 	if natsURL == "" {
@@ -249,9 +211,6 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, e
 	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 30 * time.Second}}
 }
 
-// The duplicate gate is forced because a group's fixture titles share words. Each issue is filed in
-// its case's repository (statesCase.Repo), and the project's default repository is the first
-// selected case's, whose CI-results runs the CI reconcile pass lists first.
 func (r *statesProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
@@ -273,8 +232,6 @@ func (r *statesProof) setUpDispatch() {
 			}
 			base++
 			issue := &statesIssue{key: created.Key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(created.Key)}
-			// The daemon's record holds each issue's pull request on liveRepo, where the CI-record
-			// group drives its heads, except the one the tester pane tests (paneTarget).
 			issue.opened = statesPull{repo: liveRepo, number: issue.number, branch: issue.branch, head: issue.head("opened")}
 			verification := statesCIVerification
 			if spec.verification != nil {
@@ -289,13 +246,6 @@ func (r *statesProof) setUpDispatch() {
 	}
 }
 
-// seed records each issue as the daemon would hold it while its tester works: a root handed to
-// Legion, in testing, on its open pull request (statesIssue.opened), with its spec's design gate
-// opened, which the merge bot reads before it stages or lands a pull request (mergebot's
-// readIssue), holding its tree's admission slot with its lifecycle open, and a role prompt file of
-// its tester, its implementer and its reviewer. The issue the tester pane tests also holds its
-// tester's open run (statesIssue.tester). The daemon holds the check states of an issue it records
-// alone (workflow's checkState).
 func (r *statesProof) seed() {
 	t := r.t
 	t.Helper()
@@ -318,8 +268,6 @@ func (r *statesProof) seed() {
 		for _, issue := range all {
 			listed := r.dispatch.issue(issue.key)
 			pull := issue.opened
-			// The seed writes the issue at testing with the plan, the task and the tester's open run
-			// that put it there, as the daemon holds an issue whose tester works (seedIssueAt).
 			seeded, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: pull.repo, DefaultBranch: "main", GitHubRepo: pull.repo, Tree: issue.key, Project: r.cfg.Project,
 				Title: listed.Title, Phase: phase.Testing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
@@ -368,12 +316,8 @@ func (r *statesProof) seed() {
 	r.note("seeded the daemon's record of %d issues, each in testing on its open pull request", len(all))
 }
 
-// statesRowFailed ends a row that failed (fail), which row recovers.
 type statesRowFailed struct{}
 
-// row makes one row of a group between its `== name` and its `ok name (<s>s)` or the FAIL line its
-// failing assertion printed, and answers whether it passed. A row that fails ends there, and the
-// rows after it run.
 func (r *statesProof) row(name string, body func()) (passed bool) {
 	r.t.Helper()
 	r.current = name
@@ -392,7 +336,6 @@ func (r *statesProof) row(name string, body func()) (passed bool) {
 	return true
 }
 
-// fail ends the row being made, naming the assertion that did not hold.
 func (r *statesProof) fail(assertion, format string, args ...any) {
 	fmt.Printf("FAIL %s at %s: %s\n", r.current, assertion, fmt.Sprintf(format, args...))
 	r.failed = append(r.failed, r.current)

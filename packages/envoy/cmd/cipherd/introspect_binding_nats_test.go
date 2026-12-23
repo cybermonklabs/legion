@@ -1,10 +1,5 @@
 //go:build unix
 
-// introspect_binding_nats_test.go drives BROKER_EXCHANGE_INTROSPECTORS through the NATS auth service
-// of the REAL compiled broker, on a real Postgres and a real hub that sends every connection to the
-// broker's auth callout: a session whose token its row binds to listed accounts alone is refused at
-// the hub, one whose row's binding names the auth service (nats) is admitted, and one whose row is
-// bound to nothing is admitted, as before the setting.
 package main
 
 import (

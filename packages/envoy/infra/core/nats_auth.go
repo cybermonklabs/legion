@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// User is one nkey user of a NATS server's authorization block. Its JSON keys, and Rules' and
-// Authorization's, are the names the aws:Authorization input spells its fields with.
 type User struct {
 	Name       string `json:"name"`
 	NKey       string `json:"nkey"`
@@ -93,15 +91,11 @@ func (u User) label(i int) string {
 	return fmt.Sprintf("users[%d]", i)
 }
 
-// Rules are one direction's permissions. Each entry is a subject pattern; a subscribe entry may
-// instead be "<subject> <queue>", which scopes it to that queue group.
 type Rules struct {
 	Allow []string `json:"allow"`
 	Deny  []string `json:"deny"`
 }
 
-// Authorization is a NATS server's static nkey authorization, and the callout that admits every
-// other client when it has one.
 type Authorization struct {
 	Users              []User       `json:"users"`
 	NoAuthUser         string       `json:"noAuthUser"`
@@ -122,25 +116,6 @@ type Authorization struct {
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
 
-// Validate refuses an authorization nats-server would read otherwise than its fields say, and one
-// that could admit a client past the auth service while a project is private (validateCallout).
-// Every refusal names the field, and a user by its index and name.
-//
-// First it refuses a user's name, a rule entry (allow or deny, publish or subscribe, a queue group
-// included), noAuthUser or a callout's issuer, xkey or serviceUser that holds an nkey seed
-// (bus.HoldsSeed), naming its path and never the value, since a refusal quotes each and the
-// rendered block writes them (seedField). The nkey field needs no such check: one that is not a
-// user public key is refused without being quoted.
-//
-// A pending user (no NKey) stands for a seed the consumer stores before the server knows its key:
-// it must have HasSeed, since without one it stands for nothing, and it is never rendered, so rules
-// on it are refused. An authorization whose users are all pending, or that has none, is refused too:
-// nats-server reads an authorization block with no users as no authentication at all
-// (server/auth.go configureAuthorization).
-//
-// A clickHouse user is refused without an nkey, and with publish or subscribe beside it, each as a
-// core.InputError naming that field of the user (User.granted). Every check after that reads its
-// rules as ClickHousePermissions', the callout's included.
 func (a Authorization) Validate() error {
 	_, err := a.validated()
 	return err
@@ -351,27 +326,6 @@ func isSubjectPattern(s string) bool {
 // caller that names the input of each refusal finds it with errors.Is, and names none for it.
 var ErrTopologyRows = errors.New("topology's own rows give the layout's declaration an input it refuses")
 
-// Render returns the authorization block nats-server reads: the header lines, each as
-// "# <line>", then the block. Each keyed user is a comment naming it and one JSON object (keys
-// sorted, non-ASCII raw: nats-server's config strings take no \u escape), a clickHouse user's
-// holding ClickHousePermissions' rules; a pending user is not rendered. With a callout, its
-// auth_callout block follows the users inside the block, and the top-level ping lines, then beside
-// PrivateProjects the server tag's lines, end the text, all from calloutParts; without one the
-// text is exactly what it was before callouts existed. no_auth_user is a top-level option, so it
-// follows the block, naming the fallback user's key. The text ends with one newline.
-//
-// With a Layout step, the text after the header is the step's accounts block in place of the
-// users' (renderStep), for the declaration's inputs from topology's rows and EdgeMachines
-// (natslayout.TopologyInputs), once the verifier and the render's check pass it; each refusal is an
-// InputError naming accountLayout, but an edge machine id natslayout.CheckEdgeMachines refuses,
-// which names its path, accountLayoutEdgeMachines[<index>]. The edge machines are refused without a
-// step, naming accountLayoutEdgeMachines. An error of TopologyInputs, which only topology's own rows
-// can fail, names no input: it is a plain error wrapping ErrTopologyRows. Validate refuses none of
-// these, since StartScript shares it.
-//
-// With Held, each user holds its held grant (withHeldGrants), which the verifier then judges, and
-// HeldRenderMarker's line follows the header; a user whose kind the held render does not know is
-// refused. Without it no user's grant changes and the text holds no HeldRenderMarker line.
 func (a Authorization) Render(header []string) (string, error) {
 	return a.renderFrom(header, natslayout.TopologyInputs)
 }
@@ -486,14 +440,6 @@ func (r *Rules) object() Object {
 	return object
 }
 
-// StartScript returns the `sh -c` script that writes Render's text to configPath and execs
-// nats-server with --config configPath and serverArgs. With PrivateProjects the written text ends
-// with privateMonitorLines, which bind nats-server's monitoring to loopback. It refuses a config
-// path or a server argument that holds an nkey seed (bus.HoldsSeed), which the script would carry,
-// naming it and never the value, and a server argument that would set aside the rendered
-// authorization (authorizationFlags). Each refusal is an InputError naming its input as a
-// component's schema does: authorization (Validate's refusal, run once here), configPath,
-// serverArgs and configHeader, checked in that order, so a caller passes a refusal on as it is.
 func (a Authorization) StartScript(configHeader, serverArgs []string, configPath string) (string, error) {
 	granted, err := a.validated()
 	if err != nil {
@@ -525,10 +471,6 @@ func (a Authorization) StartScript(configHeader, serverArgs []string, configPath
 	return "set -eu; printf '%s' " + ShellQuote(config) + " > " + ShellQuote(configPath) + "; exec " + ShellJoin(command), nil
 }
 
-// PrivateMonitorHost is the address a start script binds nats-server's monitoring to beside
-// private projects (privateMonitorLines), and so the address a health check in the task reads it on:
-// localhost would not do, since busybox wget on the hub's image takes ::1 for it whenever the
-// loopback has IPv6, and nothing listens there.
 const PrivateMonitorHost = "127.0.0.1"
 
 const privateMonitorLines = "# private projects: monitoring answers on loopback alone, so no peer of the task reads /connz, /subsz or /jsz\n" +

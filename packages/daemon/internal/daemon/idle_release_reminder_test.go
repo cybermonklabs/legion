@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// idleRigOwesNothing is the one issue of each rig below: an issue in implementing whose
-// implementer has taken its start task and reported, and which a case then gives a recorded
-// completion or leaves owing its phase.
 const idleRigOwesNothing = "owes-nothing"
 
 // dispatch://INFRA-2746 R1, through the daemon a deployment runs (check
@@ -185,8 +182,6 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) 
 	})
 	for _, c := range []struct {
 		name string
-		// ask is the daemon's ask to merge the base forward onto the head the pull request
-		// stands at, not landed, and held whether it holds the merger.
 		ask  *record.MergeForward
 		held bool
 	}{
@@ -222,12 +217,6 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) 
 	}
 }
 
-// idleDecisionWithPastDueReminder has c, a live claim of LEGION-208 the rig wrote, report on
-// the daemon's contract twenty minutes ago with a reminder wake a minute past due, its pod having
-// recorded nothing for half an hour, and decides the pod as the idle tick does
-// (workflow.IdleRelease, with a ten-minute idle bound) on the view the store's own release
-// transaction reads (store.Store.ReleaseIdleIssue), through the record's reader the daemon hands
-// the store (record.FillIdleClaims). It answers the decision and what that view read of c.
 func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.IdleDecision, pods.IdleClaim) {
 	r.t.Helper()
 	const contract = 47
@@ -267,7 +256,7 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 // registers again and is given a task.
 func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, nil, idleRigOwesNothing)
+	rig := newIdleWakeRigWith(t, idleRigOptions{entrySweep: 2 * time.Second}, nil, idleRigOwesNothing)
 	issue := rig.issue(idleRigOwesNothing)
 	token := rig.token(issue)
 	rig.awaitStartTask(issue)
@@ -282,14 +271,21 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	}
 	rig.markPrompts()
 
-	// No false wake: forty passes of the rig's idle tick, and the claim stays released.
-	deadline := time.Now().Add(40 * idleRigTick)
-	for time.Now().Before(deadline) {
-		if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) {
+	const idlePasses = 40
+	passes := func() int {
+		return rig.logged("unowned release: decided every pod of the project no claim owns", map[string]string{
+			"decided": "1", "released": "0", "held": workflow.IdleHoldUnownedSandboxGone.String() + "=1",
+		})
+	}
+	before := passes()
+	observeUntil := time.Now().Add(idlePasses * idleRigTick)
+	idleRigEventually(t, "the claim to stay released through forty complete idle ticks", func() bool {
+		if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) ||
+			state.SuspendedBy != string(supervise.SuspendedByReleased) {
 			t.Fatalf("%s's %s is %s (suspended by %q) while it owes nothing, want it left released", issue.key, issue.role, state.State, state.SuspendedBy)
 		}
-		time.Sleep(idleRigTick)
-	}
+		return !time.Now().Before(observeUntil) && passes()-before >= idlePasses+2
+	})
 	if prompts := rig.newPrompts(issue); len(prompts) != 0 {
 		t.Fatalf("%s's released %s was given %d tasks while it owed nothing: %v", issue.key, issue.role, len(prompts), idleRigTexts(prompts))
 	}
@@ -303,10 +299,6 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	rig.kube.requireServed(t)
 }
 
-// moveBack leaves the issue's role as a move back into its phase leaves it: its row now with no
-// completion, and an entry one above the one its claim was given, raised now as a move back on the
-// run of its step (seedEntryRun), carrying the work the entry before carried. It queues no task:
-// the daemon's own repair of an owed entry is what sends it.
 func (r *idleWakeRig) moveBack(issue idleRigIssue) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -334,8 +326,6 @@ func (r *idleWakeRig) moveBack(issue idleRigIssue) {
 	}
 }
 
-// recordCompletion writes the completion of the issue's role on its phases row now, the handoff
-// record a completion names, as the workflow records it, and leaves the issue in its phase.
 func (r *idleWakeRig) recordCompletion(issue idleRigIssue) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -352,12 +342,6 @@ func (r *idleWakeRig) recordCompletion(issue idleRigIssue) {
 	}
 }
 
-// quietWithPastDueReminder back-dates the issue's claim as quiet does and, in the same statement,
-// sets its last report's reminder wake a minute in the past, which is what a session that armed a
-// reminder and reported nothing since leaves the daemon holding. One statement, so the idle tick
-// never reads the claim quiet with a report that a newer one of the role's process replaced: such
-// a report makes the claim busy again until the next call writes both. A claim whose current
-// launch has not reported yet is left as it is.
 func (r *idleWakeRig) quietWithPastDueReminder(issue idleRigIssue) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(context.Background(),
@@ -367,10 +351,6 @@ func (r *idleWakeRig) quietWithPastDueReminder(issue idleRigIssue) {
 	}
 }
 
-// awaitReleaseStepDone waits until the outbox step that released the issue's pod has finished:
-// it arms the open phase's backstop (armBackstops) after the pod is gone and before it forgets
-// the release's mark (ClearIssueRelease), so once the mark is gone every backstop that release
-// arms is in the table.
 func (r *idleWakeRig) awaitReleaseStepDone(issue idleRigIssue) {
 	r.t.Helper()
 	idleRigEventually(r.t, "the release step of "+issue.key+" done", func() bool {
@@ -383,7 +363,6 @@ func (r *idleWakeRig) awaitReleaseStepDone(issue idleRigIssue) {
 	})
 }
 
-// openBackstops is how many backstops of the issue's role stand armed and not fired.
 func (r *idleWakeRig) openBackstops(issue idleRigIssue) int {
 	r.t.Helper()
 	var armed int

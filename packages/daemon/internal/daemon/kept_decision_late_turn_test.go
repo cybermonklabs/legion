@@ -13,14 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldTaskTurnBound is the rig's wait for the turn of an acknowledged prompt
-// (supervise.Timeouts.RPC): the five seconds of production, and a wait none of the rig's other
-// timers is armed for — boot, probe and stop are a second each (newOutboxSupervisor) — so firing
-// it fires the turn's wait and nothing else.
 const heldTaskTurnBound = 5 * time.Second
 
-// heldTaskClock gives the rig's machines clock, whose timers run only when the test fires them,
-// and heldTaskTurnBound for the wait on an acknowledged prompt's turn.
 func heldTaskClock(clock *heldClock) heldTaskOption {
 	return func(r *heldTaskRig) {
 		r.sup.deps.Clock = clock
@@ -65,8 +59,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	}
 	r.wantHeldBy(ref, first)
 
-	// Oh My Pi's pre-turn work outlasts the wait for the turn: the task goes back to waiting under
-	// its id, and the first prompt stays outstanding.
 	if fired := clock.fire(heldTaskTurnBound); fired != 1 {
 		t.Fatalf("firing the wait for the turn ran %d timers, want 1", fired)
 	}
@@ -77,7 +69,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	}
 	r.wantHeldBy(ref, taken.ID)
 
-	// The sweep sends the task again, and Oh My Pi, preparing the first prompt's turn, answers busy.
 	r.conn.FailPrompt(keptBusy)
 	if err := machine.Handle(r.ctx, aliveObservation(machine)); err != nil {
 		t.Fatalf("post the sweep's observation: %v", err)
@@ -89,7 +80,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 		t.Fatalf("the architect was prompted %#v, want the task sent once more under its id %s", prompts, first)
 	}
 
-	// The first prompt's turn starts, late.
 	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: r.token}); err != nil {
 		t.Fatalf("start the late turn: %v", err)
 	}
@@ -103,7 +93,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 			heldTaskRoot, keptRefs(kept), ref)
 	}
 
-	// The turn ends, and the first prompt's result settles the task.
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnEnd{Claim: r.token},
 		supervise.StreamPromptResult{Claim: r.token, DeliveryID: first, AgentInvoked: true},
@@ -123,8 +112,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 		t.Fatalf("the architect was prompted %d times, want the two sends before the turn and none after it: %#v", len(prompts), prompts)
 	}
 
-	// The next start sent to the claim names what was decided since, and not what was told. Its
-	// turn takes it in time and its result settles it, so the claim holds nothing again.
 	later := "dispatch://" + heldTaskRoot + "/ask/ask-after-the-turn"
 	keepDecision(t, r.pool, r.records, heldTaskRoot, later, time.Date(2026, 10, 24, 10, 0, 0, 0, time.UTC))
 	r.readmit()
@@ -138,7 +125,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 		t.Fatalf("%s keeps %s after the next start's turn, want nothing", heldTaskRoot, keptRefs(kept))
 	}
 
-	// The architect's next launch: its catch-up names what nobody holds, which is nothing now.
 	before := machine.Claim().Generation
 	r.relaunchArchitect(machine)
 	launch := machine.Claim().Generation
@@ -156,8 +142,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	if naming := namingRef(catchUpsNaming(t, r.pool, heldTaskRoot, 0, ref)); naming != 0 {
 		t.Fatalf("%d catch-ups of %s name %s, want none: the late turn told it", naming, heldTaskRoot, ref)
 	}
-	// Nothing sent to the claim since the late turn — the next start's task, and whatever the
-	// relaunch sent — names it either.
 	for _, prompt := range r.conn.Prompts()[2:] {
 		if strings.Contains(prompt.Message, ref) {
 			t.Fatalf("the prompt %q names %s, which the late turn told", prompt.Message, ref)
@@ -165,8 +149,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	}
 }
 
-// turnOn is the architect's turn on the task it was sent as delivery: the turn starts, ends, and
-// Oh My Pi reports that prompt's result behind its end, which settles the task.
 func (r *heldTaskRig) turnOn(machine *supervise.Machine, delivery string) {
 	r.t.Helper()
 	for _, ev := range []supervise.Event{
@@ -184,9 +166,6 @@ func (r *heldTaskRig) turnOn(machine *supervise.Machine, delivery string) {
 	}
 }
 
-// wantHeldBy fails the test unless the root keeps ref as its one decision, held by the architect's
-// claim under delivery (store's holdKeptDecisions): the row the delivery's confirmation tells
-// (tellKeptDecisions).
 func (r *heldTaskRig) wantHeldBy(ref, delivery string) {
 	r.t.Helper()
 	kept := keptDecisions(r.t, r.pool, r.records, heldTaskRoot)
@@ -195,9 +174,6 @@ func (r *heldTaskRig) wantHeldBy(ref, delivery string) {
 	}
 }
 
-// relaunchArchitect ends the architect's process as the runtime's sweep sees a process gone, which
-// the supervisor answers with a launch of the same session, and brings the agent of that launch up
-// as launchArchitect brings the first (bootArchitect).
 func (r *heldTaskRig) relaunchArchitect(machine *supervise.Machine) {
 	r.t.Helper()
 	if err := machine.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
@@ -209,7 +185,6 @@ func (r *heldTaskRig) relaunchArchitect(machine *supervise.Machine) {
 	r.bootArchitect(machine, "the relaunched architect")
 }
 
-// catchUpOf is whether the outbox holds a catch-up of the root written for launch.
 func (r *heldTaskRig) catchUpOf(launch uint64) bool {
 	r.t.Helper()
 	for _, row := range catchUpRows(r.t, r.pool, heldTaskRoot) {

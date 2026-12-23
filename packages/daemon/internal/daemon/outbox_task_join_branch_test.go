@@ -8,12 +8,8 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// joinBranchPlan is a plan whose task d needs tasks a and c, in that order, and whose task e needs
-// d, so d is no task that merges and its pull request is based on its join branch.
 var joinBranchPlan = []plannedTask{{id: "a"}, {id: "c"}, {id: "d", needs: []string{"a", "c"}}, {id: "e", needs: []string{"d"}}}
 
-// joinBranchOfD is the join branch of task d of joinBranchPlan: its branch and
-// claim.JoinBranchSuffix.
 const joinBranchOfD = "legion/LEGION-208.d.join"
 
 // A task that needs several tasks and does not merge joins their work on its join branch: the join

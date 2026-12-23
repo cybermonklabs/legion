@@ -93,8 +93,6 @@ func TestTheControllerOpensARoundOverAnUnusedPostPausePod(t *testing.T) {
 	pause := openLegionPause(t, rig.pool, podUpdateStart.Add(-time.Hour))
 	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(-time.Hour))
 	rig.suspendBy(claim.RoleArchitect, supervise.SuspendedByReleased)
-	// The pause's stop of the architect, at the moment its hold began, as the stop transaction
-	// records the two (store.RecordPauseStopTx).
 	if _, err := rig.pool.Exec(rig.ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
 		values ($1, 'LEGION', $2, $3, 'architect', $4, $4, $5)`, pause, string(architect), podUpdateIssue,
 		podUpdateStart.Add(-time.Hour), string(store.PauseStopStopped)); err != nil {

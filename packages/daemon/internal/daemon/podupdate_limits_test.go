@@ -1,25 +1,5 @@
 package daemon
 
-// The two limits on how fast the sweep opens pod rounds (INFRA-1116): pod_update_max_open_rounds,
-// how many issues may hold an open round at once, and pod_update_rounds_per_minute, how many
-// rounds one sweep may open. One change to the pod template drifts every pod of the project at
-// once, and with neither limit set the first sweep after it asks every worker of every issue to
-// stop what it is doing and push: the whole fleet goes quiet inside a minute, and every disk in
-// it is deleted and rebuilt at once. Under the limits the change reaches a few pods first, and
-// the rest as those finish.
-//
-// These tests drive the fleet rig (podupdate_fleet_test.go) over several issues, each with a pod
-// and one architect of its own, and tick it by hand: its clock is held, so which sweep runs when
-// is the test's to say and no ticker of Go's decides it. Which claim of an issue answers when is
-// podupdate_test.go's business, so one role per issue answers every round here, and what each
-// sweep opens is what these tests read. The two issues whose round reaches no claim that can
-// record it carry a second role of their own, because which claims an opening can reach is what
-// the sweep charges it against.
-//
-// A pod a replacement built carries the template the runtime has now, so an issue is scripted no
-// drift once its pod has been replaced. Left drifted for ever it would open a round again at
-// every sweep, hold its slot for ever, and no issue behind it would ever get one.
-
 import (
 	"encoding/json"
 	"errors"
@@ -40,12 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// limitDrift is what the runtime answers for every pod of these rigs: the one change to the pod
-// template that drifts every pod built before it.
 const limitDrift = "the pod image, now ghcr.io/cybermonklabs/legion/worker:v11"
 
-// limitIssue is one issue of a limit rig: its key, a pod uid of its own as a cluster gives each
-// pod one, and the architect that runs in it.
 func limitIssue(n int, key string) fleetIssue {
 	return fleetIssue{
 		key: key, phase: phase.Implementing,
@@ -54,8 +30,6 @@ func limitIssue(n int, key string) fleetIssue {
 	}
 }
 
-// newLimitRig is the fleet rig over keys, every pod of it drifted by the one template change and
-// neither limit set: a test sets the limits it is of on rig.s.cfg before its first sweep.
 func newLimitRig(t *testing.T, keys ...string) *fleetRig {
 	t.Helper()
 	issues := make([]fleetIssue, 0, len(keys))
@@ -69,8 +43,6 @@ func newLimitRig(t *testing.T, keys ...string) *fleetRig {
 	return rig
 }
 
-// openRounds is every issue of the rig whose claims record the round over its own pod, in key
-// order: what the sweep has opened and not yet ended.
 func (r *fleetRig) openRounds() []string {
 	r.t.Helper()
 	open := map[string]bool{}
@@ -82,10 +54,6 @@ func (r *fleetRig) openRounds() []string {
 	return slices.Sorted(maps.Keys(open))
 }
 
-// awaitRounds waits for exactly the issues named to hold a round, which the sweep's posts reach
-// through each machine's own queue. It sweeps nothing: an issue a limit held back was posted
-// nothing at all, so what the sweep left it is there to be read as soon as what it did post has
-// landed.
 func (r *fleetRig) awaitRounds(what string, want ...string) {
 	r.t.Helper()
 	slices.Sort(want)
@@ -94,12 +62,6 @@ func (r *fleetRig) awaitRounds(what string, want ...string) {
 	})
 }
 
-// awaitRoundEnded waits for the round of issue to be gone from every claim of it, which the
-// replacement posts to each of them (endPodUpdates). It is what a test waits for before it
-// sweeps again, so the sweep reads the claims as the end leaves them. A sweep that read that end
-// half landed reads the round as over (podUpdateEnded): it decides nothing of that round again,
-// and the issue's next round opens no sooner than the sweep after the end has landed
-// (podupdate_test.go's awaitSwept).
 func (r *fleetRig) awaitRoundEnded(issue string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the round of "+issue+" to end on every claim of it", func() bool {
@@ -107,11 +69,6 @@ func (r *fleetRig) awaitRoundEnded(issue string) {
 	})
 }
 
-// sweepUntilRounds sweeps until exactly the issues named hold a round. The slot an ended round
-// frees is read by a sweep after the one that ended it, since the end reaches each claim through
-// its machine's own queue, so how many sweeps a step takes is no part of what these tests pin:
-// that no sweep opens more than the limits allow is. The first poll sweeps nothing, which leaves
-// what the sweep before it decided the time to land (awaitRoundEnded).
 func (r *fleetRig) sweepUntilRounds(what string, want ...string) {
 	r.t.Helper()
 	slices.Sort(want)
@@ -129,10 +86,6 @@ func (r *fleetRig) sweepUntilRounds(what string, want ...string) {
 	})
 }
 
-// sweepUntilReplaced sweeps until the pod of issue has been replaced, as the single-issue rig's
-// awaitReplacement does: a sweep that reads a machine mid-decision leaves the replacement to the
-// next one (masked), so which sweep makes it is no part of what these tests pin. Its
-// first poll sweeps nothing either, for the reason sweepUntilRounds's does not sweep.
 func (r *fleetRig) sweepUntilReplaced(issue string) {
 	r.t.Helper()
 	replaced := func() bool { return len(r.replacementsOf(r.pods[issue])) > 0 }
@@ -150,9 +103,6 @@ func (r *fleetRig) sweepUntilReplaced(issue string) {
 	})
 }
 
-// answer is every worker of issue answering its round, as the `legion` tool's ready_for_update
-// posts it. Each waits for its own machine to have handled what it is owed first, so the sweep
-// that follows reads the answer rather than a machine still deciding (masked).
 func (r *fleetRig) answer(issue string) {
 	r.t.Helper()
 	for _, role := range r.rolesOf(issue) {
@@ -161,7 +111,6 @@ func (r *fleetRig) answer(issue string) {
 	}
 }
 
-// rolesOf is every role of issue this rig holds a claim for, in name order.
 func (r *fleetRig) rolesOf(issue string) []claim.Role {
 	var roles []claim.Role
 	for key := range r.tokens {
@@ -173,9 +122,6 @@ func (r *fleetRig) rolesOf(issue string) []claim.Role {
 	return roles
 }
 
-// replacedOnce holds every issue named to exactly one replacement of its pod: the limits put a
-// fleet-wide change through in several sweeps rather than one, and every pod of it is carried in
-// the end.
 func (r *fleetRig) replacedOnce(issues ...string) {
 	r.t.Helper()
 	for _, issue := range issues {
@@ -185,11 +131,6 @@ func (r *fleetRig) replacedOnce(issues ...string) {
 	}
 }
 
-// wantPodUpdateRecord holds the record the rig's last sweep wrote (podUpdateRoundsView) to want.
-// Both are read as the operator's route serves them (api.PodUpdateRounds.MarshalJSON), which is
-// where the two differences that are no difference go away: a limit is the number it holds rather
-// than the address of a pointer, and a list nothing filled reads as the empty list the wire
-// carries.
 func (r *fleetRig) wantPodUpdateRecord(what string, want api.PodUpdateRounds) {
 	r.t.Helper()
 	if got := r.recordAsServed(r.s.podUpdateRoundsView()); got != r.recordAsServed(want) {
@@ -197,7 +138,6 @@ func (r *fleetRig) wantPodUpdateRecord(what string, want api.PodUpdateRounds) {
 	}
 }
 
-// recordAsServed is one sweep record as the claim listing's route answers it.
 func (r *fleetRig) recordAsServed(rounds api.PodUpdateRounds) string {
 	r.t.Helper()
 	served, err := json.Marshal(rounds)
@@ -224,7 +164,6 @@ func TestPodUpdateMaxOpenRounds(t *testing.T) {
 	rig.tick()
 	rig.awaitRounds("the first sweep under a cap of two open rounds", "LEGION-10", "LEGION-1000")
 
-	// Nothing a later sweep reads opens a third while those two hold the slots.
 	rig.tick()
 	rig.tick()
 	rig.awaitRounds("two more sweeps with both slots held", "LEGION-10", "LEGION-1000")
@@ -262,8 +201,6 @@ func TestPodUpdateMaxOpenRoundsRestart(t *testing.T) {
 	t.Parallel()
 	keys := []string{"LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4"}
 	rig := newLimitRig(t, keys...)
-	// The daemon before the restart ran under no cap and opened three rounds; the fourth issue's
-	// pod has not drifted yet, as a pod built after that change has not.
 	rig.drifts("LEGION-4")
 
 	rig.tick()
@@ -309,14 +246,10 @@ func TestPodUpdateMaxOpenRoundsPodless(t *testing.T) {
 	rig.tick()
 	rig.awaitRounds("the first sweep under a cap of one", "LEGION-1")
 
-	// The claims of the one open round record no pod now, as an operator's suspension leaves
-	// them: the round stays open, and the slot it held goes to the issue behind it.
 	rig.podless("LEGION-1")
 	rig.tick()
 	rig.awaitRounds("the sweep that read the round's own issue recording no pod", "LEGION-1", "LEGION-2")
 
-	// The last issue's pod is no longer drifted by the time its slot comes free, so the sweep
-	// opens nothing for it.
 	rig.drifts("LEGION-3")
 	rig.answer("LEGION-2")
 	rig.sweepUntilReplaced("LEGION-2")
@@ -338,11 +271,8 @@ func TestPodUpdateMaxOpenRoundsPodless(t *testing.T) {
 // one that opened it, once the claims record the round (askRound).
 func TestPodUpdateADeadRoundHoldsNoSlot(t *testing.T) {
 	t.Parallel()
-	// LEGION-483 sorts before the rig's own LEGION-484, so the walk reaches it first.
 	const waiting, waitingPod = "LEGION-483", "7d2b5e90-1c4a-4e36-b8f7-03a9c6d1e5b8"
 	rig := newPodUpdateRig(t,
-		// The round's own replacement took its pod, and its end never reached this member,
-		// which records the pod built in its place.
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
 			pod: podUpdateReplacementPod, round: podUpdateRound, reasons: podUpdateDrift, signalled: true, left: podUpdateRound},
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, contract: api.DaemonAPIVersion(),
@@ -440,7 +370,6 @@ func TestPodUpdateMaxOpenRoundsChargesOnlyAnAskThatReachedAWorker(t *testing.T) 
 	}
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 
-	// The issue with no worker sorts first, so every sweep reaches it before any other.
 	for _, key := range keys[1:] {
 		rig.tick()
 		rig.awaitRounds("the sweep whose one opening went to "+key, key)
@@ -475,10 +404,6 @@ func TestPodUpdateMaxOpenRoundsChargesNoOpeningPostedOnlyToAFailedClaim(t *testi
 	for i, key := range keys {
 		issue := limitIssue(i+1, key)
 		if key == unreachable {
-			// The architect failed, which keeps the session its agent registered and drops its
-			// locator; the implementer is a process that has started whose agent has not
-			// registered yet, which is what records the pod. The round's post goes to the
-			// architect alone, and its machine ignores it.
 			issue.roles = []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
 			issue.failed = []claim.Role{claim.RoleArchitect}
 			issue.unregistered = []claim.Role{claim.RoleImplementer}
@@ -491,9 +416,6 @@ func TestPodUpdateMaxOpenRoundsChargesNoOpeningPostedOnlyToAFailedClaim(t *testi
 	}
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 
-	// The issue whose round can reach nobody sorts first, so the sweep reaches it before either
-	// of the others: the one slot goes to the issue behind it all the same. The sweep's own
-	// record is read before the round lands, because the sweep writes it where it decides it.
 	rig.tick()
 	rig.wantPodUpdateRecord("the first sweep", api.PodUpdateRounds{
 		Swept: true, MaxOpenRounds: new(1),
@@ -502,8 +424,6 @@ func TestPodUpdateMaxOpenRoundsChargesNoOpeningPostedOnlyToAFailedClaim(t *testi
 	})
 	rig.awaitRounds("the first sweep under a cap of one, walked from the issue no round can reach", "LEGION-2")
 
-	// And the slot comes back: the issue that took it answers, its pod is replaced, and the last
-	// issue of the fleet gets the slot rather than waiting behind an opening nothing recorded.
 	rig.answer("LEGION-2")
 	rig.sweepUntilReplaced("LEGION-2")
 	rig.awaitRoundEnded("LEGION-2")
@@ -546,9 +466,6 @@ func TestPodUpdateMaxOpenRoundsChargesNoSecondSlotForAnOpeningStillInFlight(t *t
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(2)
 	rig.s.cfg.PodUpdateRoundsPerMinute = new(1)
 
-	// The relaunch comes back into the pod the claim already ran in, which is what a role whose
-	// process died in a pod that is still there does. Its locator is read before the machine is
-	// held: a read of the claim itself waits the decision in flight out (Machine.Claim).
 	architect := rig.token(inFlight, claim.RoleArchitect)
 	died := *rig.claimOf(inFlight, claim.RoleArchitect).Locator
 	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(architect, inFlight, rig.pods[inFlight])})
@@ -573,8 +490,6 @@ func TestPodUpdateMaxOpenRoundsChargesNoSecondSlotForAnOpeningStillInFlight(t *t
 		t.Fatal("the architect's machine never reached the Resume this test holds it in")
 	}
 
-	// The first sweep opens the round of the held issue and spends the minute's budget on it.
-	// Nothing of it reaches any claim's record: the one machine it was posted to is relaunching.
 	rig.tick()
 	rig.wantPodUpdateRecord("the sweep that opened the round of the relaunching issue", api.PodUpdateRounds{
 		Swept: true, MaxOpenRounds: new(2), RoundsPerMinute: new(1),
@@ -582,9 +497,6 @@ func TestPodUpdateMaxOpenRoundsChargesNoSecondSlotForAnOpeningStillInFlight(t *t
 		WaitingOnRoundsPerMinute: []string{second},
 	})
 
-	// A minute on, that opening is still in flight and is still the one round it was: the second
-	// issue opens its own under the cap's other slot, rather than waiting for a slot the first
-	// issue was charged twice for.
 	rig.clock.advance(time.Minute)
 	rig.tick()
 	rig.wantPodUpdateRecord("the sweep after the opening, with its post still in flight", api.PodUpdateRounds{
@@ -593,9 +505,6 @@ func TestPodUpdateMaxOpenRoundsChargesNoSecondSlotForAnOpeningStillInFlight(t *t
 	})
 	rig.awaitRound(second, claim.RoleArchitect)
 
-	// With both slots held — one by the opening in flight, one by the round the second issue's
-	// claims now record — the issue whose post has not landed is in a round, and the operator's
-	// line says so rather than naming it as one waiting for the slot it is holding.
 	rig.clock.advance(time.Minute)
 	rig.tick()
 	rig.wantPodUpdateRecord("the sweep with both of the cap's slots held", api.PodUpdateRounds{
@@ -603,9 +512,6 @@ func TestPodUpdateMaxOpenRoundsChargesNoSecondSlotForAnOpeningStillInFlight(t *t
 		InRound: []string{inFlight, second},
 	})
 
-	// The relaunch ends and the machine takes the post it was holding: the round the sweeps have
-	// been counting all along is the round its claim records, and nothing is charged for it
-	// again now that the claims say it themselves.
 	releaseMachine()
 	rig.awaitRounds("the relaunch ended and the held machine took the round it was posted", inFlight, second)
 
@@ -617,25 +523,8 @@ func TestPodUpdateMaxOpenRoundsChargesNoSecondSlotForAnOpeningStillInFlight(t *t
 	})
 }
 
-// limitChangedPod is the pod a claim of an issue comes up in when the pod this daemon opened a
-// round over is replaced out from under that round: another pod of the same cluster, with a uid
-// of its own.
 const limitChangedPod = "00000009-7a92-4c1f-8d35-2f6b9c0ad417"
 
-// podChangedUnderAnOpening is the state the two tests below read a later sweep in, driven
-// through the rig's own levers and no sleep: this daemon has opened a round over the pod of
-// changed and charged the project's one slot for it, the only claim that round asks has failed
-// before its machine took the post, and a claim of the same issue now records another pod. No
-// claim of changed can ever record that round from here — the claim the post went to ignores it
-// (supervise's table), and the pod it is over is gone — while a claim of the issue goes on
-// recording a pod. Read only as "a claim records a pod", the opening would stay in this daemon's
-// record for ever (podUpdateOpenings). It answers the rig, with the issue behind changed still
-// waiting for the slot.
-//
-// The architect is the one claim the round asks: it has a session, so it blocks the round and
-// the post goes to it. The implementer is a process that has started whose agent has not
-// registered yet, which the round asks nothing and which is what records the pod the round is
-// opened over.
 func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	t.Helper()
 	posted := limitIssue(1, changed)
@@ -647,11 +536,6 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 	}
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 
-	// The architect's process dies and the relaunch that follows is refused, which spends the
-	// claim's launch budget — two failures in this rig, the first of them the death's own charge
-	// — and fails it. Its machine is held inside that one relaunch while the sweep below runs,
-	// as a relaunch into a pod being built holds it, so the round's post waits in its inbox
-	// until the claim is failed and its machine ignores it.
 	architect := rig.token(changed, claim.RoleArchitect)
 	died := *rig.claimOf(changed, claim.RoleArchitect).Locator
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod this process ran in is going")})
@@ -676,8 +560,6 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 		t.Fatal("the architect's machine never reached the Resume this test holds it in")
 	}
 
-	// The sweep opens the round over the pod the implementer records and charges the project's
-	// one slot for it, which leaves the issue behind it waiting for that slot.
 	rig.tick()
 	rig.wantPodUpdateRecord("the sweep that opened the round over the pod that then changed", api.PodUpdateRounds{
 		Swept: true, MaxOpenRounds: new(1),
@@ -691,10 +573,6 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 		return c.State == supervise.StateFailed && c.UpdateRound == ""
 	})
 
-	// Then the pod changes under the opening: the implementer's process ends with the pod it ran
-	// in, and its own relaunch comes up in the pod the cluster put there instead. From here no
-	// claim of the issue records a process in the round's pod, and one records a pod all the
-	// same.
 	implementer := rig.token(changed, claim.RoleImplementer)
 	left := *rig.claimOf(changed, claim.RoleImplementer).Locator
 	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(implementer, changed, limitChangedPod)})
@@ -725,8 +603,6 @@ func TestPodUpdateMaxOpenRoundsFreesTheSlotOfAnOpeningWhosePodChangedToAnUndrift
 	t.Parallel()
 	changed, second := "LEGION-1", "LEGION-2"
 	rig := podChangedUnderAnOpening(t, changed, second)
-	// The pod in its place carries the template the runtime has now, as a pod built after the
-	// one change of these rigs does, so this issue has drifted from nothing.
 	rig.drifts(changed)
 
 	rig.tick()
@@ -751,15 +627,9 @@ func TestPodUpdateMaxOpenRoundsFreesTheSlotOfAnOpeningWhosePodChangedToADriftedO
 	t.Parallel()
 	changed, second := "LEGION-1", "LEGION-2"
 	rig := podChangedUnderAnOpening(t, changed, second)
-	// Nothing is scripted here: the pod the cluster put in the place of the round's own was
-	// built before the one template change of these rigs, so it has drifted exactly as the pod
-	// it replaced had.
 
 	rig.tick()
 
-	// The issue whose pod changed is an opening its own claims can record nothing of — its one
-	// claim with a session has failed — so it is charged no slot and the issue behind it takes
-	// the one the dropped entry freed.
 	rig.wantPodUpdateRecord("the sweep after the pod under this daemon's own opening changed and drifted too", api.PodUpdateRounds{
 		Swept: true, MaxOpenRounds: new(1),
 		InRound: []string{second},
@@ -770,7 +640,6 @@ func TestPodUpdateMaxOpenRoundsFreesTheSlotOfAnOpeningWhosePodChangedToADriftedO
 	}
 }
 
-// askRowsOf is the id of every update-ask row of issue's role the outbox holds, oldest first.
 func (r *fleetRig) askRowsOf(issue string, role claim.Role) []int64 {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id from outbox where kind = 'update_ask' and issue = $1 and payload->>'role' = $2 order by id`,
@@ -812,9 +681,6 @@ func TestPodUpdateRoundsPerMinute(t *testing.T) {
 		}
 		rig.tick()
 		rig.awaitRounds(fmt.Sprintf("sweep %d at one round a minute", i+1), keys[:i+1]...)
-		// The sweep asks a round's roles at the tick after the one that opened it, once the
-		// claims record the round, and never again. No lane runs here, so each ask is the row
-		// the sweep enqueued, still queued, and the sweep asks no claim whose ask is queued.
 		for _, prev := range keys[:i] {
 			rows := rig.askRowsOf(prev, claim.RoleArchitect)
 			if len(rows) != 1 {
@@ -826,7 +692,6 @@ func TestPodUpdateRoundsPerMinute(t *testing.T) {
 			asked[prev] = rows[0]
 		}
 	}
-	// The last key opened is asked at the sweep after its opening, as every key before it was.
 	rig.clock.advance(time.Minute)
 	rig.tick()
 	for _, key := range keys {
@@ -854,8 +719,6 @@ func TestPodUpdateRoundsPerMinute(t *testing.T) {
 	}
 	rig.replacedOnce(keys...)
 
-	// The same fleet under a key of two opens two issues at one sweep: the key is a budget for
-	// the sweep, spent at it, rather than a gap between one opening and the next.
 	two := newLimitRig(t, keys...)
 	two.s.cfg.PodUpdateRoundsPerMinute = new(2)
 
@@ -914,9 +777,6 @@ func TestPodUpdateRoundsPerMinuteSlowSweep(t *testing.T) {
 	rig.awaitRounds("the first sweep", "LEGION-1")
 	rig.answer("LEGION-1")
 
-	// The sweep a minute later has a pod to replace as well as a round to open, and the
-	// replacement waits that pod out for seventy seconds. One hold only: the sweeps after it
-	// find the runtime as this one left it.
 	rig.rt.HoldReplacePod(func() {
 		rig.rt.HoldReplacePod(nil)
 		rig.clock.advance(70 * time.Second)
@@ -930,17 +790,14 @@ func TestPodUpdateRoundsPerMinuteSlowSweep(t *testing.T) {
 	}
 	rig.sweepUntilRounds("the slow sweep opened one and held the rest back", "LEGION-2")
 
-	// Seventy seconds after the opening that slow sweep recorded, the next sweep opens one.
 	rig.tick()
 	rig.awaitRounds("the sweep seventy seconds after the slow sweep's opening", "LEGION-2", "LEGION-3")
 
-	// Fifty seconds after that opening, no sweep opens anything.
 	rig.clock.advance(50 * time.Second)
 	rig.tick()
 	rig.tick()
 	rig.awaitRounds("two sweeps fifty seconds after the last opening", "LEGION-2", "LEGION-3")
 
-	// A daemon that boots knows nothing of what the one before it opened, and opens one.
 	next := rig.restart()
 	for _, key := range []string{"LEGION-2", "LEGION-3", "LEGION-4"} {
 		next.drifts(key, limitDrift)
@@ -966,8 +823,6 @@ func TestClaimsListPodUpdateLine(t *testing.T) {
 
 	rig.wantPodUpdateRecord("a daemon whose first sweep has not run", api.PodUpdateRounds{})
 
-	// The first sweep has both slots free and spends the minute's whole budget on the first issue
-	// of the walk, so every issue behind it waits on the limit a minute.
 	rig.tick()
 	rig.awaitRounds("the first sweep at two open rounds and one a minute", "LEGION-10")
 	rig.wantPodUpdateRecord("the first sweep", api.PodUpdateRounds{
@@ -976,8 +831,6 @@ func TestClaimsListPodUpdateLine(t *testing.T) {
 		WaitingOnRoundsPerMinute: []string{"LEGION-1000", "LEGION-2", "LEGION-30", "LEGION-4"},
 	})
 
-	// A minute on, the budget is back and the second opening takes the last slot: from there the
-	// limit on open rounds is what holds the rest, and it is the one they are named under.
 	rig.clock.advance(time.Minute)
 	rig.tick()
 	rig.awaitRounds("a second sweep one minute later", "LEGION-10", "LEGION-1000")
@@ -987,8 +840,6 @@ func TestClaimsListPodUpdateLine(t *testing.T) {
 		WaitingOnMaxOpenRounds: []string{"LEGION-2", "LEGION-30", "LEGION-4"},
 	})
 
-	// A project that sets neither key asks for no limit, which no number says: the whole fleet is
-	// in a round at the one sweep and nothing waits on anything.
 	none := newLimitRig(t, keys...)
 	none.tick()
 	none.awaitRounds("one sweep under neither limit", keys...)
