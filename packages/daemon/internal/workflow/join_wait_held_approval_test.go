@@ -11,8 +11,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // A held approval after a request for changes during the rejoin's join. C, joined again at its
@@ -188,9 +190,8 @@ func TestADismissedRequestLeavesWithTheAttestationWait(t *testing.T) {
 	}
 }
 
-// C's step joins its tester and its reviewer, the tester's step first. The reviewer's row holds a
-// request for changes (review 42) when the join ends: it stays while it stands on GitHub, and goes
-// once GitHub dismissed it, as at a join whose ending step is the reviewer's.
+// C has a saved legacy start at its tester's step, joined with its reviewer's. The reviewer
+// already holds request 42. Recovering the start keeps the request unless GitHub dismissed it.
 func TestATesterFirstJoinEndClearsADismissedRequest(t *testing.T) {
 	t.Parallel()
 	for _, dismissed := range []bool{false, true} {
@@ -199,45 +200,66 @@ func TestATesterFirstJoinEndClearsADismissedRequest(t *testing.T) {
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"tester", plan.JoinMark + "reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a"},
-					state: record.TaskRunning, place: stepPlace(1)})
-			key, pr := f.issue.Key, f.pulls["c"]
+					state: record.TaskWaiting})
+			key, gen, pr := f.issue.Key, f.issue.Generation, f.pulls["c"]
 			if dismissed {
 				pr.DismissedReviewIDs = []int64{42}
 				seedPR(t, f.pool, pr)
 			}
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
-				row := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, StepTask: "c", StepPlace: 2,
-					Decision: &record.ReviewDecision{State: "changes_requested", ReviewID: 42, Head: pr.HeadSHA, Person: true}}
-				if err := f.engine.store.PutPhase(t.Context(), tx, row); err != nil {
+				ctx, records := t.Context(), f.engine.store
+				if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, gen, "c"), stepPlace(1), record.TaskRunning); err != nil {
 					return err
 				}
-				_, err := f.engine.store.WaitForJoin(t.Context(), tx, key, 1, "c", stepClock)
-				return err
+				if err := records.SetJoinedHeads(ctx, tx, key, gen, "c", "", nil); err != nil {
+					return err
+				}
+				row := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, StepTask: "c", StepPlace: 2,
+					Decision: &record.ReviewDecision{State: "changes_requested", ReviewID: 42, Head: pr.HeadSHA, Person: true}}
+				if err := records.PutPhase(ctx, tx, row); err != nil {
+					return err
+				}
+				if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, gen, "c", stepClock); err != nil {
+					return err
+				}
+				return records.KeepWaitedStart(ctx, tx, key, gen, "c", record.WaitedStart{StepWaitFrom: phase.Implementing, StartFirst: true})
 			})
+			standAsRows(t, f.pool, key)
+			assertNothingStarted(t, f.pool, key, "c", stepPlace(1))
+			assertNothingStarted(t, f.pool, key, "c", stepPlace(2))
 			onTask(t, f.pool, f.engine, key, "c", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
-				if !s.reviewRoundStands() || s.walk.endingRole(s.walk.placePhase()) != claim.RoleTester {
+				if s.walk.Wait != record.StepWaitJoin || !s.reviewRoundStands() ||
+					s.walk.endingRole(s.walk.placePhase()) != claim.RoleTester || s.walk.joinedPlace(claim.RoleReviewer) != 2 {
 					return fmt.Errorf("setup: C's join is no review round that ends at its tester's step")
 				}
 				return nil
 			})
-			joinEnds(t, f.pool, f.engine, key, "c")
-			if c := tasksOf(t, f.pool, f.engine, key)["c"]; c.StepWait != record.StepWaitNone {
-				t.Fatalf("C's join did not end: wait %q", c.StepWait)
+			if row := reviewerRowOf(t, f.pool, key, "c"); row.StepPlace != 2 || row.Decision == nil || row.Decision.ReviewID != 42 {
+				t.Fatalf("setup: C's reviewer at step 2 did not hold request 42: %+v", row)
 			}
-			d := reviewerRowOf(t, f.pool, key, "c").Decision
-			if kept := d != nil && d.ReviewID == 42; kept == dismissed {
-				t.Errorf("the reviewer's row after the join = %+v; want request 42 only while GitHub has not dismissed it", d)
+			settleOnce(t, f.pool, f.engine, key)
+			if c := tasksOf(t, f.pool, f.engine, key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) ||
+				c.StepWait != record.StepWaitNone || c.JoinAttempt != 1 || c.JoinedHead != "" || c.JoinedInputs["a"] != "head-a" {
+				t.Fatalf("C after settling the saved start = %+v; want its tester-first step running at attempt 1 with A pinned and no proved head", c)
+			}
+			for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+				if starts := startsOfTask(t, f.pool, key, role, "c"); len(starts) != 1 {
+					t.Fatalf("C's %s starts after the settle = %+v; want one", role, starts)
+				}
+			}
+			row := reviewerRowOf(t, f.pool, key, "c")
+			if d := row.Decision; row.StepPlace != 2 || dismissed && d != nil ||
+				!dismissed && (d == nil || d.ReviewID != 42 || d.State != "changes_requested" || d.Head != pr.HeadSHA || !d.Person) {
+				t.Errorf("C's reviewer at step %d after the settle holds %+v; want request 42 only while GitHub has not dismissed it", row.StepPlace, d)
 			}
 		})
 	}
 }
 
-// GitHub dismisses the held approval of
-// TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges (review 3) while C waits
-// for its attestation, its submission delivered before or after the dismissal. The dismissal takes
-// the approval off the row, and a submission delivered after it writes none, so in either order C's
-// reviewer reports on its next join with no decision, C does not pass, and both orders end the same.
-// With no dismissal C passes at head-c.
+// A maintainer approves C while it waits for repaired inputs. GitHub dismisses review 3 before
+// or after the approval submission arrives. Once A passes again, C starts another review.
+// Without dismissal, the approval passes C at head-c only when the new reviewer report arrives.
+// With dismissal, that same report decides nothing in either delivery order.
 func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 	t.Parallel()
 	type end struct {
@@ -264,20 +286,44 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 				apply("dismiss-3", dismissal)
 				apply("review-3", approval)
 			}
+			if tasks := tasksOf(t, f.pool, f.engine, key); tasks["a"].State != record.TaskRunning ||
+				tasks["c"].StepWait != record.StepWaitAttestation {
+				t.Fatalf("before A's repair, A = %+v, C = %+v; want A back at implementation and C waiting for attestation", tasks["a"], tasks["c"])
+			}
+			if d := reviewerRowOf(t, f.pool, key, "c").Decision; variant == "held" {
+				if d == nil || d.ReviewID != approval.ID || d.State != "approved" || d.Head != "head-c" || !d.Person {
+					t.Fatalf("C's reviewer holds %+v during the wait; want the maintainer's approval of head-c", d)
+				}
+			} else if d != nil && d.State == "approved" {
+				t.Fatalf("C's reviewer still holds %+v after the dismissal", d)
+			}
 			deliverStart(t, f.pool, key, "a", claim.RoleImplementer)
 			third := completedBy(t, key, claim.RoleImplementer, "impl-a", "a", "")
 			third.Commit, third.HandoffRecord = "head-a", "a-third"
 			third.Entry = taskRoleRun(t, f.pool, f.engine, key, "a", claim.RoleImplementer).Entry.Entry
 			mustTake(t, "A's implementation a third time at head-a", apply("a-third", third))
-			joinEnds(t, f.pool, f.engine, key, "c")
+			restarted := tasksOf(t, f.pool, f.engine, key)["c"]
+			if restarted.State != record.TaskRunning || restarted.Place != stepPlace(1) || restarted.StepWait != record.StepWaitNone ||
+				restarted.JoinAttempt != r.before.JoinAttempt+1 || restarted.JoinedHead != "" || restarted.JoinedInputs["a"] != "head-a" ||
+				len(joinRowsOf(t, f.pool, key)) != 0 {
+				t.Fatalf("C after A's repair = %+v; want a fresh reviewer start on head-a at attempt %d without daemon branch preparation",
+					restarted, r.before.JoinAttempt+1)
+			}
 			joined := joinWaitDecision(reviewerRowOf(t, f.pool, key, "c"))
 			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
 			done := completedBy(t, key, claim.RoleReviewer, "rev-c", "c", "")
 			done.Commit, done.HandoffRecord = "head-c", "c-review-new-join"
 			done.Entry = taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer).Entry.Entry
+			done.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: done.Entry, Attempt: restarted.JoinAttempt,
+				Head: "head-c", Inputs: map[string]string{"a": "head-a"}}
 			reported := apply("c-review-new-join", done)
+			mustTake(t, "C's review on the new attempt", reported)
 			c := tasksOf(t, f.pool, f.engine, key)["c"]
-			e := end{c.State, c.PassedHead, joinWaitDecision(reviewerRowOf(t, f.pool, key, "c"))}
+			row := reviewerRowOf(t, f.pool, key, "c")
+			if row.HandoffCommit != "head-c" || row.HandoffRecord != "c-review-new-join" || c.JoinedHead != "head-c" {
+				t.Fatalf("C's new report was not recorded with its proved head: C = %+v, reviewer row = %+v", c, row)
+			}
+			e := end{c.State, c.PassedHead, joinWaitDecision(row)}
 			ends[variant] = e
 			t.Logf("C's reviewer's row after C's join: decision %s; after its report (refusal %+v): C %+v", joined, reported.Refusal, e)
 			if variant == "held" {
@@ -289,8 +335,9 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 			if joined != "none" {
 				t.Errorf("C's reviewer's row after C's join holds %s; want the dismissed approval cleared", joined)
 			}
-			if e.state == record.TaskPassed {
-				t.Errorf("C passed at %q on a dismissed approval", e.passed)
+			if e.state != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitNone || e.passed != "" || e.decision != "none" {
+				t.Errorf("C after reporting on a dismissed approval = %+v, place %+v, wait %q; want it still reviewing with no passed head or decision",
+					e, c.Place, c.StepWait)
 			}
 		})
 	}
