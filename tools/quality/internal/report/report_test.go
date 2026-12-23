@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// findings makes n findings of one tool and rule, on lines from 101 up, so no line number reads
-// as a small count.
 func findings(tool, rule string, n int) []diag.Finding {
 	var out []diag.Finding
 	for i := 1; i <= n; i++ {
@@ -70,7 +68,6 @@ func TestUnreadClassifiesEachSideInOneBatch(t *testing.T) {
 func TestSummaryHoldsNoTotalAcrossTools(t *testing.T) {
 	r := Report{Census: cleanCensus(), Rows: []run.Row{ranRow(census.ShellCheck, 2, 3, 10), ranRow(census.Ryl, 4, 20, 40)}}
 	summary := Markdown(r, SummaryLimit)
-	// The sums of the two rows' counts (6 new, 23 fixed, 50 unchanged) appear nowhere.
 	if sums := regexp.MustCompile(`\b(6|23|50)\b`).FindAllString(summary, -1); len(sums) > 0 {
 		t.Fatalf("the summary holds %q, a sum of two tools' counts:\n%s", sums, summary)
 	}
@@ -82,7 +79,6 @@ func TestSummaryHoldsNoTotalAcrossTools(t *testing.T) {
 			t.Errorf("a line holds a total or a score: %q", line)
 		}
 	}
-	// Each tool's own counts are in its row.
 	if !strings.Contains(summary, "| shellcheck | 1.0.0 | ran | 1 → 1 | 2 | 3 | 10 | 0 |") {
 		t.Errorf("the summary has no row with shellcheck's own counts:\n%s", summary)
 	}
@@ -109,7 +105,6 @@ func TestSummaryTruncatesAtTheLimitAndSaysHowMany(t *testing.T) {
 	if shown == 0 || shown+more != 1000 {
 		t.Fatalf("%d findings shown and %d said left out, want a sum of 1000", shown, more)
 	}
-	// It stops at a whole line of the full text, and closes the open <details> before the notice.
 	kept := cut[:strings.LastIndex(cut, "</details>")]
 	if !strings.HasPrefix(full, kept) || !strings.HasSuffix(kept, "\n") {
 		t.Fatalf("the truncated text is not a whole-line prefix of the full text:\n%s", kept[len(kept)-200:])
@@ -398,7 +393,6 @@ func TestJSONRoundTrips(t *testing.T) {
 }
 
 func TestJSONReadsAVersionOneDocument(t *testing.T) {
-	// A report.json as `quality report` writes it: `quality runs` reads thirty days of these.
 	got, err := ParseJSON([]byte(`{
   "Schema": "legion-quality-report/v1",
   "Base": "b", "Head": "h", "PullRequest": 12,

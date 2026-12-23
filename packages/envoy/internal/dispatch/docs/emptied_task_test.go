@@ -57,8 +57,6 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 				item(false, paragraph("S")),
 			),
 		}}
-		// The document's stored history is this tree alone, its blocks carrying ids as a browser's
-		// do, written while no room holds it.
 		pmdoc.EnsureBlockIDs(tree)
 		artifactID := createDocument(t, database, "")
 		doc := crdt.New()
@@ -81,7 +79,6 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 			if err != nil || text != want {
 				t.Fatalf("%s: TextWithBlocks = %q, %v, want %q", when, text, err, want)
 			}
-			// The first list of the blocks, in document order, is the outer list.
 			index := slices.IndexFunc(blocks, func(block model.ArtifactBlock) bool { return block.Type == "bullet_list" })
 			if index < 0 || text[blocks[index].From:blocks[index].To] != "- - [x] C\n  - [ ] D\n- [ ] S" {
 				t.Fatalf("%s: TextWithBlocks blocks = %+v, want the whole list among them", when, blocks)

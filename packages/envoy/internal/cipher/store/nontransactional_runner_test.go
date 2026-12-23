@@ -162,8 +162,6 @@ func TestBrokerConcurrentIndexBuildDoesNotBlockTokenWrites(t *testing.T) {
 		}
 		return waiting, waiting
 	})
-	// An old broker must take its transaction key while the concurrent build is in flight.
-	// Waiting on the builder's key would keep a snapshot the build can then wait for.
 	old, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

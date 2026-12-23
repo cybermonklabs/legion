@@ -20,18 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests here hold a write transaction's reads of its fork (forkTreeCounts) to what reading the
-// fork would have answered: a read joined to the transaction - docTree, a version's capture - and
-// a margin write take the write's own rendering in place of reading the fork
-// (liveWrite.rendering). Every expected value comes from a read of its own, never from the code
-// under test: a rendering the write holds is compared, wherever the service hands it on
-// (checkRendering), with a fresh read and render of the fork, and what a write answers is compared
-// with the document its store holds once it commits, decoded into a document of the test's own
-// (persistedProofTree). Each operation also asserts the exact number of fork reads and renderings
-// reused it made, so none passes by reading where it means to reuse, or by reusing where it means
-// to read.
-
-// forkReads is a reading of the service's forkTreeCounts.
 type forkReads struct {
 	read, renderingReused uint64
 }
@@ -51,9 +39,6 @@ func (r forkReads) minus(base forkReads) forkReads {
 	}
 }
 
-// renderingChecks is the service's checkRendering: at each call it compares the write's rendering
-// with a fresh read and render of its fork (renderingProblem), and counts the calls at each site.
-// The hook can run off the test's goroutine, so what it finds is collected and reported by take.
 type renderingChecks struct {
 	mu       sync.Mutex
 	calls    map[string]int
@@ -76,7 +61,6 @@ func (c *renderingChecks) check(at string, write *liveWrite) {
 	}
 }
 
-// take returns the calls and failures since the last take.
 func (c *renderingChecks) take() (map[string]int, []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -85,8 +69,6 @@ func (c *renderingChecks) take() (map[string]int, []string) {
 	return calls, failures
 }
 
-// requireNoRenderingFailures fails the test for every rendering the hook found not to be its
-// fork's since the last take.
 func (c *renderingChecks) requireNoRenderingFailures(t *testing.T) {
 	t.Helper()
 	_, failures := c.take()
@@ -95,9 +77,6 @@ func (c *renderingChecks) requireNoRenderingFailures(t *testing.T) {
 	}
 }
 
-// renderingProblem is what is wrong with write's rendering of its fork, or "" when it describes
-// the fork exactly - its tree, block ids included, and the tree's encoding, its markdown and its
-// block offsets all as a fresh read and render of the fork make them - or it holds none.
 func renderingProblem(write *liveWrite) string {
 	if write.tree == nil {
 		return ""
@@ -136,25 +115,16 @@ func renderingProblem(write *liveWrite) string {
 	return ""
 }
 
-// sameBlockOffset compares two rendered block offsets whole: their id, type and span, and the
-// typed attributes the render carried on them.
 func sameBlockOffset(held, read pmdoc.BlockOffset) bool {
 	return held.ID == read.ID && held.Type == read.Type && held.From == read.From &&
 		held.To == read.To && slices.Equal(held.Attributes, read.Attributes)
 }
 
-// forkReadsSection is one section of forkReadsDocument: its number, which every sentence of it
-// carries, and whether it holds a callout.
 type forkReadsSection struct {
 	number  int
 	callout bool
 }
 
-// forkReadsSections are the sections the cases here quote, each case taking a section of its own
-// so no two touch the same text: 0 the room's seeded browser edit; 3 to 10 the anchor placements
-// (a list item, a table cell, a callout, and a quote across a paragraph and the list after it),
-// warm and cold; 11 to 22 the refusals; 41 to 45 the warm flows and 51 and 52 the cold ones; and
-// 61 to 73 the panicked writes (panicked_fork_test.go).
 var forkReadsSections = []forkReadsSection{
 	{number: 0},
 	{number: 3}, {number: 4}, {number: 5, callout: true}, {number: 6}, {number: 8}, {number: 10, callout: true},
@@ -163,16 +133,8 @@ var forkReadsSections = []forkReadsSection{
 	{number: 61}, {number: 62}, {number: 63}, {number: 71}, {number: 72}, {number: 73},
 }
 
-// forkReadsAreas are the rows of the document's one table, among them the cells a case anchors in.
 var forkReadsAreas = []int{7, 9}
 
-// forkReadsDocument is the few kilobytes the tests here write on: a heading, one table, and one
-// section per case, each holding a paragraph, a bullet list, an ordered list, and a callout where
-// a case anchors in one. It is renderReuseDocument's shape in the size each case needs, and not
-// renderReuseDocument itself, which generates 400 KB: every operation here reads, renders and
-// encodes the whole document, each rendering check renders and marshals it twice more, and each
-// cold case loads it from the store again, so these tests cost their document's size many times
-// over, and the cases are the same on four hundred kilobytes as on seven.
 func forkReadsDocument() string {
 	var b strings.Builder
 	b.WriteString("# Equivalence specification\n\n")
@@ -193,9 +155,6 @@ func forkReadsDocument() string {
 	return b.String()
 }
 
-// newForkReadsRoom is a service whose settlement waits an hour, holding forkReadsDocument in a
-// room one browser edit has written to, durable. Its test hooks are on, so a case can hold a
-// write at a pause point (ArmLiveWritePause); a hook nothing arms changes nothing.
 func newForkReadsRoom(t *testing.T) (*Service, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
@@ -207,10 +166,6 @@ func newForkReadsRoom(t *testing.T) (*Service, string) {
 	return service, artifactID
 }
 
-// forkReadsMode is a write that forks a room (warm), or the store with no room holding the
-// document (cold). A cold case closes the room first, and its publish loads none: it arms the
-// document's settlement, whose warm-up would load the room as a browser's open would, and this
-// service's settlement waits an hour (newForkReadsRoom).
 type forkReadsMode struct {
 	name string
 	cold bool
@@ -232,7 +187,6 @@ func (m forkReadsMode) prepare(t *testing.T, service *Service, artifactID string
 	}
 }
 
-// requireForkedAs fails unless the transaction's write forked as m says.
 func (m forkReadsMode) requireForkedAs(t *testing.T, ctx context.Context, artifactID string) *liveWrite {
 	t.Helper()
 	write := joinedLiveWrite(ctx, artifactID)
@@ -245,8 +199,6 @@ func (m forkReadsMode) requireForkedAs(t *testing.T, ctx context.Context, artifa
 	return write
 }
 
-// committedAnchor is what the mark id of kind anchors to in tree: the text it covers and the
-// lowest identified block holding all of it.
 func committedAnchor(t *testing.T, tree *pmdoc.Node, kind MarkKind, id string) Anchored {
 	t.Helper()
 	r, quote, found := pmdoc.FindMark(tree, string(kind), id)
@@ -260,8 +212,6 @@ func committedAnchor(t *testing.T, tree *pmdoc.Node, kind MarkKind, id string) A
 	return Anchored{Quote: quote, BlockID: blockID}
 }
 
-// requireVersionIsTheCommittedDocument fails unless version number of artifactID records the
-// rendering of the document its store holds now, read and rendered afresh.
 func requireVersionIsTheCommittedDocument(t *testing.T, service *Service, artifactID string, number int) string {
 	t.Helper()
 	fresh, err := documentMarkdown(persistedProofTree(t, service.store, artifactID))
@@ -363,20 +313,14 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 		}
 	}
 
-	// Each refusal is the transaction's second MarkQuote, after one that wrote its mark and left
-	// the write a rendering, and a version follows it in the same transaction, which commits.
 	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
 	for _, mode := range forkReadsModes {
 		for index, refusal := range []struct {
-			name string
-			mark MarkSpec
-			// same marks the first quote again rather than the refusal's own.
-			same bool
-			// refused judges the refusal's error.
-			refused func(t *testing.T, err error)
-			reads   forkReads
-			// abandoned is a refused write that changed the fork, which is dropped with its
-			// rendering; any other keeps both, and the version takes the rendering.
+			name      string
+			mark      MarkSpec
+			same      bool
+			refused   func(t *testing.T, err error)
+			reads     forkReads
 			abandoned bool
 		}{
 			{
@@ -404,7 +348,6 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 			t.Run(mode.name+"/"+refusal.name, func(t *testing.T) {
 				mode.prepare(t, service, artifactID)
 				first := MarkSpec{Kind: MarkComment, ID: fmt.Sprintf("c-%s-first-%d", mode.name, index), By: reuseAlice}
-				// Steps 11 and 12 for the warm write, 21 and 22 for the cold one: each quote unique.
 				section := 11 + index
 				if mode.cold {
 					section += 10
@@ -465,8 +408,6 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 		}
 	}
 
-	// A document outside the schema - one the reader refuses, or only the renderer - answers the
-	// refusal of the tree the write started from, the one a read of the document answers.
 	readerRefused := func(t *testing.T) (string, string) {
 		id := createDocument(t, service.store, "")
 		seedServiceText(t, service, id, "Readable text.\n")
@@ -483,10 +424,9 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 	mark := MarkSpec{Kind: MarkComment, ID: "c-outside", By: reuseAlice}
 	for _, mode := range forkReadsModes {
 		for _, outside := range []struct {
-			name     string
-			document func(t *testing.T) (string, string)
-			reads    forkReads
-			// abandoned is a refused write that changed the fork, which is dropped.
+			name      string
+			document  func(t *testing.T) (string, string)
+			reads     forkReads
 			abandoned bool
 		}{
 			{"the reader refuses it", readerRefused, forkReads{read: 1}, false},
@@ -523,8 +463,6 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 	}
 }
 
-// forkStep is one operation of a transaction, the fork reads it makes and the sites it hands the
-// write's rendering to checkRendering at.
 type forkStep struct {
 	name  string
 	run   func(ctx context.Context) error
@@ -532,9 +470,6 @@ type forkStep struct {
 	sites map[string]int
 }
 
-// runForkSteps runs steps as one committed transaction in mode, asserting each step's fork reads
-// and checkRendering sites, then that the commit checked the rendering once, as it hands the fork
-// to the room's shadow, and that no check found a rendering its fork disagrees with.
 func runForkSteps(t *testing.T, service *Service, artifactID string, checks *renderingChecks, mode forkReadsMode, steps ...forkStep) {
 	t.Helper()
 	mode.prepare(t, service, artifactID)
@@ -593,8 +528,6 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 			sites: map[string]int{"fork": 1},
 		}
 	}
-	// version is SnapshotVersion, or NamedVersion when named, which records its number in number;
-	// reused is whether it takes the write's rendering.
 	version := func(number *int, named, reused bool) forkStep {
 		step := forkStep{name: "SnapshotVersion", reads: forkReads{read: 1}, sites: map[string]int{"fork": 1}}
 		if named {
@@ -616,8 +549,6 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 		}
 		return step
 	}
-	// suggestionKind is SuggestionKind, which must answer replace; joined is whether the
-	// transaction has a write by then, and reused whether it takes that write's rendering.
 	suggestionKind := func(id string, joined, reused bool) forkStep {
 		step := forkStep{name: "SuggestionKind", sites: map[string]int{}}
 		switch {
@@ -635,8 +566,6 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 		}
 		return step
 	}
-	// projectMark is ProjectMark after a write in the same transaction, whose rendering its margin
-	// write takes in place of reading the fork (applyMargin).
 	projectMark := func(id string, record MarkRecord) forkStep {
 		return forkStep{
 			name:  "ProjectMark",
@@ -651,7 +580,6 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 	}
 
 	for _, mode := range forkReadsModes {
-		// Steps 41 and 42 for the warm transactions, 51 and 52 for the cold ones.
 		section := 41
 		if mode.cold {
 			section = 51
@@ -695,8 +623,6 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 		})
 	}
 
-	// An accept loads the room for the projection kind it reads first, so it runs warm whatever
-	// held the document before.
 	t.Run("warm/an accept", func(t *testing.T) {
 		const id = "s-accept"
 		quote := "Step 43 two is taken next"
@@ -728,12 +654,6 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 		}
 	})
 
-	// A browser's commit between two operations never reaches the fork: the transaction read the
-	// room once, and its fork stands at that read, so the rendering the first operation left still
-	// describes it and the reads after the commit take it. The version is the write's own state,
-	// which the browser's edit is not in - it is stored after the write and versioned by the
-	// settlement that follows - while the committed document holds both. section is the section
-	// the row quotes and edits, id its suggestion's.
 	browserCommitBetweenOperations := func(t *testing.T, section int, id string) {
 		t.Helper()
 		edited, editedTo := fmt.Sprintf("Paragraph %d opens", section), fmt.Sprintf("Paragraph %d then opens", section)
@@ -759,7 +679,6 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 		if !strings.Contains(fresh, editedTo) {
 			t.Error("the committed document does not hold the browser's edit")
 		}
-		// The write's own state is the committed document with the browser's edit taken back out.
 		want := strings.Replace(fresh, editedTo, edited, 1)
 		if stored := versionMarkdown(t, service.store, artifactID, number); stored != want {
 			t.Errorf("version %d records %d bytes of markdown, not the %d bytes the write's own state renders to", number, len(stored), len(want))
@@ -768,14 +687,6 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 	t.Run("warm/a browser commit between operations", func(t *testing.T) {
 		browserCommitBetweenOperations(t, 44, "s-moved")
 	})
-	// The room stores the browser's commit only once the write's commit drops the document's
-	// advisory lock, which the transaction holds from its read to its end, and it measures that
-	// commit on the room's shadow, whose document is the write's fork (roomShadow.measure): from
-	// the write's commit on, the fork can come to hold more than the write. Here the publish is
-	// held after the commit (PauseAfterCommit) until the room has stored the browser's commit and
-	// the fork holds its text, the order envoy-go-race-docs job 138988277423 met by chance; the
-	// write's rendering, checked as the commit hands the fork on, still describes the write's own
-	// state, as its version does.
 	t.Run("warm/a browser commit the room stores before the publish", func(t *testing.T) {
 		const section = 45
 		if err := service.ArmLiveWritePause(artifactID, PauseAfterCommit); err != nil {
@@ -793,11 +704,6 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 	})
 }
 
-// storeBeforePublish holds the write of artifactID that parks after its commit
-// (PauseAfterCommit) until the room has stored every update it took - the browser's commit the
-// transaction's advisory lock held back - and lets it go on. It fails unless the write parked,
-// the room's appends landed meanwhile, and the room's shadow, the write's fork, holds text by then
-// (roomShadow.measure): the order the caller exists to make. Its waits end with ctx.
 func storeBeforePublish(ctx context.Context, service *Service, artifactID, text string) error {
 	err := service.AwaitLiveWriteParked(ctx, artifactID, PauseAfterCommit)
 	if err == nil {
@@ -815,7 +721,6 @@ func storeBeforePublish(ctx context.Context, service *Service, artifactID, text 
 	return err
 }
 
-// shadowHolds fails unless artifactID's room holds a shadow whose rendering holds text.
 func shadowHolds(service *Service, artifactID, text string) error {
 	shadow := residentShadow(service, artifactID)
 	if shadow == nil {

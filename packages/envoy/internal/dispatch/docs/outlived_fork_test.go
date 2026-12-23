@@ -39,8 +39,6 @@ func TestAWriteForksFromTheStoreWhenARoomThatLoadedBeforeADeletePublishesAfterTh
 	seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
 	closeDocumentRoom(t, service, artifactID)
 
-	// A browser's room load reads the count of deletes, 0, checks it, and is held there,
-	// unpublished: ygo reports a loading room as absent, so the write's first lookup finds none.
 	reached, resume := make(chan struct{}), make(chan struct{})
 	var held atomic.Bool
 	service.afterLoadDeletesVerified = func(room string) {
@@ -58,8 +56,6 @@ func TestAWriteForksFromTheStoreWhenARoomThatLoadedBeforeADeletePublishesAfterTh
 		t.Fatal(err)
 	}
 
-	// The write reads the store for its cold fork; inside that read the held load goes on and
-	// publishes its room, which the write's second lookup then finds.
 	store.during = func() {
 		close(resume)
 		testwait.Until(t, "the held load to publish its room", func() (int, bool) {

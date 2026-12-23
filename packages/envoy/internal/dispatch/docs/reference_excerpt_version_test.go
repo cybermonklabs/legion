@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// staleFirstLoad is a document store whose first LoadDocument of document answers stale, a load
-// of that document's stored state taken before its latest version was written, and whose every
-// other load is the store's own. A cold read (coldRead) renders what the load answers and caches
-// it under the stamp the load carries, the older one, so the next cold read of the newer stored
-// state misses that entry and loads again.
 type staleFirstLoad struct {
 	VersionedStore
 	document string
@@ -41,19 +36,15 @@ func (s *staleFirstLoad) LoadDocument(ctx context.Context, room string) (LoadedD
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-// documentLoads is how many loads of document the store has answered, the first with stale.
 func (s *staleFirstLoad) documentLoads() int {
 	return int(s.loads.Load())
 }
 
-// heldCut is what a mention row holds, as values: its excerpt's block and text, "" for none, and
-// the version it is stamped at, 0 while it is owed.
 type heldCut struct {
 	block, text string
 	version     int
 }
 
-// heldCuts is what each mention row of document holds (readStoredRefs).
 func heldCuts(t *testing.T, database *store.Store, document string) map[refs.Target]heldCut {
 	t.Helper()
 	held := map[refs.Target]heldCut{}
@@ -73,14 +64,6 @@ func heldCuts(t *testing.T, database *store.Store, document string) map[refs.Tar
 	return held
 }
 
-// watchStaleCuts records, in the test's own clone, each commit after which a mention row of
-// document holds the excerpt text it holds now as the cut of version listed or later: a row
-// stamped at listed or above, or a row stamped below it while the document's freshness is at
-// listed or above, which says that row holds listed's cut (refs.RecordExcerpts). Deferred
-// constraint triggers on refs and on reference_excerpt_freshness read the document's rows at the
-// commit of every transaction that writes either table, so a write that a later one undoes is
-// recorded all the same. They refuse nothing: a refusal would fail the record, which the
-// reconciliation defers and retries, and the retry's good write would hide the bad one.
 func watchStaleCuts(t *testing.T, database *store.Store, document string, listed int) {
 	t.Helper()
 	ctx := context.Background()
@@ -128,8 +111,6 @@ func watchStaleCuts(t *testing.T, database *store.Store, document string, listed
 	}
 }
 
-// staleCutsHeld is each mention row watchStaleCuts recorded holding an older cut as the listed
-// version's, in the order recorded.
 func staleCutsHeld(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -146,8 +127,6 @@ func staleCutsHeld(t *testing.T, database *store.Store) []string {
 	return held
 }
 
-// loggedLine matches a line of a service's text log (testLogger) whose message is message and
-// which holds each of attrs.
 func loggedLine(message string, attrs ...string) func(string) bool {
 	return func(line string) bool {
 		if !strings.Contains(line, `msg="`+message+`"`) {
@@ -212,8 +191,6 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		}
 	}
 
-	// Version 1's stored state, loaded twice before version 2 exists: one load for the
-	// reconciliation's first read, and one this test renders to show that it is version 1's text.
 	persisted := NewPgVersioned(database)
 	stale, err := persisted.LoadDocument(ctx, document)
 	if err != nil {
@@ -228,7 +205,6 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("the captured load renders as %+v (%v), want version %d's stored text %q", rendered.read, err, older, olderText)
 	}
 
-	// A process of the release before, live in the fleet, has the upload owe each mention row.
 	registerProcessOwingExcerptsByRow(t, database)
 	uploadDocumentVersion(t, database, writer, document, version("in the words version two wrote", largeListSuffix(deferBlockIndexBlocks)))
 	if index := blockIndexAt(t, database, document); index != nil {
@@ -237,7 +213,6 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	if owed := owedVersionOfDocument(t, database, document); owed != listed {
 		t.Fatalf("the upload of version %d left the document owed at %d, want %d", listed, owed, listed)
 	}
-	// The rows the first pass must leave as they are: each owed, holding version 1's cut.
 	owedRows := heldCuts(t, database, document)
 	if len(owedRows) != len(before) {
 		t.Fatalf("the upload of version %d left the mention rows %+v, want each owed, holding version %d's cut: %+v", listed, owedRows, older, before)
@@ -253,8 +228,6 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	if stamp, err := persisted.DocumentStamp(ctx, document); err != nil || stamp == stale.Stamp {
 		t.Fatalf("the stored state's stamp after version %d is %+v (%v), want one past the captured load's %+v", listed, stamp, err, stale.Stamp)
 	}
-	// Version 2's cut, which every row must come to hold: each differs from version 1's, so a row
-	// holding version 1's text is one the reconciliation cut from the older read.
 	markdown, blocks, err := writer.TextWithBlocks(ctx, document)
 	if err != nil {
 		t.Fatalf("read version %d: %v", listed, err)
@@ -399,17 +372,11 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheExcerptDriftInOnePass
 	}
 }
 
-// retiredExcerptDebt is the debt of one case of
-// TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheExcerptDriftInOnePass: owedRow owes a
-// mention row of the retired document, owedWhole owes the document whole at a version 2 too large
-// to cut, and unrecorded writes a version 2 with no record, which leaves the marking's state.
 type retiredExcerptDebt struct {
 	name                           string
 	owedRow, owedWhole, unrecorded bool
 }
 
-// retiredDocumentLeavesTheExcerptDrift is one case of
-// TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheExcerptDriftInOnePass, its debt debt.
 func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt) {
 	ctx := context.Background()
 	const typedWords = "as typed once the document was retired"
@@ -445,10 +412,8 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 		}
 	}
 
-	// The typing the retired document's save keeps, which no version holds.
 	retireKeepingTyping(t, database, writer, document, "the document", text(typedWords, rest), typedWords, latest)
 	if debt.owedRow {
-		// As MarkStaleExcerpts owes a row: its stamp set null, its excerpt kept.
 		if _, err := database.Pool.Exec(ctx, `
 			update refs set excerpt_version = null
 			where from_kind = 'artifact' and from_id = $1 and to_kind = $2 and to_id = $3
@@ -462,7 +427,6 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 		t.Fatalf("defer the document at version %d: %v", latest, err)
 	}
 
-	// What the loop must leave as it is, and the debt and the due backoff row it must leave behind.
 	before := excerptStateOf(t, database, document)
 	owedRows, wantRows := 0, 0
 	if debt.owedRow {
@@ -485,8 +449,6 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 		t.Fatalf("the document's owed row holds %d and its freshness %d, want it owed whole %t: this test proves nothing of the debt", before.owed, freshAt, debt.owedWhole)
 	}
 	if debt.unrecorded {
-		// The marking's state: every row stamped below the latest version, and the freshness and
-		// the owed row both below it too, which a marking that read no retirement would owe.
 		for target, row := range before.stored {
 			if row.ExcerptVersion == nil || *row.ExcerptVersion >= latest {
 				t.Fatalf("the mention of %v is stamped %v, want it below version %d: this test proves nothing of the marking", target, derefOrNil(row.ExcerptVersion), latest)
@@ -511,8 +473,6 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 	testwait.Next(t, "the reconciliation's first pass to end", logs.Stream(),
 		loggedLine("dispatch duty: leased pass ran", "lease="+ReferenceExcerptLease))
 
-	// leftAsItWas fails unless the loop left every mention row, the freshness and the owed row as
-	// they were, with no row holding the typing.
 	leftAsItWas := func(when string) {
 		t.Helper()
 		assertExcerptStateKept(t, database, document, before, t.Fatalf, t.Fatalf, when, "before the loop ran")
@@ -521,7 +481,6 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 		}
 	}
 
-	// The backoff row is read before any retry read of the test's own, which would delete it too.
 	leftAsItWas("after the first pass")
 	if version, attempts := backoffAttempts(t, database, document); attempts != 0 {
 		t.Fatalf("after the first pass the backoff row holds version %d, %d attempts, want none: a retry read that counts it holds the loop at a timer due already, for ever",
@@ -542,8 +501,6 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 	}
 }
 
-// threeCitations is a document of three paragraphs, each citing one of CORE-101, CORE-102 and
-// CORE-103 in words.
 func threeCitations(words string) string {
 	var b strings.Builder
 	for _, target := range []string{"CORE-101", "CORE-102", "CORE-103"} {
@@ -552,13 +509,8 @@ func threeCitations(words string) string {
 	return b.String()
 }
 
-// passRan and recordedDocuments match the reference-excerpt loop's log lines (testLogger) of a
-// pass that ended and of a pass that recorded documents.
 const passRan, recordedDocuments = `msg="dispatch duty: leased pass ran"`, `msg="dispatch: reconciled reference excerpts"`
 
-// excerptState is what the excerpt passes hold of a document: its mention rows (readStoredRefs),
-// those rows as text (shownMentions), its freshness and the version its owed row holds, 0 for
-// none.
 type excerptState struct {
 	stored    map[refs.Target]storedRefRow
 	rows      map[refs.Target]string
@@ -577,10 +529,6 @@ func excerptStateOf(t *testing.T, database *store.Store, document string) excerp
 	}
 }
 
-// assertExcerptStateKept fails unless document's excerpt state (excerptStateOf) is before's: its
-// mention rows through rowsFail, then its freshness and its owed row through restFail, each
-// t.Fatalf where the failure stops the test and t.Errorf where it goes on. Each failure opens with
-// when, and the mention rows' says they were to stay as they were since.
 func assertExcerptStateKept(t *testing.T, database *store.Store, document string, before excerptState, rowsFail, restFail func(string, ...any), when, since string) {
 	t.Helper()
 	after := excerptStateOf(t, database, document)
@@ -595,9 +543,6 @@ func assertExcerptStateKept(t *testing.T, database *store.Store, document string
 	}
 }
 
-// assertNothingDue fails through fail (t.Fatalf or t.Errorf) unless the drift at moment lists
-// nothing and both retry reads answer none: the wait from moment (refs.NextExcerptRetryAt) and the
-// next retry (refs.NextExcerptRetry). Each failure opens with when, and the drift's ends with why.
 func assertNothingDue(t *testing.T, fail func(string, ...any), database *store.Store, moment *time.Time, when, why string) {
 	t.Helper()
 	ctx := context.Background()
@@ -640,7 +585,6 @@ func TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRe
 	database, writer := blockIndexService(t)
 	document := writeIndexedDocument(t, database, writer, "retired-before-its-record", threeCitations(olderReadWords))
 	settle(t, database, document)
-	// As MarkStaleExcerpts owes a row: its stamp set null, its excerpt kept.
 	if _, err := database.Pool.Exec(ctx, `
 		update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1
 	`, document); err != nil {
@@ -652,7 +596,6 @@ func TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRe
 		t.Fatalf("defer the document at version %d: %v", listed, err)
 	}
 
-	// What the record must leave as it is.
 	before := excerptStateOf(t, database, document)
 	if len(before.stored) != 3 {
 		t.Fatalf("version %d indexed %d mentions, want 3: %v", listed, len(before.stored), before.rows)
@@ -676,7 +619,6 @@ func TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRe
 		len(drifted) != 1 || drifted[0].FromID != document || drifted[0].Version != listed || !drifted[0].BackedOff {
 		t.Fatalf("the drift lists %+v (%v), want %s at version %d with its backoff row", drifted, err, document, listed)
 	}
-	// The runner's first read of the document waits at the seam until the retirement has committed.
 	var reads atomic.Int64
 	read, release := make(chan struct{}), make(chan struct{})
 	reconciler.afterExcerptRead = func(artifactID string) {
@@ -688,8 +630,6 @@ func TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRe
 	}
 	releaseRecord := sync.OnceFunc(func() { close(release) })
 	rested := runRestingExcerpts(t, database, reconciler)
-	// Registered after the loop's cleanup, so it runs first: a test that fails before the release
-	// leaves no read waiting at the seam while that cleanup waits for the loop to return.
 	testcleanup.Add(t, releaseRecord)
 	testwait.Receive(t, "the runner's first read of the document to reach afterExcerptRead", read)
 	retireAsItStands(t, database, document, "the document")
@@ -699,7 +639,6 @@ func TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRe
 	testwait.Receive(t, "the loop to rest once its first pass has ended", rested)
 
 	assertExcerptStateKept(t, database, document, before, t.Fatalf, t.Errorf, "after the first pass", "before the loop ran")
-	// The backoff row is read before any retry read of the test's own, which would delete it too.
 	if version, attempts := backoffAttempts(t, database, document); attempts != 0 {
 		t.Errorf("after the first pass the backoff row holds version %d, %d attempts, want none", version, attempts)
 	}
@@ -744,7 +683,6 @@ func TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock
 		t.Fatalf("the version written with no record is version %d, want 2", latest)
 	}
 
-	// What the marking must leave as it is.
 	before := excerptStateOf(t, database, document)
 	if len(before.stored) != 3 {
 		t.Fatalf("version 1 indexed %d mentions, want 3: %v", len(before.stored), before.rows)
@@ -829,7 +767,6 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 		t.Fatalf("the captured load renders as %+v (%v), want version %d's empty text with no blocks", rendered.read, err, older)
 	}
 
-	// A process of the release before, live in the fleet, has the upload owe each mention row.
 	registerProcessOwingExcerptsByRow(t, database)
 	uploadDocumentVersion(t, database, writer, document, text.String()+largeListSuffix(deferBlockIndexBlocks))
 	if owed := owedVersionOfDocument(t, database, document); owed != listed {
@@ -844,8 +781,6 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 			t.Fatalf("the upload of version %d left the mention of %v holding %+v, want it owed with no excerpt", listed, target, cut)
 		}
 	}
-	// Version 2 cuts an excerpt for every mention, so a row holding none stamped 2 holds the
-	// empty read's cut.
 	markdown, blocks, err := writer.TextWithBlocks(ctx, document)
 	if err != nil {
 		t.Fatalf("read version %d: %v", listed, err)

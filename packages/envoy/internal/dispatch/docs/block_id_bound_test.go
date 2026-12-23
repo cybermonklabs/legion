@@ -20,15 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// boundSpec is a spec of two callouts and a paragraph. A browser edit gives the first callout and
-// its paragraph, and the second callout's paragraph, ids past text.MaxBlockIDBytes
-// (giveLongBlockIDs): the mention of CORE-2 then lies in no block the index can key, and the
-// mention of CORE-1 in a long-id paragraph inside the callout `outer`.
 const boundSpec = ":::callout{#first kind=\"note\" title=\"\"}\nShip it after dispatch://CORE-2.\n:::\n\n" +
 	":::callout{#outer kind=\"note\" title=\"\"}\nThen dispatch://CORE-1.\n:::\n\nOther paragraph.\n"
 
-// randomHexID is an id of length incompressible random hex characters, so no Postgres index can
-// hold it by compressing it.
 func randomHexID(t *testing.T, length int) string {
 	t.Helper()
 	raw := make([]byte, (length+1)/2)
@@ -38,9 +32,6 @@ func randomHexID(t *testing.T, length int) string {
 	return hex.EncodeToString(raw)[:length]
 }
 
-// giveLongBlockIDs writes, as a browser's edit can, an id of 3200 random hex characters on
-// boundSpec's first callout, on its paragraph, and on the paragraph of the callout `outer`, and
-// returns the three ids.
 func giveLongBlockIDs(t *testing.T, service *Service, artifactID string) []string {
 	t.Helper()
 	long := []string{randomHexID(t, 3200), randomHexID(t, 3200), randomHexID(t, 3200)}
@@ -58,10 +49,6 @@ func giveLongBlockIDs(t *testing.T, service *Service, artifactID string) []strin
 	return long
 }
 
-// requireIndexedWithoutLongIDs checks the document's index at version: every block of its live
-// text whose id is within the bound is a node and none past it is, and the one mention a node holds
-// is CORE-1's, from `outer`, the innermost node around the long-id paragraph it is written in;
-// CORE-2's lies in no node.
 func requireIndexedWithoutLongIDs(t *testing.T, database *store.Store, service *Service, artifactID string, version int, long []string) {
 	t.Helper()
 	ctx := context.Background()

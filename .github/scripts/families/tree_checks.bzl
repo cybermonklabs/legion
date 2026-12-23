@@ -695,6 +695,10 @@ def tree_checks_targets():
     # the module cache: no-sandbox, requires-network. Its data are the files the check reads: every
     # file of both modules, their test files among them, so a change to an in-scope test file
     # reaches it.
+    # resources and cpu, as go_vet_linux's: it runs golangci-lint's host go compiles inside its one
+    # slot, and its largest, a compile, held 7,425 MB (run 51197596762's test-arm64 (8), attempt 2,
+    # its leg's `ci-leg: machine` line at 01:22:39Z), with a tenth more (INFRA-6469). Without them
+    # that leg ran it beside go_vet_linux and the runner ran out of memory.
     harness_test(
         name = "check_test_sleeps",
         timeout = "long",
@@ -726,7 +730,9 @@ def tree_checks_targets():
         ],
         env_inherit = ["LEGION_BASE_SHA"],
         tags = [
+            "cpu:2",
             "no-sandbox",
             "requires-network",
+            "resources:memory:8200",
         ],
     )

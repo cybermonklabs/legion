@@ -257,7 +257,6 @@ func TestReplaceTextWithTransactionRollsBackUpdate(t *testing.T) {
 		t.Fatalf("rollback replace transaction: %v", err)
 	}
 	ledger.Discard()
-	// The durable document is what is read once no room holds it.
 	if service.srv.GetDoc(artifactID) != nil {
 		if err := service.srv.CloseRoom(artifactID, true); err != nil {
 			t.Fatalf("close live document: %v", err)
@@ -582,7 +581,6 @@ func TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedCon
 	if stored != "snake_case here\n" {
 		t.Fatalf("latest version markdown = %q, want %q", stored, "snake_case here\n")
 	}
-	// An older renderer escaped every underscore.
 	if _, err := service.store.Pool.Exec(ctx, `update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2`, artifactID, latest.Version.Number, `snake\_case here`+"\n"); err != nil {
 		t.Fatalf("store an older renderer's markdown: %v", err)
 	}
@@ -701,8 +699,6 @@ func TestVersionCaptureDoesNotClearAuthorsFromLaterEdits(t *testing.T) {
 	if err != nil || !wrote {
 		t.Fatalf("snapshot dirty document = %#v, wrote=%t, err=%v", version, wrote, err)
 	}
-	// A browser's edit is the one write that lands while the version's transaction holds the
-	// document; a server write would wait for it.
 	browserReplaceText(t, service, artifactID, "second", second)
 	if err := ledger.Commit(context.Background()); err != nil {
 		t.Fatalf("commit snapshot transaction: %v", err)
@@ -1010,7 +1006,6 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 			var answered error
 			if err := joinedWrite(service, func(ctx context.Context) error {
 				tx, _ := txFromContext(ctx)
-				// The issue route holds the issue's owner lock before it writes any document.
 				if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 					return fmt.Errorf("lock the issue: %w", err)
 				}
@@ -1034,8 +1029,6 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 	}
 }
 
-// liveWrites is what a document's live writes have left in the store: its updates, its versions,
-// and its owed settlement's mark and latest edit source, "none" when it owes none.
 type liveWrites struct {
 	updates, versions   int
 	markedAt, lastActor string
@@ -1276,8 +1269,6 @@ func TestVersionWritersReportChangedReferenceTargets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("name version: %v", err)
 	}
-	// The new mention lands in the paragraph that holds the first one, so the first ask's edge is
-	// kept but the block its referenced-by panel shows moved: it is named too, after the new one.
 	want = []model.ChangedReference{
 		{Kind: "ask", ID: askIDs[1], IssueKey: &issueKey},
 		{Kind: "ask", ID: askIDs[0], IssueKey: &issueKey},

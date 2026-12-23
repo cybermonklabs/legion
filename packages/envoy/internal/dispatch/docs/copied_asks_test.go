@@ -30,9 +30,6 @@ const copiedAsksDocument = "Context\n\n" +
 	":::ask{#copy-resolved urgency=\"med\" multiple=\"false\"}\nWrite the changelog?\n:::\n\n" +
 	":::ask{#copy-open urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 
-// copiedAskSource settles document's three ask blocks, answers the first and resolves the second
-// as their routes store them - on each ask's node and its row (answerAskOnItsNode,
-// resolveAskOnItsNode) - and returns the block ids' asks.
 func copiedAskSource(t *testing.T, service *Service, document string) map[string]string {
 	t.Helper()
 	seedServiceText(t, service, document, copiedAsksDocument)
@@ -59,10 +56,6 @@ func copiedAskSource(t *testing.T, service *Service, document string) map[string
 	return ids
 }
 
-// answerAskOnItsNode answers the ask askID with answer as the answer route stores it: through the
-// one writer of an ask's answer state (asks.Settle), on the ask's node and its row, in a
-// transaction of its own. It writes no block: the route's write of the block's kept state
-// (KeepAskBlockInStep) is no part of what the copy tests read.
 func answerAskOnItsNode(t *testing.T, service *Service, askID string, answer model.AskAnswer) {
 	t.Helper()
 	change := asks.Answered(answer)
@@ -70,8 +63,6 @@ func answerAskOnItsNode(t *testing.T, service *Service, askID string, answer mod
 	settleAskOnItsNode(t, service, askID, change)
 }
 
-// resolveAskOnItsNode resolves the ask askID with resolution as the resolve route stores it, on
-// the ask's node and its row (answerAskOnItsNode).
 func resolveAskOnItsNode(t *testing.T, service *Service, askID string, resolution model.AskResolution) {
 	t.Helper()
 	change := asks.Resolved(resolution)
@@ -79,7 +70,6 @@ func resolveAskOnItsNode(t *testing.T, service *Service, askID string, resolutio
 	settleAskOnItsNode(t, service, askID, change)
 }
 
-// settleAskOnItsNode writes change on the ask askID through asks.Settle in a transaction of its own.
 func settleAskOnItsNode(t *testing.T, service *Service, askID string, change asks.Change) {
 	t.Helper()
 	ctx := context.Background()
@@ -105,8 +95,6 @@ func asksOn(t *testing.T, service *Service, document string) int {
 	return count
 }
 
-// requireCopiedStates fails t unless the document, as an agent reads it (asAgentReadsIt): its
-// markdown and one line per entry of its asks member, holds each of want.
 func requireCopiedStates(t *testing.T, service *Service, document string, want ...string) {
 	t.Helper()
 	text := asAgentReadsIt(t, service, document)
@@ -117,7 +105,6 @@ func requireCopiedStates(t *testing.T, service *Service, document string, want .
 	}
 }
 
-// documentAddress is the address settlement names a copy's source document by (refs.ArtifactRef).
 func documentAddress(t *testing.T, service *Service, document string) string {
 	t.Helper()
 	var issueKey *string
@@ -131,14 +118,11 @@ func documentAddress(t *testing.T, service *Service, document string) string {
 	return refs.ArtifactRef(issueKey, project, nil, slug, kind, primary)
 }
 
-// copiedFrom is how the asks entry of a copy names source, the ask copied from, on document.
 func copiedFrom(t *testing.T, service *Service, source, document string) string {
 	t.Helper()
 	return `copied_from="` + source + `" copied_from_document="` + documentAddress(t, service, document) + `"`
 }
 
-// copiedSourceStates are the asks entries of a copy of copiedAsksDocument showing the states
-// copiedAskSource leaves its sources on original in, each naming its source ask and document.
 func copiedSourceStates(t *testing.T, service *Service, original string, asks map[string]string) []string {
 	t.Helper()
 	return []string{
@@ -225,7 +209,6 @@ func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 	requireCopiedStates(t, service, copied, openCopyOf(original))
 }
 
-// openAskBlocksOn is the block ids of document's open asks, in order.
 func openAskBlocksOn(t *testing.T, service *Service, document string) string {
 	t.Helper()
 	var blocks *string
@@ -407,7 +390,6 @@ func TestTheCopiesOfABlockOfEachWaitingTypeAreFound(t *testing.T) {
 	}
 }
 
-// openAsksUnder is the documents holding an open ask under blockID, in the test's own database.
 func openAsksUnder(t *testing.T, service *Service, blockID string) []string {
 	t.Helper()
 	documents, err := readOpenAsksUnder(context.Background(), service, blockID)
@@ -442,8 +424,6 @@ func readOpenAsksUnder(ctx context.Context, service *Service, blockID string) ([
 	return documents, nil
 }
 
-// requireOneOpenAskOn waits for the settlement a retraction arms on document: exactly one open ask
-// under blockID on the issue, on document. It fails naming the asks it read last.
 func requireOneOpenAskOn(t *testing.T, service *Service, blockID, document string) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
@@ -556,10 +536,8 @@ func TestACopyOfASourcesEarlierWordingShowsItsStateAndOpensNoAsk(t *testing.T) {
 	requireCopiedStates(t, service, copied, copiedSourceStates(t, service, original, asks)...)
 }
 
-// shipBlock is an ask block whose source tests reword: its question and its options both change.
 const shipBlock = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::\n"
 
-// blockAskOn reads the ask of blockID on document.
 func blockAskOn(t *testing.T, service *Service, document, blockID string) model.Ask {
 	t.Helper()
 	ask, err := ScanAsk(service.store.Pool.QueryRow(context.Background(),
@@ -570,8 +548,6 @@ func blockAskOn(t *testing.T, service *Service, document, blockID string) model.
 	return ask
 }
 
-// rewordShip rewords the ship block on original to a question with other options, settles it, and
-// returns its ask as reworded.
 func rewordShip(t *testing.T, service *Service, original string) model.Ask {
 	t.Helper()
 	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -616,8 +592,6 @@ func TestAnAnswerOrResolutionOfACopysSourceAfterARewordingOpensTheCopysOwnAsk(t 
 				t.Fatalf("the copy owes %d settlements after its source was %s, want one", owed, closing)
 			}
 			settleCurrentGeneration(t, service, copied)
-			// As an agent reads the copy (asAgentReadsIt), whose asks member shows a copy's source's
-			// state and names the source: no byte of the copy holds either.
 			if text := asAgentReadsIt(t, service, copied); strings.Contains(text, `state="`+closing+`"`) || strings.Contains(text, "copied_from") {
 				t.Fatalf("the copy of the earlier wording shows its source %s on the reworded question:\n%s", closing, text)
 			}
@@ -629,11 +603,8 @@ func TestAnAnswerOrResolutionOfACopysSourceAfterARewordingOpensTheCopysOwnAsk(t 
 	}
 }
 
-// tuesdayBlock is shipBlock reworded, its question and options both changed.
 const tuesdayBlock = ":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip on Tuesday?\n\n- Tuesday: Ship it.\n- No: Later.\n:::\n"
 
-// mondayAnswered is the ship block on its source, and its asks entry once its ask was answered Yes
-// at mondayAnswer.
 var mondayAnswered = []string{
 	`:::ask{#ship urgency="med" multiple="false"}` + "\nShip on Monday?\n\n- Yes: Monday.\n- No: Later.\n:::",
 	`#ship state="answered" answered_by="alice" answered_at="2026-10-09T09:00:00Z" selected=["Yes"]` + "\n",
@@ -641,9 +612,6 @@ var mondayAnswered = []string{
 
 var mondayAnswer = model.AskAnswer{User: "alice", Selected: []string{"Yes"}, At: time.Date(2026, 10, 9, 9, 0, 0, 0, time.UTC)}
 
-// decidedShip is how a test closes the ship block's ask, answered with mondayAnswer or resolved as
-// closing names (closeSource's answer, nil for a resolution), and the block and its asks entry
-// once its source carries that decision on the Monday wording.
 func decidedShip(closing string) (*model.AskAnswer, []string) {
 	if closing == "answered" {
 		return &mondayAnswer, mondayAnswered
@@ -654,7 +622,6 @@ func decidedShip(closing string) (*model.AskAnswer, []string) {
 	}
 }
 
-// askEditsOf counts the ask.edited events of ask.
 func askEditsOf(t *testing.T, service *Service, ask string) int {
 	t.Helper()
 	var count int
@@ -714,11 +681,6 @@ func TestADocumentEditOfADecidedAsksWordingIsWrittenBackAndLeavesItsRow(t *testi
 	}
 }
 
-// rewordAsAnEarlierRelease writes the Tuesday wording into ask's row, as a task of the release
-// before LEGION-651 did when its settlement found the ship block reworded on document (that
-// release's reconcileAskBlocks), whatever the ask's state: the row takes the block's question and
-// options with edited_at, its question is indexed again, and an ask.edited records the wording it
-// replaced, under the document's owner row.
 func rewordAsAnEarlierRelease(t *testing.T, service *Service, document string, ask model.Ask) {
 	t.Helper()
 	ctx := context.Background()
@@ -894,9 +856,6 @@ func TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument(t *testing.T) {
 				return replaceRun("Yes: Monday.", "Tuesday: Ship it.")(replaceRun("Ship on Monday?", "Ship on Tuesday?")(tree))
 			})
 			rewordAsAnEarlierRelease(t, service, original, source)
-			// The earlier release's settlement that took the rewording into the row committed, so
-			// the document owed nothing when this release booted: once the browser edit's own
-			// appends, which mark the row, have landed, the row goes.
 			waitForLandedAppends(t, service, original)
 			if _, err := service.store.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, original); err != nil {
 				t.Fatalf("settle the document as the earlier release did: %v", err)
@@ -1022,8 +981,6 @@ func TestACopyOfADecidedAsksEditedTextOpensItsOwnAskAndACopyOfItsDecidedWordingS
 	reworded := createIssueDocument(t, service.store, 1, "# Reworded copy")
 	seedServiceText(t, service, reworded, "Record\n\n"+tuesdayBlock)
 	settleCurrentGeneration(t, service, reworded)
-	// As an agent reads the copy (asAgentReadsIt), whose asks member shows a copy's source's state
-	// and names the source: no byte of the copy holds either.
 	if text := asAgentReadsIt(t, service, reworded); strings.Contains(text, `state="answered"`) || strings.Contains(text, "copied_from") {
 		t.Fatalf("the copy of the reworded text shows the decision on the question it replaced:\n%s", text)
 	}
@@ -1083,8 +1040,6 @@ func TestACopyOfARestoredSourceRewordedAndAnsweredOpensItsOwnAsk(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleCurrentGeneration(t, service, copied)
-	// As an agent reads the copy (asAgentReadsIt), whose asks member shows a copy's source's state
-	// and names the source: no byte of the copy holds either.
 	if text := asAgentReadsIt(t, service, copied); strings.Contains(text, `state="answered"`) || strings.Contains(text, "copied_from") {
 		t.Fatalf("the copy of the restored source's earlier wording shows the answer to its new one:\n%s", text)
 	}
@@ -1218,9 +1173,6 @@ func TestACopyAnAgentsEditDropsStatesNoCopiedFrom(t *testing.T) {
 	requireNoCopiedFrom("after the settlement that follows the edit,")
 }
 
-// copiedFromStated is the type block blockID of document has in the document's block index, and
-// the ask that block's node states it was copied from now (graphstore.CurrentOut: the newest
-// copied_from tuple of each far end, while it asserts), "" where it states none.
 func copiedFromStated(t *testing.T, service *Service, document, blockID string) (blockType, source string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1246,7 +1198,6 @@ func copiedFromStated(t *testing.T, service *Service, document, blockID string) 
 	return blockType, source
 }
 
-// pendingSettlements counts the documents that owe a settlement no settlement has committed.
 func pendingSettlements(t *testing.T, service *Service) int {
 	t.Helper()
 	var count int
@@ -1302,9 +1253,6 @@ func TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens(t *testing.T) {
 	t.Fatalf("open asks under shared = %v, pending settlements = %d, want one open ask on a copy that the other two name, none pending; copies:\n%v", open, pending, shown)
 }
 
-// sharesOneAsk reports whether opener, a copy holding the block's one open ask, is one of copies
-// and every other copy names that ask in copied_from and never the retracted source, as each copy
-// reads to an agent (shown, asAgentReadsIt).
 func sharesOneAsk(t *testing.T, service *Service, copies []string, opener string, shown map[string]string) bool {
 	t.Helper()
 	if !slices.Contains(copies, opener) {
@@ -1328,13 +1276,8 @@ func sharesOneAsk(t *testing.T, service *Service, copies []string, opener string
 	return true
 }
 
-// copyLockWait is the LIKE pattern of a statement waiting on a project's copy lock.
 const copyLockWait = "%" + projectCopiesLock + "%"
 
-// settlementBarrier is a settlement hook (afterSettleLock, afterSettleReconcile) that holds each
-// settlement calling it until all n have called it or wait on their project's copy lock
-// (lockProjectCopies). It runs on settlement's goroutine, so a failed read is reported with
-// t.Errorf and lets the settlement go on.
 func settlementBarrier(t *testing.T, service *Service, n int) func(string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -1362,10 +1305,6 @@ func settlementBarrier(t *testing.T, service *Service, n int) func(string) {
 	}
 }
 
-// roomGeneration is document's room generation once its live updates are durable, the generation a
-// settlement of it runs at (settleCurrentGeneration). Its two waits are on the room's idle signal
-// (waitForPendingUpdates, waitForDurableAppends) and go through the shared wait, whose one bound is
-// the test binary's deadline (testwait.Returns, testwait.Context).
 func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1469,8 +1408,6 @@ func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t
 	seedServiceText(t, service, copied, "Kept\n\n"+shared)
 	settleCurrentGeneration(t, service, copied)
 	requireCopiedStates(t, service, copied, `copied_from="`+source.ID+`"`)
-	// The copy's live text drops the block while its latest version still holds it, so the answer
-	// marks the copy owed and the copy's settlement has no copy to read the source of.
 	editLiveTree(t, service, copied, func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children = tree.Children[:1]
 		return tree
@@ -1510,28 +1447,12 @@ func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t
 	}
 }
 
-// answerSource answers source, the ask of the block shared on the project document original, as
-// closeSource does, with eu-west-1. between runs right after SettleCopiesOf.
 func answerSource(ctx context.Context, service *Service, original string, source model.Ask, between func()) error {
 	region := "eu-west-1"
 	answer := model.AskAnswer{User: "alice", Selected: []string{}, Text: &region, At: time.Date(2026, 10, 9, 9, 0, 0, 0, time.UTC)}
 	return closeSource(ctx, service, original, "shared", source, &answer, between)
 }
 
-// closeSource answers source, the ask of blockID on original, with answer, or resolves it when
-// answer is nil, in its route's order (closeAskTx, the answer's WriteBlock, the resolve's Apply)
-// and its two phases: the source's owner lock and its read of the ask row, then SettleCopiesOf,
-// which takes the project's copy lock and queues the copies' pending rows, then the answer or the
-// resolution through the one writer of an ask's answer state (Ledger.PlanSettle, WriteAskResolution:
-// on the ask's node, then its row), the source's block kept in step with it
-// (KeepAskBlockInStep: the roll window's attributes while another build serves, the ones a version
-// keeps on a fleet of one build) and the ask.answered or ask.resolved event, with what the answer
-// or the resolution states on the ask's node right after it, queued as a route joined to the
-// ledger queues its own writes, and commits: the write phase writes the copies' pending rows first.
-// between, when set, runs while the write phase stands right after those rows, holding the copy
-// lock and the copies' pending rows: the batch waits there on a gate lock this helper holds
-// (closeSourceGate) until between has returned, so the statements after the rows run only then.
-// It returns its error rather than failing the test, so it can run off the test's goroutine.
 func closeSource(ctx context.Context, service *Service, original, blockID string, source model.Ask, answer *model.AskAnswer, between func()) error {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	tx, err := service.store.Pool.Begin(ctx)
@@ -1545,7 +1466,6 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 	if err != nil {
 		return fmt.Errorf("lock the source's owner: %w", err)
 	}
-	// The route reads the ask under the owner's lock, with no row lock (readAskForTransition).
 	if _, err := tx.Exec(ctx, `select 1 from asks where id = $1`, source.ID); err != nil {
 		return fmt.Errorf("read the source ask: %w", err)
 	}
@@ -1638,8 +1558,6 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 			}
 		}
 	}
-	// Whatever happens here, the gate opens and the commit returns before this does, so nothing
-	// rolls the transaction back under the commit.
 	reachErr := reached()
 	if reachErr == nil {
 		between()
@@ -1657,7 +1575,6 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 	return nil
 }
 
-// closeSourceGate is the advisory lock closeSource's write phase waits on while between runs.
 const closeSourceGate int64 = 0x434C4F5345474154
 
 // A copy settling while its source is answered, with the copy's block still in it, so both take the
@@ -1690,8 +1607,6 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				copiedFrom(t, service, source.ID, original)
 			keptCopy := ":::ask{#shared urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-10-09T09:00:00Z\" " +
 				copiedFrom(t, service, source.ID, original) + "}\nWhich region?\n:::\n"
-			// The copy owes a settlement and still holds the block, so that settlement reads its source
-			// under the copy lock.
 			editLiveTree(t, service, copied, replaceRun("Kept", "Kept again"))
 			generation := roomGeneration(t, service, copied)
 
@@ -1702,8 +1617,6 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 			}
 			switch order {
 			case "answer first":
-				// The answer holds the copy lock and the copy's pending row while the copy's settlement
-				// waits on the lock, then appends its event and commits.
 				if err := answerSource(ctx, service, original, source, func() {
 					go settle()
 					waitForLockWait(t, ctx, service.store, copyLockWait, settled)
@@ -1711,13 +1624,8 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 					t.Fatal(err)
 				}
 				awaitDone(t, ctx, "the copy's settlement", settled)
-				// The answer's commit armed the copy's settlement again (scheduleSettle), which moves
-				// the room's generation, so the settlement it held off, which read the source as the
-				// answer left it, stops at its supersession check or versions the copy first, and
-				// leaves the rest to the settlement the answer armed, which runs here.
 				settleCurrentGeneration(t, service, copied)
 			case "settlement first":
-				// The copy's settlement holds the copy lock, reconciled, while the answer waits on it.
 				reconciled, proceed := make(chan struct{}), make(chan struct{})
 				notifyReconciled := sync.OnceFunc(func() { close(reconciled) })
 				release := sync.OnceFunc(func() { close(proceed) })
@@ -1740,9 +1648,6 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				release()
 				awaitDone(t, ctx, "the copy's settlement", settled)
 				awaitDone(t, ctx, "the answer", answered)
-				// The settlement read the source before the answer, and the copy owes the settlement
-				// the answer marked. The copy shows the answer to an agent at once, read from the
-				// source's node, before that settlement writes the kept state into the copy's bytes.
 				requireCopiedStates(t, service, copied, answeredCopy)
 				if owed := copyOwed(t, service, copied); owed != 1 {
 					t.Fatalf("the copy owes %d settlements after the answer, want the one it marked", owed)
@@ -1773,8 +1678,6 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 	}
 }
 
-// awaitDone waits for what, which sends its result on done, failing the test on an error or when
-// ctx ends first.
 func awaitDone(t *testing.T, ctx context.Context, what string, done <-chan error) {
 	t.Helper()
 	select {
@@ -1787,7 +1690,6 @@ func awaitDone(t *testing.T, ctx context.Context, what string, done <-chan error
 	}
 }
 
-// copyOwed is how many pending settlements document owes: 0 or 1.
 func copyOwed(t *testing.T, service *Service, document string) int {
 	t.Helper()
 	var owed int

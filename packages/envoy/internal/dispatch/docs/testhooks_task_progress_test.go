@@ -36,8 +36,6 @@ func TestATaskProgressPauseIsHeldOnlyOnceTheCurrentRoundHasEnded(t *testing.T) {
 			service, _ := hookedTaskProgressService(t, database, Deps{})
 			publish := newParkOnce(t)
 			bounds := taskProgressLimits
-			// This row judges the pause barrier, not transaction timeouts. Its parked publish
-			// must outlast any test-side scheduling delay and is released before loop cleanup.
 			bounds.transaction, bounds.idle = testwait.UntilGiveUp(t), 0
 			service.taskProgressTest = &taskProgressTest{
 				bounds:    &bounds,
@@ -287,11 +285,6 @@ func TestAResumeAfterAFailedOweStepRunsNoRoundBeforeItsRetry(t *testing.T) {
 	}
 }
 
-// tracedTaskProgressService is a document service with the test hooks on a pool of database's
-// own, every statement of which the counter it answers counts, and on the fake clock it answers
-// (Deps.Clock), shut down when the test ends with its drain at the give-up
-// (newTaskProgressServiceOn). Only the service is given that pool, so every statement counted is
-// the service's.
 func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.StatementCounter, *clocktest.Fake) {
 	t.Helper()
 	counter := &storetest.StatementCounter{}
@@ -323,16 +316,11 @@ func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 	boot := seedUncountedIssue(t, database, 1, oneOfTwo)
 	loop := runTaskProgressLoop(t, service)
 	awaitCounted(t, database, boot, 1, 2, 1)
-	// The boot publish found nothing owed left before committing its count, so only the round
-	// the test's wake starts can count this issue.
 	woken := seedUncountedIssue(t, database, 2, oneOfTwo)
 	loop.wake()
 	awaitCounted(t, database, woken, 1, 2, 1)
 }
 
-// hookedTaskProgressService is a document service with the test hooks and the worker options deps
-// names, on a pool of database of its own, each connection of which names itself
-// workerApplication, shut down when the test ends.
 func hookedTaskProgressService(t *testing.T, database *store.Store, deps Deps) (*Service, *storetest.LockedLog) {
 	t.Helper()
 	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -348,8 +336,6 @@ func hookedTaskProgressService(t *testing.T, database *store.Store, deps Deps) (
 	return service, logs
 }
 
-// workerHolds is how many transactions the worker's connections (workerApplication) hold open on
-// database now, and how many advisory locks they hold there.
 func workerHolds(t *testing.T, database *store.Store) (transactions, advisoryLocks int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -364,8 +350,6 @@ func workerHolds(t *testing.T, database *store.Store) (transactions, advisoryLoc
 	return transactions, advisoryLocks
 }
 
-// workerShape is what a row compares of the worker's state: whether its boot round has ended,
-// where a pause stands, how many rounds it has ended, and the last of them.
 func workerShape(state TaskProgressWorkerState) string {
 	last := "none"
 	if round := state.LastRound; round != nil {
@@ -378,7 +362,6 @@ func workerShape(state TaskProgressWorkerState) string {
 	return fmt.Sprintf("boot_done=%t pause=%s rounds=%d last=%s", state.BootDone, state.Pause, state.Rounds, last)
 }
 
-// readWorker is the worker's state now.
 func readWorker(t *testing.T, service *Service) TaskProgressWorkerState {
 	t.Helper()
 	state, err := service.ReadTaskProgressWorker()
@@ -388,14 +371,11 @@ func readWorker(t *testing.T, service *Service) TaskProgressWorkerState {
 	return state
 }
 
-// pauseAnswer is what a pause of the worker answered.
 type pauseAnswer struct {
 	state TaskProgressWorkerState
 	err   error
 }
 
-// pauseInTheBackground asks a pause of the worker on a goroutine of its own, on a context the
-// test's cleanup cancels, and answers the channel that carries what it answered.
 func pauseInTheBackground(t *testing.T, service *Service) <-chan pauseAnswer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -408,7 +388,6 @@ func pauseInTheBackground(t *testing.T, service *Service) <-chan pauseAnswer {
 	return answered
 }
 
-// pauseWorker pauses the worker and answers its state once the pause holds it.
 func pauseWorker(t *testing.T, service *Service) TaskProgressWorkerState {
 	t.Helper()
 	answer := testwait.Receive(t, "the pause to hold the worker", pauseInTheBackground(t, service))
@@ -418,7 +397,6 @@ func pauseWorker(t *testing.T, service *Service) TaskProgressWorkerState {
 	return answer.state
 }
 
-// resumeWorker resumes the worker and answers its state.
 func resumeWorker(t *testing.T, service *Service) TaskProgressWorkerState {
 	t.Helper()
 	state, err := service.ResumeTaskProgressWorker()

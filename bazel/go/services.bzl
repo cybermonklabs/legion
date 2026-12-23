@@ -105,9 +105,13 @@ SERVICES = {
             "TESTS3_FILER_COLLECTION": FILER_COLLECTION,
             "TESTS3_LOG": "$${SOCKET_DIR}/seaweedfs.log",
             "TESTS3_MASTER": "127.0.0.1:$${@@//bazel/seaweedfs:server.master}.$${@@//bazel/seaweedfs:server.master_grpc}",
+            "TESTS3_MASTER_GET": "$(rlocationpath //packages/envoy/internal/tests3/cmd/masterget)",
             "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",
         },
-        data = ["//bazel/seaweedfs:weed"],
+        data = [
+            "//bazel/seaweedfs:weed",
+            "//packages/envoy/internal/tests3/cmd/masterget",
+        ],
     ),
 }
 

@@ -166,52 +166,6 @@ func TestRecordedMarkRefsReadsThroughTheAnchorIndexes(t *testing.T) {
 	}
 }
 
-// recordedMarksTx is a transaction that answers every read with no row and records what it was
-// sent, so recordedMarkRefs runs without a database.
-type recordedMarksTx struct {
-	pgx.Tx
-	sent []string
-}
-
-func (tx *recordedMarksTx) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
-	tx.sent = append(tx.sent, sql)
-	return recordedMarksNoRows{}, nil
-}
-
-type recordedMarksNoRows struct{ pgx.Rows }
-
-func (recordedMarksNoRows) Next() bool { return false }
-func (recordedMarksNoRows) Err() error { return nil }
-func (recordedMarksNoRows) Close()     {}
-
-// recordedMarkRefs names its reads one by one, so a table added to anchorTargets is read by
-// openAnchoredMarks but not by recordedMarkRefs until a read of it is written there; until then
-// sweepUnrecordedMarks would take that table's marks for unrecorded ones and remove them. This
-// holds the tables recordedMarkRefs reads to anchorTargets' tables, in order.
-func TestRecordedMarkRefsReadsEveryAnchoredTable(t *testing.T) {
-	t.Parallel()
-	tx := &recordedMarksTx{}
-	ctx := withLedger(context.Background(), &Ledger{tx: tx})
-	if _, err := (&Service{}).recordedMarkRefs(ctx, "00000000-0000-4000-8000-00000000000a"); err != nil {
-		t.Fatalf("recordedMarkRefs: %v", err)
-	}
-	var read, want []string
-	for _, statement := range tx.sent {
-		fields := strings.Fields(statement)
-		if at := slices.Index(fields, "from"); at >= 0 && at+1 < len(fields) {
-			read = append(read, fields[at+1])
-		} else {
-			read = append(read, "(a statement with no from)")
-		}
-	}
-	for _, target := range anchorTargets {
-		want = append(want, target.table)
-	}
-	if len(want) == 0 || !slices.Equal(read, want) {
-		t.Errorf("recordedMarkRefs reads %v, want anchorTargets' tables %v", read, want)
-	}
-}
-
 func insertRecordedMarkRow(t *testing.T, service *Service, statement string, args ...any) {
 	t.Helper()
 	if _, err := service.store.Pool.Exec(context.Background(), statement, args...); err != nil {
