@@ -170,6 +170,130 @@ theorem lostDutyWithoutTypedHandover (merge : OpaqueMerge.State) :
     finish oldRule (fenced oldRule merge) rfl rfl rfl (show Process.running ≠ .crashed by decide)
       rfl rfl rfl (noSlot _ rfl) (Or.inr (Or.inl rfl)), rfl, rfl⟩
 
+private def readerAt (s : State) (id epoch : Nat) : State :=
+  let w := NativeDuties.world s.fleet
+  let ledger := s.native.drain
+  let old := ledger.rows 0
+  { s with
+    fleet := { s.fleet with fleet := { s.fleet.fleet with engine := { s.fleet.fleet.engine with world := {
+      w with daemon := { w.daemon with
+        architectAuthority := put w.daemon.architectAuthority key (some id)
+        attempts := put w.daemon.attempts id (some ⟨key, .architect, .running⟩) } } } } }
+    native := { s.native with drain := ledger.setRows 0 { old with
+      effects := put old.effects (.start, id) (some ⟨id, .start, .a2, epoch⟩) } } }
+
+private def readDuty (s : State) (id : Nat) : State :=
+  let next := { s.native.duties with reads := put s.native.duties.reads (duty, id) (some key) }
+  { s with native := s.native.captureDutyInput next s.native.finalization duty id s.fleet.now }
+
+private theorem actualRead (s : State) (id : Nat) (unattached : s.modeIssue = none)
+    (source : NativeDuties.Open s.fleet key duty) (current : s.fleet.current key)
+    (reader : (NativeDuties.world s.fleet).currentArchitect key id)
+    (fresh : NativeDuties.Intake s.native.duties s.fleet duty id)
+    (allowed : s.nativeDutyReader key duty id) : Step {} s .daemon (.dutyInput duty id) (readDuty s id) :=
+  .dutyInput s (.deliver (.delivery _ _ _ _ _ key source current reader fresh))
+    (by simp [State.keepsMode, unattached]) (s.intakeOfReader duty id key allowed)
+
+private noncomputable def oldReaderFenced (merge : OpaqueMerge.State) : State :=
+  let s := readerAt (before merge) 8 0
+  let f := NativeDrain.reflect s.fleet 0 row .a2 1
+  let control : NativeDrain.Control := { phase := .draining .a2 .a1, epoch := 1 }
+  { s with
+    fleet := f
+    native := { s.native with
+      drain := s.native.drain.setControl 0 control
+      dutyDrain := ({} : Rules).afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
+
+private theorem oldReaderFence (merge : OpaqueMerge.State) :
+    Step {} (readerAt (before merge) 8 0) .dispatch (.drain (.fence 0 .a1)) (oldReaderFenced merge) :=
+  .drain _ rfl (.fence _ _ 0 row Mode.a2 Mode.a1 rfl
+    (show Process.running ≠ .crashed by decide) rfl rfl rfl (by decide))
+    (by intro _ no; cases no) (Or.inr (Or.inr (by intro no; cases no)))
+
+private theorem oldReaderSnapshot (merge : OpaqueMerge.State) :
+    (oldReaderFenced merge).native.dutyDrain.snapshots address = some debt := by
+  classical
+  have opened : NativeDuties.Open (readerAt (before merge) 8 0).fleet key duty := ⟨owed, rfl, rfl, rfl⟩
+  change NativeDutyDrain.eligible (readerAt (before merge) 8 0).fleet 0 duty = some debt
+  simp [NativeDutyDrain.eligible, NativeDutyDrain.source, duty, readerAt, before, put, debt, owed, key, opened]
+
+/-- The addressed old reader can passively take the exact frame during the
+drain. It cannot install the next decider's successor or consume its debt. -/
+theorem passiveOldReaderKeepsDebt (merge : OpaqueMerge.State) :
+    Step {} (readerAt (before merge) 8 0) .dispatch (.drain (.fence 0 .a1)) (oldReaderFenced merge) ∧
+    Step {} (oldReaderFenced merge) .daemon (.dutyInput duty 8) (readDuty (oldReaderFenced merge) 8) ∧
+    NativeDutyDrain.source (readDuty (oldReaderFenced merge) 8).fleet duty = some debt ∧
+    (readDuty (oldReaderFenced merge) 8).native.dutyDrain.dispositions address = none ∧
+    (readDuty (oldReaderFenced merge) 8).native.dutyDrain.successors address = none := by
+  have oldReader : (oldReaderFenced merge).nativeDutyReader key duty 8 := by
+    refine Or.inr ⟨Mode.a1, 0, debt, rfl, rfl, rfl, oldReaderSnapshot merge, rfl, ?_, rfl⟩
+    change ((oldReaderFenced merge).native.dutyDrain.snapshots address).bind _ = some 8
+    rw [oldReaderSnapshot]
+    rfl
+  exact ⟨oldReaderFence merge, actualRead _ _ rfl ⟨owed, rfl, rfl, rfl⟩
+    ⟨switchedRow, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩ oldReader, rfl, rfl, rfl⟩
+
+private noncomputable def returned (merge : OpaqueMerge.State) : State :=
+  let s := recorded merge
+  let f := NativeDrain.reflect s.fleet 0 switchedRow .a2 2
+  let drain := s.native.drain.handoverGrants s.fleet 0 .a2 2
+  let control : NativeDrain.Control := { phase := .active .a2, epoch := 2 }
+  { s with
+    fleet := f
+    native := { s.native with
+      drain := drain.setControl 0 control
+      dutyDrain := ({} : Rules).afterNativeDutyDrain s 0 f (.abortSwitch 0 1) } }
+
+private theorem returns (merge : OpaqueMerge.State) :
+    Step {} (recorded merge) .dispatch (.drain (.abortSwitch 0 1)) (returned merge) := by
+  let s := recorded merge
+  let ledger := s.native.drain
+  have oldCovered : (ledger.ledger s.fleet 0).covered := by
+    intro a effect absent
+    cases absent
+  have ready := ledger.coveredAtSwitchOfNoneHeld s.fleet 0 2 oldCovered (noSlot _ rfl)
+  exact .drain s rfl (.abortSwitch ledger s.fleet 0 switchedRow Mode.a2 Mode.a1 1 rfl
+    (show Process.running ≠ .crashed by decide) rfl rfl rfl ready)
+    (by intro _ empty; cases empty) (Or.inr (Or.inr (by intro empty; cases empty)))
+    (Or.inr (Or.inr (covers merge)))
+
+/-- A stamped current reader in the successor epoch consumes the carried
+source under its original duty ID and clock. This fixture seeds the new
+reader; it does not claim to witness its launch. -/
+theorem newReaderConsumesCarriedDuty (merge : OpaqueMerge.State) :
+    Step {} (recorded merge) .dispatch (.drain (.abortSwitch 0 1)) (returned merge) ∧
+    (returned merge).native.dutyDrain.successors address = some ⟨debt, .a2, 2⟩ ∧
+    Step {} (readerAt (returned merge) 9 2) .daemon (.dutyInput duty 9) (readDuty (readerAt (returned merge) 9 2) 9) ∧
+    (readDuty (readerAt (returned merge) 9 2) 9).native.duties.reads (duty, 9) = some key ∧
+    NativeDutyDrain.source (readDuty (readerAt (returned merge) 9 2) 9).fleet duty = some debt := by
+  let s := readerAt (returned merge) 9 2
+  let newRow := { row with modeEpoch := 2 }
+  have allowed : s.nativeDutyReader key duty 9 :=
+    Or.inl ⟨⟨newRow, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
+  exact ⟨returns merge, rfl, actualRead s 9 rfl ⟨owed, rfl, rfl, rfl⟩
+    ⟨newRow, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩ allowed, rfl, rfl⟩
+
+/-- Matching the run key does not make an old attempt a current-mode reader. -/
+theorem staleReaderDoesNotConsumeCarriedDuty (merge : OpaqueMerge.State) :
+    let stale := readerAt (returned merge) 8 0
+    Step {} stale .daemon (.discardDutyInput duty 8) stale ∧
+      stale.native.duties.reads (duty, 8) = none ∧
+      stale.native.dutyDrain.successors address = some ⟨debt, .a2, 2⟩ := by
+  let stale := readerAt (returned merge) 8 0
+  let newRow := { row with modeEpoch := 2 }
+  have noReader : ¬ stale.nativeDutyReader key duty 8 := by
+    rintro ⟨_, (old | ⟨first, _⟩)⟩ | ⟨_, _, _, phase, _⟩
+    · have mismatch : (0 : Nat) = 2 := congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj old)
+      cases mismatch
+    · have mismatch : (2 : Nat) = 0 := first
+      cases mismatch
+    · cases phase
+  exact ⟨.discardDutyInput stale duty 8 ⟨key, ⟨owed, rfl, rfl, rfl⟩,
+    ⟨newRow, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, ⟨rfl, trivial⟩, rfl, noReader⟩, rfl, rfl⟩
+
+#print axioms staleReaderDoesNotConsumeCarriedDuty
+#print axioms passiveOldReaderKeepsDebt
+#print axioms newReaderConsumesCarriedDuty
 #print axioms dutyCutoverKeepsOriginalClock
 #print axioms lostDutyWithoutTypedHandover
 
