@@ -417,7 +417,7 @@ private def offered := CloseMail.offered {} grantRef
 private def arrived := CloseMail.arrived {} grantRef
 private def received := CloseMail.received {} grantRef reply
 
-private def exchange (faulty : Bool) :=
+private theorem exchange (faulty : Bool) : _ :=
   CloseMail.exchange (rules := selectedRules faulty) (s := settled faulty)
     (before := {}) (req := grantRef) (reply := reply) (fun _ h => by cases h)
     (by cases faulty <;> intro h <;> cases h) (by cases faulty <;> rfl)
@@ -635,6 +635,30 @@ private theorem nativeFits {faulty} (r : Runner (selectedRules faulty))
     rw [labels]
     rank_cases n <;> simp <;> (intro h; cases h <;> cases native)
 
+private theorem runtimeFits {faulty} (r : Runner (selectedRules faulty))
+    (atEvent : ∀ n, r.event n = settledEvent n) :
+    (∀ n id, input.at n = some (.ready id) ↔ r.event n = .ingress (.ready id)) ∧
+    (∀ n stop, input.at n = some (.stopFeed stop) ↔ r.event n = .ingress (.stopFeed stop)) ∧
+    (∀ n id, Seen r n (.connected id) → ∃ k ≤ n, input.at k = some (.ready id)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro n id; rw [atEvent]; rank_cases n <;> simp
+  · intro n stop; rw [atEvent]; rank_cases n <;> simp
+  · intro n id; simp only [Seen, atEvent]; rank_cases n <;> simp
+
+private theorem ownerFits {faulty} (r : Runner (selectedRules faulty))
+    (labels : ∀ n, r.owner n = settledOwner n ∧ r.event n = settledEvent n ∧ r.senderEvent n = settledSignal n) :
+    (∀ n e, r.senderEvent n = none → r.owner n = .agent → timedEvent (r.event n) = some e →
+      input.at n = some (.agent e)) ∧
+    (∀ n e, r.owner n = .controller → timedEvent (r.event n) = some e →
+      input.at n = some (.controller e)) ∧
+    (∀ n e, r.owner n = .dispatch → Seen r n e → DispatchCommand e → input.at n = some (.dispatch e)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro n e; rw [(labels n).2.2, (labels n).1, (labels n).2.1]; rank_cases n <;> simp
+  · intro n e; rw [(labels n).1, (labels n).2.1]; rank_cases n <;> simp
+  · intro n e; simp only [Seen, (labels n).1, (labels n).2.1]
+    rank_cases n <;> simp <;> first | (intro h; cases h; simp) | trivial
+
+set_option maxHeartbeats 600000 in
 private theorem rankCausalInputs {faulty} (tail : Runner (selectedRules faulty)) (uniform initial mail)
     (ticks : ∀ n, tail.owner n = .daemon ∧ tail.event n = .fleet .tick ∧ tail.senderEvent n = none) :
     CausalInputs ((settledPrefix faulty).join tail uniform initial mail) input := by
@@ -643,23 +667,18 @@ private theorem rankCausalInputs {faulty} (tail : Runner (selectedRules faulty))
   have labels := prefixLabels tail uniform initial mail ticks
   have atEvent (n : Nat) := (labels n).2.1
   have senderEvent (n : Nat) := (labels n).2.2
-  refine ⟨⟨nativeFits r atEvent, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+  obtain ⟨ready, stop, connected⟩ := runtimeFits r atEvent
+  obtain ⟨agent, controller, dispatch⟩ := ownerFits r labels
+  refine ⟨⟨nativeFits r atEvent, ready, stop, connected, ?_, ?_, ?_, ?_, ?_, agent, ?_, ?_, ?_, controller, dispatch,
     sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
-  · intro n id; rw [atEvent]; rank_cases n <;> simp
-  · intro n stop; rw [atEvent]; rank_cases n <;> simp
-  · intro n id; simp only [Seen, atEvent]; rank_cases n <;> simp
   · intro n ask; simp only [Seen, atEvent]; rank_cases n <;> simp
   · intro n episode; simp only [Seen, atEvent]; rank_cases n <;> simp
   · intro n episode; rw [atEvent]; rank_cases n <;> simp
   · intro n id; rw [atEvent]; rank_cases n <;> simp
   · intro n; rw [atEvent]; rank_cases n <;> simp
-  · intro n e; rw [senderEvent, (labels n).1, atEvent]; rank_cases n <;> simp
   · intro n req; rw [senderEvent]; rank_cases n <;> simp
   · intro n req; rw [senderEvent]; rank_cases n <;> simp
   · intro n req; rw [senderEvent]; rank_cases n <;> simp
-  · intro n e; rw [(labels n).1, atEvent]; rank_cases n <;> simp
-  · intro n e; simp only [Seen, (labels n).1, atEvent]
-    rank_cases n <;> simp <;> first | (intro h; cases h; simp) | trivial
   · exact ((p.joinBefore tail uniform initial mail).1 0 (by decide)).1 ▸ rfl
   · intro n id; rw [atEvent]; rank_cases n <;> simp
   · intro n stop; rw [atEvent]; rank_cases n <;> simp
@@ -707,7 +726,8 @@ private theorem creationAt {faulty} (tail : Runner (selectedRules faulty)) (unif
   simp only [Seen, step] at born
   have indices : (n = 0 ∧ i = 0) ∨ (n = 1 ∧ i = 1) := by
     rank_cases n <;> simp at born
-    all_goals omega
+    · exact Or.inl ⟨rfl, born.symm⟩
+    · exact Or.inr ⟨rfl, born.symm⟩
   rcases indices with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
   all_goals
     rw [(states _ (by decide)).1] at recorded

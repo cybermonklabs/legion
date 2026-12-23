@@ -426,13 +426,13 @@ private def stopReply : ReplyPayload := .terminal .committed
 private def grantReceived := CloseMail.received {} grantRef grantReply
 private def mailComplete := CloseMail.received grantReceived stopRef stopReply
 
-private def grantMailbox (merge : OpaqueMerge.State) (faulty : Bool) :=
+private theorem grantMailbox (merge : OpaqueMerge.State) (faulty : Bool) : _ :=
   CloseMail.exchange (rules := selected faulty) (s := settled merge faulty)
     (before := {}) (req := grantRef) (reply := grantReply)
     (fun _ h => by cases h) (by cases faulty <;> intro h <;> cases h)
     (by cases faulty <;> rfl) (CloseMail.vacantEmpty grantRef) (by cases faulty <;> rfl)
 
-private def stopMailbox (merge : OpaqueMerge.State) (faulty : Bool) :=
+private theorem stopMailbox (merge : OpaqueMerge.State) (faulty : Bool) : _ :=
   CloseMail.exchange (rules := selected faulty) (s := settled merge faulty)
     (before := grantReceived) (req := stopRef) (reply := stopReply)
     (fun _ h => by cases h) (by cases faulty <;> intro h <;> cases h)
@@ -693,6 +693,33 @@ private theorem stopAtTen {merge faulty} (tail : Runner (selected faulty)) (unif
   · rw [(p.joinBefore tail uniform initial sender).1 11 (by decide) |>.1]
     exact RootShutdown.stoppedRow _
 
+private theorem readyFits {faulty} (r : Runner (selected faulty))
+    (atEvent : ∀ n, r.event n = afterEvent faulty n) :
+    (∀ n id, input.at n = some (.ready id) ↔ r.event n = .ingress (.ready id)) ∧
+    (∀ n stop, input.at n = some (.stopFeed stop) ↔ r.event n = .ingress (.stopFeed stop)) ∧
+    (∀ n id, Seen r n (.connected id) → ∃ k ≤ n, input.at k = some (.ready id)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro n id; rw [atEvent]; cases faulty <;> grant_cases n <;> simp
+  · intro n stop; rw [atEvent]; cases faulty <;> grant_cases n <;> simp
+  · intro n id seen
+    simp only [Seen, atEvent] at seen
+    cases faulty <;> grant_cases n <;> simp at seen
+    all_goals (cases seen; exact ⟨6, by decide, rfl⟩)
+
+private theorem actorFits {faulty} (r : Runner (selected faulty))
+    (labels : ∀ n, r.owner n = afterOwner faulty n ∧ r.event n = afterEvent faulty n ∧ r.senderEvent n = signal n) :
+    (∀ n e, r.senderEvent n = none → r.owner n = .agent → timedEvent (r.event n) = some e →
+      input.at n = some (.agent e)) ∧
+    (∀ n e, r.owner n = .controller → timedEvent (r.event n) = some e →
+      input.at n = some (.controller e)) ∧
+    (∀ n e, r.owner n = .dispatch → Seen r n e → DispatchCommand e → input.at n = some (.dispatch e)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro n e; rw [(labels n).2.2, (labels n).1, (labels n).2.1]; cases faulty <;> grant_cases n <;> simp
+  · intro n e; rw [(labels n).1, (labels n).2.1]; cases faulty <;> grant_cases n <;> simp
+  · intro n e; simp only [Seen, (labels n).1, (labels n).2.1]
+    cases faulty <;> grant_cases n <;> simp <;> first | (intro h; cases h; simp) | trivial
+
+set_option maxHeartbeats 800000 in
 private theorem inputsFit {merge faulty} (tail : Runner (selected faulty)) (uniform initial sender)
     (ticks : ∀ n, tail.owner n = .daemon ∧ tail.event n = .fleet .tick ∧ tail.senderEvent n = none) :
     CausalInputs ((shutdownPrefix merge faulty).join tail uniform initial sender) input := by
@@ -701,26 +728,18 @@ private theorem inputsFit {merge faulty} (tail : Runner (selected faulty)) (unif
   have labels := prefixLabels tail uniform initial sender ticks
   have atEvent (n : Nat) := (labels n).2.1
   have atSender (n : Nat) := (labels n).2.2
-  refine ⟨⟨nativeFits r atEvent, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+  obtain ⟨ready, stop, connected⟩ := readyFits r atEvent
+  obtain ⟨agent, controller, dispatch⟩ := actorFits r labels
+  refine ⟨⟨nativeFits r atEvent, ready, stop, connected, ?_, ?_, ?_, ?_, ?_, agent, ?_, ?_, ?_, controller, dispatch,
     sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
-  · intro n id; rw [atEvent]; cases faulty <;> grant_cases n <;> simp
-  · intro n stop; rw [atEvent]; cases faulty <;> grant_cases n <;> simp
-  · intro n id seen
-    simp only [Seen, atEvent] at seen
-    cases faulty <;> grant_cases n <;> simp at seen
-    all_goals cases seen; exact ⟨6, by decide, rfl⟩
   · intro n ask; simp only [Seen, atEvent]; cases faulty <;> grant_cases n <;> simp
   · intro n episode; simp only [Seen, atEvent]; cases faulty <;> grant_cases n <;> simp
   · intro n episode; rw [atEvent]; cases faulty <;> grant_cases n <;> simp
   · intro n id; rw [atEvent]; cases faulty <;> grant_cases n <;> simp
   · intro n; rw [atEvent]; cases faulty <;> grant_cases n <;> simp
-  · intro n e; rw [atSender, (labels n).1, atEvent]; cases faulty <;> grant_cases n <;> simp
   · intro n req; rw [atSender]; grant_cases n <;> simp
   · intro n req; rw [atSender]; grant_cases n <;> simp
   · intro n req; rw [atSender]; grant_cases n <;> simp
-  · intro n e; rw [(labels n).1, atEvent]; cases faulty <;> grant_cases n <;> simp
-  · intro n e; simp only [Seen, (labels n).1, atEvent]
-    cases faulty <;> grant_cases n <;> simp <;> first | (intro h; cases h; simp) | trivial
   · exact ((p.joinBefore tail uniform initial sender).1 0 (by decide)).1 ▸ rfl
   · intro n id seen
     rw [atEvent] at seen
