@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -75,6 +76,7 @@ type overrides struct {
 	// next start into its issue pod (supervise.NewPodStartsSettling), for a rig whose role
 	// processes are stand-ins that load no session; zero is the gate's own (supervise.NewPodStarts).
 	podLoadSettle time.Duration
+	releaseTiming projectReleaseTiming
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
@@ -535,6 +537,9 @@ type plan struct {
 	taskConfirmed func(c supervise.Claim)
 	// launchStarted records actual process starts and their step-run boundaries; nil without a workflow.
 	launchStarted func(c supervise.Claim) bool
+	workerEvent   func(context.Context, workerevent.Event) error
+	workerPrompt  func(context.Context, workerevent.Event, supervise.Delivery, string) error
+	workerRelease string
 	// sessionLost and sessionStoreFault tell the workflow that a claim forgot its recorded session
 	// and why, and that a start could not reach the session store at all; nil without a
 	// workflow, where neither is reported to anyone.
@@ -629,6 +634,7 @@ type plan struct {
 	bootCallBegan func(call string, began, deadline time.Time)
 	// podLoadSettle is the pod start gate's settle (overrides.podLoadSettle); zero is the gate's own.
 	podLoadSettle time.Duration
+	releaseTiming projectReleaseTiming
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
 	controllerRetry time.Duration
 	// claimIndexRetry is overrides.claimIndexRetry, or claimIndexPause where it is nil.
@@ -808,6 +814,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
+		releaseTiming:   o.releaseTiming,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,
 		beforeServingLatched:  o.beforeServingLatched,

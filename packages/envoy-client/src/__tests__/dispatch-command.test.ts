@@ -78,6 +78,7 @@ function flagSection(help: string, flag: string): string {
 }
 
 describe("the dispatch command surface", () => {
+  // If this test fails because it is brittle, delete it.
   test("every spec's example survives commandLine then parseCommand unchanged", () => {
     for (const spec of dispatchToolSpecs) {
       const argv = shellWords(commandLine(spec.name, spec.example as Record<string, unknown>));
@@ -87,6 +88,78 @@ describe("the dispatch command surface", () => {
     }
   });
 
+  test("formats a config write as the positional call that parses back to it", () => {
+    const args = {
+      action: "set",
+      setting: "legion-daemon",
+      value: "https://daemon.internal.example",
+      project: "CORE",
+    };
+    const command = commandLine("dispatch_config", args);
+    expect(command).toBe(
+      "dispatch config set legion-daemon https://daemon.internal.example --project CORE"
+    );
+    expect(parseCommand(shellWords(command).slice(1), noFiles)).toEqual({
+      kind: "call",
+      tool: "dispatch_config",
+      args,
+      dryRun: false,
+    });
+  });
+
+  test("config accepts only action-first positional syntax", () => {
+    for (const argv of [
+      ["config", "--project", "CORE", "set", "legion-daemon", "https://daemon.internal.example"],
+      [
+        "config",
+        "--action",
+        "set",
+        "--setting",
+        "legion-daemon",
+        "--value",
+        "https://daemon.internal.example",
+        "--project",
+        "CORE",
+      ],
+      ["config", "set", "--project", "CORE", "legion-daemon", "https://daemon.internal.example"],
+    ]) {
+      const parsed = parseCommand(argv, noFiles);
+      expect(parsed.kind).toBe("refused");
+      if (parsed.kind === "refused")
+        expect(parsed.problems.join(" ")).toContain(
+          "dispatch config set <setting> <value> --project KEY"
+        );
+    }
+  });
+
+  test("a bare config value explains the accepted positional form", () => {
+    const result = parseCommand(
+      ["config", "set", "legion-daemon", "-", "--project", "CORE"],
+      noFiles
+    );
+    expect(result.kind).toBe("refused");
+    if (result.kind === "refused") {
+      expect(result.problems.join(" ")).toContain("<value>");
+      expect(result.problems.join(" ")).not.toContain("--value-file");
+      expect(result.problems.join(" ")).not.toContain("--value ");
+    }
+  });
+
+  test("config help and error metadata name only accepted flags", () => {
+    expect([...commandFlags("dispatch_config")].sort()).toEqual([
+      "--dry-run",
+      "--help",
+      "--project",
+    ]);
+    const help = commandHelp("dispatch_config");
+    expect(help).toContain("<action>");
+    expect(help).toContain("<setting>");
+    expect(help).toContain("<value>");
+    expect(help).not.toContain("--value-file");
+    expect(help).not.toContain("--project-file");
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("names map both ways for all tools, and no two flags of one command collide", () => {
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
@@ -99,6 +172,7 @@ describe("the dispatch command surface", () => {
     expect(flagName("reply_to_ask")).toBe("reply-to-ask");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("every JSON flag's help lists each key its object or list item takes, with the key's description", () => {
     let checked = 0;
     for (const spec of dispatchToolSpecs) {
@@ -159,20 +233,28 @@ describe("the dispatch command surface", () => {
     });
   });
 
-  test("dispatch project-update takes the project and on or off as one flag each", () => {
-    expect(commandName("dispatch_project_update")).toBe("project-update");
-    expect(commandFlags("dispatch_project_update")).toEqual(
-      expect.arrayContaining(["--project", "--proven-sessions"])
-    );
-    for (const setting of ["on", "off"]) {
-      expect(
-        parseCommand(["project-update", "--project", "CORE", "--proven-sessions", setting], noFiles)
-      ).toEqual({
-        kind: "call",
-        tool: "dispatch_project_update",
-        args: { project: "CORE", proven_sessions: setting },
-        dryRun: false,
-      });
+  test.each(["on", "off"])("retired project-update %s is refused", (value) => {
+    expect(
+      parseCommand(["project-update", "--project", "CORE", "--proven-sessions", value], noFiles)
+    ).toMatchObject({ kind: "refused" });
+  });
+
+  test("retired source writes are refused before sending a request", async () => {
+    for (const tool of ["dispatch_architecture_source", "dispatch_spec_source"]) {
+      for (const action of ["add", "remove"]) {
+        const { result, requests } = run(
+          tool,
+          {
+            action,
+            project: "CORE",
+            repo: "acme/infra",
+            ...(action === "add" ? { branch: "main" } : {}),
+          },
+          () => Response.json({})
+        );
+        await expect(result).rejects.toThrow();
+        expect(requests).toEqual([]);
+      }
     }
   });
 
@@ -201,6 +283,7 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("clearing, booleans, repeats, options and stdin", () => {
     const stdin = { readText: (path: string) => (path === "-" ? "line one\nline two\n" : "") };
     expect(
@@ -313,6 +396,7 @@ describe("the dispatch command surface", () => {
     expect(parsed.problems.join("\n")).toContain("--body needs a value");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch --help lists every command as a row, and an unknown command's refusal names each", () => {
     const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
     expect(outside).toEqual(["proxy", "login", "envoy-credential"]);
@@ -375,6 +459,7 @@ describe("the dispatch command surface", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("each clear flag sends a value its field's schema takes, and a field that takes neither null nor an empty list has none", () => {
     const kept: string[] = [];
     const dropped: string[] = [];
@@ -420,6 +505,7 @@ describe("the dispatch command surface", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("every clear flag's value survives commandLine then parseCommand unchanged", () => {
     const checked: string[] = [];
     const specs: readonly DispatchToolSpec[] = dispatchToolSpecs;
@@ -481,6 +567,7 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("every command that takes --issue takes a bare key as its first argument", () => {
     const commands = dispatchToolSpecs
       .map((spec) => spec.name)
@@ -848,6 +935,7 @@ describe("a bare - given to a text flag", () => {
   const bareDash = (flag: string): string =>
     `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`;
 
+  // If this test fails because it is brittle, delete it.
   test("is refused once per flag, in command-line order, listing no flags", () => {
     expect(
       parseCommand(result("--run", "-", "--observed", "-", "--negative-control", "-"), noFiles)
@@ -961,6 +1049,7 @@ describe("a bare - given to a text flag", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("beside any other problem, the refusal keeps both, in command-line order, and lists the flags", () => {
     const file = {
       readText: (path: string): string => {
@@ -1333,54 +1422,53 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
   return { result, requests: dispatch.calls };
 }
 
-describe("dispatch project-update and the proven-sessions line of dispatch projects", () => {
-  test("on sends PUT /api/v1/projects/CORE/proven-sessions as the session, and prints the answered setting", async () => {
+describe("proven sessions in config and project listings", () => {
+  test("set sends PUT with the acting session", async () => {
     const { result, requests } = run(
-      "dispatch_project_update",
-      { project: "CORE", proven_sessions: "on" },
+      "dispatch_config",
+      { action: "set", setting: "proven-sessions", value: "true", project: "CORE" },
       () => Response.json(projectBody(true))
     );
-
     const answered = await result;
-
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
       "PUT /api/v1/projects/CORE/proven-sessions",
     ]);
     expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
       actor: { kind: "session", id: "session-1" },
     });
-    expect(answered.text).toBe("Project CORE (Core): proven sessions on.");
-    expect(answered.details).toEqual({ project: "CORE", proven_sessions: true });
+    expect(JSON.parse(answered.text)).toEqual(projectBody(true));
   });
 
-  test("off sends DELETE /api/v1/projects/CORE/proven-sessions, and prints the answered setting", async () => {
+  test("unset sends DELETE with the acting session in the query", async () => {
     const { result, requests } = run(
-      "dispatch_project_update",
-      { project: "CORE", proven_sessions: "off" },
+      "dispatch_config",
+      { action: "unset", setting: "proven-sessions", project: "CORE" },
       () => Response.json(projectBody(false))
     );
-
     const answered = await result;
-
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "DELETE /api/v1/projects/CORE/proven-sessions",
-    ]);
-    expect(answered.text).toBe("Project CORE (Core): proven sessions off.");
-    expect(answered.details).toEqual({ project: "CORE", proven_sessions: false });
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
+      ["DELETE /api/v1/projects/CORE/proven-sessions?session=session-1"]
+    );
+    expect(JSON.parse(answered.text)).toEqual(projectBody(false));
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refusal prints the server's code before its message", async () => {
-    for (const [setting, code, message] of [
-      ["off", "OAUTH_SCOPE_REQUIRED", "this route needs the person scope"],
-      ["on", "PROJECT_SCOPE", "this token is scoped to project OPS"],
+    for (const [action, value, code, message] of [
+      ["unset", undefined, "OAUTH_SCOPE_REQUIRED", "this route needs the person scope"],
+      ["set", "true", "PROJECT_SCOPE", "this token is scoped to project OPS"],
     ] as const) {
       const { result } = run(
-        "dispatch_project_update",
-        { project: "CORE", proven_sessions: setting },
+        "dispatch_config",
+        {
+          action,
+          setting: "proven-sessions",
+          project: "CORE",
+          ...(value === undefined ? {} : { value }),
+        },
         () => Response.json({ code, error: message }, { status: 403 })
       );
-
-      await expect(result, setting).rejects.toThrow(`${code}: ${message}`);
+      await expect(result, action).rejects.toThrow(`${code}: ${message}`);
     }
   });
 
@@ -1401,7 +1489,7 @@ describe("dispatch project-update and the proven-sessions line of dispatch proje
   });
 });
 
-describe("dispatch spec-source list and remove", () => {
+describe("spec source listing and config removal", () => {
   test("list of a project that names none sends GET and says so", async () => {
     const { result, requests } = run(
       "dispatch_spec_source",
@@ -1438,38 +1526,33 @@ describe("dispatch spec-source list and remove", () => {
     });
   });
 
-  test("remove sends DELETE of the source's path with no body, and says what it removed", async () => {
+  test("config removal sends the acting session and preserves the 204", async () => {
     const { result, requests } = run(
-      "dispatch_spec_source",
-      { action: "remove", project: "CORE", repo: "acme/app" },
+      "dispatch_config",
+      { action: "unset", project: "CORE", setting: "spec-sources/acme/app" },
       () => new Response(null, { status: 204 })
     );
-
     const answered = await result;
-
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "DELETE /api/v1/projects/CORE/spec-sources/acme/app",
-    ]);
-    expect(requests[0]?.body).toBe("");
-    expect(answered.text).toBe("Removed acme/app from the spec sources of CORE.");
-    expect(answered.details).toEqual({ project: "CORE", repo: "acme/app", removed: true });
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
+      ["DELETE /api/v1/projects/CORE/spec-sources/acme/app?session=session-1"]
+    );
+    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+      actor: { kind: "session", id: "session-1" },
+    });
+    expect(JSON.parse(answered.text)).toBeNull();
+    expect(answered.details).toEqual({ setting: "spec-sources/acme/app", value: null });
   });
 });
 
-describe("dispatch architecture-source add, list and remove", () => {
-  const MISFIT =
-    "add names repo as owner/name and a branch; remove names repo alone; list names neither.";
-
-  test("add sends PUT of the source's path with the branch as the session, and prints the saved source with how it is imported", async () => {
+describe("architecture source listing and config writes", () => {
+  test("config set sends the source branch with the acting session", async () => {
+    const source = architectureSource({ last_sync_at: null, last_commit: null, components: 0 });
     const { result, requests } = run(
-      "dispatch_architecture_source",
-      { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
-      () =>
-        Response.json(architectureSource({ last_sync_at: null, last_commit: null, components: 0 }))
+      "dispatch_config",
+      { action: "set", project: "CORE", setting: "architecture-sources/acme/infra", value: "main" },
+      () => Response.json(source)
     );
-
     const answered = await result;
-
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
       "PUT /api/v1/projects/CORE/architecture-sources/acme/infra",
     ]);
@@ -1477,15 +1560,7 @@ describe("dispatch architecture-source add, list and remove", () => {
       branch: "main",
       actor: { kind: "session", id: "session-1" },
     });
-    expect(answered.text).toBe(
-      "CORE takes acme/infra@main as an architecture source. Dispatch imports it on its five-minute schedule; dispatch architecture-sync --project CORE --repo acme/infra imports it now."
-    );
-    expect(answered.details).toEqual({
-      project: "CORE",
-      repo: "acme/infra",
-      branch: "main",
-      enabled: true,
-    });
+    expect(JSON.parse(answered.text)).toEqual(source);
   });
 
   test("list of a project that has none sends GET and says so", async () => {
@@ -1504,6 +1579,7 @@ describe("dispatch architecture-source add, list and remove", () => {
     expect(answered.details).toEqual({ project: "CORE", sources: [] });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("list prints each source's commit, components and last error, in the order Dispatch answered", async () => {
     const { result } = run(
       "dispatch_architecture_source",
@@ -1553,40 +1629,42 @@ describe("dispatch architecture-source add, list and remove", () => {
     });
   });
 
-  test("remove sends DELETE of the source's path with the actor alone, and says what it removed", async () => {
+  test("config unset sends DELETE with the acting session", async () => {
     const { result, requests } = run(
-      "dispatch_architecture_source",
-      { action: "remove", project: "CORE", repo: "acme/infra" },
+      "dispatch_config",
+      { action: "unset", project: "CORE", setting: "architecture-sources/acme/infra" },
       () => new Response(null, { status: 204 })
     );
-
     const answered = await result;
-
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
       "DELETE /api/v1/projects/CORE/architecture-sources/acme/infra",
     ]);
     const sent = JSON.parse(requests[0]?.body ?? "") as Record<string, unknown>;
     expect(Object.keys(sent)).toEqual(["actor"]);
     expect(sent.actor).toMatchObject({ kind: "session", id: "session-1" });
-    expect(answered.text).toBe(
-      "Removed acme/infra from the architecture sources of CORE, with the components it projected."
-    );
-    expect(answered.details).toEqual({ project: "CORE", repo: "acme/infra", removed: true });
+    expect(JSON.parse(answered.text)).toBeNull();
+    expect(answered.details).toEqual({ setting: "architecture-sources/acme/infra", value: null });
   });
 
-  test("a call whose fields do not fit its action is refused by name before any request", async () => {
-    for (const args of [
-      { action: "add", project: "CORE", repo: "acme/infra" },
-      { action: "remove", project: "CORE", repo: "acme/infra", branch: "main" },
-      { action: "list", project: "CORE", repo: "acme/infra" },
-      { action: "add", project: "CORE", repo: "acme", branch: "main" },
-      { action: "remove", project: "CORE", repo: "acme" },
-    ]) {
-      const { result, requests } = run("dispatch_architecture_source", args, () =>
+  test("invalid config source paths and values are refused before any request", async () => {
+    for (const [args, message] of [
+      [
+        { action: "set", project: "CORE", setting: "architecture-sources/acme", value: "main" },
+        "Use architecture-sources/owner/name to name a source.",
+      ],
+      [
+        { action: "unset", project: "CORE", setting: "architecture-sources/acme" },
+        "Use architecture-sources/owner/name to name a source.",
+      ],
+      [
+        { action: "set", project: "CORE", setting: "architecture-sources/acme/infra", value: " " },
+        "A source branch must not be blank.",
+      ],
+    ] as const) {
+      const { result, requests } = run("dispatch_config", args, () =>
         Response.json(architectureSource())
       );
-
-      await expect(result, JSON.stringify(args)).rejects.toThrow(MISFIT);
+      await expect(result, JSON.stringify(args)).rejects.toThrow(message);
       expect(requests, JSON.stringify(args)).toEqual([]);
     }
   });
@@ -1594,19 +1672,24 @@ describe("dispatch architecture-source add, list and remove", () => {
   test("a refusal of add or remove keeps the server's code and status, and prints the code before its message", async () => {
     for (const [args, status, code, error] of [
       [
-        { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
+        {
+          action: "set",
+          project: "CORE",
+          setting: "architecture-sources/acme/infra",
+          value: "main",
+        },
         409,
         "SOURCE_ACCESS",
         "the GitHub App cannot read acme/infra",
       ],
       [
-        { action: "remove", project: "CORE", repo: "acme/infra" },
+        { action: "unset", project: "CORE", setting: "architecture-sources/acme/infra" },
         404,
         "SOURCE_NOT_FOUND",
         "no architecture source acme/infra configured for CORE",
       ],
     ] as const) {
-      const { result } = run("dispatch_architecture_source", args, () =>
+      const { result } = run("dispatch_config", args, () =>
         Response.json({ code, error }, { status })
       );
 

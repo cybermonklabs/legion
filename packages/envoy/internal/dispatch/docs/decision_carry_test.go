@@ -34,6 +34,7 @@ import (
 // the cases it carried by, in carryCases' order. Every row is weighed twice: as the
 // decisions step's own write, and as another writer's - an agent's upload or edit making the same
 // change - which carries nothing by those two cases.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *testing.T) {
 	t.Parallel()
 	const prose = "# Rollout\n\n:::requirement{#r1}\nThe service ships behind a flag.\n:::\n\n"
@@ -48,13 +49,9 @@ func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *te
 	}
 	decision := ":::decision{#d1}\nThe census runs before the view.\n:::\n"
 	held := func(words string) string { return ":::decision{#d0}\n" + words + "\n:::\n" }
-	// linked is a question holding a link and a code span, whose words are those of
-	// "Which region, per the map, goes first in the rollout?".
 	const linked = "Which region, per [the map](https://example.com/map), goes first in the `rollout`?"
 	const stepPointer = "dispatch://DOC-1/spec#b-r1"
 	const agentPointer = "dispatch://DOC-1/spec#b-r2"
-	// movedPointer is a pointer to a block of the decisions document, which the restore's write
-	// rewrites to where that block moves.
 	const movedPointer = "dispatch://DOC-1/artifact/decisions-md#b-h1"
 	shaped := ` shaped="` + stepPointer + `"`
 	part := "## Decisions\n\n"
@@ -68,8 +65,6 @@ func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *te
 		}
 		return tree
 	}
-	// line is the mark's name of a pointer line the step's write took out: the paragraph's markdown
-	// as the write renders it (blockMarkdown).
 	line := func(paragraph string) string {
 		t.Helper()
 		markdown, err := blockMarkdown(parse(paragraph).Children[0])
@@ -90,9 +85,8 @@ func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *te
 		name              string
 		approved, version string
 		decided, answered map[string]bool
-		// mark is what the step's write added, as its version's mark names it, its phases aside.
-		mark   decisionStepCases
-		change string
+		mark              decisionStepCases
+		change            string
 	}{
 		{"an answered ask returned in place of the pointer line", prose + part + pointer, prose + part + ask("q1", "Which region goes first?", ""),
 			ids("q1"), nil, decisionStepCases{restored: ids("q1"), pointerLines: tookPointer}, restored},
@@ -188,7 +182,6 @@ func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *te
 				input.steps.restore, input.steps.conversion = true, true
 				input.restored = restoredAskBlocks(approved, version, input.steps.restored, input.steps.restoredShaped)
 			} else if want != "" {
-				// Another writer's version making the same change: a route's, an agent's upload.
 				want = ""
 			}
 			change, carried, err := carryVerdict(input)

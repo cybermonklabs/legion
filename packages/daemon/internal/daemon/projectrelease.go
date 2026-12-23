@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -243,6 +244,7 @@ type projectReleaser struct {
 	// shortens them. Neither may be zero, which would make a try follow a failed one at once.
 	retry, listPause time.Duration
 	now              func() time.Time
+	boundClock       clock.Clock
 	log              *slog.Logger
 
 	mu  sync.Mutex
@@ -265,6 +267,10 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		reread: projectReleaseReread, poll: projectReleasePoll, retry: projectReleaseRetry, listPause: projectReleaseListPause,
 		now: time.Now, log: s.log,
 	}
+	if timing := s.plan.releaseTiming; timing.boundClock != nil {
+		r.boundClock = timing.boundClock
+		r.now = r.boundClock.Now
+	}
 	if pods, ok := s.runtime.(runtime.ProjectPods); ok {
 		r.pods = pods
 	}
@@ -280,6 +286,29 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		}
 	}
 	return r
+}
+
+// projectReleaseTiming controls the release and delivery clocks in fixtures.
+// The zero value preserves the daemon's wall clock.
+type projectReleaseTiming struct {
+	boundClock  clock.Clock
+	deliveryNow func(claim.Token) time.Time
+}
+
+// wallBound preserves the duration left on the release clock when handing a
+// deadline to a supervisor that still runs on the wall clock.
+func (r *projectReleaser) wallBound(at time.Time) time.Time {
+	if r.boundClock == nil {
+		return at
+	}
+	return time.Now().Add(at.Sub(r.now()))
+}
+
+func (r *projectReleaser) boundTimer(at time.Time) clock.Timer {
+	if r.boundClock == nil {
+		return clock.Real().NewTimer(time.Until(at))
+	}
+	return r.boundClock.NewTimer(at.Sub(r.now()))
 }
 
 // releaseRun is the release of this process, once its record committed.
@@ -437,7 +466,12 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	}
 	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, asked: map[claim.Token]releaseAsk{},
 		heldRefused: newRefusals()}
-	r.mark.recorded(releaseAskHook{id: release.ID, bound: run.bound, reached: func(token claim.Token) { run.reach(token, r.now()) }})
+	var clockNow func() time.Time
+	if r.boundClock != nil {
+		clockNow = r.now
+	}
+	r.mark.recorded(releaseAskHook{id: release.ID, bound: run.bound, clockNow: clockNow,
+		reached: func(token claim.Token) { run.reach(token, r.now()) }})
 	r.run = run
 	r.log.Info("project release: recorded; the daemon starts nothing of the project until its next boot",
 		"release", release.ID, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),
