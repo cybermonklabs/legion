@@ -320,7 +320,7 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 }
 
 // A task that needs the task the sign-off pass moved is joined again in the same settle (CHECK's
-// S4OnMain witness of 2026-12-20 11:55Z, Witnesses/SignOffSettleUnfixed; Main's ruling: the settle
+// S4OnMain witness of 2026-12-20 11:55Z; Main's ruling: the settle
 // runs the attestation settle and the sign-off pass until the pass moves nothing). On a plan that
 // attests, a implements nothing and needs nothing, its line a review then the owner's acceptance; it
 // runs at its acceptance, its review approved at h2, and the owner signed it off. b implements
