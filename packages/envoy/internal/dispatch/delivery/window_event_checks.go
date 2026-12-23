@@ -1,10 +1,6 @@
 package delivery
 
-// The merge window's checks of a head: one view per pull request head (cievents.WindowChecks),
-// taken from Dispatch's CI record of the head (cievents.WindowView). The CI intake writes it after
-// each batch that changed the head's record (CIWindow.RecordHead), and the reconcile when it reads
-// the head (WindowReconcile.readChecks). Both take the view from the committed record, which
-// orders its states by the stream epoch and sequence of its newest row.
+// The intake and reconcile project a head's checks from a committed snapshot.
 
 import (
 	"context"
@@ -35,15 +31,34 @@ func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 	return view
 }
 
-// readWindowView is the window's view of repo's head sha, as the setting spells repo: Dispatch's
-// CI record of the head read through reader (windowView). known is false, and the view empty,
-// where the record holds no row of the head.
-func readWindowView(ctx context.Context, reader cievents.Reader, repo, sha, verdictAppID string) (cievents.WindowChecks, bool, error) {
+func readWindowEvidence(ctx context.Context, q store.Queryer, repo, sha string) (json.RawMessage, error) {
+	var evidence json.RawMessage
+	err := q.QueryRow(ctx, `select to_jsonb(e) from ci_window_evidence_stamp($1, $2) e`, repo, sha).Scan(&evidence)
+	return evidence, err
+}
+
+func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha, verdictAppID string) (cievents.Head, cievents.WindowChecks, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return cievents.Head{}, cievents.WindowChecks{}, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	evidence, err := readWindowEvidence(ctx, tx, repo, sha)
+	if err != nil {
+		return cievents.Head{}, cievents.WindowChecks{}, err
+	}
+	// Store-backed reads take the same snapshot as the evidence stamp.
+	switch reader.(type) {
+	case cievents.StoreReader, *cievents.StoreReader:
+		reader = cievents.StoreReader{Queryer: tx}
+	}
 	head, err := reader.Read(ctx, repo, sha)
 	if err != nil || !head.Known {
-		return cievents.WindowChecks{}, false, err
+		return head, cievents.WindowChecks{}, err
 	}
-	return windowView(head, verdictAppID), true, nil
+	view := windowView(head, verdictAppID)
+	view.Evidence = evidence
+	return head, view, tx.Commit(ctx)
 }
 
 // windowCheckLists is what view says of each check name, as the merge window's readiness reads
@@ -61,12 +76,6 @@ func windowCheckLists(view cievents.WindowChecks) (failed, passed, running, stri
 		}
 	}
 	return failed, passed, running, strict
-}
-
-// windowHeldView is the stream position of the held event projection.
-type windowHeldView struct {
-	Generation uint64 `json:"generation"`
-	StreamEpoch int64 `json:"stream_epoch"`
 }
 
 // windowPullRequestCheckRuns is each run of view's AppRuns, the newest run of each check name by
@@ -95,12 +104,7 @@ func windowPullRequestCheckRuns(view cievents.WindowChecks) []mergewindow.CheckR
 	return runs
 }
 
-// recordWindowObservation writes in, the view of a head's checks, into the head's row, in one
-// transaction under the row's lock, and clears the head's checks from unread: the record was read.
-// A view from an older epoch or sequence does not apply. At the same position a
-// view can change, for example when the lane records a gap without changing a run.
-// Where then is given, it runs in the same transaction after the checks
-// row is written, before the commit (commitWindowObservation).
+// Reject a stale observation before clearing its unread marker or asking for an approval read.
 func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
@@ -116,7 +120,8 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	tag, err := tx.Exec(ctx, `
-		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
+		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
+		select $1, $2, $3, $4, $5 where ci_window_evidence_current($1, $3, $4)
 		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, failed)
 	if err != nil {
 		return false, err
@@ -124,31 +129,22 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	if tag.RowsAffected() == 1 {
 		return true, commitWindowObservation(ctx, tx, then)
 	}
-	var raw []byte
-	var unread bool
+	var replace, unread bool
 	if err := tx.QueryRow(ctx, `
-		select settlement, unread from pull_request_event_window_checks
-		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
+		select settlement is distinct from $4::jsonb, unread from pull_request_event_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head, encoded).Scan(&replace, &unread); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
 		return false, err
 	}
-	var held windowHeldView
-	if err := json.Unmarshal(raw, &held); err != nil {
-		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
+	// The insert may have waited on a concurrent projection. Judge freshness again after locking.
+	var current bool
+	if err := tx.QueryRow(ctx, `select ci_window_evidence_current($1, $2, $3)`, repo, head, encoded).Scan(&current); err != nil {
+		return false, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
 	}
-	if in.StreamEpoch < held.StreamEpoch || in.StreamEpoch == held.StreamEpoch && in.Generation < held.Generation {
+	if !current {
 		return false, nil
-	}
-	replace := in.StreamEpoch > held.StreamEpoch || in.Generation > held.Generation
-	if !replace {
-		var view cievents.WindowChecks
-		if err := json.Unmarshal(raw, &view); err != nil {
-			return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
-		}
-		again, err := json.Marshal(view)
-		if err != nil {
-			return false, err
-		}
-		replace = string(again) != string(encoded)
 	}
 	switch {
 	case replace:

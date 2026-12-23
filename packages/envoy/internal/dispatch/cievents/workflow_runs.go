@@ -135,6 +135,7 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 		if tag.RowsAffected() != 1 {
 			continue
 		}
+		applied.evidenceChanged = !applied.Changed
 		if !found && !next.Stub {
 			// The stored attempt answers the run's attempt-0 stub, the read of a run whose attempt was
 			// unknown (need 8), so that stub goes. Past maxAttempts stored attempts, every attempt older

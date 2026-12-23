@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"cmp"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strconv"
@@ -29,8 +30,8 @@ const WindowSourceLane = "lane"
 // name the record holds, by name, which the approval check reads; AppRuns the newest run of each
 // name by each App, in the order of name and then App, which decide the four sets and which a check
 // the base branch's rules pin to an App is judged by (mergewindow.CheckRun); Statuses each
-// context's newest status, in context order. Generation is the record's Head.Generation, and
-// Source WindowSourceLane.
+// context's newest status, in context order. Generation and StreamEpoch describe the newest
+// fact's position, not projection order. Evidence comes from the window reader's database snapshot.
 type WindowChecks struct {
 	Passed      map[string]string `json:"passed"`
 	Failed      map[string]string `json:"failed"`
@@ -41,6 +42,7 @@ type WindowChecks struct {
 	Statuses    []WindowStatus    `json:"statuses"`
 	Generation  uint64            `json:"generation"`
 	StreamEpoch int64             `json:"stream_epoch"`
+	Evidence    json.RawMessage   `json:"evidence,omitempty"`
 	Source      string            `json:"source"`
 }
 

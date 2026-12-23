@@ -50,10 +50,14 @@ type Message struct {
 // the CI lane itself, an activation or a suspension (LaneControlHandler), which decides whether any
 // head reads whole, so every head's answer may change though no fact of it did.
 type Applied struct {
-	Repo, SHA string
-	Changed   bool
-	Lane      bool
+	Repo, SHA       string
+	Changed         bool
+	Lane            bool
+	evidenceChanged bool
 }
+
+// EvidenceChanged includes record writes that can change window coverage without changing a check's state.
+func (a Applied) EvidenceChanged() bool { return a.Changed || a.evidenceChanged }
 
 // Handler applies one kind; several may register on a kind, each under its own effect name, the
 // claim of a message's apply in applied_deliveries (delivery_id, effect).
@@ -364,6 +368,9 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 	}
 	changed, _, applyErr := applyHandlers(ctx, savepoint, r.registry.Handlers(row.kind), msg, nil)
 	if applyErr == nil {
+		if err := finishReceipt(ctx, savepoint, msg, changed); err != nil {
+			return false, err
+		}
 		if err := savepoint.Commit(ctx); err != nil {
 			return false, err
 		}

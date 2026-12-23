@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,6 +28,7 @@ func windowAppsRecord(actions, other cievidence.Conclusion) cievents.Head {
 // (CIWindow.RecordHead).
 func recordWindowApps(t *testing.T, ctx context.Context, pool *store.Pool, head string, record cievents.Head) {
 	t.Helper()
+	cieventstest.ServeForTest(t, pool)
 	ci := &windowTestCI{}
 	ci.set(record, true, nil)
 	if err := (CIWindow{Repos: []string{"acme/widgets"}}).RecordHead(ctx, pool, ci, "acme/widgets", head); err != nil {

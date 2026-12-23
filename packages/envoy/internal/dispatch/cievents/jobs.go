@@ -211,6 +211,7 @@ func applyWorkflowJob(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 			return Applied{}, fmt.Errorf("cievents: store workflow job %d: %w", in.id, err)
 		}
 		if tag.RowsAffected() == 1 {
+			applied.evidenceChanged = !applied.Changed
 			return applied, nil
 		}
 	}

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -49,12 +51,8 @@ func seedOlderBuildsView(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// A view of the record replaces the held one where its generation is greater, and where it is equal
-// and the view differs, as a view of the same record under rules read since (here a status merged
-// into it); a view of a lower generation changes nothing, and the same view again writes nothing.
-// Mutants: a lower generation that replaces the held view (build passes at step 2; fails); a
-// greater one that does not (build stays failed at step 3; fails); an equal generation that never
-// replaces (step 5; fails).
+// Only the canonical generation orders views. A view of the current generation can still
+// change when the rule that selects checks changes.
 func TestALaneViewOfAHigherGenerationReplacesTheHeldOne(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -66,25 +64,30 @@ func TestALaneViewOfAHigherGenerationReplacesTheHeldOne(t *testing.T) {
 		}
 		return wrote
 	}
-	differs := windowBuildView(3, "success")
-	differs.MergeStatuses([]cievents.WindowStatus{{Context: "ci/legacy", State: "pending"}})
-	for i, step := range []struct {
-		view  cievents.WindowChecks
-		wrote bool
-		want  string
-	}{
-		{windowBuildView(2, "failure"), true, "failed=[build] source=lane generation=2"},
-		{windowBuildView(1, "success"), false, "failed=[build] source=lane generation=2"},
-		{windowBuildView(3, "success"), true, "failed=[] source=lane generation=3"},
-		{windowBuildView(3, "success"), false, "failed=[] source=lane generation=3"},
-		{differs, true, "failed=[] source=lane generation=3"},
-	} {
-		if wrote := record(step.view); wrote != step.wrote {
-			t.Errorf("step %d wrote %t, want %t", i+1, wrote, step.wrote)
-		}
-		if got := windowChecksRowOfSeven(t, ctx, pool); got != step.want {
-			t.Errorf("after step %d the row holds %s, want %s", i+1, got, step.want)
-		}
+	old := windowBuildView(1, "success")
+	old.Evidence = mustWindowEvidence(t, ctx, pool, "h1")
+	if _, err := pool.Exec(ctx, `insert into ci_head_evidence values ('acme/widgets', 'h1', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	failure := windowBuildView(2, "failure")
+	failure.Evidence = mustWindowEvidence(t, ctx, pool, "h1")
+	if !record(failure) || record(old) {
+		t.Fatal("current failure should be written and an older success must not replace it")
+	}
+	if got := windowChecksRowOfSeven(t, ctx, pool); got != "failed=[build] source=lane generation=2" {
+		t.Fatal(got)
+	}
+	if _, err := pool.Exec(ctx, `update ci_head_evidence set generation = 2 where repo = 'acme/widgets' and head_sha = 'h1'`); err != nil {
+		t.Fatal(err)
+	}
+	success := windowBuildView(3, "success")
+	success.Evidence = mustWindowEvidence(t, ctx, pool, "h1")
+	if !record(success) || record(success) {
+		t.Fatal("new success should be written only once")
+	}
+	success.MergeStatuses([]cievents.WindowStatus{{Context: "ci/legacy", State: "pending"}})
+	if !record(success) || windowChecksRowOfSeven(t, ctx, pool) != "failed=[] source=lane generation=3" {
+		t.Fatal("updated check selection should replace the current view")
 	}
 }
 
@@ -95,7 +98,9 @@ func TestAnOlderBuildsViewIsReplacedByTheFirstLaneView(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedOlderBuildsView(t, ctx, pool)
-	wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, "h1", windowBuildView(1, "success"), nil)
+	view := windowBuildView(1, "success")
+	view.Evidence = mustWindowEvidence(t, ctx, pool, "h1")
+	wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, "h1", view, nil)
 	if err != nil || !wrote {
 		t.Fatalf("the first view of the record over an older build's wrote %t (%v), want it written", wrote, err)
 	}
@@ -107,7 +112,9 @@ func TestAnOlderBuildsViewIsReplacedByTheFirstLaneView(t *testing.T) {
 func TestEventWindowViewLeavesLegacyChecksUntouched(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedOlderBuildsView(t, ctx, pool)
-	if wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, "h1", windowBuildView(51, "success"), nil); err != nil || !wrote {
+	view := windowBuildView(51, "success")
+	view.Evidence = mustWindowEvidence(t, ctx, pool, "h1")
+	if wrote, err := recordWindowObservation(ctx, pool, "acme/widgets", 7, "h1", view, nil); err != nil || !wrote {
 		t.Fatalf("write the event view: wrote=%t err=%v", wrote, err)
 	}
 	var unchanged bool
@@ -124,6 +131,7 @@ func TestEventWindowViewOrdersEpochBeforeSequence(t *testing.T) {
 	record := func(epoch, seq uint64, conclusion string, want bool) {
 		t.Helper()
 		view := windowBuildView(seq, conclusion)
+		view.Evidence = mustWindowEvidence(t, ctx, pool, "h1")
 		if err := json.Unmarshal(fmt.Appendf(nil, `{"stream_epoch":%d}`, epoch), &view); err != nil {
 			t.Fatal(err)
 		}
@@ -133,8 +141,21 @@ func TestEventWindowViewOrdersEpochBeforeSequence(t *testing.T) {
 		}
 	}
 	record(100, 500, "success", true)
+	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ('dispatch-ci', 200, 0, now(), now())`); err != nil {
+		t.Fatal(err)
+	}
 	record(200, 1, "failure", true)
 	record(100, 501, "success", false)
+}
+
+func mustWindowEvidence(t *testing.T, ctx context.Context, q store.Queryer, head string) json.RawMessage {
+	t.Helper()
+	evidence, err := readWindowEvidence(ctx, q, "acme/widgets", head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evidence
 }
 
 // Neither selecting an event view nor falling back to legacy treats the other source as evidence.
@@ -186,11 +207,11 @@ func TestEventWindowRefusesSuccessAfterSourceNewerAnswer(t *testing.T) {
 		t.Fatalf("canonical evidence should be the failure at read boundary 90: %+v", h)
 	}
 	w.requireDecision("after canonical commit, before projection", false, true)
-	w.project(stale)
+	w.rejectProjection(stale)
 	w.requireDecision("delayed writer after canonical commit", false, true)
 	w.project(w.view())
 	w.requireDecision("after failure projection", false, false)
-	w.project(stale)
+	w.rejectProjection(stale)
 	w.requireDecision("delayed writer after failure projection", false, false)
 
 	w.answer(102, 103, "success", w.at.Add(-time.Minute))
@@ -216,12 +237,14 @@ func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 		t.Fatal("purge fixture did not invalidate the canonical status")
 	}
 	w.requireDecision("recorded gap before projection", false, true)
-	w.project(stale)
+	w.rejectProjection(stale)
 	w.requireDecision("delayed writer after gap", false, true)
+	w.project(w.view())
+	w.requireDecision("current projection of the gapped status", false, false)
 	w.status(w.sha, 102, "success", w.at.Add(time.Minute))
 	w.project(w.view())
 	w.requireDecision("status stored after the gap", true, false)
-	w.project(stale)
+	w.rejectProjection(stale)
 	w.requireDecision("delayed writer after replacement", true, false)
 }
 
@@ -238,7 +261,7 @@ func TestEventWindowRefusesSuccessWhileAReceiptIsUncovered(t *testing.T) {
 		t.Fatal("receipt fixture did not leave an uncovered receipt")
 	}
 	w.requireDecision("uncovered receipt before projection", false, true)
-	w.project(stale)
+	w.rejectProjection(stale)
 	w.requireDecision("delayed writer after uncovered receipt", false, true)
 	w.answer(105, 106, "success", w.at.Add(time.Minute))
 	w.requireDecision("covered receipt before replacement projection", false, true)
@@ -334,13 +357,29 @@ func (w *eventWindowTest) head() cievents.Head {
 
 func (w *eventWindowTest) view() cievents.WindowChecks {
 	w.t.Helper()
-	return windowView(w.head(), "")
+	head, view, err := readWindowRecord(w.ctx, w.pool, cievents.StoreReader{Queryer: w.pool}, "acme/widgets", w.sha, "")
+	if err != nil || !head.Known {
+		w.t.Fatalf("read the canonical projection: known=%t err=%v", head.Known, err)
+	}
+	return view
 }
 
 func (w *eventWindowTest) project(view cievents.WindowChecks) {
 	w.t.Helper()
 	if _, err := recordWindowObservation(w.ctx, w.pool, "acme/widgets", 7, w.sha, view, nil); err != nil {
 		w.t.Fatal(err)
+	}
+}
+
+func (w *eventWindowTest) rejectProjection(view cievents.WindowChecks) {
+	w.t.Helper()
+	cleared := false
+	wrote, err := recordWindowObservation(w.ctx, w.pool, "acme/widgets", 7, w.sha, view, func(pgx.Tx) error {
+		cleared = true
+		return nil
+	})
+	if err != nil || wrote || cleared {
+		w.t.Fatalf("stale projection was not refused: wrote=%t callback=%t err=%v", wrote, cleared, err)
 	}
 }
 

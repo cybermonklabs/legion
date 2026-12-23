@@ -25,27 +25,28 @@ const receiptNeed = "11"
 
 // Save the receipt without deciding whether the raw copy is gone. The repair
 // pass must prove loss for the receipt's exact stream position.
-func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) error {
+func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
+	var applied Applied
 	r := msg.Receipt
 	// A workflow job ID already names one job within one attempt.
 	attempt := int32(0)
 	switch r.Kind {
 	case contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubStatusKind:
 		if r.Attempt != 0 {
-			return nil
+			return applied, nil
 		}
 	case contracts.GithubWorkflowJob:
 	case contracts.GithubWorkflowRun:
 		if r.Attempt == 0 || r.Attempt > math.MaxInt32 {
-			return nil
+			return applied, nil
 		}
 		attempt = int32(r.Attempt)
 	default:
-		return nil
+		return applied, nil
 	}
 	if r.ObjectID > math.MaxInt64 || r.Repository.ID > math.MaxInt64 || r.Attempt > math.MaxInt32 ||
 		msg.StreamSeq > math.MaxInt64 || r.RawSequence >= msg.StreamSeq {
-		return nil
+		return applied, nil
 	}
 	tag, err := tx.Exec(ctx, `insert into ci_receipt_debts
 		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
@@ -63,9 +64,9 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) error {
 		strings.ToLower(r.Repository.FullName), int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID),
 		r.Context, attempt, r.DeliveryGUID, msg.StreamEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq))
 	if err == nil && tag.RowsAffected() > 0 {
-		err = oweHead(ctx, tx, r.Repository.FullName, r.HeadSHA)
+		applied = Applied{Repo: strings.ToLower(r.Repository.FullName), SHA: r.HeadSHA, Changed: true}
 	}
-	return err
+	return applied, err
 }
 
 type receiptDebt struct {
@@ -99,11 +100,11 @@ func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha s
 func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applied) error {
 	r := msg.Repair
 	if r == nil || !r.IsRead() || r.Status != http.StatusOK || r.Phase == contracts.RepairPhaseToken || r.TooLarge ||
-		r.BoundaryEpoch != msg.StreamEpoch || r.Boundary >= msg.StreamSeq || len(r.Body) == 0 ||
-		!slices.ContainsFunc(applied, func(a Applied) bool { return strings.EqualFold(a.Repo, r.Repo) && a.SHA == r.HeadSHA }) {
+		r.BoundaryEpoch != msg.StreamEpoch || r.Boundary >= msg.StreamSeq || len(r.Body) == 0 {
 		return nil
 	}
-	if !receiptAnswerMatches(r.Kind, r.ObjectID, r.Attempt, r.ObjectName, r.HeadSHA, r.Body) {
+	i := slices.IndexFunc(applied, func(a Applied) bool { return strings.EqualFold(a.Repo, r.Repo) && a.SHA == r.HeadSHA })
+	if i < 0 || !receiptAnswerMatches(r.Kind, r.ObjectID, r.Attempt, r.ObjectName, r.HeadSHA, r.Body) {
 		return nil
 	}
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts set answered_through = greatest(answered_through, $8)
@@ -111,7 +112,7 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8`,
 		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary))
 	if err == nil && tag.RowsAffected() > 0 {
-		err = oweHead(ctx, tx, r.Repo, r.HeadSHA)
+		applied[i].Changed = true
 	}
 	return err
 }

@@ -2383,8 +2383,8 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadChecks)
 		return r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
 	}
-	view, known, err := readWindowView(ctx, r.ci, repo.full, head, r.verdictAppID)
-	if err == nil && known {
+	record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, head, r.verdictAppID)
+	if err == nil && record.Known {
 		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, view, func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number, false)
 		})
