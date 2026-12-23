@@ -1,0 +1,5 @@
+kind: Added
+body: >-
+  The skill-scenario rig can replay recorded Legion tasks with the old role prompts,
+  the revised prompts, and a control that removes the role's own prompt text.
+time: 2026-12-23T18:17:30Z
