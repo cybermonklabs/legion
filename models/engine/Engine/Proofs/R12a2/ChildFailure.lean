@@ -13,17 +13,16 @@ abbrev enqueue (key : ParentDutyKey) : TimedFleet.Event := ParentCapacityControl
 private theorem enqueueRouting {e : RuleRunner.Event} {key : ParentDutyKey}
     (seen : timedEvent e = some (enqueue key)) :
     e = .fleet (enqueue key) ∨ e = .gap (.fleet (enqueue key)) := by
-  cases e <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
-    ParentCapacityControls.enqueueEvent] at seen
+  cases e <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at seen
   case fleet => exact .inl (congrArg RuleRunner.Event.fleet seen)
   case gap event =>
     cases event <;> simp at seen
     exact .inr (congrArg (fun x => RuleRunner.Event.gap (.fleet x)) seen)
+  case eligibility => cases seen
   case dutyInput =>
-    cases ‹NativeDuties.Duty› <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
+    cases ‹NativeDuties.Duty› <;> cases seen
   case duties =>
-    cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;>
-      simp [NativeDuties.Event.timedEvent] at seen
+    cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;> cases seen
 
 private theorem plainDrop {s good : RuleRunner.State} {key : ParentDutyKey}
     (cause : key.cause = .childArchitectFailed) (configured : s.native.limits.isSome = true)
@@ -105,7 +104,9 @@ private theorem missedAtClock {s : RuleRunner.State} {limits key} (cut : Recurre
     RuleRunner.Step fault (atClock s time) .daemon (.fleet (enqueue key)) (atClock s time) := by
   obtain ⟨current, held, _, failed⟩ := cut.due
   have due : NativeTiming.parentDue limits (atClock s time).fleet key :=
-    ⟨current, held, .inl cut.firstEpisode, failed⟩
+    ⟨current, held, .inl cut.firstEpisode, by
+      rw [cut.failure] at failed ⊢
+      exact failed⟩
   obtain ⟨_, _, missed, _⟩ := configuredChildFailureFork (atClock s time) limits key cut.failure cut.configured
     due cut.unwritten cut.quiet cut.detached cut.untracked
   exact missed
