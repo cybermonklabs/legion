@@ -678,6 +678,8 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// request is written again.
 		return true, false
 	}
+	// Cleanup after a recorded outcome must not turn it into a failed answer.
+	var decided bool
 	// A former head's request that no retirement may end waits verifyCurrentnessInterval before its
 	// next mark and attempt, as retireObsolete bounds its own reads.
 	formerHead := func() {
@@ -688,10 +690,10 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		failed.failures = 0
 		failed.retryAt = now.Add(verifyCurrentnessInterval)
 		remember(&r.verifyFailed, key, failed)
+		decided = true
 	}
-	var failureRecorded bool
 	fail := func(what string, err error) {
-		failureRecorded = true
+		decided = true
 		failed, retry := failure(&r.verifyFailed, key, failed, request.Episode, request.Revision, now, err)
 		if failed.gaveUp {
 			r.Logger.Error("ci verify gave up an episode: no later read of the head mends its failure",
@@ -708,8 +710,10 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			append(fields, "failures", failed.failures, "retry_in", retry.String(), "error", err)...)
 	}
 	defer func() {
-		if !failureRecorded && context.Cause(ctx) == errVerifyRequestTimeout {
-			fail("the verify request ran out of time", errVerifyRequestTimeout)
+		if context.Cause(ctx) == errVerifyRequestTimeout {
+			if !decided && !r.verifyCurrentness[currentnessKey(request)].retired {
+				fail("the verify request ran out of time", errVerifyRequestTimeout)
+			}
 			goOn = true
 		}
 	}()
@@ -737,10 +741,14 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			return
 		}
 		_, unanswered = writer.MarkVerified(ctx, head, request.Revision, request.Stream)
+		if unanswered == nil {
+			decided = true
+			delete(r.verifyFailed, key)
+		}
 	})
 	if ctx.Err() != nil {
 		// Keep the suites we judged even if writing the answer was interrupted.
-		if judged.runs != nil && context.Cause(ctx) != errVerifyRequestTimeout {
+		if !decided && judged.runs != nil && context.Cause(ctx) != errVerifyRequestTimeout {
 			previous := r.verifyFailed[key]
 			previous.suiteRuns, previous.at = judged.runs, r.clock()
 			remember(&r.verifyFailed, key, previous)
@@ -759,6 +767,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			formerHead()
 			return true, true
 		}
+		decided = true
 		r.Logger.Info("ci verify wrote nothing of a head it read: its pull request moved on while GitHub answered", fields...)
 		return true, true
 	}
@@ -774,6 +783,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		failed.failures = 0
 		failed.retryAt = judged.readAgain
 		remember(&r.verifyFailed, key, failed)
+		decided = true
 		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head",
 			append(fields, "suite", judged.held, "reason", judged.reason, "retry_in", judged.readAgain.Sub(now).String())...)
 		switch marked, err := writer.MarkHeld(ctx, head, request.Revision, request.Stream); {
@@ -792,7 +802,6 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		fail("the answer was not written", unanswered)
 		return true, true
 	}
-	delete(r.verifyFailed, key)
 	r.doneVerifying(ctx, writer, request)
 	for _, suite := range judged.passed {
 		r.Logger.Info("ci verify answered past an open GitHub Actions suite whose runs all completed",
@@ -1048,9 +1057,9 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return true
 	}
 	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
-	var failureRecorded bool
+	var decided bool
 	fail := func(what string, err error) {
-		failureRecorded = true
+		decided = true
 		failed, retry := failure(&r.readFailed, key, failed, 0, request.Revision, now, err)
 		if failed.gaveUp {
 			r.Logger.Error("ci verify gave up a read request: no later read of the head mends its failure",
@@ -1062,8 +1071,10 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 			append(fields, "failures", failed.failures, "retry_in", retry.String(), "error", err)...)
 	}
 	defer func() {
-		if !failureRecorded && context.Cause(ctx) == errVerifyRequestTimeout {
-			fail("the read request ran out of time", errVerifyRequestTimeout)
+		if context.Cause(ctx) == errVerifyRequestTimeout {
+			if !decided {
+				fail("the read request ran out of time", errVerifyRequestTimeout)
+			}
 			goOn = true
 		}
 	}()
@@ -1076,12 +1087,17 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		// The pull request closed or merged, moved on to a head the row learned after the
 		// listener asked, or replaced this head with a push: no settlement of this head is waited
 		// on, and a read would buy nothing.
+		decided = true
 		r.doneReading(ctx, writer, request)
 		return true
 	}
 	var c counts
 	read := r.readRequested(ctx, writer, head, request.Created, &standing, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
+	if !read.stopped && read.err == nil {
+		decided = true
+		delete(r.readFailed, key)
+	}
 	if ctx.Err() != nil {
 		return false
 	}
@@ -1092,7 +1108,6 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		fail(read.what, read.err)
 		return true
 	}
-	delete(r.readFailed, key)
 	r.readRequestsRead.Add(1)
 	r.doneReading(ctx, writer, request)
 	if read.changed {

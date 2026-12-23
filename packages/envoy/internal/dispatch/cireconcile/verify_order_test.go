@@ -273,20 +273,24 @@ func TestVerifyDeadlineOnFirstRequestLetsNextPassAnswerOtherHeads(t *testing.T) 
 	h.bound = clocktest.New(time.Now())
 	h.reconciler.passClock = h.bound
 	h.github.stall(runsOf(slow))
+	var requestBudget time.Duration
 	h.github.atStall(func() {
 		armed := h.bound.Armed()
-		if len(armed) != 2 || armed[0].Sub(h.bound.Now()) != 25*time.Second {
-			t.Errorf("blocked read armed %v; want a 25-second request deadline before the pass deadline", armed)
+		if len(armed) == 0 {
+			t.Error("the blocked read had no deadline")
+			return
 		}
-		if len(armed) > 0 {
-			h.bound.Set(armed[0])
-		}
+		requestBudget = armed[0].Sub(h.bound.Now())
+		h.bound.Set(armed[0])
 	})
 
 	before := h.github.count()
 	h.verifyPass()
 	if got := h.readOrder(before, slow, healthy); !slices.Equal(got, []int64{slow.number, healthy.number}) {
 		t.Fatalf("first pass read %v; want the timed-out head followed by the healthy one", got)
+	}
+	if requestBudget != 25*time.Second {
+		t.Fatalf("the blocked request had %s, want a separate 25-second budget", requestBudget)
 	}
 	before = h.github.count()
 	h.verifyPass()
@@ -298,4 +302,47 @@ func TestVerifyDeadlineOnFirstRequestLetsNextPassAnswerOtherHeads(t *testing.T) 
 		t.Fatalf("the healthy head was not answered at revision %d: %+v", revisions[1], state)
 	}
 	h.waitListed(ciHeadOf(slow), revisions[0])
+}
+
+func TestVerifyDeadlineDuringDeleteDoesNotDelayANewerRequest(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	pull := head(87)
+	h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+	kv := h.ciBucket()
+	first := h.askVerify(kv, pull)[0]
+	deadline := clocktest.New(time.Now())
+	h.reconciler.passClock = deadline
+	opened := h.reconciler.Open
+	var newer uint64
+	h.reconciler.Open = func() (Writer, error) {
+		w, err := opened()
+		if err != nil {
+			return nil, err
+		}
+		return &proofWriter{Writer: w, deleteRequest: func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+			if revision == first {
+				if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.VerifiedRev != first {
+					t.Fatalf("the delete began before the answer was written at revision %d: %+v", first, state)
+				}
+				newer = h.mustPutVerifyRequest(kv, head, 1)
+				h.waitListed(head, newer)
+				armed := deadline.Armed()
+				if len(armed) != 2 {
+					t.Fatalf("the request and pass deadlines were not both armed: %v", armed)
+				}
+				deadline.Set(armed[0])
+			}
+			return w.DoneVerifying(ctx, head, revision)
+		}}, nil
+	}
+
+	h.verifyPass()
+	if newer <= first {
+		t.Fatalf("the delete did not run with a newer request queued: first=%d, newer=%d", first, newer)
+	}
+	h.verifyPass()
+	if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.VerifiedRev != newer {
+		t.Fatalf("a deadline after the first answer delayed the newer revision %d: %+v", newer, state)
+	}
 }
