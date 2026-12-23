@@ -457,8 +457,11 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - Verify retirement and reactivation need no change to the listener and no rollout order of their own.
   A listener that mints no claim ID keeps the running-suite hold for all its requests; a listener that mints IDs gets retirement.
   A writer that drops the three stop fields only makes a head ask again sooner.
-  Rolling Dispatch back leaves existing stops in place: a stop with a retry time waits for it, and a stop with no retry time stays until a new observation changes the snapshot, a guarded clear succeeds, or the record expires.
-  A binary rollback can leave `ci_head_version`, `ci_read_version`, and the trigger installed. Run the down SQL only after every Dispatch instance runs a build that does not use the columns. The version remains recorded; reapply the up SQL before upgrading again.
+  Rolling Dispatch back leaves existing stops in place:
+  a stop with a retry time waits for it, and a stop with no retry time stays until a new observation changes the snapshot, a guarded clear succeeds, or the record expires.
+  A binary rollback can leave `ci_head_version`, `ci_read_version`, and the trigger installed.
+  Run the down SQL only after every Dispatch instance runs a build that does not use the columns.
+  The version remains recorded; reapply the up SQL before upgrading again.
   The record-field rollout gates above (Deploy Dispatch before this listener release) still apply to the listener's claim-ID and verified-snapshot behavior.
 
 - A read takes the commit statuses of a head only where the App's token for that repository holds Commit statuses at read (`githubapp.Client.RepositoryTokenWithStatuses`).
