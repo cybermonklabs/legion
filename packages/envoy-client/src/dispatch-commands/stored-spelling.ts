@@ -36,11 +36,7 @@ interface AlignedOpener {
   readonly respelled: boolean;
 }
 
-function inStoredOrder(
-  given: HeadedOpener | undefined,
-  stored: HeadedOpener | undefined
-): AlignedOpener | undefined {
-  if (given === undefined || stored === undefined) return undefined;
+function inStoredOrder(given: HeadedOpener, stored: HeadedOpener): AlignedOpener | undefined {
   const written = attributesByName(given.attributes);
   if (
     written === undefined ||
@@ -68,8 +64,18 @@ function acceptedOpener(
   held: string,
   stored: HeadedOpener | undefined
 ): AlignedOpener | undefined {
+  if (given === undefined || stored === undefined) return undefined;
   const aligned = inStoredOrder(given, stored);
   return aligned?.line === held ? aligned : undefined;
+}
+
+function rebuiltLineClause(aligned: AlignedOpener | undefined): string {
+  if (aligned?.respelled && aligned.reordered) {
+    return ", with its attributes written and ordered as Dispatch stores them,";
+  }
+  if (aligned?.respelled) return ", with its attribute values written as Dispatch stores them,";
+  if (aligned?.reordered) return ", with its attributes put in the order Dispatch stores,";
+  return "";
 }
 
 function reorderedBlockLine(line: number, opener: HeadedOpener): string {
@@ -206,15 +212,7 @@ function lineDifference(
   const aligned = inStoredOrder(given, stored);
   const source = aligned?.line ?? wrote;
   const words = lineWords(source, source === wrote ? given : headedOpener(source));
-  let position = "";
-  if (aligned?.respelled) {
-    position = aligned.reordered
-      ? ", with its attributes written and ordered as Dispatch stores them,"
-      : ", with its attribute values written as Dispatch stores them,";
-  } else if (aligned?.reordered) {
-    position = ", with its attributes put in the order Dispatch stores,";
-  }
-  return `line ${line}${position} ${wordDifference(words, lineWords(held, stored))}`;
+  return `line ${line}${rebuiltLineClause(aligned)} ${wordDifference(words, lineWords(held, stored))}`;
 }
 
 function firstStoredDifference(given: string, stored: string): string {

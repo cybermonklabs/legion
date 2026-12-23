@@ -4,7 +4,7 @@ import { decodeHTML, replaceCodePoint } from "entities/decode";
 export interface DirectiveAttribute {
   readonly name: string;
   readonly text: string;
-  readonly quoted?: string;
+  readonly quoted: string | undefined;
 }
 
 export function sameAttributeValue(given: DirectiveAttribute, stored: DirectiveAttribute): boolean {
@@ -109,8 +109,7 @@ function directiveAttributes(value: string): DirectiveAttributes | undefined {
       }
     }
     if (offset < value.length && !attributeSpace(value.charAt(offset))) return undefined;
-    const text = value.slice(start, offset);
-    attributes.push(quoted === undefined ? { name, text } : { name, text, quoted });
+    attributes.push({ name, text: value.slice(start, offset), quoted });
   }
   return { attributes, gaps, id };
 }
