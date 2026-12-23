@@ -1,0 +1,7 @@
+[
+  {
+    "Start": 133623,
+    "End": 133626,
+    "Text": "func() *nats.Msg { copy := *msg; copy.Header = make(nats.Header, len(msg.Header)); for key, value := range msg.Header { if key != KeptKeepForHeader { copy.Header[key] = value } }; return \u0026copy }()"
+  }
+]
